@@ -345,10 +345,12 @@ async fn meta_calls() {
     };
     eventually("a meta leader", || meta_leader().is_some()).await;
     let leader = meta_leader().unwrap().id();
+    // A node opens its replica of the meta shard once it hears of it.
     eventually("every node knows it", || {
-        nodes
-            .values()
-            .all(|node| node.meta().unwrap().status().leader() == Some(leader))
+        nodes.values().all(|node| {
+            node.meta()
+                .is_some_and(|replica| replica.status().leader() == Some(leader))
+        })
     })
     .await;
     let mut taken = Vec::new();
