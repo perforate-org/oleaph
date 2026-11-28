@@ -32,5 +32,5 @@ mod key;
 mod secret;
 
 pub use algorithm::Algorithm;
-pub use key::{InvalidKey, Signature, SigningKey, VerifyingKey};
+pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
 pub use secret::{KeyPurpose, NodeSecret};

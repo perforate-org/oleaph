@@ -979,7 +979,12 @@ fn end_epoch() -> (BTreeMap<NodeId, Core>, Vec<Block>, ChangeCertificate) {
     // The timeouts of those that decided the change show the others the
     // certificate that decides it.
     for _ in 0..20 {
-        while let Some((from, to, message)) = network.queue.pop_front() {
+        // Bounded: replicas that never stop proposing fail the test, not
+        // hang it.
+        for _ in 0..10_000 {
+            let Some((from, to, message)) = network.queue.pop_front() else {
+                break;
+            };
             let core = cores.get_mut(&to).unwrap();
             let received = core.handle(Event::Received { from, message }).persisted();
             network.take(to, &received, &nodes);
@@ -994,6 +999,55 @@ fn end_epoch() -> (BTreeMap<NodeId, Core>, Vec<Block>, ChangeCertificate) {
         assert_eq!(blocks, &decided, "{node}: the same blocks");
     }
     (cores, decided, ends)
+}
+
+#[test]
+fn members_endorse_only_the_change_that_ends_their_epoch() {
+    let change = change_to(1, &[1, 2, 3]).change().clone();
+    let endorsements: Vec<_> = (1..=3)
+        .map(|node| core(NodeId::new(node)).endorse(&change).unwrap())
+        .collect();
+    assert_eq!(
+        endorsements
+            .iter()
+            .map(|e| e.signer().get())
+            .collect::<Vec<_>>(),
+        [1, 2, 3],
+        "each its own"
+    );
+    let certificate = ChangeCertificate::new(change.clone(), endorsements);
+    assert_eq!(
+        certificate,
+        change_to(1, &[1, 2, 3]),
+        "as the fixture signs"
+    );
+    assert_eq!(
+        core(NodeId::new(4)).admits(&certificate),
+        Ok(()),
+        "admitted"
+    );
+
+    let later = change_to(2, &[1, 2, 3]).change().clone();
+    assert_eq!(
+        core(NodeId::new(1)).endorse(&later),
+        Err(Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST)),
+        "a later epoch"
+    );
+    let stranger = NodeId::new(9);
+    let outside = Core::new(Config::new(stranger, key(9), committee(), DOMAIN));
+    assert_eq!(
+        outside.endorse(&change),
+        Err(Rejection::Stranger(stranger)),
+        "not a member"
+    );
+    let (cores, _, ends) = end_epoch();
+    for core in cores.values() {
+        assert_eq!(
+            core.endorse(ends.change()),
+            Err(Rejection::Ended(Epoch::FIRST)),
+            "decided already"
+        );
+    }
 }
 
 #[test]

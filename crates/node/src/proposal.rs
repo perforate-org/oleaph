@@ -1,0 +1,273 @@
+//! A proposal to change a BFT shard's committee: the file its operators
+//! pass around, endorse, and submit.
+//!
+//! ```text
+//! # a comment
+//! shard <id>
+//! epoch <n>
+//! member <id> <addr> <transport key> <consensus key> <operator>
+//! endorsement <id> <signature>
+//! ```
+//!
+//! The `member` lines name the committee that decides the shard from
+//! epoch `<n>` on, as a [charter](crate::charter)'s do, every member
+//! afresh: one left out leaves. The epoch is the one after the epoch the
+//! shard decides in now, which `committees` shows.
+//!
+//! Each member of the committee of today checks the proposal and endorses
+//! it with `endorse <file>` on its node's console, which prints an
+//! `endorsement` line to add to the file. Once the endorsements make a
+//! quorum, any member submits it with `change <file>`. A change the
+//! committee decides tells every node where the new members are; a new
+//! member starts with the shard's charter and catches up from the others.
+//!
+//! The endorsements sign the proposal's shard, epoch and members, and
+//! nothing else of the file: comments and the order of lines are free.
+
+use std::collections::BTreeMap;
+
+use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection};
+use oleaph_crypto::Signature;
+use oleaph_net::BftReplica;
+use oleaph_raft::NodeId;
+use oleaph_shard::ShardId;
+
+use crate::args::node_id;
+use crate::charter::{Form, Problem, Seats, read_lines, shard_line};
+
+/// A committee change and the endorsements gathered for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    shard: ShardId,
+    change: Change,
+    endorsements: BTreeMap<NodeId, Signature>,
+}
+
+/// What is wrong with a proposal.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ProposalError {
+    /// One line is wrong.
+    #[error("line {line}: {problem}")]
+    Line {
+        /// Its number, from 1.
+        line: usize,
+        /// What is wrong with it.
+        problem: Problem,
+    },
+    /// No line names the shard.
+    #[error("no `shard <id>` line")]
+    NoShard,
+    /// No line names the epoch.
+    #[error("no `epoch <n>` line")]
+    NoEpoch,
+    /// No line names a member.
+    #[error("no `member` line")]
+    NoMembers,
+}
+
+/// The lines of a proposal read so far.
+#[derive(Default)]
+struct Draft {
+    shard: Option<ShardId>,
+    epoch: Option<Epoch>,
+    seats: Seats,
+    endorsements: BTreeMap<NodeId, Signature>,
+}
+
+impl Draft {
+    /// Takes in one line.
+    fn line(&mut self, words: &[&str]) -> Result<(), Problem> {
+        match words {
+            ["shard", id] => shard_line(&mut self.shard, id),
+            ["epoch", n] => {
+                let n = n.parse().map_err(|_| Problem::Unreadable)?;
+                match self.epoch.replace(Epoch::new(n)) {
+                    Some(_) => Err(Problem::SecondEpoch),
+                    None => Ok(()),
+                }
+            }
+            ["member", fields @ ..] => self.seats.take(fields),
+            ["endorsement", id, signature] => {
+                let signer = node_id(id).ok_or(Problem::Unreadable)?;
+                let signature = signature.parse().map_err(|_| Problem::Unreadable)?;
+                match self.endorsements.insert(signer, signature) {
+                    Some(_) => Err(Problem::SameSigner(signer)),
+                    None => Ok(()),
+                }
+            }
+            _ => Err(Problem::Unknown(Form::Proposal)),
+        }
+    }
+
+    /// The proposal the lines make.
+    fn finish(self) -> Result<Proposal, ProposalError> {
+        let shard = self.shard.ok_or(ProposalError::NoShard)?;
+        let epoch = self.epoch.ok_or(ProposalError::NoEpoch)?;
+        let (committee, peers) = self.seats.finish().ok_or(ProposalError::NoMembers)?;
+        // The seats name every member's peer, and no one else's.
+        let change = Change::new(epoch, committee, peers).ok_or(ProposalError::NoMembers)?;
+        Ok(Proposal {
+            shard,
+            change,
+            endorsements: self.endorsements,
+        })
+    }
+}
+
+impl Proposal {
+    /// Reads a proposal.
+    ///
+    /// # Errors
+    ///
+    /// When `text` is not a valid proposal.
+    pub fn parse(text: &str) -> Result<Self, ProposalError> {
+        let mut draft = Draft::default();
+        read_lines(text, |words| draft.line(words))
+            .map_err(|(line, problem)| ProposalError::Line { line, problem })?;
+        draft.finish()
+    }
+
+    /// The shard whose committee it changes.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// The change it proposes.
+    #[cfg(test)]
+    const fn change(&self) -> &Change {
+        &self.change
+    }
+
+    /// `replica`'s endorsement of the change, as the line that adds it to
+    /// the proposal.
+    ///
+    /// # Errors
+    ///
+    /// As [`BftReplica::endorse`].
+    pub fn endorse(&self, replica: &BftReplica) -> Result<String, Rejection> {
+        replica
+            .endorse(&self.change)
+            .map(|endorsement| line(&endorsement))
+    }
+
+    /// The change with the endorsements the proposal holds, for the
+    /// committee to check.
+    #[must_use]
+    pub fn certificate(self) -> ChangeCertificate {
+        let endorsements = self
+            .endorsements
+            .into_iter()
+            .map(|(signer, signature)| Endorsement::new(signer, signature));
+        ChangeCertificate::new(self.change, endorsements)
+    }
+}
+
+/// The line that adds `endorsement` to a proposal.
+fn line(endorsement: &Endorsement) -> String {
+    format!(
+        "endorsement {} {}",
+        endorsement.signer().get(),
+        endorsement.signature()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_bft::{ChangeCertificate, Endorsement, Epoch};
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_raft::NodeId;
+    use oleaph_shard::ShardId;
+
+    use super::{Proposal, ProposalError, line};
+    use crate::charter::{Form, Problem};
+
+    fn secret(id: u8) -> NodeSecret {
+        NodeSecret::from_seed([id; 32])
+    }
+
+    /// The member line of node `id`, run by `operator`.
+    fn member(id: u8, operator: &str) -> String {
+        let transport = secret(id).public_key(KeyPurpose::Transport);
+        let consensus = secret(id).public_key(KeyPurpose::Consensus);
+        format!("member {id} 127.0.0.1:700{id} {transport} {consensus} {operator}")
+    }
+
+    #[test]
+    fn a_proposal_carries_its_endorsements_into_a_certificate() {
+        let base = format!(
+            "# node 2 joins\nshard 40\nepoch 1\n{}\n{}\n",
+            member(1, "alice"),
+            member(2, "bob")
+        );
+        let proposal = Proposal::parse(&base).unwrap();
+        assert_eq!(proposal.shard(), ShardId::new(40), "shard");
+        assert_eq!(proposal.change().epoch(), Epoch::new(1), "epoch");
+        assert_eq!(proposal.change().committee().size(), 2, "members");
+        assert_eq!(
+            proposal.change().peers()[&NodeId::new(2)].addr().port(),
+            7002,
+            "where each is"
+        );
+        let unendorsed = proposal.clone().certificate();
+        assert_eq!(
+            unendorsed,
+            ChangeCertificate::new(proposal.change().clone(), []),
+            "none yet"
+        );
+
+        let key = secret(1).signing_key(KeyPurpose::Consensus);
+        let domain = oleaph_bft::Domain::new([3; 32]);
+        let endorsement = Endorsement::sign(&key, domain, NodeId::new(1), proposal.change());
+        let endorsed = Proposal::parse(&format!("{base}{}\n", line(&endorsement))).unwrap();
+        assert_eq!(endorsed.change(), proposal.change(), "the same change");
+        assert_eq!(
+            endorsed.certificate(),
+            ChangeCertificate::new(proposal.change().clone(), [endorsement]),
+            "with the endorsement"
+        );
+    }
+
+    #[test]
+    fn a_bad_proposal_says_what_is_wrong() {
+        let line = |line, problem| Err(ProposalError::Line { line, problem });
+        let signature = secret(1)
+            .signing_key(KeyPurpose::Consensus)
+            .sign(b"message");
+        let endorsement = format!("endorsement 1 {signature}");
+        let cases = [
+            ("epoch x".to_owned(), line(1, Problem::Unreadable)),
+            ("epoch 1\nepoch 2".to_owned(), line(2, Problem::SecondEpoch)),
+            (
+                "namespace 7 ledger".to_owned(),
+                line(1, Problem::Unknown(Form::Proposal)),
+            ),
+            ("endorsement 1 x".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("endorsement x {signature}"),
+                line(1, Problem::Unreadable),
+            ),
+            (
+                format!("{endorsement}\n{endorsement}"),
+                line(2, Problem::SameSigner(NodeId::new(1))),
+            ),
+            (
+                format!("{}\n{}", member(1, "a"), member(2, "a")),
+                line(2, Problem::SameOperator("a".to_owned())),
+            ),
+            (
+                format!("epoch 1\n{}", member(1, "a")),
+                Err(ProposalError::NoShard),
+            ),
+            (
+                format!("shard 1\n{}", member(1, "a")),
+                Err(ProposalError::NoEpoch),
+            ),
+            ("shard 1\nepoch 1".to_owned(), Err(ProposalError::NoMembers)),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(Proposal::parse(&text), expected, "{text}");
+        }
+    }
+}

@@ -73,63 +73,142 @@ pub enum CharterError {
     OtherKeys(NodeId),
 }
 
-/// What is wrong with one line of a charter.
+/// What is wrong with one line of a charter or a
+/// [proposal](crate::proposal).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Problem {
-    /// A line that is not a shard's, a namespace's or a member's.
-    #[error(
-        "expected `shard <id>`, `namespace <id> <name>` or \
-         `member <id> <addr> <transport key> <consensus key> <operator>`"
-    )]
-    Unknown,
-    /// A shard, namespace or member line whose fields do not read.
+    /// A line the file does not take.
+    #[error("expected {0}")]
+    Unknown(Form),
+    /// A line whose fields do not read.
     #[error("cannot read it")]
     Unreadable,
     /// A second shard line.
-    #[error("a charter names one shard")]
+    #[error("the file names one shard")]
     SecondShard,
     /// A second namespace line.
     #[error("a charter names one namespace")]
     SecondNamespace,
+    /// A second epoch line.
+    #[error("a proposal names one epoch")]
+    SecondEpoch,
     /// A member named twice.
     #[error("{0} is a member already")]
     SameNode(NodeId),
     /// An operator that runs a member already.
     #[error("{0} runs a member already")]
     SameOperator(String),
+    /// A node that endorsed already.
+    #[error("{0} endorsed already")]
+    SameSigner(NodeId),
 }
 
-/// A member line's fields.
-struct Line {
-    node: NodeId,
-    peer: Peer,
-    consensus: VerifyingKey,
-    operator: String,
+/// A kind of file that names a BFT shard's committee, by the lines it
+/// takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Form {
+    /// A [`Charter`].
+    Charter,
+    /// A [proposal](crate::proposal::Proposal).
+    Proposal,
 }
 
-/// The lines read so far.
+impl std::fmt::Display for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Charter => {
+                "`shard <id>`, `namespace <id> <name>` or \
+                 `member <id> <addr> <transport key> <consensus key> <operator>`"
+            }
+            Self::Proposal => {
+                "`shard <id>`, `epoch <n>`, \
+                 `member <id> <addr> <transport key> <consensus key> <operator>` or \
+                 `endorsement <id> <signature>`"
+            }
+        })
+    }
+}
+
+/// Reads `text` one line at a time into `line`, which takes a line's
+/// words, past comments and blank lines. Returns the first problem, with
+/// the number of its line, from 1.
+pub(crate) fn read_lines(
+    text: &str,
+    mut line: impl FnMut(&[&str]) -> Result<(), Problem>,
+) -> Result<(), (usize, Problem)> {
+    text.lines().enumerate().try_for_each(|(index, text)| {
+        let content = text.split('#').next().unwrap_or_default();
+        let words: Vec<&str> = content.split_whitespace().collect();
+        if words.is_empty() {
+            return Ok(());
+        }
+        line(&words).map_err(|problem| (index.saturating_add(1), problem))
+    })
+}
+
+/// Takes the shard `id` names into `shard`, which a line named none in
+/// before.
+pub(crate) fn shard_line(shard: &mut Option<ShardId>, id: &str) -> Result<(), Problem> {
+    let id = id.parse().map_err(|_| Problem::Unreadable)?;
+    match shard.replace(ShardId::new(id)) {
+        Some(_) => Err(Problem::SecondShard),
+        None => Ok(()),
+    }
+}
+
+/// The members that `member` lines name, each run by its own operator.
+#[derive(Debug, Default)]
+pub(crate) struct Seats {
+    voters: BTreeMap<NodeId, VerifyingKey>,
+    peers: BTreeMap<NodeId, Peer>,
+    operators: BTreeSet<String>,
+}
+
+impl Seats {
+    /// Takes in the fields of a `member` line:
+    /// `<id> <addr> <transport key> <consensus key> <operator>`.
+    pub(crate) fn take(&mut self, fields: &[&str]) -> Result<(), Problem> {
+        let [id, at, transport, consensus, operator] = fields else {
+            return Err(Problem::Unreadable);
+        };
+        let (Some(node), Some(at), Some(transport), Some(consensus)) =
+            (node_id(id), addr(at), key(transport), key(consensus))
+        else {
+            return Err(Problem::Unreadable);
+        };
+        if self.peers.contains_key(&node) {
+            return Err(Problem::SameNode(node));
+        }
+        if !self.operators.insert((*operator).to_owned()) {
+            return Err(Problem::SameOperator((*operator).to_owned()));
+        }
+        drop(self.voters.insert(node, consensus));
+        drop(self.peers.insert(node, Peer::new(at, transport)));
+        Ok(())
+    }
+
+    /// The committee of the members, and where each is; `None` when no
+    /// line named one.
+    pub(crate) fn finish(self) -> Option<(Committee, BTreeMap<NodeId, Peer>)> {
+        Some((Committee::new(self.voters)?, self.peers))
+    }
+}
+
+/// The lines of a charter read so far.
 #[derive(Default)]
 struct Draft {
     shard: Option<ShardId>,
     namespace: Option<(NamespaceId, NamespaceName)>,
-    voters: BTreeMap<NodeId, VerifyingKey>,
-    peers: BTreeMap<NodeId, Peer>,
-    operators: BTreeSet<String>,
+    seats: Seats,
 }
 
 impl Draft {
     /// Takes in one line.
     fn line(&mut self, words: &[&str]) -> Result<(), Problem> {
         match words {
-            [] => Ok(()),
-            ["shard", id] => {
-                let id = id.parse().map_err(|_| Problem::Unreadable)?;
-                match self.shard.replace(ShardId::new(id)) {
-                    Some(_) => Err(Problem::SecondShard),
-                    None => Ok(()),
-                }
-            }
+            ["shard", id] => shard_line(&mut self.shard, id),
             ["namespace", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
@@ -138,45 +217,22 @@ impl Draft {
                     None => Ok(()),
                 }
             }
-            ["member", fields @ ..] => self.seat(member(fields).ok_or(Problem::Unreadable)?),
-            _ => Err(Problem::Unknown),
+            ["member", fields @ ..] => self.seats.take(fields),
+            _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
 
     /// The charter the lines make.
     fn finish(self) -> Result<Charter, CharterError> {
+        let shard = self.shard.ok_or(CharterError::NoShard)?;
+        let (committee, peers) = self.seats.finish().ok_or(CharterError::NoMembers)?;
         Ok(Charter {
-            shard: self.shard.ok_or(CharterError::NoShard)?,
+            shard,
             namespace: self.namespace,
-            committee: Committee::new(self.voters).ok_or(CharterError::NoMembers)?,
-            peers: self.peers,
+            committee,
+            peers,
         })
     }
-
-    fn seat(&mut self, seat: Line) -> Result<(), Problem> {
-        if self.peers.contains_key(&seat.node) {
-            return Err(Problem::SameNode(seat.node));
-        }
-        if !self.operators.insert(seat.operator.clone()) {
-            return Err(Problem::SameOperator(seat.operator));
-        }
-        drop(self.voters.insert(seat.node, seat.consensus));
-        drop(self.peers.insert(seat.node, seat.peer));
-        Ok(())
-    }
-}
-
-/// `<id> <addr> <transport key> <consensus key> <operator>`.
-fn member(fields: &[&str]) -> Option<Line> {
-    let [id, at, transport, consensus, operator] = fields else {
-        return None;
-    };
-    Some(Line {
-        node: node_id(id)?,
-        peer: Peer::new(addr(at)?, key(transport)?),
-        consensus: key(consensus)?,
-        operator: (*operator).to_owned(),
-    })
 }
 
 impl Charter {
@@ -187,14 +243,8 @@ impl Charter {
     /// When `text` is not a valid charter.
     pub fn parse(text: &str) -> Result<Self, CharterError> {
         let mut draft = Draft::default();
-        for (index, line) in text.lines().enumerate() {
-            let content = line.split('#').next().unwrap_or_default();
-            let words: Vec<&str> = content.split_whitespace().collect();
-            draft.line(&words).map_err(|problem| CharterError::Line {
-                line: index.saturating_add(1),
-                problem,
-            })?;
-        }
+        read_lines(text, |words| draft.line(words))
+            .map_err(|(line, problem)| CharterError::Line { line, problem })?;
         draft.finish()
     }
 
@@ -291,7 +341,7 @@ mod tests {
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Problem};
+    use super::{Charter, CharterError, Form, Problem};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -378,8 +428,14 @@ mod tests {
         let cases = [
             ("shard x".to_owned(), line(1, Problem::Unreadable)),
             ("shard 1\nshard 2".to_owned(), line(2, Problem::SecondShard)),
-            ("keeper 1".to_owned(), line(1, Problem::Unknown)),
-            ("namespace 7".to_owned(), line(1, Problem::Unknown)),
+            (
+                "keeper 1".to_owned(),
+                line(1, Problem::Unknown(Form::Charter)),
+            ),
+            (
+                "namespace 7".to_owned(),
+                line(1, Problem::Unknown(Form::Charter)),
+            ),
             (
                 "namespace x ledger".to_owned(),
                 line(1, Problem::Unreadable),

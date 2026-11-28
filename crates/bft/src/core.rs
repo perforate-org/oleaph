@@ -11,7 +11,7 @@ use oleaph_crypto::{Signature, SigningKey};
 
 use crate::block::{Block, Order, Proposal, prune};
 use crate::checkpoint::{Boundary, Checkpoint, CheckpointCertificate, Share, Succession, Tally};
-use crate::committee::{ChangeCertificate, Committee, Domain};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::step::Recovered;
@@ -445,6 +445,35 @@ impl Core {
     /// As [`ChangeCertificate::verify`], for the committee of its epoch.
     pub fn admits(&self, change: &ChangeCertificate) -> Result<(), Rejection> {
         change.verify(&self.config.committee, self.config.domain, self.epoch())
+    }
+
+    /// This replica's consent to `change`, which ends the epoch it
+    /// decides in.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::OtherEpoch`] when the change starts another epoch than
+    /// the next, [`Rejection::Ended`] when the committee decided a change
+    /// already, and [`Rejection::Stranger`] when this replica is not a
+    /// member of the committee.
+    pub fn endorse(&self, change: &Change) -> Result<Endorsement, Rejection> {
+        let epoch = self.epoch();
+        if epoch.next() != Some(change.epoch()) {
+            return Err(Rejection::OtherEpoch(change.epoch(), epoch));
+        }
+        if self.ending.is_some() {
+            return Err(Rejection::Ended(epoch));
+        }
+        let node = self.node();
+        if self.config.committee.key(node).is_none() {
+            return Err(Rejection::Stranger(node));
+        }
+        Ok(Endorsement::sign(
+            &self.config.key,
+            self.config.domain,
+            node,
+            change,
+        ))
     }
 
     /// Checks that the committee made `change`, a change it decided: the

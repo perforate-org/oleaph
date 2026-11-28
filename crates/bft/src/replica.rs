@@ -27,10 +27,10 @@ use crate::block::{Block, Order};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
-use crate::committee::ChangeCertificate;
-use crate::committee::Committee;
+use crate::committee::{Change, ChangeCertificate, Committee, Endorsement};
 use crate::core::{Core, Event, Following};
 use crate::message::Message;
+use crate::rejection::Rejection;
 use crate::step::{Act, Record, Timer, To};
 use crate::view::Epoch;
 use crate::view::View;
@@ -595,6 +595,16 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn checkpoint(&self) -> Option<CheckpointCertificate> {
         self.inner.lock().certified.clone()
+    }
+
+    /// This replica's consent to `change`, which ends the epoch it
+    /// decides in: one of the endorsements a [`ChangeCertificate`] needs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::endorse`].
+    pub fn endorse(&self, change: &Change) -> Result<Endorsement, Rejection> {
+        self.inner.lock().core.endorse(change)
     }
 
     /// Submits `change`, which ends the epoch, and waits until a decided
