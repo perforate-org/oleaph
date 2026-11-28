@@ -322,6 +322,26 @@ mod tests {
     }
 
     #[test]
+    fn clipping_at_the_end_excludes_it() {
+        let span = span(b"b", Some(b"m"));
+        assert_eq!(
+            span.clip(Included(b"b"), Included(b"m")),
+            (Included(&b"b"[..]), Excluded(&b"m"[..])),
+            "the end itself"
+        );
+        assert_eq!(
+            span.clip(Included(b"b"), Included(b"l")),
+            (Included(&b"b"[..]), Included(&b"l"[..])),
+            "before the end"
+        );
+        assert_eq!(
+            span.clip(Included(b"b"), Excluded(b"m")),
+            (Included(&b"b"[..]), Excluded(&b"m"[..])),
+            "up to the end"
+        );
+    }
+
+    #[test]
     fn bad_encodings_are_rejected() {
         let mut out = Vec::new();
         span(b"a", Some(b"b")).encode(&mut out).unwrap();

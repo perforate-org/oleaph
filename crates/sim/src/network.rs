@@ -272,3 +272,24 @@ fn nanos(duration: Duration) -> u64 {
 fn lost(why: &str) -> Failure {
     Failure::Unreachable(io::Error::other(why.to_owned()))
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_raft::NodeId;
+
+    use super::{Faults, Network};
+
+    #[test]
+    fn healing_restores_every_cut_link() {
+        let network = Network::new(1, Faults::default());
+        let [one, two, three] = [1, 2, 3].map(NodeId::new);
+        network.isolate(one, [two, three]);
+        assert!(network.is_cut(one, two), "out");
+        assert!(network.is_cut(three, one), "in");
+        assert!(!network.is_cut(two, three), "others");
+        network.heal();
+        for (from, to) in [(one, two), (two, one), (one, three), (three, one)] {
+            assert!(!network.is_cut(from, to), "{from} to {to}");
+        }
+    }
+}
