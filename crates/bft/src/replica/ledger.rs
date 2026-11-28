@@ -399,6 +399,28 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_starts_from_the_kept_state() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let _first = ledger.apply(&first);
+        let snapshot = ledger.snapshot().unwrap();
+        let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
+        let mut recovered = Recovered::default();
+        recovered.note(Record::Checkpoint(certificate));
+        recovered.rest_on(encoded(&ledger.state, &ledger.receipts));
+        assert_eq!(
+            Ledger::replay(ShardState::default(), &recovered).unwrap(),
+            ledger,
+            "its state, receipts, height and last block"
+        );
+        recovered.rest_on(b"garbage".to_vec());
+        assert!(
+            Ledger::replay(ShardState::default(), &recovered).is_err(),
+            "undecodable"
+        );
+    }
+
+    #[test]
     fn a_checkpoint_falls_every_interval() {
         let every = Interval::new(std::num::NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
