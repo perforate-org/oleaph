@@ -1190,16 +1190,18 @@ impl Cluster {
     }
 
     fn next_up(&self, after: NodeId) -> Option<NodeId> {
-        self.up
-            .keys()
-            .find(|id| **id > after)
-            .or_else(|| self.up.keys().next())
-            .copied()
+        next(self.up.keys().copied(), after)
     }
 
     fn dir(&self, id: NodeId) -> PathBuf {
         self.root.path().join(id.to_string())
     }
+}
+
+/// The node of `nodes`, in ascending order, that follows `after`, going
+/// round to the first past the last.
+fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<NodeId> {
+    nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
 }
 
 /// The member `id`, with a secret derived from its id.
@@ -1262,4 +1264,34 @@ impl Shards for Cluster {
 fn now() -> Deadline {
     let elapsed = SimInstant::now().elapsed_since_start();
     Deadline::new(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_raft::{Error, NodeId};
+
+    use super::{Redirect as _, next};
+
+    #[test]
+    fn a_retry_goes_round_the_nodes_that_are_up() {
+        let nodes = [1, 2, 4].map(NodeId::new);
+        let after = |node| next(nodes.iter().copied(), NodeId::new(node)).map(NodeId::get);
+        assert_eq!(after(1), Some(2), "the next");
+        assert_eq!(after(2), Some(4), "past one that is down");
+        assert_eq!(after(4), Some(1), "round to the first");
+        assert_eq!(after(3), Some(4), "after one that is down");
+        assert_eq!(next([].into_iter(), NodeId::new(1)), None, "none up");
+    }
+
+    #[test]
+    fn only_a_refusal_that_names_the_leader_redirects() {
+        let leader = NodeId::new(3);
+        let named = Error::NotLeader {
+            leader: Some(leader),
+        };
+        assert_eq!(named.leader(), Some(leader), "named");
+        let unnamed = Error::NotLeader { leader: None };
+        assert_eq!(unnamed.leader(), None, "unnamed");
+        assert_eq!(Error::Locked.leader(), None, "another error");
+    }
 }
