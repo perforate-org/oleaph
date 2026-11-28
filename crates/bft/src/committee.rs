@@ -296,10 +296,23 @@ impl Endorsement {
         }
     }
 
+    /// `signature`, which `signer` claims as its own: a certificate that
+    /// holds it checks the claim.
+    #[must_use]
+    pub const fn new(signer: NodeId, signature: Signature) -> Self {
+        Self { signer, signature }
+    }
+
     /// Who signed it.
     #[must_use]
     pub const fn signer(&self) -> NodeId {
         self.signer
+    }
+
+    /// The signature.
+    #[must_use]
+    pub const fn signature(&self) -> &Signature {
+        &self.signature
     }
 }
 

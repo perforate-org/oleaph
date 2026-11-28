@@ -160,10 +160,7 @@ impl fmt::Debug for VerifyingKey {
 
 impl fmt::Display for VerifyingKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:", self.algorithm())?;
-        self.as_bytes()
-            .iter()
-            .try_for_each(|byte| write!(f, "{byte:02x}"))
+        write_tagged(f, self.algorithm(), self.as_bytes())
     }
 }
 
@@ -172,11 +169,32 @@ impl FromStr for VerifyingKey {
 
     /// Reads the text form that `Display` writes.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (name, hex) = text.split_once(':').ok_or(InvalidKey::Algorithm)?;
-        let algorithm = Algorithm::named(name).ok_or(InvalidKey::Algorithm)?;
-        let bytes = from_hex(hex).ok_or(InvalidKey::Hex)?;
+        let (algorithm, bytes) = read_tagged(text).map_err(|untagged| match untagged {
+            Untagged::Algorithm => InvalidKey::Algorithm,
+            Untagged::Hex => InvalidKey::Hex,
+        })?;
         Self::from_parts(algorithm, &bytes).ok_or(InvalidKey::Key(algorithm))
     }
+}
+
+/// Writes the text form of keys and signatures: `<algorithm>:<hex>`.
+fn write_tagged(f: &mut fmt::Formatter<'_>, algorithm: Algorithm, bytes: &[u8]) -> fmt::Result {
+    write!(f, "{algorithm}:")?;
+    bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+}
+
+/// Why text is not `<algorithm>:<hex>`.
+enum Untagged {
+    Algorithm,
+    Hex,
+}
+
+/// Reads what [`write_tagged`] writes.
+fn read_tagged(text: &str) -> Result<(Algorithm, Vec<u8>), Untagged> {
+    let (name, hex) = text.split_once(':').ok_or(Untagged::Algorithm)?;
+    let algorithm = Algorithm::named(name).ok_or(Untagged::Algorithm)?;
+    let bytes = from_hex(hex).ok_or(Untagged::Hex)?;
+    Ok((algorithm, bytes))
 }
 
 /// Lowercase or uppercase hex, two digits per byte.
@@ -239,11 +257,46 @@ impl Signature {
     }
 }
 
+impl fmt::Display for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_tagged(f, self.algorithm, &self.bytes)
+    }
+}
+
+impl FromStr for Signature {
+    type Err = InvalidSignature;
+
+    /// Reads the text form that `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (algorithm, bytes) = read_tagged(text).map_err(|untagged| match untagged {
+            Untagged::Algorithm => InvalidSignature::Algorithm,
+            Untagged::Hex => InvalidSignature::Hex,
+        })?;
+        Self::from_parts(algorithm, &bytes).ok_or(InvalidSignature::Length(algorithm))
+    }
+}
+
+/// Why text is not a signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidSignature {
+    /// It does not start with the name of an algorithm this build knows,
+    /// followed by a colon.
+    #[error("not `<algorithm>:<hex>` with a known algorithm")]
+    Algorithm,
+    /// The signature is not an even number of hex digits.
+    #[error("the signature is not hex")]
+    Hex,
+    /// The bytes are not as long as the algorithm's signatures.
+    #[error("not as long as a {0} signature")]
+    Length(Algorithm),
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
-    use super::{InvalidKey, Signature, SigningKey, VerifyingKey};
+    use super::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
     use crate::Algorithm;
 
     fn key(seed: u8) -> SigningKey {
@@ -330,7 +383,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_signature_reads_back_from_its_text() {
+        let signature = key(1).sign(b"message");
+        let text = signature.to_string();
+        assert_eq!(text.len(), 8 + 128, "hex");
+        assert_eq!(text.parse::<Signature>(), Ok(signature), "parses");
+        let hex = text.trim_start_matches("ed25519:");
+        assert_eq!(
+            hex.parse::<Signature>(),
+            Err(InvalidSignature::Algorithm),
+            "untagged"
+        );
+        assert_eq!(
+            "ed25519:zz".parse::<Signature>(),
+            Err(InvalidSignature::Hex),
+            "not hex"
+        );
+        assert_eq!(
+            format!("ed25519:{hex}00").parse::<Signature>(),
+            Err(InvalidSignature::Length(Algorithm::Ed25519)),
+            "too long"
+        );
+    }
+
     proptest! {
+        #[test]
+        fn signatures_round_trip(seed in any::<[u8; 32]>(), message in any::<Vec<u8>>()) {
+            let signature = SigningKey::from_seed(Algorithm::Ed25519, seed).sign(&message);
+            prop_assert_eq!(signature.to_string().parse::<Signature>(), Ok(signature));
+        }
+
         #[test]
         fn public_keys_round_trip(seed in any::<[u8; 32]>()) {
             let public = SigningKey::from_seed(Algorithm::Ed25519, seed).verifying_key();

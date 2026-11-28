@@ -153,12 +153,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # Every mutant runs the whole workspace's tests, the simulations
-    # among them, so the mutants are spread over eight runners: on four,
-    # a run of all of them on main took over two hours.
+    # among them, so the mutants are spread over ten runners: on four,
+    # a run of all of them on main took over two hours. Round robin, so
+    # that the slow crates' mutants do not all land on the last runners:
+    # in consecutive slices of eight, two of them ran past two hours.
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -174,10 +176,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git diff "origin/${{ github.base_ref }}.." > pr.diff
-          cargo mutants --workspace --no-shuffle --in-diff pr.diff --timeout 300 -j 2 --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          cargo mutants --workspace --no-shuffle --in-diff pr.diff --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: All mutants (main)
         if: github.event_name != 'pull_request'
-        run: cargo mutants --workspace --no-shuffle --timeout 300 -j 2 --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo mutants --workspace --no-shuffle --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

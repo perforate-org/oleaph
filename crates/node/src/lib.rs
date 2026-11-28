@@ -14,6 +14,7 @@ pub mod charter;
 pub mod console;
 pub mod metrics;
 pub mod namespace;
+pub mod proposal;
 pub mod report;
 pub mod secret;
 pub mod session;
@@ -34,7 +35,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use crate::args::{Settings, Start};
 use crate::charter::{Charter, CharterError};
-use crate::console::{Reply, execute};
+use crate::console::{Committees, Reply, execute};
 use crate::namespace::Uncreated;
 
 /// Why a node stopped.
@@ -94,7 +95,13 @@ pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
 /// When the node cannot start, or the console fails.
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let (secret, _) = secret::load_or_create(settings.dir())?;
-    let (store, quic, _server, mut unrecorded) = open(&settings, secret).await?;
+    let Opened {
+        store,
+        quic,
+        server: _server,
+        committees,
+        mut unrecorded,
+    } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
     out.write_all(b"ready; type a command, or anything else for help\n")
@@ -141,7 +148,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         let Some(line) = line else {
             break;
         };
-        match execute(&store, &quic, &line).await {
+        match execute(&store, &committees, &quic, &line).await {
             Reply::Show(text) => {
                 out.write_all(text.as_bytes()).await?;
                 out.write_all(b"\n").await?;
@@ -178,9 +185,17 @@ async fn record(
     Ok(left)
 }
 
-/// The node's store, its transport, its server, and the namespaces its
-/// charters make, which the meta shard is yet to record.
-type Opened = (Store, Quic, Server, Vec<Chartered>);
+/// A node that opened.
+struct Opened {
+    store: Store,
+    quic: Quic,
+    server: Server,
+    /// Its replicas of BFT shards.
+    committees: Committees,
+    /// The namespaces its charters make, which the meta shard is yet to
+    /// record.
+    unrecorded: Vec<Chartered>,
+}
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
     let member = Member::new(settings.id(), secret);
@@ -191,7 +206,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         .collect();
     let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap)?
         .with_clients(settings.clients().to_vec());
-    let mut bft = BTreeMap::new();
+    let mut bft = Committees::new();
     let mut chartered = Vec::new();
     for path in settings.charters() {
         let (shard, replica, namespace) =
@@ -199,7 +214,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         drop(bft.insert(shard, replica));
         chartered.extend(namespace);
     }
-    let endpoint = endpoint.with_bft(bft);
+    let endpoint = endpoint.with_bft(bft.clone());
     let me = member.peer(endpoint.local_addr()?);
     let config = Arc::new(oleaph_raft::openraft::Config::default().validate()?);
     if let Start::Restore(from) = settings.start() {
@@ -223,7 +238,13 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         }
         Start::Wait | Start::Restore(_) => {}
     }
-    Ok((store, quic, server, chartered))
+    Ok(Opened {
+        store,
+        quic,
+        server,
+        committees: bft,
+        unrecorded: chartered,
+    })
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`

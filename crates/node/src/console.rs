@@ -23,28 +23,39 @@
 //! add <id> <addr> <key>    add a learner to every shard
 //! promote <id>             make a learner that caught up a voter in every shard
 //! remove <id>              take a node out of every shard
+//! committees               the epoch and committee of each BFT shard this node holds a replica of
+//! endorse <proposal>       sign the committee change the file proposes; prints a line to add to it
+//! change <proposal>        submit the change with the endorsements the file holds
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
 //! quit
 //! ```
+//!
+//! See [`crate::proposal`] for how a BFT shard's committee
+//! changes.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::sweep::EVERY), and every node splits the shards
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::split::EVERY).
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_meta::{Assurance, Meta, Mixing, NamespaceName};
-use oleaph_net::{Quic, Replica, Store};
+use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::WriteBatch;
 
 use crate::args::{addr, key, node_id};
+use crate::proposal::Proposal;
 use crate::{namespace, report};
+
+/// This node's replicas of BFT shards, by shard.
+pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
 
 /// A key the console names: the key, and the namespace it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +118,13 @@ pub enum Command {
     Promote(NodeId),
     /// Removes a node.
     Remove(NodeId),
+    /// Shows the epoch and committee of each BFT shard.
+    Committees,
+    /// Endorses the committee change a proposal file names.
+    Endorse(PathBuf),
+    /// Submits the committee change a proposal file names, with its
+    /// endorsements.
+    Change(PathBuf),
     /// Forgets old decisions on transactions across shards.
     Collect,
     /// Backs up every shard the node holds to a new directory.
@@ -128,7 +146,8 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
-                    | remove <id> | collect | backup <dir> | quit";
+                    | remove <id> | committees | endorse <proposal> | change <proposal> \
+                    | collect | backup <dir> | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -154,6 +173,9 @@ impl Command {
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
             ["promote", id] => Self::Promote(node_id(id)?),
             ["remove", id] => Self::Remove(node_id(id)?),
+            ["committees"] => Self::Committees,
+            ["endorse", file] => Self::Endorse(PathBuf::from(file)),
+            ["change", file] => Self::Change(PathBuf::from(file)),
             ["collect"] => Self::Collect,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["quit"] => Self::Quit,
@@ -163,8 +185,9 @@ impl Command {
     }
 }
 
-/// Runs one line against `store`, asking other nodes through `ask`.
-pub async fn execute(store: &Store, ask: &Quic, line: &str) -> Reply {
+/// Runs one line against `store` and `committees`, asking other nodes
+/// through `ask`.
+pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &str) -> Reply {
     let Some(command) = Command::parse(line) else {
         return Reply::Show(HELP.to_owned());
     };
@@ -217,6 +240,15 @@ pub async fn execute(store: &Store, ask: &Quic, line: &str) -> Reply {
             }
             everywhere(outcomes)
         }
+        Command::Committees => committees
+            .iter()
+            .map(|(shard, replica)| {
+                format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Command::Endorse(file) => endorse(committees, &file),
+        Command::Change(file) => change(committees, &file).await,
         Command::Collect => match crate::sweep::collect(store, ask).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
@@ -232,6 +264,44 @@ pub async fn execute(store: &Store, ask: &Quic, line: &str) -> Reply {
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// The proposal in `file`, and this node's replica of its shard.
+fn proposed(committees: &Committees, file: &Path) -> Result<(Proposal, Arc<BftReplica>), String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|error| format!("error: {}: {error}", file.display()))?;
+    let proposal =
+        Proposal::parse(&text).map_err(|error| format!("error: {}: {error}", file.display()))?;
+    let replica = committees
+        .get(&proposal.shard())
+        .ok_or_else(|| format!("error: no replica of {} here", proposal.shard()))?;
+    Ok((proposal, Arc::clone(replica)))
+}
+
+/// This node's endorsement of the change proposed in `file`, as the line
+/// to add to it.
+fn endorse(committees: &Committees, file: &Path) -> String {
+    match proposed(committees, file) {
+        Ok((proposal, replica)) => proposal
+            .endorse(&replica)
+            .unwrap_or_else(|rejection| format!("error: {rejection}")),
+        Err(error) => error,
+    }
+}
+
+/// Submits the change proposed in `file`, and waits until the committee
+/// decides it.
+async fn change(committees: &Committees, file: &Path) -> String {
+    match proposed(committees, file) {
+        Ok((proposal, replica)) => {
+            let shard = proposal.shard();
+            match replica.change(proposal.certificate()).await {
+                Ok(epoch) => format!("ok: {shard} goes on in {epoch}"),
+                Err(error) => format!("error: {error}"),
+            }
+        }
+        Err(error) => error,
+    }
 }
 
 /// The replicas of `store` that hold a state, by shard.
@@ -474,6 +544,11 @@ mod tests {
             ),
             ("promote 4", Some(Command::Promote(NodeId::new(4)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
+            ("committees", Some(Command::Committees)),
+            ("endorse p", Some(Command::Endorse("p".into()))),
+            ("change p", Some(Command::Change("p".into()))),
+            ("endorse", None),
+            ("change p q", None),
             ("quit", Some(Command::Quit)),
             ("backup b", Some(Command::Backup("b".into()))),
             ("backup", None),

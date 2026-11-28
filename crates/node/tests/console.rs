@@ -572,6 +572,58 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
 }
 
 #[test]
+fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let member = format!("member 1 127.0.0.1:1 {transport} {consensus} alice\n");
+    let charter = dir.path().join("charter");
+    std::fs::write(&charter, format!("shard 40\n{member}")).unwrap();
+    let charter = charter.to_str().unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
+    let mut console = Console::start(&args, dir.path());
+    let committee = console.ask("committees", 2);
+    assert!(
+        committee.starts_with("s40 epoch 0\nvoter 1 127.0.0.1:1"),
+        "{committee}"
+    );
+
+    let file = dir.path().join("proposal");
+    let proposal = format!("# the same member, in the next epoch\nshard 40\nepoch 1\n{member}");
+    std::fs::write(&file, &proposal).unwrap();
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        console.ask(&format!("change {file}"), 1),
+        "error: 0 signatures where 1 are needed",
+        "unendorsed"
+    );
+    let endorsement = console.ask(&format!("endorse {file}"), 1);
+    assert!(
+        endorsement.starts_with("endorsement 1 ed25519:"),
+        "{endorsement}"
+    );
+    std::fs::write(file, format!("{proposal}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("change {file}"), 1),
+        "ok: s40 goes on in epoch 1",
+        "made"
+    );
+    let _committee = ask_until(&mut console, "committees", 2, "s40 epoch 1\nvoter 1");
+    assert_eq!(
+        console.ask(&format!("endorse {file}"), 1),
+        "error: a change to epoch 1 from epoch 1",
+        "made already"
+    );
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::write(&elsewhere, proposal.replace("shard 40", "shard 41")).unwrap();
+    assert_eq!(
+        console.ask(&format!("endorse {}", elsewhere.display()), 1),
+        "error: no replica of s41 here",
+        "another shard"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
