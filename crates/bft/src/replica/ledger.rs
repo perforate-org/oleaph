@@ -2,12 +2,14 @@
 
 use std::io;
 
-use oleaph_codec::Reader;
+use oleaph_codec::DecodeError;
 
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{Encoded, KvState, Version};
 
-use super::states::Snapshot;
+use super::receipts::{Admission, Lookup, Receipt, Receipts};
+use super::states::{Snapshot, decode};
+use crate::block::Ingress;
 use crate::block::{Block, Order};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
 use crate::rejection::Rejection;
@@ -35,14 +37,21 @@ pub enum Settled {
     /// A committee change the committee did not make, for the reason
     /// given: it changes nothing.
     Refused(Rejection),
+    /// A command whose expiry passed, or lies more than
+    /// [`WINDOW`](crate::WINDOW) blocks ahead: it changes nothing.
+    Untimely,
+    /// A command that applied before, as this receipt says: it changes
+    /// nothing again.
+    Repeated(Receipt),
 }
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order, one version each.
 ///
 /// Every honest replica decides the same blocks in the same order, so
-/// every one holds the same state at the same version. A command is a
-/// [`oleaph_storage::Command`] as it encodes; splitting a shard that BFT
+/// every one holds the same state at the same version. A command is an
+/// [`Ingress`] of a [`oleaph_storage::Command`] as it encodes, and applies
+/// once, however often blocks hold it; splitting a shard that BFT
 /// replicates comes later.
 ///
 /// Every [`Interval`] of blocks, it names the state it holds by a
@@ -50,6 +59,8 @@ pub enum Settled {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
     state: ShardState,
+    /// What became of the ingress that applied lately.
+    receipts: Receipts,
     /// How many blocks it applied.
     height: Height,
     /// The last of them, and its view.
@@ -64,6 +75,7 @@ impl Ledger {
     pub const fn new(state: ShardState) -> Self {
         Self {
             state,
+            receipts: Receipts::new(),
             height: Height::ZERO,
             last: (BlockId::GENESIS, View::GENESIS),
             interval: Interval::DEFAULT,
@@ -76,21 +88,30 @@ impl Ledger {
         Self { interval, ..self }
     }
 
-    /// The state that `recovered` kept at its checkpoint, or else `state`,
+    /// The state that `recovered` kept at its checkpoint, or else `genesis`,
     /// the state before any block was decided, with the blocks that
     /// `recovered` decided past it applied again.
-    #[must_use]
-    pub fn replay(state: ShardState, recovered: &Recovered) -> Self {
-        let (state, height, last) = recovered.start(state);
-        let mut ledger = Self {
-            height,
-            last,
-            ..Self::new(state)
+    ///
+    /// # Errors
+    ///
+    /// When the kept state does not decode.
+    pub fn replay(genesis: ShardState, recovered: &Recovered) -> io::Result<Self> {
+        let mut ledger = match recovered.start() {
+            Some((encoded, height, last)) => {
+                let (state, receipts) = decode(encoded).map_err(undecodable)?;
+                Self {
+                    receipts,
+                    height,
+                    last,
+                    ..Self::new(state)
+                }
+            }
+            None => Self::new(genesis),
         };
         for block in recovered.decided() {
             let _settled = ledger.apply(block);
         }
-        ledger
+        Ok(ledger)
     }
 
     /// Applies the commands of `block`, the block decided after the last
@@ -98,6 +119,7 @@ impl Ledger {
     pub fn apply(&mut self, block: &Block) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.last = (block.id(), block.view());
+        self.receipts.forget(self.height);
         block
             .commands()
             .iter()
@@ -123,7 +145,7 @@ impl Ledger {
     ///
     /// As [`Ledger::checkpoint`].
     pub(crate) fn snapshot(&self) -> io::Result<Snapshot> {
-        Snapshot::take(self.height, self.last, &self.state)
+        Snapshot::take(self.height, self.last, (&self.state, &self.receipts))
     }
 
     /// Starts again from `encoded`, the state that `certificate`
@@ -145,14 +167,13 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let mut reader = Reader::new(encoded);
-        let state = ShardState::decode(&mut reader)
-            .and_then(|state| reader.finish().map(|()| state))
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let (state, receipts) =
+            decode(encoded).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
-        let snapshot = Snapshot::take(height, last, &state)?;
+        let snapshot = Snapshot::take(height, last, (&state, &receipts))?;
         self.state = state;
+        self.receipts = receipts;
         self.height = height;
         self.last = last;
         Ok(snapshot)
@@ -164,21 +185,37 @@ impl Ledger {
         self.height
     }
 
+    /// What became of `ingress`, as of the last decided block.
+    #[must_use]
+    pub fn lookup(&self, ingress: &Ingress) -> Lookup {
+        self.receipts
+            .lookup(ingress.id(), ingress.expiry(), self.height)
+    }
+
     /// What becomes of `command`. A change it takes as made: only the
     /// core knows whether the committee made it.
     fn settle(&mut self, command: &[u8]) -> Settled {
-        let command = match Order::decode(command) {
-            Ok(Order::Command(command)) => command,
+        let ingress = match Order::decode(command) {
+            Ok(Order::Command(ingress)) => ingress,
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Err(_) => return Settled::Garbled,
         };
-        let Ok(encoded) = Encoded::decode(command) else {
+        let (id, expiry) = (ingress.id(), ingress.expiry());
+        match self.receipts.admit(id, expiry, self.height) {
+            Admission::Fresh => {}
+            Admission::Untimely => return Settled::Untimely,
+            Admission::Seen(receipt) => return Settled::Repeated(receipt),
+        }
+        let Ok(encoded) = Encoded::decode(ingress.into_command()) else {
+            self.receipts.keep(id, expiry, Receipt::Unapplied);
             return Settled::Garbled;
         };
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Settled::Exhausted;
         };
-        Settled::Applied(self.state.apply(Version::new(next), encoded.into_command()))
+        let applied = self.state.apply(Version::new(next), encoded.into_command());
+        self.receipts.keep(id, expiry, Receipt::of(&applied));
+        Settled::Applied(applied)
     }
 
     /// The shard it holds the state of.
@@ -194,6 +231,10 @@ impl Ledger {
     }
 }
 
+fn undecodable(error: DecodeError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_shard::{Applied, ShardState};
@@ -201,8 +242,10 @@ mod tests {
 
     use std::collections::BTreeMap;
 
+    use super::super::receipts::{Lookup, Receipt, Receipts, WINDOW};
     use super::{Ledger, Settled};
     use crate::block::{Block, Order};
+    use crate::block::{Ingress, Nonce};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
     use crate::fixture::change_to;
@@ -211,9 +254,22 @@ mod tests {
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 
+    fn encoded(state: &ShardState, receipts: &Receipts) -> Vec<u8> {
+        let mut out = Vec::new();
+        state.encode(&mut out).unwrap();
+        receipts.encode(&mut out).unwrap();
+        out
+    }
+
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
-        Order::Command(command.unwrap().payload().to_vec()).encode()
+        let command = command.unwrap().payload().to_vec();
+        Order::Command(Ingress::new(
+            Height::new(WINDOW),
+            Nonce::new([0; 16]),
+            command,
+        ))
+        .encode()
     }
 
     #[test]
@@ -242,6 +298,77 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_ingress_applies_once_and_a_late_one_not_at_all() {
+        let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
+        let bytes = command.unwrap().payload().to_vec();
+        let ingress =
+            |expiry| Ingress::new(Height::new(expiry), Nonce::new([1; 16]), bytes.clone());
+        let order = |submitted: &Ingress| Order::Command(submitted.clone()).encode();
+        let twice = ingress(2);
+        let first = Block::new(
+            View::new(1),
+            Justify::Genesis,
+            vec![order(&twice), order(&twice), order(&ingress(0))],
+        );
+        let mut ledger = Ledger::new(ShardState::default());
+        assert_eq!(ledger.lookup(&twice), Lookup::Pending, "not yet");
+        let committed = Outcome::Committed(Version::new(1));
+        assert_eq!(
+            ledger.apply(&first),
+            vec![
+                Settled::Applied(Applied::Data(committed.clone())),
+                Settled::Repeated(Receipt::Data(committed.clone())),
+                Settled::Untimely,
+            ],
+            "once, and not past its expiry"
+        );
+        let later = Block::new(View::new(2), Justify::Genesis, vec![order(&twice)]);
+        assert_eq!(
+            ledger.apply(&later),
+            vec![Settled::Repeated(Receipt::Data(committed.clone()))],
+            "nor in a later block"
+        );
+        assert_eq!(ledger.kv().version(), Version::new(1), "one version");
+        assert_eq!(
+            ledger.lookup(&twice),
+            Lookup::Settled(Receipt::Data(committed)),
+            "its receipt"
+        );
+        assert_eq!(ledger.lookup(&ingress(1)), Lookup::Expired, "never");
+        let garbled = Ingress::new(Height::new(9), Nonce::new([2; 16]), b"junk".to_vec());
+        let third = Block::new(View::new(3), Justify::Genesis, vec![order(&garbled)]);
+        assert_eq!(ledger.apply(&third), vec![Settled::Garbled], "garbled");
+        assert_eq!(
+            ledger.lookup(&garbled),
+            Lookup::Settled(Receipt::Unapplied),
+            "garbled once"
+        );
+    }
+
+    #[test]
+    fn receipts_survive_a_restart() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let _first = ledger.apply(&first);
+        let snapshot = ledger.snapshot().unwrap();
+        let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
+        let mut fresh = Ledger::new(ShardState::default());
+        let _restarted = fresh.restart(&certificate, &encoded(&ledger.state, &ledger.receipts));
+        assert_eq!(fresh, ledger, "the same receipts");
+        assert_eq!(
+            fresh.apply(&Block::new(
+                View::new(2),
+                Justify::Genesis,
+                vec![put("a", "1")]
+            )),
+            vec![Settled::Repeated(Receipt::Data(Outcome::Committed(
+                Version::new(1)
+            )))],
+            "still applied once"
+        );
+    }
+
+    #[test]
     fn a_change_takes_no_version() {
         let change = Order::Change(change_to(1, &[1, 2, 3])).encode();
         let block = Block::new(View::new(1), Justify::Genesis, vec![change, put("a", "1")]);
@@ -265,7 +392,7 @@ mod tests {
         let mut ledger = Ledger::new(ShardState::default());
         let _settled = ledger.apply(&first);
         assert_eq!(
-            Ledger::replay(ShardState::default(), &recovered),
+            Ledger::replay(ShardState::default(), &recovered).unwrap(),
             ledger,
             "the same state"
         );
@@ -288,7 +415,7 @@ mod tests {
         assert_eq!(checkpoint.block(), second.id(), "after the second");
         assert_eq!(
             checkpoint.root(),
-            Manifest::of(&ledger.state).unwrap().root(),
+            Manifest::over(&encoded(&ledger.state, &ledger.receipts)).root(),
             "of the state"
         );
     }
@@ -300,8 +427,7 @@ mod tests {
             Version::new(1),
             Command::Kv(WriteBatch::new().put("t", "1")),
         );
-        let mut encoded = Vec::new();
-        theirs.encode(&mut encoded).unwrap();
+        let encoded = encoded(&theirs, &Receipts::default());
         let at = |height| {
             let checkpoint = Checkpoint::new(
                 Height::new(height),

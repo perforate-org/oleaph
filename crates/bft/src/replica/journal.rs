@@ -221,7 +221,9 @@ mod tests {
     use oleaph_wal::Options;
     use proptest::prelude::*;
 
+    use super::super::receipts::Receipts;
     use super::super::states::Snapshot;
+    use super::super::states::decode;
     use super::Journal;
     use crate::block::Block;
     use crate::checkpoint::Height;
@@ -241,7 +243,7 @@ mod tests {
                 Snapshot::take(
                     Height::new(1),
                     (block.id(), block.view()),
-                    &ShardState::default(),
+                    (&ShardState::default(), &Receipts::default()),
                 )
                 .unwrap()
                 .checkpoint()
@@ -283,7 +285,7 @@ mod tests {
         let snapshot = Snapshot::take(
             Height::new(1),
             (block.id(), block.view()),
-            &ShardState::default(),
+            (&ShardState::default(), &Receipts::default()),
         )
         .unwrap();
         let base = certify(snapshot.checkpoint().to_owned());
@@ -343,12 +345,16 @@ mod tests {
         let older = Snapshot::take(
             Height::new(1),
             (first.id(), first.view()),
-            &ShardState::default(),
+            (&ShardState::default(), &Receipts::default()),
         )
         .unwrap();
         let _older = journal.keep(&older).unwrap();
-        let snapshot =
-            Snapshot::take(Height::new(2), (second.id(), second.view()), &state).unwrap();
+        let snapshot = Snapshot::take(
+            Height::new(2),
+            (second.id(), second.view()),
+            (&state, &Receipts::default()),
+        )
+        .unwrap();
         let certificate = certify(journal.keep(&snapshot).unwrap());
         let before = segments(dir.path());
         let live = [
@@ -371,8 +377,8 @@ mod tests {
         let (_journal, recovered) = Journal::open(dir.path(), options.clone()).unwrap();
         assert_eq!(recovered.checkpoint(), Some(&certificate), "the checkpoint");
         assert!(recovered.decided().is_empty(), "nothing decided past it");
-        let (start, height, block) = recovered.start(ShardState::default());
-        assert_eq!(start, state, "its state");
+        let (start, height, block) = recovered.start().unwrap();
+        assert_eq!(decode(start), Ok((state, Receipts::default())), "its state");
         assert_eq!(
             (height, block),
             (Height::new(2), (second.id(), second.view())),

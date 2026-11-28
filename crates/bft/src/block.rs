@@ -1,12 +1,15 @@
 //! Blocks of commands, and a leader's proposal of one.
 
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Signature, SigningKey};
 
+use crate::checkpoint::Height;
 use crate::committee::{ChangeCertificate, Committee, Domain};
 use crate::rejection::Rejection;
 use crate::timeout::TimeoutCertificate;
@@ -104,14 +107,14 @@ impl Block {
 /// What one command of a block asks: a command for the shard, or the
 /// change of committee that ends the epoch.
 ///
-/// It encodes as a tag byte, then the shard command's bytes as they are,
-/// or the change certificate.
+/// It encodes as a tag byte, then the [`Ingress`], or the change
+/// certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
-    /// The bytes of a command for the shard above, which decides what
-    /// they mean.
-    Command(Vec<u8>),
+    /// A command for the shard above, which decides what it means, as a
+    /// client submitted it.
+    Command(Ingress),
     /// A committee change, which ends the epoch at the block that holds
     /// it once the committee admits it.
     Change(ChangeCertificate),
@@ -125,7 +128,11 @@ impl Order {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         match self {
-            Self::Command(bytes) => [&[COMMAND], bytes.as_slice()].concat(),
+            Self::Command(ingress) => {
+                let mut out = vec![COMMAND];
+                ingress.encode(&mut out);
+                out
+            }
             Self::Change(certificate) => {
                 let mut out = vec![CHANGE];
                 // Writing to a vector does not fail, and a committee
@@ -144,7 +151,7 @@ impl Order {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
-            COMMAND => Ok(Self::Command(reader.rest().to_vec())),
+            COMMAND => Ok(Self::Command(Ingress::decode(&mut reader)?)),
             CHANGE => {
                 let certificate = ChangeCertificate::decode(&mut reader)?;
                 reader.finish()?;
@@ -152,6 +159,137 @@ impl Order {
             }
             other => Err(DecodeError::Tag(other)),
         }
+    }
+}
+
+/// The key derivation context of ingress ids. Fixed forever.
+const INGRESS_CONTEXT: &str = "oleaph 2026-11 bft ingress id";
+
+/// What makes two submissions of the same command differ.
+///
+/// It needs to be unique, not secret: two submissions of one command
+/// under one nonce and expiry apply once, as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Nonce([u8; 16]);
+
+impl Nonce {
+    /// The nonce `bytes`.
+    #[must_use]
+    pub const fn new(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    /// A nonce that no other call returns, in this process or, with
+    /// overwhelming likelihood, any other: the standard library's random
+    /// hasher keys over a count of the calls.
+    #[must_use]
+    pub fn fresh() -> Self {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let keys = RandomState::new();
+        let high = keys.hash_one(call).to_le_bytes();
+        let low = call.to_le_bytes();
+        let mut bytes = [0; 16];
+        let (first, last) = bytes.split_at_mut(8);
+        first.copy_from_slice(&high);
+        last.copy_from_slice(&low);
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+/// The id of an [`Ingress`]: a hash over its encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IngressId([u8; 32]);
+
+impl IngressId {
+    /// Its bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn encode(self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(&self.0)
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self(reader.read()?))
+    }
+}
+
+/// A command for the shard, as a client submits it: the shard's command
+/// with a nonce and the height past which it may no longer apply.
+///
+/// A client may hand the same ingress to several replicas, since it
+/// cannot tell which of them lie, and a faulty leader may propose one that
+/// was decided before; the [`Ledger`](crate::Ledger) applies it once. The
+/// nonce tells apart two submissions of the same command.
+///
+/// It encodes as its expiry, its nonce, and the command's bytes as they
+/// are, to the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ingress {
+    expiry: Height,
+    nonce: Nonce,
+    command: Vec<u8>,
+}
+
+impl Ingress {
+    /// `command`, which may apply in no block past `expiry`.
+    #[must_use]
+    pub const fn new(expiry: Height, nonce: Nonce, command: Vec<u8>) -> Self {
+        Self {
+            expiry,
+            nonce,
+            command,
+        }
+    }
+
+    /// The last height at which it may apply.
+    #[must_use]
+    pub const fn expiry(&self) -> Height {
+        self.expiry
+    }
+
+    /// The shard's command, as it encodes.
+    #[must_use]
+    pub fn command(&self) -> &[u8] {
+        &self.command
+    }
+
+    /// The shard's command, as it encodes, taken out.
+    #[must_use]
+    pub fn into_command(self) -> Vec<u8> {
+        self.command
+    }
+
+    /// Its id.
+    #[must_use]
+    pub fn id(&self) -> IngressId {
+        let mut hasher = blake3::Hasher::new_derive_key(INGRESS_CONTEXT);
+        let _hashed = hasher
+            .update(&self.expiry.get().to_le_bytes())
+            .update(self.nonce.as_bytes())
+            .update(&self.command);
+        IngressId(*hasher.finalize().as_bytes())
+    }
+
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.expiry.get().to_le_bytes());
+        out.extend_from_slice(self.nonce.as_bytes());
+        out.extend_from_slice(&self.command);
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let expiry = Height::new(reader.read()?);
+        let nonce = Nonce(reader.read()?);
+        Ok(Self::new(expiry, nonce, reader.rest().to_vec()))
     }
 }
 
@@ -313,8 +451,52 @@ mod orders {
     use oleaph_codec::DecodeError;
     use proptest::prelude::*;
 
-    use super::Order;
+    use std::collections::BTreeSet;
+
+    use oleaph_codec::Reader;
+
+    use super::{Ingress, Nonce, Order};
+    use crate::checkpoint::Height;
     use crate::fixture::change_to;
+
+    #[test]
+    fn fresh_nonces_differ() {
+        let nonces: BTreeSet<Nonce> = (0..100).map(|_| Nonce::fresh()).collect();
+        assert_eq!(nonces.len(), 100, "all different");
+    }
+
+    #[test]
+    fn every_field_counts_in_the_id() {
+        let ingress = Ingress::new(Height::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        let others = [
+            Ingress::new(Height::new(6), Nonce::new([1; 16]), b"put".to_vec()),
+            Ingress::new(Height::new(5), Nonce::new([2; 16]), b"put".to_vec()),
+            Ingress::new(Height::new(5), Nonce::new([1; 16]), b"pot".to_vec()),
+        ];
+        for other in others {
+            assert_ne!(ingress.id(), other.id(), "{other:?}");
+        }
+        let again = Ingress::new(Height::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        assert_eq!(ingress.id(), again.id(), "the same");
+        assert_eq!(ingress.expiry(), Height::new(5), "expiry");
+        assert_eq!(ingress.command(), b"put", "command");
+    }
+
+    proptest! {
+        #[test]
+        fn ingress_round_trips(
+            expiry in any::<u64>(),
+            nonce in any::<[u8; 16]>(),
+            command in proptest::collection::vec(any::<u8>(), 0..32),
+        ) {
+            let ingress = Ingress::new(Height::new(expiry), Nonce::new(nonce), command);
+            let mut out = Vec::new();
+            ingress.encode(&mut out);
+            let mut reader = Reader::new(&out);
+            prop_assert_eq!(Ingress::decode(&mut reader), Ok(ingress));
+            prop_assert!(reader.finish().is_ok(), "all of it");
+        }
+    }
 
     #[test]
     fn an_order_is_a_command_or_a_change() {
@@ -337,8 +519,13 @@ mod orders {
 
     proptest! {
         #[test]
-        fn commands_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
-            let order = Order::Command(bytes);
+        fn commands_round_trip(
+            expiry in any::<u64>(),
+            nonce in any::<[u8; 16]>(),
+            bytes in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let ingress = Ingress::new(Height::new(expiry), Nonce::new(nonce), bytes);
+            let order = Order::Command(ingress);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 

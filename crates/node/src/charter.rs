@@ -315,7 +315,8 @@ impl Seat<'_> {
     ///
     /// # Errors
     ///
-    /// When the journal cannot be opened, or there is no Tokio runtime.
+    /// When the journal cannot be opened, or the state it kept does not
+    /// decode, or there is no Tokio runtime.
     pub fn start(self, dir: &Path, quic: Quic) -> Result<Arc<BftReplica>, NodeError> {
         let Charter {
             shard,
@@ -326,7 +327,7 @@ impl Seat<'_> {
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
-        let ledger = Ledger::replay(state, &recovered);
+        let ledger = Ledger::replay(state, &recovered)?;
         let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
         let core = Core::recover(Config::new(self.node, key, committee, domain), recovered);
