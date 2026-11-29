@@ -50,3 +50,14 @@ timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
 # every mutant runs the whole workspace's tests, not only its own crate's.
 test_workspace = true
+# The workspace denies many lints (unused results, missing docs, ...), and
+# a mutant that deletes code trips them: without capping lints at
+# warnings, most mutants fail to build and are never tested.
+cap_lints = true
+profile = "mutants"
+# Nextest runs the test binaries side by side and, with
+# `--max-fail=1:immediate`, stops the rest as soon as one test fails:
+# a mutant needs only one failure. Nextest does not run doctests, so a
+# mutant that only a doctest catches shows as missed.
+test_tool = "nextest"
+additional_cargo_test_args = ["--max-fail=1:immediate"]

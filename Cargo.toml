@@ -168,3 +168,9 @@ debug = true
 # which makes the simulation tests too slow for `cargo test` and mutants.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Mutation testing builds every mutant once: its tests only need to fail,
+# so they go without debug info, which makes each build and link faster.
+[profile.mutants]
+inherits = "test"
+debug = "none"
