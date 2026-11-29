@@ -43,7 +43,7 @@ use oleaph_wal::{Lsn, Options, Start, Wal};
 use super::states::{Snapshot, States};
 use crate::block::Block;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, Succession};
-use crate::step::{Effects, Record, Recovered, Safety, Step};
+use crate::core::{Effects, Record, Recovered, Safety, Step};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{put_view, read_view};
 
@@ -227,8 +227,8 @@ mod tests {
     use super::Journal;
     use crate::block::Block;
     use crate::checkpoint::Height;
+    use crate::core::{Record, Recovered, Safety};
     use crate::fixture::{certify, succession_to};
-    use crate::step::{Record, Recovered, Safety};
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 

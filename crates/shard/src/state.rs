@@ -88,10 +88,22 @@ impl ShardState {
     /// Applies `command` at `version`, which must be above the state's
     /// version, if everything it touches is in the shard's span.
     pub fn apply(&mut self, version: Version, command: Command) -> Applied {
+        self.apply_noting(version, command, |_| {})
+    }
+
+    /// Applies `command` as [`ShardState::apply`] does, telling `noted` of
+    /// every key whose versions it changes, as
+    /// [`KvState::apply_noting`] does.
+    pub fn apply_noting(
+        &mut self,
+        version: Version,
+        command: Command,
+        noted: impl FnMut(&[u8]),
+    ) -> Applied {
         if !command.fits(self.shard.span()) {
             return Applied::Misrouted(self.shard.clone());
         }
-        Applied::Data(self.kv.apply(version, command))
+        Applied::Data(self.kv.apply_noting(version, command, noted))
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
@@ -167,6 +179,32 @@ mod tests {
         let decoded = ShardState::decode(&mut reader)?;
         reader.finish()?;
         Ok(decoded)
+    }
+
+    #[test]
+    fn applying_notes_the_keys_it_writes_and_no_others() {
+        let mut state = ShardState::default();
+        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
+        let (_halves, _right) = state.split(&split).unwrap();
+        let mut noted = Vec::new();
+        let applied = state.apply_noting(Version::new(1), put("apple"), |key| {
+            noted.push(key.to_vec());
+        });
+        assert_eq!(
+            applied,
+            Applied::Data(Outcome::Committed(Version::new(1))),
+            "applied"
+        );
+        assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
+        noted.clear();
+        let misrouted = state.apply_noting(Version::new(2), put("melon"), |key| {
+            noted.push(key.to_vec());
+        });
+        assert!(
+            matches!(misrouted, Applied::Misrouted(_)),
+            "outside the span"
+        );
+        assert!(noted.is_empty(), "nothing written, nothing noted");
     }
 
     #[test]

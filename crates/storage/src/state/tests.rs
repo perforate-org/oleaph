@@ -9,12 +9,12 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{KvState, LoggedState, View};
+use super::{KvState, LoggedState, Versions, View};
 use crate::batch::WriteBatch;
 use crate::command::Command;
-use crate::outcome::{Abort, Outcome, Unreadable};
+use crate::outcome::{Abort, Outcome};
 use crate::txn::{KeyRange, ReadSet, Transaction};
-use crate::version::{Retention, Version};
+use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_wal::Lsn;
 
@@ -62,7 +62,7 @@ fn roundtrip(state: &KvState) -> Option<KvState> {
 }
 
 /// A key's versions, oldest first, and the tag of each.
-type Versions<'a> = &'a [(u64, u8)];
+type Written<'a> = &'a [(u64, u8)];
 
 #[test]
 fn batches_apply_in_order() {
@@ -307,7 +307,7 @@ fn encoding_roundtrips() {
 
 #[test]
 fn malformed_states_are_rejected() {
-    let encode = |retention: u64, version: u64, keys: &[(&[u8], Versions<'_>)]| {
+    let encode = |retention: u64, version: u64, keys: &[(&[u8], Written<'_>)]| {
         let mut out = Vec::new();
         out.extend_from_slice(&retention.to_le_bytes());
         out.extend_from_slice(&version.to_le_bytes());
@@ -480,8 +480,30 @@ proptest! {
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
                 }
             };
-            let outcome = state.apply(Version::new(version), command);
+            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).cloned()).collect();
+            let mut noted = BTreeSet::new();
+            let outcome = state.apply_noting(Version::new(version), command, |key| {
+                let _new = noted.insert(key.to_vec());
+            });
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
+            let changed: BTreeSet<Vec<u8>> = (0..5_u8)
+                .filter(|key| state.versions(&[*key]) != before[usize::from(*key)].as_ref())
+                .map(|key| vec![key])
+                .collect();
+            prop_assert_eq!(noted, changed, "noted exactly what changed at {}", version);
+            for key in 0..5_u8 {
+                if let Some(versions) = state.versions(&[key]) {
+                    let mut encoded = Vec::new();
+                    versions.encode(&mut encoded).unwrap();
+                    let mut reader = Reader::new(&encoded);
+                    let read = Versions::decode(&mut reader, state.version()).unwrap();
+                    reader.finish().unwrap();
+                    prop_assert_eq!(&read, versions, "versions round trip");
+                    prop_assert_eq!(read.newest() <= state.version(), true, "none newer");
+                    let past = Versions::decode(&mut Reader::new(&encoded), Version::ZERO);
+                    prop_assert_eq!(past.is_err(), read.newest() > Version::ZERO, "newer than allowed");
+                }
+            }
             if commits {
                 model.commit(version, &writes);
             }
@@ -588,4 +610,19 @@ fn commands_fit_a_span_by_every_key_they_touch() {
         !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1")).fits(&span),
         "a write outside"
     );
+}
+
+#[test]
+fn every_key_lists_the_versions_it_still_reads() {
+    let state = state();
+    let all: Vec<(&[u8], &Versions)> = state.all_versions().collect();
+    let listed: Vec<&[u8]> = all.iter().map(|(key, _)| *key).collect();
+    assert_eq!(
+        listed,
+        [b"a".as_slice(), b"b", b"c"],
+        "in key order, b's removal too"
+    );
+    for (key, versions) in all {
+        assert_eq!(state.versions(key), Some(versions), "as versions() gives");
+    }
 }

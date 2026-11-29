@@ -5,10 +5,10 @@ use std::ops::Bound;
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::batch::WriteBatch;
-use crate::outcome::Unreadable;
 use crate::state::KvState;
 use crate::two_phase::Prepare;
 use crate::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
+use crate::version::Unreadable;
 use crate::version::Version;
 
 /// A key and its value, as a transaction reads them.

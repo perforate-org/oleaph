@@ -3,20 +3,22 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use oleaph_consensus::NodeId;
+use oleaph_crypto::merkle::Digest;
 use oleaph_wal::Options;
 
 use super::{Config, Core, DRIFT, Event, Following};
+use crate::attest::Attestation;
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Part, Share, StateRoot, Succession,
 };
 use crate::committee::{ChangeCertificate, Domain};
+use crate::core::{Effects, Safety, To};
+use crate::core::{Record, Recovered};
 use crate::fixture::{DOMAIN, certify_in, change_to, committee, key, succession_in, succession_to};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::replica::Journal;
-use crate::step::{Effects, Safety, To};
-use crate::step::{Record, Recovered};
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
 use crate::view::{Time, View};
@@ -952,6 +954,71 @@ fn a_leader_that_proposed_hands_later_commands_on() {
 }
 
 #[test]
+fn more_than_f_attestations_certify_a_state_and_timeouts_renew_them() {
+    let root = Digest::new([6; 32]);
+    let state = (Height::new(3), root);
+    let mut ours = started(NodeId::new(1));
+    ours.tick(Time::new(10));
+    let stated = ours.handle(Event::Stated(state.0, state.1)).persisted();
+    let [sent] = stated.messages() else {
+        panic!("one attestation: {:?}", stated.messages());
+    };
+    assert_eq!(sent.to(), To::Others, "to the others");
+    let Message::Attestation(own) = sent.message() else {
+        panic!("an attestation: {:?}", sent.message());
+    };
+    assert_eq!(own.verify(&committee(), DOMAIN), Ok(()), "signed");
+    assert_eq!(own.time(), Time::new(10), "by its clock");
+    assert!(stated.attested().is_none(), "one alone is not enough");
+
+    let forged = Attestation::sign(&key(3), DOMAIN, NodeId::new(2), state, Time::new(11));
+    let refused = receive(&mut ours, Message::Attestation(forged));
+    assert_eq!(
+        refused.rejected(),
+        Some(Rejection::Forged(NodeId::new(2))),
+        "forged"
+    );
+    let other = Attestation::sign(
+        &key(2),
+        DOMAIN,
+        NodeId::new(2),
+        (state.0, Digest::new([7; 32])),
+        Time::new(11),
+    );
+    assert!(
+        receive(&mut ours, Message::Attestation(other))
+            .attested()
+            .is_none(),
+        "another root"
+    );
+
+    let second = Attestation::sign(&key(3), DOMAIN, NodeId::new(3), state, Time::new(12));
+    let attested = receive(&mut ours, Message::Attestation(second));
+    let certificate = attested.attested().expect("two alike");
+    assert_eq!(certificate.verify(&committee(), DOMAIN), Ok(()), "valid");
+    assert_eq!(certificate.root(), root, "our root");
+    assert_eq!(certificate.time(), Time::new(10), "as fresh as ours");
+
+    // A view that times out attests again, fresher.
+    ours.tick(Time::new(50));
+    let expired = ours.handle(Event::Expired(ours.view())).persisted();
+    let renewed = expired.messages().iter().find_map(|outgoing| {
+        if let Message::Attestation(attestation) = outgoing.message() {
+            Some(attestation.clone())
+        } else {
+            None
+        }
+    });
+    assert_eq!(
+        renewed.map(|attestation| attestation.time()),
+        Some(Time::new(50)),
+        "renewed"
+    );
+    let fresher = expired.attested().expect("freshened");
+    assert_eq!(fresher.time(), Time::new(12), "now as fresh as the other's");
+}
+
+#[test]
 fn a_quorum_of_shares_certifies_a_checkpoint() {
     let checkpoint = Checkpoint::new(
         Height::new(1000),
@@ -1175,7 +1242,8 @@ fn a_change_the_committee_admits_ends_the_epoch_at_its_block() {
             | Message::Want(..)
             | Message::Manifest(..)
             | Message::Chunk(..)
-            | Message::Handoff(..) => false,
+            | Message::Handoff(..)
+            | Message::Attestation(_) => false,
         });
     assert!(handed_on, "the command it held goes on: {started:?}");
     let Some(Record::Epoch(succession)) = records.get(1) else {

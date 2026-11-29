@@ -4,6 +4,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 
+use crate::attest::Attestation;
 use crate::block::{Block, Proposal};
 use crate::checkpoint::{CheckpointCertificate, Height, Manifest, Part, Share, Succession};
 use crate::timeout::{Timeout, TimeoutCertificate};
@@ -26,6 +27,7 @@ const WANT: u8 = 10;
 const MANIFEST: u8 = 11;
 const CHUNK: u8 = 12;
 const HANDOFF: u8 = 13;
+const ATTESTATION: u8 = 14;
 
 /// How [`Part`]s are tagged.
 const PART_MANIFEST: u8 = 0;
@@ -73,6 +75,8 @@ pub enum Message {
     /// follows them if it is behind, and answers with its own if the
     /// sender is.
     Handoff(Vec<Succession>, Option<CheckpointCertificate>),
+    /// A member's word for the state it is at, to every replica.
+    Attestation(Attestation),
 }
 
 impl Message {
@@ -155,6 +159,10 @@ impl Message {
                     None => out.write_all(&[NO_CHECKPOINT]),
                 }
             }
+            Self::Attestation(attestation) => {
+                out.write_all(&[ATTESTATION])?;
+                attestation.encode(out)
+            }
         })
     }
 
@@ -212,6 +220,7 @@ impl Message {
                 };
                 Ok(Self::Handoff(successions, newest))
             }
+            ATTESTATION => Ok(Self::Attestation(Attestation::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -226,7 +235,10 @@ mod tests {
     use oleaph_consensus::NodeId;
     use proptest::prelude::*;
 
+    use oleaph_crypto::merkle::Digest;
+
     use super::Message;
+    use crate::attest::Attestation;
     use crate::block::{Block, Proposal};
     use crate::checkpoint::{Checkpoint, Height, Manifest, Part, Share, StateRoot};
     use crate::timeout::{Timeout, TimeoutCertificate};
@@ -394,6 +406,17 @@ mod tests {
                     bytes
                 )),
             handoff(),
+            (any::<u64>(), any::<[u8; 32]>(), any::<u64>(), 1..6_u64).prop_map(
+                |(height, root, time, node)| {
+                    Message::Attestation(Attestation::sign(
+                        &key(node),
+                        DOMAIN,
+                        NodeId::new(node),
+                        (Height::new(height), Digest::new(root)),
+                        Time::new(time),
+                    ))
+                }
+            ),
         ]
     }
 
@@ -430,8 +453,8 @@ mod tests {
     #[test]
     fn unknown_tags_and_unordered_sets_are_refused() {
         assert_eq!(
-            Message::decode(&framed(&[14])),
-            Err(DecodeError::Tag(14)),
+            Message::decode(&framed(&[15])),
+            Err(DecodeError::Tag(15)),
             "message tag"
         );
         let mut want = vec![super::WANT];

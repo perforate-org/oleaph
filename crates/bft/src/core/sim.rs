@@ -16,12 +16,13 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
 
+use super::step::Outgoing;
 use crate::block::{Block, Proposal};
 use crate::committee::{Committee, Domain};
+use crate::core::Recovered;
 use crate::core::{Config, Core, Event};
+use crate::core::{Effects, To};
 use crate::message::Message;
-use crate::step::Recovered;
-use crate::step::{Effects, Outgoing, To};
 use crate::view::View;
 use crate::vote::{BlockId, Certificate, Justify, Vote};
 
@@ -325,7 +326,8 @@ impl Sim {
                 | Message::Want(..)
                 | Message::Manifest(..)
                 | Message::Chunk(..)
-                | Message::Handoff(..) => continue,
+                | Message::Handoff(..)
+                | Message::Attestation(_) => continue,
             };
             let first = *replica.signed.entry((view, kind)).or_insert(block);
             if first != block {

@@ -11,12 +11,17 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey};
 
 use crate::block::{Block, Order, Proposal, prune};
-use crate::checkpoint::{Boundary, Checkpoint, CheckpointCertificate, Share, Succession, Tally};
+use oleaph_crypto::merkle::Digest;
+
+pub(crate) use self::step::Record;
+pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
+use crate::attest::{Attestation, Attestations};
+use crate::checkpoint::{
+    Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
+};
 use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::step::Recovered;
-use crate::step::{Effects, Record, Safety, Step, Timer, To};
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
 use crate::view::{Time, View};
@@ -75,6 +80,9 @@ pub enum Event {
     /// The replica's state reached a checkpoint, for the committee to
     /// certify.
     Reached(Checkpoint),
+    /// The replica applied the blocks up to a height, and its state there
+    /// has an attested root, for the committee to attest.
+    Stated(Height, Digest),
 }
 
 /// One replica of a shard: `HotStuff` with a two-chain commit and a leader
@@ -146,6 +154,10 @@ pub struct Core {
     tally: Tally,
     /// The last checkpoint share it signed.
     shared: Option<Share>,
+    /// The height its state is at, and that state's attested root.
+    stated: Option<(Height, Digest)>,
+    /// The attestations it collects.
+    attestations: Attestations,
     /// The change it decided, which ends the epoch at the last decided
     /// block.
     ending: Option<ChangeCertificate>,
@@ -204,6 +216,8 @@ impl Core {
             base: certified.clone(),
             tally: Tally::since(certified),
             shared: None,
+            stated: None,
+            attestations: Attestations::default(),
             ending: None,
             handed: BTreeSet::new(),
             now: Time::ZERO,
@@ -516,7 +530,11 @@ impl Core {
         let committed = self.committed;
         let sender = match &event {
             Event::Received { from, .. } => Some(*from),
-            Event::Start | Event::Expired(_) | Event::Submitted(_) | Event::Reached(_) => None,
+            Event::Start
+            | Event::Expired(_)
+            | Event::Submitted(_)
+            | Event::Reached(_)
+            | Event::Stated(..) => None,
         };
         let handled = match event {
             Event::Start => {
@@ -545,6 +563,11 @@ impl Core {
                     .send(To::Others, Message::Checkpoint(share.clone()));
                 self.shared = Some(share.clone());
                 self.count(share);
+                Ok(())
+            }
+            Event::Stated(height, root) => {
+                self.stated = Some((height, root));
+                self.attest();
                 Ok(())
             }
         };
@@ -631,6 +654,11 @@ impl Core {
                 self.count(share);
                 Ok(())
             }
+            Message::Attestation(attestation) => {
+                attestation.verify(&self.config.committee, self.config.domain)?;
+                self.count_attestation(attestation);
+                Ok(())
+            }
             Message::Certified(certificate) => {
                 certificate.verify(&self.config.committee, self.config.domain)?;
                 if self.tally.adopt(&certificate) {
@@ -678,6 +706,39 @@ impl Core {
     fn count(&mut self, share: Share) {
         if let Some(certificate) = self.tally.count(share, self.config.committee.quorum()) {
             self.effects.certify(certificate);
+        }
+    }
+
+    /// Attests the state the replica is at, by its clock now, to every
+    /// replica.
+    fn attest(&mut self) {
+        let Some(stated) = self.stated else {
+            return;
+        };
+        let attestation = Attestation::sign(
+            &self.config.key,
+            self.config.domain,
+            self.node(),
+            stated,
+            self.now,
+        );
+        self.effects
+            .send(To::Others, Message::Attestation(attestation.clone()));
+        self.count_attestation(attestation);
+    }
+
+    /// Counts a valid attestation, and has the driver take in the
+    /// certificate of its own state it completes or freshens.
+    fn count_attestation(&mut self, attestation: Attestation) {
+        let Some(stated) = self.stated else {
+            return;
+        };
+        let need = self.config.committee.faults().saturating_add(1);
+        if let Some(certificate) =
+            self.attestations
+                .count(attestation, stated, (self.config.domain, need))
+        {
+            self.effects.attest(certificate);
         }
     }
 
@@ -782,6 +843,9 @@ impl Core {
                 .send(To::Others, Message::Checkpoint(share.clone()));
         }
         self.wait(self.failures.saturating_add(1));
+        // A committee that decides nothing makes no blocks: attesting
+        // again shows the state is still fresh.
+        self.attest();
         // Its own timeout is valid: it signed it.
         self.count_timeout(timeout);
     }
@@ -1090,6 +1154,7 @@ impl Core {
 
 #[cfg(test)]
 mod sim;
+mod step;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

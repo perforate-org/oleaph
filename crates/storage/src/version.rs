@@ -1,4 +1,5 @@
-//! Versions of the state, and how many of them stay readable.
+//! Versions of the state, how many of them stay readable, and why one
+//! cannot be read.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -80,6 +81,23 @@ impl Retention {
         Version(newest.0.saturating_sub(self.0.get()))
     }
 
+    /// Whether a read at `at` sees what it held, when `newest` is the
+    /// newest version.
+    ///
+    /// # Errors
+    ///
+    /// When `at` is behind the horizon, or ahead of `newest`.
+    pub const fn readable(self, newest: Version, at: Version) -> Result<(), Unreadable> {
+        if at.0 > newest.0 {
+            return Err(Unreadable::Ahead { at, newest });
+        }
+        let horizon = self.horizon(newest);
+        if at.0 < horizon.0 {
+            return Err(Unreadable::Forgotten { at, horizon });
+        }
+        Ok(())
+    }
+
     /// Which window of [`Retention::get`] versions `version` falls in.
     /// Every time the newest version enters a new window, every key
     /// forgets the versions behind the horizon.
@@ -95,6 +113,29 @@ impl Default for Retention {
     fn default() -> Self {
         Self::DEFAULT
     }
+}
+
+/// Why a version cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unreadable {
+    /// The version is behind the horizon of the retention: what it held is
+    /// forgotten.
+    #[error("{at} is forgotten: the oldest readable version is {horizon}")]
+    Forgotten {
+        /// The version asked for.
+        at: Version,
+        /// The oldest version still readable.
+        horizon: Version,
+    },
+    /// The version is ahead of the newest one applied.
+    #[error("{at} is not applied yet: the newest version is {newest}")]
+    Ahead {
+        /// The version asked for.
+        at: Version,
+        /// The newest version.
+        newest: Version,
+    },
 }
 
 #[cfg(test)]

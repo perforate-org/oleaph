@@ -1,7 +1,7 @@
 //! How much a state's keys take: what decides when a shard splits, and
 //! where.
 
-use super::History;
+use super::Versions;
 
 /// The bytes a state's keys take as [`KvState::encode`] writes them.
 ///
@@ -32,7 +32,7 @@ impl Footprint {
     /// The footprint of one key and its history, as it is encoded: the
     /// length prefixed key, the count of versions, and each version with
     /// its tag and, unless it is a removal, its length prefixed value.
-    pub(super) fn of(key: &[u8], history: &History) -> Self {
+    pub(super) fn of(key: &[u8], history: &Versions) -> Self {
         let versions = history.0.iter().map(|(_, value)| {
             let value = value.as_ref().map_or(0, |value| prefixed(value.len()));
             VERSION.saturating_add(TAG).saturating_add(value)

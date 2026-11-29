@@ -29,9 +29,9 @@ use serde_json::Value;
 use super::{Config, Core, DRIFT, Event, Following};
 use crate::block::{Block as RealBlock, Order, Proposal as RealProposal};
 use crate::checkpoint::{Checkpoint, Height, StateRoot, Succession};
+use crate::core::{Recovered, To};
 use crate::fixture::{DOMAIN, certify, change_to, committee, key};
 use crate::message::Message;
-use crate::step::{Recovered, To};
 use crate::timeout::{Timeout as RealTimeout, TimeoutCertificate};
 use crate::view::{Time, View};
 use crate::vote::{BlockId, Certificate, Justify, Vote as RealVote};
@@ -322,7 +322,8 @@ impl Replay {
             | Message::Want(..)
             | Message::Manifest(..)
             | Message::Chunk(..)
-            | Message::Handoff(..) => {}
+            | Message::Handoff(..)
+            | Message::Attestation(_) => {}
         }
         None
     }

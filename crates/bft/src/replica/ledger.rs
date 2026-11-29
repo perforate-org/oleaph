@@ -9,13 +9,17 @@ use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{Encoded, KvState, Version};
 
+use oleaph_crypto::merkle::Digest;
+use oleaph_storage::Span;
+
+use super::certified::{Proof, StateTree, Summary};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
 use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
+use crate::core::Recovered;
 use crate::rejection::Rejection;
-use crate::step::Recovered;
 use crate::view::Epoch;
 use crate::view::{Time, View};
 use crate::vote::BlockId;
@@ -104,6 +108,9 @@ pub struct Ledger {
     state: ShardState,
     /// What became of the ingress that applied lately.
     receipts: Receipts,
+    /// The tree over the keys and receipts, which names the state after
+    /// every block.
+    tree: StateTree,
     /// How many blocks it applied.
     height: Height,
     /// The last of them, and its view.
@@ -117,8 +124,9 @@ impl Ledger {
     /// The state `state`, before any block is decided, with a checkpoint
     /// every [`Interval::DEFAULT`] blocks.
     #[must_use]
-    pub const fn new(state: ShardState) -> Self {
+    pub fn new(state: ShardState) -> Self {
         Self {
+            tree: StateTree::of(state.kv(), &Receipts::new()),
             state,
             receipts: Receipts::new(),
             height: Height::ZERO,
@@ -162,6 +170,7 @@ impl Ledger {
             Some((encoded, height, last)) => {
                 let (state, receipts) = decode(encoded).map_err(undecodable)?;
                 Self {
+                    tree: StateTree::of(state.kv(), &receipts),
                     state,
                     receipts,
                     height,
@@ -182,7 +191,11 @@ impl Ledger {
     pub fn apply(&mut self, block: &Block) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.last = (block.id(), block.view());
-        self.receipts.advance(block.time());
+        let mut forgotten = Vec::new();
+        self.receipts.advance(block.time(), |id| forgotten.push(id));
+        for id in forgotten {
+            self.tree.receipt(&self.receipts, id);
+        }
         block
             .commands()
             .iter()
@@ -235,11 +248,39 @@ impl Ledger {
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
         let snapshot = Snapshot::take(height, last, (&state, &receipts))?;
+        self.tree = StateTree::of(state.kv(), &receipts);
         self.state = state;
         self.receipts = receipts;
         self.height = height;
         self.last = last;
         Ok(snapshot)
+    }
+
+    /// The attested root of the state it holds: what its committee's
+    /// members sign after each block.
+    #[must_use]
+    pub fn attested(&self) -> Digest {
+        self.tree.attested(&self.summary())
+    }
+
+    /// What the attested root says of the shard besides its keys and
+    /// receipts.
+    fn summary(&self) -> Summary {
+        Summary::of(&self.state, self.receipts.now())
+    }
+
+    /// A proof of what the shard holds in `span`, against
+    /// [`Ledger::attested`].
+    #[must_use]
+    pub fn prove_keys(&self, span: &Span) -> Proof {
+        self.tree.prove_keys(self.summary(), self.state.kv(), span)
+    }
+
+    /// A proof of what became of ingress `id`, against
+    /// [`Ledger::attested`].
+    #[must_use]
+    pub fn prove_receipt(&self, id: IngressId) -> Proof {
+        self.tree.prove_receipt(self.summary(), &self.receipts, id)
     }
 
     /// How many blocks it applied.
@@ -280,19 +321,33 @@ impl Ledger {
             Admission::Seen(receipt) => return Settled::Repeated(receipt),
         }
         if self.writers.admit(ingress.sender()) == Admit::Forbidden {
-            self.receipts.keep(id, expiry, Receipt::Forbidden);
+            self.keep(id, expiry, Receipt::Forbidden);
             return Settled::Forbidden(ingress.sender());
         }
         let Ok(encoded) = Encoded::decode(ingress.into_command()) else {
-            self.receipts.keep(id, expiry, Receipt::Unapplied);
+            self.keep(id, expiry, Receipt::Unapplied);
             return Settled::Garbled;
         };
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Settled::Exhausted;
         };
-        let applied = self.state.apply(Version::new(next), encoded.into_command());
-        self.receipts.keep(id, expiry, Receipt::of(&applied));
+        let mut noted = BTreeSet::new();
+        let applied = self
+            .state
+            .apply_noting(Version::new(next), encoded.into_command(), |key| {
+                let _new = noted.insert(key.to_vec());
+            });
+        for key in &noted {
+            self.tree.key(self.state.kv(), key);
+        }
+        self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)
+    }
+
+    /// Keeps the receipt of ingress `id`, and its leaf in the tree.
+    fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
+        self.receipts.keep(id, expiry, receipt);
+        self.tree.receipt(&self.receipts, id);
     }
 
     /// The shard it holds the state of.
@@ -330,12 +385,19 @@ mod tests {
     use crate::block::{Forgery, SignedIngress};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
+    use crate::core::{Record, Recovered};
     use crate::fixture::{caller, change_to, ingress, key, order, shard};
-    use crate::step::{Record, Recovered};
     use crate::view::Epoch;
     use crate::view::Time;
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
+
+    use std::num::NonZeroU64;
+
+    use oleaph_storage::{KvState, Retention};
+    use proptest::prelude::*;
+
+    use crate::replica::certified::StateTree;
 
     fn encoded(state: &ShardState, receipts: &Receipts) -> Vec<u8> {
         let mut out = Vec::new();
@@ -587,7 +649,7 @@ mod tests {
 
     #[test]
     fn a_checkpoint_falls_every_interval() {
-        let every = Interval::new(std::num::NonZeroU64::new(2).unwrap());
+        let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         assert_eq!(ledger.checkpoint().unwrap(), None, "nothing decided");
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
@@ -642,5 +704,50 @@ mod tests {
         );
         assert_eq!(ledger.height(), Height::new(3), "moved on");
         assert_eq!(ledger.kv().get(b"t"), Some(b"1".as_slice()), "their state");
+    }
+
+    /// Writes to keys, each a put or a removal.
+    type Writes = Vec<(u8, Option<u8>)>;
+
+    /// A step of [`the_tree_follows_the_state`]: a block some time after
+    /// the last, of writes to keys `0` to `3`, each a put or a removal.
+    fn blocks() -> impl Strategy<Value = Vec<(u64, Writes)>> {
+        let writes = proptest::collection::vec((0..4_u8, proptest::option::of(any::<u8>())), 0..4);
+        proptest::collection::vec((0..4_u64, writes), 1..16)
+    }
+
+    proptest! {
+        /// After every block, the tree the ledger kept up to date as keys
+        /// were written and forgotten, and receipts kept and forgotten,
+        /// is the tree of what it holds.
+        #[test]
+        fn the_tree_follows_the_state(steps in blocks()) {
+            let retention = Retention::new(NonZeroU64::new(2).unwrap());
+            let mut ledger = Ledger::new(ShardState::new(shard(), KvState::new(retention)));
+            let minutes = 60_000_000_000_u64;
+            let mut time = 0_u64;
+            for (view, (gap, writes)) in (1..).zip(steps) {
+                time = time.checked_add(gap.checked_mul(2 * minutes).unwrap()).unwrap();
+                let commands = writes
+                    .iter()
+                    .zip(0..)
+                    .map(|((key, value), nonce)| {
+                        let batch = value.map_or_else(
+                            || WriteBatch::new().delete([*key]),
+                            |value| WriteBatch::new().put([*key], [value]),
+                        );
+                        let command = Command::Kv(batch).encode().unwrap().payload().to_vec();
+                        let nonce = u8::try_from(view % 200).unwrap() ^ nonce;
+                        order(&ingress(time.checked_add(minutes).unwrap(), nonce, command))
+                    })
+                    .collect();
+                let block = Block::new(View::new(view), Justify::Genesis, Time::new(time), commands);
+                let _settled = ledger.apply(&block);
+                prop_assert_eq!(
+                    ledger.tree.attested(&ledger.summary()),
+                    StateTree::of(ledger.kv(), &ledger.receipts).attested(&ledger.summary())
+                );
+            }
+        }
     }
 }

@@ -12,11 +12,11 @@ use oleaph_wal::Lsn;
 use crate::across::TxnId;
 use crate::batch::{KvOp, WriteBatch};
 use crate::command::Command;
-use crate::outcome::{Abort, Outcome, Unreadable};
+use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
 use crate::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::txn::{ReadOnly, ReadSet, Transaction};
-use crate::version::{Retention, Version};
+use crate::version::{Retention, Unreadable, Version};
 
 pub use self::footprint::Footprint;
 use self::locks::Locks;
@@ -39,7 +39,7 @@ mod locks;
 /// the newest, [`KvState::view`] for an older one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KvState {
-    keys: BTreeMap<Vec<u8>, History>,
+    keys: BTreeMap<Vec<u8>, Versions>,
     version: Version,
     retention: Retention,
     locks: Locks,
@@ -71,6 +71,20 @@ impl KvState {
     /// applies the part it decides, or drops it. A step of [`Collect`]
     /// moves the fence or forgets decisions behind it, and writes nothing.
     pub fn apply(&mut self, version: Version, command: Command) -> Outcome {
+        self.apply_noting(version, command, |_| {})
+    }
+
+    /// Applies `command` as [`KvState::apply`] does, telling `noted` of
+    /// every key whose [`Versions`] it changes, by writing it or by
+    /// forgetting versions no read can see any more, possibly more than
+    /// once: so that a structure built over the keys, such as a Merkle
+    /// tree, can follow.
+    pub fn apply_noting(
+        &mut self,
+        version: Version,
+        command: Command,
+        mut noted: impl FnMut(&[u8]),
+    ) -> Outcome {
         debug_assert!(version > self.version, "versions only grow");
         let writes = match command {
             Command::Kv(batch) => match self.locks.conflict(&ReadSet::default(), &batch) {
@@ -88,7 +102,7 @@ impl KvState {
             },
             Command::Collect(step) => return self.collect(version, step),
         };
-        self.write(version, writes)
+        self.write(version, writes, &mut noted)
     }
 
     /// Prepares `prepare` at `version`, unless its transaction was decided
@@ -151,8 +165,14 @@ impl KvState {
         Outcome::Committed(version)
     }
 
-    /// Applies `writes` at `version`.
-    fn write(&mut self, version: Version, writes: WriteBatch) -> Outcome {
+    /// Applies `writes` at `version`, telling `noted` of each key whose
+    /// versions it changed.
+    fn write(
+        &mut self,
+        version: Version,
+        writes: WriteBatch,
+        noted: &mut impl FnMut(&[u8]),
+    ) -> Outcome {
         let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
         let horizon = self.horizon();
@@ -161,15 +181,14 @@ impl KvState {
                 KvOp::Put { key, value } => (key, Some(value)),
                 KvOp::Delete { key } => (key, None),
             };
+            noted(&key);
             let history = self.keys.entry(key).or_default();
             history.write(version, value);
-            history.forget(horizon);
+            let _forgot = history.forget(horizon);
         }
         if entering {
-            self.keys.retain(|_, history| {
-                history.forget(horizon);
-                !history.is_gone(horizon)
-            });
+            self.keys
+                .retain(|key, history| keeps(key, history, horizon, &mut *noted));
         }
         Outcome::Committed(version)
     }
@@ -256,7 +275,7 @@ impl KvState {
     fn validate(&self, transaction: &Transaction) -> Result<(), Abort> {
         let read_at = transaction.read_at();
         self.readable(read_at)?;
-        let written_since = |key: &[u8], history: &History| {
+        let written_since = |key: &[u8], history: &Versions| {
             let version = history.newest();
             (version > read_at).then(|| Abort::Conflict {
                 key: key.to_vec(),
@@ -295,18 +314,8 @@ impl KvState {
         self.retention.horizon(self.version)
     }
 
-    fn readable(&self, at: Version) -> Result<(), Unreadable> {
-        if at > self.version {
-            return Err(Unreadable::Ahead {
-                at,
-                newest: self.version,
-            });
-        }
-        let horizon = self.horizon();
-        if at < horizon {
-            return Err(Unreadable::Forgotten { at, horizon });
-        }
-        Ok(())
+    const fn readable(&self, at: Version) -> Result<(), Unreadable> {
+        self.retention.readable(self.version, at)
     }
 
     /// The state as it was at version `at`.
@@ -327,6 +336,19 @@ impl KvState {
             state: self,
             at: self.version,
         }
+    }
+
+    /// Every key with the versions of it still readable, in key order.
+    pub fn all_versions(&self) -> impl Iterator<Item = (&[u8], &Versions)> {
+        self.keys
+            .iter()
+            .map(|(key, versions)| (key.as_slice(), versions))
+    }
+
+    /// The versions of `key` still readable, if it has any.
+    #[must_use]
+    pub fn versions(&self, key: &[u8]) -> Option<&Versions> {
+        self.keys.get(key)
     }
 
     /// The newest value of `key`; see [`View::get`].
@@ -409,7 +431,7 @@ impl KvState {
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (&'a [u8], &'a History)> + 'a {
+    ) -> impl Iterator<Item = (&'a [u8], &'a Versions)> + 'a {
         is_ordered(start, end)
             .then(|| self.keys.range::<[u8], _>((start, end)))
             .into_iter()
@@ -460,7 +482,7 @@ impl KvState {
         let mut keys = BTreeMap::new();
         for _ in 0..count {
             let key = reader.bytes()?.to_vec();
-            let history = History::decode(reader, version)?;
+            let history = Versions::decode(reader, version)?;
             if keys.last_key_value().is_some_and(|(last, _)| *last >= key) {
                 return Err(DecodeError::Invalid);
             }
@@ -509,21 +531,26 @@ impl<'a> View<'a> {
     }
 }
 
-/// The versions of one key's value, oldest first; `None` where the key was
-/// removed. Never empty.
+/// The versions of one key's value that are still readable, oldest
+/// first, each a value or a removal. Never empty.
+///
+/// It encodes as the count of versions, `u32`, then each version, `u64`,
+/// with tag `1` and a length prefixed value, or tag `0` for a removal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct History(Vec<(Version, Option<Vec<u8>>)>);
+pub struct Versions(Vec<(Version, Option<Vec<u8>>)>);
 
-impl History {
+impl Versions {
     /// The value at version `at`: the one written last at or before it.
-    fn at(&self, at: Version) -> Option<&[u8]> {
+    #[must_use]
+    pub fn at(&self, at: Version) -> Option<&[u8]> {
         let written = self.0.partition_point(|(version, _)| *version <= at);
         let (_, value) = self.0.get(written.checked_sub(1)?)?;
         value.as_deref()
     }
 
     /// The version that wrote the key last.
-    fn newest(&self) -> Version {
+    #[must_use]
+    pub fn newest(&self) -> Version {
         self.0.last().map_or(Version::ZERO, |(version, _)| *version)
     }
 
@@ -537,10 +564,16 @@ impl History {
     }
 
     /// Drops the versions no read at `horizon` or later can see: all but
-    /// the newest at or before it.
-    fn forget(&mut self, horizon: Version) {
+    /// the newest at or before it. Says whether it dropped any.
+    fn forget(&mut self, horizon: Version) -> Forgot {
         let seen = self.0.partition_point(|(version, _)| *version <= horizon);
-        drop(self.0.drain(..seen.saturating_sub(1)));
+        let dropped = seen.saturating_sub(1);
+        drop(self.0.drain(..dropped));
+        if dropped == 0 {
+            Forgot::Nothing
+        } else {
+            Forgot::Some
+        }
     }
 
     /// Whether every readable version sees the key removed, so the key can
@@ -553,7 +586,13 @@ impl History {
         }
     }
 
-    fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+    /// Writes the versions.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or there are too many versions, or a value is too
+    /// long, for its prefix.
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
         for (version, value) in &self.0 {
@@ -569,7 +608,14 @@ impl History {
         Ok(())
     }
 
-    fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
+    /// Reads versions [`Versions::encode`] wrote, none newer than
+    /// `newest`.
+    ///
+    /// # Errors
+    ///
+    /// When the input ends early, a tag is unknown, or the versions are
+    /// none, out of order or newer than `newest`.
+    pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
         let mut versions: Vec<(Version, Option<Vec<u8>>)> = Vec::new();
         for _ in 0..count {
@@ -590,6 +636,29 @@ impl History {
         }
         Ok(Self(versions))
     }
+}
+
+/// Forgets what `history` holds behind `horizon`, telling `noted` of
+/// `key` if that changes it, and says whether the key stays.
+fn keeps(
+    key: &[u8],
+    history: &mut Versions,
+    horizon: Version,
+    noted: &mut impl FnMut(&[u8]),
+) -> bool {
+    let forgot = history.forget(horizon);
+    let kept = !history.is_gone(horizon);
+    if forgot == Forgot::Some || !kept {
+        noted(key);
+    }
+    kept
+}
+
+/// Whether forgetting dropped any version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Forgot {
+    Nothing,
+    Some,
 }
 
 /// A [`KvState`] and the last log record applied to it.
@@ -640,7 +709,7 @@ mod tests;
 
 #[cfg(kani)]
 mod proofs {
-    use super::History;
+    use super::Versions;
     use crate::version::Version;
 
     /// Forgetting what the horizon cannot see changes no read at or after
@@ -655,7 +724,7 @@ mod proofs {
         kani::assume(older < newer);
         let (older_removed, newer_removed): (bool, bool) = kani::any();
         let value = |removed: bool| if removed { None } else { Some(Vec::new()) };
-        let mut history = History(vec![
+        let mut history = Versions(vec![
             (Version::new(u64::from(older)), value(older_removed)),
             (Version::new(u64::from(newer)), value(newer_removed)),
         ]);
@@ -664,7 +733,7 @@ mod proofs {
         kani::assume(at >= horizon);
         let read = history.at(at).is_some();
         let newest = history.newest();
-        history.forget(horizon);
+        let _forgot = history.forget(horizon);
         assert_eq!(history.at(at).is_some(), read, "same read");
         assert_eq!(history.newest(), newest, "same last write");
         assert!(!history.0.is_empty(), "never empty");

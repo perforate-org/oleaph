@@ -7,7 +7,8 @@ use oleaph_wal::Lsn;
 
 use oleaph_codec::DecodeError;
 
-use crate::outcome::{Abort, Unreadable};
+use crate::outcome::Abort;
+use crate::version::Unreadable;
 
 /// Result of a storage operation.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
