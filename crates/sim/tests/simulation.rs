@@ -19,7 +19,7 @@ use oleaph_consensus::{Duty, Route};
 use oleaph_raft::NodeId;
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
-use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError};
+use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
@@ -255,11 +255,15 @@ fn random_faults_never_lose_an_acknowledged_write() {
     let mut acked = 0;
     let mut split = 0;
     let mut faults = BTreeSet::new();
-    for seed in seeds() {
+    let runs = each_seed(&seeds(), |seed| {
         let run = run(seed);
         check(seed, &run);
-        acked += run.acked.len();
-        for event in &run.trace {
+        (run.acked.len(), run.trace)
+    })
+    .expect("every seed's run");
+    for (acked_here, trace) in runs {
+        acked += acked_here;
+        for event in &trace {
             let kind = event.split_whitespace().nth(1).unwrap_or_default();
             if [
                 "crash", "restart", "isolate", "join", "leave", "split", "move",

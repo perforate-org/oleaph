@@ -28,7 +28,7 @@ use oleaph_consensus::Transaction as _;
 use oleaph_history::{Checked, Dependency, Element, Fate, History, Key, Txn, check};
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_sim::{Cluster, Faults, Outcome, Rng};
+use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::{Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Primary};
 use openraft_rt_sim::SimRuntime;
 
@@ -395,7 +395,7 @@ fn run(seed: u64) -> Checked {
 
 #[test]
 fn committed_transactions_are_serializable() {
-    let checked: Vec<Checked> = seeds().into_iter().map(run).collect();
+    let checked: Vec<Checked> = each_seed(&seeds(), run).expect("every seed's run");
     let committed: usize = checked.iter().map(Checked::committed).sum();
     assert!(committed > 0, "transactions commit: {checked:?}");
     for dependency in Dependency::ALL {
