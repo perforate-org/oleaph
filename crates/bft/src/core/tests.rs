@@ -6,7 +6,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_wal::Options;
 
-use super::{Config, Core, DRIFT, Event, Following};
+use super::{Config, Core, DRIFT, Event, Following, Schedule};
 use crate::attest::Attestation;
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
@@ -15,7 +15,9 @@ use crate::checkpoint::{
 use crate::committee::{ChangeCertificate, Domain};
 use crate::core::{Effects, Safety, To};
 use crate::core::{Record, Recovered};
-use crate::fixture::{DOMAIN, certify_in, change_to, committee, key, succession_in, succession_to};
+use crate::fixture::{
+    DOMAIN, certify_in, change_to, committee, key, leaders, succession_in, succession_to,
+};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::replica::Journal;
@@ -130,7 +132,10 @@ fn the_first_leader_proposes_on_start() {
     assert_eq!(effects.messages()[0].to(), To::Others, "to everyone");
     assert_eq!(proposal.block().justify(), &Justify::Genesis, "on genesis");
     assert_eq!(proposal.proposer(), leader(1), "signed by the leader");
-    assert!(proposal.verify(&committee(), DOMAIN).is_ok(), "valid");
+    assert!(
+        proposal.verify(&committee(), DOMAIN, leaders).is_ok(),
+        "valid"
+    );
     assert_eq!(first.node(), leader(1), "node");
 }
 
@@ -369,7 +374,10 @@ fn a_leader_skipped_in_proposes_on_the_newest_certificate_a_quorum_knew() {
     assert_eq!(replica.view(), View::new(3), "in view 3");
     let ours = proposal_in(&effects).unwrap();
     assert_eq!(ours.block().justify(), &certified, "on that certificate");
-    assert!(ours.open(&committee(), DOMAIN).is_ok(), "justified");
+    assert!(
+        ours.verify(&committee(), DOMAIN, leaders).is_ok(),
+        "justified"
+    );
     assert_eq!(effects.rejected(), None, "it votes for it too");
     assert_eq!(proposed, Some(View::new(3)), "and remembers it proposed");
 }
@@ -1289,6 +1297,40 @@ fn a_replica_restarted_at_the_end_of_its_epoch_takes_the_state_there_again() {
 }
 
 #[test]
+fn a_restarted_replica_draws_the_leaders_it_drew() {
+    // Decided: view 1, then view 3, whose leader of view 2 missed its turn.
+    let first = Block::untimed(View::new(1), Justify::Genesis, vec![b"a".to_vec()]);
+    let third = Block::untimed(View::new(3), certify(1, first.id()), vec![b"b".to_vec()]);
+    let mut recovered = Recovered::default();
+    for block in [&first, &third] {
+        recovered.note(Record::Block(block.clone()));
+    }
+    recovered.note(Record::Committed(third.id(), third.view()));
+    let mut expected = Schedule::default();
+    expected.record(&committee(), &first);
+    expected.record(&committee(), &third);
+    assert_ne!(expected, Schedule::default(), "turns on record");
+    let restarted = Core::recover(config(NodeId::new(1)), recovered);
+    assert_eq!(restarted.schedule, expected, "the turns it decided");
+    let silent = committee().leader(View::new(2));
+    assert!(
+        (11..200).all(|view| restarted.leader_of(View::new(view)) != silent),
+        "the leader that missed is drawn no more"
+    );
+
+    // Restarted at the end of its epoch, it draws afresh.
+    let (_cores, chain, _ends) = end_epoch();
+    let last = chain.last().unwrap();
+    let mut ended = Recovered::default();
+    for block in &chain {
+        ended.note(Record::Block(block.clone()));
+    }
+    ended.note(Record::Committed(last.id(), last.view()));
+    let at_the_end = Core::recover(config(NodeId::new(4)), ended);
+    assert_eq!(at_the_end.schedule, Schedule::default(), "afresh");
+}
+
+#[test]
 fn a_replica_follows_only_successions_its_committees_made() {
     let mut behind = core(NodeId::new(4));
     let first = succession_to(1, &[1, 2, 3], BlockId::new([1; 32]));
@@ -1356,7 +1398,7 @@ fn a_replica_takes_the_newest_state_of_the_epoch_it_follows_to() {
     assert_eq!(behind.epoch(), Epoch::FIRST, "not yet in the next epoch");
 
     // Once it holds that state, it starts the epoch there.
-    let records = behind.leap(first.clone(), &newest);
+    let records = behind.leap(first.clone(), &newest, Schedule::default());
     assert_eq!(behind.epoch(), Epoch::new(1), "in the next epoch");
     assert_eq!(behind.ending(), None, "deciding again");
     assert_eq!(behind.committee(), first.change().committee());

@@ -9,8 +9,10 @@
 //! The protocol is `HotStuff` with a two-chain commit, as `HotStuff-2` and
 //! Jolteon run it:
 //!
-//! - each [`View`] has its own leader, the [`Committee`]'s members in turn,
-//!   who proposes one [`Block`] on top of the newest certified block;
+//! - each [`View`] has its own leader, drawn from the [`Committee`]'s
+//!   members less those that the decided blocks' [`Schedule`] shows
+//!   missed their last turn, who proposes one [`Block`] on top of the
+//!   newest certified block;
 //! - replicas send their [`Vote`]s to the next view's leader, whose
 //!   quorum of them is a [`Certificate`] that starts the next view;
 //! - a replica that waits too long sends a [`Timeout`], and a quorum of
@@ -66,7 +68,10 @@ pub use checkpoint::{
     Succession,
 };
 pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
-pub use core::{Act, Config, Core, DRIFT, Effects, Event, Recovered, Safety, Step, Timer, To};
+pub use core::{
+    Act, Config, Core, DRIFT, Effects, Event, LAG, Recovered, Safety, Schedule, Step, TURNS, Timer,
+    To,
+};
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
@@ -133,6 +138,11 @@ mod fixture {
             .map(|node| (NodeId::new(node), key(node).verifying_key()))
             .collect();
         Committee::new(members).unwrap()
+    }
+
+    /// The leader of `view` in [`committee`], with no turns on record.
+    pub(crate) fn leaders(view: View) -> Option<NodeId> {
+        committee().leader(view)
     }
 
     /// Where each of `members` listens: on its own port of the loopback

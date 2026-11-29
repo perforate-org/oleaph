@@ -261,7 +261,7 @@ impl Sim {
         }
         if self.replicas[node].behavior.is_honest() {
             self.check_signed(node, &effects);
-            self.record(node, effects.decided());
+            self.record(node, &effects.decided());
         }
         let replica = &mut self.replicas[node];
         if let Some(timer) = effects.timer() {

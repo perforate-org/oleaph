@@ -174,7 +174,7 @@ impl Committee {
     }
 
     /// Every member, in id order.
-    pub fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
+    pub fn members(&self) -> impl Iterator<Item = NodeId> + Clone + '_ {
         self.members.keys().copied()
     }
 
@@ -229,14 +229,24 @@ impl Committee {
     /// A fixed turn would not do: a block commits once the leaders of the
     /// next two views certify it and its child, so a member always
     /// followed by a silent one would never see its blocks commit.
+    ///
+    /// This is the leader with no turns on record: a replica draws by
+    /// its [`Schedule`](crate::Schedule), which leaves out members that
+    /// missed their last turn.
     #[must_use]
     pub fn leader(&self, view: View) -> Option<NodeId> {
-        let size = u64::try_from(self.size()).ok()?;
-        let hash = blake3::derive_key(LEADER_CONTEXT, &view.get().to_le_bytes());
-        let draw = u64::from_le_bytes(hash.first_chunk::<8>().copied()?);
-        let turn = usize::try_from(draw.checked_rem(size)?).ok()?;
-        self.members.keys().nth(turn).copied()
+        draw(view, self.members())
     }
+}
+
+/// The one of `candidates`, in order, that a hash of `view` draws.
+pub(crate) fn draw(view: View, candidates: impl Iterator<Item = NodeId> + Clone) -> Option<NodeId> {
+    let size = u64::try_from(candidates.clone().count()).ok()?;
+    let hash = blake3::derive_key(LEADER_CONTEXT, &view.get().to_le_bytes());
+    let draw = u64::from_le_bytes(hash.first_chunk::<8>().copied()?);
+    let turn = usize::try_from(draw.checked_rem(size)?).ok()?;
+    let mut candidates = candidates;
+    candidates.nth(turn)
 }
 
 /// The key derivation context of the leader schedule. Fixed forever.

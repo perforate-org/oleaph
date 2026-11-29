@@ -539,7 +539,8 @@ impl Proposal {
         self.proposer
     }
 
-    /// Checks that the leader of the block's view signed it, that every
+    /// Checks that the leader of the block's view, as `leaders` draws it,
+    /// signed it, that every
     /// certificate it carries checks out, and that they justify the view:
     /// the block extends a certificate from the view right before, or the
     /// view before timed out and the block extends a certificate at least
@@ -550,9 +551,14 @@ impl Proposal {
     /// When the proposer does not lead the view, the signature is not
     /// theirs, a certificate does not check out, or they do not justify
     /// the view.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+    pub fn verify(
+        &self,
+        committee: &Committee,
+        domain: Domain,
+        leaders: impl Fn(View) -> Option<NodeId>,
+    ) -> Result<(), Rejection> {
         let view = self.block.view;
-        if committee.leader(view) != Some(self.proposer) {
+        if leaders(view) != Some(self.proposer) {
             return Err(Rejection::NotLeader(self.proposer, view));
         }
         let message = statement(domain, self.block.id);
@@ -581,8 +587,9 @@ impl Proposal {
         self,
         committee: &Committee,
         domain: Domain,
+        leaders: impl Fn(View) -> Option<NodeId>,
     ) -> Result<(Block, Option<TimeoutCertificate>), Rejection> {
-        self.verify(committee, domain)?;
+        self.verify(committee, domain, leaders)?;
         Ok((self.block, self.timeout))
     }
 
@@ -876,7 +883,7 @@ mod orders {
 
 #[cfg(test)]
 mod tests {
-    use crate::fixture::{DOMAIN, committee, key};
+    use crate::fixture::{DOMAIN, committee, key, leaders};
     use std::collections::BTreeMap;
 
     use super::{Block, Proposal, prune};
@@ -955,35 +962,39 @@ mod tests {
         );
         assert_eq!(proposal.timeout(), Some(&short), "its timeout");
         assert_eq!(
-            proposal.verify(&committee(), DOMAIN),
+            proposal.verify(&committee(), DOMAIN, leaders),
             Err(Rejection::Short { have: 0, need: 3 }),
             "timeout"
         );
         let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
         let second = Proposal::sign(&key(leader.get()), DOMAIN, leader, bad_justify, None);
         assert_eq!(
-            second.verify(&committee(), DOMAIN),
+            second.verify(&committee(), DOMAIN, leaders),
             Err(Rejection::Short { have: 0, need: 3 }),
             "justify"
         );
         let third = Proposal::sign(&key(leader.get()), DOMAIN, leader, block, None);
         assert_eq!(
-            third.verify(&committee(), DOMAIN),
+            third.verify(&committee(), DOMAIN, leaders),
             Err(Rejection::Unjustified(View::new(5))),
             "skips views"
         );
         let first = committee().leader(View::new(1)).unwrap();
         let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
         let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone(), None);
-        assert_eq!(fourth.verify(&committee(), DOMAIN), Ok(()), "valid");
+        assert_eq!(
+            fourth.verify(&committee(), DOMAIN, leaders),
+            Ok(()),
+            "valid"
+        );
         assert_eq!(fourth.timeout(), None, "no timeout");
         assert_eq!(
-            fourth.verify(&committee(), Domain::new([9; 32])),
+            fourth.verify(&committee(), Domain::new([9; 32]), leaders),
             Err(Rejection::Forged(first)),
             "another shard's"
         );
         assert_eq!(
-            fourth.open(&committee(), DOMAIN),
+            fourth.open(&committee(), DOMAIN, leaders),
             Ok((valid, None)),
             "opened"
         );
