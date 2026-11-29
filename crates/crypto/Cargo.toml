@@ -13,10 +13,15 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 ed25519-dalek.workspace = true
+k256.workspace = true
+p256.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Their PKCS #8 and SPKI parsers check the encodings this crate writes.
+k256 = { workspace = true, features = ["pkcs8"] }
+p256 = { workspace = true, features = ["pkcs8"] }
 proptest.workspace = true
 
 [lints]

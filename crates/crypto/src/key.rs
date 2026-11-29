@@ -2,7 +2,10 @@
 //! algorithm.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::str::FromStr;
+
+use p256::elliptic_curve::ops::ReduceNonZero as _;
 
 use crate::Algorithm;
 use crate::der;
@@ -17,6 +20,8 @@ pub struct SigningKey(Secret);
 #[derive(Clone, PartialEq, Eq)]
 enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
+    EcdsaP256(Box<p256::ecdsa::SigningKey>),
+    EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
 }
 
 impl SigningKey {
@@ -28,6 +33,18 @@ impl SigningKey {
             Algorithm::Ed25519 => Self(Secret::Ed25519(Box::new(
                 ed25519_dalek::SigningKey::from_bytes(&seed),
             ))),
+            // The scalar is the seed, big-endian, reduced to one of the
+            // curve's nonzero scalars: modulo the order less one, plus one.
+            Algorithm::EcdsaP256 => {
+                Self(Secret::EcdsaP256(Box::new(p256::ecdsa::SigningKey::from(
+                    p256::NonZeroScalar::reduce_nonzero(&p256::FieldBytes::from(seed)),
+                ))))
+            }
+            Algorithm::EcdsaSecp256k1 => Self(Secret::EcdsaSecp256k1(Box::new(
+                k256::ecdsa::SigningKey::from(k256::NonZeroScalar::reduce_nonzero(
+                    &k256::FieldBytes::from(seed),
+                )),
+            ))),
         }
     }
 
@@ -36,6 +53,8 @@ impl SigningKey {
     pub const fn algorithm(&self) -> Algorithm {
         match self.0 {
             Secret::Ed25519(_) => Algorithm::Ed25519,
+            Secret::EcdsaP256(_) => Algorithm::EcdsaP256,
+            Secret::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
         }
     }
 
@@ -44,20 +63,34 @@ impl SigningKey {
     pub fn verifying_key(&self) -> VerifyingKey {
         match &self.0 {
             Secret::Ed25519(key) => VerifyingKey(Public::Ed25519(Box::new(key.verifying_key()))),
+            Secret::EcdsaP256(key) => VerifyingKey(Public::EcdsaP256(Box::new(Point::p256(
+                *key.verifying_key(),
+            )))),
+            Secret::EcdsaSecp256k1(key) => VerifyingKey(Public::EcdsaSecp256k1(Box::new(
+                Point::secp256k1(*key.verifying_key()),
+            ))),
         }
     }
 
-    /// Signs `message`.
+    /// Signs `message`; ECDSA signs its SHA-256, deterministically (RFC
+    /// 6979), with the lower `s`.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
-        match &self.0 {
-            Secret::Ed25519(key) => {
-                use ed25519_dalek::Signer as _;
-                Signature {
-                    algorithm: Algorithm::Ed25519,
-                    bytes: Box::new(key.sign(message).to_bytes()),
-                }
+        use ed25519_dalek::Signer as _;
+        let bytes: Box<[u8]> = match &self.0 {
+            Secret::Ed25519(key) => Box::new(key.sign(message).to_bytes()),
+            Secret::EcdsaP256(key) => {
+                let signature: p256::ecdsa::Signature = key.sign(message);
+                Box::from(signature.normalize_s().to_bytes().as_slice())
             }
+            Secret::EcdsaSecp256k1(key) => {
+                let signature: k256::ecdsa::Signature = key.sign(message);
+                Box::from(signature.normalize_s().to_bytes().as_slice())
+            }
+        };
+        Signature {
+            algorithm: self.algorithm(),
+            bytes,
         }
     }
 
@@ -65,9 +98,13 @@ impl SigningKey {
     /// bytes are as secret as the key.
     #[must_use]
     pub fn to_pkcs8(&self) -> Vec<u8> {
-        match &self.0 {
-            Secret::Ed25519(key) => der::pkcs8(Algorithm::Ed25519, &key.to_bytes()),
-        }
+        let public = self.verifying_key();
+        let secret: Vec<u8> = match &self.0 {
+            Secret::Ed25519(key) => key.to_bytes().to_vec(),
+            Secret::EcdsaP256(key) => key.to_bytes().to_vec(),
+            Secret::EcdsaSecp256k1(key) => key.to_bytes().to_vec(),
+        };
+        der::pkcs8(self.algorithm(), &secret, public.as_bytes())
     }
 }
 
@@ -89,6 +126,65 @@ pub struct VerifyingKey(Public);
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Public {
     Ed25519(Box<ed25519_dalek::VerifyingKey>),
+    EcdsaP256(Box<Point<p256::ecdsa::VerifyingKey>>),
+    EcdsaSecp256k1(Box<Point<k256::ecdsa::VerifyingKey>>),
+}
+
+/// An ECDSA public key with its uncompressed SEC1 encoding, which is what
+/// [`VerifyingKey::as_bytes`] lends and what two keys compare by.
+#[derive(Clone)]
+struct Point<K> {
+    key: K,
+    encoded: [u8; 65],
+}
+
+impl Point<p256::ecdsa::VerifyingKey> {
+    fn p256(key: p256::ecdsa::VerifyingKey) -> Self {
+        let encoded = key.to_sec1_point(false);
+        Self::encoded(key, encoded.as_bytes())
+    }
+}
+
+impl Point<k256::ecdsa::VerifyingKey> {
+    fn secp256k1(key: k256::ecdsa::VerifyingKey) -> Self {
+        let encoded = key.to_sec1_point(false);
+        Self::encoded(key, encoded.as_bytes())
+    }
+}
+
+impl<K> Point<K> {
+    /// `key`, encoded as `bytes`: an uncompressed point always fills them.
+    fn encoded(key: K, bytes: &[u8]) -> Self {
+        let mut encoded = [0; 65];
+        encoded
+            .iter_mut()
+            .zip(bytes)
+            .for_each(|(to, from)| *to = *from);
+        Self { key, encoded }
+    }
+}
+
+impl<K> PartialEq for Point<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.encoded == other.encoded
+    }
+}
+
+impl<K> Eq for Point<K> {}
+
+impl<K> Hash for Point<K> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.encoded.hash(state);
+    }
+}
+
+/// The ECDSA key whose uncompressed SEC1 encoding is `bytes`: compressed
+/// points are refused, so that a key has one encoding.
+fn uncompressed<K>(bytes: &[u8], key: impl FnOnce(&[u8]) -> Option<K>) -> Option<Point<K>> {
+    if bytes.len() != 65 || bytes.first() != Some(&0x04) {
+        return None;
+    }
+    key(bytes).map(|key| Point::encoded(key, bytes))
 }
 
 impl VerifyingKey {
@@ -100,6 +196,14 @@ impl VerifyingKey {
             Algorithm::Ed25519 => ed25519_dalek::VerifyingKey::from_bytes(bytes.try_into().ok()?)
                 .ok()
                 .map(|key| Self(Public::Ed25519(Box::new(key)))),
+            Algorithm::EcdsaP256 => uncompressed(bytes, |bytes| {
+                p256::ecdsa::VerifyingKey::from_sec1_bytes(bytes).ok()
+            })
+            .map(|point| Self(Public::EcdsaP256(Box::new(point)))),
+            Algorithm::EcdsaSecp256k1 => uncompressed(bytes, |bytes| {
+                k256::ecdsa::VerifyingKey::from_sec1_bytes(bytes).ok()
+            })
+            .map(|point| Self(Public::EcdsaSecp256k1(Box::new(point)))),
         }
     }
 
@@ -108,6 +212,8 @@ impl VerifyingKey {
     pub const fn algorithm(&self) -> Algorithm {
         match self.0 {
             Public::Ed25519(_) => Algorithm::Ed25519,
+            Public::EcdsaP256(_) => Algorithm::EcdsaP256,
+            Public::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
         }
     }
 
@@ -116,6 +222,8 @@ impl VerifyingKey {
     pub fn as_bytes(&self) -> &[u8] {
         match &self.0 {
             Public::Ed25519(key) => key.as_bytes(),
+            Public::EcdsaP256(point) => &point.encoded,
+            Public::EcdsaSecp256k1(point) => &point.encoded,
         }
     }
 
@@ -123,16 +231,21 @@ impl VerifyingKey {
     /// signature of another algorithm never is.
     #[must_use]
     pub fn verify(&self, message: &[u8], signature: &Signature) -> bool {
+        use p256::ecdsa::signature::Verifier as _;
+        if signature.algorithm != self.algorithm() {
+            return false;
+        }
+        let bytes = signature.as_bytes();
         match &self.0 {
-            Public::Ed25519(key) => <&[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(
-                signature.as_bytes(),
-            )
-            .is_ok_and(|bytes| {
-                signature.algorithm == Algorithm::Ed25519
-                    && key
-                        .verify_strict(message, &ed25519_dalek::Signature::from_bytes(bytes))
+            Public::Ed25519(key) => <&[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(bytes)
+                .is_ok_and(|bytes| {
+                    key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(bytes))
                         .is_ok()
-            }),
+                }),
+            Public::EcdsaP256(point) => p256::ecdsa::Signature::from_slice(bytes)
+                .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
+            Public::EcdsaSecp256k1(point) => k256::ecdsa::Signature::from_slice(bytes)
+                .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
         }
     }
 
@@ -407,16 +520,140 @@ mod tests {
         );
     }
 
+    /// Decodes hex in tests.
+    fn hex(text: &str) -> Vec<u8> {
+        super::from_hex(text).unwrap()
+    }
+
+    #[test]
+    fn ecdsa_keys_sign_and_check_as_the_standards_say() {
+        // RFC 6979, A.2.5: P-256, SHA-256, "sample".
+        let point = hex(concat!(
+            "04",
+            "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+            "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+        ));
+        let vector = VerifyingKey::from_parts(Algorithm::EcdsaP256, &point).unwrap();
+        let rfc = Signature::from_parts(
+            Algorithm::EcdsaP256,
+            &hex(concat!(
+                "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716",
+                "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8",
+            )),
+        )
+        .unwrap();
+        assert!(vector.verify(b"sample", &rfc), "the RFC's");
+        assert!(!vector.verify(b"test", &rfc), "another message");
+        let mut compressed: Vec<u8> = point.iter().copied().take(33).collect();
+        if let Some(tag) = compressed.first_mut() {
+            *tag = 0x02;
+        }
+        assert_eq!(
+            VerifyingKey::from_parts(Algorithm::EcdsaP256, &compressed),
+            None,
+            "compressed"
+        );
+        assert_eq!(
+            VerifyingKey::from_parts(Algorithm::EcdsaP256, &[4; 65]),
+            None,
+            "off the curve"
+        );
+        for algorithm in [Algorithm::EcdsaP256, Algorithm::EcdsaSecp256k1] {
+            let secret = SigningKey::from_seed(algorithm, [1; 32]);
+            assert_eq!(secret.algorithm(), algorithm, "{algorithm}");
+            let public = secret.verifying_key();
+            assert_eq!(public.algorithm(), algorithm, "{algorithm}");
+            assert_eq!(
+                public.as_bytes().first(),
+                Some(&0x04),
+                "{algorithm}: uncompressed"
+            );
+            let signature = secret.sign(b"message");
+            assert_eq!(signature.algorithm(), algorithm, "{algorithm}");
+            assert!(public.verify(b"message", &signature), "{algorithm}: own");
+            assert!(
+                !public.verify(b"other", &signature),
+                "{algorithm}: other message"
+            );
+            let other = SigningKey::from_seed(algorithm, [2; 32]).verifying_key();
+            assert!(
+                !other.verify(b"message", &signature),
+                "{algorithm}: other key"
+            );
+            assert_ne!(other, public, "{algorithm}: keys differ");
+        }
+    }
+
+    #[test]
+    fn a_signature_of_one_algorithm_never_checks_out_for_another() {
+        let p256 = SigningKey::from_seed(Algorithm::EcdsaP256, [1; 32]);
+        let signature = p256.sign(b"message");
+        let relabelled =
+            Signature::from_parts(Algorithm::EcdsaSecp256k1, signature.as_bytes()).unwrap();
+        assert!(
+            !p256.verifying_key().verify(b"message", &relabelled),
+            "relabelled"
+        );
+        let ed25519 = key(1).sign(b"message");
+        assert!(
+            !p256.verifying_key().verify(b"message", &ed25519),
+            "Ed25519's"
+        );
+    }
+
+    #[test]
+    fn secp256k1_takes_only_the_lower_s() {
+        use k256::elliptic_curve::ops::Neg as _;
+        let secret = SigningKey::from_seed(Algorithm::EcdsaSecp256k1, [1; 32]);
+        let signature = secret.sign(b"message");
+        let low = k256::ecdsa::Signature::from_slice(signature.as_bytes()).unwrap();
+        let (r, s) = low.split_scalars();
+        let high = k256::ecdsa::Signature::from_scalars(r, s.neg()).unwrap();
+        let high = Signature::from_parts(Algorithm::EcdsaSecp256k1, &high.to_bytes()).unwrap();
+        assert!(
+            !secret.verifying_key().verify(b"message", &high),
+            "the higher s"
+        );
+    }
+
+    #[test]
+    fn ecdsa_keys_encode_as_other_tools_read_them() {
+        use k256::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
+        let p256 = SigningKey::from_seed(Algorithm::EcdsaP256, [1; 32]);
+        let read = p256::ecdsa::SigningKey::from_pkcs8_der(&p256.to_pkcs8()).unwrap();
+        let spki = p256::ecdsa::VerifyingKey::from_public_key_der(&p256.verifying_key().to_spki());
+        assert_eq!(spki.as_ref(), Ok(read.verifying_key()), "P-256");
+        let k256 = SigningKey::from_seed(Algorithm::EcdsaSecp256k1, [1; 32]);
+        let k256_read = k256::ecdsa::SigningKey::from_pkcs8_der(&k256.to_pkcs8()).unwrap();
+        let k256_spki =
+            k256::ecdsa::VerifyingKey::from_public_key_der(&k256.verifying_key().to_spki());
+        assert_eq!(
+            k256_spki.as_ref(),
+            Ok(k256_read.verifying_key()),
+            "secp256k1"
+        );
+    }
+
+    fn algorithms() -> impl Strategy<Value = Algorithm> {
+        proptest::sample::select(Algorithm::ALL.to_vec())
+    }
+
     proptest! {
         #[test]
-        fn signatures_round_trip(seed in any::<[u8; 32]>(), message in any::<Vec<u8>>()) {
-            let signature = SigningKey::from_seed(Algorithm::Ed25519, seed).sign(&message);
+        fn signatures_round_trip(
+            algorithm in algorithms(),
+            seed in any::<[u8; 32]>(),
+            message in any::<Vec<u8>>(),
+        ) {
+            let key = SigningKey::from_seed(algorithm, seed);
+            let signature = key.sign(&message);
+            prop_assert!(key.verifying_key().verify(&message, &signature));
             prop_assert_eq!(signature.to_string().parse::<Signature>(), Ok(signature));
         }
 
         #[test]
-        fn public_keys_round_trip(seed in any::<[u8; 32]>()) {
-            let public = SigningKey::from_seed(Algorithm::Ed25519, seed).verifying_key();
+        fn public_keys_round_trip(algorithm in algorithms(), seed in any::<[u8; 32]>()) {
+            let public = SigningKey::from_seed(algorithm, seed).verifying_key();
             prop_assert_eq!(
                 VerifyingKey::from_parts(public.algorithm(), public.as_bytes()),
                 Some(public.clone())
