@@ -23,7 +23,8 @@ use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
 
-use crate::block::{Block, Order};
+pub use self::receipts::{Lookup, Receipt, WINDOW};
+use crate::block::{Block, Ingress, Nonce, Order};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
@@ -44,6 +45,7 @@ use self::states::Snapshot;
 mod catchup;
 mod journal;
 mod ledger;
+mod receipts;
 mod states;
 
 /// How long a view's timer runs before its first timeout. Each timeout
@@ -622,10 +624,21 @@ impl<H: Host> Replica<H> {
         match self.submit(Order::Change(change)).await? {
             Settled::Change(epoch) => Ok(epoch),
             Settled::Refused(rejection) => Err(Error::Failed(rejection.to_string().into())),
-            other @ (Settled::Applied(_) | Settled::Garbled | Settled::Exhausted) => Err(
-                Error::Failed(format!("the change settled as {other:?}").into()),
-            ),
+            other @ (Settled::Applied(_)
+            | Settled::Garbled
+            | Settled::Exhausted
+            | Settled::Untimely
+            | Settled::Repeated(_)) => Err(Error::Failed(
+                format!("the change settled as {other:?}").into(),
+            )),
         }
+    }
+
+    /// What became of `ingress`, as of the last block this replica
+    /// decided.
+    #[must_use]
+    pub fn lookup(&self, ingress: &Ingress) -> Lookup {
+        self.inner.lock().ledger.lookup(ingress)
     }
 
     /// Submits `order` and waits until a decided block applied it.
@@ -708,12 +721,19 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn propose(&self, command: Command) -> Result<Outcome> {
         let bytes = command.encode()?.payload().to_vec();
-        match self.submit(Order::Command(bytes)).await? {
-            Settled::Applied(Applied::Data(outcome)) => Ok(outcome),
-            Settled::Applied(Applied::Misrouted(shard)) => Err(misrouted(shard)),
+        let height = self.inner.lock().ledger.height();
+        let expiry = Height::new(height.get().saturating_add(WINDOW));
+        let ingress = Ingress::new(expiry, Nonce::fresh(), bytes);
+        match self.submit(Order::Command(ingress)).await? {
+            Settled::Applied(Applied::Data(outcome))
+            | Settled::Repeated(Receipt::Data(outcome)) => Ok(outcome),
+            Settled::Applied(Applied::Misrouted(shard))
+            | Settled::Repeated(Receipt::Misrouted(shard)) => Err(misrouted(shard)),
             other @ (Settled::Applied(_)
+            | Settled::Repeated(Receipt::Unapplied)
             | Settled::Garbled
             | Settled::Exhausted
+            | Settled::Untimely
             | Settled::Change(_)
             | Settled::Refused(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),

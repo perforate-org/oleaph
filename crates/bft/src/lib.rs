@@ -59,7 +59,7 @@ mod view;
 mod vote;
 mod wire;
 
-pub use block::{Block, Order, Proposal};
+pub use block::{Block, Ingress, IngressId, Nonce, Order, Proposal};
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
     Succession,
@@ -68,7 +68,7 @@ pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
 pub use core::{Config, Core, Event};
 pub use message::Message;
 pub use rejection::Rejection;
-pub use replica::{Host, Journal, Ledger, Replica, Settled, Txn};
+pub use replica::{Host, Journal, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW};
 pub use step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, View};

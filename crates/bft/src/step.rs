@@ -3,8 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_shard::ShardState;
-
 use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::message::Message;
@@ -278,8 +276,9 @@ pub struct Recovered {
     blocks: BTreeMap<BlockId, Block>,
     committed: (BlockId, View),
     /// The newest certified checkpoint it keeps the state of, and that
-    /// state once the journal loaded it.
-    base: Option<(CheckpointCertificate, Option<ShardState>)>,
+    /// state's bytes, which the certificate names, once the journal loaded
+    /// them.
+    base: Option<(CheckpointCertificate, Option<Vec<u8>>)>,
     /// How each epoch since the charter's succeeded the one before,
     /// oldest first.
     eras: Vec<Succession>,
@@ -339,25 +338,24 @@ impl Recovered {
         self.base.as_ref().map(|(certificate, _)| certificate)
     }
 
-    /// Takes in `state`, the state at its checkpoint.
-    pub(crate) fn rest_on(&mut self, state: ShardState) {
+    /// Takes in `state`, the bytes of the state at its checkpoint.
+    pub(crate) fn rest_on(&mut self, state: Vec<u8>) {
         if let Some((_, base)) = &mut self.base {
             *base = Some(state);
         }
     }
 
-    /// The state to apply [`Recovered::decided`] to, its height, and the
-    /// block it stands after with that block's view: the kept state at
-    /// the checkpoint, or else `genesis`, before any block.
-    #[must_use]
-    pub fn start(&self, genesis: ShardState) -> (ShardState, Height, (BlockId, View)) {
+    /// The bytes of the state to apply [`Recovered::decided`] to, its
+    /// height, and the block it stands after with that block's view: the
+    /// kept state at the checkpoint, or none before any block.
+    pub(crate) const fn start(&self) -> Option<(&[u8], Height, (BlockId, View))> {
         match &self.base {
-            Some((certificate, Some(state))) => (
-                state.clone(),
+            Some((certificate, Some(state))) => Some((
+                state.as_slice(),
                 certificate.height(),
                 (certificate.block(), certificate.view()),
-            ),
-            Some((_, None)) | None => (genesis, Height::ZERO, (BlockId::GENESIS, View::GENESIS)),
+            )),
+            Some((_, None)) | None => None,
         }
     }
 

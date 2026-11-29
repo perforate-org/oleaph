@@ -73,7 +73,7 @@ fn open_on(
 ) -> Replica<Loopback> {
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
-    let ledger = Ledger::replay(state, &recovered).every(interval);
+    let ledger = Ledger::replay(state, &recovered).unwrap().every(interval);
     let config = Config::new(node, key(node.get()), committee(), DOMAIN);
     let core = Core::recover(config, recovered);
     let host = Loopback {

@@ -2,9 +2,9 @@
 //! can forget the blocks that made them.
 //!
 //! File `<height as 20 digits>.state` holds the state as
-//! [`ShardState::encode`] writes it, and nothing else: the root of a
-//! certified checkpoint names its bytes, so loading checks them against
-//! the certificate. A state is written to a temporary file, synced,
+//! [`ShardState::encode`] writes it, then the receipts of its recent
+//! ingress, and nothing else: the root of a certified checkpoint names its
+//! bytes, so loading checks them against the certificate. A state is written to a temporary file, synced,
 //! renamed into place and the directory synced, and leftover temporary
 //! files are removed on open.
 
@@ -12,10 +12,11 @@ use std::fs;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::PathBuf;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardState;
 use oleaph_wal::sync_dir;
 
+use super::receipts::Receipts;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, span};
 use crate::view::View;
 use crate::vote::BlockId;
@@ -31,8 +32,8 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// The state `state`, which block `block`, of its view, left at
-    /// `height`.
+    /// The state `state`, with the `receipts` of its recent ingress,
+    /// which block `block`, of its view, left at `height`.
     ///
     /// # Errors
     ///
@@ -40,10 +41,11 @@ impl Snapshot {
     pub(crate) fn take(
         height: Height,
         (block, view): (BlockId, View),
-        state: &ShardState,
+        (state, receipts): (&ShardState, &Receipts),
     ) -> io::Result<Self> {
         let mut encoded = Vec::new();
         state.encode(&mut encoded)?;
+        receipts.encode(&mut encoded)?;
         let root = Manifest::over(&encoded).root();
         Ok(Self {
             checkpoint: Checkpoint::new(height, block, view, root),
@@ -55,6 +57,20 @@ impl Snapshot {
     pub(crate) const fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
     }
+}
+
+/// The state and receipts that `encoded` holds, all of it, as
+/// [`Snapshot::take`] encodes them.
+///
+/// # Errors
+///
+/// When it holds none.
+pub(crate) fn decode(encoded: &[u8]) -> Result<(ShardState, Receipts), DecodeError> {
+    let mut reader = Reader::new(encoded);
+    let state = ShardState::decode(&mut reader)?;
+    let receipts = Receipts::decode(&mut reader)?;
+    reader.finish()?;
+    Ok((state, receipts))
 }
 
 /// The directory of a replica's states.
@@ -95,27 +111,21 @@ impl States {
         Ok(snapshot.checkpoint)
     }
 
-    /// The state `certificate` certifies.
+    /// The bytes of the state `certificate` certifies.
     ///
     /// # Errors
     ///
     /// When it was not kept, or the file holds another state.
-    pub(crate) fn load(&self, certificate: &CheckpointCertificate) -> io::Result<ShardState> {
+    pub(crate) fn load(&self, certificate: &CheckpointCertificate) -> io::Result<Vec<u8>> {
         let path = self.path(certificate.height());
         let encoded = fs::read(&path)?;
-        let damaged = |what: &str| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{}: {what}", path.display()),
-            )
-        };
         if Manifest::over(&encoded).root() != certificate.root() {
-            return Err(damaged("not the state the committee certified"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: not the state the committee certified", path.display()),
+            ));
         }
-        let mut reader = Reader::new(&encoded);
-        let state = ShardState::decode(&mut reader).map_err(|_| damaged("does not decode"))?;
-        reader.finish().map_err(|_| damaged("does not decode"))?;
-        Ok(state)
+        Ok(encoded)
     }
 
     /// The manifest of the state kept at `height`.
@@ -181,6 +191,7 @@ mod tests {
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
 
+    use super::super::receipts::Receipts;
     use super::{Height, Snapshot, States, parse};
     use crate::view::View;
     use crate::vote::BlockId;
@@ -195,13 +206,18 @@ mod tests {
             Command::Kv(WriteBatch::new().put("k", "v")),
         );
         let height = Height::new(3);
-        let snapshot =
-            Snapshot::take(height, (BlockId::new([1; 32]), View::new(2)), &state).unwrap();
+        let snapshot = Snapshot::take(
+            height,
+            (BlockId::new([1; 32]), View::new(2)),
+            (&state, &Receipts::default()),
+        )
+        .unwrap();
         let checkpoint = states.keep(&snapshot).unwrap();
         let manifest = states.manifest(height).unwrap();
         assert_eq!(manifest.root(), checkpoint.root(), "its manifest");
         let mut encoded = Vec::new();
         state.encode(&mut encoded).unwrap();
+        Receipts::default().encode(&mut encoded).unwrap();
         assert_eq!(
             states.chunk(height, 0).unwrap(),
             Some(encoded),

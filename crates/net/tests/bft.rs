@@ -97,7 +97,7 @@ async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<Node
         Shard::whole(NamespaceId::DEFAULT, SHARD),
         KvState::default(),
     );
-    let ledger = Ledger::replay(state, &recovered);
+    let ledger = Ledger::replay(state, &recovered).unwrap();
     let key = secret(id).signing_key(KeyPurpose::Consensus);
     let config = Config::new(node, key, committee, domain);
     let core = Core::recover(config, recovered);
