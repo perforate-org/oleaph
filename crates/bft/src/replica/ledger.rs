@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::DecodeError;
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{Encoded, KvState, Version};
@@ -110,6 +110,7 @@ pub struct Ledger {
     last: (BlockId, View),
     interval: Interval,
     writers: Writers,
+    trust: Trust,
 }
 
 impl Ledger {
@@ -124,6 +125,7 @@ impl Ledger {
             last: (BlockId::GENESIS, View::GENESIS),
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
+            trust: Trust::keys_only(),
         }
     }
 
@@ -132,6 +134,14 @@ impl Ledger {
     #[must_use]
     pub fn writers(self, writers: Writers) -> Self {
         Self { writers, ..self }
+    }
+
+    /// The same ledger, which checks callers' chains with `trust`, such
+    /// as the Internet Computer's root key for Internet Identity's users.
+    /// Every replica of the shard must take the same, before it replays.
+    #[must_use]
+    pub fn trust(self, trust: Trust) -> Self {
+        Self { trust, ..self }
     }
 
     /// The same ledger, with a checkpoint every `interval` blocks.
@@ -252,7 +262,7 @@ impl Ledger {
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Err(_) => return Settled::Garbled,
         };
-        if let Err(forgery) = signed.verify(self.state.shard(), time) {
+        if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
             return Settled::Forged(forgery);
         }
         let ingress = signed.into_ingress();
@@ -305,10 +315,11 @@ mod tests {
     use super::super::receipts::{Lookup, Receipt, Receipts};
     use std::collections::BTreeSet;
 
-    use oleaph_crypto::Principal;
+    use oleaph_crypto::ic::{CanisterKey, Rejection, RootKey};
+    use oleaph_crypto::{Broken, CanisterRoot, Chain, Delegation, Principal, Trust};
 
     use super::{Admit, Ledger, Settled, Writers};
-    use crate::block::{Block, Order};
+    use crate::block::{Block, Ingress, Nonce, Order};
     use crate::block::{Forgery, SignedIngress};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
@@ -448,6 +459,42 @@ mod tests {
         let mine = Writers::Only(BTreeSet::from([me]));
         assert_eq!(mine.admit(me), Admit::Writer, "a writer");
         assert_eq!(Writers::default().admit(me), Admit::Writer, "anyone");
+    }
+
+    #[test]
+    fn a_ledger_checks_chains_from_a_canister_with_its_trust() {
+        let session = key(3);
+        let canister = "rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap();
+        let identity = CanisterKey::new(canister, vec![9; 32]).unwrap();
+        let sender = Principal::self_authenticating(&identity.to_der());
+        let genuine = Ingress::new(Time::new(5), Nonce::new([1; 16]), sender, b"put".to_vec());
+        let root = CanisterRoot::new(
+            identity,
+            Delegation::new(session.verifying_key(), 10),
+            b"not a signature".to_vec(),
+        );
+        let chain = Chain::from_canister(root, Vec::new());
+        let signed = SignedIngress::delegated(chain, &session, &shard(), genuine);
+        let block = Block::untimed(
+            View::new(1),
+            Justify::Genesis,
+            vec![Order::Command(signed).encode()],
+        );
+        let mut untrusting = Ledger::new(ShardState::default());
+        assert_eq!(
+            untrusting.apply(&block),
+            vec![Settled::Forged(Forgery::Delegation(Broken::Untrusted))],
+            "no Internet Computer"
+        );
+        let mut trusting =
+            Ledger::new(ShardState::default()).trust(Trust::internet_computer(RootKey::mainnet()));
+        assert_eq!(
+            trusting.apply(&block),
+            vec![Settled::Forged(Forgery::Delegation(Broken::Canister(
+                Rejection::Malformed
+            )))],
+            "checked against mainnet"
+        );
     }
 
     #[test]

@@ -5,7 +5,10 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Algorithm, Signature, VerifyingKey};
+use oleaph_crypto::ic::CanisterKey;
+use oleaph_crypto::{
+    Algorithm, CanisterRoot, Chain, Delegation, Root, Signature, SignedDelegation, VerifyingKey,
+};
 
 use crate::view::View;
 
@@ -83,6 +86,79 @@ pub(crate) fn read_commands(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, Dec
     }
     Ok(commands)
 }
+
+/// The tag of a chain that starts at a key.
+const ROOT_KEY: u8 = 0;
+
+/// The tag of a chain that starts at a canister's key.
+const ROOT_CANISTER: u8 = 1;
+
+/// Appends `chain`: a tag, then the root (a key, or a canister's key in
+/// DER, its delegation and the canister's signature), then the count of
+/// the other delegations and each one, as [`put_delegation`] writes it.
+pub(crate) fn put_chain(out: &mut dyn Write, chain: &Chain) -> io::Result<()> {
+    match chain.root() {
+        Root::Key(key) => {
+            out.write_all(&[ROOT_KEY])?;
+            put_key(out, key)?;
+        }
+        Root::Canister(root) => {
+            out.write_all(&[ROOT_CANISTER])?;
+            put_bytes(out, &root.key().to_der())?;
+            put_delegation(out, root.delegation())?;
+            put_bytes(out, root.signature())?;
+        }
+        _ => return Err(io::Error::other(UnknownRoot)),
+    }
+    put_count(out, chain.delegations().len())?;
+    chain.delegations().iter().try_for_each(|signed| {
+        put_delegation(out, signed.delegation())?;
+        put_signature(out, signed.signature())
+    })
+}
+
+/// Reads a chain written by [`put_chain`], of at most
+/// [`Chain::MAX_DELEGATIONS`] delegations.
+pub(crate) fn read_chain(reader: &mut Reader<'_>) -> Result<Chain, DecodeError> {
+    let tag = reader.read::<u8>()?;
+    let root = match tag {
+        ROOT_KEY => Root::Key(read_key(reader)?),
+        ROOT_CANISTER => {
+            let key = CanisterKey::from_der(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+            let delegation = read_delegation(reader)?;
+            let signature = reader.bytes()?.to_vec();
+            Root::Canister(CanisterRoot::new(key, delegation, signature))
+        }
+        _ => return Err(DecodeError::Tag(tag)),
+    };
+    let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
+    if count > Chain::MAX_DELEGATIONS {
+        return Err(DecodeError::Invalid);
+    }
+    let mut delegations = Vec::with_capacity(count);
+    for _ in 0..count {
+        let delegation = read_delegation(reader)?;
+        delegations.push(SignedDelegation::new(delegation, read_signature(reader)?));
+    }
+    Ok(Chain::from_root(root, delegations))
+}
+
+/// Appends `delegation`: its key, then its end as a `u64`.
+fn put_delegation(out: &mut dyn Write, delegation: &Delegation) -> io::Result<()> {
+    put_key(out, delegation.key())?;
+    out.write_all(&delegation.expiration().to_le_bytes())
+}
+
+/// Reads a delegation written by [`put_delegation`].
+fn read_delegation(reader: &mut Reader<'_>) -> Result<Delegation, DecodeError> {
+    let key = read_key(reader)?;
+    Ok(Delegation::new(key, reader.read()?))
+}
+
+/// A chain's root of a kind this build does not encode.
+#[derive(Debug, thiserror::Error)]
+#[error("a chain's root of a kind this build does not encode")]
+struct UnknownRoot;
 
 /// A list too long for its `u32` count.
 #[derive(Debug, thiserror::Error)]

@@ -23,7 +23,7 @@ mod certificate;
 mod tree;
 
 pub use canister::{CanisterKey, MAX_SEED_LEN};
-pub use certificate::RootKey;
+pub use certificate::{InvalidRootKey, RootKey};
 
 /// Why a canister signature does not verify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -65,4 +65,11 @@ impl From<cbor::Malformed> for Rejection {
     fn from(_: cbor::Malformed) -> Self {
         Self::Malformed
     }
+}
+
+/// Canister signatures for other modules' tests to check.
+#[cfg(test)]
+pub(crate) mod testing {
+    pub(crate) use super::bls::tests::TestSigner;
+    pub(crate) use super::canister::tests::sign;
 }

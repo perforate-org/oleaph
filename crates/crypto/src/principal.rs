@@ -40,8 +40,16 @@ impl Principal {
     /// The principal that `key` authenticates.
     #[must_use]
     pub fn of(key: &VerifyingKey) -> Self {
+        Self::self_authenticating(&key.to_spki())
+    }
+
+    /// The principal that the key with DER `SubjectPublicKeyInfo` `der`
+    /// authenticates, whatever its algorithm, such as a canister
+    /// signature key's.
+    #[must_use]
+    pub fn self_authenticating(der: &[u8]) -> Self {
         let mut bytes = [0; MAX_LEN];
-        let hash = Sha224::digest(key.to_spki());
+        let hash = Sha224::digest(der);
         let (head, tail) = bytes.split_at_mut(hash.len());
         head.copy_from_slice(&hash);
         if let Some(last) = tail.first_mut() {

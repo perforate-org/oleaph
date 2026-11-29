@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{
-    Broken, Chain, Delegation, Principal, Signature, SignedDelegation, SigningKey,
-};
+use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
 use crate::committee::{ChangeCertificate, Committee, Domain};
@@ -18,8 +16,8 @@ use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{
-    put_commands, put_count, put_key, put_node, put_signature, put_view, read_commands, read_count,
-    read_key, read_node, read_signature, read_view,
+    put_chain, put_commands, put_node, put_signature, put_view, read_chain, read_commands,
+    read_node, read_signature, read_view,
 };
 
 /// Forgets the blocks of `blocks` that can no longer matter once
@@ -342,12 +340,12 @@ const INGRESS_SIGNATURE: &[u8] = b"oleaph-bft ingress";
 ///
 /// The signature is over the shard's namespace and id and the ingress's
 /// id, so that it counts in no other shard. The sender is the principal
-/// the chain's root key authenticates ([`Principal::of`]), and every
+/// the chain's root authenticates ([`Chain::sender`]), and every
 /// delegation must last until the block that holds the ingress.
 ///
-/// It encodes as the chain (the root key, the count of delegations, then
-/// each one's key, its end as a `u64` and its signature), the signature,
-/// then the ingress.
+/// It encodes as the chain (its root, a key or a canister's, then the
+/// count of the other delegations and each one's key, its end as a `u64`
+/// and its signature), the signature, then the ingress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedIngress {
     chain: Chain,
@@ -393,18 +391,19 @@ impl SignedIngress {
     }
 
     /// The ingress, once it shows it speaks for its sender in `shard`, in
-    /// a block made at `time`.
+    /// a block made at `time`, with `trust` to check a chain from a
+    /// canister.
     ///
     /// # Errors
     ///
     /// The [`Forgery`] it is.
-    pub fn verify(&self, shard: &Shard, time: Time) -> Result<&Ingress, Forgery> {
+    pub fn verify(&self, shard: &Shard, time: Time, trust: &Trust) -> Result<&Ingress, Forgery> {
         if self.ingress.sender() != self.chain.sender() {
             return Err(Forgery::Sender);
         }
         let session = self
             .chain
-            .session(time.get())
+            .session(time.get(), trust)
             .map_err(Forgery::Delegation)?;
         if !session.verify(&signed(shard, &self.ingress), &self.signature) {
             return Err(Forgery::Signature);
@@ -425,40 +424,20 @@ impl SignedIngress {
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        // Writing to a vector does not fail, and keys and signatures are
-        // shorter than a `u32` counts.
-        let _root = put_key(out, self.chain.root());
-        let _count = put_count(out, self.chain.delegations().len());
-        for signed in self.chain.delegations() {
-            let delegation = signed.delegation();
-            let _key = put_key(out, delegation.key());
-            out.extend_from_slice(&delegation.expiration().to_le_bytes());
-            let _signature = put_signature(out, signed.signature());
-        }
+        // Writing to a vector does not fail, keys and signatures are
+        // shorter than a `u32` counts, and a decoded chain's root is of a
+        // kind this build encodes.
+        let _chain = put_chain(out, &self.chain);
         let _signature = put_signature(out, &self.signature);
         self.ingress.encode(out);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let root = read_key(reader)?;
-        let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
-        if count > Chain::MAX_DELEGATIONS {
-            return Err(DecodeError::Invalid);
-        }
-        let mut delegations = Vec::with_capacity(count);
-        for _ in 0..count {
-            let key = read_key(reader)?;
-            let expiration = reader.read::<u64>()?;
-            let signature = read_signature(reader)?;
-            delegations.push(SignedDelegation::new(
-                Delegation::new(key, expiration),
-                signature,
-            ));
-        }
+        let chain = read_chain(reader)?;
         let signature = read_signature(reader)?;
         let ingress = Ingress::decode(reader)?;
         Ok(Self {
-            chain: Chain::new(root, delegations),
+            chain,
             signature,
             ingress,
         })
@@ -639,8 +618,10 @@ mod orders {
 
     use oleaph_codec::Reader;
 
+    use oleaph_crypto::ic::{CanisterKey, Rejection, RootKey};
     use oleaph_crypto::{
-        Algorithm, Broken, Chain, Delegation, Principal, SignedDelegation, SigningKey,
+        Algorithm, Broken, CanisterRoot, Chain, Delegation, Principal, SignedDelegation,
+        SigningKey, Trust,
     };
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
@@ -650,6 +631,9 @@ mod orders {
 
     /// When the tests' blocks are made: before every delegation ends.
     const NOW: Time = Time::ZERO;
+
+    /// Trust in keys alone.
+    const KEYS: Trust = Trust::keys_only();
 
     #[test]
     fn fresh_nonces_differ() {
@@ -701,23 +685,23 @@ mod orders {
         let shard = fixture::shard();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
         let signed = SignedIngress::sign(&fixture::caller(), &shard, ingress.clone());
-        assert_eq!(signed.verify(&shard, NOW), Ok(&ingress), "signed");
+        assert_eq!(signed.verify(&shard, NOW, &KEYS), Ok(&ingress), "signed");
         assert_eq!(signed.ingress(), &ingress, "its ingress");
         let elsewhere = Shard::whole(NamespaceId::new(1), shard.id());
         assert_eq!(
-            signed.verify(&elsewhere, NOW),
+            signed.verify(&elsewhere, NOW, &KEYS),
             Err(Forgery::Signature),
             "another namespace"
         );
         let other = Shard::whole(shard.namespace(), ShardId::new(7));
         assert_eq!(
-            signed.verify(&other, NOW),
+            signed.verify(&other, NOW, &KEYS),
             Err(Forgery::Signature),
             "another shard"
         );
         let impostor = SignedIngress::sign(&fixture::key(1), &shard, ingress);
         assert_eq!(
-            impostor.verify(&shard, NOW),
+            impostor.verify(&shard, NOW, &KEYS),
             Err(Forgery::Sender),
             "another's key"
         );
@@ -729,7 +713,7 @@ mod orders {
             panic!("still an order");
         };
         assert_eq!(
-            tampered.verify(&shard, NOW),
+            tampered.verify(&shard, NOW, &KEYS),
             Err(Forgery::Signature),
             "tampered"
         );
@@ -748,12 +732,12 @@ mod orders {
         );
         let signed = SignedIngress::delegated(chain.clone(), &session, &shard, ingress.clone());
         assert_eq!(
-            signed.verify(&shard, Time::new(10)),
+            signed.verify(&shard, Time::new(10), &KEYS),
             Ok(&ingress),
             "until it ends"
         );
         assert_eq!(
-            signed.verify(&shard, Time::new(11)),
+            signed.verify(&shard, Time::new(11), &KEYS),
             Err(Forgery::Delegation(Broken::Expired(0))),
             "after"
         );
@@ -761,7 +745,7 @@ mod orders {
         assert_eq!(Order::decode(&order.encode()), Ok(order), "round trip");
         let by_root = SignedIngress::delegated(chain, &fixture::caller(), &shard, ingress.clone());
         assert_eq!(
-            by_root.verify(&shard, Time::new(10)),
+            by_root.verify(&shard, Time::new(10), &KEYS),
             Err(Forgery::Signature),
             "the root's own signature, past its delegation"
         );
@@ -774,9 +758,50 @@ mod orders {
         );
         let stolen = SignedIngress::delegated(unchained, &session, &shard, ingress);
         assert_eq!(
-            stolen.verify(&shard, Time::new(10)),
+            stolen.verify(&shard, Time::new(10), &KEYS),
             Err(Forgery::Delegation(Broken::Signature(0))),
             "a delegation from another key"
+        );
+    }
+
+    #[test]
+    fn a_chain_from_a_canister_round_trips_and_needs_the_internet_computer() {
+        let shard = fixture::shard();
+        let session = SigningKey::from_seed(Algorithm::EcdsaP256, [3; 32]);
+        let canister = "rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap();
+        let key = CanisterKey::new(canister, vec![9; 32]).unwrap();
+        let sender = Principal::self_authenticating(&key.to_der());
+        let ingress = Ingress::new(Time::new(5), Nonce::new([1; 16]), sender, b"put".to_vec());
+        // Not a canister signature: the crypto crate's tests check real
+        // ones; this one checks that the shard asks for one.
+        let root = CanisterRoot::new(
+            key,
+            Delegation::new(session.verifying_key(), 10),
+            b"not a signature".to_vec(),
+        );
+        let onward = SignedDelegation::sign(&session, Delegation::new(session.verifying_key(), 10));
+        let chain = Chain::from_canister(root, vec![onward]);
+        let signed = SignedIngress::delegated(chain, &session, &shard, ingress);
+        let order = Order::Command(signed.clone());
+        assert_eq!(Order::decode(&order.encode()), Ok(order), "round trip");
+        assert_eq!(
+            signed.verify(&shard, NOW, &KEYS),
+            Err(Forgery::Delegation(Broken::Untrusted)),
+            "no Internet Computer trusted"
+        );
+        assert_eq!(
+            signed.verify(&shard, NOW, &Trust::internet_computer(RootKey::mainnet())),
+            Err(Forgery::Delegation(Broken::Canister(Rejection::Malformed))),
+            "checked against it"
+        );
+        let mut garbled = Order::Command(signed).encode();
+        // The chain's tag follows the order's.
+        assert_eq!(garbled[1], 1, "a canister's root");
+        garbled[1] = 2;
+        assert_eq!(
+            Order::decode(&garbled),
+            Err(DecodeError::Tag(2)),
+            "another root"
         );
     }
 
