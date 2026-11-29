@@ -2,6 +2,13 @@
 
 use std::fmt;
 
+/// The length of an uncompressed SEC1 point on a 256-bit curve: `0x04`,
+/// then `x` and `y`.
+const ECDSA_POINT_LEN: usize = 65;
+
+/// The length of an ECDSA signature on a 256-bit curve: `r`, then `s`.
+const ECDSA_SIGNATURE_LEN: usize = 64;
+
 /// A signature algorithm.
 ///
 /// Its [`id`](Self::id) names it in every binary encoding of a key or a
@@ -13,11 +20,19 @@ pub enum Algorithm {
     /// Ed25519 (RFC 8032), checked strictly: no malleable signatures, no
     /// weak keys.
     Ed25519,
+    /// ECDSA on NIST P-256 over SHA-256 (FIPS 186-5), as browsers' Web
+    /// Crypto signs: keys as uncompressed SEC1 points, signatures as `r`
+    /// then `s`.
+    EcdsaP256,
+    /// ECDSA on secp256k1 over SHA-256 (SEC 2), as Bitcoin's and many
+    /// wallets' keys sign: keys and signatures as for P-256, and only
+    /// signatures with the lower `s` check out.
+    EcdsaSecp256k1,
 }
 
 impl Algorithm {
     /// Every algorithm this build knows.
-    pub const ALL: [Self; 1] = [Self::Ed25519];
+    pub const ALL: [Self; 3] = [Self::Ed25519, Self::EcdsaP256, Self::EcdsaSecp256k1];
 
     /// The longest signature of any algorithm this build knows. A test
     /// checks it against [`ALL`](Self::ALL).
@@ -28,6 +43,8 @@ impl Algorithm {
     pub const fn id(self) -> u8 {
         match self {
             Self::Ed25519 => 1,
+            Self::EcdsaP256 => 2,
+            Self::EcdsaSecp256k1 => 3,
         }
     }
 
@@ -36,6 +53,8 @@ impl Algorithm {
     pub const fn from_id(id: u8) -> Option<Self> {
         match id {
             1 => Some(Self::Ed25519),
+            2 => Some(Self::EcdsaP256),
+            3 => Some(Self::EcdsaSecp256k1),
             _ => None,
         }
     }
@@ -45,6 +64,8 @@ impl Algorithm {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ed25519 => "ed25519",
+            Self::EcdsaP256 => "ecdsa-p256",
+            Self::EcdsaSecp256k1 => "ecdsa-secp256k1",
         }
     }
 
@@ -53,6 +74,7 @@ impl Algorithm {
     pub const fn public_len(self) -> usize {
         match self {
             Self::Ed25519 => ed25519_dalek::PUBLIC_KEY_LENGTH,
+            Self::EcdsaP256 | Self::EcdsaSecp256k1 => ECDSA_POINT_LEN,
         }
     }
 
@@ -61,15 +83,19 @@ impl Algorithm {
     pub const fn signature_len(self) -> usize {
         match self {
             Self::Ed25519 => ed25519_dalek::SIGNATURE_LENGTH,
+            Self::EcdsaP256 | Self::EcdsaSecp256k1 => ECDSA_SIGNATURE_LEN,
         }
     }
 
     /// The TLS 1.3 `SignatureScheme` code point (RFC 8446, section 4.2.3)
-    /// for handshakes signed with this algorithm.
+    /// for handshakes signed with this algorithm, or `None` when TLS 1.3
+    /// names none: secp256k1 has none.
     #[must_use]
-    pub const fn tls_scheme(self) -> u16 {
+    pub const fn tls_scheme(self) -> Option<u16> {
         match self {
-            Self::Ed25519 => 0x0807,
+            Self::Ed25519 => Some(0x0807),
+            Self::EcdsaP256 => Some(0x0403),
+            Self::EcdsaSecp256k1 => None,
         }
     }
 
@@ -94,8 +120,15 @@ mod tests {
     #[test]
     fn identifiers_are_fixed_and_round_trip() {
         // Changing either one makes stored keys and logs unreadable.
-        assert_eq!(Algorithm::Ed25519.id(), 1, "id");
-        assert_eq!(Algorithm::Ed25519.name(), "ed25519", "name");
+        let fixed = [
+            (Algorithm::Ed25519, 1, "ed25519"),
+            (Algorithm::EcdsaP256, 2, "ecdsa-p256"),
+            (Algorithm::EcdsaSecp256k1, 3, "ecdsa-secp256k1"),
+        ];
+        for (algorithm, id, name) in fixed {
+            assert_eq!(algorithm.id(), id, "{algorithm:?}'s id");
+            assert_eq!(algorithm.name(), name, "{algorithm:?}'s name");
+        }
         for algorithm in Algorithm::ALL {
             assert_eq!(Algorithm::from_id(algorithm.id()), Some(algorithm), "id");
             assert_eq!(
@@ -110,9 +143,20 @@ mod tests {
 
     #[test]
     fn parameters_are_those_of_the_standards() {
-        assert_eq!(Algorithm::Ed25519.public_len(), 32, "public key");
-        assert_eq!(Algorithm::Ed25519.signature_len(), 64, "signature");
-        assert_eq!(Algorithm::Ed25519.tls_scheme(), 0x0807, "TLS");
+        let standard = [
+            (Algorithm::Ed25519, 32, 64, Some(0x0807)),
+            (Algorithm::EcdsaP256, 65, 64, Some(0x0403)),
+            (Algorithm::EcdsaSecp256k1, 65, 64, None),
+        ];
+        for (algorithm, public, signature, tls) in standard {
+            assert_eq!(algorithm.public_len(), public, "{algorithm}'s public key");
+            assert_eq!(
+                algorithm.signature_len(),
+                signature,
+                "{algorithm}'s signature"
+            );
+            assert_eq!(algorithm.tls_scheme(), tls, "{algorithm}'s TLS scheme");
+        }
         assert_eq!(
             Algorithm::ALL
                 .map(Algorithm::signature_len)

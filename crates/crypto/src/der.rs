@@ -6,6 +6,17 @@
 //! Ed25519 SubjectPublicKeyInfo (RFC 8410)  30 2a 30 05 06 03 2b 65 70 03 21 00 | key [32]
 //! Ed25519 OneAsymmetricKey v1 (RFC 8410)   30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 | seed [32]
 //! ```
+//!
+//! An ECDSA key's (RFC 5480) names the curve after `id-ecPublicKey`, and
+//! holds the point uncompressed; its private key (RFC 5915) holds the
+//! scalar, then the point:
+//!
+//! ```text
+//! P-256 SubjectPublicKeyInfo      30 59 30 13 06 07 2a 86 48 ce 3d 02 01 06 08 2a 86 48 ce 3d 03 01 07 03 42 00 | point [65]
+//! secp256k1 SubjectPublicKeyInfo  30 56 30 10 06 07 2a 86 48 ce 3d 02 01 06 05 2b 81 04 00 0a 03 42 00 | point [65]
+//! P-256 PKCS #8                   30 81 87 02 01 00 30 13 <the two OIDs> 04 6d 30 6b 02 01 01 04 20 | scalar [32] | a1 44 03 42 00 | point [65]
+//! secp256k1 PKCS #8               30 81 84 02 01 00 30 10 <the two OIDs> 04 6d 30 6b 02 01 01 04 20 | scalar [32] | a1 44 03 42 00 | point [65]
+//! ```
 
 use crate::Algorithm;
 
@@ -19,15 +30,41 @@ const ED25519_PKCS8: [u8; 16] = [
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
 ];
 
+/// The bytes of a P-256 `SubjectPublicKeyInfo` before the point.
+const P256_SPKI: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
+/// The bytes of a secp256k1 `SubjectPublicKeyInfo` before the point.
+const SECP256K1_SPKI: [u8; 23] = [
+    0x30, 0x56, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x0a, 0x03, 0x42, 0x00,
+];
+
+/// The bytes of a P-256 PKCS #8 private key before the scalar.
+const P256_PKCS8: [u8; 36] = [
+    0x30, 0x81, 0x87, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x6d, 0x30, 0x6b, 0x02,
+    0x01, 0x01, 0x04, 0x20,
+];
+
+/// The bytes of a secp256k1 PKCS #8 private key before the scalar.
+const SECP256K1_PKCS8: [u8; 33] = [
+    0x30, 0x81, 0x84, 0x02, 0x01, 0x00, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a, 0x04, 0x6d, 0x30, 0x6b, 0x02, 0x01, 0x01, 0x04,
+    0x20,
+];
+
+/// The bytes of an ECDSA private key between the scalar and the point:
+/// the point, as an explicitly tagged bit string.
+const ECDSA_PKCS8_POINT: [u8; 5] = [0xa1, 0x44, 0x03, 0x42, 0x00];
+
 const fn spki_prefix(algorithm: Algorithm) -> &'static [u8] {
     match algorithm {
         Algorithm::Ed25519 => &ED25519_SPKI,
-    }
-}
-
-const fn pkcs8_prefix(algorithm: Algorithm) -> &'static [u8] {
-    match algorithm {
-        Algorithm::Ed25519 => &ED25519_PKCS8,
+        Algorithm::EcdsaP256 => &P256_SPKI,
+        Algorithm::EcdsaSecp256k1 => &SECP256K1_SPKI,
     }
 }
 
@@ -45,9 +82,23 @@ pub(crate) fn spki_key(spki: &[u8]) -> Option<(Algorithm, &[u8])> {
     })
 }
 
-/// The PKCS #8 encoding of the `algorithm` secret `seed`.
-pub(crate) fn pkcs8(algorithm: Algorithm, seed: &[u8]) -> Vec<u8> {
-    [pkcs8_prefix(algorithm), seed].concat()
+/// The PKCS #8 encoding of the `algorithm` key whose secret is `secret`
+/// and whose public key is `public`: an Ed25519 key holds its seed alone,
+/// an ECDSA key its scalar and its point.
+pub(crate) fn pkcs8(algorithm: Algorithm, secret: &[u8], public: &[u8]) -> Vec<u8> {
+    match algorithm {
+        Algorithm::Ed25519 => [ED25519_PKCS8.as_slice(), secret].concat(),
+        Algorithm::EcdsaP256 => {
+            [P256_PKCS8.as_slice(), secret, &ECDSA_PKCS8_POINT, public].concat()
+        }
+        Algorithm::EcdsaSecp256k1 => [
+            SECP256K1_PKCS8.as_slice(),
+            secret,
+            &ECDSA_PKCS8_POINT,
+            public,
+        ]
+        .concat(),
+    }
 }
 
 #[cfg(test)]
@@ -60,9 +111,25 @@ mod tests {
     #[test]
     fn the_encodings_have_their_fixed_lengths() {
         assert_eq!(spki(Algorithm::Ed25519, &[7; 32]).len(), 44, "SPKI");
-        let private = pkcs8(Algorithm::Ed25519, &[7; 32]);
+        let private = pkcs8(Algorithm::Ed25519, &[7; 32], &[]);
         assert_eq!(private.len(), 48, "PKCS #8");
         assert_eq!(private.get(16..), Some([7; 32].as_slice()), "seed last");
+        let lengths = [
+            (Algorithm::EcdsaP256, 91, 138),
+            (Algorithm::EcdsaSecp256k1, 88, 135),
+        ];
+        for (algorithm, spki_len, pkcs8_len) in lengths {
+            assert_eq!(
+                spki(algorithm, &[4; 65]).len(),
+                spki_len,
+                "{algorithm} SPKI"
+            );
+            assert_eq!(
+                pkcs8(algorithm, &[7; 32], &[4; 65]).len(),
+                pkcs8_len,
+                "{algorithm} PKCS #8"
+            );
+        }
     }
 
     proptest! {

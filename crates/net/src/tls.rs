@@ -42,15 +42,15 @@ use crate::roster::Roster;
 /// The ALPN protocol id: the version of the message encoding.
 pub(crate) const ALPN: &[u8] = b"oleaph-raft/1";
 
-/// The TLS signature scheme of `algorithm`.
-fn scheme(algorithm: Algorithm) -> SignatureScheme {
-    SignatureScheme::from(algorithm.tls_scheme())
+/// The TLS signature scheme of `algorithm`, if TLS 1.3 has one.
+fn scheme(algorithm: Algorithm) -> Option<SignatureScheme> {
+    algorithm.tls_scheme().map(SignatureScheme::from)
 }
 
 /// The signature schemes a replica accepts: those of every algorithm a
-/// transport key may use.
+/// transport key may use, which are those TLS 1.3 names.
 fn schemes() -> Vec<SignatureScheme> {
-    Algorithm::ALL.into_iter().map(scheme).collect()
+    Algorithm::ALL.into_iter().filter_map(scheme).collect()
 }
 
 /// The cryptography every replica's TLS uses: aws-lc-rs, limited to the
@@ -138,7 +138,7 @@ fn verify_signature(
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, Error> {
     let key = presented_key(spki).ok_or(CertificateError::BadEncoding)?;
-    if dss.scheme != scheme(key.algorithm()) {
+    if scheme(key.algorithm()) != Some(dss.scheme) {
         return Err(PeerIncompatible::NoSignatureSchemesInCommon.into());
     }
     verify_tls13_signature_with_raw_key(
@@ -267,7 +267,7 @@ mod tests {
     use rustls::server::AlwaysResolvesServerRawPublicKeys;
     use rustls::{ClientConnection, IoState, NamedGroup, ServerConnection, SignatureScheme};
 
-    use super::{ALPN, Expected, Identity, schemes};
+    use super::{ALPN, Expected, Identity, scheme, schemes};
 
     /// A server that holds `identity`'s key and asks clients for none.
     fn server(identity: &Identity) -> rustls::ServerConfig {
@@ -368,8 +368,15 @@ mod tests {
 
     #[test]
     fn transport_keys_sign_with_a_scheme_replicas_accept() {
-        assert_eq!(schemes(), vec![SignatureScheme::ED25519], "Ed25519");
-        let scheme = SignatureScheme::from(KeyPurpose::Transport.algorithm().tls_scheme());
-        assert!(schemes().contains(&scheme), "{scheme:?}");
+        assert_eq!(
+            schemes(),
+            vec![
+                SignatureScheme::ED25519,
+                SignatureScheme::ECDSA_NISTP256_SHA256
+            ],
+            "Ed25519 and ECDSA on P-256, not on secp256k1"
+        );
+        let transport = scheme(KeyPurpose::Transport.algorithm()).unwrap();
+        assert!(schemes().contains(&transport), "{transport:?}");
     }
 }

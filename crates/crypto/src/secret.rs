@@ -61,6 +61,28 @@ impl KeyPurpose {
             (Self::Transport, Algorithm::Ed25519) => "oleaph 2026-11 replica transport key",
             (Self::Consensus, Algorithm::Ed25519) => "oleaph 2026-11 replica consensus key",
             (Self::Caller, Algorithm::Ed25519) => "oleaph 2026-11 node caller key",
+            (Self::WalSigning, Algorithm::EcdsaP256) => {
+                "oleaph 2026-11 replica WAL signing key ecdsa-p256"
+            }
+            (Self::Transport, Algorithm::EcdsaP256) => {
+                "oleaph 2026-11 replica transport key ecdsa-p256"
+            }
+            (Self::Consensus, Algorithm::EcdsaP256) => {
+                "oleaph 2026-11 replica consensus key ecdsa-p256"
+            }
+            (Self::Caller, Algorithm::EcdsaP256) => "oleaph 2026-11 node caller key ecdsa-p256",
+            (Self::WalSigning, Algorithm::EcdsaSecp256k1) => {
+                "oleaph 2026-11 replica WAL signing key ecdsa-secp256k1"
+            }
+            (Self::Transport, Algorithm::EcdsaSecp256k1) => {
+                "oleaph 2026-11 replica transport key ecdsa-secp256k1"
+            }
+            (Self::Consensus, Algorithm::EcdsaSecp256k1) => {
+                "oleaph 2026-11 replica consensus key ecdsa-secp256k1"
+            }
+            (Self::Caller, Algorithm::EcdsaSecp256k1) => {
+                "oleaph 2026-11 node caller key ecdsa-secp256k1"
+            }
         }
     }
 }
