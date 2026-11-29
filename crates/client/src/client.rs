@@ -1,12 +1,15 @@
 //! The client over the network: it learns where the shards are from any
 //! node, and finds each shard's leader by following the leaders replicas
-//! name.
+//! name. It reads a Byzantine fault tolerant shard from its committee, and
+//! believes only what enough members answer alike.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
@@ -14,6 +17,7 @@ use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
 use crate::across::Mixed;
+use crate::agree::Tally;
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::Shards;
 
@@ -25,6 +29,10 @@ const ROUTE_TRIES: usize = 30;
 
 /// How long a client waits before it tries a node no one named.
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
+
+/// How long a client waits for one member of a committee before it asks
+/// another in its place.
+const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A clock and a timer: the runtime a client runs on.
 pub trait Time: Sync {
@@ -70,6 +78,8 @@ struct Known {
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
+    /// The committee of each Byzantine fault tolerant shard.
+    committees: BTreeMap<ShardId, BTreeSet<NodeId>>,
 }
 
 impl<R: Reach, T: Time> Client<R, T> {
@@ -92,6 +102,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 maps: BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())]),
                 peers: entry,
                 leaders: BTreeMap::new(),
+                committees: BTreeMap::new(),
             }),
             origin,
             txns: AtomicU64::new(0),
@@ -167,6 +178,13 @@ impl<R: Reach, T: Time> Client<R, T> {
             .map(|(name, namespace)| (name.clone(), *namespace))
             .collect();
         known.mixes = registry.mixed().copied().collect();
+        known.committees = registry
+            .namespaces()
+            .filter(|(_, namespace)| namespace.assurance() == Assurance::Bft)
+            .filter_map(|(_, namespace)| registry.map(namespace.id()))
+            .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
+            .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
+            .collect();
         for (_, namespace) in registry.namespaces() {
             if let Some(map) = registry.map(namespace.id()) {
                 drop(known.maps.insert(namespace.id(), map));
@@ -219,6 +237,46 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// Makes `call` on the members of `committee`, a Byzantine fault
+    /// tolerant shard's: the reply enough of them give alike, or `None`
+    /// when they do not agree. It asks as many as must agree, and once
+    /// they all answered without agreeing, one more at a time: in place of
+    /// one that was silent, behind, or answered otherwise.
+    async fn agree(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        call: Call,
+        shard: ShardId,
+    ) -> Option<Reply> {
+        let mut tally = Tally::new(committee.len());
+        let wanted = tally.wanted(&call);
+        let request = Request::Shard(shard, call);
+        let mut members = committee.iter().filter_map(|id| self.reached(*id));
+        let mut asked = FuturesUnordered::new();
+        for (id, peer) in members.by_ref().take(wanted) {
+            asked.push(self.ask_member(id, peer, &request));
+        }
+        while let Some(reply) = asked.next().await {
+            if let Some(agreed) = reply.and_then(|reply| tally.add(reply)) {
+                return Some(agreed);
+            }
+            let next = asked.is_empty().then(|| members.next()).flatten();
+            if let Some((id, peer)) = next {
+                asked.push(self.ask_member(id, peer, &request));
+            }
+        }
+        None
+    }
+
+    /// Makes `request` on the member `id`, reached at `peer`: its reply,
+    /// or `None` when it did not answer in time.
+    async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
+        self.time
+            .within(ASK_TIMEOUT, self.reach.reach(id, &peer, request))
+            .await?
+            .ok()
+    }
+
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
     /// or the leader it named instead, if any.
     async fn ask(
@@ -262,14 +320,24 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     }
 
     /// A reply that the shard does not hold the key makes the client
-    /// learn the shards afresh.
+    /// learn the shards afresh. A read of a Byzantine fault tolerant shard
+    /// is the reply its committee agrees on.
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        let request = Request::Shard(shard, call);
-        let reply = self
-            .time
-            .within(CALL_TIMEOUT, self.route(shard, &request))
-            .await
-            .flatten()?;
+        let committee = self.known.lock().committees.get(&shard).cloned();
+        let reply = match committee {
+            Some(committee) if !matches!(call, Call::Propose(_)) => {
+                self.time
+                    .within(CALL_TIMEOUT, self.agree(&committee, call, shard))
+                    .await
+            }
+            Some(_) | None => {
+                let request = Request::Shard(shard, call);
+                self.time
+                    .within(CALL_TIMEOUT, self.route(shard, &request))
+                    .await
+            }
+        }
+        .flatten()?;
         if matches!(reply, Reply::Misrouted(_)) {
             let _learned: bool = self.learn().await;
         }
@@ -302,7 +370,9 @@ mod tests {
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Placement, Registry};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
-    use oleaph_storage::{Deadline, End, Span, TxnId, Version};
+    use oleaph_storage::{
+        Abort, Command, Deadline, End, Outcome, Span, TxnId, Unreadable, Version, WriteBatch,
+    };
     use parking_lot::Mutex;
 
     use super::{Client, ROUTE_TRIES, Time};
@@ -345,10 +415,37 @@ mod tests {
         namespaces: &[(NamespaceName, Namespace)],
         mixes: &[Mix],
     ) -> Registry {
+        placed(shards, &[1, 2, 3], namespaces, mixes)
+    }
+
+    /// The Byzantine fault tolerant namespace `ledger`, whose one shard
+    /// [`ledger`] the committee of `members` keeps.
+    fn chartered(members: &[u8]) -> Registry {
+        let namespace = Namespace::new(ledger().namespace(), Assurance::Bft);
+        placed(
+            &[ledger()],
+            members,
+            &[("ledger".parse().unwrap(), namespace)],
+            &[],
+        )
+    }
+
+    fn ledger() -> Shard {
+        Shard::whole(NamespaceId::new(2), ShardId::new(5))
+    }
+
+    /// A registry that places each of `shards` on `nodes`, as [`named`]
+    /// does.
+    fn placed(
+        shards: &[Shard],
+        nodes: &[u8],
+        namespaces: &[(NamespaceName, Namespace)],
+        mixes: &[Mix],
+    ) -> Registry {
         let mut out = 3_u64.to_le_bytes().to_vec();
         out.extend_from_slice(&u32::try_from(shards.len()).unwrap().to_le_bytes());
         for shard in shards {
-            let replicas = BTreeSet::from([node(1), node(2), node(3)]);
+            let replicas: BTreeSet<NodeId> = nodes.iter().copied().map(node).collect();
             let mut placement = Vec::new();
             Placement::new(shard.clone(), replicas, 1)
                 .encode(&mut placement)
@@ -383,12 +480,16 @@ mod tests {
         Leads,
         /// It answers that the shard does not hold the key.
         Moved,
+        /// It answers every call on a shard with this.
+        Says(Reply),
     }
 
     /// Nodes that do as they are told, and remember who was asked what.
     #[derive(Debug)]
     struct Nodes {
         behaviour: Mutex<BTreeMap<NodeId, Node>>,
+        /// The nodes a map names.
+        named: Vec<u8>,
         registry: Registry,
         asked: Mutex<Vec<(NodeId, Request)>>,
     }
@@ -403,8 +504,15 @@ mod tests {
                         .collect(),
                 ),
                 registry,
+                named: vec![1, 2, 3],
                 asked: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Nodes whose maps name `named`.
+        fn naming(mut self, named: &[u8]) -> Self {
+            self.named = named.to_vec();
+            self
         }
 
         /// The nodes asked, in order, that a request on a shard went to.
@@ -435,7 +543,7 @@ mod tests {
                 (Node::Down, _) => Err(io::Error::other("down")),
                 (_, Request::Map) => Ok(Reply::Map {
                     registry: self.registry.clone(),
-                    peers: peers(&[1, 2, 3]),
+                    peers: peers(&self.named),
                 }),
                 (Node::Follows(leader), _) => Ok(Reply::NotLeader(leader)),
                 (Node::Leads, _) => Ok(Reply::Begun {
@@ -443,6 +551,7 @@ mod tests {
                     at: Version::new(4),
                 }),
                 (Node::Moved, _) => Ok(Reply::Misrouted(Shard::first())),
+                (Node::Says(reply), _) => Ok(reply),
             }
         }
     }
@@ -660,6 +769,137 @@ mod tests {
             Some(ShardId::new(2)),
             "the split"
         );
+    }
+
+    fn read() -> Call {
+        Call::Get {
+            at: Version::new(3),
+            key: b"k".to_vec(),
+        }
+    }
+
+    fn value(byte: u8) -> Reply {
+        Reply::Value(Some(vec![byte]))
+    }
+
+    /// A client that learned the committee of nodes 1 to 4, which behave
+    /// as `nodes` says.
+    fn committee(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
+        let mut all = vec![(5, Node::Leads)];
+        all.extend_from_slice(nodes);
+        let reach = Nodes::new(&all, chartered(&[1, 2, 3, 4])).naming(&[1, 2, 3, 4, 5]);
+        let client = client(reach, &[5]);
+        assert!(client.learn().now_or_never().unwrap(), "learned");
+        client
+    }
+
+    fn agreed(client: &Client<Nodes, Stopped>, call: Call) -> Option<Reply> {
+        client.call(ledger().id(), call).now_or_never().flatten()
+    }
+
+    #[test]
+    fn a_committee_s_read_holds_once_f_plus_one_agree() {
+        let client = committee(&[
+            (1, Node::Says(value(1))),
+            (2, Node::Says(value(1))),
+            (3, Node::Says(value(1))),
+            (4, Node::Says(value(1))),
+        ]);
+        assert_eq!(agreed(&client, read()), Some(value(1)), "agreed");
+        assert_eq!(client.reach.calls(), [1, 2], "f + 1 asked");
+    }
+
+    #[test]
+    fn a_lying_member_is_outvoted() {
+        let client = committee(&[
+            (1, Node::Says(value(6))),
+            (2, Node::Says(value(1))),
+            (3, Node::Says(value(1))),
+            (4, Node::Down),
+        ]);
+        assert_eq!(agreed(&client, read()), Some(value(1)), "the honest value");
+        assert_eq!(client.reach.calls(), [1, 2, 3], "one more asked");
+    }
+
+    #[test]
+    fn a_member_behind_or_down_is_replaced() {
+        let ahead = Reply::Refused(Abort::Unreadable(Unreadable::Ahead {
+            at: Version::new(3),
+            newest: Version::new(2),
+        }));
+        let client = committee(&[
+            (1, Node::Down),
+            (2, Node::Says(ahead)),
+            (3, Node::Says(value(1))),
+            (4, Node::Says(value(1))),
+        ]);
+        assert_eq!(agreed(&client, read()), Some(value(1)), "filled in");
+        assert_eq!(client.reach.calls(), [1, 2, 3, 4], "every member");
+    }
+
+    #[test]
+    fn a_committee_that_does_not_agree_is_not_believed() {
+        let client = committee(&[
+            (1, Node::Says(value(1))),
+            (2, Node::Says(value(2))),
+            (3, Node::Says(value(3))),
+            (4, Node::Down),
+        ]);
+        assert_eq!(agreed(&client, read()), None, "no two alike");
+    }
+
+    #[test]
+    fn a_committee_s_begin_takes_a_version_an_honest_member_reached() {
+        let begun = |at| {
+            Node::Says(Reply::Begun {
+                shard: ledger(),
+                at: Version::new(at),
+            })
+        };
+        let client = committee(&[(1, begun(100)), (2, begun(7)), (3, begun(9)), (4, begun(8))]);
+        assert_eq!(
+            agreed(&client, Call::Begin),
+            Some(Reply::Begun {
+                shard: ledger(),
+                at: Version::new(9),
+            }),
+            "the second highest"
+        );
+        assert_eq!(client.reach.calls(), [1, 2, 3], "2f + 1 asked");
+    }
+
+    #[test]
+    fn a_proposal_goes_to_one_replica_of_a_committee() {
+        let applied = Reply::Applied(Outcome::Committed(Version::new(4)));
+        let client = committee(&[
+            (1, Node::Says(applied.clone())),
+            (2, Node::Says(value(1))),
+            (3, Node::Says(value(1))),
+            (4, Node::Says(value(1))),
+        ]);
+        let command = Command::Kv(WriteBatch::new());
+        assert_eq!(
+            agreed(&client, Call::Propose(command)),
+            Some(applied),
+            "routed"
+        );
+        assert_eq!(client.reach.calls(), [1], "one replica");
+    }
+
+    #[test]
+    fn a_crash_fault_tolerant_shard_is_read_from_its_leader() {
+        let nodes = Nodes::new(&[(1, Node::Leads), (2, Node::Leads)], registry(&halves()));
+        let client = client(nodes, &[1, 2]);
+        assert!(client.learn().now_or_never().unwrap(), "learned");
+        assert!(
+            client
+                .call(ShardId::FIRST, read())
+                .now_or_never()
+                .flatten()
+                .is_some(),
+            "read"
+        );
+        assert_eq!(client.reach.calls(), [1], "the leader alone");
     }
 
     #[test]
