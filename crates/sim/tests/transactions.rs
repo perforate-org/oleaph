@@ -22,7 +22,7 @@ use oleaph_consensus::Transaction as _;
 use oleaph_raft::Txn;
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
-use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, Sim};
+use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, Sim, each_seed};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
@@ -253,7 +253,8 @@ fn run(client: Client, seed: u64) -> Tally {
 }
 
 fn check(client: Client) {
-    let tallies: Vec<Tally> = seeds().into_iter().map(|seed| run(client, seed)).collect();
+    let tallies: Vec<Tally> =
+        each_seed(&seeds(), |seed| run(client, seed)).expect("every seed's run");
     let committed: u64 = tallies.iter().map(|tally| tally.committed).sum();
     let aborted: u64 = tallies.iter().map(|tally| tally.aborted).sum();
     assert!(committed > 0, "transfers commit: {tallies:?}");

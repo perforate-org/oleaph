@@ -26,7 +26,7 @@ use oleaph_client::{Client, Coordinator, Transacted};
 use oleaph_consensus::NodeId;
 use oleaph_history::{Checked, Element, Fate, History, Key, Txn, check};
 use oleaph_raft::openraft::AsyncRuntime as _;
-use oleaph_sim::{Cluster, Committee, Faults, Lie, Rng, SimClock};
+use oleaph_sim::{Cluster, Committee, Faults, Lie, Rng, SimClock, each_seed};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 4;
@@ -238,8 +238,9 @@ fn run(seed: u64) -> Checked {
 
 #[test]
 fn a_lying_member_cannot_break_serializability() {
-    let checked: Vec<Checked> = seeds().into_iter().map(run).collect();
-    for (seed, run) in checked.iter().enumerate() {
+    let seeds = seeds();
+    let checked: Vec<Checked> = each_seed(&seeds, run).expect("every seed's run");
+    for (seed, run) in seeds.iter().zip(&checked) {
         assert!(
             run.committed() > 1,
             "seed {seed}: transactions commit: {run:?}"

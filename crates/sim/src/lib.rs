@@ -39,6 +39,7 @@ mod committee;
 mod holdings;
 mod network;
 mod rng;
+mod seeds;
 
 pub use clock::SimClock;
 pub use cluster::{Cluster, Outcome, SimError};
@@ -46,6 +47,7 @@ pub use committee::{Committee, Lie};
 pub use holdings::Holdings;
 pub use network::{Endpoint, Faults, Garbled, Network, Wire};
 pub use rng::Rng;
+pub use seeds::each_seed;
 
 oleaph_raft::declare_config!(
     /// Replicas on the deterministic simulator.

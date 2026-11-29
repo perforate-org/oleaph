@@ -91,7 +91,7 @@ OleaphDB はそのデータベース本体を指す。
 クラッシュ復旧。詳細は `specs/README.md`)。
 
 シミュレーションは既定で 12 シード。`OLEAPH_SIM_SEEDS=500 cargo test -p oleaph-sim --release`
-で増やし、失敗したシードは `OLEAPH_SIM_SEED=<seed>` で再現する。
+で増やし、失敗したシードは `OLEAPH_SIM_SEED=<seed>` で再現する。シードはコアの数だけ並べて回す(`oleaph_sim::each_seed`)。
 
 ## トランザクションの分離性
 

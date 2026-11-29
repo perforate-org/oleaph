@@ -1,0 +1,52 @@
+name: quint model checking
+
+# Apalache's bounded model checking reads only the specs, and one of them
+# takes over half an hour, so it runs when the specs change, once a night,
+# and on demand. The rest of the Quint checks, trace validation against
+# the code among them, run in ci.yml on every change.
+on:
+  pull_request:
+    paths:
+      - "specs/**"
+      - ".github/workflows/quint-verify.yml"
+  push:
+    branches: [main]
+    paths:
+      - "specs/**"
+      - ".github/workflows/quint-verify.yml"
+  schedule:
+    - cron: "0 18 * * *" # 03:00 in Japan
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  quint-verify:
+    name: quint model checking
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Apalache, which `quint verify` runs, needs Java 17 or later.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install quint
+        run: npm install --global @informalsystems/quint@0.35.0
+      # `quint verify` downloads Apalache into ~/.quint on first use.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-0.35.0-apalache-0.62.4
+      - run: specs/check.sh verify
