@@ -1268,9 +1268,26 @@ fn now() -> Deadline {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_raft::openraft::AsyncRuntime as _;
     use oleaph_raft::{Error, NodeId};
 
-    use super::{Redirect as _, next};
+    use super::{Cluster, Faults, Redirect as _, SimRuntime, next};
+
+    // A fast check, so that a `heal` that does nothing fails here instead
+    // of leaving every settle in the slower tests to time out.
+    #[test]
+    fn healing_reconnects_an_isolated_node() {
+        SimRuntime::with_seed(3).block_on(async {
+            let cluster = Cluster::start(3, 3, Faults::default()).await.unwrap();
+            let [one, two] = [1, 2].map(NodeId::new);
+            cluster.isolate(one);
+            assert!(cluster.network.is_cut(one, two), "isolated");
+            cluster.heal();
+            assert!(!cluster.network.is_cut(one, two), "out");
+            assert!(!cluster.network.is_cut(two, one), "in");
+            cluster.shutdown().await.unwrap();
+        });
+    }
 
     #[test]
     fn a_retry_goes_round_the_nodes_that_are_up() {
