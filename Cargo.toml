@@ -33,6 +33,13 @@ ed25519-dalek = "3.0.0"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 sha2 = "0.11"
+sha2-bls = { package = "sha2", version = "0.10", default-features = false }
+bls12_381 = { version = "0.9.2", default-features = false, features = [
+    "alloc",
+    "experimental",
+    "groups",
+    "pairings",
+] }
 parking_lot = "0.12"
 thiserror = "2.0.17"
 criterion = "0.8"
