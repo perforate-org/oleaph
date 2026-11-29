@@ -228,13 +228,19 @@ fn map_hash(fields: &[(&str, Value<'_>)]) -> [u8; 32] {
 
 /// `number` in unsigned LEB128: seven bits a byte, the lowest first, each
 /// but the last with its top bit set.
-fn leb128(mut number: u64) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    while number >= 0x80 {
-        bytes.push(u8::try_from((number | 0x80) & 0xff).unwrap_or_default());
-        number >>= 7;
+fn leb128(number: u64) -> Vec<u8> {
+    // A `u64` takes at most ten bytes. Bounding the loop also keeps a
+    // mistaken condition from growing the output without end.
+    let mut bytes = Vec::with_capacity(10);
+    let mut rest = number;
+    for _ in 0..10 {
+        if rest < 0x80 {
+            bytes.push(u8::try_from(rest).unwrap_or_default());
+            break;
+        }
+        bytes.push(u8::try_from((rest | 0x80) & 0xff).unwrap_or_default());
+        rest >>= 7;
     }
-    bytes.push(u8::try_from(number).unwrap_or_default());
     bytes
 }
 
