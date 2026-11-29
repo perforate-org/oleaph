@@ -8,6 +8,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use futures_util::task::noop_waker_ref;
+use oleaph_codec::Reader;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
 use oleaph_crypto::SigningKey;
 use oleaph_shard::ShardState;
@@ -16,9 +17,10 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{Host, Journal, Ledger, Replica, Settled};
+use super::{Certified, Claim, Host, Journal, Ledger, Replica, Settled};
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval};
+use crate::committee::Vouchers;
 use crate::core::{Config, Core};
 use crate::fixture::{self, DOMAIN, change_to, committee, key};
 use crate::message::Message;
@@ -351,6 +353,41 @@ fn the_committee_certifies_the_state_it_decided() {
             "still serves"
         );
     }
+}
+
+#[test]
+fn a_member_proves_the_state_its_committee_certified() {
+    let cluster = Cluster::starting(|_| ShardState::default(), every_block());
+    let _put = cluster
+        .run(cluster.replica(1).propose(put("a", "1")))
+        .unwrap();
+    cluster.pump(2000);
+    let replica = cluster.replica(1);
+    let vouchers = replica.vouchers();
+    assert_eq!(
+        (vouchers.committee(), vouchers.domain()),
+        (&committee(), DOMAIN),
+        "its committee"
+    );
+    let mut bytes = Vec::new();
+    vouchers.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(
+        Vouchers::decode(&mut reader),
+        Ok(vouchers.clone()),
+        "round trip"
+    );
+    reader.finish().unwrap();
+    let certified = replica.certify(&Claim::State).expect("certified");
+    let mut proof = Vec::new();
+    certified.encode(&mut proof).unwrap();
+    let mut proved = Reader::new(&proof);
+    let read = Certified::decode(&mut proved).unwrap();
+    proved.finish().unwrap();
+    assert_eq!(read, certified, "round trip");
+    let vouched = read.open(&vouchers).expect("vouched");
+    let newest = cluster.run(replica.read(KvState::version)).unwrap();
+    assert_eq!(vouched.state().unwrap().version(), newest, "its state");
 }
 
 #[test]

@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`) |
 | `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
-| `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`) |
+| `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 
 ## `txn/txn.qnt`
 
@@ -278,6 +278,11 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 - `freshAsItSays`: 証明書には、証明書の時刻以後に正直なメンバーが実際にその高さに
   いたことを示す証言が入っている。
 - `enoughSigners`: 証明書の署名者は f + 1 以上。
+- `clientsBelieveOnlyTheTruth`: プールから f + 1 人の同じ証言を集めた証明書なら、故障した
+  メンバーが組んでクライアントに渡したものでも、その高さの状態の根を名指し、署名者に
+  正直なメンバーが含まれる(クライアントの `Certified::open`、`crates/client/src/proved.rs`)。
+  証明書の時刻はその正直なメンバーの証言の時刻以前なので、クライアントの鮮度の判定は
+  正直なメンバーの時計に裏付けられる。
 
 ### attest: 保証しないこと
 

@@ -32,7 +32,7 @@ use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
-use crate::committee::{Change, ChangeCertificate, Committee, Endorsement};
+use crate::committee::{Change, ChangeCertificate, Committee, Endorsement, Vouchers};
 use crate::core::{Act, Record, Timer, To};
 use crate::core::{Core, Event, Following};
 use crate::message::Message;
@@ -42,7 +42,7 @@ use crate::view::{Time, View};
 use crate::vote::BlockId;
 
 use self::catchup::Catchup;
-pub use self::certified::{Keys, Proof, Summary, Unproved};
+pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 use self::states::Snapshot;
@@ -640,6 +640,32 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn attested(&self) -> Option<StateCertificate> {
         self.inner.lock().attested.clone()
+    }
+
+    /// Who vouches for the shard's state now: the committee of the epoch
+    /// it decides in, and the epoch's domain.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        let inner = self.inner.lock();
+        Vouchers::new(inner.core.committee().clone(), inner.core.domain())
+    }
+
+    /// A proof of `claim` and the committee's certificate of the state it
+    /// shows, if more than `f` members attested the state the replica is
+    /// at.
+    #[must_use]
+    pub fn certify(&self, claim: &Claim) -> Option<Certified> {
+        let inner = self.inner.lock();
+        let certificate = inner.attested.clone()?;
+        let ledger = &inner.ledger;
+        // The state may have moved on since the certificate, as it does
+        // when the replica takes the state from the others.
+        if (certificate.height(), certificate.root()) != (ledger.height(), ledger.attested()) {
+            return None;
+        }
+        let proof = ledger.prove(claim);
+        drop(inner);
+        Some(Certified::new(proof, certificate))
     }
 
     /// This replica's consent to `change`, which ends the epoch it

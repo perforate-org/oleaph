@@ -25,7 +25,10 @@ use oleaph_crypto::merkle::{Digest, Invalid, Tree, Witness};
 use oleaph_shard::{Shard, ShardState};
 use oleaph_storage::{End, KvState, Retention, Span, Unreadable, Version, Versions};
 
+use crate::attest::StateCertificate;
 use crate::block::IngressId;
+use crate::committee::Vouchers;
+use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
 use crate::view::Time;
 
@@ -325,6 +328,19 @@ impl Proof {
         &self.summary
     }
 
+    /// The summary, once it checks against `root`.
+    ///
+    /// # Errors
+    ///
+    /// When the summary and the tree's root do not hash to `root`.
+    pub fn state(&self, root: Digest) -> Result<&Summary, Unproved> {
+        if self.summary.attested(self.tree) == root {
+            Ok(&self.summary)
+        } else {
+            Err(Unproved::Witness(Invalid::Root))
+        }
+    }
+
     /// The leaves the witness shows in `range`, with their contents,
     /// after checking all of it against `root`.
     fn leaves(
@@ -332,9 +348,7 @@ impl Proof {
         root: Digest,
         range: (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<Vec<Leaf<'_>>, Unproved> {
-        if self.summary.attested(self.tree) != root {
-            return Err(Unproved::Witness(Invalid::Root));
-        }
+        let _summary = self.state(root)?;
         let shown = self
             .witness
             .verify(self.tree, range)
@@ -455,6 +469,114 @@ impl Proof {
             witness,
             contents,
         })
+    }
+}
+
+/// What a member proves to a reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Claim {
+    /// The shard and its newest version: where a transaction starts.
+    State,
+    /// What the shard holds in a span.
+    Keys(Span),
+    /// What became of an ingress.
+    Receipt(IngressId),
+}
+
+/// A proof, and the certificate of the attested root it checks against:
+/// all a reader needs, besides whom to trust, to believe one member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Certified {
+    proof: Proof,
+    certificate: StateCertificate,
+}
+
+impl Certified {
+    /// `proof`, with `certificate` of the state it checks against.
+    #[must_use]
+    pub const fn new(proof: Proof, certificate: StateCertificate) -> Self {
+        Self { proof, certificate }
+    }
+
+    /// The proof, once its certificate checks against `vouchers`.
+    ///
+    /// # Errors
+    ///
+    /// As [`StateCertificate::verify`].
+    pub fn open(&self, vouchers: &Vouchers) -> Result<Vouched<'_>, Rejection> {
+        self.certificate
+            .verify(vouchers.committee(), vouchers.domain())?;
+        Ok(Vouched {
+            proof: &self.proof,
+            root: self.certificate.root(),
+            time: self.certificate.time(),
+        })
+    }
+
+    /// Writes the proof, then the certificate.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a part is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.proof.encode(out)?;
+        self.certificate.encode(out)
+    }
+
+    /// Reads what [`Certified::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or a part does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let proof = Proof::decode(reader)?;
+        let certificate = StateCertificate::decode(reader)?;
+        Ok(Self { proof, certificate })
+    }
+}
+
+/// A proof whose certificate checked: what it shows, the committee says.
+#[derive(Debug, Clone, Copy)]
+pub struct Vouched<'certified> {
+    proof: &'certified Proof,
+    root: Digest,
+    time: Time,
+}
+
+impl Vouched<'_> {
+    /// When the state it shows was the shard's, by the clock of the
+    /// stalest member that attested it.
+    #[must_use]
+    pub const fn time(&self) -> Time {
+        self.time
+    }
+
+    /// The shard and its newest version, as [`Proof::state`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::state`].
+    pub fn state(&self) -> Result<&Summary, Unproved> {
+        self.proof.state(self.root)
+    }
+
+    /// What the shard held in `span` at `at`, as [`Proof::keys`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::keys`].
+    pub fn keys(&self, at: Version, span: &Span) -> Result<Keys, Unproved> {
+        self.proof.keys(self.root, at, span)
+    }
+
+    /// What became of ingress `id`, as [`Proof::status`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::status`].
+    pub fn status(&self, id: IngressId, expiry: Time) -> Result<Lookup, Unproved> {
+        self.proof.status(self.root, id, expiry)
     }
 }
 

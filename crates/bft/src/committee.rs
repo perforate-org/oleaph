@@ -77,6 +77,59 @@ const NEXT_DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft next domain";
 /// The key derivation context of shard domains. Fixed forever.
 const DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft shard domain";
 
+/// Who vouches for a shard's state: the committee of an epoch and the
+/// domain its members sign in.
+///
+/// A reader that trusts these trusts a
+/// [`StateCertificate`](crate::StateCertificate) they signed, and the
+/// proofs that check against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vouchers {
+    committee: Committee,
+    domain: Domain,
+}
+
+impl Vouchers {
+    /// `committee`, signing in `domain`.
+    #[must_use]
+    pub const fn new(committee: Committee, domain: Domain) -> Self {
+        Self { committee, domain }
+    }
+
+    /// The committee.
+    #[must_use]
+    pub const fn committee(&self) -> &Committee {
+        &self.committee
+    }
+
+    /// The domain its members sign in.
+    #[must_use]
+    pub const fn domain(&self) -> Domain {
+        self.domain
+    }
+
+    /// Writes the domain, then the committee.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or the committee is too large for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(self.domain.as_bytes())?;
+        self.committee.encode(out)
+    }
+
+    /// Reads what [`Vouchers::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or name no member, or a member twice.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let domain = Domain::new(reader.read()?);
+        let committee = Committee::decode(reader)?;
+        Ok(Self { committee, domain })
+    }
+}
+
 /// The replicas that decide a shard, each with the public key it signs
 /// votes with.
 ///
