@@ -162,9 +162,8 @@ impl Schedule {
             return;
         };
         self.turns.push_back(Turn { view, leader, kept });
-        while self.turns.len() > TURNS {
-            let _oldest = self.turns.pop_front();
-        }
+        let excess = self.turns.len().saturating_sub(TURNS);
+        let _oldest = self.turns.drain(..excess);
     }
 
     /// Writes the record: the tip, if any, then the turns.

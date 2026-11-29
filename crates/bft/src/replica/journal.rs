@@ -230,7 +230,7 @@ mod tests {
     use crate::block::Block;
     use crate::checkpoint::Height;
     use crate::core::{Record, Recovered, Safety, Schedule};
-    use crate::fixture::{certify, succession_to};
+    use crate::fixture::{certify, committee, succession_to};
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 
@@ -363,10 +363,13 @@ mod tests {
         )
         .unwrap();
         let _older = journal.keep(&older).unwrap();
+        let mut schedule = Schedule::default();
+        schedule.record(&committee(), &first);
+        schedule.record(&committee(), &second);
         let snapshot = Snapshot::take(
             Height::new(2),
             (second.id(), second.view()),
-            (&state, &Receipts::default(), &Schedule::default()),
+            (&state, &Receipts::default(), &schedule),
         )
         .unwrap();
         let certificate = certify(journal.keep(&snapshot).unwrap());
@@ -394,9 +397,10 @@ mod tests {
         let (start, height, block) = recovered.start().unwrap();
         assert_eq!(
             decode(start),
-            Ok((state, Receipts::default(), Schedule::default())),
+            Ok((state, Receipts::default(), schedule.clone())),
             "its state"
         );
+        assert_eq!(recovered.schedule(), &schedule, "the turns on record");
         assert_eq!(
             (height, block),
             (Height::new(2), (second.id(), second.view())),
