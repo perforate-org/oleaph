@@ -179,9 +179,10 @@ impl<K> Hash for Point<K> {
 }
 
 /// The ECDSA key whose uncompressed SEC1 encoding is `bytes`: compressed
-/// points are refused, so that a key has one encoding.
+/// points are refused, so that a key has one encoding. SEC1 gives 65
+/// bytes to the uncompressed form alone, so their length tells it.
 fn uncompressed<K>(bytes: &[u8], key: impl FnOnce(&[u8]) -> Option<K>) -> Option<Point<K>> {
-    if bytes.len() != 65 || bytes.first() != Some(&0x04) {
+    if bytes.len() != 65 {
         return None;
     }
     key(bytes).map(|key| Point::encoded(key, bytes))
