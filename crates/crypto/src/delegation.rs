@@ -316,6 +316,21 @@ mod tests {
     }
 
     #[test]
+    fn a_delegation_covers_what_the_internet_computer_s_agents_sign() {
+        for algorithm in Algorithm::ALL {
+            let session = key(algorithm, 2).verifying_key();
+            let ours = Delegation::new(session.clone(), 1_800_000_000_000_000_000);
+            let theirs = ic_transport_types::Delegation {
+                pubkey: session.to_spki(),
+                expiration: 1_800_000_000_000_000_000,
+                targets: None,
+                permissions: None,
+            };
+            assert_eq!(ours.signed(), theirs.signable(), "{algorithm}");
+        }
+    }
+
+    #[test]
     fn a_delegation_signs_as_it_always_has() {
         // Ed25519 signs deterministically, so a change to what a
         // delegation's signature covers changes these bytes; a delegation
