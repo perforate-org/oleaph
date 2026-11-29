@@ -1,31 +1,39 @@
 //! What became of each ingress the ledger applied lately, so that none
 //! applies twice and a client can ask any replica how one settled.
 //!
-//! An [`Ingress`](crate::Ingress) applies only at a height no later than
-//! its expiry, and no more than [`WINDOW`] blocks before it. Its
-//! [`Receipt`] is kept until the ledger is [`WINDOW`] blocks past its
-//! expiry: until then, an ingress without a receipt whose expiry passed is
-//! known never to apply. The receipts are part of the ledger's state, so
-//! that every replica, and one that starts from a checkpoint, judges an
-//! ingress alike.
+//! The ledger keeps a clock of its own: the latest time of the blocks it
+//! decided, which never runs back, however a faulty leader dates its
+//! block. An [`Ingress`](crate::Ingress) applies only while that clock is
+//! no later than its expiry, and no more than [`WINDOW`] before it. Its
+//! [`Receipt`] is kept until the clock is [`WINDOW`] past its expiry:
+//! until then, an ingress without a receipt whose expiry passed is known
+//! never to apply. The clock and the receipts are part of the ledger's
+//! state, so that every replica, and one that starts from a checkpoint,
+//! judges an ingress alike.
 //!
-//! They encode as their count, `u64`, then for each, in order of id, the
-//! id, the expiry, `u64`, and the receipt: tag `0` and the [`Outcome`],
-//! tag `1` and the [`Shard`], or tag `2`.
+//! They encode as the clock, `u64`, the count of receipts, `u64`, then
+//! for each, in order of id, the id, the expiry, `u64`, and the receipt:
+//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], or tag `2`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::Outcome;
 
 use crate::block::IngressId;
-use crate::checkpoint::Height;
+use crate::view::Time;
 
-/// How many blocks before its expiry an ingress may apply, and how many
-/// after it its receipt is kept.
-pub const WINDOW: u64 = 1024;
+/// How long before its expiry an ingress may apply, and how long after it
+/// its receipt is kept: five minutes, as on the Internet Computer.
+pub const WINDOW: Duration = Duration::from_secs(5 * 60);
+
+/// How long a submitter gives an ingress, from its own clock: a minute
+/// short of [`WINDOW`], so that a ledger whose clock is a little behind
+/// still takes it.
+pub const LIFETIME: Duration = Duration::from_secs(4 * 60);
 
 const DATA: u8 = 0;
 const MISROUTED: u8 = 1;
@@ -101,37 +109,52 @@ pub enum Lookup {
 pub(crate) enum Admission {
     /// It applies.
     Fresh,
-    /// Its expiry passed, or lies more than [`WINDOW`] blocks ahead.
+    /// Its expiry passed, or lies more than [`WINDOW`] ahead.
     Untimely,
     /// It applied before, as this receipt says.
     Seen(Receipt),
 }
 
-/// The receipts of the ingress the ledger applied lately.
+/// The ledger's clock, and the receipts of the ingress it applied lately.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Receipts {
-    by_id: BTreeMap<IngressId, (Height, Receipt)>,
+    /// The latest time of a decided block.
+    now: Time,
+    by_id: BTreeMap<IngressId, (Time, Receipt)>,
     /// The same ids, by expiry, to forget them in order.
-    by_expiry: BTreeSet<(Height, IngressId)>,
+    by_expiry: BTreeSet<(Time, IngressId)>,
 }
 
 impl Receipts {
-    /// No receipts.
+    /// No receipts, at the start of time.
     pub(crate) const fn new() -> Self {
         Self {
+            now: Time::ZERO,
             by_id: BTreeMap::new(),
             by_expiry: BTreeSet::new(),
         }
     }
 
-    /// Whether the ingress `id`, which expires at `expiry`, applies in
-    /// the block at `height`.
-    pub(crate) fn admit(&self, id: IngressId, expiry: Height, height: Height) -> Admission {
+    /// Moves the clock on to `time`, the time of a decided block, unless
+    /// it is earlier, and forgets the receipts whose expiry lies more than
+    /// [`WINDOW`] before the clock.
+    pub(crate) fn advance(&mut self, time: Time) {
+        self.now = self.now.max(time);
+        while let Some(&(expiry, id)) = self.by_expiry.first() {
+            if expiry.after(WINDOW) >= self.now {
+                break;
+            }
+            let _forgotten = self.by_expiry.pop_first();
+            let _receipt = self.by_id.remove(&id);
+        }
+    }
+
+    /// Whether the ingress `id`, which expires at `expiry`, applies now.
+    pub(crate) fn admit(&self, id: IngressId, expiry: Time) -> Admission {
         if let Some((_, receipt)) = self.by_id.get(&id) {
             return Admission::Seen(receipt.clone());
         }
-        let expiry = expiry.get();
-        if expiry < height.get() || expiry > height.get().saturating_add(WINDOW) {
+        if expiry < self.now || expiry > self.now.after(WINDOW) {
             Admission::Untimely
         } else {
             Admission::Fresh
@@ -140,37 +163,26 @@ impl Receipts {
 
     /// Keeps the receipt of the ingress `id`, which expires at `expiry`
     /// and applied.
-    pub(crate) fn keep(&mut self, id: IngressId, expiry: Height, receipt: Receipt) {
+    pub(crate) fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
         let _new = self.by_expiry.insert((expiry, id));
         let _before = self.by_id.insert(id, (expiry, receipt));
     }
 
-    /// Forgets the receipts whose expiry lies more than [`WINDOW`] blocks
-    /// before `height`.
-    pub(crate) fn forget(&mut self, height: Height) {
-        while let Some(&(expiry, id)) = self.by_expiry.first() {
-            if expiry.get().saturating_add(WINDOW) >= height.get() {
-                break;
-            }
-            let _forgotten = self.by_expiry.pop_first();
-            let _receipt = self.by_id.remove(&id);
-        }
-    }
-
-    /// What became of the ingress `id`, which expires at `expiry`, once
-    /// the block at `height` applied.
-    pub(crate) fn lookup(&self, id: IngressId, expiry: Height, height: Height) -> Lookup {
-        let expiry = expiry.get();
+    /// What became of the ingress `id`, which expires at `expiry`. One
+    /// whose expiry the clock reached but did not pass may still apply:
+    /// the next block may be no later.
+    pub(crate) fn lookup(&self, id: IngressId, expiry: Time) -> Lookup {
         match self.by_id.get(&id) {
             Some((_, receipt)) => Lookup::Settled(receipt.clone()),
-            None if expiry > height.get() => Lookup::Pending,
-            None if expiry.saturating_add(WINDOW) >= height.get() => Lookup::Expired,
+            None if expiry >= self.now => Lookup::Pending,
+            None if expiry.after(WINDOW) >= self.now => Lookup::Expired,
             None => Lookup::Forgotten,
         }
     }
 
     /// Appends the encoding in the module docs.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.now.get().to_le_bytes());
         let count = u64::try_from(self.by_id.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (id, (expiry, receipt)) in &self.by_id {
@@ -183,11 +195,14 @@ impl Receipts {
 
     /// Reads what [`Receipts::encode`] wrote, which lists ids in order.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut receipts = Self {
+            now: Time::new(reader.read()?),
+            ..Self::new()
+        };
         let count: u64 = reader.read()?;
-        let mut receipts = Self::default();
         for _ in 0..count {
             let id = IngressId::decode(reader)?;
-            let expiry = Height::new(reader.read()?);
+            let expiry = Time::new(reader.read()?);
             let receipt = Receipt::decode(reader)?;
             if receipts
                 .by_id
@@ -210,20 +225,28 @@ mod tests {
     use oleaph_storage::{Outcome, Version};
     use proptest::prelude::*;
 
-    use super::{Admission, Lookup, Receipt, Receipts, WINDOW};
+    use super::{Admission, LIFETIME, Lookup, Receipt, Receipts, WINDOW};
     use crate::block::{Ingress, Nonce};
-    use crate::checkpoint::Height;
+    use crate::view::Time;
+
+    /// [`WINDOW`] in nanoseconds.
+    fn window() -> u64 {
+        u64::try_from(WINDOW.as_nanos()).unwrap()
+    }
 
     fn ingress(expiry: u64, nonce: u8) -> Ingress {
-        Ingress::new(Height::new(expiry), Nonce::new([nonce; 16]), b"c".to_vec())
+        Ingress::new(Time::new(expiry), Nonce::new([nonce; 16]), b"c".to_vec())
     }
 
     fn keep(receipts: &mut Receipts, ingress: &Ingress, receipt: Receipt) {
         receipts.keep(ingress.id(), ingress.expiry(), receipt);
     }
 
-    fn admit(receipts: &Receipts, ingress: &Ingress, height: u64) -> Admission {
-        receipts.admit(ingress.id(), ingress.expiry(), Height::new(height))
+    /// Receipts whose clock reads `now`.
+    fn at(now: u64) -> Receipts {
+        let mut receipts = Receipts::default();
+        receipts.advance(Time::new(now));
+        receipts
     }
 
     fn committed(version: u64) -> Receipt {
@@ -232,52 +255,79 @@ mod tests {
 
     #[test]
     fn an_ingress_applies_once_and_only_in_its_window() {
-        let mut receipts = Receipts::default();
-        let late = WINDOW + 10;
+        let late = window() + 10;
         let cases = [
-            (ingress(10, 0), Height::new(10), Admission::Fresh),
-            (ingress(10, 0), Height::new(11), Admission::Untimely),
-            (ingress(late, 0), Height::new(10), Admission::Fresh),
-            (ingress(late + 1, 0), Height::new(10), Admission::Untimely),
+            (ingress(10, 0), 10, Admission::Fresh),
+            (ingress(10, 0), 11, Admission::Untimely),
+            (ingress(late, 0), 10, Admission::Fresh),
+            (ingress(late + 1, 0), 10, Admission::Untimely),
         ];
-        for (ingress, height, admission) in cases {
-            let admitted = receipts.admit(ingress.id(), ingress.expiry(), height);
-            assert_eq!(admitted, admission, "{ingress:?} at {height}");
+        for (ingress, now, admission) in cases {
+            let admitted = at(now).admit(ingress.id(), ingress.expiry());
+            assert_eq!(admitted, admission, "{ingress:?} at {now}");
         }
+        let mut receipts = at(5);
         keep(&mut receipts, &ingress(10, 0), committed(1));
+        receipts.advance(Time::new(11));
+        let admit = |ingress: Ingress| receipts.admit(ingress.id(), ingress.expiry());
         assert_eq!(
-            admit(&receipts, &ingress(10, 0), 11),
+            admit(ingress(10, 0)),
             Admission::Seen(committed(1)),
             "seen, even past its expiry"
         );
+        assert_eq!(admit(ingress(20, 1)), Admission::Fresh, "another nonce");
+    }
+
+    #[test]
+    fn a_submitter_gives_a_minute_to_spare() {
         assert_eq!(
-            admit(&receipts, &ingress(10, 1), 5),
-            Admission::Fresh,
-            "another nonce"
+            WINDOW.checked_sub(LIFETIME),
+            Some(std::time::Duration::from_secs(60)),
+            "spare"
+        );
+    }
+
+    #[test]
+    fn the_clock_never_runs_back() {
+        let mut receipts = at(20);
+        receipts.advance(Time::new(5));
+        assert_eq!(receipts, at(20), "an early block leaves it");
+        let late = ingress(15, 0);
+        assert_eq!(
+            receipts.admit(late.id(), late.expiry()),
+            Admission::Untimely,
+            "judged by the later time"
         );
     }
 
     #[test]
     fn a_lookup_tells_pending_from_expired_from_forgotten() {
-        let mut receipts = Receipts::default();
-        keep(&mut receipts, &ingress(10, 0), committed(1));
-        let at = |ingress: Ingress, height| {
-            receipts.lookup(ingress.id(), ingress.expiry(), Height::new(height))
+        let mut held = at(3);
+        keep(&mut held, &ingress(10, 0), committed(1));
+        let lookup = |ingress: Ingress, now| {
+            let mut receipts = held.clone();
+            receipts.now = Time::new(now);
+            receipts.lookup(ingress.id(), ingress.expiry())
         };
         assert_eq!(
-            at(ingress(10, 0), 3),
+            lookup(ingress(10, 0), 3),
             Lookup::Settled(committed(1)),
             "settled"
         );
-        assert_eq!(at(ingress(10, 1), 9), Lookup::Pending, "may apply yet");
-        assert_eq!(at(ingress(10, 1), 10), Lookup::Expired, "never applies");
+        assert_eq!(lookup(ingress(10, 1), 9), Lookup::Pending, "may apply yet");
         assert_eq!(
-            at(ingress(10, 1), 10 + WINDOW),
+            lookup(ingress(10, 1), 10),
+            Lookup::Pending,
+            "the next block may be as early"
+        );
+        assert_eq!(lookup(ingress(10, 1), 11), Lookup::Expired, "never applies");
+        assert_eq!(
+            lookup(ingress(10, 1), 10 + window()),
             Lookup::Expired,
             "still known"
         );
         assert_eq!(
-            at(ingress(10, 1), 11 + WINDOW),
+            lookup(ingress(10, 1), 11 + window()),
             Lookup::Forgotten,
             "forgotten"
         );
@@ -285,28 +335,23 @@ mod tests {
 
     #[test]
     fn receipts_are_forgotten_a_window_past_their_expiry() {
-        let mut receipts = Receipts::default();
+        let mut receipts = at(0);
         keep(&mut receipts, &ingress(10, 0), committed(1));
         keep(&mut receipts, &ingress(20, 0), committed(2));
-        receipts.forget(Height::new(10 + WINDOW));
-        let at = |held: &Receipts, ingress: Ingress| {
-            held.lookup(ingress.id(), ingress.expiry(), Height::new(9))
+        receipts.advance(Time::new(10 + window()));
+        let settled = |held: &Receipts, ingress: Ingress| {
+            matches!(
+                held.lookup(ingress.id(), ingress.expiry()),
+                Lookup::Settled(_)
+            )
         };
-        assert_eq!(
-            at(&receipts, ingress(10, 0)),
-            Lookup::Settled(committed(1)),
-            "kept"
-        );
-        receipts.forget(Height::new(11 + WINDOW));
-        assert_eq!(at(&receipts, ingress(10, 0)), Lookup::Pending, "forgotten");
-        assert_eq!(
-            at(&receipts, ingress(20, 0)),
-            Lookup::Settled(committed(2)),
-            "later kept"
-        );
+        assert!(settled(&receipts, ingress(10, 0)), "kept");
+        receipts.advance(Time::new(11 + window()));
+        assert!(!settled(&receipts, ingress(10, 0)), "forgotten");
+        assert!(settled(&receipts, ingress(20, 0)), "later kept");
         let mut empty = Receipts::default();
-        empty.forget(Height::new(u64::MAX));
-        assert_eq!(empty, Receipts::default(), "nothing to forget");
+        empty.advance(Time::new(u64::MAX));
+        assert_eq!(empty, at(u64::MAX), "nothing to forget");
     }
 
     #[test]
@@ -331,8 +376,14 @@ mod tests {
         keep(&mut receipts, &ingress(10, 0), Receipt::Unapplied);
         let mut one = Vec::new();
         receipts.encode(&mut one).unwrap();
-        let entry = one[8..].to_vec();
-        let twice = [2_u64.to_le_bytes().as_slice(), &entry, &entry].concat();
+        let entry = one[16..].to_vec();
+        let twice = [
+            0_u64.to_le_bytes().as_slice(),
+            &2_u64.to_le_bytes(),
+            &entry,
+            &entry,
+        ]
+        .concat();
         assert_eq!(
             Receipts::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
@@ -359,9 +410,10 @@ mod tests {
     proptest! {
         #[test]
         fn receipts_round_trip(
+            now in any::<u64>(),
             entries in proptest::collection::vec((any::<u64>(), any::<u8>(), receipt()), 0..8),
         ) {
-            let mut receipts = Receipts::default();
+            let mut receipts = at(now);
             for (expiry, nonce, receipt) in entries {
                 keep(&mut receipts, &ingress(expiry, nonce), receipt);
             }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Config, Core, Event, Following};
+use super::{Config, Core, DRIFT, Event, Following};
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Part, Share, StateRoot, Succession,
@@ -19,7 +19,7 @@ use crate::step::{Effects, Safety, To};
 use crate::step::{Record, Recovered};
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::{BlockId, Certificate, Justify, Vote};
 
 fn leader(view: u64) -> NodeId {
@@ -60,7 +60,7 @@ fn started(node: NodeId) -> Core {
 fn proposal(view: u64, justify: Justify, timeout: Option<TimeoutCertificate>) -> Proposal {
     let view = View::new(view);
     let leader = committee().leader(view).unwrap();
-    let block = Block::new(view, justify, vec![b"command".to_vec()]);
+    let block = Block::untimed(view, justify, vec![b"command".to_vec()]);
     Proposal::sign(&key(leader.get()), DOMAIN, leader, block, timeout)
 }
 
@@ -186,7 +186,7 @@ fn a_replica_votes_once_in_a_view_for_its_leader() {
 #[test]
 fn proposals_need_their_leaders_signature_and_a_quorum() {
     let mut replica = started(follower(&[1]));
-    let block = Block::new(View::new(1), Justify::Genesis, Vec::new());
+    let block = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
     let impostor = follower(&[1]);
     let not_leader = Proposal::sign(&key(impostor.get()), DOMAIN, impostor, block.clone(), None);
     let effects = receive(&mut replica, Message::Proposal(not_leader));
@@ -393,6 +393,49 @@ fn a_timeout_certificate_cannot_hide_a_newer_certificate() {
 }
 
 #[test]
+fn a_leader_dates_its_block_by_its_clock_which_never_runs_back() {
+    let mut first = holding(leader(1));
+    first.tick(Time::new(7));
+    first.tick(Time::new(3));
+    let effects = first.handle(Event::Start).persisted();
+    let proposal = proposal_in(&effects).unwrap();
+    assert_eq!(proposal.block().time(), Time::new(7), "the later time");
+}
+
+#[test]
+fn a_replica_votes_for_no_block_dated_past_its_clock_and_drift() {
+    let node = follower(&[1, 2]);
+    let now = Time::new(1_000);
+    let dated = |time: Time| {
+        let view = View::new(1);
+        let leader = leader(1);
+        let block = Block::new(view, Justify::Genesis, time, vec![b"command".to_vec()]);
+        Message::Proposal(Proposal::sign(
+            &key(leader.get()),
+            DOMAIN,
+            leader,
+            block,
+            None,
+        ))
+    };
+    let early = now.after(DRIFT).after(std::time::Duration::from_nanos(1));
+    let mut ahead = started(node);
+    ahead.tick(now);
+    let refused = receive(&mut ahead, dated(early));
+    assert_eq!(
+        refused.rejected(),
+        Some(Rejection::Early(early, now)),
+        "too far ahead"
+    );
+    assert!(refused.messages().is_empty(), "no vote");
+    let mut replica = started(node);
+    replica.tick(now);
+    let effects = receive(&mut replica, dated(now.after(DRIFT)));
+    assert_eq!(effects.rejected(), None, "just in time");
+    assert_eq!(effects.messages().len(), 1, "a vote");
+}
+
+#[test]
 fn a_replica_never_votes_against_its_lock() {
     let node = follower(&[1, 2, 3]);
     let mut replica = started(node);
@@ -529,7 +572,7 @@ fn a_quorum_of_timeouts_moves_every_replica_on() {
 fn blocks_are_delivered_only_to_who_asked() {
     let node = follower(&[1]);
     let mut replica = started(node);
-    let block = Block::new(View::new(1), Justify::Genesis, Vec::new());
+    let block = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
     let effects = receive(&mut replica, Message::Deliver(block));
     assert_eq!(effects.rejected(), Some(Rejection::Unwanted), "unasked");
     let first = proposal(1, Justify::Genesis, None);
@@ -745,7 +788,7 @@ fn a_replica_remembers_its_votes_across_a_restart() {
         &key(node.get()),
         DOMAIN,
         node,
-        Block::new(View::new(1), Justify::Genesis, vec![b"twin".to_vec()]),
+        Block::untimed(View::new(1), Justify::Genesis, vec![b"twin".to_vec()]),
         None,
     );
     assert_ne!(twin.block().id(), proposed.block().id(), "another block");
@@ -872,7 +915,7 @@ fn the_commands_a_block_leaves_out_go_with_the_vote() {
         &key(leader(1).get()),
         DOMAIN,
         leader(1),
-        Block::new(View::new(1), Justify::Genesis, vec![b"other".to_vec()]),
+        Block::untimed(View::new(1), Justify::Genesis, vec![b"other".to_vec()]),
         None,
     );
     let effects = receive(&mut replica, Message::Proposal(other));

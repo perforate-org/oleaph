@@ -2,7 +2,7 @@
 
 use oleaph_consensus::NodeId;
 
-use crate::view::{Epoch, View};
+use crate::view::{Epoch, Time, View};
 
 /// Why a replica ignored what it was sent.
 ///
@@ -50,6 +50,12 @@ pub enum Rejection {
     /// A vote sent to a replica that does not lead the next view.
     #[error("a vote in {0} for a replica that does not lead the next view")]
     Misdirected(View),
+    /// A proposal of a block dated the first time, more than
+    /// [`DRIFT`](crate::DRIFT) past this replica's clock, at the second:
+    /// a vote for it would let a faulty leader run the shard's clock
+    /// ahead and expire every ingress.
+    #[error("a block dated {0}, while this replica's clock reads {1}")]
+    Early(Time, Time),
     /// A block nobody asked for.
     #[error("a block nobody asked for")]
     Unwanted,

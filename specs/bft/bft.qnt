@@ -25,6 +25,11 @@
 ///   epoch, and the replica decides nothing after it and votes and
 ///   proposes no more. What follows, the next committee in its own domain,
 ///   starts afresh, so it is this epoch again with other members.
+/// - Time is counted in steps of the drift (`core::DRIFT`). Each correct
+///   replica's clock runs on its own (`Core::tick`), never back, a crash
+///   included; a correct leader dates its block by it, and a correct
+///   replica votes for no block dated more than `Drift` past it
+///   (`Rejection::Early`). A faulty leader dates its block as it likes.
 module bft {
   // ------------------------------------------------------------------
   // Parameters
@@ -50,6 +55,13 @@ module bft {
   /// `n - f`, as `committee::quorum`.
   pure val Quorum: int = Replicas.size() - F
   pure val Views: Set[int] = 1.to(MaxView)
+  /// How far past its clock a correct replica takes a block's date.
+  pure val Drift: int = 1
+  /// The latest a correct replica's clock reads.
+  pure val MaxTime: int = 3
+  /// The dates a faulty leader gives its blocks: past every clock's
+  /// drift, too.
+  pure val Times: Set[int] = 0.to(MaxTime + Drift + 1)
 
   // ------------------------------------------------------------------
   // Types
@@ -67,6 +79,8 @@ module bft {
     // certificate certifies `parent`.
     justify: View,
     proposer: str,
+    // `Block::time`.
+    time: int,
     height: int,
     ancestors: Set[BlockId],
   }
@@ -105,12 +119,15 @@ module bft {
     entered: MaybeTC,
     // Every block it decided. Durable.
     decided: Set[BlockId],
+    // The latest time its clock told it (`Core::now`). Not durable, but a
+    // clock does not run back in a crash.
+    clock: int,
   }
 
   pure val Genesis: BlockId = 0
   pure val GenesisQC: QC = { view: 0, block: Genesis }
   pure val GenesisBlock: Block = {
-    view: 0, parent: Genesis, justify: 0, proposer: "", height: 0, ancestors: Set(),
+    view: 0, parent: Genesis, justify: 0, proposer: "", time: 0, height: 0, ancestors: Set(),
   }
 
   /// A block's id: its view and a slot. A correct leader proposes once,
@@ -227,6 +244,7 @@ module bft {
     b.view == s.view,
     s.voted < b.view,
     b.justify >= s.lock.view,
+    b.time <= s.clock + Drift,
   }
 
   // ------------------------------------------------------------------
@@ -269,6 +287,7 @@ module bft {
       parent: s.lock.block,
       justify: s.lock.view,
       proposer: r,
+      time: s.clock,
       height: parent.height + 1,
       ancestors: parent.ancestors.union(Set(s.lock.block)),
     }
@@ -385,6 +404,23 @@ module bft {
     }
   }
 
+  /// `Core::tick`: the clock of `r` moves on, which changes nothing else.
+  /// Clocks of correct replicas differ by no more than the drift, as
+  /// `core::DRIFT` takes them to.
+  action tick(r: str): bool = {
+    val s = replicas.get(r)
+    all {
+      s.clock < MaxTime,
+      Correct.forall(o => s.clock + 1 <= replicas.get(o).clock + Drift),
+      replicas' = replicas.set(r, { ...s, clock: s.clock + 1 }),
+      blocks' = blocks,
+      proposals' = proposals,
+      votes' = votes,
+      timeouts' = timeouts,
+      equivocated' = equivocated,
+    }
+  }
+
   /// `Core::recover`, then `Event::Start`: a crash forgets everything but
   /// what the journal keeps, and the replica starts again in the view
   /// after its lock's or the last it voted or gave up in, whichever is
@@ -443,8 +479,8 @@ module bft {
   }
 
   /// A faulty leader proposes any number of blocks in its view, each on
-  /// any genuine certificate.
-  action faultyPropose(f: str, v: View, slot: int, q: QC): bool = {
+  /// any genuine certificate, and dated `time`.
+  action faultyPropose(f: str, v: View, slot: int, q: QC, time: int): bool = {
     val id = blockId(v, slot)
     val parent = blocks.get(q.block)
     all {
@@ -456,6 +492,7 @@ module bft {
         parent: q.block,
         justify: q.view,
         proposer: f,
+        time: time,
         height: parent.height + 1,
         ancestors: parent.ancestors.union(Set(q.block)),
       }),
@@ -485,7 +522,7 @@ module bft {
   // ------------------------------------------------------------------
 
   pure val Fresh: Replica = {
-    view: 1, voted: 0, lock: GenesisQC, proposed: 0, entered: NoTC, decided: Set(),
+    view: 1, voted: 0, lock: GenesisQC, proposed: 0, entered: NoTC, decided: Set(), clock: 0,
   }
 
   /// Every correct replica starts in view 1 (`Event::Start`), and its
@@ -493,7 +530,8 @@ module bft {
   action init: bool = {
     val first = LeaderOf.get(1)
     val block = {
-      view: 1, parent: Genesis, justify: 0, proposer: first, height: 1, ancestors: Set(Genesis),
+      view: 1, parent: Genesis, justify: 0, proposer: first, time: 0, height: 1,
+      ancestors: Set(Genesis),
     }
     val proposes = Correct.contains(first)
     all {
@@ -518,6 +556,7 @@ module bft {
       timeout(r),
       all { tcs != Set(), nondet tc = tcs.oneOf() collectTimeouts(r, tc) },
       all { tcs != Set(), nondet tc = tcs.oneOf() receiveSkip(r, tc) },
+      tick(r),
       crash(r),
       nondet from = Correct.oneOf() handOff(r, from),
     }
@@ -530,10 +569,11 @@ module bft {
     nondet q = qcs.oneOf()
     nondet b = blocks.keys().oneOf()
     nondet slot = 0.to(Slots - 1).oneOf()
+    nondet time = Times.oneOf()
     any {
       faultyVote(f, b),
       faultyTimeout(f, v, q),
-      faultyPropose(f, v, slot, q),
+      faultyPropose(f, v, slot, q, time),
       all { tcs != Set(), nondet tc = tcs.oneOf() relay(b, tc) },
     },
   }
@@ -599,8 +639,29 @@ module bft {
       )
     })
 
+  /// Every certified block is dated no more than `Drift` past some
+  /// correct replica's clock: a quorum holds a correct voter, which
+  /// checked the date, and its clock did not run back since. A faulty
+  /// leader cannot run the shard's clock, and with it every ingress's
+  /// expiry, far ahead.
+  val certifiedInTime: bool =
+    qcs.forall(q =>
+      q.block == Genesis
+        or Correct.exists(r => blocks.get(q.block).time <= replicas.get(r).clock + Drift)
+    )
+
+  /// Every correct leader's block is dated no more than `Drift` past
+  /// any correct replica's clock: a faulty leader's alone can be early.
+  val correctBlocksInTime: bool =
+    blocks.keys().forall(b =>
+      not(Correct.contains(blocks.get(b).proposer))
+        or Correct.forall(r => blocks.get(b).time <= replicas.get(r).clock + Drift)
+    )
+
   val safety: bool = and {
     agreement,
+    certifiedInTime,
+    correctBlocksInTime,
     endsAtOneBlock,
     nothingAfterTheEnd,
     oneBlockPerHeight,
@@ -676,8 +737,8 @@ module n4f1 {
     init
       .then(receiveProposal("n1", { block: 2, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 2, timeout: NoTC }))
-      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }))
-      .then(faultyPropose("n4", 2, 1, { view: 1, block: 2 }))
+      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }, 0))
+      .then(faultyPropose("n4", 2, 1, { view: 1, block: 2 }, 0))
       .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
       .then(receiveProposal("n2", { block: 5, timeout: NoTC }))
       .then(faultyVote("n4", 4))
@@ -691,6 +752,20 @@ module n4f1 {
       .then(crash("n1"))
       .then(receiveProposal("n1", { block: 2, timeout: NoTC }))
       .fail()
+
+  /// The faulty n4 dates its block of view 2 more than the drift past
+  /// every clock: n1 takes its certificate, but does not vote for it until
+  /// its clock catches up.
+  run aBlockFromTheFutureWaitsForTheClockTest =
+    init
+      .then(receiveProposal("n1", { block: 2, timeout: NoTC }))
+      .then(receiveProposal("n3", { block: 2, timeout: NoTC }))
+      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }, Drift + 1))
+      .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
+      .expect(replicas.get("n1").view == 2 and not(votes.exists(v => v.voter == "n1" and v.block == 4)))
+      .then(tick("n1"))
+      .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
+      .expect(votes.contains({ voter: "n1", view: 2, block: 4 }) and safety)
 
   /// The faulty n4 leads view 2 and keeps the certificate of view 1's
   /// block to itself. The others give up on views 1 and 2 knowing only
@@ -719,7 +794,7 @@ module n4f1 {
       .then(receiveProposal("n1", { block: 6, timeout: Entered(GaveUp2) }))
       .then(receiveProposal("n3", { block: 6, timeout: Entered(GaveUp2) }))
       .expect(certifiedFork and not(decidedSomething))
-      .then(faultyPropose("n4", 4, 0, { view: 3, block: 6 }))
+      .then(faultyPropose("n4", 4, 0, { view: 3, block: 6 }, 0))
       .then(receiveProposal("n1", { block: 8, timeout: NoTC }))
       .then(receiveProposal("n2", { block: 8, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 8, timeout: NoTC }))
@@ -736,7 +811,7 @@ module n4f1 {
     init
       .then(receiveProposal("n1", { block: 2, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 2, timeout: NoTC }))
-      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }))
+      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }, 0))
       .then(faultyVote("n4", 4))
       .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 4, timeout: NoTC }))
@@ -749,7 +824,7 @@ module n4f1 {
       .then(faultyTimeout("n4", 3, { view: 2, block: 4 }))
       .then(collectTimeouts("n1", GaveUp3))
       .then(collectTimeouts("n3", GaveUp3))
-      .then(faultyPropose("n4", 4, 0, { view: 2, block: 4 }))
+      .then(faultyPropose("n4", 4, 0, { view: 2, block: 4 }, 0))
       .then(relay(8, GaveUp3))
       .then(faultyVote("n4", 8))
       .then(receiveProposal("n1", { block: 8, timeout: Entered(GaveUp3) }))
@@ -780,7 +855,7 @@ module n4f1 {
     init
       .then(receiveProposal("n1", { block: 2, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 2, timeout: NoTC }))
-      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }))
+      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }, 0))
       .then(faultyVote("n4", 4))
       .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 4, timeout: NoTC }))
@@ -788,7 +863,7 @@ module n4f1 {
       .expect(proposals.contains({ block: 6, timeout: NoTC }))
       .then(receiveProposal("n1", { block: 6, timeout: NoTC }))
       .then(receiveProposal("n3", { block: 6, timeout: NoTC }))
-      .then(faultyPropose("n4", 4, 0, { view: 3, block: 6 }))
+      .then(faultyPropose("n4", 4, 0, { view: 3, block: 6 }, 0))
       .then(receiveProposal("n1", { block: 8, timeout: NoTC }))
       .expect(replicas.get("n1").decided == Set(2, 4))
       .expect(not(votes.exists(v => v.voter == "n1" and v.view == 4)))
@@ -958,16 +1033,16 @@ module n4f2 {
     init
       .then(receiveProposal("n2", { block: 2, timeout: NoTC }))
       .then(faultyVote("n3", 2))
-      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }))
-      .then(faultyPropose("n4", 2, 1, { view: 1, block: 2 }))
+      .then(faultyPropose("n4", 2, 0, { view: 1, block: 2 }, 0))
+      .then(faultyPropose("n4", 2, 1, { view: 1, block: 2 }, 0))
       .then(receiveProposal("n1", { block: 4, timeout: NoTC }))
       .then(receiveProposal("n2", { block: 5, timeout: NoTC }))
       .then(faultyVote("n3", 4))
       .then(faultyVote("n4", 4))
       .then(faultyVote("n3", 5))
       .then(faultyVote("n4", 5))
-      .then(faultyPropose("n3", 3, 0, { view: 2, block: 4 }))
-      .then(faultyPropose("n3", 3, 1, { view: 2, block: 5 }))
+      .then(faultyPropose("n3", 3, 0, { view: 2, block: 4 }, 0))
+      .then(faultyPropose("n3", 3, 1, { view: 2, block: 5 }, 0))
       .then(receiveProposal("n1", { block: 6, timeout: NoTC }))
       .then(receiveProposal("n2", { block: 7, timeout: NoTC }))
       .then(faultyVote("n3", 6))

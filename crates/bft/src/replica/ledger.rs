@@ -38,7 +38,8 @@ pub enum Settled {
     /// given: it changes nothing.
     Refused(Rejection),
     /// A command whose expiry passed, or lies more than
-    /// [`WINDOW`](crate::WINDOW) blocks ahead: it changes nothing.
+    /// [`WINDOW`](crate::WINDOW) ahead of the ledger's clock: it changes
+    /// nothing.
     Untimely,
     /// A command that applied before, as this receipt says: it changes
     /// nothing again.
@@ -119,7 +120,7 @@ impl Ledger {
     pub fn apply(&mut self, block: &Block) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.last = (block.id(), block.view());
-        self.receipts.forget(self.height);
+        self.receipts.advance(block.time());
         block
             .commands()
             .iter()
@@ -188,8 +189,7 @@ impl Ledger {
     /// What became of `ingress`, as of the last decided block.
     #[must_use]
     pub fn lookup(&self, ingress: &Ingress) -> Lookup {
-        self.receipts
-            .lookup(ingress.id(), ingress.expiry(), self.height)
+        self.receipts.lookup(ingress.id(), ingress.expiry())
     }
 
     /// What becomes of `command`. A change it takes as made: only the
@@ -201,7 +201,7 @@ impl Ledger {
             Err(_) => return Settled::Garbled,
         };
         let (id, expiry) = (ingress.id(), ingress.expiry());
-        match self.receipts.admit(id, expiry, self.height) {
+        match self.receipts.admit(id, expiry) {
             Admission::Fresh => {}
             Admission::Untimely => return Settled::Untimely,
             Admission::Seen(receipt) => return Settled::Repeated(receipt),
@@ -242,7 +242,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use super::super::receipts::{Lookup, Receipt, Receipts, WINDOW};
+    use super::super::receipts::{Lookup, Receipt, Receipts};
     use super::{Ledger, Settled};
     use crate::block::{Block, Order};
     use crate::block::{Ingress, Nonce};
@@ -251,6 +251,7 @@ mod tests {
     use crate::fixture::change_to;
     use crate::step::{Record, Recovered};
     use crate::view::Epoch;
+    use crate::view::Time;
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 
@@ -264,17 +265,12 @@ mod tests {
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
         let command = command.unwrap().payload().to_vec();
-        Order::Command(Ingress::new(
-            Height::new(WINDOW),
-            Nonce::new([0; 16]),
-            command,
-        ))
-        .encode()
+        Order::Command(Ingress::new(Time::new(1), Nonce::new([0; 16]), command)).encode()
     }
 
     #[test]
     fn decided_commands_apply_in_order_and_garbage_is_skipped() {
-        let block = Block::new(
+        let block = Block::untimed(
             View::new(1),
             Justify::Genesis,
             vec![put("a", "1"), b"garbage".to_vec(), put("a", "2")],
@@ -301,13 +297,13 @@ mod tests {
     fn a_repeated_ingress_applies_once_and_a_late_one_not_at_all() {
         let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
         let bytes = command.unwrap().payload().to_vec();
-        let ingress =
-            |expiry| Ingress::new(Height::new(expiry), Nonce::new([1; 16]), bytes.clone());
+        let ingress = |expiry| Ingress::new(Time::new(expiry), Nonce::new([1; 16]), bytes.clone());
         let order = |submitted: &Ingress| Order::Command(submitted.clone()).encode();
         let twice = ingress(2);
         let first = Block::new(
             View::new(1),
             Justify::Genesis,
+            Time::new(1),
             vec![order(&twice), order(&twice), order(&ingress(0))],
         );
         let mut ledger = Ledger::new(ShardState::default());
@@ -322,7 +318,12 @@ mod tests {
             ],
             "once, and not past its expiry"
         );
-        let later = Block::new(View::new(2), Justify::Genesis, vec![order(&twice)]);
+        let later = Block::new(
+            View::new(2),
+            Justify::Genesis,
+            Time::new(2),
+            vec![order(&twice)],
+        );
         assert_eq!(
             ledger.apply(&later),
             vec![Settled::Repeated(Receipt::Data(committed.clone()))],
@@ -335,8 +336,8 @@ mod tests {
             "its receipt"
         );
         assert_eq!(ledger.lookup(&ingress(1)), Lookup::Expired, "never");
-        let garbled = Ingress::new(Height::new(9), Nonce::new([2; 16]), b"junk".to_vec());
-        let third = Block::new(View::new(3), Justify::Genesis, vec![order(&garbled)]);
+        let garbled = Ingress::new(Time::new(9), Nonce::new([2; 16]), b"junk".to_vec());
+        let third = Block::untimed(View::new(3), Justify::Genesis, vec![order(&garbled)]);
         assert_eq!(ledger.apply(&third), vec![Settled::Garbled], "garbled");
         assert_eq!(
             ledger.lookup(&garbled),
@@ -348,7 +349,7 @@ mod tests {
     #[test]
     fn receipts_survive_a_restart() {
         let mut ledger = Ledger::new(ShardState::default());
-        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first);
         let snapshot = ledger.snapshot().unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
@@ -356,7 +357,7 @@ mod tests {
         let _restarted = fresh.restart(&certificate, &encoded(&ledger.state, &ledger.receipts));
         assert_eq!(fresh, ledger, "the same receipts");
         assert_eq!(
-            fresh.apply(&Block::new(
+            fresh.apply(&Block::untimed(
                 View::new(2),
                 Justify::Genesis,
                 vec![put("a", "1")]
@@ -371,7 +372,7 @@ mod tests {
     #[test]
     fn a_change_takes_no_version() {
         let change = Order::Change(change_to(1, &[1, 2, 3])).encode();
-        let block = Block::new(View::new(1), Justify::Genesis, vec![change, put("a", "1")]);
+        let block = Block::untimed(View::new(1), Justify::Genesis, vec![change, put("a", "1")]);
         let mut ledger = Ledger::new(ShardState::default());
         assert_eq!(
             ledger.apply(&block),
@@ -385,7 +386,7 @@ mod tests {
 
     #[test]
     fn a_replay_rebuilds_the_state() {
-        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let mut recovered = Recovered::default();
         recovered.note(Record::Block(first.clone()));
         recovered.note(Record::Committed(first.id(), View::new(1)));
@@ -401,7 +402,7 @@ mod tests {
     #[test]
     fn a_replay_starts_from_the_kept_state() {
         let mut ledger = Ledger::new(ShardState::default());
-        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first);
         let snapshot = ledger.snapshot().unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
@@ -425,11 +426,11 @@ mod tests {
         let every = Interval::new(std::num::NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         assert_eq!(ledger.checkpoint().unwrap(), None, "nothing decided");
-        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first);
         assert_eq!(ledger.height(), Height::new(1), "one block");
         assert_eq!(ledger.checkpoint().unwrap(), None, "between");
-        let second = Block::new(View::new(2), Justify::Genesis, Vec::new());
+        let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
         let _second = ledger.apply(&second);
         let snapshot = ledger.checkpoint().unwrap().unwrap();
         let checkpoint = snapshot.checkpoint();
@@ -460,7 +461,7 @@ mod tests {
             CheckpointCertificate::new(checkpoint, BTreeMap::new())
         };
         let mut ledger = Ledger::new(ShardState::default());
-        let first = Block::new(View::new(1), Justify::Genesis, vec![put("a", "1")]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first);
         let before = ledger.clone();
         for height in [0, 1] {

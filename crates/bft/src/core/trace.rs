@@ -8,10 +8,11 @@
 //! signs, with the members' keys, the votes, timeouts and proposals that
 //! the model's message pools hold; and it gives every replica a client
 //! command whenever it holds none, as the model takes clients to always
-//! have more. After every step it checks that each replica's view, last
-//! vote, lock, proposal, timeout certificate and decided blocks are the
-//! model's, and that the proposals, votes and timeouts it sent are the
-//! ones the model added.
+//! have more. Its clock reads what the model's does. After every step it
+//! checks that each replica's view, last vote, lock, proposal, timeout
+//! certificate, decided blocks and clock are the model's, and that the
+//! proposals, votes and timeouts it sent, with their blocks' dates, are
+//! the ones the model added.
 //!
 //! The traces are `specs/bft/traces/*.itf.json`, or those in the directory
 //! `OLEAPH_BFT_TRACES` names. `specs/check.sh` makes new ones.
@@ -25,14 +26,14 @@ use std::{cmp, env, fs};
 use oleaph_consensus::NodeId;
 use serde_json::Value;
 
-use super::{Config, Core, Event, Following};
+use super::{Config, Core, DRIFT, Event, Following};
 use crate::block::{Block as RealBlock, Order, Proposal as RealProposal};
 use crate::checkpoint::{Checkpoint, Height, StateRoot, Succession};
 use crate::fixture::{DOMAIN, certify, change_to, committee, key};
 use crate::message::Message;
 use crate::step::{Recovered, To};
 use crate::timeout::{Timeout as RealTimeout, TimeoutCertificate};
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::{BlockId, Certificate, Justify, Vote as RealVote};
 
 /// A replica's name in the model: `n1` to `n4`, members 1 to 4.
@@ -62,6 +63,7 @@ struct Replica {
     proposed: u64,
     entered: Option<Tc>,
     decided: BTreeSet<u64>,
+    clock: u64,
 }
 
 /// `Block`, without what the model derives from its chain.
@@ -71,6 +73,7 @@ struct Block {
     parent: u64,
     justify: u64,
     proposer: Name,
+    time: u64,
 }
 
 /// `Proposal`: a block and the timeout certificate passed on with it.
@@ -337,8 +340,15 @@ impl Replay {
         }
     }
 
+    /// Starts `name` from `durable`, its clock reading what it read before
+    /// the crash: the core forgets it, but its node's clock tells it again.
     fn start(&mut self, name: &str, durable: Recovered, sent: &mut Sent) {
         let mut core = Core::recover(config(name), durable.clone());
+        core.tick(
+            self.nodes
+                .get(name)
+                .map_or(Time::ZERO, |node| node.core.now),
+        );
         let (decided, followed) = self
             .nodes
             .remove(name)
@@ -374,7 +384,7 @@ impl Replay {
         }
         match after.action.as_str() {
             "receiveProposal" | "observeQC" | "timeout" | "collectTimeouts" | "receiveSkip"
-            | "crash" | "handOff" => {
+            | "tick" | "crash" | "handOff" => {
                 let name = after.replica();
                 let mut out = sent.remove(&name).unwrap_or_default();
                 self.correct(before, after, &name, &mut out);
@@ -413,6 +423,10 @@ impl Replay {
                 self.deliver(name, other(name), Message::Skip(certificate), sent);
             }
             "handOff" => self.hand_off(name, after),
+            "tick" => {
+                let clock = after.replicas[name].clock;
+                self.node(name).core.tick(time(clock));
+            }
             _crash => {
                 let durable = self.node(name).durable.clone();
                 self.start(name, durable, sent);
@@ -524,6 +538,7 @@ impl Replay {
         RealBlock::new(
             View::new(block.view),
             self.justify(state, certified),
+            time(block.time),
             commands,
         )
     }
@@ -560,6 +575,7 @@ impl Replay {
             "{at}: parent of block {id}"
         );
         assert_eq!(shown, entered, "{at}: timeout certificate of block {id}");
+        assert_eq!(real.time(), time(block.time), "{at}: date of block {id}");
         real.clone()
     }
 
@@ -586,6 +602,7 @@ impl Replay {
             let decided: BTreeSet<BlockId> =
                 model.decided.iter().map(|block| self.id(*block)).collect();
             assert_eq!(node.decided, decided, "{at}: decided blocks");
+            assert_eq!(core.now, time(model.clock), "{at}: clock");
             if let Some(out) = sent.get(name) {
                 self.compare_sent((before, after), name, out, &at);
             }
@@ -653,6 +670,12 @@ impl Replay {
             self.compare(before, after, &sent);
         }
     }
+}
+
+/// The model's time `steps`: it counts in steps of the drift.
+fn time(steps: u64) -> Time {
+    let drift = u64::try_from(DRIFT.as_nanos()).unwrap();
+    Time::new(steps.checked_mul(drift).unwrap())
 }
 
 /// The view of a timeout certificate, and its certificate's view and

@@ -97,6 +97,7 @@ impl Replica {
             proposed: int(&replica["proposed"]),
             entered: Tc::maybe(&replica["entered"]),
             decided: members(&replica["decided"]).map(int).collect(),
+            clock: int(&replica["clock"]),
         }
     }
 }
@@ -108,6 +109,7 @@ impl Block {
             parent: int(&block["parent"]),
             justify: int(&block["justify"]),
             proposer: text(&block["proposer"]),
+            time: int(&block["time"]),
         }
     }
 }

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::ops::Bound;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_channel::oneshot;
 use oleaph_consensus::{
@@ -23,7 +23,7 @@ use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
 
-pub use self::receipts::{Lookup, Receipt, WINDOW};
+pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
 use crate::block::{Block, Ingress, Nonce, Order};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
@@ -34,7 +34,7 @@ use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::step::{Act, Record, Timer, To};
 use crate::view::Epoch;
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::BlockId;
 
 use self::catchup::Catchup;
@@ -70,6 +70,12 @@ pub trait Host: Send + Sync {
     /// is at `peer`, in place of wherever it was: [`Host::send`] reaches
     /// it there from now on.
     fn meet(&self, node: NodeId, peer: &Peer);
+
+    /// The time on the node's clock, by which the replica dates the
+    /// blocks it proposes and judges the ones it votes for.
+    fn now(&self) -> Time {
+        Time::of(SystemTime::now())
+    }
 }
 
 /// Whether a replica still runs.
@@ -565,6 +571,7 @@ impl<H: Host> Replica<H> {
         if inner.health.check().is_err() {
             return;
         }
+        inner.core.tick(self.host.now());
         let step = inner.core.handle(event);
         if let Ok(effects) = inner.journal.persist(step) {
             let others = inner.others();
@@ -721,8 +728,7 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn propose(&self, command: Command) -> Result<Outcome> {
         let bytes = command.encode()?.payload().to_vec();
-        let height = self.inner.lock().ledger.height();
-        let expiry = Height::new(height.get().saturating_add(WINDOW));
+        let expiry = self.host.now().after(LIFETIME);
         let ingress = Ingress::new(expiry, Nonce::fresh(), bytes);
         match self.submit(Order::Command(ingress)).await? {
             Settled::Applied(Applied::Data(outcome))

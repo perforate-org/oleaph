@@ -65,13 +65,15 @@ pub use checkpoint::{
     Succession,
 };
 pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
-pub use core::{Config, Core, Event};
+pub use core::{Config, Core, DRIFT, Event};
 pub use message::Message;
 pub use rejection::Rejection;
-pub use replica::{Host, Journal, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW};
+pub use replica::{
+    Host, Journal, LIFETIME, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW,
+};
 pub use step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 pub use timeout::{Timeout, TimeoutCertificate};
-pub use view::{Epoch, View};
+pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};
 
 /// What the tests share: four members with keys from their ids, in one
