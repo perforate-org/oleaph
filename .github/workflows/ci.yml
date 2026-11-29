@@ -168,12 +168,15 @@ jobs:
   mutants:
     name: mutation testing (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     # Every mutant runs the whole workspace's tests, the simulations
     # among them, so the mutants are spread over ten runners: on four,
     # a run of all of them on main took over two hours. Round robin, so
     # that the slow crates' mutants do not all land on the last runners:
     # in consecutive slices of eight, two of them ran past two hours.
+    # Ten runners keep the whole run inside the twenty jobs that run at
+    # once; with the Byzantine simulation, one of them passed two hours
+    # on main, so each may take three.
     strategy:
       fail-fast: false
       matrix:
