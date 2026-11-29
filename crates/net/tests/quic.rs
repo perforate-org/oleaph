@@ -158,6 +158,27 @@ async fn write(nodes: &BTreeMap<u64, Node>, key: &str) {
     panic!("no leader took {key}");
 }
 
+/// Makes the membership change `change` on the leader until `done`
+/// holds there: a leader change under load may discard it, and the leader
+/// after may hold it or not.
+async fn change_membership(
+    nodes: &BTreeMap<u64, Node>,
+    what: &str,
+    done: impl Fn(&Replica) -> bool,
+    change: impl AsyncFn(&Replica) -> oleaph_raft::Result<oleaph_raft::LogId>,
+) {
+    for _ in 0..100 {
+        if let Some(replica) = leader(nodes) {
+            if done(&replica) {
+                return;
+            }
+            let _tried = change(&replica).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no leader made the change: {what}");
+}
+
 /// How long a whole test may take: a broken replica hangs instead of
 /// failing, and should fail.
 /// A passing run takes well under a second.
@@ -198,16 +219,24 @@ async fn membership_changes() {
     let peer = newcomer.peer.clone();
     drop(nodes.insert(4, newcomer));
     let four = NodeId::new(4);
-    let _: oleaph_raft::LogId = leader(&nodes)
-        .unwrap()
-        .add_learner(four, peer)
-        .await
-        .unwrap();
+    change_membership(
+        &nodes,
+        "add node 4",
+        |replica| replica.progress(four) != Progress::Stranger,
+        async |replica| replica.add_learner(four, peer.clone()).await,
+    )
+    .await;
     eventually("node 4 catches up", || {
         leader(&nodes).is_some_and(|replica| replica.progress(four) == Progress::CaughtUp)
     })
     .await;
-    let _: oleaph_raft::LogId = leader(&nodes).unwrap().promote(four).await.unwrap();
+    change_membership(
+        &nodes,
+        "promote node 4",
+        |replica| replica.progress(four) == Progress::Voter,
+        async |replica| replica.promote(four).await,
+    )
+    .await;
     let status = nodes[&4].replica().status();
     assert!(
         status.snapshot().is_some(),
@@ -226,11 +255,14 @@ async fn membership_changes() {
         .find(|(id, node)| **id != 4 && node.replica().status().role() != Role::Leader)
         .map(|(id, _)| *id)
         .unwrap();
-    let _: oleaph_raft::LogId = leader(&nodes)
-        .unwrap()
-        .remove(NodeId::new(leaving))
-        .await
-        .unwrap();
+    let left = NodeId::new(leaving);
+    change_membership(
+        &nodes,
+        "remove a follower",
+        |replica| replica.progress(left) == Progress::Stranger,
+        async |replica| replica.remove(left).await,
+    )
+    .await;
     let gone = nodes.remove(&leaving).unwrap();
     gone.store.shutdown().await.unwrap();
 
