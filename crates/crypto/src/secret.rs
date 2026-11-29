@@ -31,6 +31,10 @@ pub enum KeyPurpose {
     /// tolerant shards (`oleaph_bft`). Its public half is what the
     /// committee checks them with.
     Consensus,
+    /// Signs the requests the node makes of Byzantine fault tolerant
+    /// shards on its own behalf, as a caller: its principal is the one
+    /// their write permissions name.
+    Caller,
 }
 
 impl KeyPurpose {
@@ -43,7 +47,9 @@ impl KeyPurpose {
     #[must_use]
     pub const fn algorithm(self) -> Algorithm {
         match self {
-            Self::WalSigning | Self::Transport | Self::Consensus => Algorithm::Ed25519,
+            Self::WalSigning | Self::Transport | Self::Consensus | Self::Caller => {
+                Algorithm::Ed25519
+            }
         }
     }
 
@@ -54,6 +60,7 @@ impl KeyPurpose {
             (Self::WalSigning, Algorithm::Ed25519) => "oleaph 2026-11 replica WAL signing key",
             (Self::Transport, Algorithm::Ed25519) => "oleaph 2026-11 replica transport key",
             (Self::Consensus, Algorithm::Ed25519) => "oleaph 2026-11 replica consensus key",
+            (Self::Caller, Algorithm::Ed25519) => "oleaph 2026-11 node caller key",
         }
     }
 }
@@ -108,6 +115,13 @@ mod tests {
         let wal = secret.public_key(KeyPurpose::WalSigning);
         let transport = secret.public_key(KeyPurpose::Transport);
         let consensus = secret.public_key(KeyPurpose::Consensus);
+        let caller = secret.public_key(KeyPurpose::Caller);
+        assert!(
+            [wal.clone(), transport.clone(), consensus.clone()]
+                .iter()
+                .all(|other| *other != caller),
+            "caller is none of the others"
+        );
         assert_ne!(wal, transport, "one key per purpose");
         assert_ne!(consensus, transport, "consensus is not transport");
         assert_ne!(consensus, wal, "consensus is not WAL");
@@ -136,6 +150,7 @@ mod tests {
             KeyPurpose::WalSigning,
             KeyPurpose::Transport,
             KeyPurpose::Consensus,
+            KeyPurpose::Caller,
         ] {
             assert_eq!(
                 secret.signing_key(purpose).algorithm(),

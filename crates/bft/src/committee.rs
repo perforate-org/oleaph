@@ -12,14 +12,16 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Algorithm, Signature, SigningKey, VerifyingKey};
+use oleaph_crypto::{Signature, SigningKey, VerifyingKey};
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
 use crate::view::{Epoch, View};
-use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
+use crate::wire::{
+    put_count, put_key, put_node, put_signature, read_count, read_key, read_node, read_signature,
+};
 
 /// What every signature in one shard's consensus is bound to, so that a
 /// vote in one shard, or one test, never counts in another.
@@ -146,8 +148,7 @@ impl Committee {
         put_count(out, self.members.len())?;
         self.members.iter().try_for_each(|(node, key)| {
             put_node(out, *node)?;
-            out.write_all(&[key.algorithm().id()])?;
-            put_bytes(out, key.as_bytes())
+            put_key(out, key)
         })
     }
 
@@ -162,10 +163,7 @@ impl Committee {
             {
                 return Err(DecodeError::Invalid);
             }
-            let id = reader.read::<u8>()?;
-            let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
-            let key =
-                VerifyingKey::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)?;
+            let key = read_key(reader)?;
             drop(members.insert(node, key));
         }
         Self::new(members).ok_or(DecodeError::Invalid)

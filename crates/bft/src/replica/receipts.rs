@@ -13,7 +13,8 @@
 //!
 //! They encode as the clock, `u64`, the count of receipts, `u64`, then
 //! for each, in order of id, the id, the expiry, `u64`, and the receipt:
-//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], or tag `2`.
+//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], tag `2`, or
+//! tag `3`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -38,6 +39,7 @@ pub const LIFETIME: Duration = Duration::from_secs(4 * 60);
 const DATA: u8 = 0;
 const MISROUTED: u8 = 1;
 const UNAPPLIED: u8 = 2;
+const FORBIDDEN: u8 = 3;
 
 /// What became of an ingress that a decided block held in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,8 @@ pub enum Receipt {
     /// It changed nothing and has nothing to say: it did not decode, or
     /// asked what only a crash fault tolerant shard does.
     Unapplied,
+    /// Its sender may not write to the shard.
+    Forbidden,
 }
 
 impl Receipt {
@@ -76,6 +80,10 @@ impl Receipt {
                 out.push(UNAPPLIED);
                 Ok(())
             }
+            Self::Forbidden => {
+                out.push(FORBIDDEN);
+                Ok(())
+            }
         }
     }
 
@@ -84,6 +92,7 @@ impl Receipt {
             DATA => Ok(Self::Data(Outcome::decode(reader)?)),
             MISROUTED => Ok(Self::Misrouted(Shard::decode(reader)?)),
             UNAPPLIED => Ok(Self::Unapplied),
+            FORBIDDEN => Ok(Self::Forbidden),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -226,7 +235,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Admission, LIFETIME, Lookup, Receipt, Receipts, WINDOW};
-    use crate::block::{Ingress, Nonce};
+    use crate::block::Ingress;
+    use crate::fixture;
     use crate::view::Time;
 
     /// [`WINDOW`] in nanoseconds.
@@ -235,7 +245,7 @@ mod tests {
     }
 
     fn ingress(expiry: u64, nonce: u8) -> Ingress {
-        Ingress::new(Time::new(expiry), Nonce::new([nonce; 16]), b"c".to_vec())
+        fixture::ingress(expiry, nonce, b"c".to_vec())
     }
 
     fn keep(receipts: &mut Receipts, ingress: &Ingress, receipt: Receipt) {
@@ -404,6 +414,7 @@ mod tests {
             any::<u64>().prop_map(committed),
             Just(Receipt::Misrouted(ShardState::default().shard().clone())),
             Just(Receipt::Unapplied),
+            Just(Receipt::Forbidden),
         ]
     }
 

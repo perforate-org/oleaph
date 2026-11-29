@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Signature, SigningKey};
+use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_shard::Shard;
 
 use crate::committee::{ChangeCertificate, Committee, Domain};
 use crate::rejection::Rejection;
@@ -15,8 +16,8 @@ use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{
-    put_commands, put_node, put_signature, put_view, read_commands, read_node, read_signature,
-    read_view,
+    put_commands, put_key, put_node, put_signature, put_view, read_commands, read_key, read_node,
+    read_signature, read_view,
 };
 
 /// Forgets the blocks of `blocks` that can no longer matter once
@@ -124,14 +125,14 @@ impl Block {
 /// What one command of a block asks: a command for the shard, or the
 /// change of committee that ends the epoch.
 ///
-/// It encodes as a tag byte, then the [`Ingress`], or the change
+/// It encodes as a tag byte, then the [`SignedIngress`], or the change
 /// certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
     /// A command for the shard above, which decides what it means, as a
-    /// client submitted it.
-    Command(Ingress),
+    /// client submitted and signed it.
+    Command(SignedIngress),
     /// A committee change, which ends the epoch at the block that holds
     /// it once the committee admits it.
     Change(ChangeCertificate),
@@ -168,7 +169,7 @@ impl Order {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
-            COMMAND => Ok(Self::Command(Ingress::decode(&mut reader)?)),
+            COMMAND => Ok(Self::Command(SignedIngress::decode(&mut reader)?)),
             CHANGE => {
                 let certificate = ChangeCertificate::decode(&mut reader)?;
                 reader.finish()?;
@@ -241,31 +242,41 @@ impl IngressId {
 }
 
 /// A command for the shard, as a client submits it: the shard's command
-/// with a nonce and the time past which it may no longer apply.
+/// with a nonce, the time past which it may no longer apply, and the
+/// principal it applies as.
 ///
 /// A client may hand the same ingress to several replicas, since it
 /// cannot tell which of them lie, and a faulty leader may propose one that
 /// was decided before; the [`Ledger`](crate::Ledger) applies it once. The
 /// nonce tells apart two submissions of the same command.
 ///
-/// It encodes as its expiry, its nonce, and the command's bytes as they
-/// are, to the end.
+/// It encodes as its expiry, its nonce, its sender's length, `u32`, and
+/// bytes, and the command's bytes as they are, to the end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingress {
     expiry: Time,
     nonce: Nonce,
+    sender: Principal,
     command: Vec<u8>,
 }
 
 impl Ingress {
-    /// `command`, which may apply in no block whose time is past `expiry`.
+    /// `command` from `sender`, which may apply in no block whose time is
+    /// past `expiry`.
     #[must_use]
-    pub const fn new(expiry: Time, nonce: Nonce, command: Vec<u8>) -> Self {
+    pub const fn new(expiry: Time, nonce: Nonce, sender: Principal, command: Vec<u8>) -> Self {
         Self {
             expiry,
             nonce,
+            sender,
             command,
         }
+    }
+
+    /// Who sent it: the principal it applies as.
+    #[must_use]
+    pub const fn sender(&self) -> Principal {
+        self.sender
     }
 
     /// The last block time at which it may apply.
@@ -293,21 +304,134 @@ impl Ingress {
         let _hashed = hasher
             .update(&self.expiry.get().to_le_bytes())
             .update(self.nonce.as_bytes())
+            .update(&self.sender_len().to_le_bytes())
+            .update(self.sender.as_bytes())
             .update(&self.command);
         IngressId(*hasher.finalize().as_bytes())
+    }
+
+    /// The length of its sender, which a principal keeps under 30.
+    fn sender_len(&self) -> u32 {
+        u32::try_from(self.sender.as_bytes().len()).unwrap_or(u32::MAX)
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.expiry.get().to_le_bytes());
         out.extend_from_slice(self.nonce.as_bytes());
+        out.extend_from_slice(&self.sender_len().to_le_bytes());
+        out.extend_from_slice(self.sender.as_bytes());
         out.extend_from_slice(&self.command);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let expiry = Time::new(reader.read()?);
         let nonce = Nonce(reader.read()?);
-        Ok(Self::new(expiry, nonce, reader.rest().to_vec()))
+        let sender = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+        Ok(Self::new(expiry, nonce, sender, reader.rest().to_vec()))
     }
+}
+
+/// What an ingress signature is over, before the shard and the id.
+const INGRESS_SIGNATURE: &[u8] = b"oleaph-bft ingress";
+
+/// An [`Ingress`], signed for one shard by the key its sender names.
+///
+/// The signature is over the shard's namespace and id and the ingress's
+/// id, so that it counts in no other shard. The sender is the principal
+/// the key authenticates ([`Principal::of`]).
+///
+/// It encodes as the key, the signature, then the ingress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedIngress {
+    key: VerifyingKey,
+    signature: Signature,
+    ingress: Ingress,
+}
+
+/// Why a signed ingress does not speak for its sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Forgery {
+    /// The key does not authenticate the sender.
+    #[error("the key is not the sender's")]
+    Sender,
+    /// The signature is not the key's, for this shard.
+    #[error("the signature is not the key's, for this shard")]
+    Signature,
+}
+
+impl SignedIngress {
+    /// `ingress`, for `shard`, signed by `key`, whose principal must be
+    /// its sender.
+    #[must_use]
+    pub fn sign(key: &SigningKey, shard: &Shard, ingress: Ingress) -> Self {
+        let signature = key.sign(&signed(shard, &ingress));
+        Self {
+            key: key.verifying_key(),
+            signature,
+            ingress,
+        }
+    }
+
+    /// The ingress, once it shows it speaks for its sender in `shard`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Forgery`] it is.
+    pub fn verify(&self, shard: &Shard) -> Result<&Ingress, Forgery> {
+        if !self.ingress.sender().is_of(&self.key) {
+            return Err(Forgery::Sender);
+        }
+        if !self
+            .key
+            .verify(&signed(shard, &self.ingress), &self.signature)
+        {
+            return Err(Forgery::Signature);
+        }
+        Ok(&self.ingress)
+    }
+
+    /// The ingress, whether or not it is signed.
+    #[must_use]
+    pub const fn ingress(&self) -> &Ingress {
+        &self.ingress
+    }
+
+    /// The ingress, taken out.
+    #[must_use]
+    pub fn into_ingress(self) -> Ingress {
+        self.ingress
+    }
+
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        // Writing to a vector does not fail, and keys and signatures are
+        // shorter than a `u32` counts.
+        let _key = put_key(out, &self.key);
+        let _signature = put_signature(out, &self.signature);
+        self.ingress.encode(out);
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let key = read_key(reader)?;
+        let signature = read_signature(reader)?;
+        let ingress = Ingress::decode(reader)?;
+        Ok(Self {
+            key,
+            signature,
+            ingress,
+        })
+    }
+}
+
+/// What the signature of `ingress` for `shard` is over.
+fn signed(shard: &Shard, ingress: &Ingress) -> Vec<u8> {
+    [
+        INGRESS_SIGNATURE,
+        &shard.namespace().get().to_le_bytes(),
+        &shard.id().get().to_le_bytes(),
+        ingress.id().as_bytes(),
+    ]
+    .concat()
 }
 
 /// The id of a block: a hash over every field, each length-prefixed so
@@ -473,8 +597,11 @@ mod orders {
 
     use oleaph_codec::Reader;
 
-    use super::{Ingress, Nonce, Order};
-    use crate::fixture::change_to;
+    use oleaph_crypto::Principal;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+
+    use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
+    use crate::fixture::{self, change_to};
     use crate::view::Time;
 
     #[test]
@@ -485,18 +612,22 @@ mod orders {
 
     #[test]
     fn every_field_counts_in_the_id() {
-        let ingress = Ingress::new(Time::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        let one = Principal::from_bytes(&[4]).unwrap();
+        let two = Principal::from_bytes(&[5]).unwrap();
+        let ingress = Ingress::new(Time::new(5), Nonce::new([1; 16]), one, b"put".to_vec());
         let others = [
-            Ingress::new(Time::new(6), Nonce::new([1; 16]), b"put".to_vec()),
-            Ingress::new(Time::new(5), Nonce::new([2; 16]), b"put".to_vec()),
-            Ingress::new(Time::new(5), Nonce::new([1; 16]), b"pot".to_vec()),
+            Ingress::new(Time::new(6), Nonce::new([1; 16]), one, b"put".to_vec()),
+            Ingress::new(Time::new(5), Nonce::new([2; 16]), one, b"put".to_vec()),
+            Ingress::new(Time::new(5), Nonce::new([1; 16]), two, b"put".to_vec()),
+            Ingress::new(Time::new(5), Nonce::new([1; 16]), one, b"pot".to_vec()),
         ];
         for other in others {
             assert_ne!(ingress.id(), other.id(), "{other:?}");
         }
-        let again = Ingress::new(Time::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        let again = Ingress::new(Time::new(5), Nonce::new([1; 16]), one, b"put".to_vec());
         assert_eq!(ingress.id(), again.id(), "the same");
         assert_eq!(ingress.expiry(), Time::new(5), "expiry");
+        assert_eq!(ingress.sender(), one, "sender");
         assert_eq!(ingress.command(), b"put", "command");
     }
 
@@ -505,15 +636,53 @@ mod orders {
         fn ingress_round_trips(
             expiry in any::<u64>(),
             nonce in any::<[u8; 16]>(),
+            sender in proptest::collection::vec(any::<u8>(), 0..=29),
             command in proptest::collection::vec(any::<u8>(), 0..32),
         ) {
-            let ingress = Ingress::new(Time::new(expiry), Nonce::new(nonce), command);
+            let sender = Principal::from_bytes(&sender).unwrap();
+            let ingress = Ingress::new(Time::new(expiry), Nonce::new(nonce), sender, command);
             let mut out = Vec::new();
             ingress.encode(&mut out);
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Ingress::decode(&mut reader), Ok(ingress));
             prop_assert!(reader.finish().is_ok(), "all of it");
         }
+    }
+
+    #[test]
+    fn an_ingress_speaks_for_its_sender_in_its_shard_alone() {
+        let shard = fixture::shard();
+        let ingress = fixture::ingress(5, 1, b"put".to_vec());
+        let signed = SignedIngress::sign(&fixture::caller(), &shard, ingress.clone());
+        assert_eq!(signed.verify(&shard), Ok(&ingress), "signed");
+        assert_eq!(signed.ingress(), &ingress, "its ingress");
+        let elsewhere = Shard::whole(NamespaceId::new(1), shard.id());
+        assert_eq!(
+            signed.verify(&elsewhere),
+            Err(Forgery::Signature),
+            "another namespace"
+        );
+        let other = Shard::whole(shard.namespace(), ShardId::new(7));
+        assert_eq!(
+            signed.verify(&other),
+            Err(Forgery::Signature),
+            "another shard"
+        );
+        let impostor = SignedIngress::sign(&fixture::key(1), &shard, ingress);
+        assert_eq!(
+            impostor.verify(&shard),
+            Err(Forgery::Sender),
+            "another's key"
+        );
+        let mut bytes = Order::Command(signed).encode();
+        if let Some(last) = bytes.last_mut() {
+            *last ^= 1;
+        }
+        let Ok(Order::Command(tampered)) = Order::decode(&bytes) else {
+            panic!("still an order");
+        };
+        assert_eq!(tampered.verify(&shard), Err(Forgery::Signature), "tampered");
+        assert_eq!(tampered.into_ingress().command(), b"puu", "its command");
     }
 
     #[test]
@@ -539,11 +708,11 @@ mod orders {
         #[test]
         fn commands_round_trip(
             expiry in any::<u64>(),
-            nonce in any::<[u8; 16]>(),
+            nonce in any::<u8>(),
             bytes in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
-            let ingress = Ingress::new(Time::new(expiry), Nonce::new(nonce), bytes);
-            let order = Order::Command(ingress);
+            let ingress = fixture::ingress(expiry, nonce, bytes);
+            let order = Order::Command(SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress));
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 

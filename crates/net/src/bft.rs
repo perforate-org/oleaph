@@ -22,7 +22,7 @@ use std::time::Duration;
 use oleaph_bft::{Core, Host, Journal, Ledger, Message, View};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
-use oleaph_crypto::VerifyingKey;
+use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::ShardId;
 use parking_lot::Mutex;
@@ -47,21 +47,23 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Wiring {
     quic: Quic,
     shard: ShardId,
+    caller: SigningKey,
     runtime: Handle,
 }
 
 impl Wiring {
     /// Wires the replica of `shard` to `quic`, on the Tokio runtime this
-    /// is called on.
+    /// is called on, signing what it proposes with `caller`.
     ///
     /// # Errors
     ///
     /// When it is not called on a Tokio runtime.
-    pub fn new(quic: Quic, shard: ShardId) -> io::Result<Self> {
+    pub fn new(quic: Quic, shard: ShardId, caller: SigningKey) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
         Ok(Self {
             quic,
             shard,
+            caller,
             runtime,
         })
     }
@@ -85,6 +87,7 @@ impl Wiring {
                 queues: Mutex::new(BTreeMap::new()),
                 timer: Mutex::new(None),
                 replica: Weak::clone(replica),
+                caller: self.caller,
                 runtime: self.runtime,
             };
             for (node, peer) in &peers {
@@ -117,6 +120,8 @@ pub struct Wire {
     timer: Mutex<Option<AbortHandle>>,
     /// The replica the timer expires, once it runs.
     replica: Weak<BftReplica>,
+    /// The key it signs the ingress it proposes with.
+    caller: SigningKey,
     runtime: Handle,
 }
 
@@ -156,6 +161,10 @@ impl Host for Wire {
         if let Some(earlier) = earlier {
             earlier.abort();
         }
+    }
+
+    fn caller(&self) -> &SigningKey {
+        &self.caller
     }
 }
 

@@ -1,16 +1,18 @@
 //! The shard state the decided blocks make.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::DecodeError;
+use oleaph_crypto::Principal;
 
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{Encoded, KvState, Version};
 
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
-use crate::block::Ingress;
 use crate::block::{Block, Order};
+use crate::block::{Forgery, Ingress};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
 use crate::rejection::Rejection;
 use crate::step::Recovered;
@@ -44,6 +46,46 @@ pub enum Settled {
     /// A command that applied before, as this receipt says: it changes
     /// nothing again.
     Repeated(Receipt),
+    /// A command whose signature does not speak for its sender, for the
+    /// reason given: it changes nothing, and leaves no receipt, so that
+    /// a forgery cannot stand in for the sender's own ingress.
+    Forged(Forgery),
+    /// A command from a sender that may not write to the shard: it
+    /// changes nothing.
+    Forbidden(Principal),
+}
+
+/// Who may write to a shard: the principals whose signed ingress apply.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Writers {
+    /// Whoever signs.
+    #[default]
+    Anyone,
+    /// These principals alone.
+    Only(BTreeSet<Principal>),
+}
+
+impl Writers {
+    /// Whether `sender` may write.
+    #[must_use]
+    pub fn admit(&self, sender: Principal) -> Admit {
+        match self {
+            Self::Anyone => Admit::Writer,
+            Self::Only(writers) if writers.contains(&sender) => Admit::Writer,
+            Self::Only(_) => Admit::Forbidden,
+        }
+    }
+}
+
+/// Whether [`Writers`] let a sender write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Admit {
+    /// It may.
+    Writer,
+    /// It may not.
+    Forbidden,
 }
 
 /// A shard's state as of the last decided block: each block's commands
@@ -67,6 +109,7 @@ pub struct Ledger {
     /// The last of them, and its view.
     last: (BlockId, View),
     interval: Interval,
+    writers: Writers,
 }
 
 impl Ledger {
@@ -80,7 +123,15 @@ impl Ledger {
             height: Height::ZERO,
             last: (BlockId::GENESIS, View::GENESIS),
             interval: Interval::DEFAULT,
+            writers: Writers::Anyone,
         }
+    }
+
+    /// The same ledger, in which only `writers` write. Every replica of
+    /// the shard must take the same, before it replays.
+    #[must_use]
+    pub fn writers(self, writers: Writers) -> Self {
+        Self { writers, ..self }
     }
 
     /// The same ledger, with a checkpoint every `interval` blocks.
@@ -89,25 +140,26 @@ impl Ledger {
         Self { interval, ..self }
     }
 
-    /// The state that `recovered` kept at its checkpoint, or else `genesis`,
-    /// the state before any block was decided, with the blocks that
-    /// `recovered` decided past it applied again.
+    /// This ledger, of the state before any block was decided, moved on
+    /// to the state that `recovered` kept at its checkpoint, if any, and
+    /// with the blocks that `recovered` decided past it applied again.
     ///
     /// # Errors
     ///
     /// When the kept state does not decode.
-    pub fn replay(genesis: ShardState, recovered: &Recovered) -> io::Result<Self> {
+    pub fn replay(self, recovered: &Recovered) -> io::Result<Self> {
         let mut ledger = match recovered.start() {
             Some((encoded, height, last)) => {
                 let (state, receipts) = decode(encoded).map_err(undecodable)?;
                 Self {
+                    state,
                     receipts,
                     height,
                     last,
-                    ..Self::new(state)
+                    ..self
                 }
             }
-            None => Self::new(genesis),
+            None => self,
         };
         for block in recovered.decided() {
             let _settled = ledger.apply(block);
@@ -195,16 +247,24 @@ impl Ledger {
     /// What becomes of `command`. A change it takes as made: only the
     /// core knows whether the committee made it.
     fn settle(&mut self, command: &[u8]) -> Settled {
-        let ingress = match Order::decode(command) {
-            Ok(Order::Command(ingress)) => ingress,
+        let signed = match Order::decode(command) {
+            Ok(Order::Command(signed)) => signed,
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Err(_) => return Settled::Garbled,
         };
+        if let Err(forgery) = signed.verify(self.state.shard()) {
+            return Settled::Forged(forgery);
+        }
+        let ingress = signed.into_ingress();
         let (id, expiry) = (ingress.id(), ingress.expiry());
         match self.receipts.admit(id, expiry) {
             Admission::Fresh => {}
             Admission::Untimely => return Settled::Untimely,
             Admission::Seen(receipt) => return Settled::Repeated(receipt),
+        }
+        if self.writers.admit(ingress.sender()) == Admit::Forbidden {
+            self.receipts.keep(id, expiry, Receipt::Forbidden);
+            return Settled::Forbidden(ingress.sender());
         }
         let Ok(encoded) = Encoded::decode(ingress.into_command()) else {
             self.receipts.keep(id, expiry, Receipt::Unapplied);
@@ -243,12 +303,16 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::super::receipts::{Lookup, Receipt, Receipts};
-    use super::{Ledger, Settled};
+    use std::collections::BTreeSet;
+
+    use oleaph_crypto::Principal;
+
+    use super::{Admit, Ledger, Settled, Writers};
     use crate::block::{Block, Order};
-    use crate::block::{Ingress, Nonce};
+    use crate::block::{Forgery, SignedIngress};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
-    use crate::fixture::change_to;
+    use crate::fixture::{caller, change_to, ingress, key, order, shard};
     use crate::step::{Record, Recovered};
     use crate::view::Epoch;
     use crate::view::Time;
@@ -265,7 +329,7 @@ mod tests {
     fn put(key: &str, value: &str) -> Vec<u8> {
         let command = Command::Kv(WriteBatch::new().put(key, value)).encode();
         let command = command.unwrap().payload().to_vec();
-        Order::Command(Ingress::new(Time::new(1), Nonce::new([0; 16]), command)).encode()
+        order(&ingress(1, 0, command))
     }
 
     #[test]
@@ -297,8 +361,7 @@ mod tests {
     fn a_repeated_ingress_applies_once_and_a_late_one_not_at_all() {
         let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
         let bytes = command.unwrap().payload().to_vec();
-        let ingress = |expiry| Ingress::new(Time::new(expiry), Nonce::new([1; 16]), bytes.clone());
-        let order = |submitted: &Ingress| Order::Command(submitted.clone()).encode();
+        let ingress = |expiry| ingress(expiry, 1, bytes.clone());
         let twice = ingress(2);
         let first = Block::new(
             View::new(1),
@@ -336,7 +399,7 @@ mod tests {
             "its receipt"
         );
         assert_eq!(ledger.lookup(&ingress(1)), Lookup::Expired, "never");
-        let garbled = Ingress::new(Time::new(9), Nonce::new([2; 16]), b"junk".to_vec());
+        let garbled = crate::fixture::ingress(9, 2, b"junk".to_vec());
         let third = Block::untimed(View::new(3), Justify::Genesis, vec![order(&garbled)]);
         assert_eq!(ledger.apply(&third), vec![Settled::Garbled], "garbled");
         assert_eq!(
@@ -344,6 +407,47 @@ mod tests {
             Lookup::Settled(Receipt::Unapplied),
             "garbled once"
         );
+    }
+
+    #[test]
+    fn only_a_writer_writes_and_a_forgery_leaves_no_trace() {
+        let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
+        let bytes = command.unwrap().payload().to_vec();
+        let genuine = ingress(5, 1, bytes);
+        let forged =
+            Order::Command(SignedIngress::sign(&key(1), &shard(), genuine.clone())).encode();
+        let block =
+            |view, commands| Block::new(View::new(view), Justify::Genesis, Time::ZERO, commands);
+        let mut open = Ledger::new(ShardState::default());
+        assert_eq!(
+            open.apply(&block(1, vec![forged])),
+            vec![Settled::Forged(Forgery::Sender)],
+            "forged"
+        );
+        assert_eq!(open.lookup(&genuine), Lookup::Pending, "no trace");
+        let committed = Outcome::Committed(Version::new(1));
+        assert_eq!(
+            open.apply(&block(2, vec![order(&genuine)])),
+            vec![Settled::Applied(Applied::Data(committed))],
+            "the sender's own applies after"
+        );
+        let me = Principal::of(&caller().verifying_key());
+        let others = Writers::Only(BTreeSet::from([Principal::of(&key(1).verifying_key())]));
+        let mut closed = Ledger::new(ShardState::default()).writers(others);
+        assert_eq!(
+            closed.apply(&block(1, vec![order(&genuine)])),
+            vec![Settled::Forbidden(me)],
+            "not a writer"
+        );
+        assert_eq!(closed.kv().version(), Version::ZERO, "nothing applied");
+        assert_eq!(
+            closed.lookup(&genuine),
+            Lookup::Settled(Receipt::Forbidden),
+            "its receipt"
+        );
+        let mine = Writers::Only(BTreeSet::from([me]));
+        assert_eq!(mine.admit(me), Admit::Writer, "a writer");
+        assert_eq!(Writers::default().admit(me), Admit::Writer, "anyone");
     }
 
     #[test]
@@ -393,7 +497,9 @@ mod tests {
         let mut ledger = Ledger::new(ShardState::default());
         let _settled = ledger.apply(&first);
         assert_eq!(
-            Ledger::replay(ShardState::default(), &recovered).unwrap(),
+            Ledger::new(ShardState::default())
+                .replay(&recovered)
+                .unwrap(),
             ledger,
             "the same state"
         );
@@ -410,13 +516,17 @@ mod tests {
         recovered.note(Record::Checkpoint(certificate));
         recovered.rest_on(encoded(&ledger.state, &ledger.receipts));
         assert_eq!(
-            Ledger::replay(ShardState::default(), &recovered).unwrap(),
+            Ledger::new(ShardState::default())
+                .replay(&recovered)
+                .unwrap(),
             ledger,
             "its state, receipts, height and last block"
         );
         recovered.rest_on(b"garbage".to_vec());
         assert!(
-            Ledger::replay(ShardState::default(), &recovered).is_err(),
+            Ledger::new(ShardState::default())
+                .replay(&recovered)
+                .is_err(),
             "undecodable"
         );
     }

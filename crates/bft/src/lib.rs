@@ -59,7 +59,7 @@ mod view;
 mod vote;
 mod wire;
 
-pub use block::{Block, Ingress, IngressId, Nonce, Order, Proposal};
+pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedIngress};
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
     Succession,
@@ -69,7 +69,7 @@ pub use core::{Config, Core, DRIFT, Event};
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Host, Journal, LIFETIME, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW,
+    Admit, Host, Journal, LIFETIME, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW, Writers,
 };
 pub use step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 pub use timeout::{Timeout, TimeoutCertificate};
@@ -84,13 +84,16 @@ mod fixture {
     use std::net::SocketAddr;
 
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_shard::{Shard, ShardState};
+
+    use crate::block::{Ingress, Nonce, Order, SignedIngress};
 
     use crate::checkpoint::{
         Checkpoint, CheckpointCertificate, Height, Share, StateRoot, Succession, Tally,
     };
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
-    use crate::view::{Epoch, View};
+    use crate::view::{Epoch, Time, View};
     use crate::vote::BlockId;
 
     /// The domain every test signs in.
@@ -99,6 +102,28 @@ mod fixture {
     /// The key of `node`, seeded by its id.
     pub(crate) fn key(node: u64) -> SigningKey {
         SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+    }
+
+    /// The key the tests' client signs with.
+    pub(crate) fn caller() -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, [9; 32])
+    }
+
+    /// The shard a default state holds.
+    pub(crate) fn shard() -> Shard {
+        ShardState::default().shard().clone()
+    }
+
+    /// `command`, from the tests' client, which expires at `expiry`.
+    pub(crate) fn ingress(expiry: u64, nonce: u8, command: Vec<u8>) -> Ingress {
+        let sender = Principal::of(&caller().verifying_key());
+        Ingress::new(Time::new(expiry), Nonce::new([nonce; 16]), sender, command)
+    }
+
+    /// `ingress`, signed by the tests' client for [`shard`], as a block
+    /// holds it.
+    pub(crate) fn order(ingress: &Ingress) -> Vec<u8> {
+        Order::Command(SignedIngress::sign(&caller(), &shard(), ingress.clone())).encode()
     }
 
     /// Nodes 1 to 4.

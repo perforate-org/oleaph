@@ -6,6 +6,7 @@
 //! shard <id>
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <consensus key> <operator>
+//! writer <principal>
 //! ```
 //!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
@@ -14,6 +15,12 @@
 //! clients find it. The meta shard takes the ids only if it never handed
 //! them out, so pick them above the ones in use. Without the line, the
 //! shard is a shard of the default namespace that no client is routed to.
+//!
+//! A charter with `writer` lines lets only those principals write to the
+//! shard, each in the text form the Internet Computer gives them
+//! (`oleaph key` prints the node's own); without one, whoever signs
+//! writes. Every member must read the same writers, as it reads the same
+//! committee, or the members decide the same blocks and apply them apart.
 //!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
@@ -30,8 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger};
-use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger, Writers};
+use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -48,6 +55,7 @@ pub struct Charter {
     namespace: Option<(NamespaceId, NamespaceName)>,
     committee: Committee,
     peers: BTreeMap<NodeId, Peer>,
+    writers: Writers,
 }
 
 /// What is wrong with a charter.
@@ -102,6 +110,9 @@ pub enum Problem {
     /// A node that endorsed already.
     #[error("{0} endorsed already")]
     SameSigner(NodeId),
+    /// A writer named twice.
+    #[error("{0} is a writer already")]
+    SameWriter(Principal),
 }
 
 /// A kind of file that names a BFT shard's committee, by the lines it
@@ -119,8 +130,9 @@ impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `namespace <id> <name>` or \
-                 `member <id> <addr> <transport key> <consensus key> <operator>`"
+                "`shard <id>`, `namespace <id> <name>`, \
+                 `member <id> <addr> <transport key> <consensus key> <operator>` or \
+                 `writer <principal>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -202,6 +214,7 @@ struct Draft {
     shard: Option<ShardId>,
     namespace: Option<(NamespaceId, NamespaceName)>,
     seats: Seats,
+    writers: BTreeSet<Principal>,
 }
 
 impl Draft {
@@ -218,6 +231,14 @@ impl Draft {
                 }
             }
             ["member", fields @ ..] => self.seats.take(fields),
+            ["writer", principal] => {
+                let principal = principal.parse().map_err(|_| Problem::Unreadable)?;
+                if self.writers.insert(principal) {
+                    Ok(())
+                } else {
+                    Err(Problem::SameWriter(principal))
+                }
+            }
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -226,11 +247,17 @@ impl Draft {
     fn finish(self) -> Result<Charter, CharterError> {
         let shard = self.shard.ok_or(CharterError::NoShard)?;
         let (committee, peers) = self.seats.finish().ok_or(CharterError::NoMembers)?;
+        let writers = if self.writers.is_empty() {
+            Writers::Anyone
+        } else {
+            Writers::Only(self.writers)
+        };
         Ok(Charter {
             shard,
             namespace: self.namespace,
             committee,
             peers,
+            writers,
         })
     }
 }
@@ -273,6 +300,12 @@ impl Charter {
     #[must_use]
     pub const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
         &self.peers
+    }
+
+    /// Who may write to the shard.
+    #[must_use]
+    pub const fn writers(&self) -> &Writers {
+        &self.writers
     }
 
     /// Seats node `node`, which `secret` signs for, at the shard: in the
@@ -323,21 +356,26 @@ impl Seat<'_> {
             namespace,
             committee,
             peers,
+            writers,
         } = self.charter;
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
-        let ledger = Ledger::replay(state, &recovered)?;
+        let ledger = Ledger::new(state).writers(writers).replay(&recovered)?;
         let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
         let core = Core::recover(Config::new(self.node, key, committee, domain), recovered);
-        Ok(Wiring::new(quic, shard)?.start(core, journal, ledger, peers))
+        let caller = self.secret.signing_key(KeyPurpose::Caller);
+        Ok(Wiring::new(quic, shard, caller)?.start(core, journal, ledger, peers))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use std::collections::BTreeSet;
+
+    use oleaph_bft::Writers;
+    use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_meta::Chartered;
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
@@ -424,6 +462,23 @@ mod tests {
     }
 
     #[test]
+    fn a_charter_may_name_its_writers() {
+        let caller = |id: u8| Principal::of(&secret(id).public_key(KeyPurpose::Caller));
+        let open = format!("shard 1\n{}", member(1, "a"));
+        assert_eq!(
+            Charter::parse(&open).unwrap().writers(),
+            &Writers::Anyone,
+            "anyone, without a writer line"
+        );
+        let closed = format!("{open}\nwriter {}\nwriter {}", caller(2), caller(1));
+        assert_eq!(
+            Charter::parse(&closed).unwrap().writers(),
+            &Writers::Only(BTreeSet::from([caller(1), caller(2)])),
+            "those it names"
+        );
+    }
+
+    #[test]
     fn a_bad_charter_says_what_is_wrong() {
         let line = |line, problem| Err(CharterError::Line { line, problem });
         let cases = [
@@ -457,6 +512,11 @@ mod tests {
             (
                 format!("{}\n{}", member(1, "a"), member(2, "a")),
                 line(2, Problem::SameOperator("a".to_owned())),
+            ),
+            ("writer aaaaa-ab".to_owned(), line(1, Problem::Unreadable)),
+            (
+                "writer 2vxsx-fae\nwriter 2vxsx-fae".to_owned(),
+                line(2, Problem::SameWriter("2vxsx-fae".parse().unwrap())),
             ),
             (member(1, "a"), Err(CharterError::NoShard)),
             ("shard 1".to_owned(), Err(CharterError::NoMembers)),

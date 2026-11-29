@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::task::noop_waker_ref;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
+use oleaph_crypto::SigningKey;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command, KvState, Outcome, WriteBatch};
 use oleaph_wal::Options;
@@ -36,6 +37,7 @@ struct Loopback {
     wakes: Arc<Mutex<Vec<(View, Duration)>>>,
     /// The members it learned of, and where they are.
     met: Arc<Mutex<BTreeMap<NodeId, Peer>>>,
+    caller: SigningKey,
 }
 
 impl Host for Loopback {
@@ -49,6 +51,10 @@ impl Host for Loopback {
 
     fn meet(&self, node: NodeId, peer: &Peer) {
         drop(self.met.lock().insert(node, peer.clone()));
+    }
+
+    fn caller(&self) -> &SigningKey {
+        &self.caller
     }
 }
 
@@ -73,7 +79,10 @@ fn open_on(
 ) -> Replica<Loopback> {
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
-    let ledger = Ledger::replay(state, &recovered).unwrap().every(interval);
+    let ledger = Ledger::new(state)
+        .replay(&recovered)
+        .unwrap()
+        .every(interval);
     let config = Config::new(node, key(node.get()), committee(), DOMAIN);
     let core = Core::recover(config, recovered);
     let host = Loopback {
@@ -81,6 +90,7 @@ fn open_on(
         wire: Arc::clone(wire),
         wakes: Arc::default(),
         met: Arc::default(),
+        caller: fixture::caller(),
     };
     Replica::start(core, journal, ledger, BTreeMap::new(), host)
 }
@@ -173,6 +183,7 @@ fn a_host_tells_the_time_by_the_system_clock() {
         wire: Wire::default(),
         wakes: Arc::default(),
         met: Arc::default(),
+        caller: fixture::caller(),
     };
     let before = Time::of(SystemTime::now());
     let now = host.now();

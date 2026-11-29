@@ -11,6 +11,9 @@ async fn main() -> ExitCode {
         Ok(Invocation::Key(dir, purpose)) => oleaph_node::key(&dir, purpose)
             .map(|key| Some(key.to_string()))
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Caller(dir)) => oleaph_node::caller(&dir)
+            .map(|principal| Some(principal.to_string()))
+            .map_err(|error| error.to_string()),
         Ok(Invocation::Run(settings)) => oleaph_node::run(settings)
             .await
             .map(|()| None)

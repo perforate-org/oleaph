@@ -1,7 +1,7 @@
 //! The command line.
 //!
 //! ```text
-//! oleaph key <dir> [--consensus]
+//! oleaph key <dir> [--consensus | --caller]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--metrics <addr>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> --peer <n>=<addr>,<key> [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! ```
@@ -16,7 +16,8 @@
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given.
 //!
 //! `oleaph key` prints the node's transport key, or with `--consensus`
-//! the key it signs BFT votes with.
+//! the key it signs BFT votes with, or with `--caller` the principal it
+//! signs BFT ingress as, for a charter's `writer` lines.
 //!
 //! `--bft` runs the node's replica of the BFT shard a
 //! [charter](crate::charter) names.
@@ -42,6 +43,9 @@ pub enum Invocation {
     /// Create the node secret in a directory, if there is none, and print
     /// the public key of one purpose: the transport's or consensus's.
     Key(PathBuf, KeyPurpose),
+    /// Create the node secret in a directory, if there is none, and print
+    /// the principal the node signs BFT ingress as.
+    Caller(PathBuf),
     /// Run a replica.
     Run(Settings),
     /// Run operations on a cluster as a client.
@@ -189,7 +193,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus]`, `run --id <n> --dir <dir> --listen <addr> ...` or `client --dir <dir> --peer ... <op>...`"
+        "expected `key <dir> [--consensus | --caller]`, `run --id <n> --dir <dir> --listen <addr> ...` or `client --dir <dir> --peer ... <op>...`"
     )]
     Command,
     /// A client with nothing to do.
@@ -221,15 +225,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
     match args.next().as_deref() {
         Some("key") => {
             let dir = args.next().ok_or(UsageError::Missing("key"))?;
-            let purpose = match args.next().as_deref() {
-                None => KeyPurpose::Transport,
-                Some("--consensus") => KeyPurpose::Consensus,
+            let invocation = match args.next().as_deref() {
+                None => Invocation::Key(dir.into(), KeyPurpose::Transport),
+                Some("--consensus") => Invocation::Key(dir.into(), KeyPurpose::Consensus),
+                Some("--caller") => Invocation::Caller(dir.into()),
                 Some(other) => return Err(UsageError::Option(other.to_owned())),
             };
-            args.next().map_or_else(
-                || Ok(Invocation::Key(dir.into(), purpose)),
-                |extra| Err(UsageError::Option(extra)),
-            )
+            args.next()
+                .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
         Some("run") => run(args).map(Invocation::Run),
         Some("client") => client(args).map(Invocation::Client),
@@ -604,6 +607,11 @@ mod tests {
             parse(args("key n1 --consensus")),
             Ok(Invocation::Key("n1".into(), KeyPurpose::Consensus)),
             "consensus key"
+        );
+        assert_eq!(
+            parse(args("key n1 --caller")),
+            Ok(Invocation::Caller("n1".into())),
+            "caller"
         );
         assert_eq!(
             parse(args("key n1 --wal")),

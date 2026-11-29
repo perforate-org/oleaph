@@ -19,12 +19,13 @@ use futures_channel::oneshot;
 use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
+use oleaph_crypto::{Principal, SigningKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
 
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
-use crate::block::{Block, Ingress, Nonce, Order};
+use crate::block::{Block, Ingress, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
@@ -39,7 +40,7 @@ use crate::vote::BlockId;
 
 use self::catchup::Catchup;
 pub use self::journal::Journal;
-pub use self::ledger::{Ledger, Settled};
+pub use self::ledger::{Admit, Ledger, Settled, Writers};
 use self::states::Snapshot;
 
 mod catchup;
@@ -70,6 +71,10 @@ pub trait Host: Send + Sync {
     /// is at `peer`, in place of wherever it was: [`Host::send`] reaches
     /// it there from now on.
     fn meet(&self, node: NodeId, peer: &Peer);
+
+    /// The key the node signs the ingress it proposes with, as a caller
+    /// that the shard's writers may name.
+    fn caller(&self) -> &SigningKey;
 
     /// The time on the node's clock, by which the replica dates the
     /// blocks it proposes and judges the ones it votes for.
@@ -635,7 +640,9 @@ impl<H: Host> Replica<H> {
             | Settled::Garbled
             | Settled::Exhausted
             | Settled::Untimely
-            | Settled::Repeated(_)) => Err(Error::Failed(
+            | Settled::Repeated(_)
+            | Settled::Forged(_)
+            | Settled::Forbidden(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
         }
@@ -729,19 +736,25 @@ impl<H: Host> Replicated for Replica<H> {
     async fn propose(&self, command: Command) -> Result<Outcome> {
         let bytes = command.encode()?.payload().to_vec();
         let expiry = self.host.now().after(LIFETIME);
-        let ingress = Ingress::new(expiry, Nonce::fresh(), bytes);
-        match self.submit(Order::Command(ingress)).await? {
+        let caller = self.host.caller();
+        let sender = Principal::of(&caller.verifying_key());
+        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, bytes);
+        let shard = self.inner.lock().ledger.shard().clone();
+        let signed = SignedIngress::sign(caller, &shard, ingress);
+        match self.submit(Order::Command(signed)).await? {
             Settled::Applied(Applied::Data(outcome))
             | Settled::Repeated(Receipt::Data(outcome)) => Ok(outcome),
-            Settled::Applied(Applied::Misrouted(shard))
-            | Settled::Repeated(Receipt::Misrouted(shard)) => Err(misrouted(shard)),
+            Settled::Applied(Applied::Misrouted(to))
+            | Settled::Repeated(Receipt::Misrouted(to)) => Err(misrouted(to)),
             other @ (Settled::Applied(_)
-            | Settled::Repeated(Receipt::Unapplied)
+            | Settled::Repeated(Receipt::Unapplied | Receipt::Forbidden)
             | Settled::Garbled
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Change(_)
-            | Settled::Refused(_)) => Err(Error::Failed(
+            | Settled::Refused(_)
+            | Settled::Forged(_)
+            | Settled::Forbidden(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
         }

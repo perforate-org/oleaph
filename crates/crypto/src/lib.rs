@@ -29,8 +29,10 @@
 mod algorithm;
 mod der;
 mod key;
+mod principal;
 mod secret;
 
 pub use algorithm::Algorithm;
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
+pub use principal::{InvalidPrincipal, Principal};
 pub use secret::{KeyPurpose, NodeSecret};
