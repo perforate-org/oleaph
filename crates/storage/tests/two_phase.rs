@@ -174,6 +174,36 @@ fn a_split_hands_each_decision_to_the_half_of_its_primary_key() {
 }
 
 #[test]
+fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
+    let mut state = state();
+    let _here = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let mut draft = Draft::new(state.version());
+    draft.put("c", "1");
+    let far = Prepare::alone(
+        TxnId::new(9),
+        primary("z"),
+        DEADLINE,
+        draft.into_part(NamespaceId::DEFAULT),
+    )
+    .unwrap();
+    let _far = state.apply(Version::new(3), Command::Prepare(far));
+    let right = state.split_off(b"m");
+    let ids = |half: &KvState| half.pending().map(Prepare::id).collect::<Vec<_>>();
+    assert_eq!(ids(&state), [TxnId::new(7)], "left");
+    assert_eq!(ids(&right), [TxnId::new(9)], "right");
+}
+
+#[test]
+fn a_state_fits_a_span_only_with_every_part_it_holds() {
+    let mut state = KvState::default();
+    let _prepared = state.apply(Version::new(1), Command::Prepare(part(&state, 7)));
+    let all = Span::new("", End::Unbounded).unwrap();
+    assert!(state.fits(&all), "every key");
+    let after = Span::new("c", End::Unbounded).unwrap();
+    assert!(!state.fits(&after), "the part reads a and writes b");
+}
+
+#[test]
 fn a_commit_applies_the_writes_held_back_once() {
     let mut state = state();
     let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
