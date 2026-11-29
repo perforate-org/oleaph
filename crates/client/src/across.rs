@@ -482,9 +482,11 @@ mod tests {
                         Decision::Abort | _ => Outcome::Aborted(Abort::RolledBack(decide.id())),
                     })
                 }
-                other @ (Call::Get { .. } | Call::Scan { .. } | Call::Propose(_)) => {
-                    Reply::Failed(format!("{other:?}"))
-                }
+                other @ (Call::Get { .. }
+                | Call::Scan { .. }
+                | Call::Propose(_)
+                | Call::Submit(_)
+                | Call::Status { .. }) => Reply::Failed(format!("{other:?}")),
             })
         }
 
@@ -696,9 +698,10 @@ mod tests {
                     self.decided.lock().push(told);
                     Reply::Applied(Outcome::Committed(Version::new(3)))
                 }
-                other @ (Call::Scan { .. } | Call::Propose(_)) => {
-                    Reply::Failed(format!("{other:?}"))
-                }
+                other @ (Call::Scan { .. }
+                | Call::Propose(_)
+                | Call::Submit(_)
+                | Call::Status { .. }) => Reply::Failed(format!("{other:?}")),
             })
         }
 

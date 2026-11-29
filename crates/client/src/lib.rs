@@ -25,10 +25,14 @@ mod collect;
 mod remote;
 mod resolve;
 mod shards;
+#[cfg(feature = "bft")]
+mod signed;
 
 pub use across::{Across, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::{Client, Time};
 pub use collect::{Collected, Collector};
-pub use remote::{Call, Reach, Reply, Request, answer};
+pub use remote::{Call, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};
 pub use shards::{Error, Shards};
+#[cfg(feature = "bft")]
+pub use signed::Signer;

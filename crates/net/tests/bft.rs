@@ -11,10 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Config, Core, Domain, Endorsement, Epoch, Journal, Ledger,
+    Change, ChangeCertificate, Committee, Config, Core, Domain, Endorsement, Epoch, Ingress,
+    Journal, LIFETIME, Ledger, Nonce, Order, SignedIngress, Time,
 };
-use oleaph_client::{Call, Reach as _, Reply, Request};
+use oleaph_client::{Call, Reach as _, Reply, Request, Status};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_crypto::Principal;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use oleaph_net::{BftReplica, Endpoint, Quic, Server, Store, Wiring};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
@@ -182,6 +184,67 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
 /// failing. A view whose leader is down costs a timeout of a second or
 /// two.
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Asks node `id`, as a client, to make `call` on [`SHARD`].
+async fn ask(client: &Quic, nodes: &BTreeMap<u64, Node>, id: u64, call: Call) -> Reply {
+    let peer = nodes[&id]
+        .replica
+        .members()
+        .peer(NodeId::new(id))
+        .cloned()
+        .unwrap();
+    client
+        .reach(NodeId::new(id), &peer, &Request::Shard(SHARD, call))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ingress_a_client_signs_settles_alike_on_every_member() {
+    tokio::time::timeout(TEST_TIMEOUT, signed())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn signed() {
+    let dir = tempfile::tempdir().unwrap();
+    let nodes = committee(&dir).await;
+    let client = client();
+    let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
+    let command = Command::Kv(WriteBatch::new().put("signed", "v"))
+        .encode()
+        .unwrap()
+        .payload()
+        .to_vec();
+    let expiry = Time::of(std::time::SystemTime::now()).after(LIFETIME);
+    let sender = Principal::of(&key.verifying_key());
+    let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
+    let status = Call::Status {
+        ingress: *ingress.id().as_bytes(),
+        expiry: expiry.get(),
+    };
+    assert_eq!(
+        ask(&client, &nodes, 3, status.clone()).await,
+        Reply::Status(Status::Pending),
+        "not yet"
+    );
+    let shard = Shard::whole(NamespaceId::DEFAULT, SHARD);
+    let order = Order::Command(SignedIngress::sign(&key, &shard, ingress)).encode();
+    let submitted = ask(&client, &nodes, 2, Call::Submit(order)).await;
+    let Reply::Status(Status::Applied(Outcome::Committed(_))) = submitted else {
+        panic!("{submitted:?}");
+    };
+    everywhere(&nodes, "signed").await;
+    for id in FIRST {
+        assert_eq!(
+            ask(&client, &nodes, id, status.clone()).await,
+            submitted,
+            "member {id} tells alike"
+        );
+    }
+    let garbled = ask(&client, &nodes, 1, Call::Submit(b"junk".to_vec())).await;
+    assert!(matches!(garbled, Reply::Failed(_)), "{garbled:?}");
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_committee_decides_over_quic_with_a_member_down() {

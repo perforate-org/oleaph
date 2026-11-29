@@ -25,7 +25,7 @@ use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Versi
 use parking_lot::Mutex;
 
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
-use crate::block::{Block, Ingress, Nonce, Order, SignedIngress};
+use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
@@ -648,11 +648,24 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// What became of `ingress`, as of the last block this replica
-    /// decided.
+    /// What became of the ingress `id`, which expires at `expiry`, as of
+    /// the last block this replica decided.
     #[must_use]
-    pub fn lookup(&self, ingress: &Ingress) -> Lookup {
-        self.inner.lock().ledger.lookup(ingress)
+    pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
+        self.inner.lock().ledger.status(id, expiry)
+    }
+
+    /// Hands the committee `signed`, an ingress its sender signed, and
+    /// waits until a decided block held it: what became of it then. A
+    /// client asks the committee's other members too, so a replica that
+    /// lies about it is outvoted.
+    ///
+    /// # Errors
+    ///
+    /// When the replica stopped, or took the state from the others while
+    /// it waited.
+    pub async fn offer(&self, signed: SignedIngress) -> Result<Settled> {
+        self.submit(Order::Command(signed)).await
     }
 
     /// Submits `order` and waits until a decided block applied it.

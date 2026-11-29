@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use oleaph_client::{Across, Client, Coordinator, Transacted};
+use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
+use oleaph_crypto::KeyPurpose;
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_shard::NamespaceId;
@@ -26,7 +27,12 @@ pub async fn run(session: &Session) -> Result<String, NodeError> {
     let first = session.peers().first().map(|(_, peer)| peer.addr());
     let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
     let entry = session.peers().iter().cloned().collect();
-    let client = Client::new(endpoint.transport(), Wall::default(), entry, origin()?);
+    // Writes to a Byzantine fault tolerant shard are signed with the
+    // caller key, so that no node can change them or write as this
+    // client.
+    let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
+    let client =
+        Client::new(endpoint.transport(), Wall::default(), entry, origin()?).signing(caller);
     if !client.learn().await {
         return Err(NodeError::Unreached);
     }
