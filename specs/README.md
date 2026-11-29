@@ -219,9 +219,11 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 - `cargo test` は `specs/bft/traces/` の固定トレースを再生する。`specs/check.sh` は毎回
   新しいランダムな実行(既定で各インスタンス 100 本 × 40 ステップ)を作って再生する。
-- ランダムな実行がエポックを終えることはまれなので、`check.sh` は `not(endedEverywhere)` を
-  破る実行(正しいレプリカ全員がエポックを終え、先に終えたものはその後も動く)を探して
-  再生する。固定トレースの `n4f1-ended.itf.json` もその 1 本。再生側は `Changes` の
+- ランダムな実行がエポックを終えることはまれで、レプリカの時計が進むようになってからは
+  数十万本に 1 本もない(探すと CI の 30 分を超えた)。そこで `check.sh` は、`not(endedEverywhere)`
+  を破る実行(正しいレプリカ全員がエポックを終え、先に終えたものはその後も動く)として、
+  固定トレースの `n4f1-ended.itf.json` を再生する。モデルを変えてこのトレースがモデルの実行で
+  なくなったら、下の手順で作り直す(時間がかかる)。再生側は `Changes` の
   ブロック(故障リーダーのもの)に、委員会が認める変更を入れる。
 - 照合を作る過程で仕様を実装に合わせた点: 即時の提案、実装のリーダー表、クラッシュで
   忘れる票とタイムアウト、自分の提案も検証して不当なら投票しないこと、途中で通過する
@@ -275,5 +277,5 @@ specs/check.sh
 quint run --backend typescript --main n4f1 --invariant safety --mbt \
   --max-samples 1 --max-steps 40 --out-itf traces/n4f1-0.itf.json bft.qnt
 quint run --backend typescript --main n4f1 --invariant 'not(endedEverywhere)' --mbt \
-  --max-samples 50000 --max-steps 40 --out-itf traces/n4f1-ended.itf.json bft.qnt
+  --max-samples 1000000 --max-steps 40 --out-itf traces/n4f1-ended.itf.json bft.qnt
 ```

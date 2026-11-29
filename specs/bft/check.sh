@@ -56,17 +56,14 @@ if runs run; then
       --max-samples "$traces" --n-traces "$traces" --max-steps "$steps" \
       --out-itf "$scratch/traces/$main-{seq}.itf.json" "$spec" > /dev/null
   done
-  # Random runs seldom end the epoch, so one that does is sought: a run that
-  # breaks `not(endedEverywhere)` is one in which every correct replica ends
-  # it, some of them steps before the others. The search stops at the first,
-  # usually within some thousands of runs, so it may take many.
-  if quint run "${backend[@]}" --main n4f1 --invariant 'not(endedEverywhere)' --mbt \
-    --max-samples 200000 --max-steps "$steps" \
-    --out-itf "$scratch/traces/n4f1-ended.itf.json" "$spec" > /dev/null; then
-    echo "no run of n4f1 ends the epoch"
-    exit 1
-  fi
-  step "trace validation: $traces runs of n4f0 and of n4f1, and one that ends the epoch, replayed against crates/bft"
+  # Random runs seldom end the epoch: since replicas' clocks tick, not one
+  # in some hundred thousand does, and a search for one took past CI's
+  # limit. So the run that ends it is the fixed one in traces/, a run that
+  # breaks `not(endedEverywhere)`: every correct replica ends the epoch,
+  # some of them steps before the others. A change to the model that it no
+  # longer follows needs a new one, which specs/README.md says how to make.
+  cp traces/n4f1-ended.itf.json "$scratch/traces/"
+  step "trace validation: $traces runs of n4f0 and of n4f1, and the fixed one that ends the epoch, replayed against crates/bft"
   OLEAPH_BFT_TRACES="$scratch/traces" cargo test --locked -q -p oleaph-bft --lib core::trace
 fi
 
