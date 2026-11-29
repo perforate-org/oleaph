@@ -21,6 +21,8 @@
 //! A caller is named by the [`Principal`] its key authenticates, in the
 //! Internet Computer's form, and may let session keys speak for it
 //! through a [`Chain`] of delegations, as the Internet Computer's are.
+//! With the `ic` feature, the [`ic`] module checks the canister
+//! signatures that Internet Identity signs those delegations with.
 //!
 //! ```
 //! use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
@@ -36,6 +38,8 @@
 mod algorithm;
 mod delegation;
 mod der;
+#[cfg(feature = "ic")]
+pub mod ic;
 mod key;
 mod principal;
 mod secret;
