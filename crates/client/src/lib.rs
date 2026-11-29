@@ -10,13 +10,16 @@
 //!
 //! - [`Request`] and [`Reply`] are what a client and a node say, and
 //!   [`answer`] is how a node answers from its replica.
-//! - [`Client`] finds the shards and their leaders over the network.
+//! - [`Client`] finds the shards and their leaders over the network. It
+//!   believes a Byzantine fault tolerant shard's reads only when enough of
+//!   its committee answer alike.
 //! - [`Coordinator`] runs transactions across shards in two phases, and
 //!   [`Collector`] forgets their decisions once no one can ask about
 //!   them. Both reach the shards through [`Shards`], so a simulation
 //!   runs the same code on its replicas.
 
 mod across;
+mod agree;
 mod client;
 mod collect;
 mod remote;

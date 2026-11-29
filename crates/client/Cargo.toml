@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 oleaph-codec.workspace = true
+futures-util.workspace = true
 oleaph-consensus.workspace = true
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
@@ -20,7 +21,6 @@ parking_lot.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 oleaph-crypto.workspace = true
 proptest.workspace = true
 
