@@ -226,6 +226,12 @@ impl Nonce {
 pub struct IngressId([u8; 32]);
 
 impl IngressId {
+    /// The id whose bytes are `bytes`.
+    #[must_use]
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// Its bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {

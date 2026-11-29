@@ -20,6 +20,8 @@ use crate::across::Mixed;
 use crate::agree::Tally;
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::Shards;
+#[cfg(feature = "bft")]
+use crate::signed::{Signer, settled};
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -64,6 +66,10 @@ pub struct Client<R, T> {
     origin: u64,
     /// The low half of the last transaction id.
     txns: AtomicU64,
+    /// Who this client writes to Byzantine fault tolerant shards as, if
+    /// it signs its writes.
+    #[cfg(feature = "bft")]
+    signer: Option<Signer>,
 }
 
 /// What a client knows of the cluster.
@@ -106,7 +112,18 @@ impl<R: Reach, T: Time> Client<R, T> {
             }),
             origin,
             txns: AtomicU64::new(0),
+            #[cfg(feature = "bft")]
+            signer: None,
         }
+    }
+
+    /// The client, signing its writes to Byzantine fault tolerant shards
+    /// as `signer`. Without one, a node writes for it, in the node's name.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn signing(mut self, signer: Signer) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     /// Every shard of every namespace as this client knows it, by
@@ -268,6 +285,44 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// Writes `call`, a proposal, to the shard `shard` that `committee`
+    /// keeps, as an ingress this client signs: hands it to as many
+    /// members as must agree, then asks what became of it until enough
+    /// agree it settled.
+    #[cfg(feature = "bft")]
+    async fn write(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        call: Call,
+    ) -> Option<Reply> {
+        let Call::Propose(command) = call else {
+            return None;
+        };
+        let target = self
+            .known
+            .lock()
+            .maps
+            .values()
+            .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())?;
+        let [submit, status] = self
+            .signer
+            .as_ref()?
+            .sign(&target, command, self.time.now())?;
+        let mut agreed = self.agree(committee, submit, shard).await?;
+        for _ in 0..ROUTE_TRIES {
+            let Reply::Status(said) = agreed else {
+                return Some(agreed);
+            };
+            if let Some(reply) = settled(said) {
+                return Some(reply);
+            }
+            self.time.pause(ROUTE_BACKOFF).await;
+            agreed = self.agree(committee, status.clone(), shard).await?;
+        }
+        None
+    }
+
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or `None` when it did not answer in time.
     async fn ask_member(&self, id: NodeId, peer: Peer, request: &Request) -> Option<Reply> {
@@ -328,6 +383,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             Some(committee) if !matches!(call, Call::Propose(_)) => {
                 self.time
                     .within(CALL_TIMEOUT, self.agree(&committee, call, shard))
+                    .await
+            }
+            #[cfg(feature = "bft")]
+            Some(committee) if self.signer.is_some() => {
+                self.time
+                    .within(CALL_TIMEOUT, self.write(&committee, shard, call))
                     .await
             }
             Some(_) | None => {
@@ -482,6 +543,10 @@ mod tests {
         Moved,
         /// It answers every call on a shard with this.
         Says(Reply),
+        /// It takes an ingress as pending, and tells it settled as this
+        /// when asked after.
+        #[cfg(feature = "bft")]
+        Settles(Outcome),
     }
 
     /// Nodes that do as they are told, and remember who was asked what.
@@ -552,6 +617,12 @@ mod tests {
                 }),
                 (Node::Moved, _) => Ok(Reply::Misrouted(Shard::first())),
                 (Node::Says(reply), _) => Ok(reply),
+                #[cfg(feature = "bft")]
+                (Node::Settles(_), Request::Shard(_, Call::Submit(_))) => {
+                    Ok(Reply::Status(crate::Status::Pending))
+                }
+                #[cfg(feature = "bft")]
+                (Node::Settles(outcome), _) => Ok(Reply::Status(crate::Status::Applied(outcome))),
             }
         }
     }
@@ -884,6 +955,110 @@ mod tests {
             "routed"
         );
         assert_eq!(client.reach.calls(), [1], "one replica");
+    }
+
+    #[cfg(feature = "bft")]
+    fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
+        let key = SigningKey::from_seed(Algorithm::Ed25519, [9; 32]);
+        committee(nodes).signing(crate::Signer::key(key))
+    }
+
+    #[cfg(feature = "bft")]
+    fn write() -> Call {
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", "v")))
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_signed_write_settles_once_f_plus_one_agree() {
+        let committed = Outcome::Committed(Version::new(5));
+        let client = signing(&[
+            (1, Node::Settles(committed.clone())),
+            (2, Node::Settles(committed.clone())),
+            (3, Node::Settles(committed.clone())),
+            (4, Node::Settles(committed.clone())),
+        ]);
+        assert_eq!(
+            agreed(&client, write()),
+            Some(Reply::Applied(committed)),
+            "applied"
+        );
+        assert_eq!(
+            client.reach.calls(),
+            [1, 2, 1, 2],
+            "handed to f + 1, then asked"
+        );
+        let asked = client.reach.asked.lock().clone();
+        let submits: Vec<&Vec<u8>> = asked
+            .iter()
+            .filter_map(|(_, request)| {
+                if let Request::Shard(_, Call::Submit(order)) = request {
+                    Some(order)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(submits.len(), 2, "two hand it in");
+        let Ok(oleaph_bft::Order::Command(signed)) = oleaph_bft::Order::decode(submits[0]) else {
+            panic!("not a signed ingress");
+        };
+        let keys = oleaph_crypto::Trust::keys_only();
+        assert!(
+            signed
+                .verify(&ledger(), oleaph_bft::Time::new(0), &keys)
+                .is_ok(),
+            "signed for the shard written"
+        );
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_member_cannot_lie_about_a_write() {
+        let committed = Outcome::Committed(Version::new(5));
+        let forged = Reply::Status(crate::Status::Applied(Outcome::Committed(Version::new(9))));
+        let client = signing(&[
+            (1, Node::Says(forged)),
+            (2, Node::Settles(committed.clone())),
+            (3, Node::Settles(committed.clone())),
+            (4, Node::Down),
+        ]);
+        assert_eq!(
+            agreed(&client, write()),
+            Some(Reply::Applied(committed)),
+            "outvoted"
+        );
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_write_the_committee_refuses_is_told_as_it_is() {
+        let failed = Reply::Failed("no".to_owned());
+        let client = signing(&[
+            (1, Node::Says(failed.clone())),
+            (2, Node::Says(failed.clone())),
+            (3, Node::Down),
+            (4, Node::Down),
+        ]);
+        assert_eq!(agreed(&client, write()), Some(failed), "failed");
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_write_that_stays_pending_gives_up() {
+        let pending = Node::Says(Reply::Status(crate::Status::Pending));
+        let client = signing(&[
+            (1, pending.clone()),
+            (2, pending.clone()),
+            (3, pending.clone()),
+            (4, pending),
+        ]);
+        assert_eq!(agreed(&client, write()), None, "never settled");
+        assert_eq!(
+            *client.time.pauses.lock(),
+            u32::try_from(ROUTE_TRIES).unwrap(),
+            "a pause before each ask"
+        );
     }
 
     #[test]

@@ -10,10 +10,17 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Ingress its client signs, for Byzantine fault tolerant shards. Off by
+# default: a Raft-only build does not depend on the BFT crate.
+bft = ["dep:oleaph-bft", "dep:oleaph-crypto"]
+
 [dependencies]
-oleaph-codec.workspace = true
 futures-util.workspace = true
+oleaph-bft = { workspace = true, optional = true }
+oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
+oleaph-crypto = { workspace = true, optional = true }
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true

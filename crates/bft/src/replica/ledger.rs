@@ -12,7 +12,7 @@ use oleaph_storage::{Encoded, KvState, Version};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
 use crate::block::{Block, Order};
-use crate::block::{Forgery, Ingress};
+use crate::block::{Forgery, Ingress, IngressId};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
 use crate::rejection::Rejection;
 use crate::step::Recovered;
@@ -251,7 +251,14 @@ impl Ledger {
     /// What became of `ingress`, as of the last decided block.
     #[must_use]
     pub fn lookup(&self, ingress: &Ingress) -> Lookup {
-        self.receipts.lookup(ingress.id(), ingress.expiry())
+        self.status(ingress.id(), ingress.expiry())
+    }
+
+    /// What became of the ingress `id`, which expires at `expiry`, as of
+    /// the last decided block.
+    #[must_use]
+    pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
+        self.receipts.lookup(id, expiry)
     }
 
     /// What becomes of `command`, in a block made at `time`. A change it

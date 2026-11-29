@@ -77,7 +77,8 @@ impl Error {
             | Reply::Applied(_)
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
-            | Reply::NoReplica) => Self::Failed(format!("unexpected reply {other:?}")),
+            | Reply::NoReplica
+            | Reply::Status(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }
     }
 }

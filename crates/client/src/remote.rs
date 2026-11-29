@@ -4,15 +4,21 @@
 //! ```text
 //! request = 1 map | 2 shard u64 call
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
-//!         | 4 propose bytes(command)
+//!         | 4 propose bytes(command) | 5 submit bytes(order)
+//!         | 6 status id[32] u64(expiry)
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
 //!         | 6 not-leader option(u64) | 7 discarded option(u64)
 //!         | 8 misrouted shard | 9 refused abort | 10 no-replica
-//!         | 11 failed bytes(utf-8)
+//!         | 11 failed bytes(utf-8) | 12 status status
+//! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
+//!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten
 //! option(x) = 0 | 1 x
 //! ```
+//!
+//! An `order` is an ingress its sender signed, as a Byzantine fault
+//! tolerant shard's ledger reads it, and `id` and `expiry` name one.
 //!
 //! `registry`, `peer`, `shard`, `span`, `command`, `outcome` and `abort`
 //! are as [`Registry::encode`], [`Peer::encode`], [`Shard::encode`],
@@ -37,6 +43,8 @@ const BEGIN: u8 = 1;
 const GET: u8 = 2;
 const SCAN: u8 = 3;
 const PROPOSE: u8 = 4;
+const SUBMIT: u8 = 5;
+const STATUS: u8 = 6;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -49,6 +57,15 @@ const MISROUTED: u8 = 8;
 const REFUSED: u8 = 9;
 const NO_REPLICA: u8 = 10;
 const FAILED: u8 = 11;
+const STATUSED: u8 = 12;
+
+const SETTLED_APPLIED: u8 = 0;
+const SETTLED_MISROUTED: u8 = 1;
+const UNAPPLIED: u8 = 2;
+const FORBIDDEN: u8 = 3;
+const PENDING: u8 = 4;
+const EXPIRED: u8 = 5;
+const FORGOTTEN: u8 = 6;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -87,6 +104,39 @@ pub enum Call {
     },
     /// Replicate and apply a command.
     Propose(Command),
+    /// Decide on an ingress its sender signed, as a Byzantine fault
+    /// tolerant shard's ledger reads it, and say what became of it.
+    Submit(Vec<u8>),
+    /// What became of an ingress, as of the last block the replica
+    /// decided.
+    Status {
+        /// The ingress's id.
+        ingress: [u8; 32],
+        /// Its expiry, in nanoseconds since the Unix epoch.
+        expiry: u64,
+    },
+}
+
+/// What became of an ingress, as a replica of a Byzantine fault tolerant
+/// shard knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Status {
+    /// Its command applied, or aborted.
+    Applied(Outcome),
+    /// Its command does not fit the shard as it is: this is the shard.
+    Misrouted(Shard),
+    /// It changed nothing: its command did not decode, or asked what only
+    /// a crash fault tolerant shard does.
+    Unapplied,
+    /// Its sender may not write to the shard.
+    Forbidden,
+    /// No decided block held it yet; one still may.
+    Pending,
+    /// Its expiry passed before a decided block held it: it never applies.
+    Expired,
+    /// Its expiry is so long past that what became of it is forgotten.
+    Forgotten,
 }
 
 /// How a node answers a [`Request`].
@@ -128,6 +178,8 @@ pub enum Reply {
     NoReplica,
     /// Something else went wrong.
     Failed(String),
+    /// The answer to [`Call::Submit`] and [`Call::Status`].
+    Status(Status),
 }
 
 impl Request {
@@ -186,6 +238,15 @@ impl Call {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_bytes(out, encoded.payload())?;
             }
+            Self::Submit(order) => {
+                out.push(SUBMIT);
+                put_bytes(out, order)?;
+            }
+            Self::Status { ingress, expiry } => {
+                out.push(STATUS);
+                out.extend_from_slice(ingress);
+                out.extend_from_slice(&expiry.to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -202,6 +263,11 @@ impl Call {
                 span: Span::decode(reader)?,
             }),
             PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
+            SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
+            STATUS => Ok(Self::Status {
+                ingress: reader.read()?,
+                expiry: reader.read()?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -224,7 +290,8 @@ impl Reply {
             | Self::Applied(_)
             | Self::Misrouted(_)
             | Self::Refused(_)
-            | Self::Failed(_) => None,
+            | Self::Failed(_)
+            | Self::Status(_) => None,
         }
     }
 
@@ -287,6 +354,10 @@ impl Reply {
                 out.push(FAILED);
                 put_bytes(&mut out, reason.as_bytes())?;
             }
+            Self::Status(status) => {
+                out.push(STATUSED);
+                status.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -328,10 +399,45 @@ impl Reply {
             FAILED => Self::Failed(
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
+            STATUSED => Self::Status(Status::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
         Ok(reply)
+    }
+}
+
+impl Status {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Applied(outcome) => {
+                out.push(SETTLED_APPLIED);
+                outcome.encode(out).map_err(io::Error::other)?;
+            }
+            Self::Misrouted(shard) => {
+                out.push(SETTLED_MISROUTED);
+                shard.encode(out)?;
+            }
+            Self::Unapplied => out.push(UNAPPLIED),
+            Self::Forbidden => out.push(FORBIDDEN),
+            Self::Pending => out.push(PENDING),
+            Self::Expired => out.push(EXPIRED),
+            Self::Forgotten => out.push(FORGOTTEN),
+        }
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            SETTLED_APPLIED => Ok(Self::Applied(Outcome::decode(reader)?)),
+            SETTLED_MISROUTED => Ok(Self::Misrouted(Shard::decode(reader)?)),
+            UNAPPLIED => Ok(Self::Unapplied),
+            FORBIDDEN => Ok(Self::Forbidden),
+            PENDING => Ok(Self::Pending),
+            EXPIRED => Ok(Self::Expired),
+            FORGOTTEN => Ok(Self::Forgotten),
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 
@@ -422,6 +528,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             Ok(outcome) => Reply::Applied(outcome),
             Err(error) => failed(error),
         },
+        Call::Submit(_) | Call::Status { .. } => {
+            Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
+        }
     }
 }
 
@@ -485,7 +594,7 @@ mod tests {
     use proptest::prelude::*;
     use std::sync::Mutex;
 
-    use super::{Call, Reply, Request, answer};
+    use super::{Call, Reply, Request, Status, answer};
 
     /// A replica of the keys before `m`, led by node 1 or not.
     #[derive(Debug)]
@@ -711,6 +820,9 @@ mod tests {
             (bytes(), bytes()).prop_map(|(key, value)| {
                 Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))
             }),
+            bytes().prop_map(Call::Submit),
+            (any::<[u8; 32]>(), any::<u64>())
+                .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
         ]
     }
 
@@ -735,6 +847,19 @@ mod tests {
                 .prop_map(|id| Reply::Refused(Abort::RolledBack(oleaph_storage::TxnId::new(id)))),
             Just(Reply::NoReplica),
             ".{0,8}".prop_map(Reply::Failed),
+            status().prop_map(Reply::Status),
+        ]
+    }
+
+    fn status() -> impl Strategy<Value = Status> {
+        prop_oneof![
+            any::<u64>().prop_map(|at| Status::Applied(Outcome::Committed(Version::new(at)))),
+            Just(Status::Misrouted(left())),
+            Just(Status::Unapplied),
+            Just(Status::Forbidden),
+            Just(Status::Pending),
+            Just(Status::Expired),
+            Just(Status::Forgotten),
         ]
     }
 
