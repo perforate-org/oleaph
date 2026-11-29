@@ -15,16 +15,17 @@ use oleaph_crypto::NodeSecret;
 use oleaph_meta::{
     Assurance, Created, MetaError, NamespaceName, Placement, Registry, Reported, allocate,
 };
-use oleaph_raft::openraft::{self, AsyncRuntime as _, Instant as _, SnapshotPolicy};
+use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
 use oleaph_raft::{
     Error, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{Deadline, KvOp, KvState, TxnId, WriteBatch};
-use openraft_rt_sim::{SimInstant, SimRuntime};
+use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
+use crate::clock::now;
 use crate::holdings::Holdings;
 use crate::network::{Endpoint, Faults, Garbled, Network};
 
@@ -49,6 +50,9 @@ pub enum SimError {
     /// A message did not decode: the encoding is broken.
     #[error(transparent)]
     Garbled(#[from] Garbled),
+    /// The meta shard did not charter a committee's namespace.
+    #[error("the meta shard did not charter the committee's namespace")]
+    Uncharted,
     /// The cluster did not settle in time.
     #[error("the cluster did not settle: {0:?}")]
     Unsettled(BTreeMap<ShardId, Vec<(NodeId, Status)>>),
@@ -1204,15 +1208,19 @@ fn next(nodes: impl Iterator<Item = NodeId> + Clone, after: NodeId) -> Option<No
     nodes.clone().find(|id| *id > after).or_else(|| nodes.min())
 }
 
-/// The member `id`, with a secret derived from its id.
-fn member(id: NodeId) -> Member {
-    let seed = [u8::try_from(id.get()).unwrap_or(u8::MAX); 32];
-    Member::new(id, NodeSecret::from_seed(seed))
+/// The secret of node `id`, derived from its id.
+pub(crate) fn secret(id: NodeId) -> NodeSecret {
+    NodeSecret::from_seed([u8::try_from(id.get()).unwrap_or(u8::MAX); 32])
+}
+
+/// The member `id`, with its [`secret`].
+pub(crate) fn member(id: NodeId) -> Member {
+    Member::new(id, secret(id))
 }
 
 /// The peer of `member`. The simulated network routes by id, so the
 /// address only has to be unique.
-fn peer(member: &Member) -> Peer {
+pub(crate) fn peer(member: &Member) -> Peer {
     let port = 7000_u16.saturating_add(u16::try_from(member.id().get()).unwrap_or(u16::MAX));
     member.peer(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port))
 }
@@ -1258,12 +1266,6 @@ impl Shards for Cluster {
         *next = next.saturating_add(1);
         TxnId::new(*next)
     }
-}
-
-/// Now on the clock the clients share: simulated time since the start.
-fn now() -> Deadline {
-    let elapsed = SimInstant::now().elapsed_since_start();
-    Deadline::new(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

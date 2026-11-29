@@ -80,6 +80,13 @@ enum Fate {
     Delivered(Duration),
 }
 
+/// Whether a message [`Network::ferry`] carried got there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Passage {
+    Arrived,
+    Lost,
+}
+
 impl Network {
     /// A network whose faults are drawn from `seed`.
     #[must_use]
@@ -164,6 +171,20 @@ impl Network {
     /// Whether the link from `from` to `to` is cut.
     pub(crate) fn is_cut(&self, from: NodeId, to: NodeId) -> bool {
         self.shared.lock().cut.contains(&(from, to))
+    }
+
+    /// Carries one message from `from` to `to`, one way: waits out its
+    /// delay, and tells whether it arrived, neither lost nor cut off.
+    pub(crate) async fn ferry(&self, from: NodeId, to: NodeId) -> Passage {
+        let Fate::Delivered(delay) = self.fate() else {
+            return Passage::Lost;
+        };
+        SimRuntime::sleep(delay).await;
+        if self.is_cut(from, to) {
+            Passage::Lost
+        } else {
+            Passage::Arrived
+        }
     }
 
     /// The inbox of `to` when `from` can reach it now.

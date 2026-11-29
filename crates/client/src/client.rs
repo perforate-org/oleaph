@@ -21,7 +21,7 @@ use crate::agree::Tally;
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::Shards;
 #[cfg(feature = "bft")]
-use crate::signed::{Signer, settled};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, settled};
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -305,20 +305,25 @@ impl<R: Reach, T: Time> Client<R, T> {
             .maps
             .values()
             .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())?;
-        let [submit, status] = self
+        let [submit, ask] = self
             .signer
             .as_ref()?
             .sign(&target, command, self.time.now())?;
-        let mut agreed = self.agree(committee, submit, shard).await?;
-        for _ in 0..ROUTE_TRIES {
-            let Reply::Status(said) = agreed else {
-                return Some(agreed);
+        // Members that take longer to settle the ingress than the client
+        // waits still hand it on: the client asks what became of it until
+        // it settled, or until it expired on every member's clock.
+        let mut said = self.agree(committee, submit, shard).await;
+        for _ in 0..STATUS_POLLS {
+            let told = match said {
+                Some(Reply::Status(status)) => settled(status),
+                Some(other) => Some(other),
+                None => None,
             };
-            if let Some(reply) = settled(said) {
-                return Some(reply);
+            if told.is_some() {
+                return told;
             }
-            self.time.pause(ROUTE_BACKOFF).await;
-            agreed = self.agree(committee, status.clone(), shard).await?;
+            self.time.pause(STATUS_PAUSE).await;
+            said = self.agree(committee, ask.clone(), shard).await;
         }
         None
     }
@@ -376,7 +381,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     /// A reply that the shard does not hold the key makes the client
     /// learn the shards afresh. A read of a Byzantine fault tolerant shard
-    /// is the reply its committee agrees on.
+    /// is the reply its committee agrees on, and a write to one is told
+    /// once it settled or expired.
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let committee = self.known.lock().committees.get(&shard).cloned();
         let reply = match committee {
@@ -385,11 +391,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
                     .within(CALL_TIMEOUT, self.agree(&committee, call, shard))
                     .await
             }
+            // A write waits as long as its ingress may still apply.
             #[cfg(feature = "bft")]
             Some(committee) if self.signer.is_some() => {
-                self.time
-                    .within(CALL_TIMEOUT, self.write(&committee, shard, call))
-                    .await
+                Some(self.write(&committee, shard, call).await)
             }
             Some(_) | None => {
                 let request = Request::Shard(shard, call);
@@ -547,6 +552,10 @@ mod tests {
         /// when asked after.
         #[cfg(feature = "bft")]
         Settles(Outcome),
+        /// It does not answer an ingress handed in, and tells it settled
+        /// as this when asked after.
+        #[cfg(feature = "bft")]
+        Mute(Outcome),
     }
 
     /// Nodes that do as they are told, and remember who was asked what.
@@ -622,7 +631,13 @@ mod tests {
                     Ok(Reply::Status(crate::Status::Pending))
                 }
                 #[cfg(feature = "bft")]
-                (Node::Settles(outcome), _) => Ok(Reply::Status(crate::Status::Applied(outcome))),
+                (Node::Mute(_), Request::Shard(_, Call::Submit(_))) => {
+                    Err(io::Error::other("mute"))
+                }
+                #[cfg(feature = "bft")]
+                (Node::Settles(outcome) | Node::Mute(outcome), _) => {
+                    Ok(Reply::Status(crate::Status::Applied(outcome)))
+                }
             }
         }
     }
@@ -1055,10 +1070,28 @@ mod tests {
         ]);
         assert_eq!(agreed(&client, write()), None, "never settled");
         assert_eq!(
-            *client.time.pauses.lock(),
-            u32::try_from(ROUTE_TRIES).unwrap(),
+            u128::from(*client.time.pauses.lock()),
+            crate::signed::STATUS_POLLS,
             "a pause before each ask"
         );
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_write_handed_in_unanswered_is_asked_after() {
+        let committed = Outcome::Committed(Version::new(5));
+        let client = signing(&[
+            (1, Node::Mute(committed.clone())),
+            (2, Node::Mute(committed.clone())),
+            (3, Node::Mute(committed.clone())),
+            (4, Node::Mute(committed.clone())),
+        ]);
+        assert_eq!(
+            agreed(&client, write()),
+            Some(Reply::Applied(committed)),
+            "applied"
+        );
+        assert_eq!(*client.time.pauses.lock(), 1, "asked after once");
     }
 
     #[test]

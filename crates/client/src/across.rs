@@ -35,6 +35,20 @@ use crate::shards::{Error, Shards};
 /// locks resolves it.
 pub const LOCK_TTL: Duration = Duration::from_secs(5);
 
+/// [`LOCK_TTL`] for a transaction that touches a Byzantine fault tolerant
+/// shard: a committee may need several views, each up to eight seconds
+/// long while a member is faulty, to decide each step.
+pub const BFT_LOCK_TTL: Duration = Duration::from_secs(60);
+
+/// How long a coordinator means to take over a transaction that touches a
+/// shard kept as `assurance` says.
+const fn lock_ttl(assurance: Assurance) -> Duration {
+    match assurance {
+        Assurance::Cft => LOCK_TTL,
+        Assurance::Bft | _ => BFT_LOCK_TTL,
+    }
+}
+
 /// How a transaction came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -121,9 +135,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         }
     }
 
-    /// When a coordinator that starts now means to have decided.
-    fn deadline(self) -> Deadline {
-        let ttl = u64::try_from(LOCK_TTL.as_millis()).unwrap_or(u64::MAX);
+    /// When a coordinator that starts now means to have decided, if it
+    /// takes `ttl`.
+    fn deadline(self, ttl: Duration) -> Deadline {
+        let ttl = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
         Deadline::new(self.shards.now().millis().saturating_add(ttl))
     }
 }
@@ -270,7 +285,12 @@ impl<S: Shards> Across<'_, S> {
             return Transacted::Committed(Version::ZERO);
         };
         let id = coordinator.shards.next_txn();
-        let deadline = coordinator.deadline();
+        let ttl = parts
+            .iter()
+            .map(|(_, part)| lock_ttl(part.assurance))
+            .max()
+            .unwrap_or(LOCK_TTL);
+        let deadline = coordinator.deadline(ttl);
         let mut proposed = Decision::Commit;
         let mut told = Vec::new();
         for (
@@ -417,6 +437,10 @@ mod tests {
     /// answers every prepare with its reply instead.
     struct Two {
         refusing: Option<(ShardId, Reply)>,
+        /// How the default namespace is kept.
+        assurance: Assurance,
+        /// The deadline each prepare carried.
+        deadlines: Mutex<Vec<Deadline>>,
         decided: Mutex<Vec<(ShardId, Decision)>>,
         /// The writes each prepare carried.
         prepared: Mutex<Vec<(ShardId, Vec<KvOp>)>>,
@@ -426,6 +450,8 @@ mod tests {
         fn new(refusing: Option<(ShardId, Reply)>) -> Self {
             Self {
                 refusing,
+                assurance: Assurance::Cft,
+                deadlines: Mutex::new(Vec::new()),
                 decided: Mutex::new(Vec::new()),
                 prepared: Mutex::new(Vec::new()),
             }
@@ -450,7 +476,7 @@ mod tests {
         }
 
         fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
-            (namespace == NamespaceId::DEFAULT).then_some(Assurance::Cft)
+            (namespace == NamespaceId::DEFAULT).then_some(self.assurance)
         }
 
         async fn refresh(&self) -> Vec<Shard> {
@@ -468,6 +494,7 @@ mod tests {
                     self.refused(id)?
                 }
                 Call::Propose(Command::Prepare(prepare)) => {
+                    self.deadlines.lock().push(prepare.deadline());
                     let writes = prepare.transaction().writes().ops().to_vec();
                     self.prepared.lock().push((id, writes));
                     Reply::Applied(Outcome::Prepared(Version::new(2)))
@@ -534,6 +561,24 @@ mod tests {
         let delete = KvOp::Delete { key: b"z".to_vec() };
         let expected = [(ShardId::FIRST, vec![put]), (ShardId::new(2), vec![delete])];
         assert_eq!(prepared, expected, "each shard's writes");
+    }
+
+    #[test]
+    fn a_coordinator_gives_a_committee_longer_to_decide() {
+        for (assurance, ttl) in [
+            (Assurance::Cft, super::LOCK_TTL),
+            (Assurance::Bft, super::BFT_LOCK_TTL),
+        ] {
+            let shards = Two {
+                assurance,
+                ..Two::new(None)
+            };
+            assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
+            let millis = u64::try_from(ttl.as_millis()).unwrap();
+            let deadline = Deadline::new(millis);
+            let deadlines = shards.deadlines.lock().clone();
+            assert_eq!(deadlines, [deadline, deadline], "{assurance:?}");
+        }
     }
 
     #[test]

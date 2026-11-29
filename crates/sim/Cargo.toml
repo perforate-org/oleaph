@@ -12,7 +12,8 @@ categories.workspace = true
 publish = false
 
 [dependencies]
-oleaph-client.workspace = true
+oleaph-bft.workspace = true
+oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
@@ -20,6 +21,7 @@ oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-wal.workspace = true
 openraft-rt-sim.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true

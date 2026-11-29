@@ -19,14 +19,12 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::{
-    Core, Host, IngressId, Journal, Ledger, Lookup, Message, Order, Receipt, Settled, Time, View,
-};
-use oleaph_client::{Call, Reply, Status};
+use oleaph_bft::{Core, Host, Journal, Ledger, Message, View};
+use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
-use oleaph_shard::{Applied, ShardId};
+use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -221,23 +219,7 @@ impl Committees {
         let Some(replica) = self.replicas.get(&shard) else {
             return Err(call);
         };
-        Ok(match call {
-            Call::Submit(order) => match Order::decode(&order) {
-                Ok(Order::Command(signed)) => match replica.offer(signed).await {
-                    Ok(settled) => Reply::Status(told(settled)),
-                    Err(error) => Reply::Failed(error.to_string()),
-                },
-                Ok(Order::Change(_) | _) | Err(_) => {
-                    Reply::Failed("a submission is a signed ingress".to_owned())
-                }
-            },
-            Call::Status { ingress, expiry } => Reply::Status(status(
-                replica.status(IngressId::new(ingress), Time::new(expiry)),
-            )),
-            other @ (Call::Begin | Call::Get { .. } | Call::Scan { .. } | Call::Propose(_) | _) => {
-                oleaph_client::answer(&**replica, other).await
-            }
-        })
+        Ok(oleaph_client::answer_bft(replica, call).await)
     }
 }
 
@@ -258,99 +240,12 @@ impl Members for Committees {
     }
 }
 
-/// What a client is told of an ingress that a replica knows as `lookup`.
-fn status(lookup: Lookup) -> Status {
-    match lookup {
-        Lookup::Settled(receipt) => receipted(receipt),
-        Lookup::Pending => Status::Pending,
-        Lookup::Expired => Status::Expired,
-        Lookup::Forgotten | _ => Status::Forgotten,
-    }
-}
-
-/// What a client is told of an ingress whose receipt is `receipt`.
-fn receipted(receipt: Receipt) -> Status {
-    match receipt {
-        Receipt::Data(outcome) => Status::Applied(outcome),
-        Receipt::Misrouted(shard) => Status::Misrouted(shard),
-        Receipt::Forbidden => Status::Forbidden,
-        Receipt::Unapplied | _ => Status::Unapplied,
-    }
-}
-
-/// What a client is told of an ingress it handed in, which `settled` as
-/// the block that held it decided.
-fn told(settled: Settled) -> Status {
-    match settled {
-        Settled::Applied(Applied::Data(outcome)) => Status::Applied(outcome),
-        Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
-        Settled::Repeated(receipt) => receipted(receipt),
-        Settled::Forbidden(_) => Status::Forbidden,
-        Settled::Applied(_)
-        | Settled::Garbled
-        | Settled::Exhausted
-        | Settled::Change(_)
-        | Settled::Refused(_)
-        | Settled::Untimely
-        | Settled::Forged(_)
-        | _ => Status::Unapplied,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{BlockId, Lookup, Message, Receipt, Settled};
-    use oleaph_client::Status;
-    use oleaph_crypto::{Algorithm, Principal, SigningKey};
-    use oleaph_shard::{Applied, Shard, ShardId};
-    use oleaph_storage::{Outcome, Version};
+    use oleaph_bft::{BlockId, Message};
+    use oleaph_shard::ShardId;
 
-    use super::{frame, status, told, unframe};
-
-    #[test]
-    fn a_client_is_told_what_became_of_its_ingress() {
-        let committed = Outcome::Committed(Version::new(3));
-        let shard = Shard::first();
-        let sender =
-            Principal::of(&SigningKey::from_seed(Algorithm::Ed25519, [1; 32]).verifying_key());
-        for (settled, expected) in [
-            (
-                Settled::Applied(Applied::Data(committed.clone())),
-                Status::Applied(committed.clone()),
-            ),
-            (
-                Settled::Applied(Applied::Misrouted(shard.clone())),
-                Status::Misrouted(shard.clone()),
-            ),
-            (Settled::Applied(Applied::Locked), Status::Unapplied),
-            (
-                Settled::Repeated(Receipt::Data(committed.clone())),
-                Status::Applied(committed.clone()),
-            ),
-            (Settled::Forbidden(sender), Status::Forbidden),
-            (Settled::Untimely, Status::Unapplied),
-            (Settled::Garbled, Status::Unapplied),
-        ] {
-            assert_eq!(told(settled.clone()), expected, "{settled:?}");
-        }
-        for (lookup, expected) in [
-            (
-                Lookup::Settled(Receipt::Misrouted(shard.clone())),
-                Status::Misrouted(shard),
-            ),
-            (Lookup::Settled(Receipt::Forbidden), Status::Forbidden),
-            (Lookup::Settled(Receipt::Unapplied), Status::Unapplied),
-            (
-                Lookup::Settled(Receipt::Data(committed.clone())),
-                Status::Applied(committed),
-            ),
-            (Lookup::Pending, Status::Pending),
-            (Lookup::Expired, Status::Expired),
-            (Lookup::Forgotten, Status::Forgotten),
-        ] {
-            assert_eq!(status(lookup.clone()), expected, "{lookup:?}");
-        }
-    }
+    use super::{frame, unframe};
 
     #[test]
     fn a_frame_names_its_shard() {

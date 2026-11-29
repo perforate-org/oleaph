@@ -1,0 +1,531 @@
+//! A Byzantine fault tolerant shard on the simulator: the replicas of its
+//! committee, one of which may lie, and how a client reaches them.
+//!
+//! The committee keeps the one shard of a namespace that a cluster's meta
+//! shard charters, on the meta shard's voters. Its members are real
+//! [`oleaph_bft::Replica`]s that journal to a temporary directory, and
+//! their messages cross a [`Network`] of their own, with its losses,
+//! delays and cuts. A client reaches them as a [`Reach`]: the registry
+//! the meta shard held when the committee started, and each member's
+//! answers, which a liar changes as its [`Lie`] says.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use oleaph_bft::{
+    Config, Core, Domain, Host, Ingress, Journal, LIFETIME, Ledger, Message, Nonce, Settled,
+    SignedIngress, Time, View,
+};
+use oleaph_client::{Call, Client, Reach, Reply, Request, Signer, Status, answer_bft};
+use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
+use oleaph_meta::{Created, NamespaceName, Registry};
+use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
+use openraft_rt_sim::SimRuntime;
+use parking_lot::Mutex;
+
+use crate::clock::{SimClock, elapsed};
+use crate::cluster::{member, peer, secret};
+use crate::network::{Faults, Network, Passage};
+use crate::{Cluster, Rng, SimError};
+
+/// The name of the namespace the committee keeps.
+const NAME: &str = "ledger";
+
+/// The id the charter gives the namespace.
+const NAMESPACE: NamespaceId = NamespaceId::new(7);
+
+/// The id the charter gives the namespace's one shard.
+const SHARD: ShardId = ShardId::new(40);
+
+/// The key of the write a liar forges in the client's name.
+const FORGED: &[u8] = b"forged";
+
+/// How long a silent member keeps a client waiting before the link
+/// fails: longer than a client waits for one member.
+const SILENCE: Duration = Duration::from_secs(10);
+
+/// The seed a client's key is derived from: no member's.
+const WRITER: u8 = 200;
+
+/// A BFT replica on the simulator.
+type SimReplica = oleaph_bft::Replica<Wire>;
+
+/// How a member of the committee lies to clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Lie {
+    /// It reads values that no one wrote, and versions far ahead of or
+    /// behind the decided one.
+    Values,
+    /// It says writes applied that did not, and that writes it saw apply
+    /// did not.
+    Results,
+    /// It hands the committee writes in the client's name that the client
+    /// never signed, and otherwise answers truly.
+    Impersonation,
+    /// It answers no client, and sends the other members nothing.
+    Silence,
+}
+
+/// A committee of the simulator, and the client's view of it.
+#[derive(Debug)]
+pub struct Committee {
+    _root: tempfile::TempDir,
+    shard: Shard,
+    network: Network,
+    members: BTreeMap<NodeId, Arc<SimReplica>>,
+    /// The member that lies, and how.
+    liar: Option<(NodeId, Lie)>,
+    /// What a client learns where the shards are.
+    registry: Registry,
+    peers: BTreeMap<NodeId, Peer>,
+    /// The key the committee's clients sign with.
+    writer: SigningKey,
+    /// Draws a liar's versions and the nonces of its forgeries.
+    rng: Mutex<Rng>,
+    /// How many writes the liar forged the committee refused.
+    refused: Arc<AtomicU64>,
+}
+
+impl Committee {
+    /// Charters a Byzantine fault tolerant namespace on `cluster`'s meta
+    /// shard, kept by the meta shard's voters, and starts their replicas
+    /// of its shard. `liar` lies as its lie says. Network faults are
+    /// drawn from `seed`.
+    ///
+    /// # Errors
+    ///
+    /// When the meta shard does not record the namespace, or a replica
+    /// cannot start.
+    pub async fn charter(
+        cluster: &Cluster,
+        seed: u64,
+        liar: Option<(NodeId, Lie)>,
+    ) -> Result<Self, SimError> {
+        let name: NamespaceName = NAME.parse().map_err(|_named| SimError::Uncharted)?;
+        let Some(Created::Founded(shard)) =
+            cluster.charter_namespace(&name, NAMESPACE, SHARD).await
+        else {
+            return Err(SimError::Uncharted);
+        };
+        let registry = cluster.registry().await.ok_or(SimError::Uncharted)?;
+        let ids = registry
+            .placement(SHARD)
+            .ok_or(SimError::Uncharted)?
+            .replicas()
+            .clone();
+        let peers: BTreeMap<NodeId, Peer> =
+            ids.iter().map(|id| (*id, peer(&member(*id)))).collect();
+        let keys = ids
+            .iter()
+            .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
+            .collect();
+        let committee = oleaph_bft::Committee::new(keys).ok_or(SimError::Uncharted)?;
+        let domain = Domain::of(SHARD, &committee);
+        let root = tempfile::tempdir()?;
+        let network = Network::new(seed, Faults::default());
+        let directory = Directory::default();
+        let mut members = BTreeMap::new();
+        for id in &ids {
+            let config = Config::new(
+                *id,
+                secret(*id).signing_key(KeyPurpose::Consensus),
+                committee.clone(),
+                domain,
+            );
+            let speech = match liar {
+                Some((node, Lie::Silence)) if node == *id => Speech::Silent,
+                Some(_) | None => Speech::Speaks,
+            };
+            let replica = start(
+                &root.path().join(id.to_string()),
+                config,
+                &shard,
+                &peers,
+                Wire {
+                    node: *id,
+                    network: network.clone(),
+                    directory: directory.clone(),
+                    replica: Weak::new(),
+                    timer: Arc::default(),
+                    caller: secret(*id).signing_key(KeyPurpose::Caller),
+                    speech,
+                },
+            )?;
+            directory.join(*id, &replica);
+            drop(members.insert(*id, replica));
+        }
+        Ok(Self {
+            _root: root,
+            shard,
+            network,
+            members,
+            liar,
+            registry,
+            peers,
+            writer: NodeSecret::from_seed([WRITER; 32]).signing_key(KeyPurpose::Caller),
+            rng: Mutex::new(Rng::new(seed)),
+            refused: Arc::default(),
+        })
+    }
+
+    /// The namespace the committee keeps.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.shard.namespace()
+    }
+
+    /// The members, in order.
+    #[must_use]
+    pub fn members(&self) -> Vec<NodeId> {
+        self.members.keys().copied().collect()
+    }
+
+    /// A client that reaches the committee and signs its writes, with
+    /// transaction ids from `origin`.
+    #[must_use]
+    pub fn client(&self, origin: u64) -> Client<&Self, SimClock> {
+        Client::new(self, SimClock, self.peers.clone(), origin)
+            .signing(Signer::key(self.writer.clone()).counting(origin))
+    }
+
+    /// Cuts `id` off from every other member.
+    pub fn isolate(&self, id: NodeId) {
+        self.network.isolate(id, self.members());
+    }
+
+    /// Restores every link between members.
+    pub fn heal(&self) {
+        self.network.heal();
+    }
+
+    /// How many writes the liar forged in the client's name the committee
+    /// refused as forgeries.
+    #[must_use]
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// The members whose state holds a write the liar forged.
+    pub async fn forged(&self) -> Vec<NodeId> {
+        let mut holding = Vec::new();
+        for (id, replica) in &self.members {
+            let read = replica.read(|kv: &KvState| kv.get(FORGED).is_some()).await;
+            if matches!(read, Ok(true)) {
+                holding.push(*id);
+            }
+        }
+        holding
+    }
+
+    /// What member `id` answers `call` on `shard`, as its lie, if any,
+    /// makes it.
+    async fn answer(&self, id: NodeId, shard: ShardId, call: Call) -> io::Result<Reply> {
+        let Some(replica) = self.members.get(&id) else {
+            return Err(io::Error::other("no such member"));
+        };
+        if shard != self.shard.id() {
+            return Ok(Reply::NoReplica);
+        }
+        let lie = self
+            .liar
+            .filter(|(liar, _)| *liar == id)
+            .map(|(_, lie)| lie);
+        if lie == Some(Lie::Silence) {
+            SimRuntime::sleep(SILENCE).await;
+            return Err(io::Error::other("the member said nothing"));
+        }
+        if lie == Some(Lie::Impersonation) && matches!(call, Call::Submit(_)) {
+            self.impersonate(replica);
+        }
+        let reply = answer_bft(replica, call).await;
+        Ok(match lie {
+            Some(Lie::Values) => self.misread(reply),
+            Some(Lie::Results) => self.misreport(reply),
+            Some(Lie::Impersonation | Lie::Silence) | None => reply,
+        })
+    }
+
+    /// Hands `replica` a write in the client's name, signed with its own
+    /// key: one the client never signed.
+    fn impersonate(&self, replica: &Arc<SimReplica>) {
+        let Ok(encoded) = Command::Kv(WriteBatch::new().put(FORGED, FORGED)).encode() else {
+            return;
+        };
+        let drawn = u128::from(self.rng.lock().next_u64());
+        let nonce = Nonce::new(drawn.to_le_bytes());
+        let client = self.writer.verifying_key();
+        let ingress = Ingress::new(
+            replica_now().after(LIFETIME),
+            nonce,
+            Principal::of(&client),
+            encoded.payload().to_vec(),
+        );
+        let own = secret(replica.node()).signing_key(KeyPurpose::Caller);
+        let forged = SignedIngress::delegated(Chain::direct(client), &own, &self.shard, ingress);
+        let replica = Arc::clone(replica);
+        let refused = Arc::clone(&self.refused);
+        drop(SimRuntime::spawn(async move {
+            if let Ok(Settled::Forged(_)) = replica.offer(forged).await {
+                let _before = refused.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+
+    /// `reply`, with values no one wrote and versions far from the
+    /// decided one.
+    fn misread(&self, reply: Reply) -> Reply {
+        match reply {
+            Reply::Value(value) => Reply::Value(Some(forge(value.unwrap_or_default()))),
+            Reply::Entries(entries) => Reply::Entries(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, forge(value)))
+                    .collect(),
+            ),
+            Reply::Begun { shard, at } => {
+                let at = if self.rng.lock().chance(500) {
+                    Version::new(at.get().saturating_add(1_000))
+                } else {
+                    Version::new(0)
+                };
+                Reply::Begun { shard, at }
+            }
+            other @ (Reply::Map { .. }
+            | Reply::Applied(_)
+            | Reply::Misrouted(_)
+            | Reply::Refused(_)
+            | Reply::Failed(_)
+            | Reply::Status(_)
+            | Reply::NotLeader(_)
+            | Reply::Discarded(_)
+            | Reply::NoReplica
+            | _) => other,
+        }
+    }
+
+    /// `reply`, with what became of a write turned around.
+    fn misreport(&self, reply: Reply) -> Reply {
+        match reply {
+            Reply::Status(Status::Applied(_)) => Reply::Status(Status::Unapplied),
+            Reply::Status(_) | Reply::Applied(_) => {
+                let version = Version::new(self.rng.lock().below(1_000));
+                Reply::Status(Status::Applied(Outcome::Committed(version)))
+            }
+            other @ (Reply::Map { .. }
+            | Reply::Value(_)
+            | Reply::Entries(_)
+            | Reply::Begun { .. }
+            | Reply::Misrouted(_)
+            | Reply::Refused(_)
+            | Reply::Failed(_)
+            | Reply::NotLeader(_)
+            | Reply::Discarded(_)
+            | Reply::NoReplica
+            | _) => other,
+        }
+    }
+}
+
+/// `value` with one more element than it holds, as the lists of the
+/// isolation checks keep them: eight bytes no one wrote.
+fn forge(mut value: Vec<u8>) -> Vec<u8> {
+    value.extend_from_slice(&[u8::MAX; 8]);
+    value
+}
+
+/// The client reaches each member across the network: a request or its
+/// reply may be lost, or come late.
+impl Reach for &Committee {
+    async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
+        if self.network.ferry(CLIENT, node).await == Passage::Lost {
+            return Err(io::Error::other("the request was lost"));
+        }
+        let reply = match request {
+            Request::Map => Reply::Map {
+                registry: self.registry.clone(),
+                peers: self.peers.clone(),
+            },
+            Request::Shard(shard, call) => self.answer(node, *shard, call.clone()).await?,
+            _ => return Err(io::Error::other("an unknown request")),
+        };
+        if self.network.ferry(node, CLIENT).await == Passage::Lost {
+            return Err(io::Error::other("the reply was lost"));
+        }
+        Ok(reply)
+    }
+}
+
+/// The client's end of the network: no member's.
+const CLIENT: NodeId = NodeId::new(0);
+
+/// Starts the replica `config` names, journaling in `home`, on `wire`.
+fn start(
+    home: &Path,
+    config: Config,
+    shard: &Shard,
+    peers: &BTreeMap<NodeId, Peer>,
+    wire: Wire,
+) -> Result<Arc<SimReplica>, SimError> {
+    let (journal, recovered) = Journal::open(home.join("bft"), oleaph_wal::Options::default())
+        .map_err(io::Error::other)?;
+    let state = ShardState::new(shard.clone(), KvState::default());
+    let ledger = Ledger::new(state).replay(&recovered)?;
+    let core = Core::recover(config, recovered);
+    Ok(Arc::new_cyclic(|replica| {
+        let wire = Wire {
+            replica: Weak::clone(replica),
+            ..wire
+        };
+        oleaph_bft::Replica::start(core, journal, ledger, peers.clone(), wire)
+    }))
+}
+
+/// Where each member's replica is, for the messages sent to it.
+#[derive(Debug, Clone, Default)]
+struct Directory {
+    replicas: Arc<Mutex<BTreeMap<NodeId, Weak<SimReplica>>>>,
+}
+
+impl Directory {
+    fn join(&self, id: NodeId, replica: &Arc<SimReplica>) {
+        drop(self.replicas.lock().insert(id, Arc::downgrade(replica)));
+    }
+
+    fn find(&self, id: NodeId) -> Option<Arc<SimReplica>> {
+        self.replicas.lock().get(&id)?.upgrade()
+    }
+}
+
+/// Whether a member sends the others anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Speech {
+    Speaks,
+    Silent,
+}
+
+/// The simulated [`Host`] of one member.
+#[derive(Debug)]
+struct Wire {
+    node: NodeId,
+    network: Network,
+    directory: Directory,
+    /// The replica its timers expire.
+    replica: Weak<SimReplica>,
+    /// How many timers it armed: a timer fires only if no later one was
+    /// armed.
+    timer: Arc<AtomicU64>,
+    caller: SigningKey,
+    speech: Speech,
+}
+
+impl Host for Wire {
+    /// Encodes `message`, and delivers it decoded once the network carried
+    /// it: a message that does not decode is lost.
+    fn send(&self, to: NodeId, message: &Message) {
+        if self.speech == Speech::Silent {
+            return;
+        }
+        let Ok(encoded) = message.encode() else {
+            return;
+        };
+        let (from, network, directory) = (self.node, self.network.clone(), self.directory.clone());
+        drop(SimRuntime::spawn(async move {
+            if network.ferry(from, to).await == Passage::Lost {
+                return;
+            }
+            if let (Some(replica), Ok(decoded)) = (directory.find(to), Message::decode(&encoded)) {
+                replica.receive(from, decoded);
+            }
+        }));
+    }
+
+    fn wake(&self, view: View, after: Duration) {
+        let armed = self.timer.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let (timer, replica) = (Arc::clone(&self.timer), Weak::clone(&self.replica));
+        drop(SimRuntime::spawn(async move {
+            SimRuntime::sleep(after).await;
+            if timer.load(Ordering::Relaxed) == armed
+                && let Some(replica) = replica.upgrade()
+            {
+                replica.expire(view);
+            }
+        }));
+    }
+
+    /// Members are found by id.
+    fn meet(&self, _node: NodeId, _peer: &Peer) {}
+
+    fn caller(&self) -> &SigningKey {
+        &self.caller
+    }
+
+    fn now(&self) -> Time {
+        replica_now()
+    }
+}
+
+/// Now on the members' clocks: simulated time since the start.
+fn replica_now() -> Time {
+    Time::new(u64::try_from(elapsed().as_nanos()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_client::{Client, Coordinator, Transacted};
+    use oleaph_consensus::NodeId;
+    use oleaph_raft::openraft::AsyncRuntime as _;
+    use openraft_rt_sim::SimRuntime;
+
+    use super::{Committee, FORGED, Lie, NAMESPACE, forge};
+    use crate::{Cluster, Faults, SimClock};
+
+    /// Writes `key` through `client`, waiting at most a minute: whether
+    /// it committed.
+    async fn write(client: &Client<&Committee, SimClock>, key: &[u8]) -> bool {
+        let mut txn = Coordinator::new(client).begin(NAMESPACE);
+        txn.put(key, "v").await.unwrap();
+        let ended = SimRuntime::timeout(Duration::from_secs(60), txn.commit()).await;
+        matches!(ended, Ok(Transacted::Committed(_)))
+    }
+
+    // A silent member and one cut off are two faults of a committee of
+    // four, which tolerates one: nothing is decided until the cut heals.
+    #[test]
+    fn a_committee_decides_while_one_member_fails() {
+        SimRuntime::with_seed(5).block_on(async {
+            let mut cluster = Cluster::start(5, 4, Faults::default()).await.unwrap();
+            cluster.settle().await.unwrap();
+            let [one, two, three, four] = [1, 2, 3, 4].map(NodeId::new);
+            let committee = Committee::charter(&cluster, 5, Some((four, Lie::Silence)))
+                .await
+                .unwrap();
+            cluster.shutdown().await.unwrap();
+            assert_eq!(committee.members(), [one, two, three, four], "members");
+            let client = committee.client(1);
+            assert!(client.learn().await, "learned");
+            assert!(write(&client, b"a").await, "one silent");
+            committee.isolate(three);
+            assert!(!write(&client, b"b").await, "one silent, one cut off");
+            committee.heal();
+            assert!(write(&client, FORGED).await, "healed");
+            assert_eq!(committee.forged().await, [one, two, three, four], "written");
+            assert_eq!(committee.refused(), 0, "nothing forged");
+        });
+    }
+
+    #[test]
+    fn a_forged_value_holds_one_element_more() {
+        assert_eq!(forge(vec![1; 8]), [[1; 8], [u8::MAX; 8]].concat());
+        assert_eq!(forge(Vec::new()), [u8::MAX; 8]);
+    }
+}
