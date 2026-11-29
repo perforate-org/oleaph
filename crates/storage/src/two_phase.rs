@@ -706,10 +706,13 @@ mod proofs {
 
     /// Decoding an outline never panics, and a decoded outline encodes
     /// back to exactly the bytes it was read from.
+    ///
+    /// The bytes hold one part: more run the solver out of memory, and
+    /// proptest covers outlines of several.
     #[kani::proof]
-    #[kani::unwind(70)]
+    #[kani::unwind(42)]
     fn outlines_decode_totally_and_roundtrip() {
-        let buf: [u8; 68] = kani::any();
+        let buf: [u8; 40] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
         if let Ok(decoded) = Outline::decode(&mut reader) {
