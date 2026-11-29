@@ -24,6 +24,10 @@
 //! With the `ic` feature, the [`ic`] module checks the canister
 //! signatures that Internet Identity signs those delegations with.
 //!
+//! The [`merkle`] module holds the ordered Merkle tree a Byzantine fault
+//! tolerant shard names its state by, and the witnesses that prove what
+//! a range of its keys holds.
+//!
 //! ```
 //! use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 //!
@@ -41,6 +45,7 @@ mod der;
 #[cfg(feature = "ic")]
 pub mod ic;
 mod key;
+pub mod merkle;
 mod principal;
 mod secret;
 

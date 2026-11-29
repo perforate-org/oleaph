@@ -20,6 +20,7 @@ ic = ["dep:bls12_381", "dep:sha2-bls"]
 bls12_381 = { workspace = true, optional = true }
 blake3.workspace = true
 ed25519-dalek.workspace = true
+oleaph-codec.workspace = true
 k256.workspace = true
 p256.workspace = true
 sha2.workspace = true
@@ -28,10 +29,15 @@ sha2-bls = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
 proptest.workspace = true
+
+[[bench]]
+name = "merkle"
+harness = false
 
 [lints]
 workspace = true
