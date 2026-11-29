@@ -12,6 +12,8 @@
 //! [`StateCertificate`]: one of them at least is honest, and the shard's
 //! state at that height has that root. The certificate is as fresh as the
 //! oldest attestation in it, since that one may be the honest one's.
+//!
+//! `specs/attest/attest.qnt` models this, faulty members included.
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
