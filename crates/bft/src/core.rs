@@ -4,6 +4,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 use std::{cmp, mem};
 
 use oleaph_consensus::{NodeId, Peer};
@@ -18,8 +19,16 @@ use crate::step::Recovered;
 use crate::step::{Effects, Record, Safety, Step, Timer, To};
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::{BlockId, Certificate, Justify, Vote};
+
+/// How far past its own clock a replica lets the time of a block it votes
+/// for run.
+///
+/// Clocks of honest nodes differ by less. A faulty leader can
+/// date its block no later than this ahead, and the ledger's clock, which
+/// never runs back, shrugs off one dated early.
+pub const DRIFT: Duration = Duration::from_secs(2);
 
 /// Who a replica is and whom it decides with.
 #[derive(Debug)]
@@ -143,6 +152,8 @@ pub struct Core {
     /// Those it showed how its epochs succeeded, since its view began or
     /// its timer last fired: once in that time each.
     handed: BTreeSet<NodeId>,
+    /// The latest time its node's clock told it.
+    now: Time,
     /// Blocks the event in hand taught it, to write down.
     learned: Vec<Block>,
     /// What the event in hand asks of the driver.
@@ -195,6 +206,7 @@ impl Core {
             shared: None,
             ending: None,
             handed: BTreeSet::new(),
+            now: Time::ZERO,
             learned: Vec::new(),
             effects: Effects::default(),
         };
@@ -489,6 +501,13 @@ impl Core {
         }
         self.admits(change)
             .and_then(|()| Err(Rejection::Ended(self.epoch())))
+    }
+
+    /// Learns that its node's clock reads `now`: it dates the blocks it
+    /// proposes so, and votes for none dated more than [`DRIFT`] later.
+    /// A clock that runs back changes nothing.
+    pub fn tick(&mut self, now: Time) {
+        self.now = self.now.max(now);
     }
 
     /// Handles `event`.
@@ -929,7 +948,7 @@ impl Core {
         // which its lock now is.
         let timeout = self.entered.clone();
         self.proposed = view;
-        let block = Block::new(view, self.lock.clone(), commands);
+        let block = Block::new(view, self.lock.clone(), self.now, commands);
         let proposal = Proposal::sign(
             &self.config.key,
             self.config.domain,
@@ -998,8 +1017,9 @@ impl Core {
             self.timed_out(certificate);
         }
         let (view, id, extends) = (block.view(), block.id(), block.justify().view());
+        let time = block.time();
         self.store(block);
-        self.check_vote(view, extends)?;
+        self.check_vote(view, extends, time)?;
         self.voted = view;
         let vote = Vote::sign(&self.config.key, self.config.domain, self.node(), view, id);
         let counted = match view
@@ -1019,9 +1039,10 @@ impl Core {
     }
 
     /// Whether this replica may vote for a valid proposal in `view` that
-    /// extends a certificate from `extends`: in its own view, once, and
-    /// not against its lock.
-    fn check_vote(&self, view: View, extends: View) -> Result<(), Rejection> {
+    /// extends a certificate from `extends` and is dated `time`: in its
+    /// own view, once, not against its lock, and not dated more than
+    /// [`DRIFT`] past its clock.
+    fn check_vote(&self, view: View, extends: View, time: Time) -> Result<(), Rejection> {
         if self.ending.is_some() {
             return Err(Rejection::Ended(self.epoch()));
         }
@@ -1033,6 +1054,9 @@ impl Core {
         }
         if extends < self.lock.view() {
             return Err(Rejection::Unsafe(extends, self.lock.view()));
+        }
+        if time > self.now.after(DRIFT) {
+            return Err(Rejection::Early(time, self.now));
         }
         Ok(())
     }

@@ -1,7 +1,9 @@
 //! Views, the numbered turns of the protocol, each with its own leader;
-//! and epochs, the turns of a shard's committees.
+//! epochs, the turns of a shard's committees; and the time clocks tell,
+//! by which blocks are dated.
 
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A turn of the protocol. Each view has one leader, who may propose one
 /// block in it; every replica votes at most once in a view, and moves to
@@ -84,9 +86,75 @@ impl fmt::Display for Epoch {
     }
 }
 
+/// A moment, in nanoseconds since the Unix epoch, as clocks tell it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Time(u64);
+
+impl Time {
+    /// The Unix epoch: the time of the genesis block.
+    pub const ZERO: Self = Self(0);
+
+    /// `nanos` nanoseconds after the Unix epoch.
+    #[must_use]
+    pub const fn new(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// The time `system` tells, or the epoch for one before it; one
+    /// beyond the year 2554 counts as the last there is.
+    #[must_use]
+    pub fn of(system: SystemTime) -> Self {
+        let since = system.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    /// The nanoseconds since the Unix epoch.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The time `after` later, or the last there is.
+    #[must_use]
+    pub fn after(self, after: Duration) -> Self {
+        let nanos = u64::try_from(after.as_nanos()).unwrap_or(u64::MAX);
+        Self(self.0.saturating_add(nanos))
+    }
+}
+
+impl fmt::Display for Time {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ns after the epoch", self.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::View;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::{Time, View};
+
+    #[test]
+    fn time_counts_nanoseconds_from_the_epoch_and_saturates() {
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            Time::of(UNIX_EPOCH + second),
+            Time::new(1_000_000_000),
+            "of"
+        );
+        assert_eq!(
+            Time::of(UNIX_EPOCH - second),
+            Time::ZERO,
+            "before the epoch"
+        );
+        assert_eq!(Time::new(5).after(second).get(), 1_000_000_005, "after");
+        assert_eq!(
+            Time::new(u64::MAX - 1).after(second),
+            Time::new(u64::MAX),
+            "the last"
+        );
+        assert_eq!(Time::new(5).to_string(), "5 ns after the epoch", "display");
+    }
 
     #[test]
     fn views_count_up_to_the_last() {

@@ -365,7 +365,7 @@ impl Sim {
     /// commands.
     fn twin(&self, node: usize, proposal: &Proposal) -> Message {
         let block = proposal.block();
-        let evil = Block::new(
+        let evil = Block::untimed(
             block.view(),
             block.justify().clone(),
             vec![format!("evil {}", block.view()).into_bytes()],
@@ -430,7 +430,7 @@ impl Sim {
             })
             .collect();
         let certificate = Certificate::new(view, proposal.block().id(), signatures);
-        let block = Block::new(
+        let block = Block::untimed(
             next,
             Justify::Certified(certificate),
             vec![b"forged".to_vec()],

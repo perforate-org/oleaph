@@ -9,11 +9,10 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Signature, SigningKey};
 
-use crate::checkpoint::Height;
 use crate::committee::{ChangeCertificate, Committee, Domain};
 use crate::rejection::Rejection;
 use crate::timeout::TimeoutCertificate;
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{
     put_commands, put_node, put_signature, put_view, read_commands, read_node, read_signature,
@@ -43,22 +42,38 @@ const PROPOSAL: &[u8] = b"oleaph-bft proposal";
 pub struct Block {
     view: View,
     justify: Justify,
+    time: Time,
     commands: Vec<Vec<u8>>,
     id: BlockId,
 }
 
 impl Block {
     /// The block of `commands` in `view`, extending the block `justify`
-    /// certifies.
+    /// certifies, proposed at `time` by its leader's clock.
     #[must_use]
-    pub fn new(view: View, justify: Justify, commands: Vec<Vec<u8>>) -> Self {
-        let id = id(view, &justify, &commands);
+    pub fn new(view: View, justify: Justify, time: Time, commands: Vec<Vec<u8>>) -> Self {
+        let id = id(view, &justify, time, &commands);
         Self {
             view,
             justify,
+            time,
             commands,
             id,
         }
+    }
+
+    /// The block of `commands` in `view`, at the start of time.
+    #[cfg(test)]
+    pub(crate) fn untimed(view: View, justify: Justify, commands: Vec<Vec<u8>>) -> Self {
+        Self::new(view, justify, Time::ZERO, commands)
+    }
+
+    /// When its leader proposed it, by the leader's clock: no later than
+    /// [`DRIFT`](crate::DRIFT) past the clock of any correct replica that
+    /// voted for it, but maybe earlier than its parent.
+    #[must_use]
+    pub const fn time(&self) -> Time {
+        self.time
     }
 
     /// Its id.
@@ -94,13 +109,15 @@ impl Block {
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_view(out, self.view)?;
         self.justify.encode(out)?;
+        out.write_all(&self.time.get().to_le_bytes())?;
         put_commands(out, &self.commands)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let view = read_view(reader)?;
         let justify = Justify::decode(reader)?;
-        Ok(Self::new(view, justify, read_commands(reader)?))
+        let time = Time::new(reader.read()?);
+        Ok(Self::new(view, justify, time, read_commands(reader)?))
     }
 }
 
@@ -224,7 +241,7 @@ impl IngressId {
 }
 
 /// A command for the shard, as a client submits it: the shard's command
-/// with a nonce and the height past which it may no longer apply.
+/// with a nonce and the time past which it may no longer apply.
 ///
 /// A client may hand the same ingress to several replicas, since it
 /// cannot tell which of them lie, and a faulty leader may propose one that
@@ -235,15 +252,15 @@ impl IngressId {
 /// are, to the end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ingress {
-    expiry: Height,
+    expiry: Time,
     nonce: Nonce,
     command: Vec<u8>,
 }
 
 impl Ingress {
-    /// `command`, which may apply in no block past `expiry`.
+    /// `command`, which may apply in no block whose time is past `expiry`.
     #[must_use]
-    pub const fn new(expiry: Height, nonce: Nonce, command: Vec<u8>) -> Self {
+    pub const fn new(expiry: Time, nonce: Nonce, command: Vec<u8>) -> Self {
         Self {
             expiry,
             nonce,
@@ -251,9 +268,9 @@ impl Ingress {
         }
     }
 
-    /// The last height at which it may apply.
+    /// The last block time at which it may apply.
     #[must_use]
-    pub const fn expiry(&self) -> Height {
+    pub const fn expiry(&self) -> Time {
         self.expiry
     }
 
@@ -287,7 +304,7 @@ impl Ingress {
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let expiry = Height::new(reader.read()?);
+        let expiry = Time::new(reader.read()?);
         let nonce = Nonce(reader.read()?);
         Ok(Self::new(expiry, nonce, reader.rest().to_vec()))
     }
@@ -297,12 +314,13 @@ impl Ingress {
 /// that no two blocks share an encoding. The certificate counts by its
 /// view and block alone, since every certificate of one view certifies the
 /// same block.
-fn id(view: View, justify: &Justify, commands: &[Vec<u8>]) -> BlockId {
+fn id(view: View, justify: &Justify, time: Time, commands: &[Vec<u8>]) -> BlockId {
     let mut hasher = blake3::Hasher::new_derive_key(ID_CONTEXT);
     let _header = hasher
         .update(&view.get().to_le_bytes())
         .update(&justify.view().get().to_le_bytes())
         .update(justify.block().as_bytes())
+        .update(&time.get().to_le_bytes())
         .update(&len(commands.len()).to_le_bytes());
     for command in commands {
         let _command = hasher
@@ -456,8 +474,8 @@ mod orders {
     use oleaph_codec::Reader;
 
     use super::{Ingress, Nonce, Order};
-    use crate::checkpoint::Height;
     use crate::fixture::change_to;
+    use crate::view::Time;
 
     #[test]
     fn fresh_nonces_differ() {
@@ -467,18 +485,18 @@ mod orders {
 
     #[test]
     fn every_field_counts_in_the_id() {
-        let ingress = Ingress::new(Height::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        let ingress = Ingress::new(Time::new(5), Nonce::new([1; 16]), b"put".to_vec());
         let others = [
-            Ingress::new(Height::new(6), Nonce::new([1; 16]), b"put".to_vec()),
-            Ingress::new(Height::new(5), Nonce::new([2; 16]), b"put".to_vec()),
-            Ingress::new(Height::new(5), Nonce::new([1; 16]), b"pot".to_vec()),
+            Ingress::new(Time::new(6), Nonce::new([1; 16]), b"put".to_vec()),
+            Ingress::new(Time::new(5), Nonce::new([2; 16]), b"put".to_vec()),
+            Ingress::new(Time::new(5), Nonce::new([1; 16]), b"pot".to_vec()),
         ];
         for other in others {
             assert_ne!(ingress.id(), other.id(), "{other:?}");
         }
-        let again = Ingress::new(Height::new(5), Nonce::new([1; 16]), b"put".to_vec());
+        let again = Ingress::new(Time::new(5), Nonce::new([1; 16]), b"put".to_vec());
         assert_eq!(ingress.id(), again.id(), "the same");
-        assert_eq!(ingress.expiry(), Height::new(5), "expiry");
+        assert_eq!(ingress.expiry(), Time::new(5), "expiry");
         assert_eq!(ingress.command(), b"put", "command");
     }
 
@@ -489,7 +507,7 @@ mod orders {
             nonce in any::<[u8; 16]>(),
             command in proptest::collection::vec(any::<u8>(), 0..32),
         ) {
-            let ingress = Ingress::new(Height::new(expiry), Nonce::new(nonce), command);
+            let ingress = Ingress::new(Time::new(expiry), Nonce::new(nonce), command);
             let mut out = Vec::new();
             ingress.encode(&mut out);
             let mut reader = Reader::new(&out);
@@ -524,7 +542,7 @@ mod orders {
             nonce in any::<[u8; 16]>(),
             bytes in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
-            let ingress = Ingress::new(Height::new(expiry), Nonce::new(nonce), bytes);
+            let ingress = Ingress::new(Time::new(expiry), Nonce::new(nonce), bytes);
             let order = Order::Command(ingress);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
@@ -545,6 +563,7 @@ mod tests {
     use crate::committee::Domain;
     use crate::rejection::Rejection;
     use crate::timeout::TimeoutCertificate;
+    use crate::view::Time;
     use crate::view::View;
     use crate::vote::{BlockId, Certificate, Justify};
 
@@ -559,25 +578,31 @@ mod tests {
     #[test]
     fn every_field_counts_in_the_id() {
         let commands = vec![b"ab".to_vec(), b"c".to_vec()];
-        let block = Block::new(View::new(5), certified(4, 1), commands.clone());
-        let same = Block::new(View::new(5), certified(4, 1), commands.clone());
+        let block = Block::untimed(View::new(5), certified(4, 1), commands.clone());
+        let same = Block::untimed(View::new(5), certified(4, 1), commands.clone());
         assert_eq!(block.id(), same.id(), "deterministic");
         let others = [
-            Block::new(View::new(6), certified(4, 1), commands.clone()),
-            Block::new(View::new(5), certified(3, 1), commands.clone()),
-            Block::new(View::new(5), certified(4, 2), commands.clone()),
-            Block::new(
+            Block::untimed(View::new(6), certified(4, 1), commands.clone()),
+            Block::untimed(View::new(5), certified(3, 1), commands.clone()),
+            Block::untimed(View::new(5), certified(4, 2), commands.clone()),
+            Block::untimed(
                 View::new(5),
                 certified(4, 1),
                 vec![b"a".to_vec(), b"bc".to_vec()],
             ),
-            Block::new(View::new(5), certified(4, 1), vec![b"abc".to_vec()]),
-            Block::new(View::new(5), certified(4, 1), Vec::new()),
+            Block::untimed(View::new(5), certified(4, 1), vec![b"abc".to_vec()]),
+            Block::untimed(View::new(5), certified(4, 1), Vec::new()),
+            Block::new(
+                View::new(5),
+                certified(4, 1),
+                Time::new(1),
+                commands.clone(),
+            ),
         ];
         for other in others {
             assert_ne!(block.id(), other.id(), "{other:?}");
         }
-        let empty_last = Block::new(
+        let empty_last = Block::untimed(
             View::new(5),
             certified(4, 1),
             vec![b"a".to_vec(), Vec::new()],
@@ -585,12 +610,13 @@ mod tests {
         for length in [0_u64, 1] {
             let mut padded = b"a".to_vec();
             padded.extend_from_slice(&length.to_le_bytes());
-            let one = Block::new(View::new(5), certified(4, 1), vec![padded]);
+            let one = Block::untimed(View::new(5), certified(4, 1), vec![padded]);
             assert_ne!(empty_last.id(), one.id(), "lengths count: {length}");
         }
         assert_ne!(block.id(), BlockId::GENESIS, "not genesis");
         assert_eq!(block.parent(), BlockId::new([1; 32]), "parent");
         assert_eq!(block.commands(), commands, "commands");
+        assert_eq!(block.time(), Time::ZERO, "untimed");
         assert_eq!(block.id().to_string().len(), 8, "short display");
         assert_eq!(BlockId::new([0xab; 32]).to_string(), "abababab", "hex");
     }
@@ -598,7 +624,7 @@ mod tests {
     #[test]
     fn a_proposal_checks_what_it_carries() {
         let leader = committee().leader(View::new(5)).unwrap();
-        let block = Block::new(View::new(5), Justify::Genesis, Vec::new());
+        let block = Block::untimed(View::new(5), Justify::Genesis, Vec::new());
         let short = TimeoutCertificate::new(View::new(4), BTreeMap::new(), Justify::Genesis);
         let proposal = Proposal::sign(
             &key(leader.get()),
@@ -613,7 +639,7 @@ mod tests {
             Err(Rejection::Short { have: 0, need: 3 }),
             "timeout"
         );
-        let bad_justify = Block::new(View::new(5), certified(4, 1), Vec::new());
+        let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
         let second = Proposal::sign(&key(leader.get()), DOMAIN, leader, bad_justify, None);
         assert_eq!(
             second.verify(&committee(), DOMAIN),
@@ -627,7 +653,7 @@ mod tests {
             "skips views"
         );
         let first = committee().leader(View::new(1)).unwrap();
-        let valid = Block::new(View::new(1), Justify::Genesis, Vec::new());
+        let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
         let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone(), None);
         assert_eq!(fourth.verify(&committee(), DOMAIN), Ok(()), "valid");
         assert_eq!(fourth.timeout(), None, "no timeout");
@@ -646,7 +672,7 @@ mod tests {
     #[test]
     fn a_decided_block_leaves_its_view_and_those_before_behind() {
         let block = |view, command: &[u8]| {
-            Block::new(View::new(view), Justify::Genesis, vec![command.to_vec()])
+            Block::untimed(View::new(view), Justify::Genesis, vec![command.to_vec()])
         };
         let earlier = block(1, b"a");
         let through = block(2, b"b");

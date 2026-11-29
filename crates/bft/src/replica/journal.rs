@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn records_round_trip_and_damage_is_refused() {
-        let block = Block::new(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
+        let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
         let records = [
             Record::Block(block.clone()),
             Record::Safety(Safety::new(View::new(4), View::new(2), Justify::Genesis)),
@@ -262,8 +262,8 @@ mod tests {
 
     #[test]
     fn the_decided_chain_runs_from_genesis() {
-        let first = Block::new(View::new(1), Justify::Genesis, Vec::new());
-        let orphan = Block::new(View::new(2), Justify::Genesis, vec![b"o".to_vec()]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
+        let orphan = Block::untimed(View::new(2), Justify::Genesis, vec![b"o".to_vec()]);
         let mut recovered = Recovered::default();
         assert!(recovered.decided().is_empty(), "nothing yet");
         recovered.note(Record::Block(first.clone()));
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn a_new_epoch_forgets_all_but_the_state_it_starts_from() {
-        let block = Block::new(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
+        let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
         let snapshot = Snapshot::take(
             Height::new(1),
             (block.id(), block.view()),
@@ -301,7 +301,7 @@ mod tests {
             "the state it starts from"
         );
         assert!(recovered.decided().is_empty(), "nothing decided in it");
-        let later = Block::new(View::new(1), Justify::Genesis, vec![b"y".to_vec()]);
+        let later = Block::untimed(View::new(1), Justify::Genesis, vec![b"y".to_vec()]);
         recovered.note(Record::Block(later.clone()));
         recovered.note(Record::Committed(later.id(), later.view()));
         recovered.note(epoch);
@@ -326,9 +326,9 @@ mod tests {
         // Nearly every batch starts a segment of its own.
         let mut options = Options::default();
         options.segment_size = 100;
-        let first = Block::new(View::new(1), Justify::Genesis, vec![b"a".to_vec()]);
-        let second = Block::new(View::new(2), Justify::Genesis, Vec::new());
-        let later = Block::new(View::new(3), Justify::Genesis, vec![b"b".to_vec()]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![b"a".to_vec()]);
+        let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
+        let later = Block::untimed(View::new(3), Justify::Genesis, vec![b"b".to_vec()]);
         let mut state = ShardState::default();
         let _applied = state.apply(
             Version::new(1),

@@ -29,6 +29,7 @@ if runs run; then
   mutants=(
     "no lock rule|s/    b\.justify >= s\.lock\.view,/    true,/"
     "votes twice in a view|s/    s\.voted < b\.view,/    true,/"
+    "votes for a block from the future|s/    b\.time <= s\.clock \+ Drift,/    true,/"
     "quorum of 2f|s/Quorum: int = Replicas\.size\(\) - F/Quorum: int = Replicas.size() - F - 1/"
     "one-chain commit|s/\.union\(Set\(child\.parent\)\)/.union(Set(child.parent, q.block))/"
     "crash forgets the vote|s/      entered: NoTC,\n    \}\n    \/\/ It may/      entered: NoTC,\n      voted: 0,\n    }\n    \/\/ It may/"

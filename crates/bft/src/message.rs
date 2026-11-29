@@ -230,6 +230,7 @@ mod tests {
     use crate::block::{Block, Proposal};
     use crate::checkpoint::{Checkpoint, Height, Manifest, Part, Share, StateRoot};
     use crate::timeout::{Timeout, TimeoutCertificate};
+    use crate::view::Time;
     use crate::view::View;
     use crate::vote::{BlockId, Certificate, Justify, Vote};
 
@@ -281,9 +282,12 @@ mod tests {
         (
             any::<u64>(),
             justify(),
+            any::<u64>(),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..12), 0..4),
         )
-            .prop_map(|(view, justify, commands)| Block::new(View::new(view), justify, commands))
+            .prop_map(|(view, justify, time, commands)| {
+                Block::new(View::new(view), justify, Time::new(time), commands)
+            })
     }
 
     /// Handoffs of up to two epochs, with or without a newest checkpoint.

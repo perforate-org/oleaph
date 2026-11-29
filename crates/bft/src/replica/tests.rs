@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::task::noop_waker_ref;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
@@ -23,7 +23,7 @@ use crate::fixture::{self, DOMAIN, change_to, committee, key};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
-use crate::view::View;
+use crate::view::{Time, View};
 
 /// Messages in flight, as (from, to, message).
 type Wire = Arc<Mutex<VecDeque<(NodeId, NodeId, Message)>>>;
@@ -123,7 +123,7 @@ impl Cluster {
     fn run<T>(&self, future: impl Future<Output = T>) -> T {
         let mut future = pin!(future);
         let mut context = Context::from_waker(noop_waker_ref());
-        for _ in 0..1000 {
+        for _ in 0..100 {
             if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
                 return value;
             }
@@ -164,6 +164,23 @@ impl Cluster {
 
 fn put(key: &str, value: &str) -> Command {
     Command::Kv(WriteBatch::new().put(key, value))
+}
+
+#[test]
+fn a_host_tells_the_time_by_the_system_clock() {
+    let host = Loopback {
+        node: NodeId::new(1),
+        wire: Wire::default(),
+        wakes: Arc::default(),
+        met: Arc::default(),
+    };
+    let before = Time::of(SystemTime::now());
+    let now = host.now();
+    assert!(now >= before, "{now} before {before}");
+    assert!(
+        now <= Time::of(SystemTime::now()),
+        "{now} after the system clock"
+    );
 }
 
 #[test]
