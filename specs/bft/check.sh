@@ -38,7 +38,7 @@ if runs run; then
     "skip carries no certificate|s/leadIn\(r, observe\(replicas\.get\(r\), tc\.high\), now\)/(replicas.get(r), now)/"
     "decides past the change|s/chain\.filter\(b => Changes\.forall\(c => not\(blocks\.get\(b\)\.ancestors\.contains\(c\)\)\)\)/chain/"
     "votes after the end|s/    not\(ended\(s\)\),\n    b\.view == s\.view,/    b.view == s.view,/"
-    "proposes after the end|s/    not\(ended\(s\)\),\n    LeadersOf/    LeadersOf/"
+    "proposes after the end|s/    not\(ended\(s\)\),\n    LeaderOf/    LeaderOf/"
     "votes for any proposer|s/      leaderOf\(r, b\.view\) == b\.proposer,/      true,/"
     "hands on before the end|s/      ended\(theirs\),\n//"
   )

@@ -43,24 +43,28 @@ module bft {
   const MaxView: int
   /// How many blocks a faulty leader can propose in one of its views.
   const Slots: int
-  /// The leader of each view, `1..MaxView`, as each replica draws it. The
-  /// code draws it from a hash of the view, among the members that the
-  /// record of turns its decided blocks keep has not left out
-  /// (`core::schedule`): replicas that decided alike draw alike, but one
-  /// that lags may draw another leader for a while. Any fixed schedules
-  /// are among those the code can draw, and every replica draws the
-  /// leader of view 1 alike: the record looks only at turns `LAG` views
-  /// back.
-  const LeadersOf: str -> (int -> str)
+  /// The leader of each view, `1..MaxView`, as the replicas that keep up
+  /// draw it. The code draws it from a hash of the view, among the
+  /// members that the record of turns its decided blocks keep has not
+  /// left out (`core::schedule`): replicas that decided alike draw alike,
+  /// but one that lags may draw other leaders for a while. Any fixed
+  /// schedules are among those the code can draw.
+  const LeaderOf: int -> str
+  /// The replicas that lag, and draw by `LaggingLeaderOf` instead.
+  const Lagging: Set[str]
+  /// The leader of each view as the lagging replicas draw it. They draw
+  /// the leader of view 1 as the others do: the record looks only at
+  /// turns `LAG` views back.
+  const LaggingLeaderOf: int -> str
   /// The blocks that hold a change the committee admits.
   const Changes: Set[int]
 
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
   /// The leader of view `v`, as `r` draws it.
-  pure def leaderOf(r: str, v: int): str = LeadersOf.get(r).get(v)
-  /// The leader of view 1, which every replica draws alike: as any of
-  /// them draws it.
-  pure val First: str = Replicas.fold("", (_, r) => leaderOf(r, 1))
+  pure def leaderOf(r: str, v: int): str =
+    if (Lagging.contains(r)) LaggingLeaderOf.get(v) else LeaderOf.get(v)
+  /// The leader of view 1, which every replica draws alike.
+  pure val First: str = LeaderOf.get(1)
   /// `f`: the most with `3f + 1 <= n`, as `committee::faults`.
   pure val F: int = (Replicas.size() - 1) / 3
   /// `n - f`, as `committee::quorum`.
@@ -269,7 +273,7 @@ module bft {
   def leads(r: str, s: Replica): bool = and {
     // An ended epoch proposes nothing (`Core::propose`).
     not(ended(s)),
-    LeadersOf.get(r).keys().contains(s.view),
+    LeaderOf.keys().contains(s.view),
     leaderOf(r, s.view) == r,
     s.proposed < s.view,
   }
@@ -728,13 +732,10 @@ module bft {
 /// leader against the code, so a change to the schedule fails it.
 module schedule {
   pure val Leaders: int -> str = Map(1 -> "n2", 2 -> "n4", 3 -> "n2", 4 -> "n4", 5 -> "n2", 6 -> "n2", 7 -> "n1", 8 -> "n4", 9 -> "n2", 10 -> "n2", 11 -> "n1", 12 -> "n4", 13 -> "n3", 14 -> "n4", 15 -> "n1", 16 -> "n3")
-  /// Every replica draws `Leaders`: none missed a turn on record.
-  pure val Everyone: str -> (int -> str) = Set("n1", "n2", "n3", "n4").mapBy(_ => Leaders)
-  /// n1 lags: its record of turns differs from the others', and it draws
-  /// itself to lead view 3, which n2 leads for them, and n3 to lead view
-  /// 4, which n4 leads for them.
-  pure val Lagging: str -> (int -> str) =
-    Everyone.set("n1", Leaders.set(3, "n1").set(4, "n3"))
+  /// The leaders a replica that lags draws: its record of turns differs
+  /// from the others', and it draws n1 to lead view 3, which n2 leads for
+  /// them, and n3 to lead view 4, which n4 leads for them.
+  pure val Lags: int -> str = Leaders.set(3, "n1").set(4, "n3")
 }
 
 /// Four replicas, one of them faulty: n4, which leads views 2 and 4.
@@ -745,7 +746,9 @@ module n4f1 {
     Faulty = Set("n4"),
     MaxView = 5,
     Slots = 2,
-    LeadersOf = Everyone,
+    LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     // The faulty n4's first block of view 2 holds a change: anyone can pass
     // one on.
     Changes = Set(4),
@@ -914,13 +917,15 @@ module n4f1c0 {
     Faulty = Set("n4"),
     MaxView = 5,
     Slots = 2,
-    LeadersOf = Everyone,
+    LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
 }
 
 /// `n4f1` without the change, in which n1 draws other leaders than the
-/// others (`Lagging`), as a replica that lags behind their record of
+/// others (`Lags`), as a replica that lags behind their record of
 /// turns does: two correct replicas lead view 3, and n1 refuses the
 /// faulty n4's blocks of view 4. That costs votes, never safety.
 module n4f1lag {
@@ -930,7 +935,9 @@ module n4f1lag {
     Faulty = Set("n4"),
     MaxView = 5,
     Slots = 2,
-    LeadersOf = Lagging,
+    LeaderOf = Leaders,
+    Lagging = Set("n1"),
+    LaggingLeaderOf = Lags,
     Changes = Set(),
   ).*
 
@@ -971,7 +978,9 @@ module n4f0 {
     Faulty = Set(),
     MaxView = 5,
     Slots = 1,
-    LeadersOf = Everyone,
+    LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
 
@@ -1089,7 +1098,9 @@ module n4f2 {
     Faulty = Set("n3", "n4"),
     MaxView = 4,
     Slots = 2,
-    LeadersOf = Set("n1", "n2", "n3", "n4").mapBy(_ => Map(1 -> "n1", 2 -> "n4", 3 -> "n3", 4 -> "n2")),
+    LeaderOf = Map(1 -> "n1", 2 -> "n4", 3 -> "n3", 4 -> "n2"),
+    Lagging = Set(),
+    LaggingLeaderOf = Map(1 -> "n1", 2 -> "n4", 3 -> "n3", 4 -> "n2"),
     Changes = Set(),
   ).*
 
