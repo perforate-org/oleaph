@@ -13,6 +13,8 @@
 
 use sha2::{Digest as _, Sha256};
 
+#[cfg(feature = "ic")]
+use crate::ic::{CanisterKey, Rejection, RootKey};
 use crate::{Principal, Signature, SigningKey, VerifyingKey};
 
 /// What a delegation's signature covers before its hash.
@@ -102,8 +104,101 @@ impl SignedDelegation {
 /// delegation lets speak.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chain {
-    root: VerifyingKey,
+    root: Root,
     delegations: Vec<SignedDelegation>,
+}
+
+/// Whose key a [`Chain`] starts at: the caller's principal is the one
+/// this key authenticates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Root {
+    /// A key that signs as an [`Algorithm`](crate::Algorithm) does.
+    Key(VerifyingKey),
+    /// A canister's key, as Internet Identity names its users by, with
+    /// the canister's signature on the first delegation.
+    #[cfg(feature = "ic")]
+    Canister(CanisterRoot),
+}
+
+/// A canister's key and the first delegation from it, which the canister
+/// signs with a canister signature.
+#[cfg(feature = "ic")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanisterRoot {
+    key: CanisterKey,
+    delegation: Delegation,
+    signature: Vec<u8>,
+}
+
+#[cfg(feature = "ic")]
+impl CanisterRoot {
+    /// `delegation` from `key`, with the canister's `signature` over it,
+    /// as Internet Identity's `get_delegation` gives them; [`Chain`]
+    /// checks the signature.
+    #[must_use]
+    pub const fn new(key: CanisterKey, delegation: Delegation, signature: Vec<u8>) -> Self {
+        Self {
+            key,
+            delegation,
+            signature,
+        }
+    }
+
+    /// The canister's key.
+    #[must_use]
+    pub const fn key(&self) -> &CanisterKey {
+        &self.key
+    }
+
+    /// The first delegation.
+    #[must_use]
+    pub const fn delegation(&self) -> &Delegation {
+        &self.delegation
+    }
+
+    /// The canister's signature over it.
+    #[must_use]
+    pub fn signature(&self) -> &[u8] {
+        &self.signature
+    }
+}
+
+/// What a node trusts to check chains with: the Internet Computer's root
+/// key, for chains that start at a canister's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Trust {
+    #[cfg(feature = "ic")]
+    internet_computer: Option<RootKey>,
+}
+
+impl Trust {
+    /// No more than the keys themselves: a chain that starts at a
+    /// canister's key does not check out.
+    #[must_use]
+    pub const fn keys_only() -> Self {
+        Self {
+            #[cfg(feature = "ic")]
+            internet_computer: None,
+        }
+    }
+
+    /// The same, and the Internet Computer whose root key is `root`.
+    #[cfg(feature = "ic")]
+    #[must_use]
+    pub const fn internet_computer(root: RootKey) -> Self {
+        Self {
+            internet_computer: Some(root),
+        }
+    }
+
+    /// The Internet Computer's root key, if it is trusted.
+    #[cfg(feature = "ic")]
+    #[must_use]
+    pub const fn root_key(&self) -> Option<&RootKey> {
+        self.internet_computer.as_ref()
+    }
 }
 
 /// Why a [`Chain`] lets no key speak for its caller.
@@ -120,6 +215,15 @@ pub enum Broken {
     /// The delegation at this place, from 0, has ended.
     #[error("delegation {0} has ended")]
     Expired(usize),
+    /// The chain starts at a canister's key, and the node does not trust
+    /// the Internet Computer.
+    #[cfg(feature = "ic")]
+    #[error("the chain starts at a canister, and no Internet Computer is trusted")]
+    Untrusted,
+    /// The canister's signature on the first delegation does not verify.
+    #[cfg(feature = "ic")]
+    #[error("the canister's signature does not verify: {0}")]
+    Canister(Rejection),
 }
 
 impl Chain {
@@ -129,25 +233,36 @@ impl Chain {
     /// The caller `root`, speaking itself.
     #[must_use]
     pub const fn direct(root: VerifyingKey) -> Self {
-        Self {
-            root,
-            delegations: Vec::new(),
-        }
+        Self::new(root, Vec::new())
     }
 
     /// The caller `root`, speaking through `delegations` in turn.
     #[must_use]
     pub const fn new(root: VerifyingKey, delegations: Vec<SignedDelegation>) -> Self {
+        Self::from_root(Root::Key(root), delegations)
+    }
+
+    /// The caller whose key is a canister's, speaking through the key
+    /// `root` delegates to, then through `delegations` in turn.
+    #[cfg(feature = "ic")]
+    #[must_use]
+    pub const fn from_canister(root: CanisterRoot, delegations: Vec<SignedDelegation>) -> Self {
+        Self::from_root(Root::Canister(root), delegations)
+    }
+
+    /// The caller at `root`, speaking through `delegations` after it.
+    #[must_use]
+    pub const fn from_root(root: Root, delegations: Vec<SignedDelegation>) -> Self {
         Self { root, delegations }
     }
 
-    /// The caller's key.
+    /// Where it starts.
     #[must_use]
-    pub const fn root(&self) -> &VerifyingKey {
+    pub const fn root(&self) -> &Root {
         &self.root
     }
 
-    /// The delegations, from the caller's key on.
+    /// The delegations after the root, from the root's key on.
     #[must_use]
     pub fn delegations(&self) -> &[SignedDelegation] {
         &self.delegations
@@ -156,33 +271,62 @@ impl Chain {
     /// The caller: the principal its key authenticates.
     #[must_use]
     pub fn sender(&self) -> Principal {
-        Principal::of(&self.root)
+        match &self.root {
+            Root::Key(key) => Principal::of(key),
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => Principal::self_authenticating(&root.key.to_der()),
+        }
     }
 
     /// The key that speaks for the caller at `now`, in nanoseconds since
     /// the Unix epoch: the last one the chain names, when each delegation
-    /// is signed by the key before it and none has ended.
+    /// is signed by the key before it, as `trust` checks, and none has
+    /// ended.
     ///
     /// # Errors
     ///
     /// How the chain is [`Broken`].
-    pub fn session(&self, now: u64) -> Result<&VerifyingKey, Broken> {
-        if self.delegations.len() > Self::MAX_DELEGATIONS {
+    #[cfg_attr(
+        not(feature = "ic"),
+        expect(
+            unused_variables,
+            reason = "only a chain from a canister needs the trust, and this build has none"
+        )
+    )]
+    pub fn session(&self, now: u64, trust: &Trust) -> Result<&VerifyingKey, Broken> {
+        let (first, places) = match &self.root {
+            Root::Key(key) => (key, 0_usize..),
+            #[cfg(feature = "ic")]
+            Root::Canister(root) => {
+                let ic = trust.root_key().ok_or(Broken::Untrusted)?;
+                root.key
+                    .verify(&root.delegation.signed(), &root.signature, ic)
+                    .map_err(Broken::Canister)?;
+                (live(&root.delegation, now, 0)?, 1..)
+            }
+        };
+        if places.start.saturating_add(self.delegations.len()) > Self::MAX_DELEGATIONS {
             return Err(Broken::TooLong);
         }
-        self.delegations
-            .iter()
-            .enumerate()
-            .try_fold(&self.root, |delegating, (place, signed)| {
+        places
+            .zip(&self.delegations)
+            .try_fold(first, |delegating, (place, signed)| {
                 let delegation = &signed.delegation;
                 if !delegating.verify(&delegation.signed(), &signed.signature) {
                     return Err(Broken::Signature(place));
                 }
-                if delegation.expiration < now {
-                    return Err(Broken::Expired(place));
-                }
-                Ok(&delegation.key)
+                live(delegation, now, place)
             })
+    }
+}
+
+/// The key `delegation` lets speak, if it has not ended by `now`; it is
+/// the delegation at `place` in its chain.
+const fn live(delegation: &Delegation, now: u64, place: usize) -> Result<&VerifyingKey, Broken> {
+    if delegation.expiration < now {
+        Err(Broken::Expired(place))
+    } else {
+        Ok(&delegation.key)
     }
 }
 
@@ -246,7 +390,7 @@ fn leb128(number: u64) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Chain, Delegation, SignedDelegation, Value, leb128, map_hash};
+    use super::{Broken, Chain, Delegation, SignedDelegation, Trust, Value, leb128, map_hash};
     use crate::key::from_hex;
     use crate::{Algorithm, Principal, SigningKey};
 
@@ -289,28 +433,36 @@ mod tests {
             Principal::of(&root.verifying_key()),
             "the root's"
         );
-        assert_eq!(chain.session(50), Ok(&session.verifying_key()), "the last");
-        assert_eq!(chain.session(51), Err(Broken::Expired(1)), "ended");
         assert_eq!(
-            chain.session(101),
+            chain.session(50, &Trust::keys_only()),
+            Ok(&session.verifying_key()),
+            "the last"
+        );
+        assert_eq!(
+            chain.session(51, &Trust::keys_only()),
+            Err(Broken::Expired(1)),
+            "ended"
+        );
+        assert_eq!(
+            chain.session(101, &Trust::keys_only()),
             Err(Broken::Expired(0)),
             "the first ended"
         );
         let direct = Chain::direct(root.verifying_key());
         assert_eq!(
-            direct.session(u64::MAX),
+            direct.session(u64::MAX, &Trust::keys_only()),
             Ok(&root.verifying_key()),
             "itself"
         );
         let skipped = Chain::new(root.verifying_key(), vec![second.clone()]);
         assert_eq!(
-            skipped.session(0),
+            skipped.session(0, &Trust::keys_only()),
             Err(Broken::Signature(0)),
             "not the root's"
         );
         let reordered = Chain::new(root.verifying_key(), vec![second, first]);
         assert_eq!(
-            reordered.session(0),
+            reordered.session(0, &Trust::keys_only()),
             Err(Broken::Signature(0)),
             "out of order"
         );
@@ -319,7 +471,11 @@ mod tests {
             chain.delegations().first().unwrap().signature().clone(),
         );
         let forged = Chain::new(root.verifying_key(), vec![stretched]);
-        assert_eq!(forged.session(0), Err(Broken::Signature(0)), "a later end");
+        assert_eq!(
+            forged.session(0, &Trust::keys_only()),
+            Err(Broken::Signature(0)),
+            "a later end"
+        );
     }
 
     #[test]
@@ -374,14 +530,123 @@ mod tests {
             Chain::new(root.verifying_key(), vec![link; count])
         };
         assert_eq!(
-            longest(Chain::MAX_DELEGATIONS).session(0),
+            longest(Chain::MAX_DELEGATIONS).session(0, &Trust::keys_only()),
             Ok(&root.verifying_key()),
             "twenty"
         );
         assert_eq!(
-            longest(Chain::MAX_DELEGATIONS.checked_add(1).unwrap()).session(0),
+            longest(Chain::MAX_DELEGATIONS.checked_add(1).unwrap()).session(0, &Trust::keys_only()),
             Err(Broken::TooLong),
             "twenty-one"
         );
+    }
+
+    #[cfg(feature = "ic")]
+    mod canister {
+        use super::key;
+        use crate::delegation::{
+            Broken, CanisterRoot, Chain, Delegation, Root, SignedDelegation, Trust,
+        };
+        use crate::ic::testing::{TestSigner, sign};
+        use crate::ic::{CanisterKey, Rejection};
+        use crate::{Algorithm, Principal};
+
+        fn identity() -> CanisterKey {
+            CanisterKey::new("rdmx6-jaaaa-aaaaa-aaadq-cai".parse().unwrap(), vec![9; 32]).unwrap()
+        }
+
+        #[test]
+        fn a_canister_may_start_a_chain() {
+            let ic = TestSigner::new(31);
+            let trust = Trust::internet_computer(ic.root());
+            let session = key(Algorithm::Ed25519, 4);
+            let later = key(Algorithm::EcdsaP256, 5);
+            let first = Delegation::new(session.verifying_key(), 100);
+            let signature = sign(&identity(), &first.signed(), &ic);
+            let root = CanisterRoot::new(identity(), first.clone(), signature.clone());
+            let chain = Chain::from_canister(root.clone(), Vec::new());
+            assert_eq!(
+                chain.sender(),
+                Principal::self_authenticating(&identity().to_der()),
+                "the canister key's"
+            );
+            assert!(
+                matches!(chain.root(), Root::Canister(found) if *found == root),
+                "root"
+            );
+            assert_eq!(root.key(), &identity(), "key");
+            assert_eq!(root.delegation(), &first, "delegation");
+            assert_eq!(root.signature(), signature, "signature");
+            assert_eq!(
+                chain.session(100, &trust),
+                Ok(&session.verifying_key()),
+                "the session key"
+            );
+            assert_eq!(chain.session(101, &trust), Err(Broken::Expired(0)), "ended");
+            assert_eq!(
+                chain.session(0, &Trust::keys_only()),
+                Err(Broken::Untrusted),
+                "untrusted"
+            );
+            assert_eq!(
+                chain.session(0, &Trust::internet_computer(TestSigner::new(32).root())),
+                Err(Broken::Canister(Rejection::Forged)),
+                "another Internet Computer"
+            );
+
+            let onward =
+                SignedDelegation::sign(&session, Delegation::new(later.verifying_key(), 50));
+            let longer = Chain::from_canister(root.clone(), vec![onward.clone()]);
+            assert_eq!(
+                longer.session(50, &trust),
+                Ok(&later.verifying_key()),
+                "onward"
+            );
+            assert_eq!(
+                longer.session(51, &trust),
+                Err(Broken::Expired(1)),
+                "the second ended"
+            );
+            let skipped =
+                SignedDelegation::sign(&session, Delegation::new(later.verifying_key(), 50));
+            let broken = Chain::from_canister(root, vec![onward, skipped]);
+            assert_eq!(
+                broken.session(0, &trust),
+                Err(Broken::Signature(2)),
+                "counted from the root"
+            );
+
+            let stretched = CanisterRoot::new(
+                identity(),
+                Delegation::new(session.verifying_key(), 1000),
+                signature,
+            );
+            assert_eq!(
+                Chain::from_canister(stretched, Vec::new()).session(0, &trust),
+                Err(Broken::Canister(Rejection::NotSigned)),
+                "a later end"
+            );
+        }
+
+        #[test]
+        fn a_canister_s_delegation_counts_toward_the_limit() {
+            let ic = TestSigner::new(31);
+            let trust = Trust::internet_computer(ic.root());
+            let session = key(Algorithm::Ed25519, 4);
+            let first = Delegation::new(session.verifying_key(), 100);
+            let signature = sign(&identity(), &first.signed(), &ic);
+            let root = CanisterRoot::new(identity(), first, signature);
+            let link =
+                SignedDelegation::sign(&session, Delegation::new(session.verifying_key(), 100));
+            let longest =
+                Chain::from_canister(root.clone(), vec![link.clone(); Chain::MAX_DELEGATIONS - 1]);
+            assert_eq!(
+                longest.session(0, &trust),
+                Ok(&session.verifying_key()),
+                "as long as allowed"
+            );
+            let longer = Chain::from_canister(root, vec![link; Chain::MAX_DELEGATIONS]);
+            assert_eq!(longer.session(0, &trust), Err(Broken::TooLong), "longer");
+        }
     }
 }

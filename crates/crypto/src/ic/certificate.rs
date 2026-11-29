@@ -1,7 +1,11 @@
 //! Certificates: a hash tree whose root a subnet signed, with the root
 //! subnet's delegation to that subnet when it is not the root subnet.
 
+use std::fmt;
+use std::str::FromStr;
+
 use crate::Principal;
+use crate::key::from_hex;
 
 use crate::ic::Rejection;
 use crate::ic::bls::BlsKey;
@@ -56,6 +60,36 @@ impl RootKey {
     #[must_use]
     pub fn to_der(&self) -> Vec<u8> {
         self.key.to_der()
+    }
+}
+
+/// Text that is not a root key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("expected `mainnet` or a BLS12-381 root key's DER in hex")]
+#[non_exhaustive]
+pub struct InvalidRootKey;
+
+impl fmt::Display for RootKey {
+    /// Its DER, in lowercase hex.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.to_der()
+            .iter()
+            .try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl FromStr for RootKey {
+    type Err = InvalidRootKey;
+
+    /// `mainnet`, or the key's DER in hex, as [`Display`](fmt::Display)
+    /// writes it and `dfx ping` shows a local replica's.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "mainnet" {
+            return Ok(Self::mainnet());
+        }
+        from_hex(text)
+            .and_then(|der| Self::from_der(&der))
+            .ok_or(InvalidRootKey)
     }
 }
 
@@ -198,7 +232,7 @@ fn covers(tree: &HashTree<'_>, subnet: &[u8], canister: &Principal) -> Result<bo
 pub(crate) mod tests {
     use crate::Principal;
 
-    use super::{Certificate, RootKey, STATE_ROOT, Signer};
+    use super::{Certificate, InvalidRootKey, RootKey, STATE_ROOT, Signer};
     use crate::ic::Rejection;
     use crate::ic::bls::tests::{MAINNET, TestSigner, decode};
     use crate::ic::cbor::Item;
@@ -302,6 +336,26 @@ pub(crate) mod tests {
             Some(Rejection::Forged),
             "another root"
         );
+    }
+
+    #[test]
+    fn root_keys_read_back_from_text() {
+        let root = RootKey::mainnet();
+        assert_eq!("mainnet".parse(), Ok(root), "by name");
+        assert_eq!(root.to_string().parse(), Ok(root), "as hex");
+        assert_eq!(root.to_string().len(), 266, "133 bytes");
+        assert_eq!(root.to_string().get(..6), Some("308182"), "DER");
+        assert_eq!(
+            "main".parse::<RootKey>(),
+            Err(InvalidRootKey),
+            "another name"
+        );
+        assert_eq!(
+            MAINNET.parse::<RootKey>(),
+            Err(InvalidRootKey),
+            "no DER prefix"
+        );
+        assert_eq!("3g".parse::<RootKey>(), Err(InvalidRootKey), "not hex");
     }
 
     #[test]

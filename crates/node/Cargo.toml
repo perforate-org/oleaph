@@ -21,7 +21,8 @@ oleaph-bft.workspace = true
 oleaph-client.workspace = true
 oleaph-meta.workspace = true
 oleaph-consensus.workspace = true
-oleaph-crypto.workspace = true
+# The `ic-root-key` line reads the Internet Computer's root key.
+oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true

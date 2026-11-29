@@ -168,7 +168,7 @@ fn element(tag: u8, der: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::Principal;
     use sha2::{Digest as _, Sha256};
 
@@ -227,6 +227,16 @@ mod tests {
             ),
             labeled(b"time", HashTree::Leaf(b"\x01")),
         )
+    }
+
+    /// `key`'s canister signature on `payload`, certified by the root
+    /// subnet of `root`.
+    pub(crate) fn sign(key: &CanisterKey, payload: &[u8], root: &TestSigner) -> Vec<u8> {
+        let (seed, message) = signatures(key.seed(), payload);
+        let tree = sig_tree(&seed, &message, b"");
+        let digest = tree.digest();
+        let canister = key.canister();
+        signature(&certificate(&state(&canister, &digest), root, None), &tree)
     }
 
     /// The root subnet's delegation to subnet `s` of `kind`.

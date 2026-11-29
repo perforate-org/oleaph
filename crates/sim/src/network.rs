@@ -162,7 +162,7 @@ impl Network {
     }
 
     /// Whether the link from `from` to `to` is cut.
-    fn is_cut(&self, from: NodeId, to: NodeId) -> bool {
+    pub(crate) fn is_cut(&self, from: NodeId, to: NodeId) -> bool {
         self.shared.lock().cut.contains(&(from, to))
     }
 

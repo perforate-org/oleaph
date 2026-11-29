@@ -7,6 +7,7 @@
 //! namespace <id> <name>
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! writer <principal>
+//! ic-root-key <mainnet or DER in hex>
 //! ```
 //!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
@@ -21,6 +22,13 @@
 //! (`oleaph key` prints the node's own); without one, whoever signs
 //! writes. Every member must read the same writers, as it reads the same
 //! committee, or the members decide the same blocks and apply them apart.
+//!
+//! A charter with an `ic-root-key` line trusts the Internet Computer
+//! whose root key it names (`mainnet`, or a local replica's DER in hex as
+//! `dfx ping` shows it), so that callers who sign in with Internet
+//! Identity write: their delegations start at a canister's key, which
+//! that root key vouches for. Without one, only callers' own keys count.
+//! Every member must read the same line, as it reads the same writers.
 //!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
@@ -38,7 +46,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger, Writers};
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::ic::RootKey;
+use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -56,6 +65,7 @@ pub struct Charter {
     committee: Committee,
     peers: BTreeMap<NodeId, Peer>,
     writers: Writers,
+    trust: Trust,
 }
 
 /// What is wrong with a charter.
@@ -113,6 +123,9 @@ pub enum Problem {
     /// A writer named twice.
     #[error("{0} is a writer already")]
     SameWriter(Principal),
+    /// A second `ic-root-key` line.
+    #[error("a charter names one Internet Computer")]
+    SecondRootKey,
 }
 
 /// A kind of file that names a BFT shard's committee, by the lines it
@@ -131,8 +144,8 @@ impl std::fmt::Display for Form {
         f.write_str(match self {
             Self::Charter => {
                 "`shard <id>`, `namespace <id> <name>`, \
-                 `member <id> <addr> <transport key> <consensus key> <operator>` or \
-                 `writer <principal>`"
+                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `writer <principal>` or `ic-root-key <mainnet or DER in hex>`"
             }
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
@@ -215,6 +228,7 @@ struct Draft {
     namespace: Option<(NamespaceId, NamespaceName)>,
     seats: Seats,
     writers: BTreeSet<Principal>,
+    root_key: Option<RootKey>,
 }
 
 impl Draft {
@@ -239,6 +253,13 @@ impl Draft {
                     Err(Problem::SameWriter(principal))
                 }
             }
+            ["ic-root-key", key] => {
+                let key = key.parse().map_err(|_| Problem::Unreadable)?;
+                match self.root_key.replace(key) {
+                    Some(_) => Err(Problem::SecondRootKey),
+                    None => Ok(()),
+                }
+            }
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -252,12 +273,16 @@ impl Draft {
         } else {
             Writers::Only(self.writers)
         };
+        let trust = self
+            .root_key
+            .map_or_else(Trust::keys_only, Trust::internet_computer);
         Ok(Charter {
             shard,
             namespace: self.namespace,
             committee,
             peers,
             writers,
+            trust,
         })
     }
 }
@@ -306,6 +331,12 @@ impl Charter {
     #[must_use]
     pub const fn writers(&self) -> &Writers {
         &self.writers
+    }
+
+    /// What callers' chains are checked with.
+    #[must_use]
+    pub const fn trust(&self) -> &Trust {
+        &self.trust
     }
 
     /// Seats node `node`, which `secret` signs for, at the shard: in the
@@ -357,11 +388,15 @@ impl Seat<'_> {
             committee,
             peers,
             writers,
+            trust,
         } = self.charter;
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
-        let ledger = Ledger::new(state).writers(writers).replay(&recovered)?;
+        let ledger = Ledger::new(state)
+            .writers(writers)
+            .trust(trust)
+            .replay(&recovered)?;
         let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
         let core = Core::recover(Config::new(self.node, key, committee, domain), recovered);
@@ -375,7 +410,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use oleaph_bft::Writers;
-    use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
+    use oleaph_crypto::ic::RootKey;
+    use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Trust};
     use oleaph_meta::Chartered;
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
@@ -459,6 +495,65 @@ mod tests {
             members,
         );
         assert_eq!(chartered, Some(expected), "the namespace and its committee");
+    }
+
+    #[test]
+    fn a_charter_may_trust_the_internet_computer() {
+        let open = format!("shard 1\n{}", member(1, "a"));
+        assert_eq!(
+            Charter::parse(&open).unwrap().trust(),
+            &Trust::keys_only(),
+            "keys only, without the line"
+        );
+        let mainnet = format!("{open}\nic-root-key mainnet");
+        assert_eq!(
+            Charter::parse(&mainnet).unwrap().trust(),
+            &Trust::internet_computer(RootKey::mainnet()),
+            "mainnet"
+        );
+        let local = format!("{open}\nic-root-key {}", RootKey::mainnet());
+        assert_eq!(
+            Charter::parse(&local).unwrap().trust(),
+            &Trust::internet_computer(RootKey::mainnet()),
+            "in hex"
+        );
+        let twice = format!("{mainnet}\nic-root-key mainnet");
+        assert!(
+            matches!(
+                Charter::parse(&twice),
+                Err(CharterError::Line {
+                    problem: Problem::SecondRootKey,
+                    ..
+                })
+            ),
+            "twice"
+        );
+        let garbled = format!("{open}\nic-root-key 00");
+        assert!(
+            matches!(
+                Charter::parse(&garbled),
+                Err(CharterError::Line {
+                    problem: Problem::Unreadable,
+                    ..
+                })
+            ),
+            "not a key"
+        );
+    }
+
+    #[test]
+    fn an_unknown_line_names_the_lines_a_file_takes() {
+        let charter = Problem::Unknown(Form::Charter).to_string();
+        assert!(
+            charter.contains("`ic-root-key <mainnet or DER in hex>`"),
+            "{charter}"
+        );
+        assert!(charter.contains("`writer <principal>`"), "{charter}");
+        let proposal = Problem::Unknown(Form::Proposal).to_string();
+        assert!(
+            proposal.contains("`endorsement <id> <signature>`"),
+            "{proposal}"
+        );
     }
 
     #[test]
