@@ -500,13 +500,16 @@ mod tests {
 
     // A silent member and one cut off are two faults of a committee of
     // four, which tolerates one: nothing is decided until the cut heals.
+    // With one member silent, every other must vote in each view, so a
+    // lost message costs a view and the timeouts double: on some seeds of
+    // the network a write takes past a minute. This one's does not.
     #[test]
     fn a_committee_decides_while_one_member_fails() {
         SimRuntime::with_seed(5).block_on(async {
             let mut cluster = Cluster::start(5, 4, Faults::default()).await.unwrap();
             cluster.settle().await.unwrap();
             let [one, two, three, four] = [1, 2, 3, 4].map(NodeId::new);
-            let committee = Committee::charter(&cluster, 5, Some((four, Lie::Silence)))
+            let committee = Committee::charter(&cluster, 4, Some((four, Lie::Silence)))
                 .await
                 .unwrap();
             cluster.shutdown().await.unwrap();

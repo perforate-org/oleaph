@@ -1,0 +1,688 @@
+//! The state a committee vouches for after every block, and proofs of
+//! what it holds.
+//!
+//! After each block, a replica names its whole state by one [`Digest`],
+//! the shard's *attested root*: the hash of a [`Summary`] (the shard, its
+//! newest version and retention, and the ledger's clock) and of the root
+//! of a [`Tree`] that holds
+//!
+//! - each key, under `k` and the key, with its [`Versions`] as they
+//!   encode, so that a read at any version still readable is proved;
+//! - each receipt the ledger keeps, under `r` and the ingress id, with the
+//!   ingress's expiry, `u64`, and the receipt as it encodes.
+//!
+//! The tree's shape follows from what it holds alone, so every honest
+//! replica that applied the same blocks names the same root. A [`Proof`]
+//! is a summary and a witness of the part of the tree a read needs, with
+//! the contents of the leaves in it, and checks against an attested root
+//! that the committee signed.
+
+use std::io::{self, Write};
+use std::ops::Bound;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::merkle::{Digest, Invalid, Tree, Witness};
+use oleaph_shard::{Shard, ShardState};
+use oleaph_storage::{End, KvState, Retention, Span, Unreadable, Version, Versions};
+
+use crate::block::IngressId;
+use crate::replica::{Lookup, Receipt, Receipts};
+use crate::view::Time;
+
+/// What a key's label starts with.
+const KEY: u8 = b'k';
+/// What a receipt's label starts with.
+const RECEIPT: u8 = b'r';
+/// The context of an attested root.
+const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
+
+/// The label of `key` in the tree.
+fn key_label(key: &[u8]) -> Vec<u8> {
+    [&[KEY][..], key].concat()
+}
+
+/// The label of the receipt of ingress `id` in the tree.
+fn receipt_label(id: IngressId) -> Vec<u8> {
+    [&[RECEIPT][..], id.as_bytes()].concat()
+}
+
+/// The labels of the keys in `span`.
+fn span_labels(span: &Span) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let end = match span.end() {
+        End::Before(end) => Bound::Excluded(key_label(end)),
+        // Past every key: the first label after the keys'.
+        End::Unbounded | _ => Bound::Excluded(vec![RECEIPT]),
+    };
+    (Bound::Included(key_label(span.start())), end)
+}
+
+/// The content of a receipt's leaf.
+fn receipt_content(expiry: Time, receipt: &Receipt) -> Vec<u8> {
+    let mut content = expiry.get().to_le_bytes().to_vec();
+    // A receipt that did not encode could not have been decoded or kept.
+    let _encoded = receipt.encode(&mut content);
+    content
+}
+
+/// The content of a key's leaf.
+fn versions_content(versions: &Versions) -> Vec<u8> {
+    let mut content = Vec::new();
+    // Versions that do not encode could not have been written.
+    let _encoded = versions.encode(&mut content);
+    content
+}
+
+/// What an attested root says of the shard besides its keys and
+/// receipts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    shard: Shard,
+    version: Version,
+    retention: Retention,
+    clock: Time,
+}
+
+impl Summary {
+    /// The summary of `state` with the ledger's clock at `clock`.
+    pub(crate) fn of(state: &ShardState, clock: Time) -> Self {
+        Self {
+            shard: state.shard().clone(),
+            version: state.kv().version(),
+            retention: state.kv().retention(),
+            clock,
+        }
+    }
+
+    /// The shard as it is.
+    #[must_use]
+    pub const fn shard(&self) -> &Shard {
+        &self.shard
+    }
+
+    /// Its newest version.
+    #[must_use]
+    pub const fn version(&self) -> Version {
+        self.version
+    }
+
+    /// The ledger's clock: the latest time of a decided block.
+    #[must_use]
+    pub const fn clock(&self) -> Time {
+        self.clock
+    }
+
+    /// Writes the summary: the shard, then the version, the retention and
+    /// the clock, `u64` each.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or the shard does not encode.
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        self.shard.encode(out)?;
+        out.write_all(&self.version.get().to_le_bytes())?;
+        out.write_all(&self.retention.get().get().to_le_bytes())?;
+        out.write_all(&self.clock.get().to_le_bytes())
+    }
+
+    /// Reads a summary [`Summary::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or the shard or retention is not valid.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let shard = Shard::decode(reader)?;
+        let version = Version::new(reader.read()?);
+        let retention = std::num::NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
+        let clock = Time::new(reader.read()?);
+        Ok(Self {
+            shard,
+            version,
+            retention: Retention::new(retention),
+            clock,
+        })
+    }
+
+    /// The attested root of a state with this summary and a tree with
+    /// root `tree`.
+    fn attested(&self, tree: Digest) -> Digest {
+        let mut summary = Vec::new();
+        // A shard that did not encode could not have been decoded.
+        let _encoded = self.encode(&mut summary);
+        let mut hasher = blake3::Hasher::new_derive_key(ATTESTED);
+        let _hasher = hasher.update(&summary).update(tree.as_bytes());
+        Digest::new(*hasher.finalize().as_bytes())
+    }
+}
+
+/// The tree a ledger keeps over its keys and receipts, as they change.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StateTree {
+    tree: Tree,
+}
+
+impl PartialEq for StateTree {
+    /// Trees with the same root hold the same.
+    fn eq(&self, other: &Self) -> bool {
+        self.tree.root() == other.tree.root()
+    }
+}
+
+impl Eq for StateTree {}
+
+impl StateTree {
+    /// The tree of everything `kv` and `receipts` hold.
+    pub(crate) fn of(kv: &KvState, receipts: &Receipts) -> Self {
+        let mut tree = Tree::new();
+        for (key, versions) in kv.all_versions() {
+            let _new = tree.insert(&key_label(key), Digest::of(&versions_content(versions)));
+        }
+        for (id, expiry, receipt) in receipts.iter() {
+            let _new = tree.insert(
+                &receipt_label(id),
+                Digest::of(&receipt_content(expiry, receipt)),
+            );
+        }
+        Self { tree }
+    }
+
+    /// Brings `key`'s leaf up to date with `kv`.
+    pub(crate) fn key(&mut self, kv: &KvState, key: &[u8]) {
+        let label = key_label(key);
+        let _old = match kv.versions(key) {
+            Some(versions) => self
+                .tree
+                .insert(&label, Digest::of(&versions_content(versions))),
+            None => self.tree.remove(&label),
+        };
+    }
+
+    /// Brings the leaf of ingress `id`'s receipt up to date with
+    /// `receipts`.
+    pub(crate) fn receipt(&mut self, receipts: &Receipts, id: IngressId) {
+        let label = receipt_label(id);
+        let _old = match receipts.get(id) {
+            Some((expiry, receipt)) => self
+                .tree
+                .insert(&label, Digest::of(&receipt_content(expiry, receipt))),
+            None => self.tree.remove(&label),
+        };
+    }
+
+    /// The attested root of the state with `summary`.
+    pub(crate) fn attested(&self, summary: &Summary) -> Digest {
+        summary.attested(self.tree.root())
+    }
+
+    /// A proof of `range` of labels, with `summary`, as `contents` gives
+    /// each label's content.
+    fn prove(
+        &self,
+        summary: Summary,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        contents: impl Fn(&[u8]) -> Option<Vec<u8>>,
+    ) -> Proof {
+        let witness = self.tree.witness(range);
+        let root = self.tree.root();
+        // The witness shows what the tree holds: its contents are the
+        // ledger's own.
+        let contents = witness
+            .verify(root, range)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(label, _)| contents(label))
+            .collect();
+        Proof {
+            summary,
+            tree: root,
+            witness,
+            contents,
+        }
+    }
+
+    /// A proof of what `kv` holds in `span`, or of `key` alone.
+    pub(crate) fn prove_keys(&self, summary: Summary, kv: &KvState, span: &Span) -> Proof {
+        let (start, end) = span_labels(span);
+        let content = |label: &[u8]| Some(versions_content(kv.versions(label.get(1..)?)?));
+        self.prove(
+            summary,
+            (
+                start.as_ref().map(Vec::as_slice),
+                end.as_ref().map(Vec::as_slice),
+            ),
+            content,
+        )
+    }
+
+    /// A proof of what became of ingress `id`.
+    pub(crate) fn prove_receipt(
+        &self,
+        summary: Summary,
+        receipts: &Receipts,
+        id: IngressId,
+    ) -> Proof {
+        let label = receipt_label(id);
+        let content = |_: &[u8]| {
+            let (expiry, receipt) = receipts.get(id)?;
+            Some(receipt_content(expiry, receipt))
+        };
+        self.prove(
+            summary,
+            (
+                Bound::Included(label.as_slice()),
+                Bound::Included(label.as_slice()),
+            ),
+            content,
+        )
+    }
+}
+
+/// Why a proof does not show what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unproved {
+    /// Its witness does not check against the root.
+    #[error("{0}")]
+    Witness(Invalid),
+    /// A leaf's content is missing or does not match its digest, or does
+    /// not decode.
+    #[error("a leaf's content does not match the witness")]
+    Content,
+}
+
+/// A summary and a witness of part of the tree, which an attested root
+/// vouches for: see [`Proof::keys`] and [`Proof::status`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proof {
+    summary: Summary,
+    /// The root of the tree the witness is of.
+    tree: Digest,
+    witness: Witness,
+    /// The contents of the leaves the witness shows in its range, in
+    /// order.
+    contents: Vec<Vec<u8>>,
+}
+
+/// A leaf a proof shows: its label and its content.
+type Leaf<'proof> = (Vec<u8>, &'proof [u8]);
+
+/// What a proof of a span shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Keys {
+    /// The entries at the version read, in key order.
+    Read(Vec<(Vec<u8>, Vec<u8>)>),
+    /// The version cannot be read.
+    Unreadable(Unreadable),
+    /// The span is not all the shard's: this is the shard.
+    Misrouted(Shard),
+}
+
+impl Proof {
+    /// The summary it carries, which the attested root it is checked
+    /// against vouches for.
+    #[must_use]
+    pub const fn summary(&self) -> &Summary {
+        &self.summary
+    }
+
+    /// The leaves the witness shows in `range`, with their contents,
+    /// after checking all of it against `root`.
+    fn leaves(
+        &self,
+        root: Digest,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> Result<Vec<Leaf<'_>>, Unproved> {
+        if self.summary.attested(self.tree) != root {
+            return Err(Unproved::Witness(Invalid::Root));
+        }
+        let shown = self
+            .witness
+            .verify(self.tree, range)
+            .map_err(Unproved::Witness)?;
+        if shown.len() != self.contents.len() {
+            return Err(Unproved::Content);
+        }
+        shown
+            .into_iter()
+            .zip(&self.contents)
+            .map(|((label, digest), content)| {
+                if Digest::of(content) == digest {
+                    Ok((label.to_vec(), content.as_slice()))
+                } else {
+                    Err(Unproved::Content)
+                }
+            })
+            .collect()
+    }
+
+    /// What the shard held in `span` at version `at`, as the state whose
+    /// attested root is `root` shows.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// all of `span`.
+    pub fn keys(&self, root: Digest, at: Version, span: &Span) -> Result<Keys, Unproved> {
+        let (start, end) = span_labels(span);
+        let range = (
+            start.as_ref().map(Vec::as_slice),
+            end.as_ref().map(Vec::as_slice),
+        );
+        let leaves = self.leaves(root, range)?;
+        let summary = &self.summary;
+        let last = match span.end() {
+            End::Before(before) => Bound::Excluded(before.as_slice()),
+            End::Unbounded | _ => Bound::Unbounded,
+        };
+        if !summary
+            .shard
+            .span()
+            .holds(Bound::Included(span.start()), last)
+        {
+            return Ok(Keys::Misrouted(summary.shard.clone()));
+        }
+        if let Err(unreadable) = summary.retention.readable(summary.version, at) {
+            return Ok(Keys::Unreadable(unreadable));
+        }
+        let mut entries = Vec::new();
+        for (label, content) in leaves {
+            let key = label.get(1..).ok_or(Unproved::Content)?.to_vec();
+            let mut reader = Reader::new(content);
+            let versions =
+                Versions::decode(&mut reader, summary.version).map_err(|_| Unproved::Content)?;
+            reader.finish().map_err(|_| Unproved::Content)?;
+            if let Some(value) = versions.at(at) {
+                entries.push((key, value.to_vec()));
+            }
+        }
+        Ok(Keys::Read(entries))
+    }
+
+    /// What became of ingress `id`, which expires at `expiry`, as the
+    /// state whose attested root is `root` shows.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// the ingress's receipt or its absence.
+    pub fn status(&self, root: Digest, id: IngressId, expiry: Time) -> Result<Lookup, Unproved> {
+        let label = receipt_label(id);
+        let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
+        let Some((_, content)) = leaves.first() else {
+            return Ok(Lookup::absent(expiry, self.summary.clock));
+        };
+        let mut reader = Reader::new(content);
+        let _kept = Time::new(reader.read().map_err(|_| Unproved::Content)?);
+        let receipt = Receipt::decode(&mut reader).map_err(|_| Unproved::Content)?;
+        reader.finish().map_err(|_| Unproved::Content)?;
+        Ok(Lookup::Settled(receipt))
+    }
+
+    /// Writes the proof: the summary, the tree's root, the witness, then
+    /// the count of contents, `u32`, and each length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a part is too long for its prefix.
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        self.summary.encode(out)?;
+        out.write_all(self.tree.as_bytes())?;
+        self.witness.encode(out)?;
+        let count = u32::try_from(self.contents.len()).map_err(io::Error::other)?;
+        out.write_all(&count.to_le_bytes())?;
+        self.contents
+            .iter()
+            .try_for_each(|content| put_bytes(out, content))
+    }
+
+    /// Reads a proof [`Proof::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or a part does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let summary = Summary::decode(reader)?;
+        let tree = Digest::new(reader.read()?);
+        let witness = Witness::decode(reader)?;
+        let count = reader.read::<u32>()?;
+        let mut contents = Vec::new();
+        for _ in 0..count {
+            contents.push(reader.bytes()?.to_vec());
+        }
+        Ok(Self {
+            summary,
+            tree,
+            witness,
+            contents,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use oleaph_codec::Reader;
+    use oleaph_shard::{Epoch, ShardId, ShardState, Split};
+    use oleaph_storage::{Command, End, KvState, Retention, Span, Unreadable, Version, WriteBatch};
+
+    use super::{Keys, Proof, StateTree, Unproved};
+    use crate::block::Block;
+    use crate::fixture::{ingress, order, shard};
+    use crate::replica::{Ledger, Lookup, Receipt, Receipts};
+    use crate::view::{Time, View};
+    use crate::vote::Justify;
+
+    /// `batch` as a block's command, from the tests' client, with nonce
+    /// `nonce`.
+    fn command(batch: WriteBatch, nonce: u8) -> Vec<u8> {
+        let encoded = Command::Kv(batch).encode().unwrap();
+        order(&ingress(100, nonce, encoded.payload().to_vec()))
+    }
+
+    fn block(view: u64, commands: Vec<Vec<u8>>) -> Block {
+        Block::new(View::new(view), Justify::Genesis, Time::new(view), commands)
+    }
+
+    /// The key `key` alone.
+    fn one(key: &[u8]) -> Span {
+        Span::new(key, End::Before([key, &[0]].concat())).unwrap()
+    }
+
+    fn round_trip(proof: &Proof) -> Proof {
+        let mut out = Vec::new();
+        proof.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        let read = Proof::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        read
+    }
+
+    /// A ledger that applied puts of `a`, `b`, `c` at versions 1 to 3,
+    /// then removed `b` at version 4.
+    fn ledger() -> Ledger {
+        let mut ledger = Ledger::new(ShardState::default());
+        let puts = ["a", "b", "c"]
+            .into_iter()
+            .zip(1..)
+            .map(|(key, nonce)| command(WriteBatch::new().put(key, key), nonce))
+            .collect();
+        let _put = ledger.apply(&block(1, puts));
+        let _removed = ledger.apply(&block(2, vec![command(WriteBatch::new().delete("b"), 9)]));
+        ledger
+    }
+
+    fn entries(pairs: &[&str]) -> Keys {
+        Keys::Read(
+            pairs
+                .iter()
+                .map(|key| (key.as_bytes().to_vec(), key.as_bytes().to_vec()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn trees_of_other_states_differ() {
+        let ledger = ledger();
+        let receipts = Receipts::new();
+        let tree = StateTree::of(ledger.kv(), &receipts);
+        assert_eq!(
+            tree,
+            StateTree::of(ledger.kv(), &receipts),
+            "the same state"
+        );
+        assert_ne!(
+            tree,
+            StateTree::of(&KvState::default(), &receipts),
+            "an empty state"
+        );
+    }
+
+    #[test]
+    fn a_proof_shows_what_the_ledger_holds_at_each_version() {
+        let ledger = ledger();
+        let root = ledger.attested();
+        let all = ledger.prove_keys(&Span::FULL);
+        let all = round_trip(&all);
+        assert_eq!(
+            all.summary().version(),
+            Version::new(4),
+            "the newest version"
+        );
+        assert_eq!(all.summary().shard(), &shard(), "the shard");
+        assert_eq!(
+            all.keys(root, Version::new(4), &Span::FULL),
+            Ok(entries(&["a", "c"])),
+            "now"
+        );
+        assert_eq!(
+            all.keys(root, Version::new(2), &Span::FULL),
+            Ok(entries(&["a", "b"])),
+            "before c"
+        );
+        let b = ledger.prove_keys(&one(b"b"));
+        assert_eq!(
+            b.keys(root, Version::new(3), &one(b"b")),
+            Ok(entries(&["b"])),
+            "b then"
+        );
+        assert_eq!(
+            b.keys(root, Version::new(4), &one(b"b")),
+            Ok(entries(&[])),
+            "b gone"
+        );
+        assert_eq!(
+            b.keys(root, Version::new(5), &one(b"b")),
+            Ok(Keys::Unreadable(Unreadable::Ahead {
+                at: Version::new(5),
+                newest: Version::new(4)
+            })),
+            "not yet"
+        );
+        let none = ledger.prove_keys(&one(b"bb"));
+        assert_eq!(
+            none.keys(root, Version::new(4), &one(b"bb")),
+            Ok(entries(&[])),
+            "never held"
+        );
+        assert!(
+            b.keys(root, Version::new(4), &one(b"a")).is_err(),
+            "a proof of b, which shows a only as its neighbour, proves nothing of a"
+        );
+        assert!(
+            b.keys(root, Version::new(4), &one(b"x")).is_err(),
+            "nor of x"
+        );
+    }
+
+    #[test]
+    fn a_proof_of_another_state_or_of_forged_contents_fails() {
+        let ledger = ledger();
+        let proof = ledger.prove_keys(&Span::FULL);
+        let other = Ledger::new(ShardState::default()).attested();
+        assert_eq!(
+            proof.keys(other, Version::new(4), &Span::FULL),
+            Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
+            "another root"
+        );
+        let mut forged = proof.clone();
+        forged.contents[0] = b"forged".to_vec();
+        assert_eq!(
+            forged.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            Err(Unproved::Content),
+            "forged content"
+        );
+        let mut short = proof.clone();
+        let _dropped = short.contents.pop();
+        assert_eq!(
+            short.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            Err(Unproved::Content),
+            "a content missing"
+        );
+        let mut later = proof;
+        later.summary.version = Version::new(5);
+        assert_eq!(
+            later.keys(ledger.attested(), Version::new(4), &Span::FULL),
+            Err(Unproved::Witness(oleaph_crypto::merkle::Invalid::Root)),
+            "a forged summary"
+        );
+        assert_eq!(
+            Unproved::Content.to_string(),
+            "a leaf's content does not match the witness",
+            "display"
+        );
+    }
+
+    #[test]
+    fn a_proof_tells_a_receipt_from_its_absence() {
+        let ledger = ledger();
+        let root = ledger.attested();
+        let applied = ingress(
+            100,
+            9,
+            Command::Kv(WriteBatch::new().delete("b"))
+                .encode()
+                .unwrap()
+                .payload()
+                .to_vec(),
+        );
+        let proof = round_trip(&ledger.prove_receipt(applied.id()));
+        let Ok(Lookup::Settled(Receipt::Data(_))) =
+            proof.status(root, applied.id(), applied.expiry())
+        else {
+            panic!("settled");
+        };
+        let unknown = ingress(100, 77, Vec::new());
+        let absent = ledger.prove_receipt(unknown.id());
+        assert_eq!(
+            absent.status(root, unknown.id(), Time::new(100)),
+            Ok(Lookup::Pending),
+            "may yet"
+        );
+        assert_eq!(
+            absent.status(root, unknown.id(), Time::new(1)),
+            Ok(Lookup::Expired),
+            "too late"
+        );
+        assert!(
+            absent.status(root, applied.id(), applied.expiry()).is_err(),
+            "a proof of one ingress says nothing of another"
+        );
+        assert_eq!(absent.summary().clock(), Time::new(2), "the ledger's clock");
+    }
+
+    #[test]
+    fn a_proof_names_the_shard_a_span_strays_from() {
+        let mut state = ShardState::new(shard(), KvState::new(Retention::new(NonZeroU64::MIN)));
+        let (halves, _right) = state
+            .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
+            .unwrap();
+        let ledger = Ledger::new(state);
+        let proof = ledger.prove_keys(&one(b"x"));
+        assert_eq!(
+            proof.keys(ledger.attested(), Version::ZERO, &one(b"x")),
+            Ok(Keys::Misrouted(halves.left().clone())),
+            "outside the left half"
+        );
+    }
+}

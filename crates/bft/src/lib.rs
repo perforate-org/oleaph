@@ -46,6 +46,7 @@
 //! certificate is a set of signatures that can move to a post-quantum
 //! algorithm as a whole.
 
+mod attest;
 mod block;
 mod checkpoint;
 mod committee;
@@ -53,25 +54,25 @@ mod core;
 mod message;
 mod rejection;
 mod replica;
-mod step;
 mod timeout;
 mod view;
 mod vote;
 mod wire;
 
+pub use attest::{Attestation, StateCertificate};
 pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedIngress};
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
     Succession,
 };
 pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
-pub use core::{Config, Core, DRIFT, Event};
+pub use core::{Act, Config, Core, DRIFT, Effects, Event, Recovered, Safety, Step, Timer, To};
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Host, Journal, LIFETIME, Ledger, Lookup, Receipt, Replica, Settled, Txn, WINDOW, Writers,
+    Admit, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof, Receipt, Replica, Settled,
+    Summary, Txn, Unproved, WINDOW, Writers,
 };
-pub use step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};

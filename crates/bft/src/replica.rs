@@ -19,31 +19,36 @@ use futures_channel::oneshot;
 use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
+use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
 
+pub(crate) use self::receipts::Receipts;
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
+use crate::attest::StateCertificate;
 use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
 use crate::committee::{Change, ChangeCertificate, Committee, Endorsement};
+use crate::core::{Act, Record, Timer, To};
 use crate::core::{Core, Event, Following};
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::step::{Act, Record, Timer, To};
 use crate::view::Epoch;
 use crate::view::{Time, View};
 use crate::vote::BlockId;
 
 use self::catchup::Catchup;
+pub use self::certified::{Keys, Proof, Summary, Unproved};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 use self::states::Snapshot;
 
 mod catchup;
+mod certified;
 mod journal;
 mod ledger;
 mod receipts;
@@ -137,6 +142,10 @@ struct Inner {
     own: Own,
     /// The newest checkpoint the committee certified.
     certified: Option<CheckpointCertificate>,
+    /// The height and attested root of the state the core last heard of.
+    stated: Option<(Height, Digest)>,
+    /// The freshest certificate of the state the ledger is at.
+    attested: Option<StateCertificate>,
     /// The state at it, as the replica takes it from the others when the
     /// blocks up to it are gone.
     catchup: Option<Catchup>,
@@ -446,6 +455,10 @@ impl<H: Host> Act for Acting<'_, H> {
         self.inner.judge();
     }
 
+    fn attest(&mut self, certificate: &StateCertificate) {
+        self.inner.attested = Some(certificate.clone());
+    }
+
     fn send(&mut self, to: To, message: &Message) {
         match to {
             To::One(to) => self.host.send(to, message),
@@ -493,6 +506,8 @@ impl<H: Host> Replica<H> {
                 reached: BTreeSet::new(),
                 own: Own::default(),
                 certified: None,
+                stated: None,
+                attested: None,
                 catchup: None,
                 leap: None,
                 peers,
@@ -556,7 +571,8 @@ impl<H: Host> Replica<H> {
             | Message::Deliver(_)
             | Message::Skip(_)
             | Message::Forward(_)
-            | Message::Checkpoint(_)) => self.handle(inner, Event::Received { from, message }),
+            | Message::Checkpoint(_)
+            | Message::Attestation(_)) => self.handle(inner, Event::Received { from, message }),
         }
         // The state it took in may have started an epoch.
         inner.learn(&self.host);
@@ -592,6 +608,14 @@ impl<H: Host> Replica<H> {
         for checkpoint in mem::take(&mut inner.reached) {
             self.handle(inner, Event::Reached(checkpoint));
         }
+        // And attests the state the ledger moved on to.
+        let height = inner.ledger.height();
+        if inner.stated.is_none_or(|(stated, _)| stated != height) {
+            let stated = (height, inner.ledger.attested());
+            inner.stated = Some(stated);
+            inner.attested = None;
+            self.handle(inner, Event::Stated(stated.0, stated.1));
+        }
         // A new epoch starts in its first view.
         if inner.core.view() == View::GENESIS {
             self.handle(inner, Event::Start);
@@ -609,6 +633,13 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn checkpoint(&self) -> Option<CheckpointCertificate> {
         self.inner.lock().certified.clone()
+    }
+
+    /// The freshest certificate of the state the replica is at, if more
+    /// than `f` members attested it.
+    #[must_use]
+    pub fn attested(&self) -> Option<StateCertificate> {
+        self.inner.lock().attested.clone()
     }
 
     /// This replica's consent to `change`, which ends the epoch it

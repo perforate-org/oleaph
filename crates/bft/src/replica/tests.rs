@@ -336,6 +336,14 @@ fn the_committee_certifies_the_state_it_decided() {
             "{}",
             replica.node()
         );
+        let attested = replica.attested().expect("attested");
+        assert!(attested.height() >= Height::new(1), "{}", replica.node());
+        assert_eq!(
+            attested.verify(&committee(), DOMAIN),
+            Ok(()),
+            "{}",
+            replica.node()
+        );
         let state = cluster.run(replica.read(Clone::clone)).unwrap();
         assert!(state.get(b"a").is_some(), "applied");
         assert!(

@@ -774,9 +774,9 @@ mod tests {
         StateRoot, Succession, Tally, Verdict, span,
     };
     use crate::committee::Domain;
+    use crate::core::Effects;
     use crate::fixture::{DOMAIN, certify, change_to, committee, key};
     use crate::rejection::Rejection;
-    use crate::step::Effects;
     use crate::view::{Epoch, View};
     use crate::vote::BlockId;
 

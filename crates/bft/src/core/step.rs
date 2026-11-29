@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::attest::StateCertificate;
 use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::message::Message;
@@ -131,6 +132,11 @@ pub trait Act {
     /// the state it applied must match at that height.
     fn certify(&mut self, certificate: &CheckpointCertificate);
 
+    /// Learns that more than `f` members attested the state it is at
+    /// with `certificate`, which a client may take as the committee's word
+    /// for it.
+    fn attest(&mut self, certificate: &StateCertificate);
+
     /// Sends `message` where `to` says.
     fn send(&mut self, to: To, message: &Message);
 
@@ -146,6 +152,7 @@ pub struct Effects {
     decided: Vec<Block>,
     end: Option<BlockId>,
     certified: Option<CheckpointCertificate>,
+    attested: Option<StateCertificate>,
     timer: Option<Timer>,
     rejected: Option<Rejection>,
 }
@@ -177,6 +184,17 @@ impl Effects {
         }
     }
 
+    /// Hands on `certificate`, unless the step attested more already.
+    pub(crate) fn attest(&mut self, certificate: StateCertificate) {
+        let newer = self
+            .attested
+            .as_ref()
+            .is_none_or(|older| certificate.supersedes(older));
+        if newer {
+            self.attested = Some(certificate);
+        }
+    }
+
     /// Arms `timer`. A step waits in one view only, the newest it
     /// reached, so the timer of a later view, or a later attempt in the
     /// same view, replaces an earlier one, and never the other way round.
@@ -190,7 +208,7 @@ impl Effects {
 
     /// Has `act` carry the effects out: apply the decided blocks, in
     /// order, then take the state at the end of the epoch, then take in
-    /// the certified checkpoint, then send the messages, in order, then
+    /// the certified checkpoint and the attested state, then send the messages, in order, then
     /// arm the timer.
     pub fn carry_out(&self, act: &mut impl Act) {
         for block in &self.decided {
@@ -201,6 +219,9 @@ impl Effects {
         }
         if let Some(certificate) = &self.certified {
             act.certify(certificate);
+        }
+        if let Some(certificate) = &self.attested {
+            act.attest(certificate);
         }
         for outgoing in &self.messages {
             act.send(outgoing.to, &outgoing.message);
@@ -214,6 +235,12 @@ impl Effects {
     #[cfg(test)]
     pub(crate) fn messages(&self) -> &[Outgoing] {
         &self.messages
+    }
+
+    /// The state attested, if a certificate came of it.
+    #[cfg(test)]
+    pub(crate) const fn attested(&self) -> Option<&StateCertificate> {
+        self.attested.as_ref()
     }
 
     /// The checkpoint certified, if one was.

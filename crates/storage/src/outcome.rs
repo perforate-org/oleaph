@@ -1,4 +1,4 @@
-//! What applying a command did, and why a version cannot be read.
+//! What applying a command did.
 //!
 //! An outcome travels to clients, so it has an encoding:
 //!
@@ -18,7 +18,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::across::{Deadline, Primary, TxnId};
-use crate::version::Version;
+use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
 const PREPARED: u8 = 2;
@@ -253,37 +253,15 @@ fn read_version(reader: &mut Reader<'_>) -> Result<Version, DecodeError> {
     Ok(Version::new(reader.read()?))
 }
 
-/// Why a version cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unreadable {
-    /// The version is behind the horizon of the retention: what it held is
-    /// forgotten.
-    #[error("{at} is forgotten: the oldest readable version is {horizon}")]
-    Forgotten {
-        /// The version asked for.
-        at: Version,
-        /// The oldest version still readable.
-        horizon: Version,
-    },
-    /// The version is ahead of the newest one applied.
-    #[error("{at} is not applied yet: the newest version is {newest}")]
-    Ahead {
-        /// The version asked for.
-        at: Version,
-        /// The newest version.
-        newest: Version,
-    },
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Abort, Outcome, Unreadable};
+    use super::{Abort, Outcome};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::span::NamespaceId;
+    use crate::version::Unreadable;
     use crate::version::Version;
 
     fn abort() -> impl Strategy<Value = Abort> {

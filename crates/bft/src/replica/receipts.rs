@@ -66,7 +66,7 @@ impl Receipt {
         }
     }
 
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Data(outcome) => {
                 out.push(DATA);
@@ -87,7 +87,7 @@ impl Receipt {
         }
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             DATA => Ok(Self::Data(Outcome::decode(reader)?)),
             MISROUTED => Ok(Self::Misrouted(Shard::decode(reader)?)),
@@ -111,6 +111,22 @@ pub enum Lookup {
     /// Its expiry is so long past that its receipt, if it had one, is
     /// forgotten.
     Forgotten,
+}
+
+impl Lookup {
+    /// What became of an ingress with no receipt, which expires at
+    /// `expiry`, when the ledger's clock reads `now`. One whose expiry the
+    /// clock reached but did not pass may still apply: the next block may
+    /// be no later.
+    pub(crate) fn absent(expiry: Time, now: Time) -> Self {
+        if expiry >= now {
+            Self::Pending
+        } else if expiry.after(WINDOW) >= now {
+            Self::Expired
+        } else {
+            Self::Forgotten
+        }
+    }
 }
 
 /// Whether an ingress decided at some height applies.
@@ -146,8 +162,8 @@ impl Receipts {
 
     /// Moves the clock on to `time`, the time of a decided block, unless
     /// it is earlier, and forgets the receipts whose expiry lies more than
-    /// [`WINDOW`] before the clock.
-    pub(crate) fn advance(&mut self, time: Time) {
+    /// [`WINDOW`] before the clock, telling `forgot` of each.
+    pub(crate) fn advance(&mut self, time: Time, mut forgot: impl FnMut(IngressId)) {
         self.now = self.now.max(time);
         while let Some(&(expiry, id)) = self.by_expiry.first() {
             if expiry.after(WINDOW) >= self.now {
@@ -155,7 +171,27 @@ impl Receipts {
             }
             let _forgotten = self.by_expiry.pop_first();
             let _receipt = self.by_id.remove(&id);
+            forgot(id);
         }
+    }
+
+    /// The ledger's clock.
+    pub(crate) const fn now(&self) -> Time {
+        self.now
+    }
+
+    /// The expiry and receipt of ingress `id`, if it is kept.
+    pub(crate) fn get(&self, id: IngressId) -> Option<(Time, &Receipt)> {
+        self.by_id
+            .get(&id)
+            .map(|(expiry, receipt)| (*expiry, receipt))
+    }
+
+    /// Every receipt kept, with its ingress and expiry, in order of id.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (IngressId, Time, &Receipt)> {
+        self.by_id
+            .iter()
+            .map(|(id, (expiry, receipt))| (*id, *expiry, receipt))
     }
 
     /// Whether the ingress `id`, which expires at `expiry`, applies now.
@@ -181,12 +217,10 @@ impl Receipts {
     /// whose expiry the clock reached but did not pass may still apply:
     /// the next block may be no later.
     pub(crate) fn lookup(&self, id: IngressId, expiry: Time) -> Lookup {
-        match self.by_id.get(&id) {
-            Some((_, receipt)) => Lookup::Settled(receipt.clone()),
-            None if expiry >= self.now => Lookup::Pending,
-            None if expiry.after(WINDOW) >= self.now => Lookup::Expired,
-            None => Lookup::Forgotten,
-        }
+        self.by_id.get(&id).map_or_else(
+            || Lookup::absent(expiry, self.now),
+            |(_, receipt)| Lookup::Settled(receipt.clone()),
+        )
     }
 
     /// Appends the encoding in the module docs.
@@ -255,7 +289,7 @@ mod tests {
     /// Receipts whose clock reads `now`.
     fn at(now: u64) -> Receipts {
         let mut receipts = Receipts::default();
-        receipts.advance(Time::new(now));
+        receipts.advance(Time::new(now), |_| {});
         receipts
     }
 
@@ -278,7 +312,7 @@ mod tests {
         }
         let mut receipts = at(5);
         keep(&mut receipts, &ingress(10, 0), committed(1));
-        receipts.advance(Time::new(11));
+        receipts.advance(Time::new(11), |_| {});
         let admit = |ingress: Ingress| receipts.admit(ingress.id(), ingress.expiry());
         assert_eq!(
             admit(ingress(10, 0)),
@@ -300,7 +334,7 @@ mod tests {
     #[test]
     fn the_clock_never_runs_back() {
         let mut receipts = at(20);
-        receipts.advance(Time::new(5));
+        receipts.advance(Time::new(5), |_| {});
         assert_eq!(receipts, at(20), "an early block leaves it");
         let late = ingress(15, 0);
         assert_eq!(
@@ -348,7 +382,7 @@ mod tests {
         let mut receipts = at(0);
         keep(&mut receipts, &ingress(10, 0), committed(1));
         keep(&mut receipts, &ingress(20, 0), committed(2));
-        receipts.advance(Time::new(10 + window()));
+        receipts.advance(Time::new(10 + window()), |_| {});
         let settled = |held: &Receipts, ingress: Ingress| {
             matches!(
                 held.lookup(ingress.id(), ingress.expiry()),
@@ -356,11 +390,11 @@ mod tests {
             )
         };
         assert!(settled(&receipts, ingress(10, 0)), "kept");
-        receipts.advance(Time::new(11 + window()));
+        receipts.advance(Time::new(11 + window()), |_| {});
         assert!(!settled(&receipts, ingress(10, 0)), "forgotten");
         assert!(settled(&receipts, ingress(20, 0)), "later kept");
         let mut empty = Receipts::default();
-        empty.advance(Time::new(u64::MAX));
+        empty.advance(Time::new(u64::MAX), |_| {});
         assert_eq!(empty, at(u64::MAX), "nothing to forget");
     }
 
