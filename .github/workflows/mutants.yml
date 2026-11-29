@@ -1,0 +1,70 @@
+name: mutants
+
+# Every mutant runs the whole workspace's tests, so a run of all of them
+# takes hours: on every push to main, runs queued behind each other and
+# most were cancelled by the next merge before they started. Pull requests
+# test the mutants in their diff; all of them run once a night, and on
+# demand.
+on:
+  pull_request:
+  schedule:
+    - cron: "0 18 * * *" # 03:00 in Japan
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  mutants:
+    name: mutation testing (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    # Round robin, so that the slow crates' mutants do not all land on the
+    # last runners. Pull requests take ten, which leaves room for the other
+    # jobs inside the twenty that run at once; the nightly run, alone,
+    # takes twenty: with lints capped, nearly every mutant builds
+    # and run the tests, some 40 seconds each at two jobs a runner.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0,1,2,3,4,5,6,7,8,9]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # cargo-mutants builds in copies of the tree without `target/`, so a
+      # cache of `target/` never reaches them; a compiler cache does.
+      # Pull requests only read it.
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          version: 2.4.0
+          cache-c-cpp: true
+          save-cache: ${{ github.event_name != 'pull_request' }}
+          pr-comment: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants,cargo-nextest
+      - name: Mutants in the diff (pull requests)
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff "origin/${{ github.base_ref }}.." > pr.diff
+          cargo mutants --workspace --in-diff pr.diff --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: All mutants
+        if: github.event_name != 'pull_request'
+        run: cargo mutants --workspace --timeout 300 -j 2 --sharding round-robin --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants.out-${{ matrix.shard }}
+          path: mutants.out
