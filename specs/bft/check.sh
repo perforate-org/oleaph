@@ -13,8 +13,9 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: decisions, decisions after timeouts, certified
-  # forks, and in n4f2, with more faults than tolerated, a decided fork.
-  for main in n4f0 n4f1 n4f2; do
+  # forks, in n4f2, with more faults than tolerated, a decided fork, and in
+  # n4f1lag, two correct leaders of a view, whose schedules differ.
+  for main in n4f0 n4f1 n4f2 n4f1lag; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
   done
@@ -38,11 +39,12 @@ if runs run; then
     "decides past the change|s/chain\.filter\(b => Changes\.forall\(c => not\(blocks\.get\(b\)\.ancestors\.contains\(c\)\)\)\)/chain/"
     "votes after the end|s/    not\(ended\(s\)\),\n    b\.view == s\.view,/    b.view == s.view,/"
     "proposes after the end|s/    not\(ended\(s\)\),\n    LeaderOf/    LeaderOf/"
+    "votes for any proposer|s/      leaderOf\(r, b\.view\) == b\.proposer,/      true,/"
     "hands on before the end|s/      ended\(theirs\),\n//"
   )
-  check_mutants "$spec" n4f0 n4f1 n4f2
+  check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag
 
-  for main in n4f0 n4f1; do
+  for main in n4f0 n4f1 n4f1lag; do
     step "simulation of $main: safety"
     quint run "${backend[@]}" --main "$main" --invariant safety \
       --max-samples "$samples" --max-steps "$steps" "$spec"

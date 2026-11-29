@@ -1,10 +1,11 @@
 //! The states a replica held at its checkpoints, one file each, so that it
 //! can forget the blocks that made them.
 //!
-//! File `<height as 20 digits>.state` holds the state as
-//! [`ShardState::encode`] writes it, then the receipts of its recent
-//! ingress, and nothing else: the root of a certified checkpoint names its
-//! bytes, so loading checks them against the certificate. A state is written to a temporary file, synced,
+//! File `<height as 20 digits>.state` holds the record of the leaders'
+//! last turns, then the state as [`ShardState::encode`] writes it, then
+//! the receipts of its recent ingress, and nothing else:
+//! the root of a certified checkpoint names its bytes, so loading checks
+//! them against the certificate. A state is written to a temporary file, synced,
 //! renamed into place and the directory synced, and leftover temporary
 //! files are removed on open.
 
@@ -18,6 +19,7 @@ use oleaph_wal::sync_dir;
 
 use super::receipts::Receipts;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, span};
+use crate::core::Schedule;
 use crate::view::View;
 use crate::vote::BlockId;
 
@@ -32,8 +34,9 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// The state `state`, with the `receipts` of its recent ingress,
-    /// which block `block`, of its view, left at `height`.
+    /// The state `state`, with the `receipts` of its recent ingress and
+    /// the `schedule` of its leaders, which block `block`, of its view,
+    /// left at `height`.
     ///
     /// # Errors
     ///
@@ -41,9 +44,10 @@ impl Snapshot {
     pub(crate) fn take(
         height: Height,
         (block, view): (BlockId, View),
-        (state, receipts): (&ShardState, &Receipts),
+        (state, receipts, schedule): (&ShardState, &Receipts, &Schedule),
     ) -> io::Result<Self> {
         let mut encoded = Vec::new();
+        schedule.encode(&mut encoded)?;
         state.encode(&mut encoded)?;
         receipts.encode(&mut encoded)?;
         let root = Manifest::over(&encoded).root();
@@ -59,18 +63,29 @@ impl Snapshot {
     }
 }
 
-/// The state and receipts that `encoded` holds, all of it, as
+/// The state, receipts and schedule that `encoded` holds, all of it, as
 /// [`Snapshot::take`] encodes them.
 ///
 /// # Errors
 ///
 /// When it holds none.
-pub(crate) fn decode(encoded: &[u8]) -> Result<(ShardState, Receipts), DecodeError> {
+pub(crate) fn decode(encoded: &[u8]) -> Result<(ShardState, Receipts, Schedule), DecodeError> {
     let mut reader = Reader::new(encoded);
+    let schedule = Schedule::decode(&mut reader)?;
     let state = ShardState::decode(&mut reader)?;
     let receipts = Receipts::decode(&mut reader)?;
     reader.finish()?;
-    Ok((state, receipts))
+    Ok((state, receipts, schedule))
+}
+
+/// The schedule that `encoded` holds, as [`Snapshot::take`] encodes it:
+/// it comes first, so the state need not decode.
+///
+/// # Errors
+///
+/// When it holds none.
+pub(crate) fn schedule(encoded: &[u8]) -> Result<Schedule, DecodeError> {
+    Schedule::decode(&mut Reader::new(encoded))
 }
 
 /// The directory of a replica's states.
@@ -193,6 +208,7 @@ mod tests {
 
     use super::super::receipts::Receipts;
     use super::{Height, Snapshot, States, parse};
+    use crate::core::Schedule;
     use crate::view::View;
     use crate::vote::BlockId;
 
@@ -209,13 +225,14 @@ mod tests {
         let snapshot = Snapshot::take(
             height,
             (BlockId::new([1; 32]), View::new(2)),
-            (&state, &Receipts::default()),
+            (&state, &Receipts::default(), &Schedule::default()),
         )
         .unwrap();
         let checkpoint = states.keep(&snapshot).unwrap();
         let manifest = states.manifest(height).unwrap();
         assert_eq!(manifest.root(), checkpoint.root(), "its manifest");
         let mut encoded = Vec::new();
+        Schedule::default().encode(&mut encoded).unwrap();
         state.encode(&mut encoded).unwrap();
         Receipts::default().encode(&mut encoded).unwrap();
         assert_eq!(

@@ -34,7 +34,7 @@ use crate::checkpoint::{
 };
 use crate::committee::{Change, ChangeCertificate, Committee, Endorsement, Vouchers};
 use crate::core::{Act, Record, Timer, To};
-use crate::core::{Core, Event, Following};
+use crate::core::{Core, Event, Following, Schedule};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -317,7 +317,7 @@ impl Inner {
         // A state no further than its own, or one that does not decode: a
         // quorum of the committee is faulty, and the replica waits for
         // its own blocks.
-        let Ok(snapshot) = self.ledger.restart(certificate, encoded) else {
+        let Ok((snapshot, schedule)) = self.ledger.restart(certificate, encoded) else {
             return;
         };
         let kept = self.journal.keep(&snapshot);
@@ -326,8 +326,8 @@ impl Inner {
             return;
         }
         let records = match self.leap.take() {
-            Some(succession) => self.core.leap(succession, certificate),
-            None => self.core.rebase(certificate),
+            Some(succession) => self.core.leap(succession, certificate, schedule),
+            None => self.core.rebase(certificate, schedule),
         };
         self.settle(certificate, records);
         let _judged = self.own.judge(certificate);
@@ -427,20 +427,20 @@ struct Acting<'replica, H> {
 }
 
 impl<H: Host> Act for Acting<'_, H> {
-    fn decide(&mut self, block: &Block) {
+    fn decide(&mut self, block: &Block, schedule: &Schedule) {
         let outcomes = self.inner.ledger.apply(block);
         for (command, settled) in block.commands().iter().zip(outcomes) {
             let settled = self.inner.verdict(command, settled);
             self.inner.tell(command, &settled);
         }
         // A state that does not encode never took its keys in.
-        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint() {
+        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint(schedule) {
             self.inner.reach(&snapshot);
         }
     }
 
-    fn end(&mut self, block: BlockId) {
-        let Ok(snapshot) = self.inner.ledger.snapshot() else {
+    fn end(&mut self, block: BlockId, schedule: &Schedule) {
+        let Ok(snapshot) = self.inner.ledger.snapshot(schedule) else {
             return;
         };
         // The state is at the block that ends the epoch, decided first.

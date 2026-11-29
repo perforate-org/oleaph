@@ -43,13 +43,28 @@ module bft {
   const MaxView: int
   /// How many blocks a faulty leader can propose in one of its views.
   const Slots: int
-  /// The leader of each view, `1..MaxView`. The code draws it from a hash
-  /// of the view; any fixed schedule is one of the schedules it can draw.
+  /// The leader of each view, `1..MaxView`, as the replicas that keep up
+  /// draw it. The code draws it from a hash of the view, among the
+  /// members that the record of turns its decided blocks keep has not
+  /// left out (`core::schedule`): replicas that decided alike draw alike,
+  /// but one that lags may draw other leaders for a while. Any fixed
+  /// schedules are among those the code can draw.
   const LeaderOf: int -> str
+  /// The replicas that lag, and draw by `LaggingLeaderOf` instead.
+  const Lagging: Set[str]
+  /// The leader of each view as the lagging replicas draw it. They draw
+  /// the leader of view 1 as the others do: the record looks only at
+  /// turns `LAG` views back.
+  const LaggingLeaderOf: int -> str
   /// The blocks that hold a change the committee admits.
   const Changes: Set[int]
 
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
+  /// The leader of view `v`, as `r` draws it.
+  pure def leaderOf(r: str, v: int): str =
+    if (Lagging.contains(r)) LaggingLeaderOf.get(v) else LeaderOf.get(v)
+  /// The leader of view 1, which every replica draws alike.
+  pure val First: str = LeaderOf.get(1)
   /// `f`: the most with `3f + 1 <= n`, as `committee::faults`.
   pure val F: int = (Replicas.size() - 1) / 3
   /// `n - f`, as `committee::quorum`.
@@ -184,15 +199,15 @@ module bft {
   def tcs: Set[TC] =
     timeouts.map(t => { view: t.view, high: t.high }).filter(tc => timeoutCertified(tc))
 
-  /// The model's `Proposal::verify`: the leader of the block's view
-  /// proposed it, and the block extends a certificate from the view right
+  /// The model's `Proposal::verify`, by `r`: the leader of the block's
+  /// view, as `r` draws it, proposed it, and the block extends a certificate from the view right
   /// before, or the view before timed out and the block extends a
   /// certificate at least as new as any signer of the timeout knew. Every
   /// certificate in the model is genuine, so it need not be checked.
-  def valid(p: Proposal): bool = {
+  def valid(r: str, p: Proposal): bool = {
     val b = blocks.get(p.block)
     and {
-      LeaderOf.get(b.view) == b.proposer,
+      leaderOf(r, b.view) == b.proposer,
       justified(b, p.timeout),
     }
   }
@@ -259,7 +274,7 @@ module bft {
     // An ended epoch proposes nothing (`Core::propose`).
     not(ended(s)),
     LeaderOf.keys().contains(s.view),
-    LeaderOf.get(s.view) == r,
+    leaderOf(r, s.view) == r,
     s.proposed < s.view,
   }
 
@@ -278,9 +293,11 @@ module bft {
   /// block in the same step (`Core::propose`), so that the journal holds
   /// the vote before the proposal leaves.
   pure def lead(r: str, s: Replica, w: World, leading: bool): (Replica, World) = {
-    // Its blocks of this view so far: none, unless it forgot it proposed.
-    val before = w.blocks.keys().filter(b => w.blocks.get(b).view == s.view and w.blocks.get(b).proposer == r).size()
-    val id = if (before == 0) blockId(s.view, 0) else Proposed * before + s.view
+    // The blocks of this view so far: none, unless it forgot it proposed,
+    // or another drew itself to lead the view too.
+    val ofView = w.blocks.keys().filter(b => w.blocks.get(b).view == s.view)
+    val before = ofView.filter(b => w.blocks.get(b).proposer == r).size()
+    val id = if (ofView.size() == 0) blockId(s.view, 0) else Proposed * ofView.size() + s.view
     val parent = w.blocks.get(s.lock.block)
     val block = {
       view: s.view,
@@ -345,7 +362,7 @@ module bft {
     val w = skipped._2
     val cast = { ...w, votes: w.votes.union(Set({ voter: r, view: b.view, block: p.block })) }
     all {
-      valid(p),
+      valid(r, p),
       mayVote(s, b) or s != replicas.get(r),
       if (mayVote(s, b)) settle(r, { ...s, voted: b.view }, cast, Set())
       else settle(r, s, w, Set()),
@@ -484,7 +501,9 @@ module bft {
     val id = blockId(v, slot)
     val parent = blocks.get(q.block)
     all {
-      LeaderOf.get(v) == f,
+      // Some correct replica draws it to lead the view: the others refuse
+      // its blocks of the view anyway.
+      Correct.exists(r => leaderOf(r, v) == f),
       q.view < v,
       not(blocks.keys().contains(id)),
       blocks' = blocks.put(id, {
@@ -528,7 +547,7 @@ module bft {
   /// Every correct replica starts in view 1 (`Event::Start`), and its
   /// leader proposes there.
   action init: bool = {
-    val first = LeaderOf.get(1)
+    val first = First
     val block = {
       view: 1, parent: Genesis, justify: 0, proposer: first, time: 0, height: 1,
       ancestors: Set(Genesis),
@@ -702,8 +721,10 @@ module bft {
 
   /// A correct leader proposed a block that the others reject as
   /// unjustified.
-  val unjustifiedProposal: bool =
-    proposals.exists(p => Correct.contains(blocks.get(p.block).proposer) and not(valid(p)))
+  val unjustifiedProposal: bool = proposals.exists(p => {
+    val proposer = blocks.get(p.block).proposer
+    Correct.contains(proposer) and not(valid(proposer, p))
+  })
 }
 
 /// The leader schedule `Committee::leader` draws for members 1 to 4 (as
@@ -711,6 +732,10 @@ module bft {
 /// leader against the code, so a change to the schedule fails it.
 module schedule {
   pure val Leaders: int -> str = Map(1 -> "n2", 2 -> "n4", 3 -> "n2", 4 -> "n4", 5 -> "n2", 6 -> "n2", 7 -> "n1", 8 -> "n4", 9 -> "n2", 10 -> "n2", 11 -> "n1", 12 -> "n4", 13 -> "n3", 14 -> "n4", 15 -> "n1", 16 -> "n3")
+  /// The leaders a replica that lags draws: its record of turns differs
+  /// from the others', and it draws n1 to lead view 3, which n2 leads for
+  /// them, and n3 to lead view 4, which n4 leads for them.
+  pure val Lags: int -> str = Leaders.set(3, "n1").set(4, "n3")
 }
 
 /// Four replicas, one of them faulty: n4, which leads views 2 and 4.
@@ -722,6 +747,8 @@ module n4f1 {
     MaxView = 5,
     Slots = 2,
     LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     // The faulty n4's first block of view 2 holds a change: anyone can pass
     // one on.
     Changes = Set(4),
@@ -891,8 +918,55 @@ module n4f1c0 {
     MaxView = 5,
     Slots = 2,
     LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
+}
+
+/// `n4f1` without the change, in which n1 draws other leaders than the
+/// others (`Lags`), as a replica that lags behind their record of
+/// turns does: two correct replicas lead view 3, and n1 refuses the
+/// faulty n4's blocks of view 4. That costs votes, never safety.
+module n4f1lag {
+  import schedule.*
+  import bft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n4"),
+    MaxView = 5,
+    Slots = 2,
+    LeaderOf = Leaders,
+    Lagging = Set("n1"),
+    LaggingLeaderOf = Lags,
+    Changes = Set(),
+  ).*
+
+  pure val GaveUp1: TC = { view: 1, high: GenesisQC }
+  pure val GaveUp2: TC = { view: 2, high: GenesisQC }
+
+  /// n1, n2 and n3 give up on views 1 and 2. Entering view 3, n1 and n2
+  /// each draw themselves to lead it, and each proposes: a block for
+  /// each schedule, and no correct replica proposes twice.
+  run twoLeadersOfAViewTest =
+    init
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(collectTimeouts("n1", GaveUp1))
+      .then(collectTimeouts("n2", GaveUp1))
+      .then(collectTimeouts("n3", GaveUp1))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(collectTimeouts("n1", GaveUp2))
+      .then(collectTimeouts("n2", GaveUp2))
+      .expect(blocks.keys().filter(b => blocks.get(b).view == 3).map(b => blocks.get(b).proposer) == Set("n1", "n2"))
+      .expect(proposesOnce and safety)
+      // n3 takes n2's block for its leader's, and refuses n1's.
+      .then(collectTimeouts("n3", GaveUp2))
+      .expect(Correct.forall(r => proposals.filter(p => blocks.get(p.block).view == 3).forall(p =>
+        valid(r, p) iff blocks.get(p.block).proposer == leaderOf(r, 3)
+      )))
 }
 
 /// Four replicas, all correct. With one slot, the block of view `v` is
@@ -905,6 +979,8 @@ module n4f0 {
     MaxView = 5,
     Slots = 1,
     LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
 
@@ -935,7 +1011,7 @@ module n4f0 {
       .then(collectTimeouts("n4", { view: 1, high: GenesisQC }))
       .expect(replicas.get("n4").view == 2)
       .expect(proposals.contains({ block: 2, timeout: Entered({ view: 1, high: GenesisQC }) }))
-      .expect(proposals.forall(p => valid(p)))
+      .expect(Correct.forall(r => proposals.forall(p => valid(r, p))))
       .then(receiveProposal("n1", { block: 2, timeout: Entered({ view: 1, high: GenesisQC }) }))
       .expect(votes.contains({ voter: "n1", view: 2, block: 2 }))
 
@@ -1023,6 +1099,8 @@ module n4f2 {
     MaxView = 4,
     Slots = 2,
     LeaderOf = Map(1 -> "n1", 2 -> "n4", 3 -> "n3", 4 -> "n2"),
+    Lagging = Set(),
+    LaggingLeaderOf = Map(1 -> "n1", 2 -> "n4", 3 -> "n3", 4 -> "n2"),
     Changes = Set(),
   ).*
 

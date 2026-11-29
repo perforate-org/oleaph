@@ -13,6 +13,7 @@ use oleaph_crypto::{Signature, SigningKey};
 use crate::block::{Block, Order, Proposal, prune};
 use oleaph_crypto::merkle::Digest;
 
+pub use self::schedule::{LAG, Schedule, TURNS};
 pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 use crate::attest::{Attestation, Attestations};
@@ -164,6 +165,8 @@ pub struct Core {
     /// Those it showed how its epochs succeeded, since its view began or
     /// its timer last fired: once in that time each.
     handed: BTreeSet<NodeId>,
+    /// Who leads each view, as the decided blocks record.
+    schedule: Schedule,
     /// The latest time its node's clock told it.
     now: Time,
     /// Blocks the event in hand taught it, to write down.
@@ -196,6 +199,8 @@ impl Core {
     /// proposed in.
     #[must_use]
     pub fn recover(config: Config, recovered: Recovered) -> Self {
+        let decided: Vec<Block> = recovered.decided().into_iter().cloned().collect();
+        let schedule = recovered.schedule().clone();
         let (safety, blocks, committed, certified, eras) = recovered.into_parts();
         let mut core = Self {
             config,
@@ -220,12 +225,19 @@ impl Core {
             attestations: Attestations::default(),
             ending: None,
             handed: BTreeSet::new(),
+            schedule: Schedule::default(),
             now: Time::ZERO,
             learned: Vec::new(),
             effects: Effects::default(),
         };
         for succession in eras {
             core.adopt(succession);
+        }
+        // The turns on record at the checkpoint, and those of the blocks
+        // decided past it.
+        core.schedule = schedule;
+        for block in &decided {
+            core.take_turns(block);
         }
         // The decided chain stops at a change, so only the last decided
         // block can hold one.
@@ -257,8 +269,14 @@ impl Core {
     /// Moves on to `certificate`, a certified checkpoint whose state the
     /// replica took from the others instead of deciding the blocks up to
     /// it, and returns the records the journal needs, as
-    /// [`Core::compact`] does. The blocks after it it decides as usual.
-    pub(crate) fn rebase(&mut self, certificate: &CheckpointCertificate) -> Vec<Record> {
+    /// [`Core::compact`] does. The blocks after it it decides as usual,
+    /// drawing leaders by `schedule`, the turns on record there.
+    pub(crate) fn rebase(
+        &mut self,
+        certificate: &CheckpointCertificate,
+        schedule: Schedule,
+    ) -> Vec<Record> {
+        self.schedule = schedule;
         self.committed = cmp::max_by_key(
             self.committed,
             (certificate.block(), certificate.view()),
@@ -334,6 +352,7 @@ impl Core {
         self.shared = None;
         self.ending = None;
         self.handed.clear();
+        self.schedule = Schedule::default();
     }
 
     /// Follows `successions` past the epoch it decides in, as a member of
@@ -393,9 +412,10 @@ impl Core {
         &mut self,
         succession: Succession,
         certificate: &CheckpointCertificate,
+        schedule: Schedule,
     ) -> Vec<Record> {
         self.begin(succession);
-        self.rebase(certificate)
+        self.rebase(certificate, schedule)
     }
 
     /// Shows `to`, who sent what this epoch's committee cannot have
@@ -449,7 +469,12 @@ impl Core {
     /// The leader of the view it is in.
     #[must_use]
     pub fn leader(&self) -> Option<NodeId> {
-        self.config.committee.leader(self.view)
+        self.leader_of(self.view)
+    }
+
+    /// The leader of `view`, as its schedule draws it.
+    fn leader_of(&self, view: View) -> Option<NodeId> {
+        self.schedule.leader(&self.config.committee, view)
     }
 
     /// The last block it decided.
@@ -605,7 +630,7 @@ impl Core {
         // Stopped at the end of its epoch: it takes the state there again,
         // and moves on if the committee certified it already.
         if self.ending.is_some() {
-            self.effects.end(self.committed.0);
+            self.effects.end(self.committed.0, self.schedule.clone());
             if let Some(base) = self
                 .base
                 .clone()
@@ -766,7 +791,7 @@ impl Core {
 
     /// Whether this replica leads the view it is in.
     fn leads(&self) -> bool {
-        self.config.committee.leader(self.view) == Some(self.node())
+        self.leader_of(self.view) == Some(self.node())
     }
 
     /// Keeps `commands` until they are decided.
@@ -801,7 +826,7 @@ impl Core {
             Some(self.view)
         };
         let leader = view
-            .and_then(|view| self.config.committee.leader(view))
+            .and_then(|view| self.leader_of(view))
             .filter(|leader| *leader != self.node());
         if let (false, Some(leader)) = (commands.is_empty(), leader) {
             self.effects
@@ -952,7 +977,6 @@ impl Core {
         for block in chain.into_iter().rev() {
             self.ending = self.change_in(&block);
             if self.ending.is_some() {
-                self.effects.end(block.id());
                 decided.push(block);
                 break;
             }
@@ -970,7 +994,23 @@ impl Core {
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
-            self.effects.decide(block);
+            self.take_turns(&block);
+            self.effects.decide(block, self.schedule.clone());
+        }
+        if self.ending.is_some() {
+            self.effects.end(self.committed.0, self.schedule.clone());
+        }
+    }
+
+    /// Records the turns that `block`, the next decided block, shows. A
+    /// block that ends the epoch starts the record afresh: the next epoch
+    /// draws from its own committee, from its first view on, and its
+    /// replicas start from the state at that block.
+    fn take_turns(&mut self, block: &Block) {
+        if self.change_in(block).is_some() {
+            self.schedule = Schedule::default();
+        } else {
+            self.schedule.record(&self.config.committee, block);
         }
     }
 
@@ -1081,7 +1121,10 @@ impl Core {
     }
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
-        let (block, timeout) = proposal.open(&self.config.committee, self.config.domain)?;
+        let (block, timeout) =
+            proposal.open(&self.config.committee, self.config.domain, |view| {
+                self.leader_of(view)
+            })?;
         self.observe(block.justify().clone());
         if let Some(certificate) = timeout {
             self.timed_out(certificate);
@@ -1092,10 +1135,7 @@ impl Core {
         self.check_vote(view, extends, time)?;
         self.voted = view;
         let vote = Vote::sign(&self.config.key, self.config.domain, self.node(), view, id);
-        let counted = match view
-            .next()
-            .and_then(|next| self.config.committee.leader(next))
-        {
+        let counted = match view.next().and_then(|next| self.leader_of(next)) {
             Some(leader) if leader == self.node() => self.on_vote(vote),
             Some(leader) => {
                 self.effects.send(To::One(leader), Message::Vote(vote));
@@ -1134,7 +1174,7 @@ impl Core {
     fn on_vote(&mut self, vote: Vote) -> Result<(), Rejection> {
         let view = vote.view();
         let next = view.next();
-        if next.and_then(|next| self.config.committee.leader(next)) != Some(self.node()) {
+        if next.and_then(|next| self.leader_of(next)) != Some(self.node()) {
             return Err(Rejection::Misdirected(view));
         }
         if next.is_none_or(|next| next < self.view) {
@@ -1158,6 +1198,7 @@ impl Core {
     }
 }
 
+mod schedule;
 #[cfg(test)]
 mod sim;
 mod step;

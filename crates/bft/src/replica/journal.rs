@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::states::{Snapshot, States};
+use super::states::{Snapshot, States, schedule};
 use crate::block::Block;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, Succession};
 use crate::core::{Effects, Record, Recovered, Safety, Step};
@@ -136,7 +136,9 @@ impl Journal {
         })?;
         if let Some(certificate) = recovered.checkpoint() {
             let state = states.load(certificate)?;
-            recovered.rest_on(state);
+            let schedule = schedule(&state)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            recovered.rest_on(state, schedule);
         }
         Ok((Self { wal, states }, recovered))
     }
@@ -227,8 +229,8 @@ mod tests {
     use super::Journal;
     use crate::block::Block;
     use crate::checkpoint::Height;
-    use crate::core::{Record, Recovered, Safety};
-    use crate::fixture::{certify, succession_to};
+    use crate::core::{Record, Recovered, Safety, Schedule};
+    use crate::fixture::{certify, committee, succession_to};
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 
@@ -243,7 +245,11 @@ mod tests {
                 Snapshot::take(
                     Height::new(1),
                     (block.id(), block.view()),
-                    (&ShardState::default(), &Receipts::default()),
+                    (
+                        &ShardState::default(),
+                        &Receipts::default(),
+                        &Schedule::default(),
+                    ),
                 )
                 .unwrap()
                 .checkpoint()
@@ -285,7 +291,11 @@ mod tests {
         let snapshot = Snapshot::take(
             Height::new(1),
             (block.id(), block.view()),
-            (&ShardState::default(), &Receipts::default()),
+            (
+                &ShardState::default(),
+                &Receipts::default(),
+                &Schedule::default(),
+            ),
         )
         .unwrap();
         let base = certify(snapshot.checkpoint().to_owned());
@@ -345,14 +355,21 @@ mod tests {
         let older = Snapshot::take(
             Height::new(1),
             (first.id(), first.view()),
-            (&ShardState::default(), &Receipts::default()),
+            (
+                &ShardState::default(),
+                &Receipts::default(),
+                &Schedule::default(),
+            ),
         )
         .unwrap();
         let _older = journal.keep(&older).unwrap();
+        let mut schedule = Schedule::default();
+        schedule.record(&committee(), &first);
+        schedule.record(&committee(), &second);
         let snapshot = Snapshot::take(
             Height::new(2),
             (second.id(), second.view()),
-            (&state, &Receipts::default()),
+            (&state, &Receipts::default(), &schedule),
         )
         .unwrap();
         let certificate = certify(journal.keep(&snapshot).unwrap());
@@ -378,7 +395,12 @@ mod tests {
         assert_eq!(recovered.checkpoint(), Some(&certificate), "the checkpoint");
         assert!(recovered.decided().is_empty(), "nothing decided past it");
         let (start, height, block) = recovered.start().unwrap();
-        assert_eq!(decode(start), Ok((state, Receipts::default())), "its state");
+        assert_eq!(
+            decode(start),
+            Ok((state, Receipts::default(), schedule.clone())),
+            "its state"
+        );
+        assert_eq!(recovered.schedule(), &schedule, "the turns on record");
         assert_eq!(
             (height, block),
             (Height::new(2), (second.id(), second.view())),
