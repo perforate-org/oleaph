@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Algorithm, Signature};
+use oleaph_crypto::{Algorithm, Signature, VerifyingKey};
 
 use crate::view::View;
 
@@ -40,6 +40,19 @@ pub(crate) fn read_signature(reader: &mut Reader<'_>) -> Result<Signature, Decod
     let id = reader.read::<u8>()?;
     let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
     Signature::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
+}
+
+/// Appends `key` as `algorithm u8 | len u32 | bytes`.
+pub(crate) fn put_key(out: &mut dyn Write, key: &VerifyingKey) -> io::Result<()> {
+    out.write_all(&[key.algorithm().id()])?;
+    put_bytes(out, key.as_bytes())
+}
+
+/// Reads a key written by [`put_key`].
+pub(crate) fn read_key(reader: &mut Reader<'_>) -> Result<VerifyingKey, DecodeError> {
+    let id = reader.read::<u8>()?;
+    let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
+    VerifyingKey::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
 }
 
 /// Appends how many items follow, as a `u32`.

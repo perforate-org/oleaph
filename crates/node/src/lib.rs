@@ -26,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::Chartered;
 use oleaph_net::{BftReplica, Endpoint, NetError, Quic, Server, Store};
 use oleaph_raft::{Backup, Member, NodeId, Peer};
@@ -85,6 +85,16 @@ pub enum NodeError {
 pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
     let (secret, _) = secret::load_or_create(dir)?;
     Ok(secret.public_key(purpose))
+}
+
+/// The principal the node in `dir` signs BFT ingress as, creating its
+/// secret if there is none.
+///
+/// # Errors
+///
+/// When the secret cannot be read or written.
+pub fn caller(dir: &Path) -> io::Result<Principal> {
+    key(dir, KeyPurpose::Caller).map(|key| Principal::of(&key))
 }
 
 /// Runs the node `settings` describe until the console says `quit` or
