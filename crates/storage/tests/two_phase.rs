@@ -13,7 +13,8 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
-    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Transaction, TxnId, Version, WriteBatch,
+    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Stage, Standing, Transaction, TxnId,
+    Version, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -263,6 +264,8 @@ fn locks_and_decisions_survive_encoding() {
     let mut state = state();
     let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
     let _decided = state.apply(Version::new(3), decide(8, Decision::Abort));
+    let _committing = state.apply(Version::new(4), Command::Prepare(part(&state, 9)));
+    let _committed = state.apply(Version::new(5), decide(9, Decision::Commit));
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
     let decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
@@ -473,4 +476,66 @@ fn a_part_fits_only_a_shard_of_its_namespace() {
     let prepare = Command::Prepare(part(&state, 1));
     assert!(prepare.fits(NamespaceId::DEFAULT, &span), "its namespace");
     assert!(!prepare.fits(NamespaceId::new(1), &span), "another");
+}
+
+#[test]
+fn a_shard_shows_where_each_transaction_stands() {
+    let mut state = state();
+    let prepare = part(&state, 7);
+    let outline = prepare.outline().digest();
+    let mut noted = Vec::new();
+    let _prepared = state.apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
+        noted.push(format!("{change:?}"));
+    });
+    assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
+    let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared(outline));
+    assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
+    let _aborted = state.apply(Version::new(3), decide(5, Decision::Abort));
+    let aborted = Standing::new(
+        primary("a"),
+        DEADLINE,
+        Stage::Decided {
+            outline: None,
+            decided: Decided::Aborted,
+        },
+    );
+    let all: Vec<(TxnId, Standing)> = state.standings().collect();
+    assert_eq!(
+        all,
+        [(TxnId::new(5), aborted), (TxnId::new(7), prepared)],
+        "in id order, prepared or decided"
+    );
+    noted.clear();
+    let _committed = state.apply_noting(Version::new(4), decide(7, Decision::Commit), |change| {
+        noted.push(format!("{change:?}"));
+    });
+    assert_eq!(
+        noted,
+        ["Txn(TxnId(7))", "Key([98])"],
+        "the decision and its write"
+    );
+    let committed = Stage::Decided {
+        outline: Some(outline),
+        decided: Decided::Committed(Version::new(4)),
+    };
+    assert_eq!(
+        state
+            .standing(TxnId::new(7))
+            .map(|standing| standing.stage()),
+        Some(committed),
+        "with the outline it was prepared with"
+    );
+    let horizon = Deadline::new(DEADLINE.millis() + 1);
+    let _fenced = state.apply(Version::new(5), Command::Collect(Collect::Fence(horizon)));
+    noted.clear();
+    let _forgot = state.apply_noting(
+        Version::new(6),
+        Command::Collect(Collect::Forget(horizon)),
+        |change| {
+            noted.push(format!("{change:?}"));
+        },
+    );
+    assert_eq!(noted, ["Txn(TxnId(5))", "Txn(TxnId(7))"], "each forgotten");
+    assert_eq!(state.standing(TxnId::new(7)), None, "forgotten");
+    assert_eq!(state.standings().count(), 0, "all of them");
 }

@@ -9,7 +9,10 @@
 //! - each key, under `k` and the key, with its [`Versions`] as they
 //!   encode, so that a read at any version still readable is proved;
 //! - each receipt the ledger keeps, under `r` and the ingress id, with the
-//!   ingress's expiry, `u64`, and the receipt as it encodes.
+//!   ingress's expiry, `u64`, and the receipt as it encodes;
+//! - each transaction across shards the state knows of, under `t` and
+//!   the transaction's id, `u128` big-endian, with its [`Standing`] as it
+//!   encodes: so that another shard can tell how far it came here.
 //!
 //! The tree's shape follows from what it holds alone, so every honest
 //! replica that applied the same blocks names the same root. A [`Proof`]
@@ -23,7 +26,9 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Tree, Witness};
 use oleaph_shard::{Shard, ShardState};
-use oleaph_storage::{End, KvState, Retention, Span, Unreadable, Version, Versions};
+use oleaph_storage::{
+    End, KvState, Retention, Span, Standing, TxnId, Unreadable, Version, Versions,
+};
 
 use crate::attest::StateCertificate;
 use crate::block::IngressId;
@@ -36,6 +41,8 @@ use crate::view::Time;
 const KEY: u8 = b'k';
 /// What a receipt's label starts with.
 const RECEIPT: u8 = b'r';
+/// What the label of a transaction across shards starts with.
+const TXN: u8 = b't';
 /// The context of an attested root.
 const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
@@ -47,6 +54,20 @@ fn key_label(key: &[u8]) -> Vec<u8> {
 /// The label of the receipt of ingress `id` in the tree.
 fn receipt_label(id: IngressId) -> Vec<u8> {
     [&[RECEIPT][..], id.as_bytes()].concat()
+}
+
+/// The label of the transaction across shards `id` in the tree.
+fn txn_label(id: TxnId) -> Vec<u8> {
+    [&[TXN][..], &id.get().to_be_bytes()].concat()
+}
+
+/// The content of a transaction's leaf.
+fn standing_content(standing: &Standing) -> Vec<u8> {
+    let mut content = Vec::new();
+    // A primary key that did not encode could not have been prepared or
+    // decided.
+    let _encoded = standing.encode(&mut content);
+    content
 }
 
 /// The labels of the keys in `span`.
@@ -185,7 +206,22 @@ impl StateTree {
                 Digest::of(&receipt_content(expiry, receipt)),
             );
         }
+        for (id, standing) in kv.standings() {
+            let _new = tree.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
+        }
         Self { tree }
+    }
+
+    /// Brings the leaf of the transaction across shards `id` up to date
+    /// with `kv`.
+    pub(crate) fn txn(&mut self, kv: &KvState, id: TxnId) {
+        let label = txn_label(id);
+        let _old = match kv.standing(id) {
+            Some(standing) => self
+                .tree
+                .insert(&label, Digest::of(&standing_content(&standing))),
+            None => self.tree.remove(&label),
+        };
     }
 
     /// Brings `key`'s leaf up to date with `kv`.
@@ -251,6 +287,20 @@ impl StateTree {
             (
                 start.as_ref().map(Vec::as_slice),
                 end.as_ref().map(Vec::as_slice),
+            ),
+            content,
+        )
+    }
+
+    /// A proof of where the transaction across shards `id` stands.
+    pub(crate) fn prove_txn(&self, summary: Summary, kv: &KvState, id: TxnId) -> Proof {
+        let label = txn_label(id);
+        let content = |_: &[u8]| Some(standing_content(&kv.standing(id)?));
+        self.prove(
+            summary,
+            (
+                Bound::Included(label.as_slice()),
+                Bound::Included(label.as_slice()),
             ),
             content,
         )
@@ -432,6 +482,26 @@ impl Proof {
         Ok(Lookup::Settled(receipt))
     }
 
+    /// Where the transaction across shards `id` stood, as the state whose
+    /// attested root is `root` shows: `None` when the shard knew nothing
+    /// of it, never prepared it or forgot its decision.
+    ///
+    /// # Errors
+    ///
+    /// [`Unproved`] when the proof is not of that state, or does not show
+    /// the transaction's leaf or its absence.
+    pub fn txn(&self, root: Digest, id: TxnId) -> Result<Option<Standing>, Unproved> {
+        let label = txn_label(id);
+        let leaves = self.leaves(root, (Bound::Included(&label), Bound::Included(&label)))?;
+        let Some((_, content)) = leaves.first() else {
+            return Ok(None);
+        };
+        let mut reader = Reader::new(content);
+        let standing = Standing::decode(&mut reader).map_err(|_| Unproved::Content)?;
+        reader.finish().map_err(|_| Unproved::Content)?;
+        Ok(Some(standing))
+    }
+
     /// Writes the proof: the summary, the tree's root, the witness, then
     /// the count of contents, `u32`, and each length prefixed.
     ///
@@ -482,6 +552,8 @@ pub enum Claim {
     Keys(Span),
     /// What became of an ingress.
     Receipt(IngressId),
+    /// Where a transaction across shards stands.
+    Txn(TxnId),
 }
 
 /// A proof, and the certificate of the attested root it checks against:
@@ -586,7 +658,11 @@ mod tests {
 
     use oleaph_codec::Reader;
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
-    use oleaph_storage::{Command, End, KvState, Retention, Span, Unreadable, Version, WriteBatch};
+    use oleaph_storage::{
+        Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, NamespaceId,
+        Outline, Prepare, Primary, Retention, Span, Stage, Standing, TxnId, Unreadable, Version,
+        WriteBatch,
+    };
 
     use super::{Keys, Proof, StateTree, Unproved};
     use crate::block::Block;
@@ -791,6 +867,93 @@ mod tests {
             "a proof of one ingress says nothing of another"
         );
         assert_eq!(absent.summary().clock(), Time::new(2), "the ledger's clock");
+    }
+
+    /// `command` as a block's command, from the tests' client, with nonce
+    /// `nonce`.
+    fn ordered(command: Command, nonce: u8) -> Vec<u8> {
+        order(&ingress(
+            100,
+            nonce,
+            command.encode().unwrap().payload().to_vec(),
+        ))
+    }
+
+    #[test]
+    fn a_proof_shows_how_far_a_transaction_came() {
+        let mut ledger = ledger();
+        let id = TxnId::new(7);
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let deadline = Deadline::new(1_000);
+        let mut draft = Draft::new(Version::new(4));
+        draft.put("d", "d");
+        let part = draft.into_part(NamespaceId::DEFAULT);
+        let outline = Outline::alone(&part).unwrap().digest();
+        let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+        let _prepared = ledger.apply(&block(3, vec![ordered(Command::Prepare(prepare), 20)]));
+        let proof = round_trip(&ledger.prove_txn(id));
+        let prepared = Standing::new(primary.clone(), deadline, Stage::Prepared(outline));
+        assert_eq!(
+            ledger.afresh(),
+            ledger.attested(),
+            "the tree follows the prepare"
+        );
+        assert_eq!(
+            proof.txn(ledger.attested(), id),
+            Ok(Some(prepared)),
+            "prepared"
+        );
+        assert!(
+            proof
+                .keys(ledger.attested(), Version::new(4), &Span::FULL)
+                .is_err(),
+            "a proof of a transaction shows no keys"
+        );
+        assert!(
+            proof.txn(ledger.attested(), TxnId::new(8)).is_err(),
+            "nor another transaction"
+        );
+        assert_eq!(
+            ledger
+                .prove_keys(&Span::FULL)
+                .keys(ledger.attested(), Version::new(4), &Span::FULL),
+            Ok(entries(&["a", "c"])),
+            "the transaction is not a key"
+        );
+        let decide = Decide::new(id, primary.clone(), deadline, Decision::Commit);
+        let _decided = ledger.apply(&block(4, vec![ordered(Command::Decide(decide), 21)]));
+        let committed = Standing::new(
+            primary,
+            deadline,
+            Stage::Decided {
+                outline: Some(outline),
+                decided: Decided::Committed(Version::new(5)),
+            },
+        );
+        let root = ledger.attested();
+        assert_eq!(
+            ledger.prove_txn(id).txn(root, id),
+            Ok(Some(committed)),
+            "committed"
+        );
+        assert_eq!(ledger.afresh(), root, "the tree follows the decision");
+        let fence = Command::Collect(Collect::Fence(Deadline::new(2_000)));
+        let forget = Command::Collect(Collect::Forget(Deadline::new(2_000)));
+        let _collected = ledger.apply(&block(5, vec![ordered(fence, 22), ordered(forget, 23)]));
+        let collected = ledger.attested();
+        assert_eq!(
+            ledger.prove_txn(id).txn(collected, id),
+            Ok(None),
+            "forgotten"
+        );
+        assert_eq!(ledger.afresh(), collected, "the tree follows forgetting");
+        assert_eq!(
+            ledger
+                .prove_txn(TxnId::new(9))
+                .txn(collected, TxnId::new(9)),
+            Ok(None),
+            "never known"
+        );
     }
 
     #[test]

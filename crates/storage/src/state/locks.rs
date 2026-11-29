@@ -10,7 +10,9 @@ use crate::across::{Deadline, Primary, TxnId};
 use crate::batch::{KvOp, WriteBatch};
 use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
-use crate::two_phase::{Decided, Prepare};
+use crate::two_phase::{Decided, OutlineDigest, Prepare};
+
+use super::standing::{Stage, Standing};
 use crate::txn::ReadSet;
 use crate::version::Version;
 
@@ -30,17 +32,38 @@ pub(super) struct Locks {
 }
 
 /// A decision, where its transaction is decided, whose key tells which half
-/// of a split keeps it, and its deadline, which tells when it may be
-/// forgotten.
+/// of a split keeps it, its deadline, which tells when it may be
+/// forgotten, and the outline its part here was prepared with, if it had
+/// one, which tells which transaction it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Record {
     primary: Primary,
     deadline: Deadline,
+    outline: Option<OutlineDigest>,
     decided: Decided,
+}
+
+impl Record {
+    fn standing(&self) -> Standing {
+        let stage = Stage::Decided {
+            outline: self.outline,
+            decided: self.decided,
+        };
+        Standing::new(self.primary.clone(), self.deadline, stage)
+    }
+}
+
+/// Where `prepared`, not decided yet, stands.
+fn prepared_standing(prepared: &Prepare) -> Standing {
+    let stage = Stage::Prepared(prepared.outline().digest());
+    Standing::new(prepared.primary().clone(), prepared.deadline(), stage)
 }
 
 const DECIDED_COMMITTED: u8 = 1;
 const DECIDED_ABORTED: u8 = 2;
+
+const UNOUTLINED: u8 = 0;
+const OUTLINED: u8 = 1;
 
 impl Locks {
     /// No transaction at all.
@@ -91,6 +114,29 @@ impl Locks {
     /// How `id` was decided here, if it was.
     pub(super) fn decided(&self, id: TxnId) -> Option<Decided> {
         Some(self.decided.get(&id)?.decided)
+    }
+
+    /// Where `id` stands here, if this state knows of it.
+    pub(super) fn standing(&self, id: TxnId) -> Option<Standing> {
+        match self.prepared.get(&id) {
+            Some(prepared) => Some(prepared_standing(prepared)),
+            None => Some(self.decided.get(&id)?.standing()),
+        }
+    }
+
+    /// Where every transaction this state knows of stands, in id order.
+    pub(super) fn standings(&self) -> impl Iterator<Item = (TxnId, Standing)> + '_ {
+        let prepared = self
+            .prepared
+            .iter()
+            .map(|(id, prepared)| (*id, prepared_standing(prepared)));
+        let decided = self
+            .decided
+            .iter()
+            .map(|(id, record)| (*id, record.standing()));
+        let mut all: Vec<(TxnId, Standing)> = prepared.chain(decided).collect();
+        all.sort_unstable_by_key(|(id, _)| *id);
+        all.into_iter()
     }
 
     /// Every decision kept, in id order.
@@ -147,10 +193,16 @@ impl Locks {
     }
 
     /// Forgets the decisions on the transactions whose deadline is before
-    /// `horizon` and the fence.
-    pub(super) fn forget(&mut self, horizon: Deadline) {
+    /// `horizon` and the fence, telling `forgot` of each.
+    pub(super) fn forget(&mut self, horizon: Deadline, mut forgot: impl FnMut(TxnId)) {
         let before = horizon.min(self.fence);
-        self.decided.retain(|_, record| record.deadline >= before);
+        self.decided.retain(|id, record| {
+            let kept = record.deadline >= before;
+            if !kept {
+                forgot(*id);
+            }
+            kept
+        });
     }
 
     /// Holds `prepare` until it is decided.
@@ -173,6 +225,9 @@ impl Locks {
         let record = Record {
             primary: primary.clone(),
             deadline: prepared.as_ref().map_or(deadline, Prepare::deadline),
+            outline: prepared
+                .as_ref()
+                .map(|prepared| prepared.outline().digest()),
             decided,
         };
         drop(self.decided.insert(id, record));
@@ -191,9 +246,10 @@ impl Locks {
     }
 
     /// Writes `fence u64 | prepared u32 | prepare* | decided u32 | (id
-    /// u128 | primary | deadline u64 | tag u8 | version u64?)*`, each in
-    /// id order, prepares as [`Prepare`] encodes them; tag 1 is a commit
-    /// at the version, tag 2 an abort.
+    /// u128 | primary | deadline u64 | tag u8 | version u64? | outline)*`,
+    /// each in id order, prepares as [`Prepare`] encodes them; tag 1 is a
+    /// commit at the version, tag 2 an abort; the outline is tag 0 for
+    /// none, or 1 and its 32 bytes.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
         put_count(out, self.prepared.len())?;
@@ -215,6 +271,13 @@ impl Locks {
                     out.write_all(&version.get().to_le_bytes())?;
                 }
                 Decided::Aborted => out.write_all(&[DECIDED_ABORTED])?,
+            }
+            match record.outline {
+                Some(outline) => {
+                    out.write_all(&[OUTLINED])?;
+                    out.write_all(outline.as_bytes())?;
+                }
+                None => out.write_all(&[UNOUTLINED])?,
             }
         }
         Ok(())
@@ -244,6 +307,11 @@ impl Locks {
                 DECIDED_ABORTED => Decided::Aborted,
                 other => return Err(DecodeError::Tag(other)),
             };
+            let outline = match reader.read::<u8>()? {
+                UNOUTLINED => None,
+                OUTLINED => Some(OutlineDigest::new(reader.read()?)),
+                other => return Err(DecodeError::Tag(other)),
+            };
             let ordered = locks
                 .decided
                 .last_key_value()
@@ -255,6 +323,7 @@ impl Locks {
             let record = Record {
                 primary,
                 deadline,
+                outline,
                 decided,
             };
             drop(locks.decided.insert(id, record));
@@ -282,7 +351,7 @@ fn put_count(out: &mut (impl Write + ?Sized), len: usize) -> io::Result<()> {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks};
+    use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks, UNOUTLINED};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::draft::Draft;
     use crate::span::NamespaceId;
@@ -319,6 +388,7 @@ mod tests {
                 }
                 None => out.push(DECIDED_ABORTED),
             }
+            out.push(UNOUTLINED);
         }
         out
     }

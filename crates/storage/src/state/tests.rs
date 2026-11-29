@@ -9,7 +9,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{KvState, LoggedState, Versions, View};
+use super::{KvState, LoggedState, Noted, Versions, View};
 use crate::batch::WriteBatch;
 use crate::command::Command;
 use crate::outcome::{Abort, Outcome};
@@ -483,8 +483,10 @@ proptest! {
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).cloned()).collect();
             let mut noted = BTreeSet::new();
-            let outcome = state.apply_noting(Version::new(version), command, |key| {
-                let _new = noted.insert(key.to_vec());
+            let outcome = state.apply_noting(Version::new(version), command, |change| {
+                if let Noted::Key(key) = change {
+                    let _new = noted.insert(key.to_vec());
+                }
             });
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
             let changed: BTreeSet<Vec<u8>> = (0..5_u8)

@@ -61,7 +61,7 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Outcome};
 pub use span::{End, NamespaceId, Span};
-pub use state::{Footprint, KvState, Versions, View};
+pub use state::{Footprint, KvState, Noted, Stage, Standing, Versions, View};
 pub use two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
     Prepare,
