@@ -83,13 +83,32 @@ impl Standing {
     pub fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.primary.encode(out)?;
         self.deadline.encode(out);
-        let outline = match self.stage {
-            Stage::Prepared(outline) => {
+        self.stage.encode(out);
+        Ok(())
+    }
+
+    /// Reads a standing written by [`Standing::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the input is not one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::decode(reader)?;
+        Ok(Self::new(primary, deadline, Stage::decode(reader)?))
+    }
+}
+
+impl Stage {
+    /// Appends the stage as [`Standing::encode`] says.
+    fn encode(self, out: &mut Vec<u8>) {
+        let outline = match self {
+            Self::Prepared(outline) => {
                 out.push(PREPARED);
                 out.extend_from_slice(outline.as_bytes());
-                return Ok(());
+                return;
             }
-            Stage::Decided {
+            Self::Decided {
                 outline,
                 decided: Decided::Committed(version),
             } => {
@@ -97,7 +116,7 @@ impl Standing {
                 out.extend_from_slice(&version.get().to_le_bytes());
                 outline
             }
-            Stage::Decided {
+            Self::Decided {
                 outline,
                 decided: Decided::Aborted,
             } => {
@@ -112,22 +131,12 @@ impl Standing {
             }
             None => out.push(NO_OUTLINE),
         }
-        Ok(())
     }
 
-    /// Reads a standing written by [`Standing::encode`].
-    ///
-    /// # Errors
-    ///
-    /// When the input is not one.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let primary = Primary::decode(reader)?;
-        let deadline = Deadline::decode(reader)?;
+    /// Reads a stage written by [`Stage::encode`].
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let decided = match reader.read::<u8>()? {
-            PREPARED => {
-                let outline = OutlineDigest::new(reader.read()?);
-                return Ok(Self::new(primary, deadline, Stage::Prepared(outline)));
-            }
+            PREPARED => return Ok(Self::Prepared(OutlineDigest::new(reader.read()?))),
             COMMITTED => Decided::Committed(Version::new(reader.read()?)),
             ABORTED => Decided::Aborted,
             other => return Err(DecodeError::Tag(other)),
@@ -137,11 +146,7 @@ impl Standing {
             OUTLINE => Some(OutlineDigest::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self::new(
-            primary,
-            deadline,
-            Stage::Decided { outline, decided },
-        ))
+        Ok(Self::Decided { outline, decided })
     }
 }
 
@@ -227,24 +232,24 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::Standing;
+    use super::Stage;
     use oleaph_codec::Reader;
 
-    /// Decoding a standing never panics, and a decoded standing encodes
-    /// back to exactly the bytes it was read from. The bytes are enough
-    /// for a decision without an outline: an outline is 32 more bytes
-    /// read alike, which proptest covers, and more bytes run the solver
-    /// out of memory.
+    /// Decoding a stage never panics, and a decoded stage encodes back to
+    /// exactly the bytes it was read from. The bytes are enough for any
+    /// decision without an outline: an outline is 32 more bytes read
+    /// alike, which proptest covers, and more bytes run the solver out of
+    /// memory. The primary and the deadline decode as a decision's do.
     #[kani::proof]
-    #[kani::unwind(30)]
-    fn standings_decode_totally_and_roundtrip() {
-        let buf: [u8; 28] = kani::any();
+    #[kani::unwind(12)]
+    fn stages_decode_totally_and_roundtrip() {
+        let buf: [u8; 10] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
-        if let Ok(decoded) = Standing::decode(&mut reader) {
+        if let Ok(decoded) = Stage::decode(&mut reader) {
             let read = len - reader.rest().len();
             let mut out = Vec::new();
-            assert!(decoded.encode(&mut out).is_ok(), "small key");
+            decoded.encode(&mut out);
             assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
         }
     }
