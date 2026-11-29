@@ -107,7 +107,9 @@ impl Locks {
 
     /// Whether every prepared part is in `span`.
     pub(super) fn fits(&self, span: &Span) -> bool {
-        self.prepared.values().all(|prepared| prepared.fits(span))
+        self.prepared
+            .values()
+            .all(|prepared| prepared.transaction().fits(span))
     }
 
     /// Whether any transaction is prepared and not decided yet.
@@ -183,10 +185,8 @@ impl Locks {
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             fence: self.fence,
-            prepared: split_off(&mut self.prepared, |prepared| {
-                prepared.primary().key() >= at
-            }),
-            decided: split_off(&mut self.decided, |record| record.primary.key() >= at),
+            prepared: split_off(&mut self.prepared, |prepared| prepared.is_decided_from(at)),
+            decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
         }
     }
 
@@ -286,6 +286,7 @@ mod tests {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::draft::Draft;
     use crate::span::NamespaceId;
+    use crate::two_phase::Prepare;
     use crate::version::Version;
 
     /// Locks fenced at `fence` with the transactions `prepared`, then
@@ -295,11 +296,13 @@ mod tests {
         let mut out = fence.to_le_bytes().to_vec();
         out.extend_from_slice(&u32::try_from(prepared.len()).unwrap().to_le_bytes());
         for id in prepared {
-            let prepare = Draft::new(Version::ZERO).into_prepare(
+            let prepare = Prepare::alone(
                 TxnId::new(*id),
                 Primary::new(NamespaceId::DEFAULT, "p"),
                 Deadline::new(1),
-            );
+                Draft::new(Version::ZERO).into_part(NamespaceId::DEFAULT),
+            )
+            .unwrap();
             prepare.encode(&mut out).unwrap();
         }
         out.extend_from_slice(&u32::try_from(decided.len()).unwrap().to_le_bytes());

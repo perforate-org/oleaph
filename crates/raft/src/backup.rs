@@ -239,8 +239,8 @@ mod tests {
 
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decided, Decision, Draft, NamespaceId, Primary, TxnId, Version,
-        WriteBatch,
+        Command, Deadline, Decide, Decided, Decision, Draft, NamespaceId, Prepare, Primary, TxnId,
+        Version, WriteBatch,
     };
 
     /// `a` of the default namespace, as a primary.
@@ -269,7 +269,8 @@ mod tests {
         let version = state.kv().version();
         let mut draft = Draft::new(version);
         draft.put(key, "t");
-        let prepare = draft.into_prepare(TxnId::new(id), primary(), Deadline::new(100));
+        let part = draft.into_part(NamespaceId::DEFAULT);
+        let prepare = Prepare::alone(TxnId::new(id), primary(), Deadline::new(100), part).unwrap();
         let next = Version::new(version.get().checked_add(1).unwrap());
         let _applied = state.apply(next, Command::Prepare(prepare));
     }
@@ -366,11 +367,7 @@ mod tests {
             Some(Decided::Aborted),
             "too"
         );
-        let pending: Vec<TxnId> = settled_left
-            .kv()
-            .pending()
-            .map(oleaph_storage::Prepare::id)
-            .collect();
+        let pending: Vec<TxnId> = settled_left.kv().pending().map(Prepare::id).collect();
         assert_eq!(pending, [TxnId::new(3)], "undecided stays prepared");
         assert_eq!(settled_right.kv().pending().count(), 1, "on both");
     }

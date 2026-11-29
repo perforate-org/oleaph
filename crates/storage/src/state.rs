@@ -107,7 +107,7 @@ impl KvState {
 
     /// Prepares `prepare` at `version`, unless its transaction was decided
     /// already: then this is how. A transaction behind the fence is not
-    /// prepared.
+    /// prepared, nor a part its outline does not name.
     fn prepare(&mut self, version: Version, prepare: Prepare) -> Outcome {
         if let Some(outcome) = self.locks.told(prepare.id()) {
             return outcome;
@@ -116,6 +116,9 @@ impl KvState {
             return Outcome::Aborted(Abort::Fenced(prepare.id()));
         }
         if !self.locks.is_prepared(prepare.id()) {
+            if !prepare.is_outlined() {
+                return Outcome::Aborted(Abort::Unlisted(prepare.id()));
+            }
             if let Err(abort) = self.check(prepare.transaction()) {
                 return Outcome::Aborted(abort);
             }

@@ -12,8 +12,8 @@ use std::ops::Bound::{Excluded, Included};
 use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
-    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState,
-    NamespaceId, Outcome, Prepare, Primary, Transaction, TxnId, Version, WriteBatch,
+    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
+    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Transaction, TxnId, Version, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -40,7 +40,13 @@ fn part(state: &KvState, id: u128) -> Prepare {
     let mut draft = Draft::new(state.version());
     let _a = draft.get(state, b"a").unwrap();
     draft.put("b", "3");
-    draft.into_prepare(TxnId::new(id), primary("a"), DEADLINE)
+    Prepare::alone(
+        TxnId::new(id),
+        primary("a"),
+        DEADLINE,
+        draft.into_part(NamespaceId::DEFAULT),
+    )
+    .unwrap()
 }
 
 /// The transaction `draft` writes.
@@ -274,11 +280,15 @@ fn commands_of_both_phases_roundtrip() {
     let state = state();
     for command in [
         Command::Prepare(part(&state, u128::MAX)),
-        Command::Prepare(Draft::new(state.version()).into_prepare(
-            TxnId::new(1),
-            primary(""),
-            Deadline::new(u64::MAX),
-        )),
+        Command::Prepare(
+            Prepare::alone(
+                TxnId::new(1),
+                primary(""),
+                Deadline::new(u64::MAX),
+                Draft::new(state.version()).into_part(NamespaceId::DEFAULT),
+            )
+            .unwrap(),
+        ),
         decide(1, Decision::Commit),
         decide(2, Decision::Abort),
     ] {
@@ -360,7 +370,13 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
     let later = |id| {
         let mut draft = Draft::new(state.version());
         draft.put("c", "1");
-        draft.into_prepare(TxnId::new(id), primary("c"), Deadline::new(2_000))
+        Prepare::alone(
+            TxnId::new(id),
+            primary("c"),
+            Deadline::new(2_000),
+            draft.into_part(NamespaceId::DEFAULT),
+        )
+        .unwrap()
     };
     assert_eq!(
         state.apply(Version::new(11), Command::Prepare(later(9))),
@@ -412,4 +428,49 @@ fn the_primary_key_is_the_first_key_written() {
     draft.put("c", "1");
     draft.delete("b");
     assert_eq!(draft.first_write(), Some(b"b".as_slice()), "in key order");
+}
+
+#[test]
+fn a_shard_prepares_only_a_part_its_outline_names() {
+    let mut state = state();
+    let mut draft = Draft::new(state.version());
+    draft.put("b", "3");
+    let piece = draft.into_part(NamespaceId::DEFAULT);
+    let mut other = Draft::new(state.version());
+    other.put("c", "3");
+    let elsewhere = other.into_part(NamespaceId::DEFAULT).digest().unwrap();
+    let outline = Outline::of([elsewhere]).unwrap();
+    let unlisted = Prepare::new(TxnId::new(1), primary("b"), DEADLINE, outline, piece);
+    assert_eq!(
+        state.apply(Version::new(2), Command::Prepare(unlisted)),
+        Outcome::Aborted(Abort::Unlisted(TxnId::new(1))),
+        "not in the transaction"
+    );
+    assert_eq!(
+        state.apply(
+            Version::new(3),
+            Command::Kv(WriteBatch::new().put("b", "4"))
+        ),
+        Outcome::Committed(Version::new(3)),
+        "it locked nothing"
+    );
+    let mut listed = Draft::new(state.version());
+    listed.put("b", "5");
+    let listed = listed.into_part(NamespaceId::DEFAULT);
+    let both = Outline::of([elsewhere, listed.digest().unwrap()]).unwrap();
+    let listed = Prepare::new(TxnId::new(2), primary("b"), DEADLINE, both, listed);
+    assert_eq!(
+        state.apply(Version::new(4), Command::Prepare(listed)),
+        Outcome::Prepared(Version::new(4)),
+        "one part of several"
+    );
+}
+
+#[test]
+fn a_part_fits_only_a_shard_of_its_namespace() {
+    let state = state();
+    let span = Span::new("", End::Unbounded).unwrap();
+    let prepare = Command::Prepare(part(&state, 1));
+    assert!(prepare.fits(NamespaceId::DEFAULT, &span), "its namespace");
+    assert!(!prepare.fits(NamespaceId::new(1), &span), "another");
 }

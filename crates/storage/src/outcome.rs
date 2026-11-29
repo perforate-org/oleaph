@@ -8,7 +8,7 @@
 //!         | 2 locked bytes(key) txn primary deadline
 //!         | 3 rolled-back txn | 4 fenced txn
 //!         | 5 held txn primary deadline
-//!         | 6 unreadable unreadable
+//!         | 6 unreadable unreadable | 7 unlisted txn
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! version = u64, txn = u128, deadline = u64
 //! ```
@@ -30,6 +30,7 @@ const ROLLED_BACK: u8 = 3;
 const FENCED: u8 = 4;
 const HELD: u8 = 5;
 const UNREADABLE: u8 = 6;
+const UNLISTED: u8 = 7;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -145,6 +146,10 @@ pub enum Abort {
     /// The read version is not readable any more, or not yet.
     #[error(transparent)]
     Unreadable(#[from] Unreadable),
+    /// The outline the transaction across shards was prepared with does
+    /// not name this shard's part: the part is not in the transaction.
+    #[error("{0} does not name this part")]
+    Unlisted(TxnId),
 }
 
 impl Abort {
@@ -190,6 +195,10 @@ impl Abort {
                 primary.encode(out)?;
                 deadline.encode(out);
             }
+            Self::Unlisted(id) => {
+                out.push(UNLISTED);
+                id.encode(out);
+            }
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 let (tag, at, other) = match *unreadable {
@@ -222,6 +231,7 @@ impl Abort {
             },
             ROLLED_BACK => Self::RolledBack(TxnId::decode(reader)?),
             FENCED => Self::Fenced(TxnId::decode(reader)?),
+            UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
                 primary: Primary::decode(reader)?,
@@ -284,6 +294,7 @@ mod tests {
             ),
             txn.clone().prop_map(Abort::RolledBack),
             txn.clone().prop_map(Abort::Fenced),
+            txn.clone().prop_map(Abort::Unlisted),
             (txn, primary, deadline).prop_map(|(by, primary, deadline)| Abort::Held {
                 by,
                 primary,

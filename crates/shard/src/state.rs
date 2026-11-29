@@ -100,7 +100,7 @@ impl ShardState {
         command: Command,
         noted: impl FnMut(&[u8]),
     ) -> Applied {
-        if !command.fits(self.shard.span()) {
+        if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Applied::Misrouted(self.shard.clone());
         }
         Applied::Data(self.kv.apply_noting(version, command, noted))
@@ -160,8 +160,8 @@ impl ShardState {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, Outcome, Primary, Span, TxnId,
-        Version, WriteBatch,
+        Command, Deadline, Decide, Decision, Draft, End, KvState, Outcome, Prepare, Primary, Span,
+        TxnId, Version, WriteBatch,
     };
 
     use super::{Applied, ShardState, Unsplit};
@@ -245,11 +245,13 @@ mod tests {
         let mut state = ShardState::default();
         let mut draft = Draft::new(state.kv().version());
         draft.put("zucchini", "v");
-        let prepare = Command::Prepare(draft.into_prepare(
+        let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "zucchini"),
             Deadline::new(0),
-        ));
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let prepare = Command::Prepare(prepare.unwrap());
         let prepared = state.apply(Version::new(1), prepare);
         assert_eq!(
             prepared,

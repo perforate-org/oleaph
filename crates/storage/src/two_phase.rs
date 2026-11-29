@@ -18,6 +18,11 @@
 //!    they held back. When a shard refuses to prepare, every shard is told
 //!    to abort.
 //!
+//! Each prepare also carries the transaction's [`Outline`], the digest of
+//! every part, and a shard prepares only a part the outline names: what
+//! the outline names is the transaction, so a coordinator that cannot be
+//! trusted cannot pass off part of it as the whole.
+//!
 //! Every shard records each decision it applies, so a decision told twice
 //! is told once, a prepare that arrives after its transaction was decided
 //! locks nothing, and a commit can never be undone by a late abort: the
@@ -42,41 +47,58 @@
 //! one that only read is checked the same way by
 //! [`KvState::confirm`](crate::KvState::confirm).
 
+use std::fmt;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary, TxnId};
 use crate::error::{Error, Result};
-use crate::span::Span;
+use crate::span::{NamespaceId, Span};
 use crate::txn::Transaction;
 use crate::version::Version;
 
 /// The first phase on one shard: its part of the transaction, to check and
-/// lock. Its writes may be empty, on a shard the transaction only read.
+/// lock, with the outline of the whole transaction, which must name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepare {
     id: TxnId,
     primary: Primary,
     deadline: Deadline,
-    transaction: Transaction,
+    outline: Outline,
+    part: Part,
 }
 
 impl Prepare {
-    /// Prepares `transaction`, this shard's part of the transaction `id`,
-    /// which commits when the shard that holds `primary` commits it. Its
-    /// coordinator means to decide it before `deadline`.
+    /// Prepares `part`, this shard's part of the transaction `id`, made of
+    /// the parts `outline` names, which commits when the shard that holds
+    /// `primary` commits it. Its coordinator means to decide it before
+    /// `deadline`.
     #[must_use]
     pub const fn new(
         id: TxnId,
         primary: Primary,
         deadline: Deadline,
-        transaction: Transaction,
+        outline: Outline,
+        part: Part,
     ) -> Self {
         Self {
             id,
             primary,
             deadline,
-            transaction,
+            outline,
+            part,
         }
+    }
+
+    /// Prepares `part` as the whole of the transaction `id`, as
+    /// [`Prepare::new`] does: its outline names `part` alone.
+    ///
+    /// # Errors
+    ///
+    /// When the part is too large to encode.
+    pub fn alone(id: TxnId, primary: Primary, deadline: Deadline, part: Part) -> Result<Self> {
+        let outline = Outline::alone(&part)?;
+        Ok(Self::new(id, primary, deadline, outline, part))
     }
 
     /// The transaction it is part of.
@@ -97,7 +119,110 @@ impl Prepare {
         self.deadline
     }
 
+    /// Every part of the transaction.
+    #[must_use]
+    pub const fn outline(&self) -> &Outline {
+        &self.outline
+    }
+
     /// This shard's part.
+    #[must_use]
+    pub const fn part(&self) -> &Part {
+        &self.part
+    }
+
+    /// What this shard's part reads and writes.
+    #[must_use]
+    pub const fn transaction(&self) -> &Transaction {
+        self.part.transaction()
+    }
+
+    pub(crate) fn into_transaction(self) -> Transaction {
+        self.part.into_transaction()
+    }
+
+    /// Whether it is decided at or after `at`: which half of a split at
+    /// `at` keeps it.
+    pub(crate) fn is_decided_from(&self, at: &[u8]) -> bool {
+        self.primary.is_from(at)
+    }
+
+    /// Whether the outline names this shard's part.
+    pub(crate) fn is_outlined(&self) -> bool {
+        self.part
+            .digest()
+            .is_ok_and(|digest| self.outline.names(digest))
+    }
+
+    /// Whether this shard's part is in `span` of `namespace`. The primary
+    /// key may be anywhere.
+    #[must_use]
+    pub fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
+        self.part.namespace() == namespace && self.transaction().fits(span)
+    }
+
+    /// Appends `id u128 | primary | deadline u64 | outline | part`, the
+    /// primary as [`Primary`], the outline as [`Outline`] and the part as
+    /// [`Part`] encode them, its writes possibly none.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.id.encode(out);
+        self.primary.encode(out).map_err(Error::too_large)?;
+        self.deadline.encode(out);
+        self.outline.encode(out);
+        self.part.encode(out)
+    }
+
+    /// Reads a prepare written by [`Prepare::encode`].
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = TxnId::decode(reader)?;
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::decode(reader)?;
+        let outline = Outline::decode(reader)?;
+        Ok(Self::new(
+            id,
+            primary,
+            deadline,
+            outline,
+            Part::decode(reader)?,
+        ))
+    }
+}
+
+/// The context of a part's digest.
+const PART: &str = "oleaph 2026-11 transaction part";
+/// The context of an outline's digest.
+const OUTLINE: &str = "oleaph 2026-11 transaction outline";
+
+/// The most parts an outline names: far more shards than one transaction
+/// should touch, and few enough to decode without fear.
+pub const MAX_PARTS: usize = 1024;
+
+/// One shard's part of a transaction across shards: what it reads and
+/// writes in one namespace. Its writes may be none, on a shard it only
+/// read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    namespace: NamespaceId,
+    transaction: Transaction,
+}
+
+impl Part {
+    /// `transaction`, in `namespace`.
+    #[must_use]
+    pub const fn new(namespace: NamespaceId, transaction: Transaction) -> Self {
+        Self {
+            namespace,
+            transaction,
+        }
+    }
+
+    /// The namespace its keys are keys of.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// What it reads and writes.
     #[must_use]
     pub const fn transaction(&self) -> &Transaction {
         &self.transaction
@@ -107,34 +232,171 @@ impl Prepare {
         self.transaction
     }
 
-    /// Whether this shard's part is in `span`. The primary key may be
-    /// anywhere.
-    #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        self.transaction.fits(span)
+    /// The digest an outline names it by: the hash of its encoding.
+    ///
+    /// # Errors
+    ///
+    /// When the part is too large to encode.
+    pub fn digest(&self) -> Result<PartDigest> {
+        let mut encoded = Vec::new();
+        self.encode(&mut encoded)?;
+        Ok(PartDigest(hash(PART, &encoded)))
     }
 
-    /// Appends `id u128 | primary | deadline u64 | transaction`, the
-    /// primary as [`Primary`] and the transaction as [`Transaction`]
-    /// encodes it, its writes possibly none.
+    /// Appends `namespace u32 | transaction`, the transaction as
+    /// [`Transaction`] encodes it.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        self.id.encode(out);
-        self.primary.encode(out).map_err(Error::too_large)?;
-        self.deadline.encode(out);
+        out.extend_from_slice(&self.namespace.get().to_le_bytes());
         self.transaction.encode(out)
     }
 
-    /// Reads a prepare written by [`Prepare::encode`].
+    /// Reads a part written by [`Part::encode`].
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let id = TxnId::decode(reader)?;
-        let primary = Primary::decode(reader)?;
-        let deadline = Deadline::decode(reader)?;
-        Ok(Self::new(
-            id,
-            primary,
-            deadline,
-            Transaction::decode(reader)?,
-        ))
+        let namespace = NamespaceId::new(reader.read()?);
+        Ok(Self::new(namespace, Transaction::decode(reader)?))
+    }
+}
+
+/// The digest of a [`Part`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartDigest([u8; 32]);
+
+impl PartDigest {
+    /// The 32 bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PartDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PartDigest({})", Short(&self.0))
+    }
+}
+
+/// Every part of a transaction across shards, by digest: one for each
+/// shard it touches, in digest order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outline {
+    parts: Vec<PartDigest>,
+}
+
+impl Outline {
+    /// The outline of a transaction made of the parts `parts` digests,
+    /// unless they are none or more than [`MAX_PARTS`]. A part named
+    /// twice is named once.
+    #[must_use]
+    pub fn of(parts: impl IntoIterator<Item = PartDigest>) -> Option<Self> {
+        let mut parts: Vec<PartDigest> = parts.into_iter().collect();
+        parts.sort_unstable();
+        parts.dedup();
+        let named = 1..=MAX_PARTS;
+        named.contains(&parts.len()).then_some(Self { parts })
+    }
+
+    /// The outline of `part` alone, if it encodes.
+    ///
+    /// # Errors
+    ///
+    /// When the part is too large to encode.
+    pub fn alone(part: &Part) -> Result<Self> {
+        Ok(Self {
+            parts: vec![part.digest()?],
+        })
+    }
+
+    /// The parts it names, in digest order.
+    #[must_use]
+    pub fn parts(&self) -> &[PartDigest] {
+        &self.parts
+    }
+
+    /// Whether it names `part`.
+    #[must_use]
+    pub fn names(&self, part: PartDigest) -> bool {
+        self.parts.binary_search(&part).is_ok()
+    }
+
+    /// The digest that stands for the whole transaction.
+    #[must_use]
+    pub fn digest(&self) -> OutlineDigest {
+        let mut encoded = Vec::new();
+        self.encode(&mut encoded);
+        OutlineDigest(hash(OUTLINE, &encoded))
+    }
+
+    /// Appends `parts u32 | digest*`, 32 bytes each, in digest order.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        // At most `MAX_PARTS`, which a `u32` holds.
+        let count = u32::try_from(self.parts.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&count.to_le_bytes());
+        for part in &self.parts {
+            out.extend_from_slice(&part.0);
+        }
+    }
+
+    /// Reads an outline written by [`Outline::encode`]: at least one part
+    /// and at most [`MAX_PARTS`], each after the one before.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
+        if !(1..=MAX_PARTS).contains(&count) {
+            return Err(DecodeError::Invalid);
+        }
+        let mut parts: Vec<PartDigest> = Vec::new();
+        for _ in 0..count {
+            let part = PartDigest(reader.read()?);
+            if parts.last().is_some_and(|last| *last >= part) {
+                return Err(DecodeError::Invalid);
+            }
+            parts.push(part);
+        }
+        Ok(Self { parts })
+    }
+}
+
+/// The digest of an [`Outline`]: what a transaction across shards is, as
+/// every shard in it records.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutlineDigest([u8; 32]);
+
+impl OutlineDigest {
+    /// Wraps the 32 bytes of a digest.
+    #[must_use]
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// The 32 bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for OutlineDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OutlineDigest({})", Short(&self.0))
+    }
+}
+
+/// The hash of `bytes` in `context`.
+fn hash(context: &str, bytes: &[u8]) -> [u8; 32] {
+    *blake3::Hasher::new_derive_key(context)
+        .update(bytes)
+        .finalize()
+        .as_bytes()
+}
+
+/// The first bytes of a digest, in hex.
+struct Short<'digest>(&'digest [u8; 32]);
+
+impl fmt::Display for Short<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0
+            .iter()
+            .take(4)
+            .try_for_each(|byte| write!(f, "{byte:02x}"))
     }
 }
 
@@ -287,9 +549,127 @@ pub enum Decided {
     Aborted,
 }
 
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::{DecodeError, Reader};
+    use proptest::prelude::*;
+
+    use super::{MAX_PARTS, Outline, OutlineDigest, Part, PartDigest};
+    use crate::batch::WriteBatch;
+    use crate::span::NamespaceId;
+    use crate::txn::{ReadSet, Transaction};
+    use crate::version::Version;
+
+    fn part(namespace: u32, key: &str) -> Part {
+        let writes = WriteBatch::new().put(key, "v");
+        let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
+        Part::new(NamespaceId::new(namespace), transaction)
+    }
+
+    fn digest(byte: u8) -> PartDigest {
+        PartDigest([byte; 32])
+    }
+
+    fn decode(encoded: &[u8]) -> Result<Outline, DecodeError> {
+        let mut reader = Reader::new(encoded);
+        let outline = Outline::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(outline)
+    }
+
+    #[test]
+    fn the_same_writes_in_two_namespaces_are_two_parts() {
+        let one = part(1, "a").digest().unwrap();
+        let other = part(2, "a").digest().unwrap();
+        assert_ne!(one, other, "the namespace is part of the part");
+        assert_eq!(part(1, "a").digest().unwrap(), one, "a part has one digest");
+        assert_ne!(part(1, "b").digest().unwrap(), one, "so is what it writes");
+    }
+
+    #[test]
+    fn an_outline_names_each_part_once_in_order() {
+        let outline = Outline::of([digest(3), digest(1), digest(3)]).unwrap();
+        assert_eq!(outline.parts(), [digest(1), digest(3)]);
+        assert!(outline.names(digest(3)), "a part it holds");
+        assert!(!outline.names(digest(2)), "a part it does not");
+    }
+
+    #[test]
+    fn an_outline_names_some_parts_but_not_too_many() {
+        assert_eq!(Outline::of([]), None, "no part");
+        let most = (0..MAX_PARTS).map(|n| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&n.to_le_bytes());
+            PartDigest(bytes)
+        });
+        let full = Outline::of(most.clone()).unwrap();
+        assert_eq!(full.parts().len(), MAX_PARTS, "as many as it may");
+        assert_eq!(
+            Outline::of(most.chain([digest(0xff)])),
+            None,
+            "one too many"
+        );
+        let mut encoded = Vec::new();
+        full.encode(&mut encoded);
+        assert_eq!(decode(&encoded), Ok(full), "the most decode");
+    }
+
+    #[test]
+    fn an_outline_alone_names_its_part() {
+        let part = part(1, "a");
+        let alone = Outline::alone(&part).unwrap();
+        assert_eq!(alone.parts(), [part.digest().unwrap()]);
+    }
+
+    #[test]
+    fn outlines_with_other_parts_have_other_digests() {
+        let one = Outline::of([digest(1)]).unwrap();
+        let two = Outline::of([digest(1), digest(2)]).unwrap();
+        assert_ne!(one.digest(), two.digest());
+        assert_eq!(one.digest(), Outline::of([digest(1)]).unwrap().digest());
+    }
+
+    #[test]
+    fn only_outlines_in_order_decode() {
+        let mut empty = Vec::new();
+        empty.extend_from_slice(&0_u32.to_le_bytes());
+        assert_eq!(decode(&empty), Err(DecodeError::Invalid), "no part");
+        let mut many = Vec::new();
+        let over = u32::try_from(MAX_PARTS).unwrap() + 1;
+        many.extend_from_slice(&over.to_le_bytes());
+        assert_eq!(decode(&many), Err(DecodeError::Invalid), "too many");
+        for parts in [[2, 1], [1, 1]] {
+            let mut encoded = 2_u32.to_le_bytes().to_vec();
+            for byte in parts {
+                encoded.extend_from_slice(&[byte; 32]);
+            }
+            assert_eq!(decode(&encoded), Err(DecodeError::Invalid), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn digests_show_their_first_bytes() {
+        assert_eq!(format!("{:?}", digest(0xab)), "PartDigest(abababab)");
+        let outline = OutlineDigest::new([1; 32]);
+        assert_eq!(format!("{outline:?}"), "OutlineDigest(01010101)");
+        assert_eq!(outline.as_bytes(), &[1; 32]);
+        assert_eq!(digest(7).as_bytes(), &[7; 32]);
+    }
+
+    proptest! {
+        #[test]
+        fn outlines_roundtrip(parts in proptest::collection::vec(any::<[u8; 32]>(), 1..8)) {
+            let outline = Outline::of(parts.into_iter().map(PartDigest)).unwrap();
+            let mut encoded = Vec::new();
+            outline.encode(&mut encoded);
+            prop_assert_eq!(decode(&encoded), Ok(outline));
+        }
+    }
+}
+
 #[cfg(kani)]
 mod proofs {
-    use super::{Collect, Decide};
+    use super::{Collect, Decide, Outline};
     use oleaph_codec::Reader;
 
     /// Decoding a decision never panics, and a decoded decision encodes
@@ -317,6 +697,22 @@ mod proofs {
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
         if let Ok(decoded) = Collect::decode(&mut reader) {
+            let read = len - reader.rest().len();
+            let mut out = Vec::new();
+            decoded.encode(&mut out);
+            assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
+        }
+    }
+
+    /// Decoding an outline never panics, and a decoded outline encodes
+    /// back to exactly the bytes it was read from.
+    #[kani::proof]
+    #[kani::unwind(70)]
+    fn outlines_decode_totally_and_roundtrip() {
+        let buf: [u8; 68] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= buf.len());
+        let mut reader = Reader::new(&buf[..len]);
+        if let Ok(decoded) = Outline::decode(&mut reader) {
             let read = len - reader.rest().len();
             let mut out = Vec::new();
             decoded.encode(&mut out);

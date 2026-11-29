@@ -23,7 +23,8 @@ use std::time::Duration;
 use oleaph_meta::{Assurance, Mix, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Draft, Outcome, Prepare, Primary, Version,
+    Abort, Command, Deadline, Decide, Decided, Decision, Draft, Outcome, Outline, Part as Piece,
+    PartDigest, Prepare, Primary, Version,
 };
 
 use crate::remote::{Call, Reply};
@@ -291,16 +292,13 @@ impl<S: Shards> Across<'_, S> {
             .max()
             .unwrap_or(LOCK_TTL);
         let deadline = coordinator.deadline(ttl);
+        let Some((outline, pieces)) = outline(parts) else {
+            return Transacted::Rejected;
+        };
         let mut proposed = Decision::Commit;
         let mut told = Vec::new();
-        for (
-            shard,
-            Part {
-                shard: held, draft, ..
-            },
-        ) in parts
-        {
-            let prepare = draft.into_prepare(id, primary_key.clone(), deadline);
+        for (shard, held, piece) in pieces {
+            let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), piece);
             let prepared = coordinator.prepare(&held, prepare).await;
             if prepared != Prepared::Refused {
                 told.push(shard);
@@ -365,6 +363,27 @@ impl<S: Shards> Across<'_, S> {
         });
         unmixed.map_or(Ok(()), |mix| Err(Error::Unmixed(mix)))
     }
+}
+
+/// A part as it goes to its shard: the shard, as its leader held it when
+/// the transaction first touched it, and the part.
+type Outgoing = (ShardId, Shard, Piece);
+
+/// The outline of a transaction with `parts`, and each part as it goes
+/// to its shard, unless a part is too large to encode.
+fn outline(parts: Vec<(ShardId, Part)>) -> Option<(Outline, Vec<Outgoing>)> {
+    let pieces: Vec<Outgoing> = parts
+        .into_iter()
+        .map(|(id, part)| {
+            let piece = part.draft.into_part(part.shard.namespace());
+            (id, part.shard, piece)
+        })
+        .collect();
+    let digests: Vec<PartDigest> = pieces
+        .iter()
+        .map(|(_, _, piece)| piece.digest().ok())
+        .collect::<Option<_>>()?;
+    Some((Outline::of(digests)?, pieces))
 }
 
 /// How a shard answered a prepare with `reply`.

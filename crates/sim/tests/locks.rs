@@ -16,7 +16,8 @@ use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Primary, WriteBatch,
+    Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Prepare, Primary,
+    WriteBatch,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -221,13 +222,24 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
     let shards = [ShardId::FIRST, second(cluster)];
     let id = cluster.next_txn();
     let deadline = Deadline::new(cluster.now().millis().saturating_add(5000));
+    let mut parts = Vec::new();
     for (shard, key) in shards.into_iter().zip([b"a", b"z"]) {
         let Some(Reply::Begun { at, .. }) = cluster.call(shard, Call::Begin).await else {
             panic!("{shard} begins");
         };
         let mut draft = Draft::new(at);
         draft.put(key, "2");
-        let prepare = draft.into_prepare(id, Primary::new(NamespaceId::DEFAULT, "a"), deadline);
+        parts.push((shard, draft.into_part(NamespaceId::DEFAULT)));
+    }
+    let outline = Outline::of(
+        parts
+            .iter()
+            .map(|(_, part)| part.digest().expect("a small part")),
+    )
+    .expect("some parts");
+    for (shard, part) in parts {
+        let primary = Primary::new(NamespaceId::DEFAULT, "a");
+        let prepare = Prepare::new(id, primary, deadline, outline.clone(), part);
         let prepared = propose(cluster, shard, Command::Prepare(prepare)).await;
         assert!(matches!(prepared, Applied::Prepared(_)), "{prepared:?}");
     }

@@ -4,7 +4,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 use crate::batch::WriteBatch;
 use crate::error::{Error, Result};
-use crate::span::Span;
+use crate::span::{NamespaceId, Span};
 use crate::two_phase::{Collect, Decide, Prepare};
 use crate::txn::Transaction;
 
@@ -78,16 +78,16 @@ const KIND_DECIDE: u8 = 4;
 const KIND_COLLECT: u8 = 5;
 
 impl Command {
-    /// Whether everything the command reads or writes is in `span`, so a
-    /// state that holds only `span` can apply it. A decision touches no
-    /// key: the shard that prepared the transaction decides it, and
-    /// neither does collecting.
+    /// Whether everything the command reads or writes is in `span` of
+    /// `namespace`, so a state that holds only `span` can apply it. A
+    /// decision touches no key: the shard that prepared the transaction
+    /// decides it, and neither does collecting.
     #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
+    pub fn fits(&self, namespace: NamespaceId, span: &Span) -> bool {
         match self {
             Self::Kv(batch) => batch.fits(span),
             Self::Txn(transaction) => transaction.fits(span),
-            Self::Prepare(prepare) => prepare.fits(span),
+            Self::Prepare(prepare) => prepare.fits(namespace, span),
             Self::Decide(_) | Self::Collect(_) => true,
         }
     }
@@ -181,7 +181,7 @@ mod tests {
     use crate::batch::{KvOp, WriteBatch};
     use crate::error::Error;
     use crate::span::NamespaceId;
-    use crate::two_phase::{Collect, Decide, Decision, Prepare};
+    use crate::two_phase::{Collect, Decide, Decision, Part, Prepare};
     use crate::txn::{KeyRange, ReadSet, Transaction};
     use crate::version::Version;
     use oleaph_codec::DecodeError;
@@ -358,7 +358,7 @@ mod tests {
             let decision = if commits { Decision::Commit } else { Decision::Abort };
             let primary = Primary::new(NamespaceId::new(namespace), key);
             for command in [
-                Command::Prepare(Prepare::new(TxnId::new(id), primary.clone(), Deadline::new(deadline), transaction)),
+                Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap()),
                 Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
                 Command::Collect(Collect::Fence(Deadline::new(deadline))),
                 Command::Collect(Collect::Forget(Deadline::new(deadline))),

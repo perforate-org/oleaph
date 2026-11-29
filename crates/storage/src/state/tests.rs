@@ -13,6 +13,7 @@ use super::{KvState, LoggedState, Versions, View};
 use crate::batch::WriteBatch;
 use crate::command::Command;
 use crate::outcome::{Abort, Outcome};
+use crate::span::NamespaceId;
 use crate::txn::{KeyRange, ReadSet, Transaction};
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
@@ -582,11 +583,11 @@ fn commands_fit_a_span_by_every_key_they_touch() {
 
     let span = Span::new("b", End::Before(b"m".to_vec())).unwrap();
     assert!(
-        Command::Kv(WriteBatch::new().put("b", "1").delete("l")).fits(&span),
+        Command::Kv(WriteBatch::new().put("b", "1").delete("l")).fits(NamespaceId::DEFAULT, &span),
         "inside"
     );
     assert!(
-        !Command::Kv(WriteBatch::new().put("b", "1").delete("m")).fits(&span),
+        !Command::Kv(WriteBatch::new().put("b", "1").delete("m")).fits(NamespaceId::DEFAULT, &span),
         "a write outside"
     );
     let txn = |keys: &[&[u8]], ranges: Vec<KeyRange>, writes: WriteBatch| {
@@ -594,20 +595,24 @@ fn commands_fit_a_span_by_every_key_they_touch() {
     };
     let inside = || KeyRange::new(Included(b"c"), Excluded(b"m"));
     assert!(
-        txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1")).fits(&span),
+        txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a transaction inside"
     );
     assert!(
-        !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1")).fits(&span),
+        !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a read outside"
     );
     let beyond = KeyRange::new(Included(b"c"), Unbounded);
     assert!(
-        !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1")).fits(&span),
+        !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a scan outside"
     );
     assert!(
-        !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1")).fits(&span),
+        !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a write outside"
     );
 }

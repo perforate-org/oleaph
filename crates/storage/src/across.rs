@@ -119,6 +119,12 @@ impl Primary {
         &self.key
     }
 
+    /// Whether the key is at or after `at`: which half of a split at `at`
+    /// keeps what is decided here.
+    pub(crate) fn is_from(&self, at: &[u8]) -> bool {
+        self.key.as_slice() >= at
+    }
+
     /// Appends `namespace u32 | key`, the key length prefixed.
     ///
     /// # Errors
