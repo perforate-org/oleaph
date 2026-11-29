@@ -241,6 +241,7 @@ fn leb128(mut number: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{Broken, Chain, Delegation, SignedDelegation, Value, leb128, map_hash};
+    use crate::key::from_hex;
     use crate::{Algorithm, Principal, SigningKey};
 
     fn key(algorithm: Algorithm, seed: u8) -> SigningKey {
@@ -317,16 +318,26 @@ mod tests {
 
     #[test]
     fn a_delegation_covers_what_the_internet_computer_s_agents_sign() {
+        // These hashes are what `ic_transport_types::Delegation::signable`
+        // (agent-rs 0.50) gives for the same delegations, with no targets
+        // and no permissions. The crate is not a dependency because it
+        // brings crates with security advisories.
         for algorithm in Algorithm::ALL {
-            let session = key(algorithm, 2).verifying_key();
-            let ours = Delegation::new(session.clone(), 1_800_000_000_000_000_000);
-            let theirs = ic_transport_types::Delegation {
-                pubkey: session.to_spki(),
-                expiration: 1_800_000_000_000_000_000,
-                targets: None,
-                permissions: None,
+            let theirs = match algorithm {
+                Algorithm::Ed25519 => {
+                    "8ec7ea5dde64fbc2907b306c8295ea24fc55680d18fb961cc75149ec392755d4"
+                }
+                Algorithm::EcdsaP256 => {
+                    "975ffcf4eece8221b1607137bc6d54e143bcb02b8978209dbca72ea5bc49b398"
+                }
+                Algorithm::EcdsaSecp256k1 => {
+                    "918018fa0659241493464e089a9a547354ba5822b39cc69a6f144db2603ea2a1"
+                }
             };
-            assert_eq!(ours.signed(), theirs.signable(), "{algorithm}");
+            let session = key(algorithm, 2).verifying_key();
+            let ours = Delegation::new(session, 1_800_000_000_000_000_000).signed();
+            let hash = ours.strip_prefix(b"\x1Aic-request-auth-delegation".as_slice());
+            assert_eq!(hash, from_hex(theirs).as_deref(), "{algorithm}");
         }
     }
 

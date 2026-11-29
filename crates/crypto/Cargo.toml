@@ -19,9 +19,6 @@ sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# DFINITY's own encoding of a delegation, which the tests check this
-# crate's against.
-ic-transport-types.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
