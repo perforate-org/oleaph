@@ -18,10 +18,14 @@ use parking_lot::Mutex;
 
 use crate::across::Mixed;
 use crate::agree::Tally;
+#[cfg(feature = "bft")]
+use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::Shards;
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, settled};
+use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
+#[cfg(feature = "bft")]
+use crate::terms::claim;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -70,6 +74,9 @@ pub struct Client<R, T> {
     /// it signs its writes.
     #[cfg(feature = "bft")]
     signer: Option<Signer>,
+    /// What this client keeps to believe one member's proofs.
+    #[cfg(feature = "bft")]
+    provers: Mutex<Provers>,
 }
 
 /// What a client knows of the cluster.
@@ -114,6 +121,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             txns: AtomicU64::new(0),
             #[cfg(feature = "bft")]
             signer: None,
+            #[cfg(feature = "bft")]
+            provers: Mutex::new(Provers::default()),
         }
     }
 
@@ -285,10 +294,93 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
+    /// Reads `call` from the members of `committee`, `shard`'s: the
+    /// answer one member proves, or else the reply enough agree on.
+    async fn read(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        call: Call,
+        shard: ShardId,
+    ) -> Option<Reply> {
+        #[cfg(feature = "bft")]
+        if let Some(proved) = self.prove(committee, &call, shard).await {
+            return Some(proved);
+        }
+        self.agree(committee, call, shard).await
+    }
+
+    /// The answer to `call` that one member of `committee` proves, if
+    /// the proof checks. The member asked next is another when it does
+    /// not.
+    #[cfg(feature = "bft")]
+    async fn prove(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        call: &Call,
+        shard: ShardId,
+    ) -> Option<Reply> {
+        let _provable = claim(call)?;
+        let id = self.provers.lock().member(shard, committee)?;
+        let (id, peer) = self.reached(id)?;
+        let request = Request::Shard(shard, Call::Certified(Box::new(call.clone())));
+        let reply = self.ask_member(id, peer, &request).await;
+        let certified = match reply {
+            Some(Reply::Certified(bytes)) => proved::decode(&bytes),
+            _ => None,
+        };
+        let answer = match certified {
+            Some(certified) => self.check(committee, shard, call, &certified).await,
+            None => None,
+        };
+        if answer.is_none() {
+            self.provers.lock().pass(shard, committee, id);
+        }
+        answer
+    }
+
+    /// The answer to `call` that `certified` proves, if its certificate is
+    /// one that whoever vouches for `shard` signed.
+    #[cfg(feature = "bft")]
+    async fn check(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        call: &Call,
+        certified: &oleaph_bft::Certified,
+    ) -> Option<Reply> {
+        let vouchers = self.vouchers(committee, shard).await?;
+        let Ok(vouched) = certified.open(&vouchers) else {
+            // Its committee may have changed since the client learned it.
+            self.provers.lock().forget(shard);
+            return None;
+        };
+        let floor = self.provers.lock().floor(shard);
+        proved::answer(call, &vouched, moment(self.time.now()), floor)
+    }
+
+    /// Who vouches for `shard`'s state, as the client learned it or as
+    /// enough members of `committee` say alike.
+    #[cfg(feature = "bft")]
+    async fn vouchers(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+    ) -> Option<oleaph_bft::Vouchers> {
+        if let Some(known) = self.provers.lock().vouchers(shard) {
+            return Some(known.clone());
+        }
+        let Reply::Vouchers(bytes) = self.agree(committee, Call::Vouchers, shard).await? else {
+            return None;
+        };
+        let vouchers = proved::vouchers(&bytes)?;
+        self.provers.lock().learn(shard, vouchers.clone());
+        Some(vouchers)
+    }
+
     /// Writes `call`, a proposal, to the shard `shard` that `committee`
     /// keeps, as an ingress this client signs: hands it to as many
-    /// members as must agree, then asks what became of it until enough
-    /// agree it settled.
+    /// members as must agree, then asks what became of it until one
+    /// member proves, or enough agree, it settled.
     #[cfg(feature = "bft")]
     async fn write(
         &self,
@@ -310,8 +402,9 @@ impl<R: Reach, T: Time> Client<R, T> {
             .as_ref()?
             .sign(&target, command, self.time.now())?;
         // Members that take longer to settle the ingress than the client
-        // waits still hand it on: the client asks what became of it until
-        // it settled, or until it expired on every member's clock.
+        // waits still hand it on: the client asks what became of it, as
+        // one member proves or enough agree, until it settled, or until
+        // it expired on every member's clock.
         let mut said = self.agree(committee, submit, shard).await;
         for _ in 0..STATUS_POLLS {
             let told = match said {
@@ -323,7 +416,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 return told;
             }
             self.time.pause(STATUS_PAUSE).await;
-            said = self.agree(committee, ask.clone(), shard).await;
+            said = self.read(committee, ask.clone(), shard).await;
         }
         None
     }
@@ -388,7 +481,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let reply = match committee {
             Some(committee) if !matches!(call, Call::Propose(_)) => {
                 self.time
-                    .within(CALL_TIMEOUT, self.agree(&committee, call, shard))
+                    .within(CALL_TIMEOUT, self.read(&committee, call, shard))
                     .await
             }
             // A write waits as long as its ingress may still apply.
@@ -404,6 +497,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             }
         }
         .flatten()?;
+        #[cfg(feature = "bft")]
+        self.provers.lock().wrote(shard, &reply);
         if matches!(reply, Reply::Misrouted(_)) {
             let _learned: bool = self.learn().await;
         }
@@ -556,6 +651,11 @@ mod tests {
         /// as this when asked after.
         #[cfg(feature = "bft")]
         Mute(Outcome),
+        /// It answers a call for a proof with these bytes, tells who
+        /// vouches for the shard as the fixture's committee, and answers
+        /// every other call with what the fixture's ledger holds at `a`.
+        #[cfg(feature = "bft")]
+        Proves(Vec<u8>),
     }
 
     /// Nodes that do as they are told, and remember who was asked what.
@@ -634,6 +734,18 @@ mod tests {
                 (Node::Mute(_), Request::Shard(_, Call::Submit(_))) => {
                     Err(io::Error::other("mute"))
                 }
+                #[cfg(feature = "bft")]
+                (Node::Proves(proof), Request::Shard(_, Call::Certified(_))) => {
+                    Ok(Reply::Certified(proof))
+                }
+                #[cfg(feature = "bft")]
+                (Node::Proves(_), Request::Shard(_, Call::Vouchers)) => {
+                    let mut bytes = Vec::new();
+                    crate::proved::fixture::vouchers().encode(&mut bytes)?;
+                    Ok(Reply::Vouchers(bytes))
+                }
+                #[cfg(feature = "bft")]
+                (Node::Proves(_), _) => Ok(Reply::Value(Some(b"3".to_vec()))),
                 #[cfg(feature = "bft")]
                 (Node::Settles(outcome) | Node::Mute(outcome), _) => {
                     Ok(Reply::Status(crate::Status::Applied(outcome)))
@@ -879,6 +991,17 @@ mod tests {
         client
     }
 
+    /// The members a committee read asks when none proves its answer:
+    /// with proofs, `first` for a proof, then those `agreed` asks.
+    fn unproved(first: u64, agreed: &[u64]) -> Vec<u64> {
+        let mut asked = Vec::new();
+        if cfg!(feature = "bft") {
+            asked.push(first);
+        }
+        asked.extend_from_slice(agreed);
+        asked
+    }
+
     fn agreed(client: &Client<Nodes, Stopped>, call: Call) -> Option<Reply> {
         client.call(ledger().id(), call).now_or_never().flatten()
     }
@@ -892,7 +1015,7 @@ mod tests {
             (4, Node::Says(value(1))),
         ]);
         assert_eq!(agreed(&client, read()), Some(value(1)), "agreed");
-        assert_eq!(client.reach.calls(), [1, 2], "f + 1 asked");
+        assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "f + 1 asked");
     }
 
     #[test]
@@ -904,7 +1027,11 @@ mod tests {
             (4, Node::Down),
         ]);
         assert_eq!(agreed(&client, read()), Some(value(1)), "the honest value");
-        assert_eq!(client.reach.calls(), [1, 2, 3], "one more asked");
+        assert_eq!(
+            client.reach.calls(),
+            unproved(1, &[1, 2, 3]),
+            "one more asked"
+        );
     }
 
     #[test]
@@ -920,7 +1047,11 @@ mod tests {
             (4, Node::Says(value(1))),
         ]);
         assert_eq!(agreed(&client, read()), Some(value(1)), "filled in");
-        assert_eq!(client.reach.calls(), [1, 2, 3, 4], "every member");
+        assert_eq!(
+            client.reach.calls(),
+            unproved(1, &[1, 2, 3, 4]),
+            "every member"
+        );
     }
 
     #[test]
@@ -951,7 +1082,11 @@ mod tests {
             }),
             "the second highest"
         );
-        assert_eq!(client.reach.calls(), [1, 2, 3], "2f + 1 asked");
+        assert_eq!(
+            client.reach.calls(),
+            unproved(1, &[1, 2, 3]),
+            "2f + 1 asked"
+        );
     }
 
     #[test]
@@ -1000,8 +1135,8 @@ mod tests {
         );
         assert_eq!(
             client.reach.calls(),
-            [1, 2, 1, 2],
-            "handed to f + 1, then asked"
+            [1, 2, 1, 1, 2],
+            "handed to f + 1, then asked for a proof, then f + 1"
         );
         let asked = client.reach.asked.lock().clone();
         let submits: Vec<&Vec<u8>> = asked
@@ -1092,6 +1227,100 @@ mod tests {
             "applied"
         );
         assert_eq!(*client.time.pauses.lock(), 1, "asked after once");
+    }
+
+    /// A proof of what the fixture's ledger of [`ledger`] holds at `a`.
+    #[cfg(feature = "bft")]
+    fn proof() -> Vec<u8> {
+        use crate::proved::fixture::{ATTESTED, certified, encoded};
+        let key = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
+        let kept = crate::proved::fixture::ledger(ledger());
+        encoded(&certified(&kept, &oleaph_bft::Claim::Keys(key), ATTESTED))
+    }
+
+    #[cfg(feature = "bft")]
+    fn get_a() -> Call {
+        Call::Get {
+            at: Version::new(3),
+            key: b"a".to_vec(),
+        }
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn one_member_s_proof_answers_a_read() {
+        let proves = Node::Proves(proof());
+        let client = committee(&[
+            (1, proves.clone()),
+            (2, proves.clone()),
+            (3, proves.clone()),
+            (4, proves),
+        ]);
+        let three = Some(Reply::Value(Some(b"3".to_vec())));
+        assert_eq!(agreed(&client, get_a()), three, "proved");
+        assert_eq!(client.reach.calls(), [1, 1, 2], "a proof, then f + 1 vouch");
+        assert_eq!(agreed(&client, get_a()), three, "again");
+        assert_eq!(
+            client.reach.calls(),
+            [1, 1, 2, 1],
+            "the same member, vouched for already"
+        );
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_forged_proof_is_not_believed_and_its_member_not_asked_next() {
+        let mut forged = proof();
+        let last = forged.last_mut().unwrap();
+        *last ^= 1;
+        let honest = Node::Proves(proof());
+        let client = committee(&[
+            (1, Node::Proves(forged)),
+            (2, honest.clone()),
+            (3, honest.clone()),
+            (4, honest),
+        ]);
+        let three = Some(Reply::Value(Some(b"3".to_vec())));
+        assert_eq!(agreed(&client, get_a()), three, "f + 1 alike");
+        assert_eq!(
+            client.reach.calls(),
+            [1, 1, 2, 1, 2],
+            "a proof, f + 1 to vouch, then f + 1 to agree"
+        );
+        assert_eq!(agreed(&client, get_a()), three, "proved");
+        assert_eq!(
+            client.reach.calls().get(5..),
+            Some([2, 1, 2].as_slice()),
+            "the next member, and who vouches asked again"
+        );
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_proof_of_another_committee_makes_the_client_ask_who_vouches_again() {
+        use crate::proved::fixture::{ATTESTED, ledger as fixture};
+        let other = oleaph_bft::Domain::new([9; 32]);
+        let kept = fixture(ledger());
+        let state = (kept.height(), kept.attested());
+        let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]);
+        let attested = oleaph_bft::Attestation::sign(&key, other, NodeId::new(1), state, ATTESTED);
+        let certificate = oleaph_bft::StateCertificate::of([attested]).unwrap();
+        let claim = oleaph_bft::Claim::Keys(Span::new("a", End::Before(b"a\0".to_vec())).unwrap());
+        let certified = oleaph_bft::Certified::new(kept.prove(&claim), certificate);
+        let proves = Node::Proves(crate::proved::fixture::encoded(&certified));
+        let client = committee(&[
+            (1, proves.clone()),
+            (2, proves.clone()),
+            (3, proves.clone()),
+            (4, proves),
+        ]);
+        let three = Some(Reply::Value(Some(b"3".to_vec())));
+        assert_eq!(agreed(&client, get_a()), three, "f + 1 alike");
+        assert_eq!(
+            client.provers.lock().vouchers(ledger().id()),
+            None,
+            "forgotten"
+        );
     }
 
     #[test]

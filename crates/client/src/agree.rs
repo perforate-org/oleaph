@@ -56,8 +56,11 @@ impl Tally {
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
-            | Reply::NoReplica => None,
+            | Reply::NoReplica
+            | Reply::Certified(_)
+            | Reply::Uncertified => None,
             other @ (Reply::Map { .. }
+            | Reply::Vouchers(_)
             | Reply::Value(_)
             | Reply::Entries(_)
             | Reply::Applied(_)

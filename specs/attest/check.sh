@@ -20,6 +20,7 @@ if runs run; then
   mutants=(
     "f signatures|s/pure val Need: int = F \+ 1/pure val Need: int = F/"
     "any root counts|s/k\.height == own and k\.root == truth\(own\)/k.height == own/"
+    "a client takes f|s/vouched\(h, root\)\.size\(\) >= Need implies/vouched(h, root).size() >= F implies/"
   )
   check_mutants "$spec" n4f1
 

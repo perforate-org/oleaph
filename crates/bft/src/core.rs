@@ -440,6 +440,12 @@ impl Core {
         &self.config.committee
     }
 
+    /// The domain its members sign in this epoch.
+    #[must_use]
+    pub const fn domain(&self) -> Domain {
+        self.config.domain
+    }
+
     /// The leader of the view it is in.
     #[must_use]
     pub fn leader(&self) -> Option<NodeId> {

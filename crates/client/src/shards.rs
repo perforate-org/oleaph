@@ -78,7 +78,10 @@ impl Error {
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
             | Reply::NoReplica
-            | Reply::Status(_)) => Self::Failed(format!("unexpected reply {other:?}")),
+            | Reply::Status(_)
+            | Reply::Certified(_)
+            | Reply::Uncertified
+            | Reply::Vouchers(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }
     }
 }

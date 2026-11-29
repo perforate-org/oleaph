@@ -10,9 +10,9 @@ use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{Encoded, KvState, Version};
 
 use oleaph_crypto::merkle::Digest;
-use oleaph_storage::Span;
+use oleaph_storage::{End, Span};
 
-use super::certified::{Proof, StateTree, Summary};
+use super::certified::{Claim, Proof, StateTree, Summary};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
 use crate::block::{Block, Order};
@@ -281,6 +281,25 @@ impl Ledger {
     #[must_use]
     pub fn prove_receipt(&self, id: IngressId) -> Proof {
         self.tree.prove_receipt(self.summary(), &self.receipts, id)
+    }
+
+    /// A proof of `claim`, against [`Ledger::attested`]. The shard and
+    /// its version come with any proof: one of the shard's first key is
+    /// as small as any.
+    #[must_use]
+    pub fn prove(&self, claim: &Claim) -> Proof {
+        match claim {
+            Claim::Keys(span) => self.prove_keys(span),
+            Claim::Receipt(id) => self.prove_receipt(*id),
+            Claim::State => {
+                let start = self.shard().span().start();
+                let first = Span::new(start, End::Before([start, &[0]].concat()));
+                first.map_or_else(
+                    || self.prove_keys(&Span::FULL),
+                    |span| self.prove_keys(&span),
+                )
+            }
+        }
     }
 
     /// How many blocks it applied.

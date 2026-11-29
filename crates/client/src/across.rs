@@ -513,7 +513,9 @@ mod tests {
                 | Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Submit(_)
-                | Call::Status { .. }) => Reply::Failed(format!("{other:?}")),
+                | Call::Status { .. }
+                | Call::Certified(_)
+                | Call::Vouchers) => Reply::Failed(format!("{other:?}")),
             })
         }
 
@@ -746,7 +748,9 @@ mod tests {
                 other @ (Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Submit(_)
-                | Call::Status { .. }) => Reply::Failed(format!("{other:?}")),
+                | Call::Status { .. }
+                | Call::Certified(_)
+                | Call::Vouchers) => Reply::Failed(format!("{other:?}")),
             })
         }
 

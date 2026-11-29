@@ -5,20 +5,25 @@
 //! request = 1 map | 2 shard u64 call
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
-//!         | 6 status id[32] u64(expiry)
+//!         | 6 status id[32] u64(expiry) | 7 certified call | 8 vouchers
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
 //!         | 6 not-leader option(u64) | 7 discarded option(u64)
 //!         | 8 misrouted shard | 9 refused abort | 10 no-replica
 //!         | 11 failed bytes(utf-8) | 12 status status
+//!         | 13 certified bytes(certified) | 14 uncertified
+//!         | 15 vouchers bytes(vouchers)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten
 //! option(x) = 0 | 1 x
 //! ```
 //!
 //! An `order` is an ingress its sender signed, as a Byzantine fault
-//! tolerant shard's ledger reads it, and `id` and `expiry` name one.
+//! tolerant shard's ledger reads it, and `id` and `expiry` name one. A
+//! `certified` call is a begin, get, scan or status. The `certified` and
+//! `vouchers` a reply carries are as `oleaph_bft`'s `Certified` and
+//! `Vouchers` encode them.
 //!
 //! `registry`, `peer`, `shard`, `span`, `command`, `outcome` and `abort`
 //! are as [`Registry::encode`], [`Peer::encode`], [`Shard::encode`],
@@ -45,6 +50,8 @@ const SCAN: u8 = 3;
 const PROPOSE: u8 = 4;
 const SUBMIT: u8 = 5;
 const STATUS: u8 = 6;
+const CERTIFY: u8 = 7;
+const VOUCHERS: u8 = 8;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -58,6 +65,9 @@ const REFUSED: u8 = 9;
 const NO_REPLICA: u8 = 10;
 const FAILED: u8 = 11;
 const STATUSED: u8 = 12;
+const CERTIFIED: u8 = 13;
+const UNCERTIFIED: u8 = 14;
+const VOUCHED: u8 = 15;
 
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
@@ -115,6 +125,11 @@ pub enum Call {
         /// Its expiry, in nanoseconds since the Unix epoch.
         expiry: u64,
     },
+    /// A read or a status, as one member of a Byzantine fault tolerant
+    /// shard answers it with a proof that its committee vouches for.
+    Certified(Box<Self>),
+    /// Who vouches for a Byzantine fault tolerant shard's state now.
+    Vouchers,
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -180,6 +195,13 @@ pub enum Reply {
     Failed(String),
     /// The answer to [`Call::Submit`] and [`Call::Status`].
     Status(Status),
+    /// The answer to [`Call::Certified`]: a proof, and its certificate.
+    Certified(Vec<u8>),
+    /// The member cannot prove its state yet: not enough members attested
+    /// it.
+    Uncertified,
+    /// The answer to [`Call::Vouchers`].
+    Vouchers(Vec<u8>),
 }
 
 impl Request {
@@ -247,8 +269,22 @@ impl Call {
                 out.extend_from_slice(ingress);
                 out.extend_from_slice(&expiry.to_le_bytes());
             }
+            Self::Certified(call) => {
+                out.push(CERTIFY);
+                call.encode(out)?;
+            }
+            Self::Vouchers => out.push(VOUCHERS),
         }
         Ok(())
+    }
+
+    /// Whether a member can prove its answer to the call.
+    #[must_use]
+    pub const fn is_provable(&self) -> bool {
+        matches!(
+            self,
+            Self::Begin | Self::Get { .. } | Self::Scan { .. } | Self::Status { .. }
+        )
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -268,6 +304,16 @@ impl Call {
                 ingress: reader.read()?,
                 expiry: reader.read()?,
             }),
+            // One level deep: what is certified is a read or a status.
+            CERTIFY => {
+                let call = Self::decode(reader)?;
+                if call.is_provable() {
+                    Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            VOUCHERS => Ok(Self::Vouchers),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -291,7 +337,10 @@ impl Reply {
             | Self::Misrouted(_)
             | Self::Refused(_)
             | Self::Failed(_)
-            | Self::Status(_) => None,
+            | Self::Status(_)
+            | Self::Certified(_)
+            | Self::Uncertified
+            | Self::Vouchers(_) => None,
         }
     }
 
@@ -358,6 +407,15 @@ impl Reply {
                 out.push(STATUSED);
                 status.encode(&mut out)?;
             }
+            Self::Certified(certified) => {
+                out.push(CERTIFIED);
+                put_bytes(&mut out, certified)?;
+            }
+            Self::Uncertified => out.push(UNCERTIFIED),
+            Self::Vouchers(vouchers) => {
+                out.push(VOUCHED);
+                put_bytes(&mut out, vouchers)?;
+            }
         }
         Ok(out)
     }
@@ -400,6 +458,9 @@ impl Reply {
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
             STATUSED => Self::Status(Status::decode(&mut reader)?),
+            CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
+            UNCERTIFIED => Self::Uncertified,
+            VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -530,6 +591,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         },
         Call::Submit(_) | Call::Status { .. } => {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
+        }
+        Call::Certified(_) | Call::Vouchers => {
+            Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
     }
 }
@@ -807,7 +871,18 @@ mod tests {
     }
 
     fn call() -> impl Strategy<Value = Call> {
+        let read = prop_oneof![
+            Just(Call::Begin),
+            (any::<u64>(), bytes()).prop_map(|(at, key)| Call::Get {
+                at: Version::new(at),
+                key
+            }),
+            (any::<[u8; 32]>(), any::<u64>())
+                .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        ];
         prop_oneof![
+            read.prop_map(|call| Call::Certified(Box::new(call))),
+            Just(Call::Vouchers),
             Just(Call::Begin),
             (any::<u64>(), bytes()).prop_map(|(at, key)| Call::Get {
                 at: Version::new(at),
@@ -848,6 +923,9 @@ mod tests {
             Just(Reply::NoReplica),
             ".{0,8}".prop_map(Reply::Failed),
             status().prop_map(Reply::Status),
+            bytes().prop_map(Reply::Certified),
+            Just(Reply::Uncertified),
+            bytes().prop_map(Reply::Vouchers),
         ]
     }
 
@@ -878,6 +956,39 @@ mod tests {
             [6, 0],
             "no leader known"
         );
+    }
+
+    #[test]
+    fn only_a_read_or_a_status_is_certified() {
+        let certified =
+            |call: Call| Request::Shard(ShardId::new(3), Call::Certified(Box::new(call)));
+        let scan = Call::Scan {
+            at: Version::new(1),
+            span: Span::FULL,
+        };
+        for call in [Call::Begin, scan] {
+            assert!(call.is_provable(), "{call:?}");
+            let request = certified(call);
+            assert_eq!(
+                Request::decode(&request.encode().unwrap()),
+                Ok(request),
+                "provable"
+            );
+        }
+        for call in [
+            Call::Submit(vec![1]),
+            Call::Vouchers,
+            Call::Certified(Box::new(Call::Begin)),
+            Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
+        ] {
+            assert!(!call.is_provable(), "{call:?}");
+            let bytes = certified(call.clone()).encode().unwrap();
+            assert_eq!(
+                Request::decode(&bytes),
+                Err(oleaph_codec::DecodeError::Invalid),
+                "{call:?}"
+            );
+        }
     }
 
     proptest! {

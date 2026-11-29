@@ -22,11 +22,15 @@ mod across;
 mod agree;
 mod client;
 mod collect;
+#[cfg(feature = "bft")]
+mod proved;
 mod remote;
 mod resolve;
 mod shards;
 #[cfg(feature = "bft")]
 mod signed;
+#[cfg(feature = "bft")]
+mod terms;
 
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::{Client, Time};

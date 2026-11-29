@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_bft::{
-    DRIFT, Host, Ingress, IngressId, LIFETIME, Lookup, Nonce, Order, Receipt, Replica, Settled,
-    SignedIngress, Time,
+    DRIFT, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
-use oleaph_shard::{Applied, Shard};
+use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline};
 
 use crate::remote::{Call, Reply, Status, answer};
+use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
 pub(crate) const STATUS_PAUSE: Duration = Duration::from_millis(250);
@@ -33,6 +33,12 @@ pub(crate) const STATUS_POLLS: u128 = match LIFETIME
     Some(polls) => polls,
     None => 0,
 };
+
+/// `now` on the shared clock, as a Byzantine fault tolerant shard's
+/// clocks tell it.
+pub(crate) const fn moment(now: Deadline) -> Time {
+    Time::new(now.millis().saturating_mul(1_000_000))
+}
 
 /// Who a client writes as: a key that speaks for its sender, directly or
 /// through a chain of delegations, as Internet Identity's are.
@@ -109,7 +115,7 @@ impl Signer {
     /// that asks what became of it.
     pub(crate) fn sign(&self, shard: &Shard, command: Command, now: Deadline) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
-        let now = Time::new(now.millis().saturating_mul(1_000_000));
+        let now = moment(now);
         let ingress = Ingress::new(
             now.after(LIFETIME),
             self.nonces.next(),
@@ -158,59 +164,35 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
         )),
+        Call::Certified(call) => claim(&call)
+            .and_then(|claim| replica.certify(&claim))
+            .and_then(|certified| {
+                let mut bytes = Vec::new();
+                certified.encode(&mut bytes).ok()?;
+                Some(Reply::Certified(bytes))
+            })
+            .unwrap_or(Reply::Uncertified),
+        Call::Vouchers => {
+            let mut bytes = Vec::new();
+            match replica.vouchers().encode(&mut bytes) {
+                Ok(()) => Reply::Vouchers(bytes),
+                Err(error) => Reply::Failed(error.to_string()),
+            }
+        }
         other @ (Call::Begin | Call::Get { .. } | Call::Scan { .. } | Call::Propose(_)) => {
             answer(replica, other).await
         }
     }
 }
 
-/// What a client is told of an ingress that a replica knows as `lookup`.
-fn status(lookup: Lookup) -> Status {
-    match lookup {
-        Lookup::Settled(receipt) => receipted(receipt),
-        Lookup::Pending => Status::Pending,
-        Lookup::Expired => Status::Expired,
-        Lookup::Forgotten | _ => Status::Forgotten,
-    }
-}
-
-/// What a client is told of an ingress whose receipt is `receipt`.
-fn receipted(receipt: Receipt) -> Status {
-    match receipt {
-        Receipt::Data(outcome) => Status::Applied(outcome),
-        Receipt::Misrouted(shard) => Status::Misrouted(shard),
-        Receipt::Forbidden => Status::Forbidden,
-        Receipt::Unapplied | _ => Status::Unapplied,
-    }
-}
-
-/// What a client is told of an ingress it handed in, which `settled` as
-/// the block that held it decided.
-fn told(settled: Settled) -> Status {
-    match settled {
-        Settled::Applied(Applied::Data(outcome)) => Status::Applied(outcome),
-        Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
-        Settled::Repeated(receipt) => receipted(receipt),
-        Settled::Forbidden(_) => Status::Forbidden,
-        Settled::Applied(_)
-        | Settled::Garbled
-        | Settled::Exhausted
-        | Settled::Change(_)
-        | Settled::Refused(_)
-        | Settled::Untimely
-        | Settled::Forged(_)
-        | _ => Status::Unapplied,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Lookup, Order, Receipt, Settled, Time};
+    use oleaph_bft::{Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
-    use oleaph_shard::{Applied, NamespaceId, Shard, ShardId};
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Command, Deadline, Outcome, Version, WriteBatch};
 
-    use super::{Signer, settled, status, told};
+    use super::{Signer, settled};
     use crate::remote::{Call, Reply, Status};
 
     fn key(seed: u8) -> SigningKey {
@@ -309,50 +291,6 @@ mod tests {
                 matches!(settled(failed.clone()), Some(Reply::Failed(_))),
                 "{failed:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_client_is_told_what_became_of_its_ingress() {
-        let committed = Outcome::Committed(Version::new(3));
-        let shard = Shard::first();
-        let sender = Principal::of(&key(1).verifying_key());
-        for (settled, expected) in [
-            (
-                Settled::Applied(Applied::Data(committed.clone())),
-                Status::Applied(committed.clone()),
-            ),
-            (
-                Settled::Applied(Applied::Misrouted(shard.clone())),
-                Status::Misrouted(shard.clone()),
-            ),
-            (Settled::Applied(Applied::Locked), Status::Unapplied),
-            (
-                Settled::Repeated(Receipt::Data(committed.clone())),
-                Status::Applied(committed.clone()),
-            ),
-            (Settled::Forbidden(sender), Status::Forbidden),
-            (Settled::Untimely, Status::Unapplied),
-            (Settled::Garbled, Status::Unapplied),
-        ] {
-            assert_eq!(told(settled.clone()), expected, "{settled:?}");
-        }
-        for (lookup, expected) in [
-            (
-                Lookup::Settled(Receipt::Misrouted(shard.clone())),
-                Status::Misrouted(shard),
-            ),
-            (Lookup::Settled(Receipt::Forbidden), Status::Forbidden),
-            (Lookup::Settled(Receipt::Unapplied), Status::Unapplied),
-            (
-                Lookup::Settled(Receipt::Data(committed.clone())),
-                Status::Applied(committed),
-            ),
-            (Lookup::Pending, Status::Pending),
-            (Lookup::Expired, Status::Expired),
-            (Lookup::Forgotten, Status::Forgotten),
-        ] {
-            assert_eq!(status(lookup.clone()), expected, "{lookup:?}");
         }
     }
 }

@@ -144,6 +144,31 @@ pub struct StateCertificate {
 }
 
 impl StateCertificate {
+    /// The certificate `attestations` make, if they all attest one root
+    /// at one height. [`StateCertificate::verify`] checks that enough
+    /// members signed them.
+    pub fn of(attestations: impl IntoIterator<Item = Attestation>) -> Option<Self> {
+        let mut attestations = attestations.into_iter().peekable();
+        let (height, root) = attestations
+            .peek()
+            .map(|first| (first.height, first.root))?;
+        let mut signed = BTreeMap::new();
+        for attestation in attestations {
+            if (attestation.height, attestation.root) != (height, root) {
+                return None;
+            }
+            let _older = signed.insert(
+                attestation.signer,
+                (attestation.time, attestation.signature),
+            );
+        }
+        Some(Self {
+            height,
+            root,
+            signed,
+        })
+    }
+
     /// The height of the state it certifies.
     #[must_use]
     pub const fn height(&self) -> Height {
@@ -378,6 +403,34 @@ mod tests {
                 .verify(&committee, Domain::new([2; 32]))
                 .is_err(),
             "another domain"
+        );
+    }
+
+    #[test]
+    fn attestations_alike_make_a_certificate() {
+        let certificate =
+            StateCertificate::of([attest(1, 5, 7, 10), attest(3, 5, 7, 12)]).expect("alike");
+        assert_eq!(
+            (certificate.height(), certificate.root(), certificate.time()),
+            (Height::new(5), root(7), Time::new(10)),
+            "theirs"
+        );
+        assert_eq!(certificate.verify(&committee(), DOMAIN), Ok(()), "valid");
+        let one = StateCertificate::of([attest(1, 5, 7, 10)]).expect("one");
+        assert!(
+            one.verify(&committee(), DOMAIN).is_err(),
+            "one is not enough"
+        );
+        assert_eq!(StateCertificate::of([]), None, "none");
+        assert_eq!(
+            StateCertificate::of([attest(1, 5, 7, 10), attest(2, 5, 8, 10)]),
+            None,
+            "another root"
+        );
+        assert_eq!(
+            StateCertificate::of([attest(1, 5, 7, 10), attest(2, 6, 7, 10)]),
+            None,
+            "another height"
         );
     }
 

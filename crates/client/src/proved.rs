@@ -1,0 +1,479 @@
+//! Reads a client believes from one member of a Byzantine fault tolerant
+//! shard: the member proves its answer against a state that more than `f`
+//! members attested, so one of them is honest, and the client checks the
+//! proof instead of asking `f + 1` members alike.
+//!
+//! A proof shows a state, not the newest one: the attested state may be a
+//! little behind. A read at a version the state reached answers the same
+//! as the newest state would, since versions below the newest never
+//! change. A [`Call::Begin`] and a pending [`Call::Status`] are about the
+//! newest state, so the client takes them only from a state attested
+//! lately, by [`FRESHNESS`], and a [`Call::Begin`] only at a version no
+//! older than the last this client wrote: it reads its own writes.
+//!
+//! When no proof comes, or one does not check, the client asks the
+//! committee for `f + 1` alike instead.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use oleaph_bft::{Certified, IngressId, Keys, Lookup, Time, Vouched, Vouchers};
+use oleaph_codec::Reader;
+use oleaph_consensus::NodeId;
+use oleaph_shard::ShardId;
+use oleaph_storage::{Abort, Outcome, Unreadable, Version};
+
+use crate::remote::{Call, Reply, Status};
+use crate::terms::{one, status};
+
+/// How long ago a state may have been attested for a client to begin a
+/// transaction at it, or to believe that an ingress is still pending in
+/// it. Members attest on every timeout of a view, which comes at the
+/// latest after 8 s, so a live committee attests its state well within it.
+pub(crate) const FRESHNESS: Duration = Duration::from_secs(20);
+
+/// What `call` answers as `vouched` shows it, when it shows it well
+/// enough: fresh enough at `now`, at `floor` or later for a
+/// [`Call::Begin`], and at the version read for a read.
+pub(crate) fn answer(
+    call: &Call,
+    vouched: &Vouched<'_>,
+    now: Time,
+    floor: Version,
+) -> Option<Reply> {
+    let fresh = vouched.time().after(FRESHNESS) >= now;
+    match call {
+        Call::Begin => {
+            let summary = vouched.state().ok()?;
+            (fresh && summary.version() >= floor).then(|| Reply::Begun {
+                shard: summary.shard().clone(),
+                at: summary.version(),
+            })
+        }
+        Call::Get { at, key } => read(vouched.keys(*at, &one(key)?).ok()?, |entries| {
+            Reply::Value(entries.into_iter().next().map(|(_, value)| value))
+        }),
+        Call::Scan { at, span } => read(vouched.keys(*at, span).ok()?, Reply::Entries),
+        Call::Status { ingress, expiry } => {
+            let lookup = vouched
+                .status(IngressId::new(*ingress), Time::new(*expiry))
+                .ok()?;
+            (fresh || !matches!(lookup, Lookup::Pending)).then(|| Reply::Status(status(lookup)))
+        }
+        Call::Propose(_) | Call::Submit(_) | Call::Certified(_) | Call::Vouchers => None,
+    }
+}
+
+/// The reply to a read that came out as `keys`, with `entries` making the
+/// reply to what it read. A state behind the version read says nothing
+/// of it.
+fn read(keys: Keys, entries: impl FnOnce(Vec<(Vec<u8>, Vec<u8>)>) -> Reply) -> Option<Reply> {
+    match keys {
+        Keys::Read(read) => Some(entries(read)),
+        Keys::Unreadable(Unreadable::Ahead { .. }) => None,
+        Keys::Unreadable(unreadable) => Some(Reply::Refused(Abort::Unreadable(unreadable))),
+        Keys::Misrouted(shard) => Some(Reply::Misrouted(shard)),
+        _ => None,
+    }
+}
+
+/// What `bytes`, a [`Reply::Certified`], hold.
+pub(crate) fn decode(bytes: &[u8]) -> Option<Certified> {
+    let mut reader = Reader::new(bytes);
+    let certified = Certified::decode(&mut reader).ok()?;
+    reader.finish().ok()?;
+    Some(certified)
+}
+
+/// What `bytes`, a [`Reply::Vouchers`], hold.
+pub(crate) fn vouchers(bytes: &[u8]) -> Option<Vouchers> {
+    let mut reader = Reader::new(bytes);
+    let vouchers = Vouchers::decode(&mut reader).ok()?;
+    reader.finish().ok()?;
+    Some(vouchers)
+}
+
+/// What a client keeps to believe proofs: whom each shard's proofs are
+/// vouched by, which member to ask, and how far each shard got with this
+/// client's writes.
+#[derive(Debug, Default)]
+pub(crate) struct Provers {
+    vouchers: BTreeMap<ShardId, Vouchers>,
+    /// The member to ask next for a proof of each shard's state.
+    next: BTreeMap<ShardId, NodeId>,
+    /// The newest version each shard applied a write of this client at.
+    floors: BTreeMap<ShardId, Version>,
+}
+
+impl Provers {
+    /// Who vouches for `shard`'s state, if the client learned it.
+    pub(crate) fn vouchers(&self, shard: ShardId) -> Option<&Vouchers> {
+        self.vouchers.get(&shard)
+    }
+
+    /// Believes proofs of `shard` that `vouchers` vouch for.
+    pub(crate) fn learn(&mut self, shard: ShardId, vouchers: Vouchers) {
+        drop(self.vouchers.insert(shard, vouchers));
+    }
+
+    /// Forgets who vouches for `shard`: its committee may have changed.
+    pub(crate) fn forget(&mut self, shard: ShardId) {
+        drop(self.vouchers.remove(&shard));
+    }
+
+    /// The member of `committee` to ask for a proof of `shard`.
+    pub(crate) fn member(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<NodeId> {
+        self.next
+            .get(&shard)
+            .filter(|id| committee.contains(id))
+            .or_else(|| committee.first())
+            .copied()
+    }
+
+    /// Asks the member after `id` in `committee` next: `id` proved
+    /// nothing.
+    pub(crate) fn pass(&mut self, shard: ShardId, committee: &BTreeSet<NodeId>, id: NodeId) {
+        let after = committee
+            .range(id..)
+            .nth(1)
+            .or_else(|| committee.first())
+            .copied();
+        if let Some(after) = after {
+            let _previous: Option<NodeId> = self.next.insert(shard, after);
+        }
+    }
+
+    /// The oldest version a transaction on `shard` may begin at: the
+    /// newest this client's writes applied at.
+    pub(crate) fn floor(&self, shard: ShardId) -> Version {
+        self.floors.get(&shard).copied().unwrap_or(Version::ZERO)
+    }
+
+    /// Notes that `shard` replied `reply`: a write that applied raises the
+    /// floor.
+    pub(crate) fn wrote(&mut self, shard: ShardId, reply: &Reply) {
+        let (Reply::Applied(Outcome::Committed(at) | Outcome::Prepared(at))
+        | Reply::Status(Status::Applied(Outcome::Committed(at) | Outcome::Prepared(at)))) = reply
+        else {
+            return;
+        };
+        let floor = self.floors.entry(shard).or_insert(*at);
+        *floor = (*floor).max(*at);
+    }
+}
+
+/// A ledger, its committee, and certificates of its state, for tests.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    use oleaph_bft::{
+        Attestation, Certified, Claim, Committee, Domain, Ledger, StateCertificate, Time, Vouchers,
+    };
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_shard::{Shard, ShardState};
+    use oleaph_storage::{Command, KvState, Retention, Version, WriteBatch};
+
+    /// The domain the committee signs in.
+    pub(crate) const DOMAIN: Domain = Domain::new([3; 32]);
+
+    /// When the members attested the state, by their clocks.
+    pub(crate) const ATTESTED: Time = Time::new(1_000_000_000_000);
+
+    fn key(member: u8) -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, [member; 32])
+    }
+
+    /// Members 1 to 4, signing in [`DOMAIN`].
+    pub(crate) fn vouchers() -> Vouchers {
+        let members: BTreeMap<NodeId, _> = (1..=4)
+            .map(|member| (NodeId::new(u64::from(member)), key(member).verifying_key()))
+            .collect();
+        Vouchers::new(Committee::new(members).unwrap(), DOMAIN)
+    }
+
+    /// `shard`'s ledger, which keeps one version behind its newest: `a`
+    /// was put at versions 1 and 3, and `b` at version 2.
+    pub(crate) fn ledger(shard: Shard) -> Ledger {
+        let mut kv = KvState::new(Retention::new(NonZeroU64::MIN));
+        for (at, key, value) in [(1, "a", "1"), (2, "b", "2"), (3, "a", "3")] {
+            let _applied = kv.apply(
+                Version::new(at),
+                Command::Kv(WriteBatch::new().put(key, value)),
+            );
+        }
+        Ledger::new(ShardState::new(shard, kv))
+    }
+
+    /// A proof of `claim` from `ledger`, with the certificate that members
+    /// 1 and 2 attested its state at `time`.
+    pub(crate) fn certified(ledger: &Ledger, claim: &Claim, time: Time) -> Certified {
+        let state = (ledger.height(), ledger.attested());
+        let attestations = [1, 2].map(|member| {
+            Attestation::sign(
+                &key(member),
+                DOMAIN,
+                NodeId::new(u64::from(member)),
+                state,
+                time,
+            )
+        });
+        let certificate = StateCertificate::of(attestations).unwrap();
+        Certified::new(ledger.prove(claim), certificate)
+    }
+
+    /// `certified`, as a member sends it.
+    pub(crate) fn encoded(certified: &Certified) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        certified.encode(&mut bytes).unwrap();
+        bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use oleaph_bft::{Claim, Domain, Time, Vouchers};
+    use oleaph_consensus::NodeId;
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
+
+    use super::fixture::{ATTESTED, certified, encoded, ledger, vouchers};
+    use super::{FRESHNESS, Provers, answer, decode};
+    use crate::remote::{Call, Reply, Status};
+    use crate::terms::claim;
+
+    /// The keys before `m`.
+    fn left() -> Shard {
+        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
+        Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::new(1))
+    }
+
+    fn get(at: u64, key: &str) -> Call {
+        Call::Get {
+            at: Version::new(at),
+            key: key.as_bytes().to_vec(),
+        }
+    }
+
+    /// A scan from `start` to `end`.
+    fn scan(at: u64, start: &str, end: End) -> Call {
+        Call::Scan {
+            at: Version::new(at),
+            span: Span::new(start, end).unwrap(),
+        }
+    }
+
+    /// The end of [`left`].
+    fn within() -> End {
+        End::Before(b"m".to_vec())
+    }
+
+    fn status() -> Call {
+        Call::Status {
+            ingress: [7; 32],
+            expiry: u64::MAX,
+        }
+    }
+
+    fn after(seconds: u64) -> Time {
+        ATTESTED.after(Duration::from_secs(seconds))
+    }
+
+    /// What one member's proof answers to `call`, at `now`, above `floor`.
+    fn proved(call: &Call, now: Time, floor: u64) -> Option<Reply> {
+        let ledger = ledger(left());
+        let certified = certified(&ledger, &claim(call)?, ATTESTED);
+        let vouched = certified.open(&vouchers()).unwrap();
+        answer(call, &vouched, now, Version::new(floor))
+    }
+
+    #[test]
+    fn a_proof_answers_a_read_at_any_version_its_state_reads() {
+        let value = |byte: &str| Some(Reply::Value(Some(byte.as_bytes().to_vec())));
+        assert_eq!(proved(&get(3, "a"), after(60), 0), value("3"), "newest");
+        assert_eq!(
+            proved(&get(2, "a"), after(60), 0),
+            value("1"),
+            "older, however stale"
+        );
+        assert_eq!(
+            proved(&get(3, "c"), after(0), 0),
+            Some(Reply::Value(None)),
+            "absent"
+        );
+        assert_eq!(
+            proved(&scan(2, "", within()), after(0), 0),
+            Some(Reply::Entries(vec![
+                (b"a".to_vec(), b"1".to_vec()),
+                (b"b".to_vec(), b"2".to_vec()),
+            ])),
+            "scan"
+        );
+        assert_eq!(
+            proved(&get(4, "a"), after(0), 0),
+            None,
+            "the state is behind"
+        );
+        assert_eq!(
+            proved(&get(1, "a"), after(0), 0),
+            Some(Reply::Refused(Abort::Unreadable(Unreadable::Forgotten {
+                at: Version::new(1),
+                horizon: Version::new(2),
+            }))),
+            "forgotten"
+        );
+        assert_eq!(
+            proved(&scan(3, "k", End::Unbounded), after(0), 0),
+            Some(Reply::Misrouted(left())),
+            "past the shard"
+        );
+    }
+
+    #[test]
+    fn a_begin_takes_a_fresh_state_no_older_than_its_writes() {
+        let begun = Some(Reply::Begun {
+            shard: left(),
+            at: Version::new(3),
+        });
+        let fresh = FRESHNESS.as_secs();
+        assert_eq!(proved(&Call::Begin, after(fresh), 3), begun, "fresh enough");
+        assert_eq!(proved(&Call::Begin, after(fresh + 1), 0), None, "stale");
+        assert_eq!(proved(&Call::Begin, after(0), 4), None, "behind its writes");
+    }
+
+    #[test]
+    fn a_pending_ingress_is_believed_only_of_a_fresh_state() {
+        let fresh = FRESHNESS.as_secs();
+        assert_eq!(
+            proved(&status(), after(fresh), 0),
+            Some(Reply::Status(Status::Pending)),
+            "fresh"
+        );
+        assert_eq!(proved(&status(), after(fresh + 1), 0), None, "stale");
+    }
+
+    #[test]
+    fn calls_no_proof_answers_get_none() {
+        let ledger = ledger(left());
+        let certified = certified(&ledger, &Claim::State, ATTESTED);
+        let vouched = certified.open(&vouchers()).unwrap();
+        let write = Call::Propose(Command::Kv(WriteBatch::new()));
+        for call in [
+            write,
+            Call::Submit(Vec::new()),
+            Call::Certified(Box::new(Call::Begin)),
+            Call::Vouchers,
+        ] {
+            assert_eq!(
+                answer(&call, &vouched, ATTESTED, Version::ZERO),
+                None,
+                "{call:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_proof_reads_back_only_whole_and_only_for_its_committee() {
+        let ledger = ledger(left());
+        let certified = certified(&ledger, &Claim::State, ATTESTED);
+        let bytes = encoded(&certified);
+        assert_eq!(decode(&bytes), Some(certified.clone()), "round trip");
+        assert_eq!(decode(&[bytes.clone(), vec![0]].concat()), None, "trailing");
+        assert_eq!(decode(&bytes[..bytes.len() - 1]), None, "cut short");
+        let others = Vouchers::new(vouchers().committee().clone(), Domain::new([4; 32]));
+        assert!(certified.open(&others).is_err(), "another domain");
+        let mut out = Vec::new();
+        vouchers().encode(&mut out).unwrap();
+        assert_eq!(super::vouchers(&out), Some(vouchers()), "vouchers");
+        assert_eq!(
+            super::vouchers(&[out.clone(), vec![0]].concat()),
+            None,
+            "trailing"
+        );
+        assert_eq!(super::vouchers(&out[..out.len() - 1]), None, "cut short");
+    }
+
+    fn members(ids: &[u64]) -> BTreeSet<NodeId> {
+        ids.iter().copied().map(NodeId::new).collect()
+    }
+
+    #[test]
+    fn a_member_that_proves_nothing_gives_way_to_the_next() {
+        let shard = ShardId::new(5);
+        let committee = members(&[1, 2, 3]);
+        let mut provers = Provers::default();
+        assert_eq!(
+            provers.member(shard, &committee),
+            Some(NodeId::new(1)),
+            "first"
+        );
+        provers.pass(shard, &committee, NodeId::new(1));
+        assert_eq!(
+            provers.member(shard, &committee),
+            Some(NodeId::new(2)),
+            "next"
+        );
+        assert_eq!(
+            provers.member(ShardId::new(6), &committee),
+            Some(NodeId::new(1)),
+            "each shard its own"
+        );
+        provers.pass(shard, &committee, NodeId::new(3));
+        assert_eq!(
+            provers.member(shard, &committee),
+            Some(NodeId::new(1)),
+            "round"
+        );
+        provers.pass(shard, &committee, NodeId::new(1));
+        assert_eq!(
+            provers.member(shard, &members(&[1, 3])),
+            Some(NodeId::new(1)),
+            "one no longer a member"
+        );
+        assert_eq!(provers.member(shard, &members(&[])), None, "no one");
+        provers.pass(shard, &members(&[]), NodeId::new(1));
+        assert_eq!(
+            provers.member(shard, &committee),
+            Some(NodeId::new(2)),
+            "kept"
+        );
+    }
+
+    #[test]
+    fn vouchers_are_kept_until_forgotten() {
+        let shard = ShardId::new(5);
+        let mut provers = Provers::default();
+        assert_eq!(provers.vouchers(shard), None, "unknown");
+        provers.learn(shard, vouchers());
+        assert_eq!(provers.vouchers(shard), Some(&vouchers()), "learned");
+        assert_eq!(provers.vouchers(ShardId::new(6)), None, "its shard's");
+        provers.forget(shard);
+        assert_eq!(provers.vouchers(shard), None, "forgotten");
+    }
+
+    #[test]
+    fn writes_that_applied_raise_the_floor() {
+        let shard = ShardId::new(5);
+        let mut provers = Provers::default();
+        assert_eq!(provers.floor(shard), Version::ZERO, "none yet");
+        let committed = |at| Reply::Applied(Outcome::Committed(Version::new(at)));
+        provers.wrote(shard, &committed(5));
+        assert_eq!(provers.floor(shard), Version::new(5), "committed");
+        provers.wrote(shard, &committed(3));
+        assert_eq!(provers.floor(shard), Version::new(5), "never lower");
+        provers.wrote(shard, &Reply::Applied(Outcome::Prepared(Version::new(6))));
+        assert_eq!(provers.floor(shard), Version::new(6), "prepared");
+        let told = Reply::Status(Status::Applied(Outcome::Committed(Version::new(8))));
+        provers.wrote(shard, &told);
+        assert_eq!(provers.floor(shard), Version::new(8), "told");
+        provers.wrote(shard, &Reply::Value(None));
+        provers.wrote(shard, &Reply::Status(Status::Pending));
+        assert_eq!(provers.floor(shard), Version::new(8), "not a write");
+        assert_eq!(provers.floor(ShardId::new(6)), Version::ZERO, "its shard's");
+    }
+}

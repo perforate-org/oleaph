@@ -240,7 +240,23 @@ module attest {
   val enoughSigners: bool = Correct.forall(r =>
     certified.get(r).forall(c => c.signed.keys().size() >= Need))
 
-  val safety: bool = trueRoots and freshAsItSays and enoughSigners
+  /// What a client believes (`Certified::open` in
+  /// `crates/bft/src/replica/certified.rs`, as `crates/client/src/proved.rs`
+  /// uses it): any certificate that `Need` members signed alike, which
+  /// any member, a faulty one too, may gather from the pool and hand a
+  /// client. Each signer may sign at many times; a certificate carries
+  /// one of each.
+  def vouched(h: int, root: int): Set[str] =
+    pool.filter(a => a.height == h and a.root == root).map(a => a.signer)
+
+  /// Every certificate a client can check names the shard's state at its
+  /// height, and one of its signers is correct: the time it says is no
+  /// later than when a correct member's state was at that height.
+  val clientsBelieveOnlyTheTruth: bool = Heights.forall(h => Roots.forall(root =>
+    vouched(h, root).size() >= Need implies
+      (root == truth(h) and vouched(h, root).exists(s => Correct.contains(s)))))
+
+  val safety: bool = trueRoots and freshAsItSays and enoughSigners and clientsBelieveOnlyTheTruth
 }
 
 /// Four members, one of them faulty.

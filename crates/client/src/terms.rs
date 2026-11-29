@@ -1,0 +1,161 @@
+//! A Byzantine fault tolerant shard's terms for what a client asks and
+//! is told: the claim whose proof answers a call, and what a client is
+//! told of an ingress, as a member knows it.
+
+use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled};
+use oleaph_shard::Applied;
+use oleaph_storage::{End, Span};
+
+use crate::remote::{Call, Status};
+
+/// The claim whose proof answers `call`, if one does.
+pub(crate) fn claim(call: &Call) -> Option<Claim> {
+    Some(match call {
+        Call::Begin => Claim::State,
+        Call::Get { key, .. } => Claim::Keys(one(key)?),
+        Call::Scan { span, .. } => Claim::Keys(span.clone()),
+        Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
+        Call::Propose(_) | Call::Submit(_) | Call::Certified(_) | Call::Vouchers => return None,
+    })
+}
+
+/// The span of `key` alone.
+pub(crate) fn one(key: &[u8]) -> Option<Span> {
+    Span::new(key, End::Before([key, &[0]].concat()))
+}
+
+/// What a client is told of an ingress that a replica knows as `lookup`.
+pub(crate) fn status(lookup: Lookup) -> Status {
+    match lookup {
+        Lookup::Settled(receipt) => receipted(receipt),
+        Lookup::Pending => Status::Pending,
+        Lookup::Expired => Status::Expired,
+        Lookup::Forgotten | _ => Status::Forgotten,
+    }
+}
+
+/// What a client is told of an ingress whose receipt is `receipt`.
+fn receipted(receipt: Receipt) -> Status {
+    match receipt {
+        Receipt::Data(outcome) => Status::Applied(outcome),
+        Receipt::Misrouted(shard) => Status::Misrouted(shard),
+        Receipt::Forbidden => Status::Forbidden,
+        Receipt::Unapplied | _ => Status::Unapplied,
+    }
+}
+
+/// What a client is told of an ingress it handed in, which `settled` as
+/// the block that held it decided.
+pub(crate) fn told(settled: Settled) -> Status {
+    match settled {
+        Settled::Applied(Applied::Data(outcome)) => Status::Applied(outcome),
+        Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
+        Settled::Repeated(receipt) => receipted(receipt),
+        Settled::Forbidden(_) => Status::Forbidden,
+        Settled::Applied(_)
+        | Settled::Garbled
+        | Settled::Exhausted
+        | Settled::Change(_)
+        | Settled::Refused(_)
+        | Settled::Untimely
+        | Settled::Forged(_)
+        | _ => Status::Unapplied,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled};
+    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_shard::{Applied, Shard};
+    use oleaph_storage::{Command, End, Outcome, Span, Version, WriteBatch};
+
+    use super::{claim, one, status, told};
+    use crate::remote::{Call, Status};
+
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, [seed; 32])
+    }
+
+    #[test]
+    fn each_read_is_proved_by_its_own_claim() {
+        let at = Version::new(1);
+        assert_eq!(claim(&Call::Begin), Some(Claim::State), "begin");
+        let key = b"a".to_vec();
+        assert_eq!(
+            claim(&Call::Get { at, key }),
+            Some(Claim::Keys(one(b"a").unwrap())),
+            "get"
+        );
+        let span = Span::new("b", End::Unbounded).unwrap();
+        assert_eq!(
+            claim(&Call::Scan {
+                at,
+                span: span.clone()
+            }),
+            Some(Claim::Keys(span)),
+            "scan"
+        );
+        let ingress = [7; 32];
+        assert_eq!(
+            claim(&Call::Status { ingress, expiry: 9 }),
+            Some(Claim::Receipt(IngressId::new(ingress))),
+            "status"
+        );
+        let write = Call::Propose(Command::Kv(WriteBatch::new()));
+        for call in [
+            write,
+            Call::Submit(Vec::new()),
+            Call::Certified(Box::new(Call::Begin)),
+            Call::Vouchers,
+        ] {
+            assert_eq!(claim(&call), None, "{call:?}");
+        }
+        let one = one(b"a").unwrap();
+        assert!(one.contains(b"a") && !one.contains(b"a\0"), "the key alone");
+    }
+
+    #[test]
+    fn a_client_is_told_what_became_of_its_ingress() {
+        let committed = Outcome::Committed(Version::new(3));
+        let shard = Shard::first();
+        let sender = Principal::of(&key(1).verifying_key());
+        for (settled, expected) in [
+            (
+                Settled::Applied(Applied::Data(committed.clone())),
+                Status::Applied(committed.clone()),
+            ),
+            (
+                Settled::Applied(Applied::Misrouted(shard.clone())),
+                Status::Misrouted(shard.clone()),
+            ),
+            (Settled::Applied(Applied::Locked), Status::Unapplied),
+            (
+                Settled::Repeated(Receipt::Data(committed.clone())),
+                Status::Applied(committed.clone()),
+            ),
+            (Settled::Forbidden(sender), Status::Forbidden),
+            (Settled::Untimely, Status::Unapplied),
+            (Settled::Garbled, Status::Unapplied),
+        ] {
+            assert_eq!(told(settled.clone()), expected, "{settled:?}");
+        }
+        for (lookup, expected) in [
+            (
+                Lookup::Settled(Receipt::Misrouted(shard.clone())),
+                Status::Misrouted(shard),
+            ),
+            (Lookup::Settled(Receipt::Forbidden), Status::Forbidden),
+            (Lookup::Settled(Receipt::Unapplied), Status::Unapplied),
+            (
+                Lookup::Settled(Receipt::Data(committed.clone())),
+                Status::Applied(committed),
+            ),
+            (Lookup::Pending, Status::Pending),
+            (Lookup::Expired, Status::Expired),
+            (Lookup::Forgotten, Status::Forgotten),
+        ] {
+            assert_eq!(status(lookup.clone()), expected, "{lookup:?}");
+        }
+    }
+}

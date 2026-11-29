@@ -65,13 +65,13 @@ pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
     Succession,
 };
-pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
+pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
 pub use core::{Act, Config, Core, DRIFT, Effects, Event, Recovered, Safety, Step, Timer, To};
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof, Receipt, Replica, Settled,
-    Summary, Txn, Unproved, WINDOW, Writers,
+    Admit, Certified, Claim, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof, Receipt,
+    Replica, Settled, Summary, Txn, Unproved, Vouched, WINDOW, Writers,
 };
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};

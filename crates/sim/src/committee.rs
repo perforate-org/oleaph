@@ -298,6 +298,8 @@ impl Committee {
                 };
                 Reply::Begun { shard, at }
             }
+            Reply::Certified(proof) => Reply::Certified(tamper(&mut self.rng.lock(), proof)),
+            Reply::Vouchers(vouchers) => Reply::Vouchers(tamper(&mut self.rng.lock(), vouchers)),
             other @ (Reply::Map { .. }
             | Reply::Applied(_)
             | Reply::Misrouted(_)
@@ -319,6 +321,7 @@ impl Committee {
                 let version = Version::new(self.rng.lock().below(1_000));
                 Reply::Status(Status::Applied(Outcome::Committed(version)))
             }
+            Reply::Certified(proof) => Reply::Certified(tamper(&mut self.rng.lock(), proof)),
             other @ (Reply::Map { .. }
             | Reply::Value(_)
             | Reply::Entries(_)
@@ -332,6 +335,17 @@ impl Committee {
             | _) => other,
         }
     }
+}
+
+/// `bytes` with one bit of one byte, which `rng` picks, flipped: a proof
+/// or a committee that no member signed.
+fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
+    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let at = usize::try_from(rng.below(len)).unwrap_or(0);
+    if let Some(byte) = bytes.get_mut(at) {
+        *byte ^= 1;
+    }
+    bytes
 }
 
 /// `value` with one more element than it holds, as the lists of the
@@ -486,8 +500,8 @@ mod tests {
     use oleaph_raft::openraft::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
-    use super::{Committee, FORGED, Lie, NAMESPACE, forge};
-    use crate::{Cluster, Faults, SimClock};
+    use super::{Committee, FORGED, Lie, NAMESPACE, forge, tamper};
+    use crate::{Cluster, Faults, Rng, SimClock};
 
     /// Writes `key` through `client`, waiting at most a minute: whether
     /// it committed.
@@ -524,6 +538,27 @@ mod tests {
             assert_eq!(committee.forged().await, [one, two, three, four], "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
         });
+    }
+
+    #[test]
+    fn a_tampered_proof_differs_in_one_bit() {
+        let mut rng = Rng::new(3);
+        for _ in 0..20 {
+            let bytes = vec![u8::MAX; 9];
+            let tampered = tamper(&mut rng, bytes.clone());
+            assert_eq!(tampered.len(), bytes.len(), "as long");
+            let flipped: u32 = bytes
+                .iter()
+                .zip(&tampered)
+                .map(|(byte, other)| (byte ^ other).count_ones())
+                .sum();
+            assert_eq!(flipped, 1, "{tampered:?}");
+        }
+        assert_eq!(
+            tamper(&mut rng, Vec::new()),
+            Vec::<u8>::new(),
+            "nothing to flip"
+        );
     }
 
     #[test]
