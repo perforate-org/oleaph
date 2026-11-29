@@ -18,6 +18,10 @@
 //! A node's keys all come from one [`NodeSecret`], one key per
 //! [`KeyPurpose`].
 //!
+//! A caller is named by the [`Principal`] its key authenticates, in the
+//! Internet Computer's form, and may let session keys speak for it
+//! through a [`Chain`] of delegations, as the Internet Computer's are.
+//!
 //! ```
 //! use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 //!
@@ -30,12 +34,14 @@
 //! ```
 
 mod algorithm;
+mod delegation;
 mod der;
 mod key;
 mod principal;
 mod secret;
 
 pub use algorithm::Algorithm;
+pub use delegation::{Broken, Chain, Delegation, SignedDelegation};
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
 pub use principal::{InvalidPrincipal, Principal};
 pub use secret::{KeyPurpose, NodeSecret};

@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_crypto::{
+    Broken, Chain, Delegation, Principal, Signature, SignedDelegation, SigningKey,
+};
 use oleaph_shard::Shard;
 
 use crate::committee::{ChangeCertificate, Committee, Domain};
@@ -16,8 +18,8 @@ use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{
-    put_commands, put_key, put_node, put_signature, put_view, read_commands, read_key, read_node,
-    read_signature, read_view,
+    put_commands, put_count, put_key, put_node, put_signature, put_view, read_commands, read_count,
+    read_key, read_node, read_signature, read_view,
 };
 
 /// Forgets the blocks of `blocks` that can no longer matter once
@@ -334,16 +336,21 @@ impl Ingress {
 /// What an ingress signature is over, before the shard and the id.
 const INGRESS_SIGNATURE: &[u8] = b"oleaph-bft ingress";
 
-/// An [`Ingress`], signed for one shard by the key its sender names.
+/// An [`Ingress`], signed for one shard by a key that speaks for its
+/// sender: the sender's own, or the last of a [`Chain`] of delegations
+/// from it, as Internet Identity's session keys are.
 ///
 /// The signature is over the shard's namespace and id and the ingress's
 /// id, so that it counts in no other shard. The sender is the principal
-/// the key authenticates ([`Principal::of`]).
+/// the chain's root key authenticates ([`Principal::of`]), and every
+/// delegation must last until the block that holds the ingress.
 ///
-/// It encodes as the key, the signature, then the ingress.
+/// It encodes as the chain (the root key, the count of delegations, then
+/// each one's key, its end as a `u64` and its signature), the signature,
+/// then the ingress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedIngress {
-    key: VerifyingKey,
+    chain: Chain,
     signature: Signature,
     ingress: Ingress,
 }
@@ -358,6 +365,10 @@ pub enum Forgery {
     /// The signature is not the key's, for this shard.
     #[error("the signature is not the key's, for this shard")]
     Signature,
+    /// The delegations let no key speak for the sender when the block was
+    /// made.
+    #[error("the delegations let no key speak: {0}")]
+    Delegation(Broken),
 }
 
 impl SignedIngress {
@@ -365,27 +376,37 @@ impl SignedIngress {
     /// its sender.
     #[must_use]
     pub fn sign(key: &SigningKey, shard: &Shard, ingress: Ingress) -> Self {
-        let signature = key.sign(&signed(shard, &ingress));
+        Self::delegated(Chain::direct(key.verifying_key()), key, shard, ingress)
+    }
+
+    /// `ingress`, for `shard`, signed by `session`, the key the last of
+    /// `chain`'s delegations lets speak for its root, whose principal must
+    /// be its sender.
+    #[must_use]
+    pub fn delegated(chain: Chain, session: &SigningKey, shard: &Shard, ingress: Ingress) -> Self {
+        let signature = session.sign(&signed(shard, &ingress));
         Self {
-            key: key.verifying_key(),
+            chain,
             signature,
             ingress,
         }
     }
 
-    /// The ingress, once it shows it speaks for its sender in `shard`.
+    /// The ingress, once it shows it speaks for its sender in `shard`, in
+    /// a block made at `time`.
     ///
     /// # Errors
     ///
     /// The [`Forgery`] it is.
-    pub fn verify(&self, shard: &Shard) -> Result<&Ingress, Forgery> {
-        if !self.ingress.sender().is_of(&self.key) {
+    pub fn verify(&self, shard: &Shard, time: Time) -> Result<&Ingress, Forgery> {
+        if self.ingress.sender() != self.chain.sender() {
             return Err(Forgery::Sender);
         }
-        if !self
-            .key
-            .verify(&signed(shard, &self.ingress), &self.signature)
-        {
+        let session = self
+            .chain
+            .session(time.get())
+            .map_err(Forgery::Delegation)?;
+        if !session.verify(&signed(shard, &self.ingress), &self.signature) {
             return Err(Forgery::Signature);
         }
         Ok(&self.ingress)
@@ -406,17 +427,38 @@ impl SignedIngress {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         // Writing to a vector does not fail, and keys and signatures are
         // shorter than a `u32` counts.
-        let _key = put_key(out, &self.key);
+        let _root = put_key(out, self.chain.root());
+        let _count = put_count(out, self.chain.delegations().len());
+        for signed in self.chain.delegations() {
+            let delegation = signed.delegation();
+            let _key = put_key(out, delegation.key());
+            out.extend_from_slice(&delegation.expiration().to_le_bytes());
+            let _signature = put_signature(out, signed.signature());
+        }
         let _signature = put_signature(out, &self.signature);
         self.ingress.encode(out);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let key = read_key(reader)?;
+        let root = read_key(reader)?;
+        let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
+        if count > Chain::MAX_DELEGATIONS {
+            return Err(DecodeError::Invalid);
+        }
+        let mut delegations = Vec::with_capacity(count);
+        for _ in 0..count {
+            let key = read_key(reader)?;
+            let expiration = reader.read::<u64>()?;
+            let signature = read_signature(reader)?;
+            delegations.push(SignedDelegation::new(
+                Delegation::new(key, expiration),
+                signature,
+            ));
+        }
         let signature = read_signature(reader)?;
         let ingress = Ingress::decode(reader)?;
         Ok(Self {
-            key,
+            chain: Chain::new(root, delegations),
             signature,
             ingress,
         })
@@ -597,12 +639,17 @@ mod orders {
 
     use oleaph_codec::Reader;
 
-    use oleaph_crypto::Principal;
+    use oleaph_crypto::{
+        Algorithm, Broken, Chain, Delegation, Principal, SignedDelegation, SigningKey,
+    };
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
     use crate::fixture::{self, change_to};
     use crate::view::Time;
+
+    /// When the tests' blocks are made: before every delegation ends.
+    const NOW: Time = Time::ZERO;
 
     #[test]
     fn fresh_nonces_differ() {
@@ -654,23 +701,23 @@ mod orders {
         let shard = fixture::shard();
         let ingress = fixture::ingress(5, 1, b"put".to_vec());
         let signed = SignedIngress::sign(&fixture::caller(), &shard, ingress.clone());
-        assert_eq!(signed.verify(&shard), Ok(&ingress), "signed");
+        assert_eq!(signed.verify(&shard, NOW), Ok(&ingress), "signed");
         assert_eq!(signed.ingress(), &ingress, "its ingress");
         let elsewhere = Shard::whole(NamespaceId::new(1), shard.id());
         assert_eq!(
-            signed.verify(&elsewhere),
+            signed.verify(&elsewhere, NOW),
             Err(Forgery::Signature),
             "another namespace"
         );
         let other = Shard::whole(shard.namespace(), ShardId::new(7));
         assert_eq!(
-            signed.verify(&other),
+            signed.verify(&other, NOW),
             Err(Forgery::Signature),
             "another shard"
         );
         let impostor = SignedIngress::sign(&fixture::key(1), &shard, ingress);
         assert_eq!(
-            impostor.verify(&shard),
+            impostor.verify(&shard, NOW),
             Err(Forgery::Sender),
             "another's key"
         );
@@ -681,8 +728,81 @@ mod orders {
         let Ok(Order::Command(tampered)) = Order::decode(&bytes) else {
             panic!("still an order");
         };
-        assert_eq!(tampered.verify(&shard), Err(Forgery::Signature), "tampered");
+        assert_eq!(
+            tampered.verify(&shard, NOW),
+            Err(Forgery::Signature),
+            "tampered"
+        );
         assert_eq!(tampered.into_ingress().command(), b"puu", "its command");
+    }
+
+    #[test]
+    fn a_session_key_speaks_for_its_sender_while_its_delegation_lasts() {
+        let shard = fixture::shard();
+        let ingress = fixture::ingress(5, 1, b"put".to_vec());
+        let session = SigningKey::from_seed(Algorithm::EcdsaP256, [3; 32]);
+        let delegation = Delegation::new(session.verifying_key(), 10);
+        let chain = Chain::new(
+            fixture::caller().verifying_key(),
+            vec![SignedDelegation::sign(&fixture::caller(), delegation)],
+        );
+        let signed = SignedIngress::delegated(chain.clone(), &session, &shard, ingress.clone());
+        assert_eq!(
+            signed.verify(&shard, Time::new(10)),
+            Ok(&ingress),
+            "until it ends"
+        );
+        assert_eq!(
+            signed.verify(&shard, Time::new(11)),
+            Err(Forgery::Delegation(Broken::Expired(0))),
+            "after"
+        );
+        let order = Order::Command(signed);
+        assert_eq!(Order::decode(&order.encode()), Ok(order), "round trip");
+        let by_root = SignedIngress::delegated(chain, &fixture::caller(), &shard, ingress.clone());
+        assert_eq!(
+            by_root.verify(&shard, Time::new(10)),
+            Err(Forgery::Signature),
+            "the root's own signature, past its delegation"
+        );
+        let unchained = Chain::new(
+            fixture::caller().verifying_key(),
+            vec![SignedDelegation::sign(
+                &fixture::key(1),
+                Delegation::new(session.verifying_key(), 10),
+            )],
+        );
+        let stolen = SignedIngress::delegated(unchained, &session, &shard, ingress);
+        assert_eq!(
+            stolen.verify(&shard, Time::new(10)),
+            Err(Forgery::Delegation(Broken::Signature(0))),
+            "a delegation from another key"
+        );
+    }
+
+    #[test]
+    fn a_chain_of_more_than_twenty_does_not_decode() {
+        let shard = fixture::shard();
+        let ingress = fixture::ingress(5, 1, b"put".to_vec());
+        let caller = fixture::caller();
+        let link = SignedDelegation::sign(&caller, Delegation::new(caller.verifying_key(), 10));
+        let chained = |count: usize| {
+            let chain = Chain::new(caller.verifying_key(), vec![link.clone(); count]);
+            Order::Command(SignedIngress::delegated(
+                chain,
+                &caller,
+                &shard,
+                ingress.clone(),
+            ))
+        };
+        let longest = chained(Chain::MAX_DELEGATIONS);
+        assert_eq!(Order::decode(&longest.encode()), Ok(longest), "twenty");
+        let longer = chained(Chain::MAX_DELEGATIONS.checked_add(1).unwrap());
+        assert_eq!(
+            Order::decode(&longer.encode()),
+            Err(DecodeError::Invalid),
+            "twenty-one"
+        );
     }
 
     #[test]

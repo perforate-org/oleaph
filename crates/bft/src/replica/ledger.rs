@@ -17,7 +17,7 @@ use crate::checkpoint::{CheckpointCertificate, Height, Interval};
 use crate::rejection::Rejection;
 use crate::step::Recovered;
 use crate::view::Epoch;
-use crate::view::View;
+use crate::view::{Time, View};
 use crate::vote::BlockId;
 
 /// What became of one command of a decided block.
@@ -176,7 +176,7 @@ impl Ledger {
         block
             .commands()
             .iter()
-            .map(|command| self.settle(command))
+            .map(|command| self.settle(command, block.time()))
             .collect()
     }
 
@@ -244,15 +244,15 @@ impl Ledger {
         self.receipts.lookup(ingress.id(), ingress.expiry())
     }
 
-    /// What becomes of `command`. A change it takes as made: only the
-    /// core knows whether the committee made it.
-    fn settle(&mut self, command: &[u8]) -> Settled {
+    /// What becomes of `command`, in a block made at `time`. A change it
+    /// takes as made: only the core knows whether the committee made it.
+    fn settle(&mut self, command: &[u8], time: Time) -> Settled {
         let signed = match Order::decode(command) {
             Ok(Order::Command(signed)) => signed,
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Err(_) => return Settled::Garbled,
         };
-        if let Err(forgery) = signed.verify(self.state.shard()) {
+        if let Err(forgery) = signed.verify(self.state.shard(), time) {
             return Settled::Forged(forgery);
         }
         let ingress = signed.into_ingress();
