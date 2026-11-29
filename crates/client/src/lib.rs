@@ -28,11 +28,11 @@ mod shards;
 #[cfg(feature = "bft")]
 mod signed;
 
-pub use across::{Across, Coordinator, LOCK_TTL, Mixed, Transacted};
+pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::{Client, Time};
 pub use collect::{Collected, Collector};
 pub use remote::{Call, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};
 pub use shards::{Error, Shards};
 #[cfg(feature = "bft")]
-pub use signed::Signer;
+pub use signed::{Signer, answer_bft};

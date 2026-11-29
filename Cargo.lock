@@ -1137,6 +1137,7 @@ name = "oleaph-sim"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-consensus",
@@ -1146,6 +1147,7 @@ dependencies = [
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-wal",
  "openraft-rt-sim",
  "parking_lot",
  "tempfile",

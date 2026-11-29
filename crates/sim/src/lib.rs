@@ -33,12 +33,16 @@
 //! # Ok::<(), oleaph_sim::SimError>(())
 //! ```
 
+mod clock;
 mod cluster;
+mod committee;
 mod holdings;
 mod network;
 mod rng;
 
+pub use clock::SimClock;
 pub use cluster::{Cluster, Outcome, SimError};
+pub use committee::{Committee, Lie};
 pub use holdings::Holdings;
 pub use network::{Endpoint, Faults, Garbled, Network, Wire};
 pub use rng::Rng;
