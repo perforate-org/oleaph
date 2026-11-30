@@ -12,7 +12,8 @@
 //! registry/shard/<shard>       the shard's epoch and its vouchers
 //! registry/operator/<principal> an admitted operator's key
 //! registry/node/<node>         a node: its key and its operator
-//! registry/namespace/<namespace> the operator that claims it
+//! registry/namespace/<namespace> who holds it: an operator or a shard
+//! registry/name/<name>         the namespace that goes by the name
 //! registry/leave/<shard><namespace> a shard's leave to take its word
 //! ```
 //!
@@ -35,7 +36,8 @@ use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
 use super::mutation::{CharterCertificate, Mutation};
-use super::namespace::{ClaimCertificate, LeaveCertificate};
+use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
+use crate::NamespaceName;
 
 /// The key of the count of mutations recorded.
 const VERSION: &[u8] = b"registry/version";
@@ -51,6 +53,8 @@ const NODES: &[u8] = b"registry/node/";
 const NAMESPACES: &[u8] = b"registry/namespace/";
 /// Where each shard's leaves are kept.
 const LEAVES: &[u8] = b"registry/leave/";
+/// Where the namespace each name names is kept.
+const NAMES: &[u8] = b"registry/name/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -72,7 +76,12 @@ fn node_key(node: NodeId) -> Vec<u8> {
     [NODES, &node.get().to_be_bytes()].concat()
 }
 
-/// The key of the operator of `namespace`.
+/// The key of the namespace named `name`.
+fn name_key(name: &NamespaceName) -> Vec<u8> {
+    [NAMES, name.as_str().as_bytes()].concat()
+}
+
+/// The key of who holds `namespace`.
 fn namespace_key(namespace: NamespaceId) -> Vec<u8> {
     [NAMESPACES, &namespace.get().to_be_bytes()].concat()
 }
@@ -203,9 +212,12 @@ pub enum Refusal {
     /// together.
     #[error("{0} runs two of the members")]
     Crowded(Principal),
-    /// A namespace claimed before: a namespace is its operator's for good.
-    #[error("namespace {0} is claimed already")]
+    /// A namespace held before: a namespace is its holder's for good.
+    #[error("namespace {0} is held already")]
     Claimed(NamespaceId),
+    /// A name a namespace goes by already.
+    #[error("the name {0} is taken")]
+    Named(NamespaceName),
     /// A namespace no operator claims.
     #[error("namespace {0} is not claimed")]
     Unclaimed(NamespaceId),
@@ -331,17 +343,45 @@ impl Registry {
             .map_err(Refusal::Unreadable)
     }
 
-    /// The operator that claims `namespace`, if `kv` records it.
+    /// Who holds `namespace`, if `kv` records it.
     ///
     /// # Errors
     ///
     /// When what `kv` holds of it does not read.
-    pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Principal>, Refusal> {
+    pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
         kv.get(&namespace_key(namespace))
-            .map(|bytes| {
-                Principal::from_bytes(bytes).ok_or(Refusal::Unreadable(DecodeError::Invalid))
-            })
+            .map(|bytes| whole(bytes, Holder::decode))
             .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// The namespace named `name`, if `kv` records it.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn named(kv: &KvState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
+        kv.get(&name_key(name))
+            .map(|bytes| whole(bytes, |reader| Ok(NamespaceId::new(reader.read()?))))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What recording `holder` holds `namespace` writes, if neither its
+    /// id nor its name is taken in `kv`.
+    fn hold(kv: &KvState, namespace: &Named, holder: Holder) -> Result<WriteBatch, Refusal> {
+        if Self::namespace(kv, namespace.id())?.is_some() {
+            return Err(Refusal::Claimed(namespace.id()));
+        }
+        if Self::named(kv, namespace.name())?.is_some() {
+            return Err(Refusal::Named(namespace.name().clone()));
+        }
+        Ok(WriteBatch::new()
+            .put(namespace_key(namespace.id()), holder.to_bytes())
+            .put(
+                name_key(namespace.name()),
+                namespace.id().get().to_le_bytes().to_vec(),
+            ))
     }
 
     /// The namespaces whose word `shard` takes, as `kv` records them.
@@ -362,7 +402,11 @@ impl Registry {
         match mutation {
             Mutation::Charter(certificate) => {
                 let (shard, standing) = self.charter(kv, certificate)?;
-                Ok(WriteBatch::new().put(shard_key(shard), standing.to_bytes()))
+                let batch = match certificate.charter().holding() {
+                    Some((namespace, holder)) => Self::hold(kv, namespace, holder)?,
+                    None => WriteBatch::new(),
+                };
+                Ok(batch.put(shard_key(shard), standing.to_bytes()))
             }
             Mutation::Change { shard, certificate } => {
                 let today = self.standing(kv, *shard)?.ok_or(Refusal::Unknown(*shard))?;
@@ -388,14 +432,11 @@ impl Registry {
     /// registry in `kv` allows it.
     fn claim(&self, kv: &KvState, certificate: &ClaimCertificate) -> Result<WriteBatch, Refusal> {
         let (namespace, operator) = certificate.subject();
-        if Self::namespace(kv, namespace)?.is_some() {
-            return Err(Refusal::Claimed(namespace));
-        }
         let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
         if !certificate.signed_by(&key, self.meta(kv)?.domain()) {
             return Err(Refusal::Unvouched(operator));
         }
-        Ok(WriteBatch::new().put(namespace_key(namespace), operator.as_bytes().to_vec()))
+        Self::hold(kv, namespace, Holder::Operator(operator))
     }
 
     /// What recording the leave `certificate` names writes, if the
@@ -406,7 +447,9 @@ impl Registry {
             return Err(Refusal::Registry);
         }
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
-        let operator = Self::namespace(kv, namespace)?.ok_or(Refusal::Unclaimed(namespace))?;
+        let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
+            return Err(Refusal::Unclaimed(namespace));
+        };
         if Self::leaves(kv, shard)?.contains(&namespace) {
             return Err(Refusal::Left { shard, namespace });
         }

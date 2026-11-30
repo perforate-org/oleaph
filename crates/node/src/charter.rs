@@ -203,8 +203,8 @@ impl std::fmt::Display for Form {
             }
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
-                 `node <id> <consensus key> <operator>`, `namespace <id> <operator>`, \
-                 `leave <namespace id> <operator>`, `epoch <n>`, \
+                 `node <id> <consensus key> <operator>`, \
+                 `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"

@@ -708,7 +708,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
 fn take_word(console: &mut Console, dir: &Path, file: &str) {
     // Another operator's: the node signs only as a member of the ledger.
     let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
-    std::fs::write(file, format!("registry 90\nnamespace 6 {stranger}\n")).unwrap();
+    std::fs::write(file, format!("registry 90\nnamespace 6 other {stranger}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),
         "error: this node signs none of it",
@@ -719,7 +719,7 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     assert!(endorsed.starts_with("endorsement 1 ed25519:"), "{endorsed}");
 
     let caller = caller_of(dir, "--caller");
-    let claim = format!("registry 90\nnamespace 5 {caller}\n");
+    let claim = format!("registry 90\nnamespace 5 logs {caller}\n");
     std::fs::write(file, &claim).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
     std::fs::write(file, format!("{claim}{signature}\n")).unwrap();

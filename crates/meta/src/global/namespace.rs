@@ -1,5 +1,9 @@
-//! Crash fault tolerant namespaces in the registry: each one's operator,
-//! which claims it, and the BFT shards that take its word.
+//! Namespaces in the registry: who holds each, by its id and its name,
+//! and the BFT shards that take a crash fault tolerant namespace's word.
+//!
+//! A BFT namespace is held by the shard its charter names; a crash fault
+//! tolerant one by the operator that claims it. Names and ids are one
+//! space for both, each handed out once.
 //!
 //! A transaction that spans a BFT shard and a crash fault tolerant
 //! namespace takes the namespace's coordinator at its word, so its
@@ -14,23 +18,110 @@ use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_shard::{NamespaceId, ShardId};
 
 use super::enrolment::Dissent;
+use crate::NamespaceName;
 
 /// What a signature on a namespace's claim is over, after the domain.
 const CLAIM: &[u8] = b"oleaph-registry namespace";
 /// What a signature on a leave is over, after the domain.
 const LEAVE: &[u8] = b"oleaph-registry leave";
 
-/// A crash fault tolerant namespace, and the operator that runs it.
+/// The tag of a namespace a crash fault tolerant operator holds.
+const OPERATOR_TAG: u8 = 0;
+/// The tag of a namespace a BFT shard holds.
+const SHARD_TAG: u8 = 1;
+
+/// A namespace's id and the name it goes by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    id: NamespaceId,
+    name: NamespaceName,
+}
+
+impl Named {
+    /// Namespace `id`, named `name`.
+    #[must_use]
+    pub const fn new(id: NamespaceId, name: NamespaceName) -> Self {
+        Self { id, name }
+    }
+
+    /// Its id.
+    #[must_use]
+    pub const fn id(&self) -> NamespaceId {
+        self.id
+    }
+
+    /// Its name.
+    #[must_use]
+    pub const fn name(&self) -> &NamespaceName {
+        &self.name
+    }
+
+    /// Writes the id, `u32`, then the name with its length.
+    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.id.get().to_le_bytes())?;
+        put_bytes(out, self.name.as_str().as_bytes())
+    }
+
+    /// Reads what [`Named::encode`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = NamespaceId::new(reader.read()?);
+        let name = NamespaceName::from_bytes(reader.bytes()?)?;
+        Ok(Self::new(id, name))
+    }
+}
+
+/// Who holds a namespace, as the registry records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Holder {
+    /// The operator that claims a crash fault tolerant namespace.
+    Operator(Principal),
+    /// The BFT shard a charter keeps it in.
+    Shard(ShardId),
+}
+
+impl Holder {
+    /// The tag, then the operator with its length or the shard, `u64`.
+    pub(super) fn to_bytes(self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        match self {
+            Self::Operator(operator) => {
+                bytes.push(OPERATOR_TAG);
+                // Writing to a vector does not fail, and a principal is
+                // shorter than a `u32` counts.
+                let _written = put_bytes(&mut bytes, operator.as_bytes());
+            }
+            Self::Shard(shard) => {
+                bytes.push(SHARD_TAG);
+                bytes.extend_from_slice(&shard.get().to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// Reads what [`Holder::to_bytes`] wrote.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            OPERATOR_TAG => Principal::from_bytes(reader.bytes()?)
+                .map(Self::Operator)
+                .ok_or(DecodeError::Invalid),
+            SHARD_TAG => Ok(Self::Shard(ShardId::new(reader.read()?))),
+            tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}
+
+/// A crash fault tolerant namespace, and the operator that runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
-    namespace: NamespaceId,
+    namespace: Named,
     operator: Principal,
 }
 
 impl Claim {
     /// `namespace`, run by `operator`.
     #[must_use]
-    pub const fn new(namespace: NamespaceId, operator: Principal) -> Self {
+    pub const fn new(namespace: Named, operator: Principal) -> Self {
         Self {
             namespace,
             operator,
@@ -39,8 +130,8 @@ impl Claim {
 
     /// The namespace.
     #[must_use]
-    pub const fn namespace(&self) -> NamespaceId {
-        self.namespace
+    pub const fn namespace(&self) -> &Named {
+        &self.namespace
     }
 
     /// Who runs it.
@@ -58,15 +149,15 @@ impl Claim {
         bytes
     }
 
-    /// Writes the namespace, `u32`, then the operator with its length.
+    /// Writes the namespace, then the operator with its length.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.namespace.get().to_le_bytes())?;
+        self.namespace.encode(out)?;
         put_bytes(out, self.operator.as_bytes())
     }
 
     /// Reads what [`Claim::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let namespace = NamespaceId::new(reader.read()?);
+        let namespace = Named::decode(reader)?;
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         Ok(Self::new(namespace, operator))
     }
@@ -94,8 +185,8 @@ impl ClaimCertificate {
     }
 
     /// The namespace, and the operator that claims it.
-    pub(super) const fn subject(&self) -> (NamespaceId, Principal) {
-        (self.claim.namespace, self.claim.operator)
+    pub(super) const fn subject(&self) -> (&Named, Principal) {
+        (&self.claim.namespace, self.claim.operator)
     }
 
     /// Whether the operator, whose key is `key`, signed it in `domain`.
