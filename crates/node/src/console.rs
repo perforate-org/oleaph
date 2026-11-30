@@ -30,13 +30,17 @@
 //! vouchers                 the lines that make each BFT shard this node holds a peer in another's amendment
 //! consent <amendment>      sign the amendment to a shard's terms the file names; prints a line to add to it
 //! amend <amendment>        submit the amendment with the endorsements the file holds
+//! vouch <registration>     sign the registration the file names; prints the lines to add to it
+//! register <registration>  submit the registration to the registry, with the signatures the file holds
+//! registry <id>            every shard the registry that shard <id> keeps records, with its epoch and committee
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
 //! quit
 //! ```
 //!
 //! See [`crate::proposal`] for how a BFT shard's committee
-//! changes, and [`crate::amendment`] for how its terms do.
+//! changes, [`crate::amendment`] for how its terms do, and
+//! [`crate::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::sweep::EVERY), and every node splits the shards
@@ -47,16 +51,21 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oleaph_bft::Settled;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
+use oleaph_meta::global::Registry;
 use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
+use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_storage::Outcome;
 use oleaph_storage::WriteBatch;
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::proposal::Proposal;
+use crate::registration::Registration;
 use crate::{namespace, report};
 
 /// This node's replicas of BFT shards, by shard.
@@ -139,6 +148,13 @@ pub enum Command {
     /// Submits the amendment an amendment file names, with its
     /// endorsements.
     Amend(PathBuf),
+    /// Signs the registration a registration file names.
+    Vouch(PathBuf),
+    /// Submits the registration a registration file names, with its
+    /// signatures, to the registry.
+    Register(PathBuf),
+    /// Shows every shard a registry records.
+    Registry(ShardId),
     /// Forgets old decisions on transactions across shards.
     Collect,
     /// Backs up every shard the node holds to a new directory.
@@ -162,6 +178,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> \
+                    | vouch <registration> | register <registration> | registry <id> \
                     | collect | backup <dir> | quit";
 
 impl Command {
@@ -195,6 +212,9 @@ impl Command {
             ["vouchers"] => Self::Vouchers,
             ["consent", file] => Self::Consent(PathBuf::from(file)),
             ["amend", file] => Self::Amend(PathBuf::from(file)),
+            ["vouch", file] => Self::Vouch(PathBuf::from(file)),
+            ["register", file] => Self::Register(PathBuf::from(file)),
+            ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
             ["collect"] => Self::Collect,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["quit"] => Self::Quit,
@@ -280,6 +300,9 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             .join("\n"),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
+        Command::Vouch(file) => vouch(committees, &file),
+        Command::Register(file) => register(committees, &file).await,
+        Command::Registry(shard) => registry(committees, shard).await,
         Command::Collect => match crate::sweep::collect(store, ask).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
@@ -373,6 +396,94 @@ async fn amend(committees: &Committees, file: &Path) -> String {
             }
         }
         Err(error) => error,
+    }
+}
+
+/// The registration in `file`.
+fn registration(file: &Path) -> Result<Registration, String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|error| format!("error: {}: {error}", file.display()))?;
+    Registration::parse(&text).map_err(|error| format!("error: {}: {error}", file.display()))
+}
+
+/// The lines this node signs of the registration in `file`: as a member
+/// of the shard's committee, and of the registry's.
+fn vouch(committees: &Committees, file: &Path) -> String {
+    let registration = match registration(file) {
+        Ok(registration) => registration,
+        Err(error) => return error,
+    };
+    let endorsed = committees
+        .get(&registration.shard())
+        .map(|replica| registration.endorse(replica));
+    let vouched = committees
+        .get(&registration.registry())
+        .and_then(|replica| registration.vouch(replica));
+    let lines: Vec<String> = [endorsed, vouched]
+        .into_iter()
+        .flatten()
+        .map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")))
+        .collect();
+    if lines.is_empty() {
+        "error: this node signs none of it".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// Submits the registration in `file` to the registry through this
+/// node's replica of it, and waits until the registry decides it.
+async fn register(committees: &Committees, file: &Path) -> String {
+    let registration = match registration(file) {
+        Ok(registration) => registration,
+        Err(error) => return error,
+    };
+    let Some(replica) = committees.get(&registration.registry()) else {
+        return format!("error: no replica of {} here", registration.registry());
+    };
+    let shard = registration.shard();
+    let command = match registration.mutation().encode() {
+        Ok(command) => command,
+        Err(error) => return format!("error: {error}"),
+    };
+    match replica.issue(command).await {
+        Ok(Settled::Applied(Applied::Data(Outcome::Committed(_)))) => {
+            format!("ok: the registry records {shard}")
+        }
+        Ok(Settled::Disallowed(disallowed)) => format!("error: {disallowed}"),
+        Ok(other) => format!("error: the registration settled as {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Every shard the registry that `shard` keeps records, as this node's
+/// replica of it decided.
+async fn registry(committees: &Committees, shard: ShardId) -> String {
+    let Some(replica) = committees.get(&shard) else {
+        return format!("error: no replica of {shard} here");
+    };
+    match replica.read(Registry::recorded_shards).await {
+        Ok(Ok(shards)) if shards.is_empty() => "none recorded".to_owned(),
+        Ok(Ok(shards)) => shards
+            .iter()
+            .map(|(id, standing)| {
+                let vouchers = standing.vouchers();
+                let members: Vec<String> = vouchers
+                    .committee()
+                    .members()
+                    .map(|node| node.get().to_string())
+                    .collect();
+                format!(
+                    "{id} {} domain {} members {}",
+                    standing.epoch(),
+                    vouchers.domain(),
+                    members.join(" ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Ok(Err(refusal)) => format!("error: {refusal}"),
+        Err(error) => format!("error: {error}"),
     }
 }
 

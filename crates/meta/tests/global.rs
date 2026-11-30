@@ -201,6 +201,31 @@ fn a_charter_with_both_sides_consent_is_recorded() {
         "another"
     );
     assert_eq!(meta.version(), 2, "one version each");
+    let shards = meta.registry.shards(meta.ledger.kv()).unwrap();
+    assert_eq!(
+        shards.keys().copied().collect::<Vec<_>>(),
+        [0, 7, 8].map(ShardId::new),
+        "the meta shard and both chartered"
+    );
+    assert_eq!(
+        shards.get(&ShardId::new(7)),
+        meta.standing(7).as_ref(),
+        "as each stands"
+    );
+    assert_eq!(
+        shards.get(&ShardId::new(0)),
+        meta.standing(0).as_ref(),
+        "as each stands"
+    );
+    assert_eq!(
+        Registry::recorded_shards(meta.ledger.kv())
+            .unwrap()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [7, 8].map(ShardId::new),
+        "the meta shard's own committee never changed"
+    );
 }
 
 #[test]

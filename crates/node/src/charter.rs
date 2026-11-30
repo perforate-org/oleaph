@@ -10,6 +10,11 @@
 //! ic-root-key <mainnet or DER in hex>
 //! ```
 //!
+//! A charter with a `registry` line charters the global meta shard: the
+//! shard keeps the registry of every BFT shard's committee, and takes
+//! only the changes its rules allow (see [`crate::registration`]), not
+//! data. Every member must read the same line.
+//!
 //! A charter with a `namespace` line makes a Byzantine fault tolerant
 //! namespace of that id and name, which the shard holds all of; a member
 //! that holds a replica of the meta shard records it there, so that
@@ -56,6 +61,7 @@ use oleaph_bft::{
 };
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
+use oleaph_meta::global::Registry;
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -69,6 +75,7 @@ use crate::args::{addr, key, node_id};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Charter {
     shard: ShardId,
+    keeps: Keeps,
     namespace: Option<(NamespaceId, NamespaceName)>,
     committee: Committee,
     peers: BTreeMap<NodeId, Peer>,
@@ -141,6 +148,22 @@ pub enum Problem {
     /// A second `ic-root-key` line.
     #[error("a charter names one Internet Computer")]
     SecondRootKey,
+    /// A second `registry` line.
+    #[error("a charter says once that its shard keeps the registry")]
+    SecondRegistry,
+}
+
+/// What a BFT shard keeps: data its writers write as they please, or the
+/// registry of the global meta shard, which takes only the changes its
+/// rules allow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Keeps {
+    /// Data, as its writers write it.
+    #[default]
+    Data,
+    /// The registry: the shard is the global meta shard.
+    Registry,
 }
 
 /// A kind of file that names a BFT shard's committee, by the lines it
@@ -154,13 +177,15 @@ pub enum Form {
     Proposal,
     /// An [amendment](crate::amendment::AmendmentFile).
     Amendment,
+    /// A [registration](crate::registration::Registration).
+    Registration,
 }
 
 impl std::fmt::Display for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Charter => {
-                "`shard <id>`, `namespace <id> <name>`, \
+                "`shard <id>`, `registry`, `namespace <id> <name>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `writer <principal>` or `ic-root-key <mainnet or DER in hex>`"
             }
@@ -168,6 +193,11 @@ impl std::fmt::Display for Form {
                 "`shard <id>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>` or \
                  `endorsement <id> <signature>`"
+            }
+            Self::Registration => {
+                "`registry <id>`, `shard <id>`, `epoch <n>`, \
+                 `member <id> <addr> <transport key> <consensus key> <operator>`, \
+                 `endorsement <id> <signature>` or `vouch <id> <signature>`"
             }
             Self::Amendment => {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
@@ -266,6 +296,7 @@ impl Seats {
 #[derive(Default)]
 struct Draft {
     shard: Option<ShardId>,
+    keeps: Option<Keeps>,
     namespace: Option<(NamespaceId, NamespaceName)>,
     seats: Seats,
     writers: BTreeSet<Principal>,
@@ -277,6 +308,10 @@ impl Draft {
     fn line(&mut self, words: &[&str]) -> Result<(), Problem> {
         match words {
             ["shard", id] => shard_line(&mut self.shard, id),
+            ["registry"] => match self.keeps.replace(Keeps::Registry) {
+                Some(_) => Err(Problem::SecondRegistry),
+                None => Ok(()),
+            },
             ["namespace", id, name] => {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 let name = name.parse().map_err(|_| Problem::Unreadable)?;
@@ -319,6 +354,7 @@ impl Draft {
             .map_or_else(Trust::keys_only, Trust::internet_computer);
         Ok(Charter {
             shard,
+            keeps: self.keeps.unwrap_or_default(),
             namespace: self.namespace,
             committee,
             peers,
@@ -345,6 +381,12 @@ impl Charter {
     #[must_use]
     pub const fn shard(&self) -> ShardId {
         self.shard
+    }
+
+    /// What the shard keeps.
+    #[must_use]
+    pub const fn keeps(&self) -> Keeps {
+        self.keeps
     }
 
     /// The namespace the shard holds all of, for the meta shard to
@@ -425,6 +467,7 @@ impl Seat<'_> {
     pub fn start(self, dir: &Path, quic: Quic) -> Result<Arc<BftReplica>, NodeError> {
         let Charter {
             shard,
+            keeps,
             namespace,
             committee,
             peers,
@@ -440,8 +483,12 @@ impl Seat<'_> {
         let ledger = Ledger::new(state)
             .on(Terms::first().with(Setting::Prove))
             .writers(writers)
-            .trust(trust)
-            .replay(&recovered, config.vouchers())?;
+            .trust(trust);
+        let ledger = match keeps {
+            Keeps::Data => ledger,
+            Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, config.vouchers()))),
+        }
+        .replay(&recovered, config.vouchers())?;
         let core = Core::recover(config, recovered);
         let caller = self.secret.signing_key(KeyPurpose::Caller);
         Ok(Wiring::new(quic, shard, caller)?.start(core, journal, ledger, peers))
@@ -459,7 +506,7 @@ mod tests {
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Problem, Unfit};
+    use super::{Charter, CharterError, Form, Keeps, Problem, Unfit};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -538,6 +585,26 @@ mod tests {
             members,
         );
         assert_eq!(chartered, Some(expected), "the namespace and its committee");
+    }
+
+    #[test]
+    fn a_charter_may_keep_the_registry() {
+        let data = format!("shard 90\n{}", member(1, "a"));
+        assert_eq!(Charter::parse(&data).unwrap().keeps(), Keeps::Data, "data");
+        let registry = format!("{data}\nregistry");
+        assert_eq!(
+            Charter::parse(&registry).unwrap().keeps(),
+            Keeps::Registry,
+            "the registry"
+        );
+        assert_eq!(
+            Charter::parse(&format!("{registry}\nregistry")),
+            Err(CharterError::Line {
+                line: 4,
+                problem: Problem::SecondRegistry,
+            }),
+            "once"
+        );
     }
 
     #[test]

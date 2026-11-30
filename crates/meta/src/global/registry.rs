@@ -16,7 +16,9 @@
 //! order. A record is never overwritten: each mutation is one version
 //! further.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Bound;
 
 use oleaph_bft::{Disallowed, Epoch, Rejection, Rules, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
@@ -199,6 +201,42 @@ impl Registry {
             None if shard == self.meta => Ok(Some(Standing::new(Epoch::FIRST, self.first.clone()))),
             None => Ok(None),
         }
+    }
+
+    /// Where every chartered shard stands in `kv`, the meta shard among
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of a shard does not read.
+    pub fn shards(&self, kv: &KvState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
+        let mut shards = Self::recorded_shards(kv)?;
+        let _meta = shards
+            .entry(self.meta)
+            .or_insert_with(|| Standing::new(Epoch::FIRST, self.first.clone()));
+        Ok(shards)
+    }
+
+    /// Where every shard `kv` records stands: every chartered one, and
+    /// the meta shard once its committee changed.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of a shard does not read.
+    pub fn recorded_shards(kv: &KvState) -> Result<BTreeMap<ShardId, Standing>, Refusal> {
+        let mut shards = BTreeMap::new();
+        for (key, bytes) in kv
+            .range(Bound::Included(SHARDS), Bound::Unbounded)
+            .take_while(|(key, _)| key.starts_with(SHARDS))
+        {
+            let id = key
+                .strip_prefix(SHARDS)
+                .and_then(|id| <[u8; 8]>::try_from(id).ok())
+                .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
+            let standing = Standing::from_bytes(bytes).map_err(Refusal::Unreadable)?;
+            drop(shards.insert(ShardId::new(u64::from_be_bytes(id)), standing));
+        }
+        Ok(shards)
     }
 
     /// Where the shard that `mutation` names stands once it is made, if

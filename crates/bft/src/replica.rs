@@ -32,7 +32,7 @@ use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
-use crate::committee::{Change, ChangeCertificate, Committee, Endorsement, Vouchers};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
 use crate::core::{Act, Record, Timer, To};
 use crate::core::{Core, Event, Following, Schedule};
 use crate::message::Message;
@@ -730,8 +730,21 @@ impl<H: Host> Replica<H> {
     /// [`Rejection::Stranger`] when this replica is not a member of the
     /// committee of the epoch it decides in.
     pub fn consent(&self, amendment: &Amendment) -> Result<(NodeId, Signature), Rejection> {
-        let inner = self.inner.lock();
-        inner.core.countersign(|domain| amendment.statement(domain))
+        self.countersign(|domain| amendment.statement(domain))
+    }
+
+    /// This replica's signature on what `statement` makes of the domain
+    /// of the epoch it decides in, as a member of that epoch's committee.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Stranger`] when this replica is not a member of the
+    /// committee of the epoch it decides in.
+    pub fn countersign(
+        &self,
+        statement: impl FnOnce(Domain) -> Vec<u8>,
+    ) -> Result<(NodeId, Signature), Rejection> {
+        self.inner.lock().core.countersign(statement)
     }
 
     /// Submits `certificate`, an amendment to the shard's terms, and waits
@@ -771,6 +784,22 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn status(&self, id: IngressId, expiry: Time) -> Lookup {
         self.inner.lock().ledger.status(id, expiry)
+    }
+
+    /// Signs `command` as an ingress of this node's caller, offers it as
+    /// [`Replica::offer`] does, and waits for what became of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
+        let expiry = self.host.now().after(LIFETIME);
+        let caller = self.host.caller();
+        let sender = Principal::of(&caller.verifying_key());
+        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, command);
+        let shard = self.inner.lock().ledger.shard().clone();
+        self.offer(SignedIngress::sign(caller, &shard, ingress))
+            .await
     }
 
     /// Hands the committee `signed`, an ingress its sender signed, and
@@ -877,13 +906,7 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn propose(&self, command: Command) -> Result<Outcome> {
         let bytes = command.encode()?.payload().to_vec();
-        let expiry = self.host.now().after(LIFETIME);
-        let caller = self.host.caller();
-        let sender = Principal::of(&caller.verifying_key());
-        let ingress = Ingress::new(expiry, Nonce::fresh(), sender, bytes);
-        let shard = self.inner.lock().ledger.shard().clone();
-        let signed = SignedIngress::sign(caller, &shard, ingress);
-        match self.submit(Order::Command(signed)).await? {
+        match self.issue(bytes).await? {
             Settled::Applied(Applied::Data(outcome))
             | Settled::Repeated(Receipt::Data(outcome)) => Ok(outcome),
             Settled::Applied(Applied::Misrouted(to))
