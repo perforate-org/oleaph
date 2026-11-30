@@ -24,12 +24,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 
-use oleaph_bft::{Committee, Disallowed, Epoch, Rejection, Rules, Vouchers};
+use oleaph_bft::{
+    Committee, Directory, Disallowed, Epoch, Listing, Peers, Rejection, Rules, Vouchers,
+};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Command, KvState, WriteBatch};
+use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
 use super::mutation::{CharterCertificate, Mutation};
@@ -242,10 +244,7 @@ impl Registry {
     ///
     /// When what `kv` holds is not a count.
     pub fn version(kv: &KvState) -> Result<u64, Refusal> {
-        kv.get(VERSION).map_or(Ok(0), |bytes| {
-            whole(bytes, |reader: &mut Reader<'_>| reader.read::<u64>())
-                .map_err(Refusal::Unreadable)
-        })
+        kv.get(VERSION).map_or(Ok(0), version_of)
     }
 
     /// The mutation that made `version` of the registry in `kv`, if it
@@ -302,12 +301,8 @@ impl Registry {
             .range(Bound::Included(SHARDS), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(SHARDS))
         {
-            let id = key
-                .strip_prefix(SHARDS)
-                .and_then(|id| <[u8; 8]>::try_from(id).ok())
-                .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
-            let standing = Standing::from_bytes(bytes).map_err(Refusal::Unreadable)?;
-            drop(shards.insert(ShardId::new(u64::from_be_bytes(id)), standing));
+            let (shard, standing) = shard_of(key, bytes)?;
+            drop(shards.insert(shard, standing));
         }
         Ok(shards)
     }
@@ -358,12 +353,7 @@ impl Registry {
         let prefix = leaves_key(shard);
         kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| {
-                key.strip_prefix(prefix.as_slice())
-                    .and_then(|id| <[u8; 4]>::try_from(id).ok())
-                    .map(|id| NamespaceId::new(u32::from_be_bytes(id)))
-                    .ok_or(Refusal::Unreadable(DecodeError::Invalid))
-            })
+            .map(|(key, _)| left_of(&prefix, key))
             .collect()
     }
 
@@ -517,6 +507,47 @@ impl Registry {
     }
 }
 
+/// The version a registry's version key holds.
+fn version_of(bytes: &[u8]) -> Result<u64, Refusal> {
+    whole(bytes, |reader: &mut Reader<'_>| reader.read::<u64>()).map_err(Refusal::Unreadable)
+}
+
+/// The shard whose standing is kept at `key`, and the standing `bytes`
+/// hold.
+fn shard_of(key: &[u8], bytes: &[u8]) -> Result<(ShardId, Standing), Refusal> {
+    let id = key
+        .strip_prefix(SHARDS)
+        .and_then(|id| <[u8; 8]>::try_from(id).ok())
+        .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
+    let standing = Standing::from_bytes(bytes).map_err(Refusal::Unreadable)?;
+    Ok((ShardId::new(u64::from_be_bytes(id)), standing))
+}
+
+/// The namespace whose word the leave kept at `key`, under `prefix`,
+/// takes.
+fn left_of(prefix: &[u8], key: &[u8]) -> Result<NamespaceId, Refusal> {
+    key.strip_prefix(prefix)
+        .and_then(|id| <[u8; 4]>::try_from(id).ok())
+        .map(|id| NamespaceId::new(u32::from_be_bytes(id)))
+        .ok_or(Refusal::Unreadable(DecodeError::Invalid))
+}
+
+/// The span of every key that starts with `prefix`.
+fn under(prefix: &[u8]) -> Option<Span> {
+    let mut end = prefix.to_vec();
+    // The first key after every one under the prefix: its last byte that
+    // can grow, grown, and what follows it dropped.
+    while end.pop_if(|last| *last == u8::MAX).is_some() {}
+    let end = match end.last_mut() {
+        Some(last) => {
+            *last = last.checked_add(1)?;
+            End::Before(end)
+        }
+        None => End::Unbounded,
+    };
+    Span::new(prefix, end)
+}
+
 /// What `decode` reads of all of `bytes`.
 fn whole<T>(
     bytes: &[u8],
@@ -559,6 +590,58 @@ fn endorsed(
     signatures
         .verify(vouchers.committee(), &statement)
         .map_err(|rejection| Refusal::Unendorsed { side, rejection })
+}
+
+/// How a shard follows the registry: by the proofs of its version, every
+/// shard's standing and the shard's own leaves.
+///
+/// The meta shard's own committee is listed once it changed; until then,
+/// a follower goes on believing the first, which it believed to follow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Listings;
+
+impl Listings {
+    /// The registry's listings.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Directory for Listings {
+    fn spans(&self, here: ShardId) -> Vec<Span> {
+        // The version is one key, which no other key starts with but a
+        // longer one, which the registry never writes.
+        let version = Span::new(VERSION, End::Before([VERSION, &[0]].concat()));
+        [version, under(SHARDS), under(&leaves_key(here))]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
+        let leaves = leaves_key(here);
+        let mut version = 0;
+        let mut shards = BTreeMap::new();
+        let mut mixed = BTreeSet::new();
+        for (key, bytes) in entries {
+            if key.as_slice() == VERSION {
+                version = version_of(bytes).map_err(Disallowed::new)?;
+            } else if key.starts_with(SHARDS) {
+                let (shard, standing) = shard_of(key, bytes).map_err(Disallowed::new)?;
+                drop(shards.insert(shard, standing.vouchers().clone()));
+            } else {
+                let _new = mixed.insert(left_of(&leaves, key).map_err(Disallowed::new)?);
+            }
+        }
+        let peers = shards
+            .into_iter()
+            .fold(Peers::none(), |peers, (shard, vouchers)| {
+                peers.with(shard, vouchers)
+            });
+        Ok(Listing::new(version, peers, mixed))
+    }
 }
 
 impl Rules for Registry {

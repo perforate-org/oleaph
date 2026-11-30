@@ -15,6 +15,10 @@
 //! quorum of the committee signs ([`AmendmentCertificate`]), in the log.
 //! Each amendment names the serial of the terms it amends, so none
 //! applies twice or out of turn.
+//!
+//! Terms may follow a registry instead (`Setting::Follow`): from then
+//! on, the peers and namespaces are what the registry lists for the
+//! shard, at the latest version its proofs show ([`super::listing`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -46,6 +50,10 @@ const PROVEN: u8 = 1;
 const PROVE: u8 = 1;
 const PEER: u8 = 2;
 const MIX: u8 = 3;
+const FOLLOW: u8 = 4;
+
+const UNFOLLOWED: u8 = 0;
+const FOLLOWING: u8 = 1;
 
 /// The committees of the other shards whose proofs a shard believes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -120,6 +128,14 @@ pub struct Terms {
     proving: Proving,
     peers: Peers,
     mixed: BTreeSet<NamespaceId>,
+    following: Option<Following>,
+}
+
+/// The registry a shard's terms follow, and the version of it they hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Following {
+    registry: ShardId,
+    version: u64,
 }
 
 /// How a shard takes a decision on a transaction decided in a namespace.
@@ -141,6 +157,7 @@ impl Terms {
             proving: Proving::OnWord,
             peers: Peers::none(),
             mixed: BTreeSet::new(),
+            following: None,
         }
     }
 
@@ -148,6 +165,39 @@ impl Terms {
     #[must_use]
     pub const fn serial(&self) -> u64 {
         self.serial
+    }
+
+    /// The registry they follow and the version of it they hold, if they
+    /// follow one.
+    #[must_use]
+    pub fn following(&self) -> Option<(ShardId, u64)> {
+        self.following
+            .map(|following| (following.registry, following.version))
+    }
+
+    /// The committee and domain the terms believe for `shard`, if it is
+    /// a peer.
+    pub(crate) fn believes(&self, shard: ShardId) -> Option<&Vouchers> {
+        self.peers.of(shard)
+    }
+
+    /// Follows `version` of the registry they follow, which lists `peers`
+    /// and `mixed`, in place of the peers and namespaces they held. A
+    /// registry that lists no committee of its own keeps the one the
+    /// terms believe, which certified the listing. Nothing changes when
+    /// they follow no registry.
+    pub(crate) fn follow(&mut self, version: u64, mut peers: Peers, mixed: BTreeSet<NamespaceId>) {
+        let Some(following) = self.following.as_mut() else {
+            return;
+        };
+        if peers.of(following.registry).is_none()
+            && let Some(registry) = self.peers.of(following.registry)
+        {
+            peers = peers.with(following.registry, registry.clone());
+        }
+        following.version = version;
+        self.peers = peers;
+        self.mixed = mixed;
     }
 
     /// How it takes a decision on a transaction decided in `namespace`.
@@ -175,6 +225,12 @@ impl Terms {
             }
             Setting::Mix(namespace) => {
                 let _new = self.mixed.insert(namespace);
+            }
+            Setting::Follow(registry) => {
+                self.following = Some(Following {
+                    registry,
+                    version: 0,
+                });
             }
         }
     }
@@ -215,8 +271,9 @@ impl Terms {
     }
 
     /// Writes `serial u64 | proving u8 | peers | mixed u32 | namespace
-    /// u32*`: proving 0 on word, 1 proven; peers as [`Peers`] encodes
-    /// them; the namespaces in order.
+    /// u32* | following u8 [registry u64 | version u64]`: proving 0 on
+    /// word, 1 proven; peers as [`Peers`] encodes them; the namespaces in
+    /// order; following 0 none, 1 the registry and its version.
     ///
     /// # Errors
     ///
@@ -231,7 +288,15 @@ impl Terms {
         put_count(out, self.mixed.len())?;
         self.mixed
             .iter()
-            .try_for_each(|namespace| out.write_all(&namespace.get().to_le_bytes()))
+            .try_for_each(|namespace| out.write_all(&namespace.get().to_le_bytes()))?;
+        match self.following {
+            None => out.write_all(&[UNFOLLOWED]),
+            Some(following) => {
+                out.write_all(&[FOLLOWING])?;
+                out.write_all(&following.registry.get().to_le_bytes())?;
+                out.write_all(&following.version.to_le_bytes())
+            }
+        }
     }
 
     /// Reads what [`Terms::encode`] wrote.
@@ -251,17 +316,27 @@ impl Terms {
             }
             let _new = mixed.insert(namespace);
         }
+        let following = match reader.read::<u8>()? {
+            UNFOLLOWED => None,
+            FOLLOWING => Some(Following {
+                registry: ShardId::new(reader.read()?),
+                version: reader.read()?,
+            }),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(Self {
             serial,
             proving,
             peers,
             mixed,
+            following,
         })
     }
 }
 
-/// Shows the serial, how the shard decides, and whom it believes and takes
-/// the word of: `2: proven, peer s41, mix ns0`.
+/// Shows the serial, how the shard decides, whom it believes and takes
+/// the word of, and the registry it follows: `2: proven, peer s41, mix
+/// ns0, follow s0 at 7`.
 impl fmt::Display for Terms {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let proving = match self.proving {
@@ -275,7 +350,14 @@ impl fmt::Display for Terms {
             .try_for_each(|shard| write!(f, ", peer {shard}"))?;
         self.mixed
             .iter()
-            .try_for_each(|namespace| write!(f, ", mix {namespace}"))
+            .try_for_each(|namespace| write!(f, ", mix {namespace}"))?;
+        self.following.map_or(Ok(()), |following| {
+            write!(
+                f,
+                ", follow {} at {}",
+                following.registry, following.version
+            )
+        })
     }
 }
 
@@ -291,11 +373,16 @@ pub enum Setting {
     /// Take the coordinator's word for transactions decided in this
     /// namespace, which the shard's namespace is let mix with.
     Mix(NamespaceId),
+    /// Follow the registry this shard keeps: believe and take the word of
+    /// whom it lists, as its proofs show, from now on. The terms must
+    /// believe its committee already, as a peer.
+    Follow(ShardId),
 }
 
 impl Setting {
     /// Writes a tag, then what it sets: 1 prove; 2 peer, the shard's id
-    /// `u64` and its vouchers; 3 mix, the namespace `u32`.
+    /// `u64` and its vouchers; 3 mix, the namespace `u32`; 4 follow, the
+    /// registry's id `u64`.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Prove => out.write_all(&[PROVE]),
@@ -307,6 +394,10 @@ impl Setting {
             Self::Mix(namespace) => {
                 out.write_all(&[MIX])?;
                 out.write_all(&namespace.get().to_le_bytes())
+            }
+            Self::Follow(registry) => {
+                out.write_all(&[FOLLOW])?;
+                out.write_all(&registry.get().to_le_bytes())
             }
         }
     }
@@ -320,6 +411,7 @@ impl Setting {
                 Ok(Self::Peer(shard, Vouchers::decode(reader)?))
             }
             MIX => Ok(Self::Mix(NamespaceId::new(reader.read()?))),
+            FOLLOW => Ok(Self::Follow(ShardId::new(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -448,7 +540,9 @@ mod tests {
     use oleaph_storage::NamespaceId;
     use proptest::prelude::*;
 
-    use super::{Amendment, AmendmentCertificate, Peers, Proving, Setting, Taking, Terms};
+    use super::{
+        Amendment, AmendmentCertificate, Following, Peers, Proving, Setting, Taking, Terms,
+    };
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::{DOMAIN, committee, key, vouchers};
     use crate::rejection::Rejection;
@@ -602,12 +696,14 @@ mod tests {
             .with(peer(2));
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
-        let mixed_at = bytes.len().checked_sub(8).unwrap();
+        // The namespaces, then one byte: following none.
+        let mixed_at = bytes.len().checked_sub(9).unwrap();
+        let mixed_end = bytes.len().checked_sub(1).unwrap();
         let mut swapped = bytes.clone();
-        swapped[mixed_at..].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
+        swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "namespaces");
         let mut twice = bytes;
-        twice[mixed_at..].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
+        twice[mixed_at..mixed_end].copy_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(
             decoded(&twice),
             Err(DecodeError::Invalid),
@@ -620,6 +716,10 @@ mod tests {
         let at = 13;
         out_of_order[at] = 3;
         assert_eq!(decoded(&out_of_order), Err(DecodeError::Invalid), "peers");
+        let mut following = encoded(&Terms::first());
+        let last = following.len().checked_sub(1).unwrap();
+        following[last] = 2;
+        assert_eq!(decoded(&following), Err(DecodeError::Tag(2)), "following");
     }
 
     #[test]
@@ -657,6 +757,7 @@ mod tests {
             peers in proptest::collection::btree_set(any::<u64>(), 0..3),
             prove in any::<bool>(),
             serial in any::<u64>(),
+            following in proptest::option::of((any::<u64>(), any::<u64>())),
         ) {
             let mut terms = mixed
                 .into_iter()
@@ -666,6 +767,10 @@ mod tests {
                 terms = terms.with(Setting::Prove);
             }
             terms.serial = serial;
+            terms.following = following.map(|(registry, version)| Following {
+                registry: ShardId::new(registry),
+                version,
+            });
             prop_assert_eq!(decoded(&encoded(&terms)), Ok(terms.clone()));
             let other = terms.clone().with(Setting::Mix(NamespaceId::new(u32::MAX)));
             prop_assert_eq!(terms.digest() == other.digest(), terms == other);

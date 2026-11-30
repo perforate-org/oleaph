@@ -10,19 +10,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Block, Change, ChangeCertificate, Committee, Disallowed, Domain, Endorsement, Epoch, Ingress,
-    Justify, Ledger, Nonce, Order, Rejection, Settled, Signatures, SignedIngress, Time, View,
+    Attestation, Block, Certified, Change, ChangeCertificate, Committee, Directory as _,
+    Disallowed, Domain, Endorsement, Epoch, Ingress, Justify, Ledger, Listed, Nonce, Order,
+    Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time, View,
     Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, Mutation, Node,
-    NodeCertificate, OperatorCertificate, Refusal, Registry, Side, Standing,
+    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, Listings,
+    Mutation, Node, NodeCertificate, OperatorCertificate, Refusal, Registry, Side, Standing,
 };
-use oleaph_shard::{Applied, NamespaceId, ShardId, ShardState};
-use oleaph_storage::{Outcome, Version};
+use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_storage::{KvState, Outcome, Version};
 use proptest::prelude::*;
 
 /// The key of `node`, seeded by its id.
@@ -62,6 +63,11 @@ fn signed(signers: &[u64], statement: &[u8]) -> Signatures {
             .iter()
             .map(|node| (NodeId::new(*node), key(*node).sign(statement))),
     )
+}
+
+/// The meta shard, which holds every key.
+const fn meta_shard() -> Shard {
+    Shard::whole(NamespaceId::DEFAULT, ShardId::META)
 }
 
 /// The meta shard's first committee, nodes 1 to 4, in its domain.
@@ -135,7 +141,8 @@ impl Meta {
     fn bare() -> Self {
         let registry = Registry::new(ShardId::META, meta());
         Self {
-            ledger: Ledger::new(ShardState::default()).ruled(Arc::new(registry.clone())),
+            ledger: Ledger::new(ShardState::new(meta_shard(), KvState::default()))
+                .ruled(Arc::new(registry.clone())),
             registry,
             view: 0,
             base: 0,
@@ -156,7 +163,7 @@ impl Meta {
         let nonce = Nonce::new(self.view.to_le_bytes().repeat(2).try_into().unwrap());
         let sender = Principal::of(&client.verifying_key());
         let ingress = Ingress::new(Time::new(5), nonce, sender, command);
-        let shard = ShardState::default().shard().clone();
+        let shard = meta_shard();
         let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
         let block = Block::new(
             View::new(self.view),
@@ -904,5 +911,80 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
         Registry::leaves(meta.ledger.kv(), ShardId::new(0)).unwrap(),
         BTreeSet::new(),
         "another shard's are its own"
+    );
+}
+
+/// Proofs of what the registry in `meta` lists for shard `here`, which
+/// nodes 1 and 2 attest in the meta shard's domain.
+fn listed(meta: &Meta, here: u64) -> Listed {
+    let ledger = &meta.ledger;
+    let attested = (ledger.height(), ledger.attested());
+    let attestations = [1, 2].map(|node| {
+        Attestation::sign(
+            &key(node),
+            self::meta().domain(),
+            NodeId::new(node),
+            attested,
+            Time::new(1),
+        )
+    });
+    let certificate = StateCertificate::of(attestations).unwrap();
+    let proofs = Listings::new()
+        .spans(ShardId::new(here))
+        .iter()
+        .map(|span| Certified::new(ledger.prove_keys(span), certificate.clone()))
+        .collect();
+    Listed::new(proofs).unwrap()
+}
+
+#[test]
+fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_lists() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    assert_eq!(
+        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.applied(1)
+    );
+    let (domain, alice) = (domain_of(7, &members), operator(5));
+    assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(2));
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[11, 12, 13], &alice)),
+        meta.applied(3)
+    );
+    let shard = Shard::whole(NamespaceId::new(1), ShardId::new(7));
+    let terms = Terms::first()
+        .with(Setting::Peer(ShardId::META, self::meta()))
+        .with(Setting::Follow(ShardId::META));
+    let mut follower = Ledger::new(ShardState::new(shard, KvState::default()))
+        .on(terms)
+        .listed(Arc::new(Listings::new()));
+    let version = Registry::version(meta.ledger.kv()).unwrap();
+    let block = Block::new(
+        View::new(1),
+        Justify::Genesis,
+        Time::ZERO,
+        vec![listed(&meta, 7).order().unwrap().encode()],
+    );
+    assert_eq!(
+        follower.apply(&block, &self::meta()),
+        vec![Settled::Listed(version)]
+    );
+    assert_eq!(
+        follower.terms().to_string(),
+        format!("0: on word, peer s0, peer s7, mix ns3, follow s0 at {version}"),
+        "the meta shard, the shard itself, and the namespace it takes the word of"
+    );
+    let other = Block::new(
+        View::new(2),
+        Justify::Genesis,
+        Time::ZERO,
+        vec![listed(&meta, 8).order().unwrap().encode()],
+    );
+    assert!(
+        matches!(
+            follower.apply(&other, &self::meta()).as_slice(),
+            [Settled::Unlisted(_)]
+        ),
+        "another shard's listing, of the same version"
     );
 }

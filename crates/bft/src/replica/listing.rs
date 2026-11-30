@@ -1,0 +1,512 @@
+//! A shard that follows a registry: the terms it learns from another
+//! shard's proofs, with no signature of its own committee.
+//!
+//! The global meta shard keeps a registry of every BFT shard's committee
+//! and of the namespaces each shard takes the word of. A shard whose
+//! terms follow it believes what the registry's committee certified: a
+//! [`Listed`] order carries proofs of the registry's keys, each with the
+//! registry committee's certificate of the state it shows, and the ledger
+//! checks them against the committee its terms name for the registry, as
+//! it applies the order. A proof is its own grounds, so any member may
+//! offer one, and none needs the committee to sign.
+//!
+//! The registry's keys are its own concern: a [`Directory`] reads them.
+//! The terms move on only to a later version of the registry, so a stale
+//! proof never takes back what a newer one made.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::io::{self, Write};
+use std::sync::Arc;
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::ShardId;
+use oleaph_storage::{NamespaceId, Span};
+
+use super::certified::{Certified, Keys, Unproved};
+use super::rules::Disallowed;
+use super::terms::{Peers, Terms};
+use crate::block::Order;
+use crate::committee::Vouchers;
+use crate::rejection::Rejection;
+use crate::wire::{put_count, read_count};
+
+/// The most proofs one [`Listed`] order holds.
+const MAX_PROOFS: usize = 16;
+
+/// How a shard reads the registry it follows: which of its keys to prove,
+/// and what they say of the shard.
+///
+/// Every replica of the shard must hold the same directory, and it must
+/// read alike on every replica: from the keys alone, with no clock, no
+/// randomness and no I/O.
+pub trait Directory: fmt::Debug + Send + Sync {
+    /// The spans of the registry's keys that say what `here` believes and
+    /// takes the word of, in order, each proved apart.
+    fn spans(&self, here: ShardId) -> Vec<Span>;
+
+    /// What `entries`, the registry's keys in [`Directory::spans`] in key
+    /// order, list for `here`.
+    ///
+    /// # Errors
+    ///
+    /// When they do not read as the registry's.
+    fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed>;
+}
+
+/// What a registry lists for a shard, at one version of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    version: u64,
+    peers: Peers,
+    mixed: BTreeSet<NamespaceId>,
+}
+
+impl Listing {
+    /// At the registry's `version`: the shards whose proofs to believe,
+    /// `peers`, and the namespaces whose word to take, `mixed`. Without
+    /// the registry among the peers, a shard goes on believing the
+    /// committee it believed of it.
+    #[must_use]
+    pub const fn new(version: u64, peers: Peers, mixed: BTreeSet<NamespaceId>) -> Self {
+        Self {
+            version,
+            peers,
+            mixed,
+        }
+    }
+}
+
+/// Takes what `listed` proves the registry `terms` follow lists for
+/// `here`, as `directory` reads it, and returns the registry's version.
+pub(crate) fn take(
+    terms: &mut Terms,
+    here: ShardId,
+    listed: &Listed,
+    directory: &dyn Directory,
+) -> Result<u64, Unlisted> {
+    let (registry, held) = terms.following().ok_or(Unlisted::Unfollowed)?;
+    let vouchers = terms
+        .believes(registry)
+        .ok_or(Unlisted::Unknown(registry))?;
+    let listing = listed.read(here, registry, vouchers, directory)?;
+    if listing.version <= held {
+        return Err(Unlisted::Stale(held));
+    }
+    terms.follow(listing.version, listing.peers, listing.mixed);
+    Ok(listing.version)
+}
+
+/// Proofs of a registry's keys, one for each span its [`Directory`]
+/// names, all of one state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    proofs: Vec<Certified>,
+}
+
+impl Listed {
+    /// `proofs`, unless there are more than 16.
+    #[must_use]
+    pub fn new(proofs: Vec<Certified>) -> Option<Self> {
+        (proofs.len() <= MAX_PROOFS).then_some(Self { proofs })
+    }
+
+    /// The order of it, as a block holds it.
+    ///
+    /// # Errors
+    ///
+    /// When a proof is too long for its prefix.
+    pub fn order(&self) -> io::Result<Order> {
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes)?;
+        Ok(Order::List(bytes))
+    }
+
+    /// Writes the count of proofs, `u32`, then each.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.proofs.len())?;
+        self.proofs.iter().try_for_each(|proof| proof.encode(out))
+    }
+
+    /// Reads what [`Listed::encode`] wrote, all of `bytes`.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let count = read_count(&mut reader)?;
+        if usize::try_from(count).map_or(true, |count| count > MAX_PROOFS) {
+            return Err(DecodeError::Invalid);
+        }
+        let mut proofs = Vec::new();
+        for _ in 0..count {
+            proofs.push(Certified::decode(&mut reader)?);
+        }
+        reader.finish()?;
+        Ok(Self { proofs })
+    }
+
+    /// What the registry `registry`, whose committee and domain are
+    /// `vouchers`, lists for `here`, as `directory` reads the keys the
+    /// proofs show.
+    fn read(
+        &self,
+        here: ShardId,
+        registry: ShardId,
+        vouchers: &Vouchers,
+        directory: &dyn Directory,
+    ) -> Result<Listing, Unlisted> {
+        let spans = directory.spans(here);
+        if spans.len() != self.proofs.len() {
+            return Err(Unlisted::Partial);
+        }
+        let mut entries = Vec::new();
+        let mut at = None;
+        for (span, certified) in spans.iter().zip(&self.proofs) {
+            if certified.claimed() != registry {
+                return Err(Unlisted::Stranger(certified.claimed()));
+            }
+            let vouched = certified.open(vouchers).map_err(Unlisted::Uncertified)?;
+            let version = vouched.state().map_err(Unlisted::Unproved)?.version();
+            if *at.get_or_insert(version) != version {
+                return Err(Unlisted::Partial);
+            }
+            match vouched.keys(version, span).map_err(Unlisted::Unproved)? {
+                Keys::Read(read) => entries.extend(read),
+                Keys::Unreadable(_) | Keys::Misrouted(_) => return Err(Unlisted::Partial),
+            }
+        }
+        directory.list(here, &entries).map_err(Unlisted::Disallowed)
+    }
+}
+
+/// Why a shard does not take a [`Listed`] order.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unlisted {
+    /// The shard's terms follow no registry, or it reads none.
+    #[error("the shard follows no registry")]
+    Unfollowed,
+    /// The terms name no committee for the registry they follow.
+    #[error("the shard believes no committee of {0}")]
+    Unknown(ShardId),
+    /// A proof from another shard than the registry.
+    #[error("a proof from {0}, which is not the registry")]
+    Stranger(ShardId),
+    /// A proof the registry's committee did not certify.
+    #[error("a proof the registry's committee did not certify: {0}")]
+    Uncertified(Rejection),
+    /// A proof that does not show what it claims.
+    #[error("a proof does not show the registry's keys: {0}")]
+    Unproved(Unproved),
+    /// Proofs that do not show every span of one state.
+    #[error("the proofs do not show the registry's keys at one version")]
+    Partial,
+    /// Keys that do not read as the registry's.
+    #[error("the registry's keys do not read: {0}")]
+    Disallowed(Disallowed),
+    /// A version of the registry no later than the one the terms follow.
+    #[error("the shard follows version {0} of the registry already")]
+    Stale(u64),
+}
+
+/// What a shard reads the registry it follows by, if anything.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Directing {
+    /// It reads no registry.
+    #[default]
+    Unread,
+    /// It reads one by this directory.
+    By(Arc<dyn Directory>),
+}
+
+impl Directing {
+    /// The directory, if any.
+    pub(crate) fn directory(&self) -> Option<&dyn Directory> {
+        match self {
+            Self::Unread => None,
+            Self::By(directory) => Some(directory.as_ref()),
+        }
+    }
+}
+
+/// Alike when neither reads a registry, or both by the same directory.
+impl PartialEq for Directing {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Unread, Self::Unread) => true,
+            (Self::By(one), Self::By(another)) => {
+                std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(another))
+            }
+            (Self::Unread, Self::By(_)) | (Self::By(_), Self::Unread) => false,
+        }
+    }
+}
+
+impl Eq for Directing {}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use oleaph_consensus::NodeId;
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
+    use oleaph_storage::{Command, End, KvState, NamespaceId, Span, WriteBatch};
+
+    use super::{Directory, Listed, Listing, Unlisted};
+    use crate::attest::{Attestation, StateCertificate};
+    use crate::block::{Block, Order};
+    use crate::committee::Domain;
+    use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
+    use crate::replica::certified::Certified;
+    use crate::replica::rules::Disallowed;
+    use crate::replica::terms::{Peers, Setting, Terms};
+    use crate::replica::{Ledger, Settled};
+    use crate::view::{Time, View};
+    use crate::vote::Justify;
+
+    /// A registry whose keys under `dir/` list, at a version as many as
+    /// they are, the namespaces `dir/mix/<n>` name and, with `dir/peer`,
+    /// shard 2 as a peer.
+    #[derive(Debug)]
+    struct Toy;
+
+    impl Directory for Toy {
+        fn spans(&self, _here: ShardId) -> Vec<Span> {
+            vec![Span::new("dir/", End::Before(b"dir0".to_vec())).unwrap()]
+        }
+
+        fn list(
+            &self,
+            _here: ShardId,
+            entries: &[(Vec<u8>, Vec<u8>)],
+        ) -> Result<Listing, Disallowed> {
+            let peer = |(key, _): &&(Vec<u8>, Vec<u8>)| key.as_slice() == b"dir/peer";
+            let peers = if entries.iter().any(|entry| peer(&entry)) {
+                Peers::none().with(ShardId::new(2), vouchers())
+            } else {
+                Peers::none()
+            };
+            let mixed = entries
+                .iter()
+                .filter(|entry| !peer(entry))
+                .map(|(key, _)| {
+                    key.strip_prefix(b"dir/mix/")
+                        .and_then(|n| std::str::from_utf8(n).ok())
+                        .and_then(|n| n.parse().ok())
+                        .map(NamespaceId::new)
+                        .ok_or_else(|| Disallowed::new("unknown key"))
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
+            Ok(Listing::new(version, peers, mixed))
+        }
+    }
+
+    /// The registry, shard 1, holding `keys`.
+    fn registry(keys: &[&str]) -> Ledger {
+        let mut ledger = Ledger::new(ShardState::default());
+        for (nonce, key) in keys.iter().enumerate() {
+            let command = Command::Kv(WriteBatch::new().put(*key, "")).encode();
+            let payload = command.unwrap().payload().to_vec();
+            let nonce = u8::try_from(nonce).unwrap();
+            let view = u64::from(nonce).checked_add(1).unwrap();
+            let block = Block::untimed(
+                View::new(view),
+                Justify::Genesis,
+                vec![order(&ingress(100, nonce, payload))],
+            );
+            let _settled = ledger.apply(&block, &vouchers());
+        }
+        ledger
+    }
+
+    /// The proofs of the toy's span of `ledger`, which nodes `by` attest
+    /// in `domain`.
+    fn listed(ledger: &Ledger, by: [u64; 2], domain: Domain) -> Listed {
+        let attested = (ledger.height(), ledger.attested());
+        let attestations = by.map(|node| {
+            Attestation::sign(
+                &key(node),
+                domain,
+                NodeId::new(node),
+                attested,
+                Time::new(1),
+            )
+        });
+        let certificate = StateCertificate::of(attestations).unwrap();
+        let span = Toy.spans(ShardId::new(7)).remove(0);
+        Listed::new(vec![Certified::new(ledger.prove_keys(&span), certificate)]).unwrap()
+    }
+
+    /// Shard 7, which believes the registry's committee and follows it if
+    /// `follows`.
+    fn follower(terms: Terms) -> Ledger {
+        let shard = Shard::new(
+            NamespaceId::DEFAULT,
+            ShardId::new(7),
+            Span::new("", End::Unbounded).unwrap(),
+            Epoch::ZERO,
+        );
+        Ledger::new(ShardState::new(shard, KvState::default()))
+            .on(terms)
+            .listed(Arc::new(Toy))
+    }
+
+    fn believing() -> Terms {
+        Terms::first().with(Setting::Peer(ShardId::new(1), vouchers()))
+    }
+
+    /// What `ledger` makes of `listed`, alone in its next block.
+    fn take(ledger: &mut Ledger, listed: &Listed) -> Settled {
+        let view = ledger.height().get().checked_add(1).unwrap();
+        let block = Block::untimed(
+            View::new(view),
+            Justify::Genesis,
+            vec![listed.order().unwrap().encode()],
+        );
+        ledger.apply(&block, &vouchers()).remove(0)
+    }
+
+    #[test]
+    fn a_follower_takes_what_the_registry_lists_at_a_later_version() {
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 0)));
+        let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(
+            ledger.terms().to_string(),
+            "0: on word, peer s1, mix ns3, follow s1 at 1",
+            "the registry's listing"
+        );
+        assert_eq!(
+            take(&mut ledger, &first),
+            Settled::Unlisted(Unlisted::Stale(1)),
+            "once"
+        );
+        let later = listed(&registry(&["dir/mix/4", "dir/mix/5"]), [3, 4], DOMAIN);
+        assert_eq!(take(&mut ledger, &later), Settled::Listed(2));
+        assert_eq!(
+            ledger.terms().to_string(),
+            "0: on word, peer s1, mix ns4, mix ns5, follow s1 at 2",
+            "in place of the last"
+        );
+    }
+
+    #[test]
+    fn a_follower_believes_only_the_registry_s_committee() {
+        let registry = registry(&["dir/mix/3"]);
+        let mut unfollowing = follower(believing());
+        assert_eq!(
+            take(&mut unfollowing, &listed(&registry, [1, 2], DOMAIN)),
+            Settled::Unlisted(Unlisted::Unfollowed),
+            "terms that follow nothing"
+        );
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        let elsewhere = listed(&registry, [1, 2], Domain::new([2; 32]));
+        assert!(
+            matches!(
+                take(&mut ledger, &elsewhere),
+                Settled::Unlisted(Unlisted::Uncertified(_))
+            ),
+            "certified in another domain"
+        );
+        let own = listed(&follower(Terms::first()), [1, 2], DOMAIN);
+        assert_eq!(
+            take(&mut ledger, &own),
+            Settled::Unlisted(Unlisted::Stranger(ShardId::new(7))),
+            "another shard's proof"
+        );
+        assert_eq!(
+            take(&mut ledger, &Listed::new(Vec::new()).unwrap()),
+            Settled::Unlisted(Unlisted::Partial),
+            "no proof"
+        );
+        let mut strange = follower(Terms::first().with(Setting::Follow(ShardId::new(1))));
+        assert_eq!(
+            take(&mut strange, &listed(&registry, [1, 2], DOMAIN)),
+            Settled::Unlisted(Unlisted::Unknown(ShardId::new(1))),
+            "no committee of the registry"
+        );
+        assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 0)));
+    }
+
+    #[test]
+    fn a_listing_reads_as_the_registry_s_or_not_at_all() {
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        assert!(
+            matches!(
+                take(
+                    &mut ledger,
+                    &listed(&registry(&["dir/what"]), [1, 2], DOMAIN)
+                ),
+                Settled::Unlisted(Unlisted::Disallowed(_))
+            ),
+            "an unknown key"
+        );
+        assert_eq!(
+            take(
+                &mut ledger,
+                &listed(&registry(&["dir/peer"]), [1, 2], DOMAIN)
+            ),
+            Settled::Listed(1),
+        );
+        assert_eq!(
+            ledger.terms().to_string(),
+            "0: on word, peer s1, peer s2, follow s1 at 1",
+            "the registry's committee, which the listing left out, and its peer"
+        );
+        let block = Block::untimed(
+            View::new(9),
+            Justify::Genesis,
+            vec![Order::List(vec![1, 0, 0, 0]).encode()],
+        );
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![Settled::Garbled],
+            "proofs that do not decode"
+        );
+        assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 1)));
+    }
+
+    #[test]
+    fn ledgers_read_alike_only_by_the_same_directory() {
+        let toy: Arc<dyn Directory> = Arc::new(Toy);
+        let ledger = || Ledger::new(ShardState::default());
+        assert_eq!(
+            ledger().listed(Arc::clone(&toy)),
+            ledger().listed(Arc::clone(&toy)),
+            "the same directory"
+        );
+        assert_ne!(ledger().listed(Arc::clone(&toy)), ledger(), "none");
+        assert_ne!(
+            ledger().listed(toy),
+            ledger().listed(Arc::new(Toy)),
+            "another directory"
+        );
+    }
+
+    #[test]
+    fn listed_orders_hold_a_bounded_count_of_proofs() {
+        let registry = registry(&[]);
+        let one = listed(&registry, [1, 2], DOMAIN);
+        let proofs = vec![one.proofs[0].clone(); super::MAX_PROOFS.checked_add(1).unwrap()];
+        assert_eq!(Listed::new(proofs.clone()), None, "too many");
+        let mut many = Vec::new();
+        Listed { proofs }.encode(&mut many).unwrap();
+        assert!(Listed::decode(&many).is_err(), "too many to read");
+        let most = vec![one.proofs[0].clone(); super::MAX_PROOFS];
+        let mut full = Vec::new();
+        Listed::new(most.clone())
+            .unwrap()
+            .encode(&mut full)
+            .unwrap();
+        assert_eq!(
+            Listed::decode(&full),
+            Ok(Listed { proofs: most }),
+            "the most"
+        );
+        let Order::List(bytes) = one.order().unwrap() else {
+            panic!("a list order")
+        };
+        assert_eq!(Listed::decode(&bytes), Ok(one));
+    }
+}

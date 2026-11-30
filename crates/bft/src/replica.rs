@@ -46,6 +46,7 @@ pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouc
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
+pub use self::listing::{Directory, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
 pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
@@ -55,6 +56,7 @@ mod certified;
 mod grounds;
 mod journal;
 mod ledger;
+mod listing;
 mod receipts;
 mod rules;
 mod states;
@@ -708,7 +710,9 @@ impl<H: Host> Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
-            | Settled::Amended(_)) => Err(Error::Failed(
+            | Settled::Amended(_)
+            | Settled::Listed(_)
+            | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
         }
@@ -786,8 +790,42 @@ impl<H: Host> Replica<H> {
             | Settled::Forged(_)
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
-            | Settled::Disallowed(_)) => Err(Error::Failed(
+            | Settled::Disallowed(_)
+            | Settled::Listed(_)
+            | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the amendment settled as {other:?}").into(),
+            )),
+        }
+    }
+
+    /// Submits `listed`, proofs of what the registry the shard's terms
+    /// follow lists for it, and waits until a decided block holds it: the
+    /// version of the registry the terms follow then.
+    ///
+    /// # Errors
+    ///
+    /// When the ledger does not take the proofs, or as
+    /// [`Replicated::propose`].
+    pub async fn list(&self, listed: &Listed) -> Result<u64> {
+        let order = listed
+            .order()
+            .map_err(|error| Error::Failed(error.to_string().into()))?;
+        match self.submit(order).await? {
+            Settled::Listed(version) => Ok(version),
+            Settled::Unlisted(unlisted) => Err(Error::Failed(unlisted.to_string().into())),
+            other @ (Settled::Applied(_)
+            | Settled::Garbled
+            | Settled::Exhausted
+            | Settled::Change(_)
+            | Settled::Refused(_)
+            | Settled::Amended(_)
+            | Settled::Untimely
+            | Settled::Repeated(_)
+            | Settled::Forged(_)
+            | Settled::Forbidden(_)
+            | Settled::Ungrounded(_)
+            | Settled::Disallowed(_)) => Err(Error::Failed(
+                format!("the proofs settled as {other:?}").into(),
             )),
         }
     }
@@ -935,7 +973,9 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
-            | Settled::Amended(_)) => Err(Error::Failed(
+            | Settled::Amended(_)
+            | Settled::Listed(_)
+            | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
         }

@@ -30,6 +30,8 @@
 //! vouchers                 the lines that make each BFT shard this node holds a peer in another's amendment
 //! consent <amendment>      sign the amendment to a shard's terms the file names; prints a line to add to it
 //! amend <amendment>        submit the amendment with the endorsements the file holds
+//! list <id>                offer shard <id>, whose terms follow a registry, proofs of what the registry lists for it,
+//!                          from this node's replica of the registry
 //! vouch <registration>     sign the registration the file names, as a member or an operator; prints the lines to add to it
 //! register <registration>  submit the registration to the registry, with the signatures the file holds
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch and committee
@@ -51,10 +53,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_bft::Settled;
+use oleaph_bft::{Claim, Directory as _, Listed, Settled};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
-use oleaph_meta::global::Registry;
+use oleaph_meta::global::{Listings, Registry};
 use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::Applied;
@@ -148,6 +150,8 @@ pub enum Command {
     /// Submits the amendment an amendment file names, with its
     /// endorsements.
     Amend(PathBuf),
+    /// Offers a shard proofs of what the registry it follows lists.
+    List(ShardId),
     /// Signs the registration a registration file names.
     Vouch(PathBuf),
     /// Submits the registration a registration file names, with its
@@ -177,7 +181,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | endorse <proposal> | change <proposal> \
-                    | terms | vouchers | consent <amendment> | amend <amendment> \
+                    | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | collect | backup <dir> | quit";
 
@@ -212,6 +216,7 @@ impl Command {
             ["vouchers"] => Self::Vouchers,
             ["consent", file] => Self::Consent(PathBuf::from(file)),
             ["amend", file] => Self::Amend(PathBuf::from(file)),
+            ["list", id] => Self::List(ShardId::new(id.parse().ok()?)),
             ["vouch", file] => Self::Vouch(PathBuf::from(file)),
             ["register", file] => Self::Register(PathBuf::from(file)),
             ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
@@ -300,6 +305,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             .join("\n"),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
+        Command::List(shard) => list(committees, shard).await,
         Command::Vouch(file) => vouch(committees, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
@@ -492,6 +498,33 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         Ok(Err(refusal)) => format!("error: {refusal}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Offers `shard` proofs of what the registry its terms follow lists for
+/// it, from this node's replica of the registry, and waits until the
+/// committee takes them.
+async fn list(committees: &Committees, shard: ShardId) -> String {
+    let Some(replica) = committees.get(&shard) else {
+        return format!("error: no replica of {shard} here");
+    };
+    let Some((registry, _version)) = replica.terms().following() else {
+        return format!("error: {shard} follows no registry");
+    };
+    let Some(source) = committees.get(&registry) else {
+        return format!("error: no replica of {registry} here");
+    };
+    let proofs: Option<Vec<_>> = Listings::new()
+        .spans(shard)
+        .into_iter()
+        .map(|span| source.certify(&Claim::Keys(span)))
+        .collect();
+    let Some(listed) = proofs.and_then(Listed::new) else {
+        return format!("error: {registry} has not certified its state yet; try again");
+    };
+    match replica.list(&listed).await {
+        Ok(version) => format!("ok: {shard} follows {registry} at version {version}"),
         Err(error) => format!("error: {error}"),
     }
 }
@@ -793,6 +826,11 @@ mod tests {
             ("consent a", Some(Command::Consent("a".into()))),
             ("amend a", Some(Command::Amend("a".into()))),
             ("amend", None),
+            (
+                "list 40",
+                Some(Command::List(oleaph_shard::ShardId::new(40))),
+            ),
+            ("list x", None),
             ("quit", Some(Command::Quit)),
             ("backup b", Some(Command::Backup("b".into()))),
             ("backup", None),

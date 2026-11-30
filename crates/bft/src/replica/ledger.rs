@@ -15,6 +15,7 @@ use oleaph_storage::{End, Span};
 
 use super::certified::{Claim, Proof, StateTree, Summary};
 use super::grounds::{self, Grounds, Ungrounded};
+use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode};
@@ -51,6 +52,12 @@ pub enum Settled {
     /// An amendment to the shard's terms, which made the terms of this
     /// serial. It takes no version.
     Amended(u64),
+    /// Proofs of what the registry the terms follow lists, which made
+    /// the terms follow this version of it. It takes no version.
+    Listed(u64),
+    /// Proofs of a registry the ledger did not take, for the reason
+    /// given: they change nothing.
+    Unlisted(Unlisted),
     /// A command whose expiry passed, or lies more than
     /// [`WINDOW`](crate::WINDOW) ahead of the ledger's clock: it changes
     /// nothing.
@@ -135,6 +142,7 @@ pub struct Ledger {
     trust: Trust,
     terms: Terms,
     commands: Commands,
+    directing: Directing,
 }
 
 impl Ledger {
@@ -153,6 +161,7 @@ impl Ledger {
             trust: Trust::keys_only(),
             terms: Terms::first(),
             commands: Commands::KeyValue,
+            directing: Directing::Unread,
         }
     }
 
@@ -186,6 +195,17 @@ impl Ledger {
     pub fn ruled(self, rules: Arc<dyn Rules>) -> Self {
         Self {
             commands: Commands::Ruled(rules),
+            ..self
+        }
+    }
+
+    /// The same ledger, which reads the registry its terms follow by
+    /// `directory`. Every replica of the shard must take the same, before
+    /// it replays.
+    #[must_use]
+    pub fn listed(self, directory: Arc<dyn Directory>) -> Self {
+        Self {
+            directing: Directing::By(directory),
             ..self
         }
     }
@@ -390,6 +410,13 @@ impl Ledger {
         self.receipts.lookup(id, expiry)
     }
 
+    /// Takes what `listed` proves the registry the terms follow lists for
+    /// the shard, and returns the registry's version.
+    fn list(&mut self, listed: &Listed) -> Result<u64, Unlisted> {
+        let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
+        listing::take(&mut self.terms, self.state.shard().id(), listed, directory)
+    }
+
     /// What becomes of `command`, in a block made at `time` by the
     /// committee of `vouchers`. A change it takes as made: only the core
     /// knows whether the committee made it.
@@ -412,6 +439,14 @@ impl Ledger {
                     .terms
                     .amend(&certificate, vouchers)
                     .map_or_else(Settled::Refused, Settled::Amended);
+            }
+            Ok(Order::List(bytes)) => {
+                let Ok(listed) = Listed::decode(&bytes) else {
+                    return Settled::Garbled;
+                };
+                return self
+                    .list(&listed)
+                    .map_or_else(Settled::Unlisted, Settled::Listed);
             }
             Err(_) => return Settled::Garbled,
         };
