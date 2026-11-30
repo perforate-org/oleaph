@@ -246,9 +246,13 @@ fn a_lying_member_cannot_break_serializability() {
     let runs: Vec<(Checked, u64)> = each_seed(&seeds, run).expect("every seed's run");
     // Clients' requests and members' messages arrived twice now and then:
     // a copy applied as a new write would show in the history. A short run
-    // may see none, so the count is over every seed.
+    // may see none, so the count is over every seed: more than one a run.
     let echoes: u64 = runs.iter().map(|(_, echoes)| echoes).sum();
-    assert!(echoes > 0, "duplicates arrived");
+    let count = u64::try_from(runs.len()).unwrap();
+    assert!(
+        echoes > count,
+        "duplicates arrived: {echoes} in {count} runs"
+    );
     for (seed, (run, _)) in seeds.iter().zip(&runs) {
         assert!(
             run.committed() > 1,

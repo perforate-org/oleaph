@@ -423,7 +423,11 @@ fn committed_transactions_are_serializable() {
     // copy for a new request would show in the history. A short run may
     // see none, so the count is over every seed.
     let echoes: u64 = runs.iter().map(|(_, echoes)| echoes).sum();
-    assert!(echoes > 0, "duplicates arrived");
+    let count = u64::try_from(runs.len()).unwrap();
+    assert!(
+        echoes > count,
+        "duplicates arrived: {echoes} in {count} runs"
+    );
     let checked: Vec<Checked> = runs.into_iter().map(|(checked, _)| checked).collect();
     let committed: usize = checked.iter().map(Checked::committed).sum();
     assert!(committed > 0, "transactions commit: {checked:?}");
