@@ -16,6 +16,7 @@ pub mod console;
 pub mod metrics;
 pub mod namespace;
 pub mod proposal;
+pub mod registration;
 pub mod report;
 pub mod secret;
 pub mod session;

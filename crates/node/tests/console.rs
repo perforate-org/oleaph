@@ -631,6 +631,106 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
 }
 
 #[test]
+fn the_registry_records_the_shards_its_committee_vouches_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let member = format!("member 1 127.0.0.1:1 {transport} {consensus} alice\n");
+    let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
+    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    std::fs::write(&ledger, format!("shard 40\n{member}")).unwrap();
+    let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
+    let args = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--bft",
+        registry,
+        "--bft",
+        ledger,
+    ];
+    let mut console = Console::start(&args, dir.path());
+    assert_eq!(console.ask("registry 90", 1), "none recorded", "empty");
+    assert_eq!(
+        console.ask("registry 40", 1),
+        "none recorded",
+        "a shard of data records nothing"
+    );
+
+    // The ledger's charter, as a registration.
+    let file = dir.path().join("registration");
+    let charter = format!("registry 90\nshard 40\n{member}");
+    std::fs::write(&file, &charter).unwrap();
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "error: the meta shard's committee does not consent: \
+         0 signatures where 1 are needed",
+        "unsigned"
+    );
+    let signed = console.ask(&format!("vouch {file}"), 2);
+    let lines: Vec<&str> = signed.lines().collect();
+    assert!(
+        lines[0].starts_with("endorsement 1 ed25519:") && lines[1].starts_with("vouch 1 ed25519:"),
+        "as a member of both committees: {signed}"
+    );
+    std::fs::write(file, format!("{charter}{signed}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry records s40",
+        "recorded"
+    );
+    let recorded = console.ask("registry 90", 1);
+    assert!(
+        recorded.starts_with("s40 epoch 0 domain ") && recorded.ends_with(" members 1"),
+        "{recorded}"
+    );
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "error: s40 is chartered already",
+        "once"
+    );
+
+    // The ledger's committee changes, and the registry records it.
+    let proposal = dir.path().join("proposal");
+    let change = format!("shard 40\nepoch 1\n{member}");
+    std::fs::write(&proposal, &change).unwrap();
+    let proposal = proposal.to_str().unwrap();
+    let endorsement = console.ask(&format!("endorse {proposal}"), 1);
+    std::fs::write(proposal, format!("{change}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("change {proposal}"), 1),
+        "ok: s40 goes on in epoch 1",
+        "changed"
+    );
+    std::fs::write(file, format!("registry 90\n{change}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry records s40",
+        "recorded"
+    );
+    let changed = console.ask("registry 90", 1);
+    assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: a change to epoch 1 from epoch 1",
+        "a change needs no vouch, and is made already"
+    );
+    std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: this node signs none of it",
+        "no replica of either"
+    );
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "error: no replica of s91 here",
+        "nowhere to submit"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
