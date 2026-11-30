@@ -752,7 +752,7 @@ mod tests {
         let short = amendment(0, Setting::Prove, &[1, 2]);
         let stranger = amendment(0, Setting::Prove, &[1, 2, 5]);
         let whole = amendment(0, Setting::Prove, &[1, 2, 3]);
-        let longer = Order::Amend([whole.get(1..).unwrap(), &[0]].concat()).encode();
+        let longer = Order::Amend([&whole[1..], &[0]].concat()).encode();
         let garbled = Order::Amend(vec![1, 2]).encode();
         let commands = vec![short, stranger, longer, garbled];
         let block = Block::untimed(View::new(1), Justify::Genesis, commands);
