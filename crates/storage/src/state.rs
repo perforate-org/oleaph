@@ -137,13 +137,13 @@ impl KvState {
             return Outcome::Aborted(Abort::Fenced(prepare.id()));
         }
         if !self.locks.is_prepared(prepare.id()) {
-            if !prepare.is_outlined() {
+            let Some(part) = prepare.listed() else {
                 return Outcome::Aborted(Abort::Unlisted(prepare.id()));
-            }
+            };
             if let Err(abort) = self.check(prepare.transaction()) {
                 return Outcome::Aborted(abort);
             }
-            self.locks.lock(prepare);
+            self.locks.lock(prepare, part);
         }
         Outcome::Prepared(version)
     }
@@ -270,6 +270,13 @@ impl KvState {
     #[must_use]
     pub fn standing(&self, id: TxnId) -> Option<Standing> {
         self.locks.standing(id)
+    }
+
+    /// The part of the transaction across shards `id` this state holds
+    /// prepared, if it holds one: prepared and not decided yet.
+    #[must_use]
+    pub fn prepared(&self, id: TxnId) -> Option<&Prepare> {
+        self.locks.prepared(id)
     }
 
     /// Where every transaction across shards this state knows of stands,

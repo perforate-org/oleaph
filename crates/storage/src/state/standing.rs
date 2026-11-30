@@ -4,7 +4,7 @@
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary};
-use crate::two_phase::{Decided, OutlineDigest};
+use crate::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
 use crate::version::Version;
 
 const PREPARED: u8 = 1;
@@ -31,8 +31,13 @@ pub struct Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Stage {
-    /// Its part here is prepared with this outline, and not decided yet.
-    Prepared(OutlineDigest),
+    /// Its part here is prepared, and not decided yet.
+    Prepared {
+        /// The outline it was prepared with.
+        outline: OutlineDigest,
+        /// The digest the outline names the part by.
+        part: PartDigest,
+    },
     /// It was decided here. The outline is the one its part here was
     /// prepared with; none when it was decided with no part prepared.
     Decided {
@@ -72,10 +77,46 @@ impl Standing {
         self.stage
     }
 
+    /// Whether it shows `part` prepared, of the transaction decided at
+    /// `primary` with `outline`.
+    #[must_use]
+    pub fn shows_prepared(
+        &self,
+        primary: &Primary,
+        outline: OutlineDigest,
+        part: PartDigest,
+    ) -> bool {
+        self.primary == *primary && self.stage == Stage::Prepared { outline, part }
+    }
+
+    /// How a part prepared to be decided at `primary` with `outline` is
+    /// decided, by this standing at the primary: committed when the
+    /// primary committed with that outline, aborted when it aborted, or
+    /// holds the transaction with another outline, which never commits a
+    /// part of this one. `None` while the part may still commit, or when
+    /// this standing is of a transaction decided elsewhere.
+    #[must_use]
+    pub fn decides(&self, primary: &Primary, outline: OutlineDigest) -> Option<Decision> {
+        if self.primary != *primary {
+            return None;
+        }
+        match self.stage {
+            Stage::Decided {
+                outline: Some(theirs),
+                decided: Decided::Committed(_),
+            } if theirs == outline => Some(Decision::Commit),
+            Stage::Prepared {
+                outline: theirs, ..
+            } if theirs == outline => None,
+            Stage::Decided { .. } | Stage::Prepared { .. } => Some(Decision::Abort),
+        }
+    }
+
     /// Appends `primary | deadline u64 | stage`, the primary as
-    /// [`Primary`] encodes it; a stage is tag 1 prepared and its outline,
-    /// 2 committed and its version `u64`, 3 aborted, either decision then
-    /// tag 0 without an outline or 1 with one. An outline is 32 bytes.
+    /// [`Primary`] encodes it; a stage is tag 1 prepared, its outline and
+    /// its part, 2 committed and its version `u64`, 3 aborted, either
+    /// decision then tag 0 without an outline or 1 with one. An outline
+    /// and a part are 32 bytes each.
     ///
     /// # Errors
     ///
@@ -103,9 +144,10 @@ impl Stage {
     /// Appends the stage as [`Standing::encode`] says.
     fn encode(self, out: &mut Vec<u8>) {
         let outline = match self {
-            Self::Prepared(outline) => {
+            Self::Prepared { outline, part } => {
                 out.push(PREPARED);
                 out.extend_from_slice(outline.as_bytes());
+                out.extend_from_slice(part.as_bytes());
                 return;
             }
             Self::Decided {
@@ -136,7 +178,11 @@ impl Stage {
     /// Reads a stage written by [`Stage::encode`].
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let decided = match reader.read::<u8>()? {
-            PREPARED => return Ok(Self::Prepared(OutlineDigest::new(reader.read()?))),
+            PREPARED => {
+                let outline = OutlineDigest::new(reader.read()?);
+                let part = PartDigest::new(reader.read()?);
+                return Ok(Self::Prepared { outline, part });
+            }
             COMMITTED => Decided::Committed(Version::new(reader.read()?)),
             ABORTED => Decided::Aborted,
             other => return Err(DecodeError::Tag(other)),
@@ -158,7 +204,7 @@ mod tests {
     use super::{Stage, Standing};
     use crate::across::{Deadline, Primary};
     use crate::span::NamespaceId;
-    use crate::two_phase::{Decided, OutlineDigest};
+    use crate::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
     use crate::version::Version;
 
     fn decode(encoded: &[u8]) -> Result<Standing, DecodeError> {
@@ -170,12 +216,13 @@ mod tests {
 
     fn stage() -> impl Strategy<Value = Stage> {
         let outline = || any::<[u8; 32]>().prop_map(OutlineDigest::new);
+        let part = any::<[u8; 32]>().prop_map(PartDigest::new);
         let decided = prop_oneof![
             any::<u64>().prop_map(|version| Decided::Committed(Version::new(version))),
             Just(Decided::Aborted),
         ];
         prop_oneof![
-            outline().prop_map(Stage::Prepared),
+            (outline(), part).prop_map(|(outline, part)| Stage::Prepared { outline, part }),
             (proptest::option::of(outline()), decided)
                 .prop_map(|(outline, decided)| Stage::Decided { outline, decided }),
         ]
@@ -184,11 +231,92 @@ mod tests {
     #[test]
     fn a_standing_shows_what_it_was_made_of() {
         let primary = Primary::new(NamespaceId::new(2), "p");
-        let stage = Stage::Prepared(OutlineDigest::new([1; 32]));
+        let stage = Stage::Prepared {
+            outline: OutlineDigest::new([1; 32]),
+            part: PartDigest::new([2; 32]),
+        };
         let standing = Standing::new(primary.clone(), Deadline::new(7), stage);
         assert_eq!(standing.primary(), &primary);
         assert_eq!(standing.deadline(), Deadline::new(7));
         assert_eq!(standing.stage(), stage);
+    }
+
+    #[test]
+    fn a_standing_at_the_primary_decides_a_part() {
+        let primary = Primary::new(NamespaceId::DEFAULT, "p");
+        let (ours, theirs) = (OutlineDigest::new([1; 32]), OutlineDigest::new([2; 32]));
+        let at = |stage| Standing::new(primary.clone(), Deadline::new(1), stage);
+        let decided = |outline, decided| at(Stage::Decided { outline, decided });
+        let committed = Decided::Committed(Version::new(3));
+        let prepared = |outline| {
+            at(Stage::Prepared {
+                outline,
+                part: PartDigest::new([3; 32]),
+            })
+        };
+        for (standing, decision, what) in [
+            (
+                decided(Some(ours), committed),
+                Some(Decision::Commit),
+                "committed",
+            ),
+            (
+                decided(Some(theirs), committed),
+                Some(Decision::Abort),
+                "committed another",
+            ),
+            (
+                decided(Some(ours), Decided::Aborted),
+                Some(Decision::Abort),
+                "aborted",
+            ),
+            (
+                decided(None, Decided::Aborted),
+                Some(Decision::Abort),
+                "aborted, unprepared",
+            ),
+            (prepared(ours), None, "prepared alike"),
+            (prepared(theirs), Some(Decision::Abort), "prepared another"),
+        ] {
+            assert_eq!(standing.decides(&primary, ours), decision, "{what}");
+        }
+        let elsewhere = Primary::new(NamespaceId::DEFAULT, "q");
+        assert_eq!(
+            decided(Some(ours), committed).decides(&elsewhere, ours),
+            None,
+            "of another transaction"
+        );
+    }
+
+    #[test]
+    fn a_standing_shows_a_part_prepared() {
+        let primary = Primary::new(NamespaceId::DEFAULT, "p");
+        let outline = OutlineDigest::new([1; 32]);
+        let part = PartDigest::new([2; 32]);
+        let standing = Standing::new(
+            primary.clone(),
+            Deadline::new(1),
+            Stage::Prepared { outline, part },
+        );
+        assert!(
+            standing.shows_prepared(&primary, outline, part),
+            "that part"
+        );
+        let other = PartDigest::new([3; 32]);
+        assert!(
+            !standing.shows_prepared(&primary, outline, other),
+            "another part"
+        );
+        let another = OutlineDigest::new([3; 32]);
+        assert!(
+            !standing.shows_prepared(&primary, another, part),
+            "another outline"
+        );
+        let elsewhere = Primary::new(NamespaceId::DEFAULT, "q");
+        assert!(
+            !standing.shows_prepared(&elsewhere, outline, part),
+            "another primary"
+        );
     }
 
     #[test]
@@ -237,8 +365,8 @@ mod proofs {
 
     /// Decoding a stage never panics, and a decoded stage encodes back to
     /// exactly the bytes it was read from. The bytes are enough for any
-    /// decision without an outline: an outline is 32 more bytes read
-    /// alike, which proptest covers, and more bytes run the solver out of
+    /// decision without an outline: an outline or a part is 32 more bytes
+    /// read alike, which proptest covers, and more bytes run the solver out of
     /// memory. The primary and the deadline decode as a decision's do.
     #[kani::proof]
     #[kani::unwind(12)]

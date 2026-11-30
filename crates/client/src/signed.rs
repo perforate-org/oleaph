@@ -152,15 +152,21 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
 /// besides what [`answer`] answers.
 pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
     match call {
-        Call::Submit(order) => match Order::decode(&order) {
-            Ok(Order::Command(signed)) => match replica.offer(signed).await {
+        Call::Submit(order) => {
+            let settled = match Order::decode(&order) {
+                Ok(Order::Command(signed)) => replica.offer(signed).await,
+                Ok(Order::Grounded(signed, grounds)) => {
+                    replica.offer_grounded(signed, grounds).await
+                }
+                Ok(Order::Change(_) | _) | Err(_) => {
+                    return Reply::Failed("a submission is a signed ingress".to_owned());
+                }
+            };
+            match settled {
                 Ok(settled) => Reply::Status(told(settled)),
                 Err(error) => Reply::Failed(error.to_string()),
-            },
-            Ok(Order::Change(_) | _) | Err(_) => {
-                Reply::Failed("a submission is a signed ingress".to_owned())
             }
-        },
+        }
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
         )),

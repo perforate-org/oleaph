@@ -10,7 +10,7 @@ use crate::across::{Deadline, Primary, TxnId};
 use crate::batch::{KvOp, WriteBatch};
 use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
-use crate::two_phase::{Decided, OutlineDigest, Prepare};
+use crate::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
 
 use super::standing::{Stage, Standing};
 use crate::txn::ReadSet;
@@ -27,8 +27,31 @@ use crate::version::Version;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Locks {
     fence: Deadline,
-    prepared: BTreeMap<TxnId, Prepare>,
+    prepared: BTreeMap<TxnId, Held>,
     decided: BTreeMap<TxnId, Record>,
+}
+
+/// A part prepared and not decided yet, with the digest its outline names
+/// it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    prepare: Prepare,
+    part: PartDigest,
+}
+
+impl Held {
+    /// Where it stands.
+    fn standing(&self) -> Standing {
+        let stage = Stage::Prepared {
+            outline: self.prepare.outline().digest(),
+            part: self.part,
+        };
+        Standing::new(
+            self.prepare.primary().clone(),
+            self.prepare.deadline(),
+            stage,
+        )
+    }
 }
 
 /// A decision, where its transaction is decided, whose key tells which half
@@ -53,12 +76,6 @@ impl Record {
     }
 }
 
-/// Where `prepared`, not decided yet, stands.
-fn prepared_standing(prepared: &Prepare) -> Standing {
-    let stage = Stage::Prepared(prepared.outline().digest());
-    Standing::new(prepared.primary().clone(), prepared.deadline(), stage)
-}
-
 const DECIDED_COMMITTED: u8 = 1;
 const DECIDED_ABORTED: u8 = 2;
 
@@ -75,7 +92,7 @@ impl Locks {
 
     /// The first lock that reading `reads` and writing `writes` runs into.
     pub(super) fn conflict(&self, reads: &ReadSet, writes: &WriteBatch) -> Option<Abort> {
-        self.prepared.values().find_map(|prepared| {
+        self.pending().find_map(|prepared| {
             let theirs = prepared.transaction();
             let written = writes
                 .ops()
@@ -119,7 +136,7 @@ impl Locks {
     /// Where `id` stands here, if this state knows of it.
     pub(super) fn standing(&self, id: TxnId) -> Option<Standing> {
         match self.prepared.get(&id) {
-            Some(prepared) => Some(prepared_standing(prepared)),
+            Some(held) => Some(held.standing()),
             None => Some(self.decided.get(&id)?.standing()),
         }
     }
@@ -129,7 +146,7 @@ impl Locks {
         let prepared = self
             .prepared
             .iter()
-            .map(|(id, prepared)| (*id, prepared_standing(prepared)));
+            .map(|(id, held)| (*id, held.standing()));
         let decided = self
             .decided
             .iter()
@@ -146,15 +163,19 @@ impl Locks {
             .map(|(id, record)| (*id, record.decided))
     }
 
+    /// The part of `id` prepared and not decided yet, if any.
+    pub(super) fn prepared(&self, id: TxnId) -> Option<&Prepare> {
+        self.prepared.get(&id).map(|held| &held.prepare)
+    }
+
     /// Whether `id` is prepared and not decided yet.
     pub(super) fn is_prepared(&self, id: TxnId) -> bool {
-        self.prepared.contains_key(&id)
+        self.prepared(id).is_some()
     }
 
     /// Whether every prepared part is in `span`.
     pub(super) fn fits(&self, span: &Span) -> bool {
-        self.prepared
-            .values()
+        self.pending()
             .all(|prepared| prepared.transaction().fits(span))
     }
 
@@ -165,7 +186,7 @@ impl Locks {
 
     /// The transactions prepared and not decided yet.
     pub(super) fn pending(&self) -> impl Iterator<Item = &Prepare> {
-        self.prepared.values()
+        self.prepared.values().map(|held| &held.prepare)
     }
 
     /// Whether a transaction with `deadline` is behind the fence: one
@@ -178,8 +199,7 @@ impl Locks {
     /// deadline before it is prepared: then that transaction.
     pub(super) fn fence(&mut self, horizon: Deadline) -> Result<(), Abort> {
         let held = self
-            .prepared
-            .values()
+            .pending()
             .find(|prepared| prepared.deadline() < horizon);
         if let Some(held) = held {
             return Err(Abort::Held {
@@ -205,9 +225,10 @@ impl Locks {
         });
     }
 
-    /// Holds `prepare` until it is decided.
-    pub(super) fn lock(&mut self, prepare: Prepare) {
-        drop(self.prepared.insert(prepare.id(), prepare));
+    /// Holds `prepare`, whose part the outline names by `part`, until it
+    /// is decided.
+    pub(super) fn lock(&mut self, prepare: Prepare, part: PartDigest) {
+        drop(self.prepared.insert(prepare.id(), Held { prepare, part }));
     }
 
     /// Records that `id`, decided at `primary`, whose deadline is
@@ -221,7 +242,7 @@ impl Locks {
         deadline: Deadline,
         decided: Decided,
     ) -> Option<Prepare> {
-        let prepared = self.prepared.remove(&id);
+        let prepared = self.prepared.remove(&id).map(|held| held.prepare);
         let record = Record {
             primary: primary.clone(),
             deadline: prepared.as_ref().map_or(deadline, Prepare::deadline),
@@ -240,7 +261,7 @@ impl Locks {
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             fence: self.fence,
-            prepared: split_off(&mut self.prepared, |prepared| prepared.is_decided_from(at)),
+            prepared: split_off(&mut self.prepared, |held| held.prepare.is_decided_from(at)),
             decided: split_off(&mut self.decided, |record| record.primary.is_from(at)),
         }
     }
@@ -253,7 +274,7 @@ impl Locks {
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.fence.millis().to_le_bytes())?;
         put_count(out, self.prepared.len())?;
-        for prepared in self.prepared.values() {
+        for prepared in self.pending() {
             let mut encoded = Vec::new();
             prepared.encode(&mut encoded).map_err(io::Error::other)?;
             out.write_all(&encoded)?;
@@ -293,10 +314,11 @@ impl Locks {
                 .prepared
                 .last_key_value()
                 .is_none_or(|(last, _)| *last < prepared.id());
+            let part = prepared.listed().ok_or(DecodeError::Invalid)?;
             if !after || locks.is_fenced(prepared.deadline()) {
                 return Err(DecodeError::Invalid);
             }
-            locks.lock(prepared);
+            locks.lock(prepared, part);
         }
         for _ in 0..reader.read::<u32>()? {
             let id = TxnId::decode(reader)?;

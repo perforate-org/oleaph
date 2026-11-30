@@ -25,7 +25,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Tree, Witness};
-use oleaph_shard::{Shard, ShardState};
+use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     End, KvState, Retention, Span, Standing, TxnId, Unreadable, Version, Versions,
 };
@@ -586,6 +586,12 @@ impl Certified {
         })
     }
 
+    /// The shard it says it is from, before anything checked it: whose
+    /// committee to check it against.
+    pub(crate) const fn claimed(&self) -> ShardId {
+        self.proof.summary.shard.id()
+    }
+
     /// Writes the proof, then the certificate.
     ///
     /// # Errors
@@ -649,6 +655,16 @@ impl Vouched<'_> {
     /// As [`Proof::status`].
     pub fn status(&self, id: IngressId, expiry: Time) -> Result<Lookup, Unproved> {
         self.proof.status(self.root, id, expiry)
+    }
+
+    /// Where the transaction across shards `id` stands, as
+    /// [`Proof::txn`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::txn`].
+    pub fn txn(&self, id: TxnId) -> Result<Option<Standing>, Unproved> {
+        self.proof.txn(self.root, id)
     }
 }
 
@@ -889,10 +905,18 @@ mod tests {
         draft.put("d", "d");
         let part = draft.into_part(NamespaceId::DEFAULT);
         let outline = Outline::alone(&part).unwrap().digest();
+        let digest = part.digest().unwrap();
         let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
         let _prepared = ledger.apply(&block(3, vec![ordered(Command::Prepare(prepare), 20)]));
         let proof = round_trip(&ledger.prove_txn(id));
-        let prepared = Standing::new(primary.clone(), deadline, Stage::Prepared(outline));
+        let prepared = Standing::new(
+            primary.clone(),
+            deadline,
+            Stage::Prepared {
+                outline,
+                part: digest,
+            },
+        );
         assert_eq!(
             ledger.afresh(),
             ledger.attested(),
