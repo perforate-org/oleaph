@@ -59,20 +59,25 @@ enum Undo {
     },
 }
 
-/// Watches `dir`: from now on, what [`super`] does in it is recorded, and
-/// copies of files that are removed or replaced are kept in `copies`, a
-/// directory outside it, so that [`lose`] can bring them back.
+/// Watches `dir`: from now on, what [`super`] does in it is recorded.
+/// Copies of files that are removed or replaced are kept beside it, in
+/// `<dir>.power-loss`, so that [`lose`] can bring them back.
 ///
 /// # Errors
 ///
-/// When `copies` cannot be created.
-pub fn watch(dir: &Path, copies: &Path) -> io::Result<()> {
-    fs::create_dir_all(copies)?;
-    drop(
-        lock()
-            .watched
-            .insert(dir.to_path_buf(), copies.to_path_buf()),
-    );
+/// When `dir` has no name, or the directory of copies cannot be created.
+pub fn watch(dir: &Path) -> io::Result<()> {
+    let name = dir.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a watched directory needs a name",
+        )
+    })?;
+    let mut copies_name = name.to_os_string();
+    copies_name.push(".power-loss");
+    let copies = dir.with_file_name(copies_name);
+    fs::create_dir_all(&copies)?;
+    drop(lock().watched.insert(dir.to_path_buf(), copies));
     Ok(())
 }
 
@@ -89,8 +94,10 @@ pub fn lose(dir: &Path) -> io::Result<()> {
     let (synced, lost) = lock().forget(dir);
     for (path, len) in synced {
         match fs::OpenOptions::new().write(true).open(&path) {
-            Ok(file) if file.metadata()?.len() > len => file.set_len(len)?,
-            Ok(_) => {}
+            Ok(file) => {
+                let now = file.metadata()?.len();
+                file.set_len(now.min(len))?;
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -119,24 +126,24 @@ impl Record {
     fn note(&mut self, event: Event<'_>) -> io::Result<()> {
         match event {
             Event::CreatedFile(path) => {
-                if self.watches(path) {
+                if self.copies_of(path).is_some() {
                     let _before: Option<u64> = self.synced.insert(path.to_path_buf(), 0);
                     self.change(path, Undo::Remove(path.to_path_buf()));
                 }
             }
             Event::CreatedDir(path) => {
-                if self.watches(path) {
+                if self.copies_of(path).is_some() {
                     self.change(path, Undo::Remove(path.to_path_buf()));
                 }
             }
             Event::Opened(path) => {
-                if self.watches(path) && !self.synced.contains_key(path) {
+                if self.copies_of(path).is_some() && !self.synced.contains_key(path) {
                     let len = fs::metadata(path)?.len();
                     let _before: Option<u64> = self.synced.insert(path.to_path_buf(), len);
                 }
             }
             Event::Synced(path, len) => {
-                if self.watches(path) {
+                if self.copies_of(path).is_some() {
                     let _before: Option<u64> = self.synced.insert(path.to_path_buf(), len);
                 }
             }
@@ -163,7 +170,7 @@ impl Record {
     }
 
     fn renaming(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        if !self.watches(to) {
+        if self.copies_of(to).is_none() {
             return Ok(());
         }
         let copy = self.keep(to)?;
@@ -204,10 +211,6 @@ impl Record {
             .iter()
             .find(|(dir, _)| path.starts_with(dir))
             .map(|(_, copies)| copies.as_path())
-    }
-
-    fn watches(&self, path: &Path) -> bool {
-        self.copies_of(path).is_some()
     }
 
     /// Records a change of `path`'s entry in its directory.
@@ -291,7 +294,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("store");
         fs::create_dir_all(&dir).unwrap();
-        watch(&dir, &root.path().join("copies")).unwrap();
+        watch(&dir).unwrap();
 
         // Synced in a synced directory: kept, up to the sync.
         let kept = dir.join("kept");
@@ -335,7 +338,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let old = dir.join("old");
         fs::write(&old, b"before").unwrap();
-        watch(&dir, &root.path().join("copies")).unwrap();
+        watch(&dir).unwrap();
         let mut file = Appender::open(&old).unwrap();
         file.write_all(b", and not synced").unwrap();
         lose(&dir).unwrap();
@@ -343,11 +346,63 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_file_again_makes_nothing_durable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("store");
+        fs::create_dir_all(&dir).unwrap();
+        watch(&dir).unwrap();
+        let path = dir.join("log");
+        let mut file = Appender::create_new(&path).unwrap();
+        file.write_all(b"synced").unwrap();
+        file.sync_all().unwrap();
+        disk::sync_dir(&dir).unwrap();
+        file.write_all(b", then not").unwrap();
+        drop(Appender::open(&path).unwrap());
+        lose(&dir).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"synced", "cut to the sync");
+    }
+
+    #[test]
+    fn a_power_loss_leaves_other_directories_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let [one, two] = ["one", "two"].map(|name| root.path().join(name));
+        let mut files = Vec::new();
+        for dir in [&one, &two] {
+            fs::create_dir_all(dir).unwrap();
+            watch(dir).unwrap();
+            let path = dir.join("log");
+            let mut file = Appender::create_new(&path).unwrap();
+            file.write_all(b"synced").unwrap();
+            file.sync_data().unwrap();
+            disk::sync_dir(dir).unwrap();
+            file.write_all(b", then not").unwrap();
+            files.push(path);
+        }
+        lose(&one).unwrap();
+        assert_eq!(fs::read(&files[1]).unwrap(), b"synced, then not", "not yet");
+        lose(&two).unwrap();
+        assert_eq!(fs::read(&files[1]).unwrap(), b"synced", "its own loss");
+    }
+
+    #[test]
+    fn a_new_file_gone_another_way_stays_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("store");
+        fs::create_dir_all(&dir).unwrap();
+        watch(&dir).unwrap();
+        let path = dir.join("new");
+        drop(Appender::create_new(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+        lose(&dir).unwrap();
+        assert!(!path.exists(), "gone");
+    }
+
+    #[test]
     fn a_power_loss_undoes_what_its_directory_did_not_sync() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("store");
         fs::create_dir_all(&dir).unwrap();
-        watch(&dir, &root.path().join("copies")).unwrap();
+        watch(&dir).unwrap();
         let replaced = dir.join("replaced");
         fs::write(&replaced, b"old").unwrap();
         let temp = dir.join(".tmp");

@@ -251,6 +251,12 @@ impl Committee {
         if lie == Some(Lie::Impersonation) && matches!(call, Call::Submit(_)) {
             self.impersonate(replica);
         }
+        // The request may come again later, as a duplicate whose answer
+        // is lost.
+        let (again, echoed) = (call.clone(), Arc::clone(replica));
+        self.network.echo(CLIENT, id, move || async move {
+            let _lost: Reply = answer_bft(&echoed, again).await;
+        });
         let reply = answer_bft(replica, call).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
@@ -365,14 +371,6 @@ fn forge(mut value: Vec<u8>) -> Vec<u8> {
 /// reply may be lost, or come late.
 impl Reach for &Committee {
     async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
-        if let (Request::Shard(shard, call), Some(replica)) = (request, self.members.get(&node))
-            && *shard == self.shard.id()
-        {
-            let (call, replica) = (call.clone(), Arc::clone(replica));
-            self.network.echo(CLIENT, node, move || async move {
-                let _lost: Reply = answer_bft(&replica, call).await;
-            });
-        }
         if self.network.ferry(CLIENT, node).await == Passage::Lost {
             return Err(io::Error::other("the request was lost"));
         }

@@ -408,7 +408,7 @@ fn run(seed: u64) -> Checked {
         let _index = history.record(txn, fate);
         // The network delivered some requests twice: a replica that took
         // a copy for a new request would show in the history.
-        assert!(cluster.echoes() > 0, "seed {seed}: duplicates arrived");
+        assert!(cluster.echoes() > 1, "seed {seed}: duplicates arrived");
         cluster.shutdown().await.unwrap();
         check(&history).unwrap_or_else(|violations| panic!("seed {seed}: {violations}"))
     })

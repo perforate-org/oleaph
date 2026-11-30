@@ -300,7 +300,7 @@ impl Cluster {
             return Ok(());
         }
         let endpoint = Endpoint::new(id, self.network.clone());
-        power_loss::watch(&self.dir(id), &self.copies(id))?;
+        power_loss::watch(&self.dir(id))?;
         let store = Store::open(member, &self.dir(id), Arc::clone(&self.config), endpoint)
             .await
             .map_err(|source| SimError::Replica { node: id, source })?;
@@ -1221,12 +1221,6 @@ impl Cluster {
 
     fn dir(&self, id: NodeId) -> PathBuf {
         self.root.path().join(id.to_string())
-    }
-
-    /// Where the copies of files removed or replaced in `id`'s directory
-    /// are kept until a power loss could no longer bring them back.
-    fn copies(&self, id: NodeId) -> PathBuf {
-        self.root.path().join(format!("{id}.copies"))
     }
 }
 

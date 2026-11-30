@@ -80,16 +80,9 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     let missing: Vec<&Path> = dir.ancestors().take_while(|at| !at.exists()).collect();
     for created in missing.into_iter().rev() {
-        #[expect(
-            clippy::create_dir,
-            reason = "each directory is made durable in its parent before the next"
-        )]
-        let made = fs::create_dir(created);
-        match made {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-            Ok(()) => note(Event::CreatedDir(created))?,
-        }
+        // One level at a time; another thread may have made it since.
+        fs::create_dir_all(created)?;
+        note(Event::CreatedDir(created))?;
         sync_dir(parent(created))?;
     }
     Ok(())
