@@ -14,8 +14,9 @@ if runs run; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: decisions, decisions after timeouts, certified
   # forks, in n4f2, with more faults than tolerated, a decided fork, and in
-  # n4f1lag, two correct leaders of a view, whose schedules differ.
-  for main in n4f0 n4f1 n4f2 n4f1lag; do
+  # n4f1lag, two correct leaders of a view, whose schedules differ, and in
+  # n4f1first, a faulty first leader that strips a timeout certificate.
+  for main in n4f0 n4f1 n4f2 n4f1lag n4f1first; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
   done
@@ -41,10 +42,11 @@ if runs run; then
     "proposes after the end|s/    not\(ended\(s\)\),\n    LeaderOf/    LeaderOf/"
     "votes for any proposer|s/      leaderOf\(r, b\.view\) == b\.proposer,/      true,/"
     "hands on before the end|s/      ended\(theirs\),\n//"
+    "justified without the timeout certificate|s/      \| NoTC => false/      | NoTC => true/"
   )
-  check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag
+  check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag n4f1first
 
-  for main in n4f0 n4f1 n4f1lag; do
+  for main in n4f0 n4f1 n4f1lag n4f1first; do
     step "simulation of $main: safety"
     quint run "${backend[@]}" --main "$main" --invariant safety \
       --max-samples "$samples" --max-steps "$steps" "$spec"
