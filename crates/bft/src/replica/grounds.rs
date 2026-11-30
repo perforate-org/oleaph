@@ -538,14 +538,16 @@ mod tests {
         let mut more = bytes;
         more.push(0);
         assert!(Grounds::decode(&more).is_err(), "bytes after");
-        let too_many = u32::try_from(super::MAX_PARTS)
-            .unwrap()
-            .checked_add(1)
-            .unwrap();
-        assert!(
-            Grounds::decode(&too_many.to_le_bytes()).is_err(),
-            "too many"
-        );
+        let proof = certified(&ledger, 2);
+        let counted = |count: usize| {
+            let mut encoded = u32::try_from(count).unwrap().to_le_bytes().to_vec();
+            for _ in 0..count {
+                proof.encode(&mut encoded).unwrap();
+            }
+            Grounds::decode(&encoded)
+        };
+        assert!(counted(super::MAX_PARTS).is_ok(), "as many as parts");
+        assert!(counted(super::MAX_PARTS + 1).is_err(), "too many");
         let all = super::MAX_PARTS;
         assert!(
             Grounds::new(vec![certified(&ledger, 2); all]).is_some(),
