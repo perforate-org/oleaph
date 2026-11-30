@@ -46,11 +46,7 @@ if runs run; then
   )
   check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag n4f1first
 
-  for main in n4f0 n4f1 n4f1lag n4f1first; do
-    step "simulation of $main: safety"
-    quint run "${backend[@]}" --main "$main" --invariant safety \
-      --max-samples "$samples" --max-steps "$steps" "$spec"
-  done
+  simulate "$spec" n4f0 n4f1 n4f1lag n4f1first
 
   # Trace validation: runs of the model, replayed step by step against the
   # code (crates/bft/src/core/trace.rs), which must do what the model did.

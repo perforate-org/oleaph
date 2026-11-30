@@ -26,10 +26,29 @@ permissions:
   contents: read
 
 jobs:
+  quint-specs:
+    name: list the quint specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      specs: ${{ steps.list.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "specs=$(specs/list.sh)" >> "$GITHUB_OUTPUT"
+
+  # Each spec in a job of its own, side by side.
   quint-verify:
-    name: quint model checking
+    name: quint model checking (${{ matrix.spec }})
+    needs: quint-specs
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        spec: ${{ fromJSON(needs.quint-specs.outputs.specs) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,4 +68,4 @@ jobs:
         with:
           path: ~/.quint
           key: quint-0.35.0-apalache-0.62.4
-      - run: specs/check.sh verify
+      - run: specs/${{ matrix.spec }}/check.sh verify
