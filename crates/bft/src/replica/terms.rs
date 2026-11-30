@@ -30,9 +30,9 @@ use oleaph_shard::ShardId;
 use oleaph_storage::NamespaceId;
 
 use crate::block::Order;
-use crate::committee::{Domain, Vouchers};
+use crate::committee::{Domain, Signatures, Vouchers};
 use crate::rejection::Rejection;
-use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
+use crate::wire::{put_count, read_count};
 
 /// The key derivation context of the digest of terms. Fixed forever.
 const TERMS_CONTEXT: &str = "oleaph 2026-11 bft terms";
@@ -376,7 +376,7 @@ impl Amendment {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmendmentCertificate {
     amendment: Amendment,
-    signatures: BTreeMap<NodeId, Signature>,
+    signatures: Signatures,
 }
 
 impl AmendmentCertificate {
@@ -388,7 +388,7 @@ impl AmendmentCertificate {
     ) -> Self {
         Self {
             amendment,
-            signatures: signatures.into_iter().collect(),
+            signatures: Signatures::new(signatures),
         }
     }
 
@@ -400,16 +400,10 @@ impl AmendmentCertificate {
     /// When a signer is not a member, a signature is not its signer's, or
     /// the signers are fewer than a quorum.
     pub fn verify(&self, vouchers: &Vouchers) -> Result<&Amendment, Rejection> {
-        let committee = vouchers.committee();
-        let need = committee.quorum();
-        let have = self.signatures.len();
-        if have < need {
-            return Err(Rejection::Short { have, need });
-        }
-        let signed = self.amendment.statement(vouchers.domain());
-        self.signatures
-            .iter()
-            .try_for_each(|(signer, signature)| committee.check(*signer, &signed, signature))?;
+        self.signatures.verify(
+            vouchers.committee(),
+            &self.amendment.statement(vouchers.domain()),
+        )?;
         Ok(&self.amendment)
     }
 
@@ -432,27 +426,13 @@ impl AmendmentCertificate {
     /// When `out` fails, or a part is too long for its prefix.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.amendment.encode(out)?;
-        put_count(out, self.signatures.len())?;
-        self.signatures.iter().try_for_each(|(signer, signature)| {
-            put_node(out, *signer)?;
-            put_signature(out, signature)
-        })
+        self.signatures.encode(out)
     }
 
     /// Reads what [`AmendmentCertificate::encode`] wrote.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let amendment = Amendment::decode(reader)?;
-        let mut signatures = BTreeMap::new();
-        for _ in 0..read_count(reader)? {
-            let signer = read_node(reader)?;
-            if signatures
-                .last_key_value()
-                .is_some_and(|(last, _): (&NodeId, _)| *last >= signer)
-            {
-                return Err(DecodeError::Invalid);
-            }
-            drop(signatures.insert(signer, read_signature(reader)?));
-        }
+        let signatures = Signatures::decode(reader)?;
         Ok(Self {
             amendment,
             signatures,

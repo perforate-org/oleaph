@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardState};
-use oleaph_storage::{Command, Encoded, KvState, Noted, TxnId, Version};
+use oleaph_storage::{Command, KvState, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
@@ -15,6 +16,7 @@ use oleaph_storage::{End, Span};
 use super::certified::{Claim, Proof, StateTree, Summary};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
+use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
@@ -67,6 +69,9 @@ pub enum Settled {
     /// needs, for the reason given: it changes nothing, and leaves no
     /// receipt, so that it may come again with its grounds.
     Ungrounded(Ungrounded),
+    /// A command that the shard's [`Rules`] do not allow, for the reason
+    /// given: it changes nothing.
+    Disallowed(Disallowed),
 }
 
 /// Who may write to a shard: the principals whose signed ingress apply.
@@ -129,6 +134,7 @@ pub struct Ledger {
     writers: Writers,
     trust: Trust,
     terms: Terms,
+    commands: Commands,
 }
 
 impl Ledger {
@@ -146,6 +152,7 @@ impl Ledger {
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
             terms: Terms::first(),
+            commands: Commands::KeyValue,
         }
     }
 
@@ -170,6 +177,17 @@ impl Ledger {
     #[must_use]
     pub fn on(self, terms: Terms) -> Self {
         Self { terms, ..self }
+    }
+
+    /// The same ledger, which reads the commands its senders sign by
+    /// `rules` in place of the key-value model's own. Every replica of
+    /// the shard must take the same, before it replays.
+    #[must_use]
+    pub fn ruled(self, rules: Arc<dyn Rules>) -> Self {
+        Self {
+            commands: Commands::Ruled(rules),
+            ..self
+        }
     }
 
     /// The terms it decides its parts of transactions across shards on.
@@ -375,8 +393,8 @@ impl Ledger {
     /// What becomes of `command`, in a block made at `time` by the
     /// committee of `vouchers`. A change it takes as made: only the core
     /// knows whether the committee made it.
-    fn settle(&mut self, command: &[u8], time: Time, vouchers: &Vouchers) -> Settled {
-        let (signed, grounds) = match Order::decode(command) {
+    fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Settled {
+        let (signed, grounds) = match Order::decode(order) {
             Ok(Order::Command(signed)) => (signed, Grounds::default()),
             // Grounds that do not decode ground nothing.
             Ok(Order::Grounded(signed, grounds)) => {
@@ -411,11 +429,22 @@ impl Ledger {
             self.keep(id, expiry, Receipt::Forbidden);
             return Settled::Forbidden(ingress.sender());
         }
-        let Ok(encoded) = Encoded::decode(ingress.into_command()) else {
-            self.keep(id, expiry, Receipt::Unapplied);
-            return Settled::Garbled;
+        let sender = ingress.sender();
+        let command = match self
+            .commands
+            .read(self.state.kv(), sender, ingress.into_command())
+        {
+            Ok(command) => command,
+            Err(Unread::Garbled) => {
+                self.keep(id, expiry, Receipt::Unapplied);
+                return Settled::Garbled;
+            }
+            Err(Unread::Disallowed(disallowed)) => {
+                self.keep(id, expiry, Receipt::Unapplied);
+                return Settled::Disallowed(disallowed);
+            }
         };
-        if let Command::Decide(decide) = encoded.command() {
+        if let Command::Decide(decide) = &command {
             let prepared = self.state.kv().prepared(decide.id());
             let checked =
                 grounds::check(self.state.shard(), &self.terms, prepared, decide, &grounds);
@@ -428,17 +457,13 @@ impl Ledger {
         };
         let mut keys = BTreeSet::new();
         let mut txns = BTreeSet::new();
-        let applied =
-            self.state
-                .apply_noting(
-                    Version::new(next),
-                    encoded.into_command(),
-                    |change| match change {
-                        Noted::Key(key) => drop(keys.insert(key.to_vec())),
-                        Noted::Txn(txn) => drop(txns.insert(txn)),
-                        _ => {}
-                    },
-                );
+        let applied = self
+            .state
+            .apply_noting(Version::new(next), command, |change| match change {
+                Noted::Key(key) => drop(keys.insert(key.to_vec())),
+                Noted::Txn(txn) => drop(txns.insert(txn)),
+                _ => {}
+            });
         for key in &keys {
             self.tree.key(self.state.kv(), key);
         }
@@ -544,6 +569,79 @@ mod tests {
             ledger.kv().get(b"a"),
             Some(b"2".as_slice()),
             "the later write wins"
+        );
+    }
+
+    /// Rules that let each key be claimed once, by its first claimant.
+    #[derive(Debug)]
+    struct Claims;
+
+    impl crate::replica::Rules for Claims {
+        fn read(
+            &self,
+            kv: &KvState,
+            sender: Principal,
+            command: &[u8],
+        ) -> Result<Command, crate::replica::Disallowed> {
+            if kv.get(command).is_some() {
+                return Err(crate::replica::Disallowed::new("already claimed"));
+            }
+            let owner = sender.as_bytes().to_vec();
+            Ok(Command::Kv(WriteBatch::new().put(command.to_vec(), owner)))
+        }
+    }
+
+    #[test]
+    fn ruled_commands_apply_as_the_rules_read_them_or_not_at_all() {
+        let claim = |expiry, key: &str| order(&ingress(expiry, 0, key.as_bytes().to_vec()));
+        let block = Block::new(
+            View::new(1),
+            Justify::Genesis,
+            Time::ZERO,
+            vec![claim(5, "a"), claim(6, "a"), claim(7, "b")],
+        );
+        let rules: std::sync::Arc<dyn crate::replica::Rules> = std::sync::Arc::new(Claims);
+        let mut ledger = Ledger::new(ShardState::default()).ruled(std::sync::Arc::clone(&rules));
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![
+                Settled::Applied(Applied::Data(Outcome::Committed(Version::new(1)))),
+                Settled::Disallowed(crate::replica::Disallowed::new("already claimed")),
+                Settled::Applied(Applied::Data(Outcome::Committed(Version::new(2)))),
+            ],
+            "the second claim of a is refused"
+        );
+        let owner = Principal::of(&caller().verifying_key());
+        assert_eq!(
+            ledger.kv().get(b"a"),
+            Some(owner.as_bytes()),
+            "its claimant"
+        );
+        assert_eq!(
+            ledger.kv().get(b"b"),
+            Some(owner.as_bytes()),
+            "its claimant"
+        );
+        assert_eq!(
+            ledger.lookup(&ingress(6, 0, b"a".to_vec())),
+            Lookup::Settled(Receipt::Unapplied),
+            "refused once, for good"
+        );
+        let plain = Ledger::new(ShardState::default());
+        assert_ne!(
+            plain,
+            Ledger::new(ShardState::default()).ruled(std::sync::Arc::clone(&rules)),
+            "ruled"
+        );
+        assert_eq!(
+            Ledger::new(ShardState::default()).ruled(std::sync::Arc::clone(&rules)),
+            Ledger::new(ShardState::default()).ruled(rules),
+            "by the same rules"
+        );
+        assert_ne!(
+            Ledger::new(ShardState::default()).ruled(std::sync::Arc::new(Claims)),
+            Ledger::new(ShardState::default()).ruled(std::sync::Arc::new(Claims)),
+            "by other rules"
         );
     }
 

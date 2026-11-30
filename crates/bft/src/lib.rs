@@ -68,7 +68,8 @@ pub use checkpoint::{
     Succession,
 };
 pub use committee::{
-    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, Signatures, Unfit,
+    Vouchers,
 };
 pub use core::{
     Act, Config, Core, DRIFT, Effects, Event, LAG, Recovered, Safety, Schedule, Step, TURNS, Timer,
@@ -81,6 +82,7 @@ pub use replica::{
     Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
+pub use replica::{Disallowed, Rules};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};

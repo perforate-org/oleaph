@@ -38,6 +38,8 @@
 
 mod client;
 mod error;
+#[cfg(feature = "bft")]
+pub mod global;
 mod mix;
 mod namespace;
 mod placement;

@@ -46,6 +46,7 @@ pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouc
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
+pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
 pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
 
@@ -55,6 +56,7 @@ mod grounds;
 mod journal;
 mod ledger;
 mod receipts;
+mod rules;
 mod states;
 mod terms;
 
@@ -705,6 +707,7 @@ impl<H: Host> Replica<H> {
             | Settled::Forged(_)
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
+            | Settled::Disallowed(_)
             | Settled::Amended(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
@@ -756,7 +759,8 @@ impl<H: Host> Replica<H> {
             | Settled::Repeated(_)
             | Settled::Forged(_)
             | Settled::Forbidden(_)
-            | Settled::Ungrounded(_)) => Err(Error::Failed(
+            | Settled::Ungrounded(_)
+            | Settled::Disallowed(_)) => Err(Error::Failed(
                 format!("the amendment settled as {other:?}").into(),
             )),
         }
@@ -894,6 +898,7 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Forged(_)
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
+            | Settled::Disallowed(_)
             | Settled::Amended(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),

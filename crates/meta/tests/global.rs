@@ -1,0 +1,483 @@
+//! The global meta shard's registry, as its ledger reads it: the mutations its
+//! rules allow are recorded, one version each, and the rest refused.
+#![expect(
+    clippy::unwrap_used,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use oleaph_bft::{
+    Block, Change, ChangeCertificate, Committee, Disallowed, Domain, Endorsement, Epoch, Ingress,
+    Justify, Ledger, Nonce, Order, Rejection, Settled, Signatures, SignedIngress, Time, View,
+    Vouchers,
+};
+use oleaph_codec::DecodeError;
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_crypto::{Algorithm, Principal, SigningKey};
+use oleaph_meta::global::{
+    Charter, CharterCertificate, Mutation, Refusal, Registry, Side, Standing,
+};
+use oleaph_shard::{Applied, ShardId, ShardState};
+use oleaph_storage::{Outcome, Version};
+use proptest::prelude::*;
+
+/// The key of `node`, seeded by its id.
+fn key(node: u64) -> SigningKey {
+    SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+}
+
+/// A committee of `members`.
+fn committee(members: &[u64]) -> Committee {
+    let keys = members
+        .iter()
+        .map(|node| (NodeId::new(*node), key(*node).verifying_key()))
+        .collect();
+    Committee::new(keys).unwrap()
+}
+
+/// `members` in `epoch`, each on its own port of the loopback address.
+fn change(epoch: u64, members: &[u64]) -> Change {
+    let peers: BTreeMap<_, _> = members
+        .iter()
+        .map(|node| {
+            let port = u16::try_from(*node).unwrap().checked_add(7000).unwrap();
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            (
+                NodeId::new(*node),
+                Peer::new(addr, key(*node).verifying_key()),
+            )
+        })
+        .collect();
+    Change::new(Epoch::new(epoch), committee(members), peers).unwrap()
+}
+
+/// The signatures of `signers` on `statement`.
+fn signed(signers: &[u64], statement: &[u8]) -> Signatures {
+    Signatures::new(
+        signers
+            .iter()
+            .map(|node| (NodeId::new(*node), key(*node).sign(statement))),
+    )
+}
+
+/// The meta shard's first committee, nodes 1 to 4, in its domain.
+fn meta() -> Vouchers {
+    let first = committee(&[1, 2, 3, 4]);
+    let domain = Domain::of(ShardId::META, &first);
+    Vouchers::new(first, domain)
+}
+
+/// The charter of `shard` with a first committee of `members`, signed
+/// by `by_meta` in the meta shard's domain and `by_members` in the new
+/// shard's.
+fn charter(shard: u64, members: &[u64], by_meta: &[u64], by_members: &[u64]) -> Mutation {
+    let charter = Charter::new(ShardId::new(shard), change(0, members)).unwrap();
+    let meta = signed(by_meta, &charter.statement(meta().domain()));
+    let own = signed(by_members, &charter.statement(charter.vouchers().domain()));
+    Mutation::Charter(CharterCertificate::new(charter, meta, own))
+}
+
+/// The change of `shard` to `members` in `epoch`, endorsed by `signers`
+/// in `domain`.
+fn handover(shard: u64, domain: Domain, epoch: u64, members: &[u64], signers: &[u64]) -> Mutation {
+    let next = change(epoch, members);
+    let endorsements: Vec<_> = signers
+        .iter()
+        .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &next))
+        .collect();
+    Mutation::Change {
+        shard: ShardId::new(shard),
+        certificate: ChangeCertificate::new(next, endorsements),
+    }
+}
+
+/// The meta shard's ledger, under the registry's rules, and the views it
+/// decided.
+struct Meta {
+    ledger: Ledger,
+    registry: Registry,
+    view: u64,
+}
+
+impl Meta {
+    fn new() -> Self {
+        let registry = Registry::new(ShardId::META, meta());
+        Self {
+            ledger: Ledger::new(ShardState::default()).ruled(Arc::new(registry.clone())),
+            registry,
+            view: 0,
+        }
+    }
+
+    /// How `command`, signed by a client, settles in a block of its own.
+    fn submit(&mut self, command: Vec<u8>) -> Settled {
+        self.view = self.view.checked_add(1).unwrap();
+        let client = key(99);
+        let nonce = Nonce::new(self.view.to_le_bytes().repeat(2).try_into().unwrap());
+        let sender = Principal::of(&client.verifying_key());
+        let ingress = Ingress::new(Time::new(5), nonce, sender, command);
+        let shard = ShardState::default().shard().clone();
+        let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
+        let block = Block::new(
+            View::new(self.view),
+            Justify::Genesis,
+            Time::ZERO,
+            vec![order],
+        );
+        let mut settled = self.ledger.apply(&block, &meta());
+        assert_eq!(settled.len(), 1, "one command");
+        settled.pop().unwrap()
+    }
+
+    /// How `mutation` settles.
+    fn make(&mut self, mutation: &Mutation) -> Settled {
+        self.submit(mutation.encode().unwrap())
+    }
+
+    fn version(&self) -> u64 {
+        Registry::version(self.ledger.kv()).unwrap()
+    }
+
+    fn standing(&self, shard: u64) -> Option<Standing> {
+        self.registry
+            .standing(self.ledger.kv(), ShardId::new(shard))
+            .unwrap()
+    }
+}
+
+/// What the ledger settles a mutation the registry allows as: the next
+/// version of its state.
+const fn applied(version: u64) -> Settled {
+    Settled::Applied(Applied::Data(Outcome::Committed(Version::new(version))))
+}
+
+fn refused(refusal: &Refusal) -> Settled {
+    Settled::Disallowed(Disallowed::new(refusal))
+}
+
+/// The domain shard `shard` with a first committee of `members` signs in.
+fn domain_of(shard: u64, members: &[u64]) -> Domain {
+    Domain::of(ShardId::new(shard), &committee(members))
+}
+
+#[test]
+fn a_charter_with_both_sides_consent_is_recorded() {
+    let mut meta = Meta::new();
+    assert_eq!(meta.version(), 0, "nothing recorded");
+    assert_eq!(meta.standing(7), None, "not chartered");
+    assert_eq!(
+        meta.standing(0),
+        Some(Standing::new(Epoch::FIRST, self::meta())),
+        "the meta shard stands with its first committee"
+    );
+    let members = [11, 12, 13, 14];
+    assert_eq!(
+        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        applied(1)
+    );
+    assert_eq!(meta.version(), 1, "one version");
+    assert_eq!(
+        Registry::recorded(meta.ledger.kv(), 1).unwrap(),
+        Some(charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        "its record"
+    );
+    assert_eq!(
+        Registry::recorded(meta.ledger.kv(), 0).unwrap(),
+        None,
+        "no record of none"
+    );
+    let first = Vouchers::new(committee(&members), domain_of(7, &members));
+    assert_eq!(
+        meta.standing(7),
+        Some(Standing::new(Epoch::FIRST, first)),
+        "chartered"
+    );
+    assert_eq!(
+        meta.make(&charter(8, &[21, 22, 23, 24], &[2, 3, 4], &[22, 23, 24])),
+        applied(2),
+        "another"
+    );
+    assert_eq!(meta.version(), 2, "one version each");
+}
+
+#[test]
+fn a_charter_needs_both_sides() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    let short = Rejection::Short { have: 2, need: 3 };
+    for (mutation, refusal) in [
+        (
+            charter(7, &members, &[1, 2], &[11, 12, 13]),
+            Refusal::Unendorsed {
+                side: Side::Meta,
+                rejection: short,
+            },
+        ),
+        (
+            charter(7, &members, &[1, 2, 3], &[11, 12]),
+            Refusal::Unendorsed {
+                side: Side::Members,
+                rejection: short,
+            },
+        ),
+        (
+            charter(7, &members, &[1, 2, 11], &[11, 12, 13]),
+            Refusal::Unendorsed {
+                side: Side::Meta,
+                rejection: Rejection::Stranger(NodeId::new(11)),
+            },
+        ),
+        (
+            charter(7, &members, &[1, 2, 3], &[1, 12, 13]),
+            Refusal::Unendorsed {
+                side: Side::Members,
+                rejection: Rejection::Stranger(NodeId::new(1)),
+            },
+        ),
+        (
+            charter(0, &members, &[1, 2, 3], &[11, 12, 13]),
+            Refusal::Meta,
+        ),
+    ] {
+        assert_eq!(meta.make(&mutation), refused(&refusal), "{refusal}");
+    }
+    assert_eq!(meta.version(), 0, "nothing recorded");
+    assert_eq!(meta.standing(7), None, "not chartered");
+    assert_eq!(
+        Refusal::Unendorsed {
+            side: Side::Members,
+            rejection: Rejection::Short { have: 2, need: 3 },
+        }
+        .to_string(),
+        "the first committee does not consent: 2 signatures where 3 are needed"
+    );
+    for (side, says) in [
+        (Side::Meta, "the meta shard's committee"),
+        (Side::Committee, "the committee of today"),
+    ] {
+        assert_eq!(side.to_string(), says);
+    }
+}
+
+#[test]
+fn a_charter_signed_for_another_domain_is_forged() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    let charter = Charter::new(ShardId::new(7), change(0, &members)).unwrap();
+    // The meta shard's members sign in the new shard's domain, and the
+    // first committee in the meta shard's.
+    let swapped = |by_meta: &[u64], by_members: &[u64]| {
+        Mutation::Charter(CharterCertificate::new(
+            charter.clone(),
+            signed(by_meta, &charter.statement(charter.vouchers().domain())),
+            signed(by_members, &charter.statement(self::meta().domain())),
+        ))
+    };
+    assert_eq!(
+        meta.make(&swapped(&[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Unendorsed {
+            side: Side::Meta,
+            rejection: Rejection::Forged(NodeId::new(1)),
+        }),
+    );
+    let genuine = signed(&[1, 2, 3], &charter.statement(self::meta().domain()));
+    let forged = Mutation::Charter(CharterCertificate::new(
+        charter.clone(),
+        genuine,
+        signed(&[11, 12, 13], &charter.statement(self::meta().domain())),
+    ));
+    assert_eq!(
+        meta.make(&forged),
+        refused(&Refusal::Unendorsed {
+            side: Side::Members,
+            rejection: Rejection::Forged(NodeId::new(11)),
+        }),
+    );
+}
+
+#[test]
+fn a_shard_is_chartered_once() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    assert_eq!(
+        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        applied(1)
+    );
+    assert_eq!(
+        meta.make(&charter(7, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23])),
+        refused(&Refusal::Taken(ShardId::new(7))),
+        "the id is handed out"
+    );
+    assert_eq!(
+        meta.standing(7).unwrap().vouchers().committee(),
+        &committee(&members),
+        "the first charter stands"
+    );
+}
+
+#[test]
+fn a_committee_changes_with_a_quorum_of_today_s() {
+    let mut meta = Meta::new();
+    let first = [11, 12, 13, 14];
+    assert_eq!(
+        meta.make(&charter(7, &first, &[1, 2, 3], &[11, 12, 13])),
+        applied(1)
+    );
+    let domain = domain_of(7, &first);
+    let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
+    assert_eq!(meta.make(&next), applied(2));
+    let Mutation::Change { certificate, .. } = &next else {
+        panic!("a change")
+    };
+    let today = Vouchers::new(committee(&[21, 22, 23, 24]), domain.next(certificate));
+    assert_eq!(
+        meta.standing(7),
+        Some(Standing::new(Epoch::new(1), today.clone())),
+        "handed on"
+    );
+    for (mutation, refusal) in [
+        (
+            handover(7, domain, 2, &[31, 32, 33, 34], &[11, 12, 13]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Stranger(NodeId::new(11)),
+            },
+        ),
+        (
+            handover(7, today.domain(), 3, &[31, 32, 33, 34], &[21, 22, 23]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::OtherEpoch(Epoch::new(3), Epoch::new(1)),
+            },
+        ),
+        (
+            handover(7, today.domain(), 2, &[31, 32, 33, 34], &[21, 22]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Short { have: 2, need: 3 },
+            },
+        ),
+        (
+            handover(9, domain, 1, &[31, 32, 33, 34], &[11, 12, 13]),
+            Refusal::Unknown(ShardId::new(9)),
+        ),
+    ] {
+        assert_eq!(meta.make(&mutation), refused(&refusal), "{refusal}");
+    }
+    assert_eq!(meta.version(), 2, "nothing more recorded");
+    assert_eq!(
+        meta.make(&handover(
+            7,
+            today.domain(),
+            2,
+            &[31, 32, 33, 34],
+            &[21, 22, 23]
+        )),
+        applied(3),
+        "the committee of today hands on"
+    );
+}
+
+#[test]
+fn the_meta_shard_s_own_committee_changes_from_its_first() {
+    let mut meta = Meta::new();
+    let next = handover(0, self::meta().domain(), 1, &[5, 6, 7, 8], &[1, 2, 3]);
+    assert_eq!(meta.make(&next), applied(1));
+    assert_eq!(
+        meta.standing(0).unwrap().epoch(),
+        Epoch::new(1),
+        "handed on"
+    );
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Unendorsed {
+            side: Side::Meta,
+            rejection: Rejection::Stranger(NodeId::new(1)),
+        }),
+        "the first committee no longer charters"
+    );
+}
+
+#[test]
+fn what_is_not_a_mutation_is_refused() {
+    let mut meta = Meta::new();
+    assert_eq!(
+        meta.submit(vec![7]),
+        refused(&Refusal::Garbled(DecodeError::Tag(7)))
+    );
+    assert_eq!(
+        meta.submit(Vec::new()),
+        refused(&Refusal::Garbled(DecodeError::Truncated))
+    );
+    let mut trailing = charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])
+        .encode()
+        .unwrap();
+    trailing.push(0);
+    assert_eq!(
+        meta.submit(trailing),
+        refused(&Refusal::Garbled(DecodeError::Trailing))
+    );
+    assert_eq!(meta.version(), 0, "nothing recorded");
+}
+
+#[test]
+fn a_charter_starts_the_first_epoch() {
+    assert!(Charter::new(ShardId::new(7), change(1, &[11])).is_none());
+    let charter = Charter::new(ShardId::new(7), change(0, &[11])).unwrap();
+    assert_eq!(charter.shard(), ShardId::new(7), "its shard");
+    assert_eq!(charter.first(), &change(0, &[11]), "its committee");
+    assert_ne!(
+        charter.statement(charter.vouchers().domain()),
+        charter.statement(meta().domain()),
+        "a statement in each domain"
+    );
+}
+
+#[test]
+fn mutations_round_trip() {
+    for mutation in [
+        charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13]),
+        handover(7, meta().domain(), 1, &[21, 22], &[11, 12, 13]),
+    ] {
+        let bytes = mutation.encode().unwrap();
+        assert_eq!(Mutation::decode(&bytes), Ok(mutation));
+    }
+    let Mutation::Charter(certificate) = charter(7, &[11], &[1], &[11]) else {
+        panic!("a charter")
+    };
+    assert_eq!(
+        certificate.by_meta().clone(),
+        signed(&[1], &certificate.charter().statement(meta().domain()))
+    );
+    assert_eq!(
+        certificate.by_members(),
+        &signed(
+            &[11],
+            &certificate
+                .charter()
+                .statement(certificate.charter().vouchers().domain())
+        )
+    );
+    // A charter that does not start the first epoch does not read.
+    let mut bytes = vec![0];
+    bytes.extend_from_slice(&7_u64.to_le_bytes());
+    let mut first = Vec::new();
+    change(1, &[11]).encode(&mut first).unwrap();
+    bytes.extend_from_slice(&first);
+    Signatures::default().encode(&mut bytes).unwrap();
+    Signatures::default().encode(&mut bytes).unwrap();
+    assert_eq!(Mutation::decode(&bytes), Err(DecodeError::Invalid));
+}
+
+proptest! {
+    #[test]
+    fn any_bytes_read_or_are_refused(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
+        let mut meta = Meta::new();
+        let settled = meta.submit(bytes);
+        prop_assert!(matches!(settled, Settled::Disallowed(_)), "{settled:?}");
+        prop_assert_eq!(meta.version(), 0);
+    }
+}

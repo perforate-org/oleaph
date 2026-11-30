@@ -60,6 +60,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Ungrounded(_) => Status::Ungrounded,
         Settled::Applied(_)
         | Settled::Garbled
+        | Settled::Disallowed(_)
         | Settled::Exhausted
         | Settled::Change(_)
         | Settled::Refused(_)
@@ -71,7 +72,7 @@ pub(crate) fn told(settled: Settled) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled, Ungrounded};
+    use oleaph_bft::{Claim, Disallowed, IngressId, Lookup, Receipt, Settled, Ungrounded};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{Command, End, Outcome, Span, TxnId, Version, WriteBatch};
@@ -150,6 +151,10 @@ mod tests {
             ),
             (Settled::Untimely, Status::Unapplied),
             (Settled::Garbled, Status::Unapplied),
+            (
+                Settled::Disallowed(Disallowed::new("not by these rules")),
+                Status::Unapplied,
+            ),
         ] {
             assert_eq!(told(settled.clone()), expected, "{settled:?}");
         }
