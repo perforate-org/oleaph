@@ -7,7 +7,7 @@ use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardState};
-use oleaph_storage::{Encoded, KvState, Version};
+use oleaph_storage::{Encoded, KvState, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
@@ -267,6 +267,13 @@ impl Ledger {
         self.tree.attested(&self.summary())
     }
 
+    /// The attested root of a tree made afresh from what it holds, which
+    /// the tree it keeps as it applies must match.
+    #[cfg(test)]
+    pub(crate) fn afresh(&self) -> Digest {
+        StateTree::of(self.state.kv(), &self.receipts).attested(&self.summary())
+    }
+
     /// What the attested root says of the shard besides its keys and
     /// receipts.
     fn summary(&self) -> Summary {
@@ -287,6 +294,13 @@ impl Ledger {
         self.tree.prove_receipt(self.summary(), &self.receipts, id)
     }
 
+    /// A proof of where the transaction across shards `id` stands,
+    /// against [`Ledger::attested`].
+    #[must_use]
+    pub fn prove_txn(&self, id: TxnId) -> Proof {
+        self.tree.prove_txn(self.summary(), self.state.kv(), id)
+    }
+
     /// A proof of `claim`, against [`Ledger::attested`]. The shard and
     /// its version come with any proof: one of the shard's first key is
     /// as small as any.
@@ -295,6 +309,7 @@ impl Ledger {
         match claim {
             Claim::Keys(span) => self.prove_keys(span),
             Claim::Receipt(id) => self.prove_receipt(*id),
+            Claim::Txn(id) => self.prove_txn(*id),
             Claim::State => {
                 let start = self.shard().span().start();
                 let first = Span::new(start, End::Before([start, &[0]].concat()));
@@ -354,14 +369,24 @@ impl Ledger {
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Settled::Exhausted;
         };
-        let mut noted = BTreeSet::new();
-        let applied = self
-            .state
-            .apply_noting(Version::new(next), encoded.into_command(), |key| {
-                let _new = noted.insert(key.to_vec());
-            });
-        for key in &noted {
+        let mut keys = BTreeSet::new();
+        let mut txns = BTreeSet::new();
+        let applied =
+            self.state
+                .apply_noting(
+                    Version::new(next),
+                    encoded.into_command(),
+                    |change| match change {
+                        Noted::Key(key) => drop(keys.insert(key.to_vec())),
+                        Noted::Txn(txn) => drop(txns.insert(txn)),
+                        _ => {}
+                    },
+                );
+        for key in &keys {
             self.tree.key(self.state.kv(), key);
+        }
+        for txn in txns {
+            self.tree.txn(self.state.kv(), txn);
         }
         self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)

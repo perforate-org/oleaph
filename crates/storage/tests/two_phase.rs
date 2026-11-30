@@ -12,8 +12,9 @@ use std::ops::Bound::{Excluded, Included};
 use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
-    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState,
-    NamespaceId, Outcome, Prepare, Primary, Transaction, TxnId, Version, WriteBatch,
+    Abort, Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, Finished, KvState,
+    NamespaceId, Outcome, Outline, Prepare, Primary, Span, Stage, Standing, Transaction, TxnId,
+    Version, WriteBatch,
 };
 
 /// `key` of the default namespace, as a primary.
@@ -40,7 +41,13 @@ fn part(state: &KvState, id: u128) -> Prepare {
     let mut draft = Draft::new(state.version());
     let _a = draft.get(state, b"a").unwrap();
     draft.put("b", "3");
-    draft.into_prepare(TxnId::new(id), primary("a"), DEADLINE)
+    Prepare::alone(
+        TxnId::new(id),
+        primary("a"),
+        DEADLINE,
+        draft.into_part(NamespaceId::DEFAULT),
+    )
+    .unwrap()
 }
 
 /// The transaction `draft` writes.
@@ -167,6 +174,36 @@ fn a_split_hands_each_decision_to_the_half_of_its_primary_key() {
 }
 
 #[test]
+fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
+    let mut state = state();
+    let _here = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let mut draft = Draft::new(state.version());
+    draft.put("c", "1");
+    let far = Prepare::alone(
+        TxnId::new(9),
+        primary("z"),
+        DEADLINE,
+        draft.into_part(NamespaceId::DEFAULT),
+    )
+    .unwrap();
+    let _far = state.apply(Version::new(3), Command::Prepare(far));
+    let right = state.split_off(b"m");
+    let ids = |half: &KvState| half.pending().map(Prepare::id).collect::<Vec<_>>();
+    assert_eq!(ids(&state), [TxnId::new(7)], "left");
+    assert_eq!(ids(&right), [TxnId::new(9)], "right");
+}
+
+#[test]
+fn a_state_fits_a_span_only_with_every_part_it_holds() {
+    let mut state = KvState::default();
+    let _prepared = state.apply(Version::new(1), Command::Prepare(part(&state, 7)));
+    let all = Span::new("", End::Unbounded).unwrap();
+    assert!(state.fits(&all), "every key");
+    let after = Span::new("c", End::Unbounded).unwrap();
+    assert!(!state.fits(&after), "the part reads a and writes b");
+}
+
+#[test]
 fn a_commit_applies_the_writes_held_back_once() {
     let mut state = state();
     let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
@@ -257,6 +294,8 @@ fn locks_and_decisions_survive_encoding() {
     let mut state = state();
     let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
     let _decided = state.apply(Version::new(3), decide(8, Decision::Abort));
+    let _committing = state.apply(Version::new(4), Command::Prepare(part(&state, 9)));
+    let _committed = state.apply(Version::new(5), decide(9, Decision::Commit));
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
     let decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
@@ -274,11 +313,15 @@ fn commands_of_both_phases_roundtrip() {
     let state = state();
     for command in [
         Command::Prepare(part(&state, u128::MAX)),
-        Command::Prepare(Draft::new(state.version()).into_prepare(
-            TxnId::new(1),
-            primary(""),
-            Deadline::new(u64::MAX),
-        )),
+        Command::Prepare(
+            Prepare::alone(
+                TxnId::new(1),
+                primary(""),
+                Deadline::new(u64::MAX),
+                Draft::new(state.version()).into_part(NamespaceId::DEFAULT),
+            )
+            .unwrap(),
+        ),
         decide(1, Decision::Commit),
         decide(2, Decision::Abort),
     ] {
@@ -360,7 +403,13 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
     let later = |id| {
         let mut draft = Draft::new(state.version());
         draft.put("c", "1");
-        draft.into_prepare(TxnId::new(id), primary("c"), Deadline::new(2_000))
+        Prepare::alone(
+            TxnId::new(id),
+            primary("c"),
+            Deadline::new(2_000),
+            draft.into_part(NamespaceId::DEFAULT),
+        )
+        .unwrap()
     };
     assert_eq!(
         state.apply(Version::new(11), Command::Prepare(later(9))),
@@ -412,4 +461,111 @@ fn the_primary_key_is_the_first_key_written() {
     draft.put("c", "1");
     draft.delete("b");
     assert_eq!(draft.first_write(), Some(b"b".as_slice()), "in key order");
+}
+
+#[test]
+fn a_shard_prepares_only_a_part_its_outline_names() {
+    let mut state = state();
+    let mut draft = Draft::new(state.version());
+    draft.put("b", "3");
+    let piece = draft.into_part(NamespaceId::DEFAULT);
+    let mut other = Draft::new(state.version());
+    other.put("c", "3");
+    let elsewhere = other.into_part(NamespaceId::DEFAULT).digest().unwrap();
+    let outline = Outline::of([elsewhere]).unwrap();
+    let unlisted = Prepare::new(TxnId::new(1), primary("b"), DEADLINE, outline, piece);
+    assert_eq!(
+        state.apply(Version::new(2), Command::Prepare(unlisted)),
+        Outcome::Aborted(Abort::Unlisted(TxnId::new(1))),
+        "not in the transaction"
+    );
+    assert_eq!(
+        state.apply(
+            Version::new(3),
+            Command::Kv(WriteBatch::new().put("b", "4"))
+        ),
+        Outcome::Committed(Version::new(3)),
+        "it locked nothing"
+    );
+    let mut listed = Draft::new(state.version());
+    listed.put("b", "5");
+    let listed = listed.into_part(NamespaceId::DEFAULT);
+    let both = Outline::of([elsewhere, listed.digest().unwrap()]).unwrap();
+    let listed = Prepare::new(TxnId::new(2), primary("b"), DEADLINE, both, listed);
+    assert_eq!(
+        state.apply(Version::new(4), Command::Prepare(listed)),
+        Outcome::Prepared(Version::new(4)),
+        "one part of several"
+    );
+}
+
+#[test]
+fn a_part_fits_only_a_shard_of_its_namespace() {
+    let state = state();
+    let span = Span::new("", End::Unbounded).unwrap();
+    let prepare = Command::Prepare(part(&state, 1));
+    assert!(prepare.fits(NamespaceId::DEFAULT, &span), "its namespace");
+    assert!(!prepare.fits(NamespaceId::new(1), &span), "another");
+}
+
+#[test]
+fn a_shard_shows_where_each_transaction_stands() {
+    let mut state = state();
+    let prepare = part(&state, 7);
+    let outline = prepare.outline().digest();
+    let mut noted = Vec::new();
+    let _prepared = state.apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
+        noted.push(format!("{change:?}"));
+    });
+    assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
+    let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared(outline));
+    assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
+    let _aborted = state.apply(Version::new(3), decide(5, Decision::Abort));
+    let aborted = Standing::new(
+        primary("a"),
+        DEADLINE,
+        Stage::Decided {
+            outline: None,
+            decided: Decided::Aborted,
+        },
+    );
+    let all: Vec<(TxnId, Standing)> = state.standings().collect();
+    assert_eq!(
+        all,
+        [(TxnId::new(5), aborted), (TxnId::new(7), prepared)],
+        "in id order, prepared or decided"
+    );
+    noted.clear();
+    let _committed = state.apply_noting(Version::new(4), decide(7, Decision::Commit), |change| {
+        noted.push(format!("{change:?}"));
+    });
+    assert_eq!(
+        noted,
+        ["Txn(TxnId(7))", "Key([98])"],
+        "the decision and its write"
+    );
+    let committed = Stage::Decided {
+        outline: Some(outline),
+        decided: Decided::Committed(Version::new(4)),
+    };
+    assert_eq!(
+        state
+            .standing(TxnId::new(7))
+            .map(|standing| standing.stage()),
+        Some(committed),
+        "with the outline it was prepared with"
+    );
+    let horizon = Deadline::new(DEADLINE.millis() + 1);
+    let _fenced = state.apply(Version::new(5), Command::Collect(Collect::Fence(horizon)));
+    noted.clear();
+    let _forgot = state.apply_noting(
+        Version::new(6),
+        Command::Collect(Collect::Forget(horizon)),
+        |change| {
+            noted.push(format!("{change:?}"));
+        },
+    );
+    assert_eq!(noted, ["Txn(TxnId(5))", "Txn(TxnId(7))"], "each forgotten");
+    assert_eq!(state.standing(TxnId::new(7)), None, "forgotten");
+    assert_eq!(state.standings().count(), 0, "all of them");
 }

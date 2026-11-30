@@ -20,9 +20,22 @@ use crate::version::{Retention, Unreadable, Version};
 
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+pub use self::standing::{Stage, Standing};
 
 mod footprint;
 mod locks;
+mod standing;
+
+/// What applying a command changed, as
+/// [`KvState::apply_noting`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Noted<'key> {
+    /// The versions of this key.
+    Key(&'key [u8]),
+    /// Where this transaction across shards stands.
+    Txn(TxnId),
+}
 
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
@@ -76,14 +89,15 @@ impl KvState {
 
     /// Applies `command` as [`KvState::apply`] does, telling `noted` of
     /// every key whose [`Versions`] it changes, by writing it or by
-    /// forgetting versions no read can see any more, possibly more than
-    /// once: so that a structure built over the keys, such as a Merkle
-    /// tree, can follow.
+    /// forgetting versions no read can see any more, and of every
+    /// transaction across shards whose [`Standing`] it changes, possibly
+    /// more than once: so that a structure built over the keys, such as a
+    /// Merkle tree, can follow.
     pub fn apply_noting(
         &mut self,
         version: Version,
         command: Command,
-        mut noted: impl FnMut(&[u8]),
+        mut noted: impl FnMut(Noted<'_>),
     ) -> Outcome {
         debug_assert!(version > self.version, "versions only grow");
         let writes = match command {
@@ -95,19 +109,26 @@ impl KvState {
                 Ok(()) => transaction.into_writes(),
                 Err(abort) => return Outcome::Aborted(abort),
             },
-            Command::Prepare(prepare) => return self.prepare(version, prepare),
-            Command::Decide(decide) => match self.decide(version, &decide) {
-                Ok(writes) => writes,
-                Err(outcome) => return outcome,
-            },
-            Command::Collect(step) => return self.collect(version, step),
+            Command::Prepare(prepare) => {
+                noted(Noted::Txn(prepare.id()));
+                return self.prepare(version, prepare);
+            }
+            Command::Decide(decide) => {
+                noted(Noted::Txn(decide.id()));
+                match self.decide(version, &decide) {
+                    Ok(writes) => writes,
+                    Err(outcome) => return outcome,
+                }
+            }
+            Command::Collect(step) => return self.collect(version, step, &mut noted),
         };
-        self.write(version, writes, &mut noted)
+        let mut key = |key: &[u8]| noted(Noted::Key(key));
+        self.write(version, writes, &mut key)
     }
 
     /// Prepares `prepare` at `version`, unless its transaction was decided
     /// already: then this is how. A transaction behind the fence is not
-    /// prepared.
+    /// prepared, nor a part its outline does not name.
     fn prepare(&mut self, version: Version, prepare: Prepare) -> Outcome {
         if let Some(outcome) = self.locks.told(prepare.id()) {
             return outcome;
@@ -116,6 +137,9 @@ impl KvState {
             return Outcome::Aborted(Abort::Fenced(prepare.id()));
         }
         if !self.locks.is_prepared(prepare.id()) {
+            if !prepare.is_outlined() {
+                return Outcome::Aborted(Abort::Unlisted(prepare.id()));
+            }
             if let Err(abort) = self.check(prepare.transaction()) {
                 return Outcome::Aborted(abort);
             }
@@ -152,15 +176,21 @@ impl KvState {
         }
     }
 
-    /// Takes `step` of forgetting decisions, at `version`.
-    fn collect(&mut self, version: Version, step: Collect) -> Outcome {
+    /// Takes `step` of forgetting decisions, at `version`, telling `noted`
+    /// of each decision it forgets.
+    fn collect(
+        &mut self,
+        version: Version,
+        step: Collect,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Outcome {
         match step {
             Collect::Fence(horizon) => {
                 if let Err(abort) = self.locks.fence(horizon) {
                     return Outcome::Aborted(abort);
                 }
             }
-            Collect::Forget(horizon) => self.locks.forget(horizon),
+            Collect::Forget(horizon) => self.locks.forget(horizon, |id| noted(Noted::Txn(id))),
         }
         Outcome::Committed(version)
     }
@@ -233,6 +263,19 @@ impl KvState {
     #[must_use]
     pub fn fits(&self, span: &Span) -> bool {
         self.keys.keys().all(|key| span.contains(key)) && self.locks.fits(span)
+    }
+
+    /// Where the transaction across shards `id` stands here, if this
+    /// state knows of it.
+    #[must_use]
+    pub fn standing(&self, id: TxnId) -> Option<Standing> {
+        self.locks.standing(id)
+    }
+
+    /// Where every transaction across shards this state knows of stands,
+    /// in id order.
+    pub fn standings(&self) -> impl Iterator<Item = (TxnId, Standing)> + '_ {
+        self.locks.standings()
     }
 
     /// How the transaction `id` was decided here, if it was.

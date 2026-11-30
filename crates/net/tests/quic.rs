@@ -425,7 +425,7 @@ async fn meta_calls() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_trusted_client_writes_and_reads_through_the_leader() {
-    within(client_requests()).await;
+    Box::pin(within(client_requests())).await;
 }
 
 /// Asks node `target` for `call` on the first shard, following the leader

@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use crate::across::{Deadline, Primary, TxnId};
 use crate::batch::WriteBatch;
+use crate::span::NamespaceId;
 use crate::state::KvState;
-use crate::two_phase::Prepare;
+use crate::two_phase::Part;
 use crate::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::version::Unreadable;
 use crate::version::Version;
@@ -133,20 +133,18 @@ impl Draft {
         self.writes.keys().next().map(Vec::as_slice)
     }
 
-    /// This shard's part of the transaction across shards `id`, whose
-    /// primary key is `primary` and whose coordinator means to decide it
-    /// before `deadline`, to prepare: what it read and writes here, which
-    /// may be nothing written. Its reads must be checked even then, since
-    /// the other shards read at other versions.
+    /// This shard's part of a transaction across shards, whose keys are
+    /// keys of `namespace`, to prepare: what it read and writes here,
+    /// which may be nothing written. Its reads must be checked even then,
+    /// since the other shards read at other versions.
     #[must_use]
-    pub fn into_prepare(self, id: TxnId, primary: Primary, deadline: Deadline) -> Prepare {
+    pub fn into_part(self, namespace: NamespaceId) -> Part {
         let Self {
             read_at,
             reads,
             writes,
         } = self;
-        let transaction = Transaction::new(read_at, reads, batch(writes));
-        Prepare::new(id, primary, deadline, transaction)
+        Part::new(namespace, Transaction::new(read_at, reads, batch(writes)))
     }
 
     /// The transaction to commit: one to log when it writes, otherwise one

@@ -29,7 +29,9 @@ use oleaph_history::{Checked, Dependency, Element, Fate, History, Key, Txn, chec
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
-use oleaph_storage::{Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Primary};
+use oleaph_storage::{
+    Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Part, Prepare, Primary,
+};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
@@ -238,8 +240,18 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
     };
     let id = cluster.next_txn();
     let deadline = Deadline::new(cluster.now().millis().saturating_add(5_000));
-    for (shard, draft) in parts {
-        let prepare = draft.into_prepare(id, primary_key.clone(), deadline);
+    let parts: Vec<(ShardId, Part)> = parts
+        .into_iter()
+        .map(|(shard, draft)| (shard, draft.into_part(NamespaceId::DEFAULT)))
+        .collect();
+    let outline = Outline::of(
+        parts
+            .iter()
+            .map(|(_, part)| part.digest().expect("a small part")),
+    )
+    .expect("some parts");
+    for (shard, part) in parts {
+        let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), part);
         let reply = cluster
             .call(shard, Call::Propose(Command::Prepare(prepare)))
             .await;

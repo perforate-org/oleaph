@@ -53,7 +53,8 @@ const SOME: u8 = 1;
 /// One record of the Raft log.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Record {
-    Entry(Entry),
+    /// Boxed: an entry is far larger than the other records.
+    Entry(Box<Entry>),
     TruncateAfter(Option<LogId>),
     PurgeThrough(LogId),
     Vote(Vote),
@@ -91,7 +92,7 @@ impl Record {
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let record = match reader.read::<u8>()? {
-            ENTRY => Self::Entry(entry(&mut reader)?),
+            ENTRY => Self::Entry(Box::new(entry(&mut reader)?)),
             TRUNCATE => Self::TruncateAfter(option(&mut reader)?),
             PURGE => Self::PurgeThrough(log_id(&mut reader)?),
             VOTE => Self::Vote(vote(&mut reader)?),
@@ -318,27 +319,29 @@ mod tests {
         let id = || (0_u64..4, 0_u64..4, 0_u64..1000).prop_map(|(t, n, i)| log_id(t, n, i));
         let bytes = || proptest::collection::vec(any::<u8>(), 0..8);
         prop_oneof![
-            (id(), bytes(), bytes()).prop_map(|(log_id, key, value)| Record::Entry(Entry {
-                log_id,
-                payload: EntryPayload::Normal(proposal(&key, &value)),
-            })),
-            id().prop_map(|log_id| Record::Entry(Entry {
+            (id(), bytes(), bytes()).prop_map(|(log_id, key, value)| Record::Entry(Box::new(
+                Entry {
+                    log_id,
+                    payload: EntryPayload::Normal(proposal(&key, &value)),
+                }
+            ))),
+            id().prop_map(|log_id| Record::Entry(Box::new(Entry {
                 log_id,
                 payload: EntryPayload::Blank
-            })),
+            }))),
             (id(), bytes(), any::<u64>(), any::<u64>()).prop_map(|(log_id, at, right, epoch)| {
                 let split = Split::new(at, ShardId::new(right), Epoch::new(epoch));
-                Record::Entry(Entry {
+                Record::Entry(Box::new(Entry {
                     log_id,
                     payload: EntryPayload::Normal(Proposal::split(split).unwrap()),
-                })
+                }))
             }),
             (id(), proptest::collection::btree_set(0_u64..8, 1..4)).prop_map(|(log_id, ids)| {
                 let voters: Vec<u64> = ids.into_iter().collect();
-                Record::Entry(Entry {
+                Record::Entry(Box::new(Entry {
                     log_id,
                     payload: EntryPayload::Membership(membership(&voters, &[9])),
-                })
+                }))
             }),
             proptest::option::of(id()).prop_map(Record::TruncateAfter),
             id().prop_map(Record::PurgeThrough),
@@ -354,10 +357,10 @@ mod tests {
     #[test]
     fn the_entry_overhead_is_what_an_entry_adds() {
         let proposal = proposal(b"k", b"v");
-        let entry = Record::Entry(Entry {
+        let entry = Record::Entry(Box::new(Entry {
             log_id: log_id(1, 2, 3),
             payload: EntryPayload::Normal(proposal.clone()),
-        });
+        }));
         assert_eq!(
             entry.encode().len(),
             proposal.body().payload().len() + ENTRY_OVERHEAD,

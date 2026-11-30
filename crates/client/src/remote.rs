@@ -756,7 +756,7 @@ mod tests {
 
         async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
             self.leads()?;
-            if !command.fits(left().span()) {
+            if !command.fits(left().namespace(), left().span()) {
                 return Err(oleaph_consensus::Error::Misrouted {
                     shard: Box::new(left()),
                 });

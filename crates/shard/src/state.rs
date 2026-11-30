@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, KvState, Outcome, Version};
+use oleaph_storage::{Command, KvState, Noted, Outcome, Version};
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -98,9 +98,9 @@ impl ShardState {
         &mut self,
         version: Version,
         command: Command,
-        noted: impl FnMut(&[u8]),
+        noted: impl FnMut(Noted<'_>),
     ) -> Applied {
-        if !command.fits(self.shard.span()) {
+        if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Applied::Misrouted(self.shard.clone());
         }
         Applied::Data(self.kv.apply_noting(version, command, noted))
@@ -160,8 +160,8 @@ impl ShardState {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, Outcome, Primary, Span, TxnId,
-        Version, WriteBatch,
+        Command, Deadline, Decide, Decision, Draft, End, KvState, Noted, Outcome, Prepare, Primary,
+        Span, TxnId, Version, WriteBatch,
     };
 
     use super::{Applied, ShardState, Unsplit};
@@ -181,14 +181,22 @@ mod tests {
         Ok(decoded)
     }
 
+    /// The key `change` noted.
+    fn change_key(change: Noted<'_>) -> Vec<u8> {
+        match change {
+            Noted::Key(key) => key.to_vec(),
+            other @ (Noted::Txn(_) | _) => panic!("a key: {other:?}"),
+        }
+    }
+
     #[test]
     fn applying_notes_the_keys_it_writes_and_no_others() {
         let mut state = ShardState::default();
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
         let (_halves, _right) = state.split(&split).unwrap();
         let mut noted = Vec::new();
-        let applied = state.apply_noting(Version::new(1), put("apple"), |key| {
-            noted.push(key.to_vec());
+        let applied = state.apply_noting(Version::new(1), put("apple"), |change| {
+            noted.push(change_key(change));
         });
         assert_eq!(
             applied,
@@ -197,8 +205,8 @@ mod tests {
         );
         assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
         noted.clear();
-        let misrouted = state.apply_noting(Version::new(2), put("melon"), |key| {
-            noted.push(key.to_vec());
+        let misrouted = state.apply_noting(Version::new(2), put("melon"), |change| {
+            noted.push(change_key(change));
         });
         assert!(
             matches!(misrouted, Applied::Misrouted(_)),
@@ -245,11 +253,13 @@ mod tests {
         let mut state = ShardState::default();
         let mut draft = Draft::new(state.kv().version());
         draft.put("zucchini", "v");
-        let prepare = Command::Prepare(draft.into_prepare(
+        let prepare = Prepare::alone(
             TxnId::new(1),
             Primary::new(NamespaceId::DEFAULT, "zucchini"),
             Deadline::new(0),
-        ));
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let prepare = Command::Prepare(prepare.unwrap());
         let prepared = state.apply(Version::new(1), prepare);
         assert_eq!(
             prepared,

@@ -116,7 +116,7 @@ impl Replayed {
             Record::Entry(entry) => {
                 drop(
                     self.entries
-                        .insert(entry.log_id.index, Stored { entry, lsn }),
+                        .insert(entry.log_id.index, Stored { entry: *entry, lsn }),
                 );
             }
             Record::TruncateAfter(last) => truncate_after(&mut self.entries, last.as_ref()),
@@ -157,14 +157,17 @@ impl Log {
     }
 
     fn append(&mut self, entries: Vec<Entry>) -> Result<()> {
-        let records: Vec<Record> = entries.into_iter().map(Record::Entry).collect();
+        let records: Vec<Record> = entries
+            .into_iter()
+            .map(|entry| Record::Entry(Box::new(entry)))
+            .collect();
         let first = self.write(&records)?;
         let mut lsn = first;
         for record in records {
             if let Record::Entry(entry) = record {
                 drop(
                     self.entries
-                        .insert(entry.log_id.index, Stored { entry, lsn }),
+                        .insert(entry.log_id.index, Stored { entry: *entry, lsn }),
                 );
             }
             lsn = lsn.next();

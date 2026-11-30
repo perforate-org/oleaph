@@ -9,10 +9,11 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{KvState, LoggedState, Versions, View};
+use super::{KvState, LoggedState, Noted, Versions, View};
 use crate::batch::WriteBatch;
 use crate::command::Command;
 use crate::outcome::{Abort, Outcome};
+use crate::span::NamespaceId;
 use crate::txn::{KeyRange, ReadSet, Transaction};
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
@@ -482,8 +483,10 @@ proptest! {
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).cloned()).collect();
             let mut noted = BTreeSet::new();
-            let outcome = state.apply_noting(Version::new(version), command, |key| {
-                let _new = noted.insert(key.to_vec());
+            let outcome = state.apply_noting(Version::new(version), command, |change| {
+                if let Noted::Key(key) = change {
+                    let _new = noted.insert(key.to_vec());
+                }
             });
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
             let changed: BTreeSet<Vec<u8>> = (0..5_u8)
@@ -582,11 +585,11 @@ fn commands_fit_a_span_by_every_key_they_touch() {
 
     let span = Span::new("b", End::Before(b"m".to_vec())).unwrap();
     assert!(
-        Command::Kv(WriteBatch::new().put("b", "1").delete("l")).fits(&span),
+        Command::Kv(WriteBatch::new().put("b", "1").delete("l")).fits(NamespaceId::DEFAULT, &span),
         "inside"
     );
     assert!(
-        !Command::Kv(WriteBatch::new().put("b", "1").delete("m")).fits(&span),
+        !Command::Kv(WriteBatch::new().put("b", "1").delete("m")).fits(NamespaceId::DEFAULT, &span),
         "a write outside"
     );
     let txn = |keys: &[&[u8]], ranges: Vec<KeyRange>, writes: WriteBatch| {
@@ -594,20 +597,24 @@ fn commands_fit_a_span_by_every_key_they_touch() {
     };
     let inside = || KeyRange::new(Included(b"c"), Excluded(b"m"));
     assert!(
-        txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1")).fits(&span),
+        txn(&[b"c"], vec![inside()], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a transaction inside"
     );
     assert!(
-        !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1")).fits(&span),
+        !txn(&[b"a"], vec![inside()], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a read outside"
     );
     let beyond = KeyRange::new(Included(b"c"), Unbounded);
     assert!(
-        !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1")).fits(&span),
+        !txn(&[b"c"], vec![beyond], WriteBatch::new().put("d", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a scan outside"
     );
     assert!(
-        !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1")).fits(&span),
+        !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1"))
+            .fits(NamespaceId::DEFAULT, &span),
         "a write outside"
     );
 }
