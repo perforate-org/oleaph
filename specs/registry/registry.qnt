@@ -1,0 +1,382 @@
+// -*- mode: Bluespec; -*-
+
+/// The registry the global meta shard s0 keeps, as a BFT shard (P5c): the
+/// committee of every BFT shard and which crash fault tolerant namespaces
+/// each one takes the coordinator's word for, changed only by typed
+/// mutations that every replica checks alike, each one version further.
+/// Other shards follow the registry by its versions, as s0's state
+/// certificates prove them.
+///
+/// The model is at the level of the protocol, not of the bytes:
+///
+/// - s0's consensus is `specs/bft`'s: its replicas apply the same
+///   mutations in the same order, so the registry is one sequence here.
+///   Its state certificates are `specs/attest`'s: a follower sees the
+///   registry as it stood at some version s0 reached, never one it did
+///   not.
+/// - Signatures are unforgeable. A principal is a node, which sits in
+///   committees, or an operator, which runs nodes and owns crash fault
+///   tolerant namespaces. A faulty operator and its nodes sign anything;
+///   a correct one signs only what it consented to (`consent`), and may
+///   consent to anything.
+/// - Who must sign is the side that bears the risk (D1 of the plan): a
+///   shard's committee changes with a quorum of its committee of today; a
+///   new shard is chartered with a quorum of s0's committee and of its own
+///   first one; a shard takes a namespace's word with a quorum of its
+///   committee and the namespace's operator.
+/// - A committee seats one node of each operator (`fit`).
+module registry {
+  // ------------------------------------------------------------------
+  // Parameters
+  // ------------------------------------------------------------------
+
+  /// The nodes, each run by its operator.
+  const Owner: str -> str
+  /// The operators that sign anything, with their nodes.
+  const Faulty: Set[str]
+  /// s0's first committee, as its charter names it.
+  const First: Set[str]
+  /// The crash fault tolerant namespaces, each with its operator.
+  const Namespaces: str -> str
+  /// The most shards chartered besides s0, and the highest epoch.
+  const MaxShards: int
+  const MaxEpoch: int
+
+  pure val Nodes: Set[str] = Owner.keys()
+  pure val Operators: Set[str] = Nodes.map(n => Owner.get(n))
+  pure val Principals: Set[str] = Nodes.union(Operators)
+  pure def faulty(p: str): bool =
+    Faulty.contains(p) or (Nodes.contains(p) and Faulty.contains(Owner.get(p)))
+  /// The committees a mutation may name: every nonempty set of nodes.
+  pure val Seats: Set[Set[str]] = Nodes.powerset().exclude(Set(Set()))
+
+  /// `f` and the quorum of a committee of `n`, as `committee::faults` and
+  /// `committee::quorum`.
+  pure def faults(n: int): int = (n - 1) / 3
+  pure def quorum(n: int): int = n - faults(n)
+
+  // ------------------------------------------------------------------
+  // Types
+  // ------------------------------------------------------------------
+
+  /// A change to the registry: `Charter` charters a new shard, decided
+  /// by its members from epoch 0; `Change` hands a shard on to `members`
+  /// in `epoch`; `Mix` has a shard take the coordinator's word for a
+  /// namespace.
+  type Mutation =
+    | Charter(Set[str])
+    | Change({ shard: int, epoch: int, members: Set[str] })
+    | Mix({ shard: int, namespace: str })
+
+  /// What a version of the registry says.
+  type Registry = {
+    // Each shard's committee, s0's (0) among them.
+    committees: int -> Set[str],
+    epochs: int -> int,
+    // Each shard with the namespaces it mixes with.
+    mixed: int -> Set[str],
+  }
+
+  /// A recorded mutation: what it did, and the committee whose quorum
+  /// it rested on.
+  type Record = { mutation: Mutation, shard: int, by: Set[str] }
+
+  // ------------------------------------------------------------------
+  // State
+  // ------------------------------------------------------------------
+
+  /// Every mutation recorded, by the version it made, from 1.
+  var log: int -> Record
+  /// The registry at each version, from 0.
+  var history: int -> Registry
+  /// Ghost: what each correct principal consented to.
+  var consented: Set[(str, Mutation)]
+  /// The version each other shard follows, and what it believes of the
+  /// registry there.
+  var followed: int -> int
+  var believed: int -> Registry
+
+  pure val Shards: Set[int] = 1.to(MaxShards)
+  /// The most mutations a run records: a bound for the model checker.
+  pure val Bound: int = 8
+  pure val Versions: Set[int] = 0.to(Bound)
+
+  def version: int = log.keys().size()
+  def now: Registry = history.get(version)
+
+  // ------------------------------------------------------------------
+  // The rules
+  // ------------------------------------------------------------------
+
+  /// One node of each operator.
+  pure def fit(members: Set[str]): bool =
+    members != Set() and members.map(n => Owner.get(n)).size() == members.size()
+
+  /// Whether `signers` hold a quorum of `committee`.
+  pure def quorumOf(committee: Set[str], signers: Set[str]): bool =
+    committee.intersect(signers).size() >= quorum(committee.size())
+
+  /// Whether `m` may be recorded on `r`, the registry now, signed by
+  /// `signers`: the checks of the registry's state machine.
+  pure def admits(r: Registry, m: Mutation, signers: Set[str]): bool = match m {
+    | Charter(members) =>
+      fit(members) and r.committees.keys().size() <= MaxShards
+        and quorumOf(r.committees.get(0), signers) and quorumOf(members, signers)
+    | Change(c) =>
+      r.committees.keys().contains(c.shard) and c.epoch == r.epochs.get(c.shard) + 1
+        and c.epoch <= MaxEpoch and fit(c.members)
+        and quorumOf(r.committees.get(c.shard), signers)
+    | Mix(x) =>
+      r.committees.keys().contains(x.shard) and x.shard != 0
+        and not(r.mixed.get(x.shard).contains(x.namespace))
+        and quorumOf(r.committees.get(x.shard), signers)
+        and signers.contains(Namespaces.get(x.namespace))
+  }
+
+  /// `r` with `m` made; a charter takes the next id.
+  pure def apply(r: Registry, m: Mutation): Registry = match m {
+    | Charter(members) =>
+      val id = r.committees.keys().size()
+      {
+        committees: r.committees.put(id, members),
+        epochs: r.epochs.put(id, 0),
+        mixed: r.mixed.put(id, Set()),
+      }
+    | Change(c) =>
+      { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
+    | Mix(x) =>
+      { ...r, mixed: r.mixed.setBy(x.shard, ns => ns.union(Set(x.namespace))) }
+  }
+
+  /// The shard a mutation is about, and the committee it rests on.
+  pure def about(r: Registry, m: Mutation): (int, Set[str]) = match m {
+    | Charter(members) => (r.committees.keys().size(), r.committees.get(0))
+    | Change(c) => (c.shard, r.committees.get(c.shard))
+    | Mix(x) => (x.shard, r.committees.get(x.shard))
+  }
+
+  /// The mutations a principal may consent to, or a submitter send.
+  pure val Mutations: Set[Mutation] =
+    Seats.map(s => Charter(s))
+      .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
+        Change({ shard: t._1, epoch: t._2, members: t._3 })))
+      .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
+
+  // ------------------------------------------------------------------
+  // Actions
+  // ------------------------------------------------------------------
+
+  action init = all {
+    log' = Map(),
+    history' = Map(0 -> {
+      committees: Map(0 -> First),
+      epochs: Map(0 -> 0),
+      mixed: Map(0 -> Set()),
+    }),
+    consented' = Set(),
+    followed' = Shards.mapBy(_ => 0),
+    believed' = Shards.mapBy(_ => {
+      committees: Map(0 -> First),
+      epochs: Map(0 -> 0),
+      mixed: Map(0 -> Set()),
+    }),
+  }
+
+  /// The correct principals `ps` consent to `m`.
+  action consent(ps: Set[str], m: Mutation): bool = all {
+    ps.forall(p => not(faulty(p))),
+    consented' = consented.union(ps.map(p => (p, m))),
+    log' = log, history' = history, followed' = followed, believed' = believed,
+  }
+
+  /// Someone submits `m` signed by `signers`, and s0 records it if its
+  /// state machine admits it. A correct principal's signature is there
+  /// only if it consented.
+  action record(m: Mutation, signers: Set[str]): bool = all {
+    version < Bound,
+    signers.forall(p => faulty(p) or consented.contains((p, m))),
+    admits(now, m, signers),
+    val (shard, by) = about(now, m)
+    all {
+      log' = log.put(version + 1, { mutation: m, shard: shard, by: by }),
+      history' = history.put(version + 1, apply(now, m)),
+    },
+    consented' = consented, followed' = followed, believed' = believed,
+  }
+
+  /// Shard `s` follows version `v`, which an s0 certificate proves.
+  action follow(s: int, v: int): bool = all {
+    v <= version,
+    v > followed.get(s),
+    followed' = followed.set(s, v),
+    believed' = believed.set(s, history.get(v)),
+    log' = log, history' = history, consented' = consented,
+  }
+
+  pure val Correct: Set[str] = Principals.filter(p => not(faulty(p)))
+
+  action step = any {
+    nondet ps = Correct.powerset().oneOf()
+    nondet m = Mutations.oneOf()
+    consent(ps, m),
+    // Mostly what someone consented to: anything else needs a quorum of
+    // faulty signers, which the state machine refuses.
+    nondet m = (if (consented == Set()) Mutations else consented.map(c => c._2)).oneOf()
+    nondet signers = Principals.filter(p => faulty(p) or consented.contains((p, m))).powerset().oneOf()
+    record(m, signers),
+    nondet s = Shards.oneOf()
+    nondet v = Versions.oneOf()
+    follow(s, v),
+  }
+
+  // ------------------------------------------------------------------
+  // Properties
+  // ------------------------------------------------------------------
+
+  /// Each mutation is one version: version `v` is the registry after the
+  /// first `v` records.
+  val versioned: bool = Versions.forall(v => and {
+    history.keys().contains(v) iff v <= version,
+    log.keys().contains(v) iff (1 <= v and v <= version),
+    log.keys().contains(v) implies history.get(v) == apply(history.get(v - 1), log.get(v).mutation),
+  })
+
+  pure def changes(m: Mutation): bool = match m {
+    | Change(_) => true
+    | Charter(_) => false
+    | Mix(_) => false
+  }
+
+  /// No id is handed out twice: each charter names a shard no record
+  /// named before.
+  val freshIds: bool = log.keys().forall(i => match log.get(i).mutation {
+    | Charter(_) =>
+      log.get(i).shard != 0
+        and log.keys().forall(j => j < i implies log.get(j).shard != log.get(i).shard)
+    | Change(_) => true
+    | Mix(_) => true
+  })
+
+  /// Every committee seats one node of each operator, and each shard's
+  /// epochs run on one at a time from 0.
+  val chained: bool = now.committees.keys().forall(s =>
+    fit(now.committees.get(s))
+      and now.epochs.get(s)
+        == log.keys().filter(v => log.get(v).shard == s and changes(log.get(v).mutation)).size())
+
+  /// What a record rests on: a committee with no more than `f` faulty
+  /// members had a correct member consent; a mix had its namespace's
+  /// operator consent, unless that operator is faulty.
+  val consentedTo: bool = log.keys().forall(i =>
+    val r = log.get(i)
+    val honest = r.by.filter(n => faulty(n)).size() <= faults(r.by.size())
+    and {
+      honest implies r.by.exists(n => not(faulty(n)) and consented.contains((n, r.mutation))),
+      match r.mutation {
+        | Mix(x) =>
+          val owner = Namespaces.get(x.namespace)
+          faulty(owner) or consented.contains((owner, r.mutation))
+        | Charter(_) => true
+        | Change(_) => true
+      },
+    })
+
+  /// A shard believes the registry as it stood at a version s0 reached.
+  val followers: bool = Shards.forall(s =>
+    followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
+
+  val safety: bool = versioned and freshIds and chained and consentedTo and followers
+}
+
+/// Four operators, one of them faulty, a node each in s0's first
+/// committee, and a second node of one correct operator.
+module n4f1 {
+  import registry(
+    Owner = Map("a1" -> "a", "a2" -> "a", "b1" -> "b", "c1" -> "c", "d1" -> "d"),
+    Faulty = Set("d"),
+    First = Set("a1", "b1", "c1", "d1"),
+    Namespaces = Map("logs" -> "b", "sink" -> "d"),
+    MaxShards = 1,
+    MaxEpoch = 2,
+  ).*
+
+  val ledger = Set("a1", "b1", "c1")
+  val charter = Charter(ledger)
+
+  /// s0 charters a shard once its committee and the shard's first one
+  /// consent, and a follower then sees it.
+  run charterTest =
+    init
+      .then(consent(Set("a1"), charter))
+      .then(consent(Set("b1"), charter))
+      .then(consent(Set("c1"), charter))
+      .then(record(charter, Set("a1", "b1", "c1")))
+      .then(all { assert(now.committees.get(1) == ledger), follow(1, 1) })
+      .then(all { assert(believed.get(1).committees.get(1) == ledger), assert(safety), consent(Set("a1"), charter) })
+
+  /// The faulty operator's node alone does not charter a shard.
+  run forgedCharterTest =
+    init
+      .then(record(Charter(Set("d1")), Set("d1", "d")))
+      .fail()
+
+  /// A shard changes its committee with a quorum of today's, one epoch on.
+  run changeTest =
+    val handed = Change({ shard: 1, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
+    charterTest
+      .then(consent(Set("a1"), handed))
+      .then(consent(Set("b1"), handed))
+      .then(consent(Set("c1"), handed))
+      .then(record(handed, Set("a1", "b1", "c1")))
+      .then(all { assert(now.epochs.get(1) == 1), assert(safety), follow(1, 2) })
+
+  /// Short of a quorum of today's committee, it does not.
+  run shortChangeTest =
+    val handed = Change({ shard: 1, epoch: 1, members: Set("d1") })
+    charterTest
+      .then(consent(Set("a1"), handed))
+      .then(consent(Set("b1"), handed))
+      .then(record(handed, Set("a1", "b1", "d1", "d")))
+      .fail()
+
+  /// Two seats of one operator are no committee.
+  run oneSeatEachTest =
+    val twice = Change({ shard: 0, epoch: 1, members: Set("a1", "a2", "b1", "c1") })
+    init
+      .then(consent(Set("a1"), twice))
+      .then(consent(Set("b1"), twice))
+      .then(consent(Set("c1"), twice))
+      .then(record(twice, Set("a1", "b1", "c1", "d1")))
+      .fail()
+
+  /// A mix needs the namespace's operator.
+  run mixNeedsOwnerTest =
+    val mix = Mix({ shard: 1, namespace: "logs" })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), mix))
+      .then(record(mix, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// With its operator, it is recorded.
+  run mixTest =
+    val mix = Mix({ shard: 1, namespace: "logs" })
+    charterTest
+      .then(consent(Set("a1"), mix))
+      .then(consent(Set("b1"), mix))
+      .then(consent(Set("c1"), mix))
+      .then(consent(Set("b"), mix))
+      .then(record(mix, Set("a1", "b1", "c1", "b")))
+      .then(all { assert(now.mixed.get(1) == Set("logs")), assert(safety), follow(1, 2) })
+
+  /// No epoch is skipped.
+  run skippedEpochTest =
+    val skipped = Change({ shard: 1, epoch: 2, members: ledger })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), skipped))
+      .then(record(skipped, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// No shard follows a version s0 did not reach.
+  run followAheadTest =
+    init.then(follow(1, 1)).fail()
+}
