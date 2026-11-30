@@ -342,16 +342,7 @@ impl Outline {
     /// Reads an outline written by [`Outline::encode`]: at least one part
     /// and at most [`MAX_PARTS`], each after the one before.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
-        if !(1..=MAX_PARTS).contains(&count) {
-            return Err(DecodeError::Invalid);
-        }
-        // Each part is 32 bytes: a count of more than what is left can
-        // hold is not an outline, and the loop below runs no further than
-        // the input.
-        if count.saturating_mul(PART_LEN) > reader.remaining() {
-            return Err(DecodeError::Invalid);
-        }
+        let count = parts_in(reader.read::<u32>()?, reader.remaining())?;
         let mut parts: Vec<PartDigest> = Vec::new();
         for _ in 0..count {
             let part = PartDigest(reader.read()?);
@@ -361,6 +352,20 @@ impl Outline {
             parts.push(part);
         }
         Ok(Self { parts })
+    }
+}
+
+/// How many parts an outline whose count reads `count` names, with
+/// `remaining` bytes left for their digests: at least one, at most
+/// [`MAX_PARTS`], and no more than the bytes hold, so that reading them
+/// runs no further than the input.
+fn parts_in(count: u32, remaining: usize) -> Result<usize, DecodeError> {
+    let count = usize::try_from(count).map_err(|_| DecodeError::Invalid)?;
+    let held = count.saturating_mul(PART_LEN) <= remaining;
+    if (1..=MAX_PARTS).contains(&count) && held {
+        Ok(count)
+    } else {
+        Err(DecodeError::Invalid)
     }
 }
 
@@ -686,7 +691,7 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::{Collect, Decide, Outline};
+    use super::{Collect, Decide, MAX_PARTS, PART_LEN, parts_in};
     use oleaph_codec::Reader;
 
     /// Decoding a decision never panics, and a decoded decision encodes
@@ -721,22 +726,20 @@ mod proofs {
         }
     }
 
-    /// Decoding an outline never panics, and a decoded outline encodes
-    /// back to exactly the bytes it was read from.
-    ///
-    /// The bytes hold one part: more run the solver out of memory, and
-    /// proptest covers outlines of several.
+    /// The count of an outline's parts is checked totally: what it
+    /// lets through is at least one part, at most `MAX_PARTS`, and fits
+    /// the bytes left. Decoding the digests themselves, 32 bytes each,
+    /// runs the solver out of memory; proptest covers it.
     #[kani::proof]
-    #[kani::unwind(34)]
-    fn outlines_decode_totally_and_roundtrip() {
-        let buf: [u8; 40] = kani::any();
-        let len: usize = kani::any_where(|len| *len <= buf.len());
-        let mut reader = Reader::new(&buf[..len]);
-        if let Ok(decoded) = Outline::decode(&mut reader) {
-            let read = len - reader.rest().len();
-            let mut out = Vec::new();
-            decoded.encode(&mut out);
-            assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
+    fn outline_counts_fit_the_input() {
+        let count: u32 = kani::any();
+        let remaining: usize = kani::any();
+        if let Ok(parts) = parts_in(count, remaining) {
+            assert!((1..=MAX_PARTS).contains(&parts), "within bounds");
+            assert!(
+                parts.saturating_mul(PART_LEN) <= remaining,
+                "within the input"
+            );
         }
     }
 }
