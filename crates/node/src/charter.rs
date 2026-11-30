@@ -45,7 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger, Writers};
+use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger, Unfit, Writers};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
 use oleaph_meta::{Chartered, NamespaceName};
@@ -83,9 +83,10 @@ pub enum CharterError {
     /// No line names the shard.
     #[error("no `shard <id>` line")]
     NoShard,
-    /// No line names a member.
-    #[error("no `member` line")]
-    NoMembers,
+    /// The members make no committee: no line names one, or two vote
+    /// with the same key.
+    #[error("the members make no committee: {0}")]
+    Committee(#[from] Unfit),
     /// The node's secret derives other keys than the charter lists for it.
     #[error("the charter lists other keys for {0} than its secret derives")]
     OtherKeys(NodeId),
@@ -214,10 +215,9 @@ impl Seats {
         Ok(())
     }
 
-    /// The committee of the members, and where each is; `None` when no
-    /// line named one.
-    pub(crate) fn finish(self) -> Option<(Committee, BTreeMap<NodeId, Peer>)> {
-        Some((Committee::new(self.voters)?, self.peers))
+    /// The committee of the members, and where each is.
+    pub(crate) fn finish(self) -> Result<(Committee, BTreeMap<NodeId, Peer>), Unfit> {
+        Ok((Committee::new(self.voters)?, self.peers))
     }
 }
 
@@ -267,7 +267,7 @@ impl Draft {
     /// The charter the lines make.
     fn finish(self) -> Result<Charter, CharterError> {
         let shard = self.shard.ok_or(CharterError::NoShard)?;
-        let (committee, peers) = self.seats.finish().ok_or(CharterError::NoMembers)?;
+        let (committee, peers) = self.seats.finish()?;
         let writers = if self.writers.is_empty() {
             Writers::Anyone
         } else {
@@ -416,7 +416,7 @@ mod tests {
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Problem};
+    use super::{Charter, CharterError, Form, Problem, Unfit};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -614,7 +614,25 @@ mod tests {
                 line(2, Problem::SameWriter("2vxsx-fae".parse().unwrap())),
             ),
             (member(1, "a"), Err(CharterError::NoShard)),
-            ("shard 1".to_owned(), Err(CharterError::NoMembers)),
+            (
+                "shard 1".to_owned(),
+                Err(CharterError::Committee(Unfit::Empty)),
+            ),
+            (
+                format!(
+                    "shard 1\n{}\n{}",
+                    member(1, "a"),
+                    member(1, "b").replacen(
+                        "member 1 127.0.0.1:7001",
+                        "member 2 127.0.0.1:7002",
+                        1
+                    )
+                ),
+                Err(CharterError::Committee(Unfit::SharedKey(
+                    NodeId::new(1),
+                    NodeId::new(2),
+                ))),
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(Charter::parse(&text), expected, "{text}");

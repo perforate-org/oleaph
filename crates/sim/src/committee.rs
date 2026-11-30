@@ -127,7 +127,7 @@ impl Committee {
             .iter()
             .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
             .collect();
-        let committee = oleaph_bft::Committee::new(keys).ok_or(SimError::Uncharted)?;
+        let committee = oleaph_bft::Committee::new(keys).map_err(|_unfit| SimError::Uncharted)?;
         let domain = Domain::of(SHARD, &committee);
         let root = tempfile::tempdir()?;
         let network = Network::new(seed, Faults::default());

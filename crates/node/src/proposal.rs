@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection};
+use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Unfit};
 use oleaph_crypto::Signature;
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
@@ -61,9 +61,10 @@ pub enum ProposalError {
     /// No line names the epoch.
     #[error("no `epoch <n>` line")]
     NoEpoch,
-    /// No line names a member.
-    #[error("no `member` line")]
-    NoMembers,
+    /// The members make no committee: no line names one, or two vote
+    /// with the same key.
+    #[error("the members make no committee: {0}")]
+    Committee(#[from] Unfit),
 }
 
 /// The lines of a proposal read so far.
@@ -104,9 +105,10 @@ impl Draft {
     fn finish(self) -> Result<Proposal, ProposalError> {
         let shard = self.shard.ok_or(ProposalError::NoShard)?;
         let epoch = self.epoch.ok_or(ProposalError::NoEpoch)?;
-        let (committee, peers) = self.seats.finish().ok_or(ProposalError::NoMembers)?;
+        let (committee, peers) = self.seats.finish()?;
         // The seats name every member's peer, and no one else's.
-        let change = Change::new(epoch, committee, peers).ok_or(ProposalError::NoMembers)?;
+        let change =
+            Change::new(epoch, committee, peers).ok_or(ProposalError::Committee(Unfit::Empty))?;
         Ok(Proposal {
             shard,
             change,
@@ -175,7 +177,7 @@ fn line(endorsement: &Endorsement) -> String {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{ChangeCertificate, Endorsement, Epoch};
+    use oleaph_bft::{ChangeCertificate, Endorsement, Epoch, Unfit};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::NodeId;
     use oleaph_shard::ShardId;
@@ -264,7 +266,10 @@ mod tests {
                 format!("shard 1\n{}", member(1, "a")),
                 Err(ProposalError::NoEpoch),
             ),
-            ("shard 1\nepoch 1".to_owned(), Err(ProposalError::NoMembers)),
+            (
+                "shard 1\nepoch 1".to_owned(),
+                Err(ProposalError::Committee(Unfit::Empty)),
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(Proposal::parse(&text), expected, "{text}");
