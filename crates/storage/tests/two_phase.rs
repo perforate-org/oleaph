@@ -513,12 +513,13 @@ fn a_shard_shows_where_each_transaction_stands() {
     let mut state = state();
     let prepare = part(&state, 7);
     let outline = prepare.outline().digest();
+    let part = prepare.part().digest().unwrap();
     let mut noted = Vec::new();
     let _prepared = state.apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
         noted.push(format!("{change:?}"));
     });
     assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
-    let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared(outline));
+    let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared { outline, part });
     assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
     let _aborted = state.apply(Version::new(3), decide(5, Decision::Abort));
     let aborted = Standing::new(

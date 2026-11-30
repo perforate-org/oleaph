@@ -43,12 +43,14 @@ use crate::vote::BlockId;
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
+pub use self::grounds::{Grounding, Grounds, Peers, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 use self::states::Snapshot;
 
 mod catchup;
 mod certified;
+mod grounds;
 mod journal;
 mod ledger;
 mod receipts;
@@ -699,7 +701,8 @@ impl<H: Host> Replica<H> {
             | Settled::Untimely
             | Settled::Repeated(_)
             | Settled::Forged(_)
-            | Settled::Forbidden(_)) => Err(Error::Failed(
+            | Settled::Forbidden(_)
+            | Settled::Ungrounded(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
         }
@@ -723,6 +726,17 @@ impl<H: Host> Replica<H> {
     /// it waited.
     pub async fn offer(&self, signed: SignedIngress) -> Result<Settled> {
         self.submit(Order::Command(signed)).await
+    }
+
+    /// Offers `signed`, a decision on a transaction across shards, with
+    /// `grounds`, the bytes of the [`Grounds`] it needs, as
+    /// [`Replica::offer`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn offer_grounded(&self, signed: SignedIngress, grounds: Vec<u8>) -> Result<Settled> {
+        self.submit(Order::Grounded(signed, grounds)).await
     }
 
     /// Submits `order` and waits until a decided block applied it.
@@ -824,7 +838,8 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Change(_)
             | Settled::Refused(_)
             | Settled::Forged(_)
-            | Settled::Forbidden(_)) => Err(Error::Failed(
+            | Settled::Forbidden(_)
+            | Settled::Ungrounded(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
         }

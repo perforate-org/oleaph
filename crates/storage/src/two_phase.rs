@@ -147,11 +147,12 @@ impl Prepare {
         self.primary.is_from(at)
     }
 
-    /// Whether the outline names this shard's part.
-    pub(crate) fn is_outlined(&self) -> bool {
+    /// The digest of this shard's part, if the outline names it.
+    pub(crate) fn listed(&self) -> Option<PartDigest> {
         self.part
             .digest()
-            .is_ok_and(|digest| self.outline.names(digest))
+            .ok()
+            .filter(|digest| self.outline.names(*digest))
     }
 
     /// Whether this shard's part is in `span` of `namespace`. The primary
@@ -265,6 +266,12 @@ impl Part {
 pub struct PartDigest([u8; 32]);
 
 impl PartDigest {
+    /// The digest whose bytes are `bytes`.
+    #[must_use]
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// The 32 bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {

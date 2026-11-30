@@ -7,7 +7,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 | 仕様 | 対象 |
 | --- | --- |
-| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`) |
+| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/bft` の `grounds`) |
 | `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 
@@ -27,25 +27,39 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ならない。
 - 1 シャードで読むだけのトランザクション(`Local`)はログに書かず、`confirm`
   (`KvState::confirm`)でコミットする。
+- 部分はそのシャードで表すので、outline(`Outline`)はシャードの集合。信用できない
+  調整役(`Untrusted`)は、部分を任意の outline で準備させ(`prepareLying`)、任意の
+  シャードに任意の決定を伝えられる(`tellLying`)。BFT シャード(`Bft`)は、自分が準備した
+  部分を、根拠があるときだけ決める(`grounded`、`grounds::check`)。根拠は、あるシャードが
+  ある時点で持っていた立場(`proved`)の証明で、いったん作られた証明は古くても真のまま。
 
 ### txn: 保証すること(`safety`、不変条件)
 
 - `serializable`: コミットしたトランザクションは、すべてのシャードで、コミット点の順に
   並べた直列実行と同じ値を読んだ。
 - `atomic`: あるシャードがコミットしたトランザクションを、別のシャードがアボートしない。
-- `primaryDecides`: シャードがコミットするのはプライマリがコミットしたものだけ。
-  クライアントがコミットを聞くのもプライマリがコミットした後だけ。
+  例外は、信用できない調整役が二つの部分を別の outline で準備させたときだけ(別の
+  トランザクションの部分になる)。
+- `primaryDecides`: シャードがコミットするのはプライマリが同じ outline でコミットした
+  ものだけ。クライアントがコミットを聞くのもプライマリがコミットした後だけ。
+- `whole`: プライマリがコミットしたとき、その outline のどの部分も同じ outline で準備済みか
+  コミット済み(抜けも、アボートもない)。
 
 ### txn: 保証しないこと
 
 - **活性**: ロックがいつか解決されることは検査していない。
-- **有限の範囲だけ**: シャード 2 つ、キー 3 つ、トランザクション 5 つ(書くもの 4 つ、
-  読むだけのもの 1 つ)で、読み書きするキーは固定。`quint run` はランダムな実行
+- **実装の既定**: 台帳が根拠を求めるのは `Grounding::Proven` のときだけで、既定の
+  `Grounding::OnWord` では CFT シャードと同じく調整役を信じる。調整役が根拠を集めるまでと、
+  CFT と BFT の混在トランザクションの扱いが決まるまでの間。
+- **有限の範囲だけ**: `two` はシャード 2 つ、キー 3 つ、トランザクション 5 つ(書くもの
+  4 つ、読むだけのもの 1 つ)、`byzantine` は BFT シャード 2 つ、キー 2 つ、
+  トランザクション 3 つ(うち 1 つの調整役が嘘をつく)で、読み書きするキーは固定。`quint run` はランダムな実行
   (既定 3000 本 × 40 ステップ)を見るだけ、`quint verify` は 3 ステップまでの全実行を
   見るだけ。
 - 落とした情報: 期限と時計、決定記録の回収(`Collect` の柵)、分割、範囲読み、
   名前空間をまたぐトランザクション(`Mixed`)、ネットワーク上での重複・遅延した
-  `Prepare`(調整役の手順としては一度ずつ)。実装との照合(トレースの再生)はまだない。
+  `Prepare`(調整役の手順としては一度ずつ)、証明の暗号(証明は偽造できないものとして
+  `proved` の要素だけを根拠にする)。実装との照合(トレースの再生)はまだない。
 
 ### txn: 前提が空虚でないこと(到達性のシナリオ、`quint test`)
 
@@ -58,6 +72,14 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `two::resolvedAfterCommitTest` | コミット点の後に残ったロックは、解決するとコミットになる |
 | `two::resolvedBeforeCommitTest` | コミット点の前に残ったロックは、解決するとプライマリでアボートされ、戻った調整役もそれを知る |
 | `two::noCommitBeforeEveryPrepareTest` | 全シャードが準備するまでプライマリはコミットしない |
+| `byzantine::groundedCommitTest` | 正直な実行は根拠をそろえて両方のシャードでコミットする |
+| `byzantine::noCommitBeforeEveryPartTest` | 他の部分の準備が示されるまで、嘘をつく調整役でもプライマリにコミットさせられない |
+| `byzantine::noCommitBeforeThePrimaryTest` | プライマリより先に他のシャードをコミットさせられない |
+| `byzantine::noAbortAfterTheCommitTest` | プライマリのコミット後に他のシャードをアボートさせられない |
+| `byzantine::unlistedPartTest` | outline に載っていない部分は何もロックしない |
+| `byzantine::anotherOutlineTest` | B の部分を outline から外して A だけをコミットさせると、全体の outline で準備した B の部分はアボートする |
+| `byzantine::noCommitOnAnotherOutlineTest` | 別の outline で準備した部分は準備済みの根拠にならない |
+| `byzantine::notCommittedWithAnotherOutlineTest` | 別の outline でのコミットを根拠に、B をコミットさせられない |
 
 ### txn: 感度分析
 
@@ -68,6 +90,11 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | prepare ignores locks | 準備で他のロックを見ない |
 | resolve ignores the primary | 解決がプライマリの決定によらずアボートする |
 | commits before every prepare | 全シャードの準備を待たずにコミットする |
+| the primary commits on no grounds | プライマリが他の部分の準備の証明なしにコミットする |
+| another shard decides on no grounds | プライマリ以外がプライマリの決定の証明なしに決める |
+| prepares a part its outline leaves out | outline に載っていない部分を準備する |
+| follows a commit of another outline | 別の outline でのプライマリのコミットに従ってコミットする |
+| counts a part prepared with another outline | 別の outline で準備した部分を準備済みに数える |
 
 1 つ目の変種は、このモデルのランダムシミュレーションでも数十本で反例が出る。調整役が
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、

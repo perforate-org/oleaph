@@ -7,12 +7,13 @@ use oleaph_codec::DecodeError;
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardState};
-use oleaph_storage::{Encoded, KvState, Noted, TxnId, Version};
+use oleaph_storage::{Command, Encoded, KvState, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
 use super::certified::{Claim, Proof, StateTree, Summary};
+use super::grounds::{Grounding, Grounds, Ungrounded};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
 use crate::block::{Block, Order};
@@ -57,6 +58,10 @@ pub enum Settled {
     /// A command from a sender that may not write to the shard: it
     /// changes nothing.
     Forbidden(Principal),
+    /// A decision on a transaction across shards without the grounds it
+    /// needs, for the reason given: it changes nothing, and leaves no
+    /// receipt, so that it may come again with its grounds.
+    Ungrounded(Ungrounded),
 }
 
 /// Who may write to a shard: the principals whose signed ingress apply.
@@ -118,6 +123,7 @@ pub struct Ledger {
     interval: Interval,
     writers: Writers,
     trust: Trust,
+    grounding: Grounding,
 }
 
 impl Ledger {
@@ -134,6 +140,7 @@ impl Ledger {
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
+            grounding: Grounding::OnWord,
         }
     }
 
@@ -150,6 +157,14 @@ impl Ledger {
     #[must_use]
     pub fn trust(self, trust: Trust) -> Self {
         Self { trust, ..self }
+    }
+
+    /// The same ledger, which decides a transaction across shards on
+    /// `grounding`. Every replica of the shard must take the same, before
+    /// it replays.
+    #[must_use]
+    pub fn grounding(self, grounding: Grounding) -> Self {
+        Self { grounding, ..self }
     }
 
     /// The same ledger, with a checkpoint every `interval` blocks.
@@ -343,8 +358,12 @@ impl Ledger {
     /// What becomes of `command`, in a block made at `time`. A change it
     /// takes as made: only the core knows whether the committee made it.
     fn settle(&mut self, command: &[u8], time: Time) -> Settled {
-        let signed = match Order::decode(command) {
-            Ok(Order::Command(signed)) => signed,
+        let (signed, grounds) = match Order::decode(command) {
+            Ok(Order::Command(signed)) => (signed, Grounds::default()),
+            // Grounds that do not decode ground nothing.
+            Ok(Order::Grounded(signed, grounds)) => {
+                (signed, Grounds::decode(&grounds).unwrap_or_default())
+            }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Err(_) => return Settled::Garbled,
         };
@@ -366,6 +385,15 @@ impl Ledger {
             self.keep(id, expiry, Receipt::Unapplied);
             return Settled::Garbled;
         };
+        if let Command::Decide(decide) = encoded.command() {
+            let prepared = self.state.kv().prepared(decide.id());
+            let checked = self
+                .grounding
+                .check(self.state.shard(), prepared, decide, &grounds);
+            if let Err(ungrounded) = checked {
+                return Settled::Ungrounded(ungrounded);
+            }
+        }
         let Some(next) = self.state.kv().version().get().checked_add(1) else {
             return Settled::Exhausted;
         };

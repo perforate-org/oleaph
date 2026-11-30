@@ -122,10 +122,12 @@ impl Block {
     }
 }
 
-/// What one command of a block asks: a command for the shard, or the
-/// change of committee that ends the epoch.
+/// What one command of a block asks: a command for the shard, alone or
+/// with the grounds for it, or the change of committee that ends the
+/// epoch.
 ///
-/// It encodes as a tag byte, then the [`SignedIngress`], or the change
+/// It encodes as a tag byte, then the [`SignedIngress`]; the grounds,
+/// `u32` length prefixed, and the signed ingress; or the change
 /// certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -136,10 +138,16 @@ pub enum Order {
     /// A committee change, which ends the epoch at the block that holds
     /// it once the committee admits it.
     Change(ChangeCertificate),
+    /// A command for the shard, with the bytes of the
+    /// [`Grounds`](crate::Grounds) its decision needs: proofs from other
+    /// shards, which anyone may attach, so the client's signature does
+    /// not cover them. The ledger reads them as it applies the command.
+    Grounded(SignedIngress, Vec<u8>),
 }
 
 const COMMAND: u8 = 0;
 const CHANGE: u8 = 1;
+const GROUNDED: u8 = 2;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -158,6 +166,16 @@ impl Order {
                 let _written = certificate.encode(&mut out);
                 out
             }
+            Self::Grounded(ingress, grounds) => {
+                let mut out = vec![GROUNDED];
+                // Grounds longer than a `u32` counts, which no block
+                // holds, would not decode.
+                let len = u32::try_from(grounds.len()).unwrap_or(u32::MAX);
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(grounds);
+                ingress.encode(&mut out);
+                out
+            }
         }
     }
 
@@ -174,6 +192,10 @@ impl Order {
                 let certificate = ChangeCertificate::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Change(certificate))
+            }
+            GROUNDED => {
+                let grounds = reader.bytes()?.to_vec();
+                Ok(Self::Grounded(SignedIngress::decode(&mut reader)?, grounds))
             }
             other => Err(DecodeError::Tag(other)),
         }
@@ -871,6 +893,18 @@ mod orders {
         ) {
             let ingress = fixture::ingress(expiry, nonce, bytes);
             let order = Order::Command(SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress));
+            prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+        }
+
+        #[test]
+        fn grounded_commands_round_trip(
+            nonce in any::<u8>(),
+            bytes in proptest::collection::vec(any::<u8>(), 0..64),
+            grounds in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let ingress = fixture::ingress(1, nonce, bytes);
+            let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
+            let order = Order::Grounded(signed, grounds);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 
