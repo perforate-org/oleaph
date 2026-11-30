@@ -419,7 +419,9 @@ specs/check.sh
 ```
 
 `specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外(CI の `quint` ジョブ)、
-`verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`、約 30 分。`specs/` を変えたときと夜間だけ走る)、省略すると両方。仕様ごとのディレクトリの
+`verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
+深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる。bft の深さ 3 は約 30 分)、
+省略すると両方。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
 インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
