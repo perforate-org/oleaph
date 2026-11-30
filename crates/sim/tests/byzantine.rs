@@ -173,7 +173,9 @@ async fn cut_off(committee: &Committee, member: Option<NodeId>) {
     committee.heal();
 }
 
-fn run(seed: u64) -> Checked {
+/// A seed's checked history, and how many duplicated messages arrived in
+/// its run.
+fn run(seed: u64) -> (Checked, u64) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut cluster = Cluster::start(seed, 4, Faults::default()).await.unwrap();
@@ -222,9 +224,6 @@ fn run(seed: u64) -> Checked {
             }
         }
         assert_eq!(last, Some(Fate::Committed), "seed {seed}: the last read");
-        // Clients' requests and members' messages arrived twice now and
-        // then: a copy applied as a new write would show in the history.
-        assert!(committee.echoes() > 1, "seed {seed}: duplicates arrived");
         assert_eq!(
             committee.forged().await,
             [],
@@ -235,15 +234,22 @@ fn run(seed: u64) -> Checked {
             lie == Lie::Impersonation,
             "seed {seed}: only an impersonator forges writes"
         );
-        check(&history).unwrap_or_else(|violations| panic!("seed {seed} ({lie:?}): {violations}"))
+        let checked = check(&history)
+            .unwrap_or_else(|violations| panic!("seed {seed} ({lie:?}): {violations}"));
+        (checked, committee.echoes())
     })
 }
 
 #[test]
 fn a_lying_member_cannot_break_serializability() {
     let seeds = seeds();
-    let checked: Vec<Checked> = each_seed(&seeds, run).expect("every seed's run");
-    for (seed, run) in seeds.iter().zip(&checked) {
+    let runs: Vec<(Checked, u64)> = each_seed(&seeds, run).expect("every seed's run");
+    // Clients' requests and members' messages arrived twice now and then:
+    // a copy applied as a new write would show in the history. A short run
+    // may see none, so the count is over every seed.
+    let echoes: u64 = runs.iter().map(|(_, echoes)| echoes).sum();
+    assert!(echoes > 0, "duplicates arrived");
+    for (seed, (run, _)) in seeds.iter().zip(&runs) {
         assert!(
             run.committed() > 1,
             "seed {seed}: transactions commit: {run:?}"
