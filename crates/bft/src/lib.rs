@@ -67,7 +67,7 @@ pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
     Succession,
 };
-pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
+pub use committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit, Vouchers};
 pub use core::{
     Act, Config, Core, DRIFT, Effects, Event, LAG, Recovered, Safety, Schedule, Step, TURNS, Timer,
     To,

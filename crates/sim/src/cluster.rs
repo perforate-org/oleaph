@@ -21,6 +21,7 @@ use oleaph_raft::{
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{Deadline, KvOp, KvState, TxnId, WriteBatch};
+use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
@@ -253,9 +254,9 @@ impl Cluster {
     /// Stops `id`: it answers nothing until it is restarted, and comes back
     /// from its directory.
     ///
-    /// Writes that reached the file system but were not synced survive, so
-    /// this does not test lost page caches; the WAL's recovery tests cover
-    /// torn and damaged tails.
+    /// Writes that reached the file system but were not synced survive:
+    /// [`Cluster::lose_power`] throws those away. The WAL's recovery tests
+    /// cover torn and damaged tails.
     ///
     /// # Errors
     ///
@@ -268,6 +269,20 @@ impl Cluster {
                 .await
                 .map_err(|source| SimError::Replica { node: id, source })?;
         }
+        Ok(())
+    }
+
+    /// Cuts `id`'s power: it stops as [`Cluster::crash`] stops it, and
+    /// its directory then loses what was not durable yet, as after a
+    /// power loss: writes not synced, and files created, renamed or
+    /// removed in a directory not synced since.
+    ///
+    /// # Errors
+    ///
+    /// When the node fails to stop, or its files cannot be put back.
+    pub async fn lose_power(&mut self, id: NodeId) -> Result<(), SimError> {
+        self.crash(id).await?;
+        power_loss::lose(&self.dir(id))?;
         Ok(())
     }
 
@@ -285,6 +300,7 @@ impl Cluster {
             return Ok(());
         }
         let endpoint = Endpoint::new(id, self.network.clone());
+        power_loss::watch(&self.dir(id))?;
         let store = Store::open(member, &self.dir(id), Arc::clone(&self.config), endpoint)
             .await
             .map_err(|source| SimError::Replica { node: id, source })?;
@@ -688,6 +704,12 @@ impl Cluster {
     #[must_use]
     pub fn chunks_kept(&self) -> u64 {
         self.network.chunks_kept()
+    }
+
+    /// How many duplicated requests reached a replica.
+    #[must_use]
+    pub fn echoes(&self) -> u64 {
+        self.network.echoes()
     }
 
     /// Where each replica of the first shard that is up stands.

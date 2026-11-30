@@ -30,9 +30,11 @@ if runs run; then
     "commits before every prepare|s/c\.prepared == shardsOf\(t\)/c.prepared.size() > 0/"
     "the primary commits on no grounds|s/else if \(s == p\) d == Abort or o\.forall/else if (s == p) true or o.forall/"
     "another shard decides on no grounds|s/else proved\.exists\(h => h\.shard == p and h\.txn == t and decides\(h, o\) == d\)/else true/"
-    "prepares a part its outline leaves out|s/ or not\(o\.contains\(s\)\) or conflict/ or conflict/"
+    "prepares a part its outline leaves out|s/else if \(not\(o\.contains\(s\)\) or conflict/else if (conflict/"
     "follows a commit of another outline|s/if \(h\.decided == Commit and h\.outline == o\) Commit/if (h.decided == Commit) Commit/"
     "counts a part prepared with another outline|s/h\.locked and h\.outline == o\)\)/h.locked))/"
+    "a late prepare locks after the decision|s/if \(held\.decided\.get\(t\) != Undecided\)/if (false)/"
+    "a duplicate prepare is taken for a new one|s/else if \(held\.locks\.contains\(t\)\)/else if (false)/"
   )
   check_mutants "$spec" two byzantine
 

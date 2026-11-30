@@ -9,7 +9,7 @@
 //! listens and the key it proves itself with, so that every node learns
 //! whom to reach, and whom to trust, from what the committee decided.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -122,12 +122,27 @@ impl Vouchers {
     ///
     /// # Errors
     ///
-    /// When the bytes end early, or name no member, or a member twice.
+    /// When the bytes end early, or name no member, a member twice, or
+    /// one key for two members.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let domain = Domain::new(reader.read()?);
         let committee = Committee::decode(reader)?;
         Ok(Self { committee, domain })
     }
+}
+
+/// Why members make no [`Committee`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unfit {
+    /// There are no members.
+    #[error("a committee needs a member")]
+    Empty,
+    /// Two members vote with the same key, so whoever holds it casts two
+    /// votes: counting them as two replicas would let one fault count
+    /// as two.
+    #[error("{0} and {1} vote with the same key")]
+    SharedKey(NodeId, NodeId),
 }
 
 /// The replicas that decide a shard, each with the public key it signs
@@ -136,17 +151,32 @@ impl Vouchers {
 /// Of `n` replicas, up to `f = (n - 1) / 3` may be faulty in any way, and
 /// a quorum is `n - f`: any two quorums share at least `f + 1` replicas,
 /// so at least one honest replica, which never votes for two blocks in a
-/// view.
+/// view. That counts keys, not seats, so no two members share a key.
+/// Whether two keys belong to one operator a committee cannot see: the
+/// charter and proposal files name an operator per member and refuse a
+/// second member of the same one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committee {
     members: BTreeMap<NodeId, VerifyingKey>,
 }
 
 impl Committee {
-    /// The committee of `members`, or `None` when there are none.
-    #[must_use]
-    pub fn new(members: BTreeMap<NodeId, VerifyingKey>) -> Option<Self> {
-        (!members.is_empty()).then_some(Self { members })
+    /// The committee of `members`.
+    ///
+    /// # Errors
+    ///
+    /// When there are none, or two share a key.
+    pub fn new(members: BTreeMap<NodeId, VerifyingKey>) -> Result<Self, Unfit> {
+        if members.is_empty() {
+            return Err(Unfit::Empty);
+        }
+        let mut holders = HashMap::with_capacity(members.len());
+        for (node, key) in &members {
+            if let Some(first) = holders.insert(key, *node) {
+                return Err(Unfit::SharedKey(first, *node));
+            }
+        }
+        Ok(Self { members })
     }
 
     /// How many replicas decide.
@@ -219,7 +249,7 @@ impl Committee {
             let key = read_key(reader)?;
             drop(members.insert(node, key));
         }
-        Self::new(members).ok_or(DecodeError::Invalid)
+        Self::new(members).map_err(|_unfit| DecodeError::Invalid)
     }
 
     /// The leader of `view`, drawn from the members by a hash of the
@@ -503,7 +533,7 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-    use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, faults, quorum};
+    use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit, faults, quorum};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, View};
@@ -566,7 +596,7 @@ mod tests {
         assert!(four.key(NodeId::new(20)).is_some(), "a member");
         assert!(four.key(NodeId::new(25)).is_none(), "a stranger");
         assert_eq!(four.members().count(), 4, "members");
-        assert!(Committee::new(BTreeMap::new()).is_none(), "nobody");
+        assert_eq!(Committee::new(BTreeMap::new()), Err(Unfit::Empty), "nobody");
     }
 
     #[test]
@@ -650,6 +680,36 @@ mod tests {
             Committee::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
             "a member twice"
+        );
+        let mut shared = Vec::new();
+        put_count(&mut shared, 2).unwrap();
+        for node in 1..=2 {
+            put_node(&mut shared, NodeId::new(node)).unwrap();
+            shared.push(key(1).verifying_key().algorithm().id());
+            put_bytes(&mut shared, key(1).verifying_key().as_bytes()).unwrap();
+        }
+        assert_eq!(
+            Committee::decode(&mut Reader::new(&shared)),
+            Err(DecodeError::Invalid),
+            "two members, one key"
+        );
+    }
+
+    #[test]
+    fn one_key_counts_as_one_replica_only() {
+        let members = |keys: &[(u64, u64)]| -> BTreeMap<NodeId, _> {
+            keys.iter()
+                .map(|(node, seed)| (NodeId::new(*node), key(*seed).verifying_key()))
+                .collect()
+        };
+        assert_eq!(
+            Committee::new(members(&[(1, 1), (2, 2), (3, 1), (4, 4)])),
+            Err(Unfit::SharedKey(NodeId::new(1), NodeId::new(3))),
+            "the first holder and the second"
+        );
+        assert!(
+            Committee::new(members(&[(1, 1), (2, 2), (3, 3), (4, 4)])).is_ok(),
+            "four keys"
         );
     }
 

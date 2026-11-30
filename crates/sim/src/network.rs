@@ -1,5 +1,10 @@
-//! A simulated network between replicas: messages are delayed, lost, or
-//! stopped by partitions, all decided by one seeded [`Rng`].
+//! A simulated network between replicas: messages are delayed, lost,
+//! duplicated, or stopped by partitions, all decided by one seeded
+//! [`Rng`].
+//!
+//! A duplicate is the same bytes delivered once more, later than any
+//! message sent with it: a retransmission or a stale packet that a
+//! protocol must not take for a new request.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -28,6 +33,9 @@ pub struct Faults {
     pub max_delay: Duration,
     /// Messages lost per thousand, each way.
     pub loss_per_mille: u64,
+    /// Requests delivered a second time per thousand, between one and
+    /// eight longest delays after the first; the second reply is lost.
+    pub duplicate_per_mille: u64,
 }
 
 impl Default for Faults {
@@ -36,6 +44,7 @@ impl Default for Faults {
             min_delay: Duration::from_millis(1),
             max_delay: Duration::from_millis(20),
             loss_per_mille: 20,
+            duplicate_per_mille: 10,
         }
     }
 }
@@ -50,6 +59,9 @@ pub struct Network {
 #[derive(Debug)]
 struct Shared {
     rng: Rng,
+    /// Draws duplicates apart from `rng`, so that turning them off or on
+    /// leaves every other fault of a seed as it was.
+    echo_rng: Rng,
     faults: Faults,
     /// The replicas that are up, by id.
     inboxes: BTreeMap<NodeId, Inbox<Sim, Endpoint>>,
@@ -60,6 +72,8 @@ struct Shared {
     /// How many snapshot chunks were kept before the last of their
     /// snapshot: how many transfers took more than one request.
     chunks_kept: u64,
+    /// How many duplicates reached their target.
+    echoes: u64,
 }
 
 /// A message that did not decode on the other side of a [`Wire`]. The
@@ -94,11 +108,13 @@ impl Network {
         Self {
             shared: Arc::new(Mutex::new(Shared {
                 rng: Rng::new(seed),
+                echo_rng: Rng::new(seed ^ ECHO_SEED),
                 faults,
                 inboxes: BTreeMap::new(),
                 cut: BTreeSet::new(),
                 garbled: None,
                 chunks_kept: 0,
+                echoes: 0,
             })),
         }
     }
@@ -138,6 +154,46 @@ impl Network {
     #[must_use]
     pub fn chunks_kept(&self) -> u64 {
         self.shared.lock().chunks_kept
+    }
+
+    /// How many duplicates reached their target: a test that relies on
+    /// them checks that some did.
+    #[must_use]
+    pub fn echoes(&self) -> u64 {
+        self.shared.lock().echoes
+    }
+
+    /// Maybe delivers a message from `from` to `to` once more: draws
+    /// whether it is duplicated, and if so runs `deliver` later than any
+    /// message sent with it, unless the link is cut by then.
+    pub(crate) fn echo<F, Fut>(&self, from: NodeId, to: NodeId, deliver: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let lag = {
+            let mut shared = self.shared.lock();
+            let faults = shared.faults;
+            if !shared.echo_rng.chance(faults.duplicate_per_mille) {
+                return;
+            }
+            let longest = nanos(faults.max_delay);
+            shared
+                .echo_rng
+                .between(longest, longest.saturating_mul(ECHO_LAG))
+        };
+        let network = self.clone();
+        drop(SimRuntime::spawn(async move {
+            SimRuntime::sleep(Duration::from_nanos(lag)).await;
+            if network.is_cut(from, to) {
+                return;
+            }
+            {
+                let mut shared = network.shared.lock();
+                shared.echoes = shared.echoes.saturating_add(1);
+            }
+            deliver().await;
+        }));
     }
 
     /// Counts `response` if it keeps a snapshot chunk, and passes it on.
@@ -266,6 +322,14 @@ impl Connection<Sim> for Wire {
     ) -> Result<Response<Sim>, Failure> {
         let bytes = message.encode().map_err(Failure::Unreachable)?;
         let (from, to, network) = (self.from, self.to, self.network.clone());
+        let (again, echoed) = (bytes.clone(), network.clone());
+        self.network.echo(from, to, move || async move {
+            let (Some(inbox), Ok(decoded)) = (echoed.reachable(from, to), Message::decode(&again))
+            else {
+                return;
+            };
+            let _lost: Response<Sim> = inbox.handle(decoded).await;
+        });
         let carried = self.network.carry(from, to, |inbox| async move {
             let response = match Message::decode(&bytes) {
                 Ok(decoded) => network.note(inbox.handle(decoded).await),
@@ -285,6 +349,12 @@ impl Connection<Sim> for Wire {
         })
     }
 }
+
+/// How many longest delays a duplicate may come after its first copy.
+const ECHO_LAG: u64 = 8;
+
+/// Mixed into a seed for the duplicates' own draws.
+const ECHO_SEED: u64 = 0x6563_686f_6563_686f;
 
 fn nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)

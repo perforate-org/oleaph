@@ -332,7 +332,13 @@ async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.up()).copied() else {
         return;
     };
-    cluster.crash(id).await.unwrap();
+    // Half the crashes are power losses, which throw away what was not
+    // durable yet.
+    if rng.chance(500) {
+        cluster.lose_power(id).await.unwrap();
+    } else {
+        cluster.crash(id).await.unwrap();
+    }
 }
 
 async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
@@ -356,7 +362,9 @@ async fn split(cluster: &mut Cluster) -> [ShardId; 2] {
     [ShardId::FIRST, second]
 }
 
-fn run(seed: u64) -> Checked {
+/// A seed's checked history, and how many duplicated requests reached a
+/// replica in its run.
+fn run(seed: u64) -> (Checked, u64) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
@@ -400,14 +408,27 @@ fn run(seed: u64) -> Checked {
         let (txn, fate) = run_plan(&cluster, last).await;
         assert_eq!(fate, Fate::Committed, "seed {seed}: the last read");
         let _index = history.record(txn, fate);
+        let echoes = cluster.echoes();
         cluster.shutdown().await.unwrap();
-        check(&history).unwrap_or_else(|violations| panic!("seed {seed}: {violations}"))
+        let checked =
+            check(&history).unwrap_or_else(|violations| panic!("seed {seed}: {violations}"));
+        (checked, echoes)
     })
 }
 
 #[test]
 fn committed_transactions_are_serializable() {
-    let checked: Vec<Checked> = each_seed(&seeds(), run).expect("every seed's run");
+    let runs: Vec<(Checked, u64)> = each_seed(&seeds(), run).expect("every seed's run");
+    // The network delivered some requests twice: a replica that took a
+    // copy for a new request would show in the history. A short run may
+    // see none, so the count is over every seed.
+    let echoes: u64 = runs.iter().map(|(_, echoes)| echoes).sum();
+    let count = u64::try_from(runs.len()).unwrap();
+    assert!(
+        echoes > count,
+        "duplicates arrived: {echoes} in {count} runs"
+    );
+    let checked: Vec<Checked> = runs.into_iter().map(|(checked, _)| checked).collect();
     let committed: usize = checked.iter().map(Checked::committed).sum();
     assert!(committed > 0, "transactions commit: {checked:?}");
     for dependency in Dependency::ALL {

@@ -66,7 +66,7 @@ impl Db {
     /// open, and any error from reading the snapshot or the log.
     pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<Self> {
         let dir = dir.as_ref();
-        std::fs::create_dir_all(dir)?;
+        oleaph_wal::disk::create_dir_all(dir)?;
         let lock = DirLock::acquire(dir)?;
         let (core, recovery) = Core::recover(dir, options.wal)?;
         let core = Arc::new(core);
