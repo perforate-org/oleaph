@@ -75,8 +75,9 @@ pub use core::{
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Certified, Claim, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof, Receipt,
-    Replica, Settled, Summary, Txn, Unproved, Vouched, WINDOW, Writers,
+    Admit, Certified, Claim, Grounding, Grounds, Host, Journal, Keys, LIFETIME, Ledger, Lookup,
+    Peers, Proof, Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW,
+    Writers,
 };
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
