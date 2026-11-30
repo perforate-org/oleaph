@@ -16,11 +16,12 @@ const OPERATOR: &[u8] = b"oleaph-registry operator";
 /// What a signature on a node is over, after the domain.
 const NODE: &[u8] = b"oleaph-registry node";
 
-/// Who withholds consent to an operator's admission.
+/// Who withholds consent to a mutation that needs both a committee and
+/// an operator.
 #[derive(Debug)]
 pub(super) enum Dissent {
-    /// The meta shard's committee, for what is wrong with its signatures.
-    Meta(Rejection),
+    /// The committee, for what is wrong with its signatures.
+    Committee(Rejection),
     /// The operator itself.
     Operator,
 }
@@ -71,7 +72,7 @@ impl OperatorCertificate {
         let statement = Self::statement(&self.key, meta.domain());
         self.by_meta
             .verify(meta.committee(), &statement)
-            .map_err(Dissent::Meta)?;
+            .map_err(Dissent::Committee)?;
         if !self.key.verify(&statement, &self.by_operator) {
             return Err(Dissent::Operator);
         }

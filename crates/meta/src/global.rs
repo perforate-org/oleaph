@@ -1,8 +1,9 @@
 //! The global meta shard, s0, kept as a BFT shard, and its registry.
 //!
-//! The registry holds every BFT shard's committee, epoch by epoch, and
-//! the operators and nodes that sit in them, changed only by the
-//! mutations its rules allow.
+//! The registry holds every BFT shard's committee, epoch by epoch, the
+//! operators and nodes that sit in them, and the crash fault tolerant
+//! namespaces whose word each shard takes, changed only by the mutations
+//! its rules allow.
 //!
 //! Who must consent to a mutation is the side that bears its risk: a
 //! shard's committee changes with a quorum of its committee of today,
@@ -11,7 +12,10 @@
 //! and of its own first committee, which is to decide it. An operator is
 //! admitted with a quorum of the meta shard's committee and its own
 //! consent, and vouches for its nodes; a committee seats only recorded
-//! nodes, one of each operator, so that its members fail apart.
+//! nodes, one of each operator, so that its members fail apart. An
+//! operator claims its crash fault tolerant namespaces, and a shard takes
+//! a namespace's word with a quorum of its committee and the consent of
+//! the namespace's operator.
 //!
 //! Every replica of the meta shard checks each mutation alike, against
 //! the registry as it stands, and records it one version further; the
@@ -22,8 +26,10 @@
 
 mod enrolment;
 mod mutation;
+mod namespace;
 mod registry;
 
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
+pub use self::namespace::{Claim, ClaimCertificate, Leave, LeaveCertificate};
 pub use self::registry::{Refusal, Registry, Side, Standing};

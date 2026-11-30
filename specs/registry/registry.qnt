@@ -34,7 +34,9 @@
 /// operators and nodes say: an operator is admitted with the consent of a
 /// quorum of s0's committee and its own, and vouches for its nodes, so a
 /// committee seats only recorded nodes, one of each operator (`fit`).
-/// Mixes come with the records of crash fault tolerant namespaces.
+/// `Namespaces` is what the registry's records of crash fault tolerant
+/// namespaces say: an admitted operator claims each of its own
+/// (`Mutation::Claim`). A `Mix` is `Mutation::Leave`.
 module registry {
   // ------------------------------------------------------------------
   // Parameters

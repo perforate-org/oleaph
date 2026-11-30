@@ -1,0 +1,235 @@
+//! Crash fault tolerant namespaces in the registry: each one's operator,
+//! which claims it, and the BFT shards that take its word.
+//!
+//! A transaction that spans a BFT shard and a crash fault tolerant
+//! namespace takes the namespace's coordinator at its word, so its
+//! operator can lose or forge its part. The shard takes that risk only
+//! with a quorum of its committee and the operator's consent: a leave.
+
+use std::io::{self, Write};
+
+use oleaph_bft::{Domain, Signatures, Vouchers};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::{Principal, Signature, VerifyingKey};
+use oleaph_shard::{NamespaceId, ShardId};
+
+use super::enrolment::Dissent;
+
+/// What a signature on a namespace's claim is over, after the domain.
+const CLAIM: &[u8] = b"oleaph-registry namespace";
+/// What a signature on a leave is over, after the domain.
+const LEAVE: &[u8] = b"oleaph-registry leave";
+
+/// A crash fault tolerant namespace, and the operator that runs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Claim {
+    namespace: NamespaceId,
+    operator: Principal,
+}
+
+impl Claim {
+    /// `namespace`, run by `operator`.
+    #[must_use]
+    pub const fn new(namespace: NamespaceId, operator: Principal) -> Self {
+        Self {
+            namespace,
+            operator,
+        }
+    }
+
+    /// The namespace.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// Who runs it.
+    #[must_use]
+    pub const fn operator(&self) -> Principal {
+        self.operator
+    }
+
+    /// What its operator signs to claim it, in `domain`.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), CLAIM].concat();
+        // Writing to a vector does not fail.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Writes the namespace, `u32`, then the operator with its length.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.namespace.get().to_le_bytes())?;
+        put_bytes(out, self.operator.as_bytes())
+    }
+
+    /// Reads what [`Claim::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let namespace = NamespaceId::new(reader.read()?);
+        let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
+        Ok(Self::new(namespace, operator))
+    }
+}
+
+/// A [`Claim`] its operator signs, in the meta shard's domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimCertificate {
+    claim: Claim,
+    by_operator: Signature,
+}
+
+impl ClaimCertificate {
+    /// `claim`, with `by_operator`, its operator's signature on
+    /// [`Claim::statement`] in the meta shard's domain.
+    #[must_use]
+    pub const fn new(claim: Claim, by_operator: Signature) -> Self {
+        Self { claim, by_operator }
+    }
+
+    /// The claim.
+    #[must_use]
+    pub const fn claim(&self) -> &Claim {
+        &self.claim
+    }
+
+    /// The namespace, and the operator that claims it.
+    pub(super) const fn subject(&self) -> (NamespaceId, Principal) {
+        (self.claim.namespace, self.claim.operator)
+    }
+
+    /// Whether the operator, whose key is `key`, signed it in `domain`.
+    pub(super) fn signed_by(&self, key: &VerifyingKey, domain: Domain) -> bool {
+        key.verify(&self.claim.statement(domain), &self.by_operator)
+    }
+
+    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.claim.encode(out)?;
+        self.by_operator.encode(out)
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let claim = Claim::decode(reader)?;
+        let by_operator = Signature::decode(reader)?;
+        Ok(Self::new(claim, by_operator))
+    }
+}
+
+/// Leave for a BFT shard to take a crash fault tolerant namespace's
+/// coordinator at its word, in transactions that span both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Leave {
+    shard: ShardId,
+    namespace: NamespaceId,
+}
+
+impl Leave {
+    /// Leave for `shard` to take `namespace`'s word.
+    #[must_use]
+    pub const fn new(shard: ShardId, namespace: NamespaceId) -> Self {
+        Self { shard, namespace }
+    }
+
+    /// The shard.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// The namespace.
+    #[must_use]
+    pub const fn namespace(&self) -> NamespaceId {
+        self.namespace
+    }
+
+    /// What the shard's committee, and the namespace's operator, sign to
+    /// consent to it, each in its own domain.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), LEAVE].concat();
+        // Writing to a vector does not fail.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Writes the shard, `u64`, then the namespace, `u32`.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.shard.get().to_le_bytes())?;
+        out.write_all(&self.namespace.get().to_le_bytes())
+    }
+
+    /// Reads what [`Leave::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let shard = ShardId::new(reader.read()?);
+        Ok(Self::new(shard, NamespaceId::new(reader.read()?)))
+    }
+}
+
+/// A [`Leave`] with the consent of both sides that bear its risk: a
+/// quorum of the shard's committee of today, in the shard's domain, and
+/// the namespace's operator, in the meta shard's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaveCertificate {
+    leave: Leave,
+    by_committee: Signatures,
+    by_operator: Signature,
+}
+
+impl LeaveCertificate {
+    /// `leave`, with the signatures of the shard's committee and of the
+    /// namespace's operator on [`Leave::statement`].
+    #[must_use]
+    pub const fn new(leave: Leave, by_committee: Signatures, by_operator: Signature) -> Self {
+        Self {
+            leave,
+            by_committee,
+            by_operator,
+        }
+    }
+
+    /// The leave.
+    #[must_use]
+    pub const fn leave(&self) -> &Leave {
+        &self.leave
+    }
+
+    /// The shard, and the namespace whose word it takes.
+    pub(super) const fn subject(&self) -> (ShardId, NamespaceId) {
+        (self.leave.shard, self.leave.namespace)
+    }
+
+    /// Whether a quorum of `committee`, the shard's of today, and the
+    /// operator, whose key is `operator`, signing in `meta`, the meta
+    /// shard's domain, consent.
+    pub(super) fn consented(
+        &self,
+        committee: &Vouchers,
+        operator: &VerifyingKey,
+        meta: Domain,
+    ) -> Result<(), Dissent> {
+        self.by_committee
+            .verify(
+                committee.committee(),
+                &self.leave.statement(committee.domain()),
+            )
+            .map_err(Dissent::Committee)?;
+        if operator.verify(&self.leave.statement(meta), &self.by_operator) {
+            Ok(())
+        } else {
+            Err(Dissent::Operator)
+        }
+    }
+
+    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.leave.encode(out)?;
+        self.by_committee.encode(out)?;
+        self.by_operator.encode(out)
+    }
+
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let leave = Leave::decode(reader)?;
+        let by_committee = Signatures::decode(reader)?;
+        let by_operator = Signature::decode(reader)?;
+        Ok(Self::new(leave, by_committee, by_operator))
+    }
+}

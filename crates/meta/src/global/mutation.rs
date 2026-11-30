@@ -8,6 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
 use super::enrolment::{NodeCertificate, OperatorCertificate};
+use super::namespace::{ClaimCertificate, LeaveCertificate};
 
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
@@ -20,6 +21,10 @@ const CHANGE_TAG: u8 = 1;
 const OPERATOR_TAG: u8 = 2;
 /// The tag of a node its operator vouches for.
 const NODE_TAG: u8 = 3;
+/// The tag of a namespace its operator claims.
+const CLAIM_TAG: u8 = 4;
+/// The tag of a shard's leave to take a namespace's word.
+const LEAVE_TAG: u8 = 5;
 
 /// A new BFT shard, with its first committee and where its members are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,6 +159,11 @@ pub enum Mutation {
     Operator(OperatorCertificate),
     /// Records a node its operator vouches for.
     Node(NodeCertificate),
+    /// Records a crash fault tolerant namespace its operator claims.
+    Claim(ClaimCertificate),
+    /// Has a shard take a namespace's word, with the consent of a quorum
+    /// of its committee of today and of the namespace's operator.
+    Leave(LeaveCertificate),
 }
 
 impl Mutation {
@@ -182,6 +192,14 @@ impl Mutation {
                 out.push(NODE_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Claim(certificate) => {
+                out.push(CLAIM_TAG);
+                certificate.encode(&mut out)?;
+            }
+            Self::Leave(certificate) => {
+                out.push(LEAVE_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -202,6 +220,8 @@ impl Mutation {
             },
             OPERATOR_TAG => Self::Operator(OperatorCertificate::decode(&mut reader)?),
             NODE_TAG => Self::Node(NodeCertificate::decode(&mut reader)?),
+            CLAIM_TAG => Self::Claim(ClaimCertificate::decode(&mut reader)?),
+            LEAVE_TAG => Self::Leave(LeaveCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

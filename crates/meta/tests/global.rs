@@ -5,7 +5,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -18,10 +18,10 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Mutation, Node, NodeCertificate, OperatorCertificate, Refusal,
-    Registry, Side, Standing,
+    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, Mutation, Node,
+    NodeCertificate, OperatorCertificate, Refusal, Registry, Side, Standing,
 };
-use oleaph_shard::{Applied, ShardId, ShardState};
+use oleaph_shard::{Applied, NamespaceId, ShardId, ShardState};
 use oleaph_storage::{Outcome, Version};
 use proptest::prelude::*;
 
@@ -215,6 +215,34 @@ fn recording(node: u64, operator: &SigningKey) -> Mutation {
     );
     let signature = operator.sign(&recorded.statement(meta().domain()));
     Mutation::Node(NodeCertificate::new(recorded, signature))
+}
+
+/// `operator`'s claim of `namespace`, signed by `signer`.
+fn claiming(namespace: u32, operator: &SigningKey, signer: &SigningKey) -> Mutation {
+    let claim = Claim::new(
+        NamespaceId::new(namespace),
+        Principal::of(&operator.verifying_key()),
+    );
+    let signature = signer.sign(&claim.statement(meta().domain()));
+    Mutation::Claim(ClaimCertificate::new(claim, signature))
+}
+
+/// Leave for `shard`, whose committee signs in `domain`, to take
+/// `namespace`'s word, signed by `by_committee` and by `operator` in the
+/// meta shard's domain.
+fn leaving(
+    shard: u64,
+    domain: Domain,
+    namespace: u32,
+    by_committee: &[u64],
+    operator: &SigningKey,
+) -> Mutation {
+    let leave = Leave::new(ShardId::new(shard), NamespaceId::new(namespace));
+    Mutation::Leave(LeaveCertificate::new(
+        leave,
+        signed(by_committee, &leave.statement(domain)),
+        operator.sign(&leave.statement(meta().domain())),
+    ))
 }
 
 fn refused(refusal: &Refusal) -> Settled {
@@ -529,6 +557,10 @@ fn mutations_round_trip() {
     for mutation in [
         charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13]),
         handover(7, meta().domain(), 1, &[21, 22], &[11, 12, 13]),
+        admission(&key(201), &[1, 2, 3]),
+        recording(41, &key(201)),
+        claiming(3, &key(201), &key(201)),
+        leaving(7, meta().domain(), 3, &[11, 12, 13], &key(201)),
     ] {
         let bytes = mutation.encode().unwrap();
         assert_eq!(Mutation::decode(&bytes), Ok(mutation));
@@ -750,4 +782,127 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(recording, node(42).statement(domain), "another node");
     assert_ne!(recording, node(41).statement(elsewhere), "another domain");
     assert_ne!(recording, admission, "an admission");
+    let claim = |id: u32| Claim::new(NamespaceId::new(id), Principal::of(&alice));
+    let claimed = claim(3).statement(domain);
+    assert_ne!(claimed, claim(4).statement(domain), "another namespace");
+    assert_ne!(claimed, claim(3).statement(elsewhere), "another domain");
+    let leave = |shard: u64, id: u32| Leave::new(ShardId::new(shard), NamespaceId::new(id));
+    let left = leave(7, 3).statement(domain);
+    assert_ne!(left, leave(8, 3).statement(domain), "another shard");
+    assert_ne!(left, leave(7, 4).statement(domain), "another namespace");
+    assert_ne!(left, leave(7, 3).statement(elsewhere), "another domain");
+    assert_ne!(left, claimed, "a claim");
+}
+
+#[test]
+fn an_admitted_operator_claims_its_namespaces() {
+    let mut meta = Meta::new();
+    let (alice, stranger) = (operator(5), key(201));
+    let alice_is = Principal::of(&alice.verifying_key());
+    assert_eq!(
+        meta.make(&claiming(3, &stranger, &stranger)),
+        refused(&Refusal::Stranger(Principal::of(&stranger.verifying_key()))),
+        "not admitted"
+    );
+    assert_eq!(
+        meta.make(&claiming(3, &alice, &stranger)),
+        refused(&Refusal::Unvouched(alice_is)),
+        "another's signature"
+    );
+    let namespace = NamespaceId::new(3);
+    assert_eq!(
+        Registry::namespace(meta.ledger.kv(), namespace).unwrap(),
+        None
+    );
+    assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(1));
+    assert_eq!(
+        Registry::namespace(meta.ledger.kv(), namespace).unwrap(),
+        Some(alice_is),
+        "claimed"
+    );
+    let bob = operator(6);
+    assert_eq!(
+        meta.make(&claiming(3, &bob, &bob)),
+        refused(&Refusal::Claimed(namespace)),
+        "once"
+    );
+    assert_eq!(meta.make(&claiming(4, &bob, &bob)), meta.applied(2));
+    assert_eq!(
+        Registry::namespace(meta.ledger.kv(), NamespaceId::new(4)).unwrap(),
+        Some(Principal::of(&bob.verifying_key())),
+        "each its own"
+    );
+}
+
+#[test]
+fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    assert_eq!(
+        meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
+        meta.applied(1)
+    );
+    let (domain, alice) = (domain_of(7, &members), operator(5));
+    let alice_is = Principal::of(&alice.verifying_key());
+    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    assert_eq!(
+        meta.make(&leaving(0, self::meta().domain(), 3, &[1, 2, 3], &alice)),
+        refused(&Refusal::Registry),
+        "the meta shard"
+    );
+    assert_eq!(
+        meta.make(&leaving(8, domain, 3, &[11, 12, 13], &alice)),
+        refused(&Refusal::Unknown(ShardId::new(8))),
+        "no such shard"
+    );
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[11, 12, 13], &alice)),
+        refused(&Refusal::Unclaimed(namespace)),
+        "no such namespace"
+    );
+    assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(2));
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[11, 12], &alice)),
+        refused(&Refusal::Unendorsed {
+            side: Side::Committee,
+            rejection: Rejection::Short { have: 2, need: 3 },
+        }),
+        "short of a quorum"
+    );
+    assert_eq!(
+        meta.make(&leaving(7, self::meta().domain(), 3, &[11, 12, 13], &alice)),
+        refused(&Refusal::Unendorsed {
+            side: Side::Committee,
+            rejection: Rejection::Forged(NodeId::new(11)),
+        }),
+        "signed in another domain"
+    );
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[11, 12, 13], &operator(6))),
+        refused(&Refusal::Unvouched(alice_is)),
+        "without the namespace's operator"
+    );
+    assert_eq!(
+        Registry::leaves(meta.ledger.kv(), shard).unwrap(),
+        BTreeSet::new()
+    );
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[11, 12, 13], &alice)),
+        meta.applied(3)
+    );
+    assert_eq!(
+        Registry::leaves(meta.ledger.kv(), shard).unwrap(),
+        BTreeSet::from([namespace]),
+        "taken"
+    );
+    assert_eq!(
+        meta.make(&leaving(7, domain, 3, &[12, 13, 14], &alice)),
+        refused(&Refusal::Left { shard, namespace }),
+        "once"
+    );
+    assert_eq!(
+        Registry::leaves(meta.ledger.kv(), ShardId::new(0)).unwrap(),
+        BTreeSet::new(),
+        "another shard's are its own"
+    );
 }

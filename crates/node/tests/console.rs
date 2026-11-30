@@ -702,6 +702,50 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     );
 }
 
+/// Has the operator of the node `console` runs, keeping its keys in
+/// `dir`, claim namespace 5 in the registry s90, and s40 take its word,
+/// through the registration `file`.
+fn take_word(console: &mut Console, dir: &Path, file: &str) {
+    // Another operator's: the node signs only as a member of the ledger.
+    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
+    std::fs::write(file, format!("registry 90\nnamespace 6 {stranger}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: this node signs none of it",
+        "another operator's namespace"
+    );
+    std::fs::write(file, format!("registry 90\nshard 40\nleave 6 {stranger}\n")).unwrap();
+    let endorsed = console.ask(&format!("vouch {file}"), 1);
+    assert!(endorsed.starts_with("endorsement 1 ed25519:"), "{endorsed}");
+
+    let caller = caller_of(dir, "--caller");
+    let claim = format!("registry 90\nnamespace 5 {caller}\n");
+    std::fs::write(file, &claim).unwrap();
+    let signature = console.ask(&format!("vouch {file}"), 1);
+    std::fs::write(file, format!("{claim}{signature}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 5",
+        "claimed"
+    );
+    let leave = format!("registry 90\nshard 40\nleave 5 {caller}\n");
+    std::fs::write(file, &leave).unwrap();
+    let consents = console.ask(&format!("vouch {file}"), 2);
+    let lines: Vec<&str> = consents.lines().collect();
+    assert!(
+        matches!(lines.as_slice(), [endorsement, operator]
+            if endorsement.starts_with("endorsement 1 ed25519:")
+                && operator.starts_with("signature ed25519:")),
+        "as a member of the ledger and as the namespace's operator: {consents}"
+    );
+    std::fs::write(file, format!("{leave}{consents}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 6",
+        "left"
+    );
+}
+
 #[test]
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -785,11 +829,13 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     let changed = console.ask("registry 90", 1);
     assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
+
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),
         "error: a change to epoch 1 from epoch 1",
         "a change needs no vouch, and is made already"
     );
+    take_word(&mut console, dir.path(), file);
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),
