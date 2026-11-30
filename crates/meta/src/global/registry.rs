@@ -9,12 +9,14 @@
 //! ```text
 //! registry/version             the count of mutations recorded, u64
 //! registry/record/<version>    the mutation that made the version
-//! registry/shard/<shard>       the shard's epoch and its vouchers
+//! registry/shard/<shard>       the shard's epoch, its vouchers, and
+//!                              where its members listen
 //! registry/operator/<principal> an admitted operator's key
 //! registry/node/<node>         a node: its key and its operator
 //! registry/namespace/<namespace> who holds it: an operator or a shard
 //! registry/name/<name>         the namespace that goes by the name
 //! registry/leave/<shard><namespace> a shard's leave to take its word
+//! registry/region/<principal> where an operator's region meta listens
 //! ```
 //!
 //! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
@@ -26,10 +28,11 @@ use std::fmt;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Committee, Directory, Disallowed, Epoch, Listing, Peers, Rejection, Rules, Vouchers,
+    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Listing, Peers, Rejection,
+    Rules, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
@@ -37,6 +40,7 @@ use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
+use super::region::{Region, RegionCertificate};
 use crate::NamespaceName;
 
 /// The key of the count of mutations recorded.
@@ -55,6 +59,8 @@ const NAMESPACES: &[u8] = b"registry/namespace/";
 const LEAVES: &[u8] = b"registry/leave/";
 /// Where the namespace each name names is kept.
 const NAMES: &[u8] = b"registry/name/";
+/// Where the region meta of each operator is kept.
+const REGIONS: &[u8] = b"registry/region/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -69,6 +75,11 @@ fn shard_key(shard: ShardId) -> Vec<u8> {
 /// The key of `operator`'s key.
 fn operator_key(operator: Principal) -> Vec<u8> {
     [OPERATORS, operator.as_bytes()].concat()
+}
+
+/// The key of `operator`'s region meta.
+fn region_key(operator: Principal) -> Vec<u8> {
+    [REGIONS, operator.as_bytes()].concat()
 }
 
 /// The key of node `node`.
@@ -96,19 +107,43 @@ fn leave_key(shard: ShardId, namespace: NamespaceId) -> Vec<u8> {
     [leaves_key(shard).as_slice(), &namespace.get().to_be_bytes()].concat()
 }
 
-/// Where a shard stands: the epoch it is in, and who vouches for it in
-/// that epoch.
+/// Where a shard stands: the epoch it is in, who vouches for it in that
+/// epoch, and where they listen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
     epoch: Epoch,
     vouchers: Vouchers,
+    peers: BTreeMap<NodeId, Peer>,
 }
 
 impl Standing {
-    /// In `epoch`, vouched for by `vouchers`.
+    /// In `epoch`, vouched for by `vouchers`, who listen at `peers`.
     #[must_use]
-    pub const fn new(epoch: Epoch, vouchers: Vouchers) -> Self {
-        Self { epoch, vouchers }
+    pub const fn new(epoch: Epoch, vouchers: Vouchers, peers: BTreeMap<NodeId, Peer>) -> Self {
+        Self {
+            epoch,
+            vouchers,
+            peers,
+        }
+    }
+
+    /// The standing after `certificate`'s change, if a quorum of this
+    /// one's committee endorses it and it starts the next epoch.
+    fn after(&self, certificate: &ChangeCertificate) -> Result<Self, Rejection> {
+        let vouchers = &self.vouchers;
+        certificate.verify(vouchers.committee(), vouchers.domain(), self.epoch)?;
+        Ok(Self::new(
+            certificate.epoch(),
+            vouchers.after(certificate),
+            certificate.peers().collect(),
+        ))
+    }
+
+    /// Where each member of the epoch's committee listens, and the key
+    /// it proves itself with.
+    #[must_use]
+    pub const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
+        &self.peers
     }
 
     /// The epoch.
@@ -123,21 +158,42 @@ impl Standing {
         &self.vouchers
     }
 
-    /// The epoch, `u64`, then the vouchers.
+    /// The epoch, `u64`, the vouchers, then each member's node, `u64`,
+    /// and peer, in the committee's order.
     fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = self.epoch.get().to_le_bytes().to_vec();
         // Writing to a vector does not fail, and a committee read from a
         // mutation holds fewer members than a `u32` counts.
         let _written = self.vouchers.encode(&mut bytes);
+        for (node, peer) in &self.peers {
+            bytes.extend_from_slice(&node.get().to_le_bytes());
+            peer.encode(&mut bytes);
+        }
         bytes
     }
 
-    /// Reads what [`Standing::to_bytes`] wrote.
+    /// Reads what [`Standing::to_bytes`] wrote: a peer for each member
+    /// of the committee.
     fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         whole(bytes, |reader| {
             let epoch = Epoch::new(reader.read()?);
-            Ok(Self::new(epoch, Vouchers::decode(reader)?))
+            let vouchers = Vouchers::decode(reader)?;
+            let peers = vouchers
+                .committee()
+                .members()
+                .map(|member| read_peer(reader, member))
+                .collect::<Result<_, _>>()?;
+            Ok(Self::new(epoch, vouchers, peers))
         })
+    }
+}
+
+/// Reads `member`'s node, `u64`, and its peer.
+fn read_peer(reader: &mut Reader<'_>, member: NodeId) -> Result<(NodeId, Peer), DecodeError> {
+    if NodeId::new(reader.read()?) == member {
+        Ok((member, Peer::decode(reader)?))
+    } else {
+        Err(DecodeError::Invalid)
     }
 }
 
@@ -232,6 +288,13 @@ pub enum Refusal {
         /// The namespace.
         namespace: NamespaceId,
     },
+    /// A region no newer than the one recorded: each word of an
+    /// operator's says more than the one before it.
+    #[error("the region's serial is not past {held}")]
+    Outdated {
+        /// The serial recorded.
+        held: u64,
+    },
 }
 
 /// The registry of the global meta shard: what its rules allow, from the
@@ -239,15 +302,21 @@ pub enum Refusal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registry {
     meta: ShardId,
-    first: Vouchers,
+    first: Standing,
 }
 
 impl Registry {
-    /// The registry of meta shard `meta`, whose first committee is
-    /// `first`'s, signing in its domain.
+    /// The registry of meta shard `meta`, whose charter names `first`.
     #[must_use]
-    pub const fn new(meta: ShardId, first: Vouchers) -> Self {
-        Self { meta, first }
+    pub fn new(meta: ShardId, first: &Change) -> Self {
+        Self {
+            meta,
+            first: Standing::new(
+                first.epoch(),
+                Vouchers::first(meta, first),
+                first.peers().clone(),
+            ),
+        }
     }
 
     /// The count of mutations `kv` records: its version.
@@ -282,7 +351,7 @@ impl Registry {
             Some(bytes) => Standing::from_bytes(bytes)
                 .map(Some)
                 .map_err(Refusal::Unreadable),
-            None if shard == self.meta => Ok(Some(Standing::new(Epoch::FIRST, self.first.clone()))),
+            None if shard == self.meta => Ok(Some(self.first.clone())),
             None => Ok(None),
         }
     }
@@ -297,7 +366,7 @@ impl Registry {
         let mut shards = Self::recorded_shards(kv)?;
         let _meta = shards
             .entry(self.meta)
-            .or_insert_with(|| Standing::new(Epoch::FIRST, self.first.clone()));
+            .or_insert_with(|| self.first.clone());
         Ok(shards)
     }
 
@@ -410,22 +479,52 @@ impl Registry {
             }
             Mutation::Change { shard, certificate } => {
                 let today = self.standing(kv, *shard)?.ok_or(Refusal::Unknown(*shard))?;
-                let vouchers = today.vouchers();
-                certificate
-                    .verify(vouchers.committee(), vouchers.domain(), today.epoch())
-                    .map_err(|rejection| Refusal::Unendorsed {
-                        side: Side::Committee,
-                        rejection,
-                    })?;
+                let standing =
+                    today
+                        .after(certificate)
+                        .map_err(|rejection| Refusal::Unendorsed {
+                            side: Side::Committee,
+                            rejection,
+                        })?;
                 fit(kv, certificate.committee())?;
-                let standing = Standing::new(certificate.epoch(), vouchers.after(certificate));
                 Ok(WriteBatch::new().put(shard_key(*shard), standing.to_bytes()))
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),
             Mutation::Node(certificate) => self.vouch(kv, certificate),
             Mutation::Claim(certificate) => self.claim(kv, certificate),
             Mutation::Leave(certificate) => self.leave(kv, certificate),
+            Mutation::Locate(certificate) => self.locate(kv, certificate),
         }
+    }
+
+    /// Where `operator`'s region meta listens, if `kv` records it.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn region(kv: &KvState, operator: Principal) -> Result<Option<Region>, Refusal> {
+        kv.get(&region_key(operator))
+            .map(|bytes| whole(bytes, Region::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What recording the region `certificate` names writes, if the
+    /// registry in `kv` allows it.
+    fn locate(&self, kv: &KvState, certificate: &RegionCertificate) -> Result<WriteBatch, Refusal> {
+        let (operator, serial) = certificate.subject();
+        let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+        if let Some(held) = Self::region(kv, operator)?
+            && held.serial() >= serial
+        {
+            return Err(Refusal::Outdated {
+                held: held.serial(),
+            });
+        }
+        let bytes = certificate
+            .vouched(&key, self.meta(kv)?.domain())
+            .ok_or(Refusal::Unvouched(operator))?;
+        Ok(WriteBatch::new().put(region_key(operator), bytes))
     }
 
     /// What recording the namespace `certificate` claims writes, if the
@@ -530,10 +629,14 @@ impl Registry {
             .standing(kv, self.meta)?
             .ok_or(Refusal::Unknown(self.meta))?;
         endorsed(certificate, Side::Meta, meta.vouchers())?;
-        let first = charter.vouchers();
-        endorsed(certificate, Side::Members, &first)?;
-        fit(kv, first.committee())?;
-        Ok((shard, Standing::new(Epoch::FIRST, first)))
+        let first = charter.first();
+        let vouchers = Vouchers::first(shard, first);
+        endorsed(certificate, Side::Members, &vouchers)?;
+        fit(kv, vouchers.committee())?;
+        Ok((
+            shard,
+            Standing::new(first.epoch(), vouchers, first.peers().clone()),
+        ))
     }
 
     /// The changes that record `command` in `kv`.

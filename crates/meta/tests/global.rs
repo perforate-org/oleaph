@@ -20,8 +20,8 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
     Charter, CharterCertificate, Claim, ClaimCertificate, Holder, Leave, LeaveCertificate,
-    Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Refusal, Registry, Side,
-    Standing,
+    Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Refusal,
+    Region, RegionCertificate, Registry, Side, Standing,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -140,7 +140,7 @@ impl Meta {
 
     /// The meta shard, with nothing recorded.
     fn bare() -> Self {
-        let registry = Registry::new(ShardId::META, meta());
+        let registry = Registry::new(ShardId::META, &change(0, &[1, 2, 3, 4]));
         Self {
             ledger: Ledger::new(ShardState::new(meta_shard(), KvState::default()))
                 .ruled(Arc::new(registry.clone())),
@@ -247,6 +247,19 @@ fn claiming_as(namespace: Named, operator: &SigningKey, signer: &SigningKey) -> 
     Mutation::Claim(ClaimCertificate::new(claim, signature))
 }
 
+/// `operator`'s region meta of `members`, as its `serial`th word, signed
+/// by `signer`.
+fn locating(operator: &SigningKey, serial: u64, members: &[u64], signer: &SigningKey) -> Mutation {
+    let region = Region::new(
+        Principal::of(&operator.verifying_key()),
+        serial,
+        change(0, members).peers().clone(),
+    )
+    .unwrap();
+    let signature = signer.sign(&region.statement(meta().domain()));
+    Mutation::Locate(RegionCertificate::new(region, signature))
+}
+
 /// Leave for `shard`, whose committee signs in `domain`, to take
 /// `namespace`'s word, signed by `by_committee` and by `operator` in the
 /// meta shard's domain.
@@ -281,7 +294,11 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     assert_eq!(meta.standing(7), None, "not chartered");
     assert_eq!(
         meta.standing(0),
-        Some(Standing::new(Epoch::FIRST, self::meta())),
+        Some(Standing::new(
+            Epoch::FIRST,
+            self::meta(),
+            change(0, &[1, 2, 3, 4]).peers().clone()
+        )),
         "the meta shard stands with its first committee"
     );
     let members = [11, 12, 13, 14];
@@ -303,7 +320,11 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     let first = Vouchers::new(committee(&members), domain_of(7, &members));
     assert_eq!(
         meta.standing(7),
-        Some(Standing::new(Epoch::FIRST, first)),
+        Some(Standing::new(
+            Epoch::FIRST,
+            first,
+            change(0, &members).peers().clone()
+        )),
         "chartered"
     );
     assert_eq!(
@@ -471,7 +492,11 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let today = Vouchers::new(committee(&[21, 22, 23, 24]), domain.next(certificate));
     assert_eq!(
         meta.standing(7),
-        Some(Standing::new(Epoch::new(1), today.clone())),
+        Some(Standing::new(
+            Epoch::new(1),
+            today.clone(),
+            change(1, &[21, 22, 23, 24]).peers().clone()
+        )),
         "handed on"
     );
     for (mutation, refusal) in [
@@ -581,6 +606,7 @@ fn mutations_round_trip() {
         recording(41, &key(201)),
         claiming(3, &key(201), &key(201)),
         leaving(7, meta().domain(), 3, &[11, 12, 13], &key(201)),
+        locating(&key(201), 1, &[41, 42, 43], &key(201)),
     ] {
         let bytes = mutation.encode().unwrap();
         assert_eq!(Mutation::decode(&bytes), Ok(mutation));
@@ -821,6 +847,39 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(left, leave(7, 4).statement(domain), "another namespace");
     assert_ne!(left, leave(7, 3).statement(elsewhere), "another domain");
     assert_ne!(left, claimed, "a claim");
+    let region = |operator: &oleaph_crypto::VerifyingKey, serial: u64, members: &[u64]| {
+        Region::new(
+            Principal::of(operator),
+            serial,
+            change(0, members).peers().clone(),
+        )
+        .unwrap()
+    };
+    let said = region(&alice, 1, &[41]).statement(domain);
+    assert_ne!(
+        said,
+        region(&bob, 1, &[41]).statement(domain),
+        "another operator"
+    );
+    assert_ne!(
+        said,
+        region(&alice, 2, &[41]).statement(domain),
+        "another serial"
+    );
+    assert_ne!(
+        said,
+        region(&alice, 1, &[42]).statement(domain),
+        "another member"
+    );
+    assert_ne!(
+        said,
+        region(&alice, 1, &[41]).statement(elsewhere),
+        "another domain"
+    );
+    assert!(
+        said.starts_with(domain.as_bytes().as_slice()),
+        "in its domain"
+    );
 }
 
 #[test]
@@ -871,6 +930,109 @@ fn an_admitted_operator_claims_its_namespaces() {
         refused(&Refusal::Named("ns3".parse().unwrap())),
         "a name once"
     );
+}
+
+#[test]
+fn an_admitted_operator_says_where_its_region_meta_listens() {
+    let mut meta = Meta::new();
+    let (alice, stranger) = (operator(5), key(201));
+    let alice_is = Principal::of(&alice.verifying_key());
+    assert_eq!(
+        meta.make(&locating(&stranger, 1, &[41], &stranger)),
+        refused(&Refusal::Stranger(Principal::of(&stranger.verifying_key()))),
+        "not admitted"
+    );
+    assert_eq!(
+        meta.make(&locating(&alice, 1, &[41], &stranger)),
+        refused(&Refusal::Unvouched(alice_is)),
+        "another's signature"
+    );
+    assert_eq!(Registry::region(meta.ledger.kv(), alice_is).unwrap(), None);
+    assert_eq!(
+        meta.make(&locating(&alice, 2, &[41, 42, 43], &alice)),
+        meta.applied(1)
+    );
+    let region = Registry::region(meta.ledger.kv(), alice_is)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (region.operator(), region.serial(), region.entries()),
+        (alice_is, 2, change(0, &[41, 42, 43]).peers()),
+        "recorded"
+    );
+    for serial in [1, 2] {
+        assert_eq!(
+            meta.make(&locating(&alice, serial, &[44], &alice)),
+            refused(&Refusal::Outdated { held: 2 }),
+            "serial {serial} is not past 2"
+        );
+    }
+    assert_eq!(
+        meta.make(&locating(&alice, 3, &[44], &alice)),
+        meta.applied(2)
+    );
+    assert_eq!(
+        Registry::region(meta.ledger.kv(), alice_is)
+            .unwrap()
+            .unwrap()
+            .entries(),
+        change(0, &[44]).peers(),
+        "the newer word stands"
+    );
+    let bob = operator(6);
+    assert_eq!(
+        meta.make(&locating(&bob, 1, &[45], &bob)),
+        meta.applied(3),
+        "each operator its own"
+    );
+    assert_eq!(
+        Registry::region(meta.ledger.kv(), alice_is)
+            .unwrap()
+            .unwrap()
+            .serial(),
+        3,
+        "alice's stands"
+    );
+}
+
+#[test]
+fn a_region_lists_one_to_sixteen_members_in_order() {
+    let alice = Principal::of(&operator(5).verifying_key());
+    let members = |count: u64| change(0, &(1..=count).collect::<Vec<_>>()).peers().clone();
+    let most = u64::try_from(MAX_ENTRIES).unwrap();
+    assert_eq!(Region::new(alice, 1, BTreeMap::new()), None, "none");
+    assert!(Region::new(alice, 1, members(most)).is_some(), "sixteen");
+    assert_eq!(
+        Region::new(alice, 1, members(most.checked_add(1).unwrap())),
+        None,
+        "seventeen"
+    );
+    // The entries of a region read only in ascending order.
+    let Mutation::Locate(certificate) = locating(&operator(5), 1, &[41, 42], &operator(5)) else {
+        panic!("a region")
+    };
+    let bytes = Mutation::Locate(certificate).encode().unwrap();
+    let peers = change(0, &[41, 42]).peers().clone();
+    let mut first = 41_u64.to_le_bytes().to_vec();
+    peers[&NodeId::new(41)].encode(&mut first);
+    let mut second = 42_u64.to_le_bytes().to_vec();
+    peers[&NodeId::new(42)].encode(&mut second);
+    let at = bytes
+        .windows(first.len())
+        .position(|window| window == first.as_slice())
+        .unwrap();
+    let swapped = [
+        &bytes[..at],
+        second.as_slice(),
+        first.as_slice(),
+        &bytes[at
+            .checked_add(first.len())
+            .unwrap()
+            .checked_add(second.len())
+            .unwrap()..],
+    ]
+    .concat();
+    assert_eq!(Mutation::decode(&swapped), Err(DecodeError::Invalid));
 }
 
 #[test]

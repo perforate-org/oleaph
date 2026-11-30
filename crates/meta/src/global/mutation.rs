@@ -9,6 +9,7 @@ use oleaph_shard::ShardId;
 
 use super::enrolment::{NodeCertificate, OperatorCertificate};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
+use super::region::RegionCertificate;
 
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
@@ -25,6 +26,8 @@ const NODE_TAG: u8 = 3;
 const CLAIM_TAG: u8 = 4;
 /// The tag of a shard's leave to take a namespace's word.
 const LEAVE_TAG: u8 = 5;
+/// The tag of where an operator's region meta listens.
+const LOCATE_TAG: u8 = 6;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -212,6 +215,9 @@ pub enum Mutation {
     /// Has a shard take a namespace's word, with the consent of a quorum
     /// of its committee of today and of the namespace's operator.
     Leave(LeaveCertificate),
+    /// Records where an operator's region meta listens, as the operator
+    /// says.
+    Locate(RegionCertificate),
 }
 
 impl Mutation {
@@ -248,6 +254,10 @@ impl Mutation {
                 out.push(LEAVE_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Locate(certificate) => {
+                out.push(LOCATE_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -270,6 +280,7 @@ impl Mutation {
             NODE_TAG => Self::Node(NodeCertificate::decode(&mut reader)?),
             CLAIM_TAG => Self::Claim(ClaimCertificate::decode(&mut reader)?),
             LEAVE_TAG => Self::Leave(LeaveCertificate::decode(&mut reader)?),
+            LOCATE_TAG => Self::Locate(RegionCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

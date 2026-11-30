@@ -13,7 +13,7 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a chartered shard, a changed committee, a
-  # mix, and followers of each version.
+  # mix, a region's word, and followers of each version.
   step "scenarios of n4f1"
   quint test "${backend[@]}" --main n4f1 "$spec"
 
@@ -25,6 +25,8 @@ if runs run; then
     "a mix without its operator|s/\n        and signers.contains\(Namespaces.get\(x.namespace\)\)//"
     "two seats of one operator|s/members != Set\(\) and members.map\(n => Owner.get\(n\)\).size\(\) == members.size\(\)/members != Set()/"
     "an epoch skipped|s/c.epoch == r.epochs.get\(c.shard\) \+ 1/c.epoch > r.epochs.get(c.shard)/"
+    "a region without its operator|s/\n        and signers.contains\(l.operator\)//"
+    "a region played again|s/l.serial > r.regions.get\(l.operator\)/l.serial >= r.regions.get(l.operator)/"
     "a version s0 did not reach|s/v <= version,/v <= version + 1,/"
   )
   check_mutants "$spec" n4f1

@@ -29,6 +29,11 @@
 ///   and the name of the namespace the shard keeps, which the registry
 ///   hands out once among every namespace's, crash fault tolerant ones
 ///   too.
+/// - An operator says where its region meta listens (`Locate`), alone,
+///   since it alone bears the risk of a wrong word; each word has a
+///   greater serial than the one before it, so that none is played again.
+///   Where the members listen is left out: the serial is what the checks
+///   read.
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -41,7 +46,8 @@
 /// namespaces say: an admitted operator claims each of its own
 /// (`Mutation::Claim`), here before anything else. A namespace's name is
 /// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
-/// out. A `Mix` is `Mutation::Leave`.
+/// out. A `Mix` is `Mutation::Leave`, and a `Locate` is
+/// `Mutation::Locate`, kept under `registry/region/`.
 module registry {
   // ------------------------------------------------------------------
   // Parameters
@@ -80,11 +86,13 @@ module registry {
   /// by `members` from epoch 0, keeping the namespace `name`; `Change`
   /// hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
-  /// namespace.
+  /// namespace; `Locate` is an operator's `serial`th word on where its
+  /// region meta listens.
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
+    | Locate({ operator: str, serial: int })
 
   /// What a version of the registry says.
   type Registry = {
@@ -95,6 +103,8 @@ module registry {
     mixed: int -> Set[str],
     // The names of every namespace, of either kind.
     names: Set[str],
+    // Each operator's last word on its region meta, 0 before the first.
+    regions: str -> int,
   }
 
   /// A recorded mutation: what it did, and the committee whose quorum
@@ -153,12 +163,16 @@ module registry {
         and not(r.mixed.get(x.shard).contains(x.namespace))
         and quorumOf(r.committees.get(x.shard), signers)
         and signers.contains(Namespaces.get(x.namespace))
+    | Locate(l) =>
+      l.serial > r.regions.get(l.operator)
+        and signers.contains(l.operator)
   }
 
   /// `r` with `m` made.
   pure def apply(r: Registry, m: Mutation): Registry = match m {
     | Charter(c) =>
       {
+        ...r,
         committees: r.committees.put(c.shard, c.members),
         epochs: r.epochs.put(c.shard, 0),
         mixed: r.mixed.put(c.shard, Set()),
@@ -168,6 +182,7 @@ module registry {
       { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
     | Mix(x) =>
       { ...r, mixed: r.mixed.setBy(x.shard, ns => ns.union(Set(x.namespace))) }
+    | Locate(l) => { ...r, regions: r.regions.set(l.operator, l.serial) }
   }
 
   /// The shard a mutation is about, and the committee it rests on.
@@ -175,6 +190,21 @@ module registry {
     | Charter(c) => (c.shard, r.committees.get(0))
     | Change(c) => (c.shard, r.committees.get(c.shard))
     | Mix(x) => (x.shard, r.committees.get(x.shard))
+    // s0 records it on the operator's word alone.
+    | Locate(_) => (0, Set())
+  }
+
+  /// The serials an operator's word may have: a bound for the model
+  /// checker.
+  pure val Serials: Set[int] = 1.to(2)
+
+  /// The registry before any mutation.
+  pure val Genesis: Registry = {
+    committees: Map(0 -> First),
+    epochs: Map(0 -> 0),
+    mixed: Map(0 -> Set()),
+    names: Namespaces.keys(),
+    regions: Operators.mapBy(_ => 0),
   }
 
   /// The names a charter may give its namespace: a new one, and one a
@@ -187,6 +217,7 @@ module registry {
       .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
+      .union(tuples(Operators, Serials).map(t => Locate({ operator: t._1, serial: t._2 })))
 
   // ------------------------------------------------------------------
   // Actions
@@ -194,20 +225,10 @@ module registry {
 
   action init = all {
     log' = Map(),
-    history' = Map(0 -> {
-      committees: Map(0 -> First),
-      epochs: Map(0 -> 0),
-      mixed: Map(0 -> Set()),
-      names: Namespaces.keys(),
-    }),
+    history' = Map(0 -> Genesis),
     consented' = Set(),
     followed' = Shards.mapBy(_ => 0),
-    believed' = Shards.mapBy(_ => {
-      committees: Map(0 -> First),
-      epochs: Map(0 -> 0),
-      mixed: Map(0 -> Set()),
-      names: Namespaces.keys(),
-    }),
+    believed' = Shards.mapBy(_ => Genesis),
   }
 
   /// The correct principals `ps` consent to `m`.
@@ -280,6 +301,7 @@ module registry {
     | Change(_) => true
     | Charter(_) => false
     | Mix(_) => false
+    | Locate(_) => false
   }
 
   /// The name a charter gives its namespace, or none.
@@ -287,6 +309,7 @@ module registry {
     | Charter(c) => Set(c.name)
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Locate(_) => Set()
   }
 
   /// No id or name is handed out twice: each charter names a shard no
@@ -302,6 +325,25 @@ module registry {
         })
     | Change(_) => true
     | Mix(_) => true
+    | Locate(_) => true
+  })
+
+  /// The serial of `operator`'s word that `m` is, or none.
+  pure def serialOf(m: Mutation, operator: str): Set[int] = match m {
+    | Locate(l) => if (l.operator == operator) Set(l.serial) else Set()
+    | Charter(_) => Set()
+    | Change(_) => Set()
+    | Mix(_) => Set()
+  }
+
+  /// No word of an operator's is played again: each has a greater
+  /// serial than every one of the operator's recorded before it.
+  val advancing: bool = log.keys().forall(i => match log.get(i).mutation {
+    | Locate(l) =>
+      log.keys().forall(j => j < i implies serialOf(log.get(j).mutation, l.operator).forall(n => n < l.serial))
+    | Charter(_) => true
+    | Change(_) => true
+    | Mix(_) => true
   })
 
   /// Every committee seats one node of each operator, and each shard's
@@ -313,26 +355,26 @@ module registry {
 
   /// What a record rests on: a committee with no more than `f` faulty
   /// members had a correct member consent; a mix had its namespace's
-  /// operator consent, unless that operator is faulty.
+  /// operator consent, and a region its operator, unless that operator
+  /// is faulty.
   val consentedTo: bool = log.keys().forall(i =>
     val r = log.get(i)
     val honest = r.by.filter(n => faulty(n)).size() <= faults(r.by.size())
-    and {
-      honest implies r.by.exists(n => not(faulty(n)) and consented.contains((n, r.mutation))),
-      match r.mutation {
-        | Mix(x) =>
-          val owner = Namespaces.get(x.namespace)
-          faulty(owner) or consented.contains((owner, r.mutation))
-        | Charter(_) => true
-        | Change(_) => true
-      },
+    val byCommittee = honest implies r.by.exists(n => not(faulty(n)) and consented.contains((n, r.mutation)))
+    match r.mutation {
+      | Mix(x) =>
+        val owner = Namespaces.get(x.namespace)
+        byCommittee and (faulty(owner) or consented.contains((owner, r.mutation)))
+      | Charter(_) => byCommittee
+      | Change(_) => byCommittee
+      | Locate(l) => faulty(l.operator) or consented.contains((l.operator, r.mutation))
     })
 
   /// A shard believes the registry as it stood at a version s0 reached.
   val followers: bool = Shards.forall(s =>
     followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
 
-  val safety: bool = versioned and freshIds and chained and consentedTo and followers
+  val safety: bool = versioned and freshIds and advancing and chained and consentedTo and followers
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -438,6 +480,35 @@ module n4f1 {
       .then(consent(Set("b"), mix))
       .then(record(mix, Set("a1", "b1", "c1", "b")))
       .then(all { assert(now.mixed.get(1) == Set("logs")), assert(safety), follow(1, 2) })
+
+  /// An operator says where its region meta listens on its own word, and
+  /// then says it anew.
+  run locateTest =
+    val first = Locate({ operator: "b", serial: 1 })
+    val second = Locate({ operator: "b", serial: 2 })
+    init
+      .then(consent(Set("b"), first))
+      .then(record(first, Set("b")))
+      .then(consent(Set("b"), second))
+      .then(record(second, Set("b")))
+      .then(all { assert(now.regions.get("b") == 2), assert(safety), follow(1, 2) })
+
+  /// No word of the operator's is played again.
+  run replayedLocateTest =
+    val first = Locate({ operator: "b", serial: 1 })
+    init
+      .then(consent(Set("b"), first))
+      .then(record(first, Set("b")))
+      .then(record(first, Set("b")))
+      .fail()
+
+  /// Nor does anyone else say it for the operator.
+  run locateNeedsOwnerTest =
+    val first = Locate({ operator: "b", serial: 1 })
+    init
+      .then(consent(Set("a1", "b1", "c1"), first))
+      .then(record(first, Set("a1", "b1", "c1", "d1", "d")))
+      .fail()
 
   /// No epoch is skipped.
   run skippedEpochTest =

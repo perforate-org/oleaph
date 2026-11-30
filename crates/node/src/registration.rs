@@ -6,9 +6,10 @@
 //! # a comment
 //! registry <id>
 //! shard <id> | operator <key> | node <id> <consensus key> <operator>
-//!   | namespace <id> <name> <operator>
+//!   | namespace <id> <name> <operator> | region <operator> <serial>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
+//! entry <id> <addr> <transport key>
 //! epoch <n>
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! endorsement <id> <signature>
@@ -17,7 +18,7 @@
 //! ```
 //!
 //! `registry` names the shard that keeps the registry, one whose charter
-//! has a `registry` line. A registration records one of five things.
+//! has a `registry` line. A registration records one of six things.
 //!
 //! - **An operator**, `operator <key>`: the key of a node's caller, as
 //!   `oleaph key <dir> --caller-key` prints it, which names the operator
@@ -48,6 +49,12 @@
 //!   transactions that span both, with a quorum of the shard's committee
 //!   of today, whose `endorsement` lines sign it, and the `signature` of
 //!   the namespace's operator, which the line names.
+//! - **A region**, `region <operator> <serial>` with one to sixteen
+//!   `entry` lines: the members of the operator's region meta, and where
+//!   each listens, so that a client finds where the operator's crash
+//!   fault tolerant namespaces are placed. The operator says it with a
+//!   `signature`; each says more than the one before it, by a greater
+//!   serial, and stands in its place.
 //!
 //! Each member or operator checks the file and signs it with `vouch
 //! <file>` on its node's console, which prints the lines that node signs,
@@ -57,16 +64,17 @@
 use std::collections::BTreeMap;
 
 use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Signatures, Unfit};
+use oleaph_consensus::Peer;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, Mutation, Named,
-    Node, NodeCertificate, OperatorCertificate,
+    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, MAX_ENTRIES,
+    Mutation, Named, Node, NodeCertificate, OperatorCertificate, Region, RegionCertificate,
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{key, node_id};
+use crate::args::{addr, key, node_id};
 use crate::charter::{Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line};
 
 /// A registration and the signatures gathered for it.
@@ -110,6 +118,11 @@ enum Entry {
         operator: Principal,
         signature: Option<Signature>,
     },
+    /// Where an operator's region meta listens, as the operator says.
+    Region {
+        region: Region,
+        signature: Option<Signature>,
+    },
 }
 
 /// What is wrong with a registration.
@@ -129,25 +142,31 @@ pub enum RegistrationError {
     NoRegistry,
     /// No line names what it records.
     #[error(
-        "no `shard <id>`, `operator <key>`, `node <id> <key> <operator>` or \
-         `namespace <id> <name> <operator>` line"
+        "no `shard <id>`, `operator <key>`, `node <id> <key> <operator>`, \
+         `namespace <id> <name> <operator>` or `region <operator> <serial>` line"
     )]
     NoSubject,
     /// Lines that name more than one thing to record.
-    #[error("a registration records one shard, operator, node or namespace")]
+    #[error("a registration records one shard, operator, node, namespace or region")]
     Subjects,
+    /// A region without an `entry` line, or with more than
+    /// [`MAX_ENTRIES`].
+    #[error("a region lists one to {MAX_ENTRIES} `entry` lines")]
+    Entries,
     /// `vouch` lines on what the registry's committee need not vouch for.
     #[error("only a charter or an operator takes `vouch` lines")]
     Vouched,
     /// A `leave` line without a `shard` line, or with `member` or `epoch`
-    /// lines; or a `namespace <id> <name>` line on anything but a charter.
+    /// lines; a `namespace <id> <name>` line on anything but a charter;
+    /// or an `entry` line on anything but a region.
     #[error(
         "a `leave` line goes with a `shard` line, and no `member` or `epoch` lines; \
-         a `namespace <id> <name>` line goes with a charter"
+         a `namespace <id> <name>` line goes with a charter; \
+         an `entry` line goes with a region"
     )]
     Stray,
-    /// An operator, a node, a namespace or a leave without its operator's
-    /// `signature` line.
+    /// An operator, a node, a namespace, a leave or a region without its
+    /// operator's `signature` line.
     #[error("no `signature <signature>` line of its operator")]
     Unsigned,
     /// The members make no committee: no line names one, or two vote
@@ -166,6 +185,8 @@ struct Draft {
     claim: Option<Claim>,
     keeps: Option<Named>,
     leave: Option<(NamespaceId, Principal)>,
+    region: Option<(Principal, u64)>,
+    entries: BTreeMap<NodeId, Peer>,
     epoch: Option<Epoch>,
     seats: Seats,
     endorsements: BTreeMap<NodeId, Signature>,
@@ -203,6 +224,23 @@ impl Draft {
                 once(&mut self.keeps, Named::new(NamespaceId::new(id), name))
             }
             ["leave", id, operator] => once(&mut self.leave, namespace_of(id, operator)?),
+            ["region", operator, serial] => {
+                let (Ok(operator), Ok(serial)) = (operator.parse(), serial.parse()) else {
+                    return Err(Problem::Unreadable);
+                };
+                once(&mut self.region, (operator, serial))
+            }
+            ["entry", id, at, transport] => {
+                let (Some(node), Some(at), Some(transport)) =
+                    (node_id(id), addr(at), key(transport))
+                else {
+                    return Err(Problem::Unreadable);
+                };
+                match self.entries.insert(node, Peer::new(at, transport)) {
+                    Some(_) => Err(Problem::SameNode(node)),
+                    None => Ok(()),
+                }
+            }
             ["epoch", n] => {
                 let n = n.parse().map_err(|_| Problem::Unreadable)?;
                 match self.epoch.replace(Epoch::new(n)) {
@@ -233,6 +271,8 @@ impl Draft {
             claim,
             keeps,
             leave,
+            region,
+            entries,
             epoch,
             seats,
             endorsements,
@@ -240,8 +280,11 @@ impl Draft {
             signature,
         } = self;
         let registry = registry.ok_or(RegistrationError::NoRegistry)?;
-        let entry = match (shard, operator, node, claim) {
-            (Some(shard), None, None, None) => match leave {
+        if region.is_none() && !entries.is_empty() {
+            return Err(RegistrationError::Stray);
+        }
+        let entry = match (shard, operator, node, claim, region) {
+            (Some(shard), None, None, None, None) => match leave {
                 Some(leave) if seats.is_empty() && epoch.is_none() && vouches.is_empty() => {
                     Entry::Leave {
                         leave: Leave::new(shard, leave.0),
@@ -253,17 +296,25 @@ impl Draft {
                 None => committee_entry(shard, epoch, seats, vouches, keeps)?,
             },
             _ if leave.is_some() || keeps.is_some() => return Err(RegistrationError::Stray),
-            (None, Some(key), None, None) => Entry::Operator {
+            (None, Some(key), None, None, None) => Entry::Operator {
                 key,
                 vouches,
                 signature,
             },
-            (None, None, Some(_), None) | (None, None, None, Some(_)) if !vouches.is_empty() => {
+            (None, None, Some(_), None, None)
+            | (None, None, None, Some(_), None)
+            | (None, None, None, None, Some(_))
+                if !vouches.is_empty() =>
+            {
                 return Err(RegistrationError::Vouched);
             }
-            (None, None, Some(node), None) => Entry::Node { node, signature },
-            (None, None, None, Some(claim)) => Entry::Claim { claim, signature },
-            (None, None, None, None) => return Err(RegistrationError::NoSubject),
+            (None, None, Some(node), None, None) => Entry::Node { node, signature },
+            (None, None, None, Some(claim), None) => Entry::Claim { claim, signature },
+            (None, None, None, None, Some((operator, serial))) => Entry::Region {
+                region: Region::new(operator, serial, entries).ok_or(RegistrationError::Entries)?,
+                signature,
+            },
+            (None, None, None, None, None) => return Err(RegistrationError::NoSubject),
             _ => return Err(RegistrationError::Subjects),
         };
         Ok(Registration {
@@ -342,7 +393,10 @@ impl Registration {
             Entry::Charter { charter, .. } => Some(charter.shard()),
             Entry::Change { shard, .. } => Some(*shard),
             Entry::Leave { leave, .. } => Some(leave.shard()),
-            Entry::Operator { .. } | Entry::Node { .. } | Entry::Claim { .. } => None,
+            Entry::Operator { .. }
+            | Entry::Node { .. }
+            | Entry::Claim { .. }
+            | Entry::Region { .. } => None,
         }
     }
 
@@ -371,7 +425,10 @@ impl Registration {
                     .countersign(|domain| leave.statement(domain))
                     .map(|(signer, signature)| endorsement(signer, &signature)),
             ),
-            Entry::Operator { .. } | Entry::Node { .. } | Entry::Claim { .. } => None,
+            Entry::Operator { .. }
+            | Entry::Node { .. }
+            | Entry::Claim { .. }
+            | Entry::Region { .. } => None,
         }
     }
 
@@ -394,7 +451,8 @@ impl Registration {
             Entry::Change { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
-            | Entry::Leave { .. } => return None,
+            | Entry::Leave { .. }
+            | Entry::Region { .. } => return None,
         };
         Some(countersigned.map(|(signer, signature)| vouch(signer, &signature)))
     }
@@ -419,7 +477,11 @@ impl Registration {
             Entry::Leave {
                 leave, operator, ..
             } if *operator == Principal::of(&caller) => leave.statement(domain),
+            Entry::Region { region, .. } if region.operator() == Principal::of(&caller) => {
+                region.statement(domain)
+            }
             Entry::Operator { .. }
+            | Entry::Region { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
             | Entry::Leave { .. }
@@ -435,7 +497,7 @@ impl Registration {
     /// # Errors
     ///
     /// [`RegistrationError::Unsigned`] when it names an operator, a node,
-    /// a namespace or a leave without the operator's signature.
+    /// a namespace, a leave or a region without the operator's signature.
     pub fn mutation(self) -> Result<Mutation, RegistrationError> {
         let endorsements = self.endorsements;
         Ok(match self.entry {
@@ -475,6 +537,10 @@ impl Registration {
             } => Mutation::Leave(LeaveCertificate::new(
                 leave,
                 Signatures::new(endorsements),
+                signature.ok_or(RegistrationError::Unsigned)?,
+            )),
+            Entry::Region { region, signature } => Mutation::Locate(RegionCertificate::new(
+                region,
                 signature.ok_or(RegistrationError::Unsigned)?,
             )),
         })
@@ -810,6 +876,104 @@ mod tests {
             ),
             (
                 "registry 90\nleave 3 someone\n".to_owned(),
+                RegistrationError::Line {
+                    line: 2,
+                    problem: Problem::Unreadable,
+                },
+            ),
+        ] {
+            assert_eq!(Registration::parse(&text), Err(error), "{text}");
+        }
+    }
+
+    /// The entry line of node `id`.
+    fn entry(id: u8) -> String {
+        let transport = secret(id).public_key(KeyPurpose::Transport);
+        let port = u16::from(id).checked_add(7100).unwrap();
+        format!("entry {id} 127.0.0.1:{port} {transport}")
+    }
+
+    #[test]
+    fn a_registration_says_where_an_operator_s_region_meta_listens() {
+        let operator = secret(9).public_key(KeyPurpose::Caller);
+        let principal = oleaph_crypto::Principal::of(&operator);
+        let line = signed("signature", 9);
+        let signature = line.split(' ').nth(2).unwrap();
+        let head = format!("registry 90\nregion {principal} 2\n");
+        let region = format!("{head}{}\n{}\nsignature {signature}\n", entry(1), entry(2));
+        let registration = Registration::parse(&region).unwrap();
+        assert_eq!(registration.shard(), None, "no shard");
+        let Mutation::Locate(located) = registration.mutation().unwrap() else {
+            panic!("a region")
+        };
+        let said = located.region();
+        assert_eq!(
+            (said.operator(), said.serial()),
+            (principal, 2),
+            "its operator and serial"
+        );
+        assert_eq!(
+            said.entries()
+                .iter()
+                .map(|(node, peer)| (node.get(), peer.addr().to_string()))
+                .collect::<Vec<_>>(),
+            [
+                (1, "127.0.0.1:7101".to_owned()),
+                (2, "127.0.0.1:7102".to_owned())
+            ],
+            "its entries"
+        );
+        assert_eq!(
+            Registration::parse(&format!("{head}{}\n", entry(1)))
+                .unwrap()
+                .mutation(),
+            Err(RegistrationError::Unsigned),
+            "without the operator"
+        );
+        let many = (1..=17).map(entry).collect::<Vec<_>>().join("\n");
+        for (text, error) in [
+            (head.clone(), RegistrationError::Entries),
+            (format!("{head}{many}\n"), RegistrationError::Entries),
+            (
+                format!("{region}{}\n", signed("vouch", 1)),
+                RegistrationError::Vouched,
+            ),
+            (format!("{region}shard 40\n"), RegistrationError::Subjects),
+            (
+                format!("{region}namespace 4 sink\n"),
+                RegistrationError::Stray,
+            ),
+            (
+                format!(
+                    "registry 90\nshard 40\n{}\n{}\n",
+                    member(1, "alice"),
+                    entry(1)
+                ),
+                RegistrationError::Stray,
+            ),
+            (
+                format!("{head}{}\n{}\n", entry(1), entry(1)),
+                RegistrationError::Line {
+                    line: 4,
+                    problem: Problem::SameNode(oleaph_raft::NodeId::new(1)),
+                },
+            ),
+            (
+                format!("{head}region {principal} 3\n"),
+                RegistrationError::Line {
+                    line: 3,
+                    problem: Problem::SecondSubject,
+                },
+            ),
+            (
+                "registry 90\nregion someone 1\n".to_owned(),
+                RegistrationError::Line {
+                    line: 2,
+                    problem: Problem::Unreadable,
+                },
+            ),
+            (
+                "registry 90\nentry 1 nowhere nokey\n".to_owned(),
                 RegistrationError::Line {
                     line: 2,
                     problem: Problem::Unreadable,

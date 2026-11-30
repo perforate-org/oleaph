@@ -57,7 +57,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Committee, Config, Core, Domain, Journal, Ledger, Setting, Terms, Unfit, Writers,
+    Change, Committee, Config, Core, Domain, Epoch, Journal, Ledger, Setting, Terms, Unfit, Writers,
 };
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
@@ -80,8 +80,7 @@ pub struct Charter {
     shard: ShardId,
     keeps: Keeps,
     namespace: Option<(NamespaceId, NamespaceName)>,
-    committee: Committee,
-    peers: BTreeMap<NodeId, Peer>,
+    first: Change,
     writers: Writers,
     trust: Trust,
 }
@@ -204,7 +203,8 @@ impl std::fmt::Display for Form {
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
                  `node <id> <consensus key> <operator>`, \
-                 `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, `epoch <n>`, \
+                 `namespace <id> <name> [<operator>]`, `leave <namespace id> <operator>`, \
+                 `region <operator> <serial>`, `entry <id> <addr> <transport key>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"
@@ -360,6 +360,9 @@ impl Draft {
     fn finish(self) -> Result<Charter, CharterError> {
         let shard = self.shard.ok_or(CharterError::NoShard)?;
         let (committee, peers) = self.seats.finish()?;
+        // The seats name every member's peer, and no one else's.
+        let first = Change::new(Epoch::FIRST, committee, peers)
+            .ok_or(CharterError::Committee(Unfit::Empty))?;
         let writers = if self.writers.is_empty() {
             Writers::Anyone
         } else {
@@ -372,8 +375,7 @@ impl Draft {
             shard,
             keeps: self.keeps.unwrap_or_default(),
             namespace: self.namespace,
-            committee,
-            peers,
+            first,
             writers,
             trust,
         })
@@ -410,20 +412,20 @@ impl Charter {
     #[must_use]
     pub fn chartered(&self) -> Option<Chartered> {
         let (namespace, name) = self.namespace.clone()?;
-        let members = self.peers.keys().copied().collect();
+        let members = self.first.peers().keys().copied().collect();
         Some(Chartered::new(name, namespace, self.shard, members))
     }
 
     /// The committee that decides it.
     #[must_use]
     pub const fn committee(&self) -> &Committee {
-        &self.committee
+        self.first.committee()
     }
 
     /// Where each member is reached, and its transport key.
     #[must_use]
     pub const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
-        &self.peers
+        self.first.peers()
     }
 
     /// Who may write to the shard.
@@ -447,8 +449,8 @@ impl Charter {
     /// When the charter names the node under other keys than `secret`
     /// derives.
     pub fn seat(self, node: NodeId, secret: &NodeSecret) -> Result<Seat<'_>, CharterError> {
-        let consensus = self.committee.key(node);
-        let transport = self.peers.get(&node).map(Peer::key);
+        let consensus = self.first.committee().key(node);
+        let transport = self.first.peers().get(&node).map(Peer::key);
         let mine = consensus.is_none_or(|key| *key == secret.public_key(KeyPurpose::Consensus))
             && transport.is_none_or(|key| *key == secret.public_key(KeyPurpose::Transport));
         if mine {
@@ -485,11 +487,11 @@ impl Seat<'_> {
             shard,
             keeps,
             namespace,
-            committee,
-            peers,
+            first,
             writers,
             trust,
         } = self.charter;
+        let (committee, peers) = (first.committee().clone(), first.peers().clone());
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
@@ -502,7 +504,7 @@ impl Seat<'_> {
             .trust(trust);
         let ledger = match keeps {
             Keeps::Data => ledger.listed(Arc::new(Listings::new())),
-            Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, config.vouchers()))),
+            Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
         }
         .replay(&recovered, config.vouchers())?;
         let core = Core::recover(config, recovered);
