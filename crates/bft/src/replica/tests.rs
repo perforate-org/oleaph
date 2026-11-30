@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
-use super::{Certified, Claim, Host, Journal, Ledger, Replica, Settled};
+use super::{Certified, Claim, Host, Journal, Ledger, Listed, Replica, Settled};
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval};
 use crate::committee::Vouchers;
@@ -222,6 +222,15 @@ fn the_committee_amends_the_terms_every_replica_decides_on() {
         cluster.run(cluster.replica(1).amend(certificate)).is_err(),
         "not twice"
     );
+}
+
+#[test]
+fn a_shard_that_follows_no_registry_takes_no_listing() {
+    let cluster = Cluster::new();
+    let listed = Listed::new(Vec::new()).unwrap();
+    let error = cluster.run(cluster.replica(1).list(&listed)).unwrap_err();
+    assert!(error.to_string().contains("follows no registry"), "{error}");
+    assert_eq!(cluster.replica(2).terms().following(), None, "unchanged");
 }
 
 #[test]

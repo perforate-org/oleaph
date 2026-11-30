@@ -6,7 +6,7 @@
 //! # a comment
 //! shard <id>
 //! serial <n>
-//! prove | mix <namespace id> | peer <shard id> <domain>
+//! prove | mix <namespace id> | peer <shard id> <domain> | follow <registry id>
 //! voter <id> <consensus key>
 //! endorsement <id> <signature>
 //! ```
@@ -24,6 +24,10 @@
 //!   in that domain by the committee the `voter` lines name, in place of
 //!   any it believed of it. `vouchers` on a console of one of its members
 //!   prints these lines; take a new peer line when its committee changes.
+//! - `follow <registry id>`: from now on, believe and take the word of
+//!   whom the registry that shard keeps lists, at the latest version its
+//!   proofs show: `list <shard>` on the console offers them. The terms
+//!   must believe the registry's committee already, by a `peer` line.
 //!
 //! Each member of the committee of today checks the amendment and
 //! consents to it with `consent <file>`, which prints an `endorsement`
@@ -68,7 +72,7 @@ pub enum AmendmentError {
     #[error("no `serial <n>` line")]
     NoSerial,
     /// No line makes a setting.
-    #[error("no `prove`, `mix` or `peer` line")]
+    #[error("no `prove`, `mix`, `peer` or `follow` line")]
     NoSetting,
     /// `voter` lines without the `peer` line they belong to.
     #[error("`voter` lines name a peer's committee, with a `peer` line")]
@@ -84,6 +88,7 @@ enum Named {
     Prove,
     Mix(NamespaceId),
     Peer(ShardId, Domain),
+    Follow(ShardId),
 }
 
 /// The lines of an amendment read so far.
@@ -118,6 +123,10 @@ impl Draft {
                 let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Peer(ShardId::new(id), domain))
             }
+            ["follow", id] => {
+                let id = id.parse().map_err(|_| Problem::Unreadable)?;
+                self.set(Named::Follow(ShardId::new(id)))
+            }
             ["voter", id, public] => {
                 let (Some(node), Some(public)) = (node_id(id), key(public)) else {
                     return Err(Problem::Unreadable);
@@ -150,11 +159,12 @@ impl Draft {
             Named::Peer(peer, domain) => {
                 Setting::Peer(peer, Vouchers::new(Committee::new(self.voters)?, domain))
             }
-            Named::Prove | Named::Mix(_) if !self.voters.is_empty() => {
+            Named::Prove | Named::Mix(_) | Named::Follow(_) if !self.voters.is_empty() => {
                 return Err(AmendmentError::Voters);
             }
             Named::Prove => Setting::Prove,
             Named::Mix(namespace) => Setting::Mix(namespace),
+            Named::Follow(registry) => Setting::Follow(registry),
         };
         Ok(AmendmentFile {
             shard,
@@ -273,6 +283,12 @@ mod tests {
             AmendmentCertificate::new(Amendment::new(0, Setting::Prove), []),
             "prove"
         );
+        let follow = AmendmentFile::parse("shard 40\nserial 2\nfollow 90").unwrap();
+        assert_eq!(
+            follow.certificate(),
+            AmendmentCertificate::new(Amendment::new(2, Setting::Follow(ShardId::new(90))), []),
+            "follow"
+        );
     }
 
     #[test]
@@ -328,6 +344,14 @@ mod tests {
             (
                 format!("shard 40\nserial 1\nmix 0\n{voter}"),
                 Err(AmendmentError::Voters),
+            ),
+            (
+                format!("shard 40\nserial 1\nfollow 90\n{voter}"),
+                Err(AmendmentError::Voters),
+            ),
+            (
+                "shard 40\nserial 1\nfollow x".to_owned(),
+                line(3, Problem::Unreadable),
             ),
             (
                 format!("shard 40\nserial 1\npeer 41 {domain}"),

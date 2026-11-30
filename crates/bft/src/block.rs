@@ -148,12 +148,17 @@ pub enum Order {
     /// makes once it finds a quorum of the committee of the block's epoch
     /// signed it.
     Amend(Vec<u8>),
+    /// The bytes of a [`Listed`](crate::Listed): proofs of what the
+    /// registry the shard's terms follow lists for it, which the ledger
+    /// takes once they check against the registry's committee.
+    List(Vec<u8>),
 }
 
 const COMMAND: u8 = 0;
 const CHANGE: u8 = 1;
 const GROUNDED: u8 = 2;
 const AMEND: u8 = 3;
+const LIST: u8 = 4;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -183,6 +188,7 @@ impl Order {
                 out
             }
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
+            Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
         }
     }
 
@@ -205,6 +211,7 @@ impl Order {
                 Ok(Self::Grounded(SignedIngress::decode(&mut reader)?, grounds))
             }
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
+            LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }

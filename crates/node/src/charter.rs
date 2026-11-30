@@ -61,7 +61,7 @@ use oleaph_bft::{
 };
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
-use oleaph_meta::global::Registry;
+use oleaph_meta::global::{Listings, Registry};
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -208,7 +208,8 @@ impl std::fmt::Display for Form {
             }
             Self::Amendment => {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
-                 `peer <shard id> <domain>`, `voter <id> <consensus key>` or \
+                 `peer <shard id> <domain>`, `follow <registry id>`, \
+                 `voter <id> <consensus key>` or \
                  `endorsement <id> <signature>`"
             }
         })
@@ -497,7 +498,7 @@ impl Seat<'_> {
             .writers(writers)
             .trust(trust);
         let ledger = match keeps {
-            Keeps::Data => ledger,
+            Keeps::Data => ledger.listed(Arc::new(Listings::new())),
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, config.vouchers()))),
         }
         .replay(&recovered, config.vouchers())?;

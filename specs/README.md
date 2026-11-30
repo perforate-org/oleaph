@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/bft` の `grounds`) |
 | `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
-| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)。憲章・委員会の変更・運営者とノードの記録まで |
+| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 
 ## `txn/txn.qnt`
@@ -399,7 +399,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 - `chained`: どの委員会も 1 運営者 1 席で、各シャードのエポックは 0 から 1 つずつ進む。
 - `consentedTo`: 故障したメンバーが f 以下の委員会の定足数で記録された変更には、その
   委員会の正直なメンバーの同意がある。Mix には、CFT 名前空間の運営者が正直なら、その同意がある。
-- `followers`: 他シャードが信じる登録簿は、s0 が着いたいずれかの版のもの。
+- `followers`: 他シャードが信じる登録簿は、s0 が着いたいずれかの版のもの。実装では、規約が
+  s0 を追う(`Setting::Follow`)シャードの台帳が、s0 の委員会が証明した鍵(`Listed`)を
+  `Listings` で読み、今より後の版のときだけ peer と mix を置き換える。
 
 ### registry: 保証しないこと
 

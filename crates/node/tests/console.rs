@@ -746,6 +746,56 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     );
 }
 
+/// Amends the terms of s40, which the node `console` runs with its
+/// files in `dir`, to `amendment`, the terms of `serial`.
+fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
+    let file = dir.join("amendment");
+    let amendment = format!("shard 40\nserial {serial}\n{amendment}\n");
+    std::fs::write(&file, &amendment).unwrap();
+    let file = file.to_str().unwrap();
+    let endorsement = console.ask(&format!("consent {file}"), 1);
+    std::fs::write(file, format!("{amendment}{endorsement}\n")).unwrap();
+    let next = serial.checked_add(1).unwrap();
+    assert_eq!(
+        console.ask(&format!("amend {file}"), 1),
+        format!("ok: s40 is on terms {next}"),
+        "{amendment}"
+    );
+}
+
+/// Has s40, which the node `console` runs with its files in `dir`,
+/// believe the registry s90 and follow it.
+fn follow(console: &mut Console, dir: &Path) {
+    assert_eq!(
+        console.ask("list 40", 1),
+        "error: s40 follows no registry",
+        "not yet"
+    );
+    let vouchers = console.ask("vouchers", 4);
+    let peer = vouchers
+        .lines()
+        .skip_while(|line| !line.starts_with("peer 90 "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    amend(console, dir, 0, &peer);
+    amend(console, dir, 1, "follow 90");
+    assert_eq!(
+        console.ask("list 40", 1),
+        "ok: s40 follows s90 at version 6",
+        "the registry's listing"
+    );
+    assert_eq!(
+        console.ask("terms", 2),
+        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 6\ns90 terms 0: proven",
+        "whom the registry lists"
+    );
+    assert_eq!(
+        console.ask("list 40", 1),
+        "error: the shard follows version 6 of the registry already",
+        "once"
+    );
+}
+
 #[test]
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -836,6 +886,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "a change needs no vouch, and is made already"
     );
     take_word(&mut console, dir.path(), file);
+    follow(&mut console, dir.path());
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),
