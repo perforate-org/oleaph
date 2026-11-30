@@ -25,7 +25,10 @@
 ///   first one; a shard takes a namespace's word with a quorum of its
 ///   committee and the namespace's operator.
 /// - A committee seats one node of each operator (`fit`).
-/// - A charter names its shard's id, which the registry hands out once.
+/// - A charter names its shard's id, which the registry hands out once,
+///   and the name of the namespace the shard keeps, which the registry
+///   hands out once among every namespace's, crash fault tolerant ones
+///   too.
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -36,7 +39,9 @@
 /// committee seats only recorded nodes, one of each operator (`fit`).
 /// `Namespaces` is what the registry's records of crash fault tolerant
 /// namespaces say: an admitted operator claims each of its own
-/// (`Mutation::Claim`). A `Mix` is `Mutation::Leave`.
+/// (`Mutation::Claim`), here before anything else. A namespace's name is
+/// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
+/// out. A `Mix` is `Mutation::Leave`.
 module registry {
   // ------------------------------------------------------------------
   // Parameters
@@ -72,11 +77,12 @@ module registry {
   // ------------------------------------------------------------------
 
   /// A change to the registry: `Charter` charters shard `shard`, decided
-  /// by `members` from epoch 0; `Change` hands a shard on to `members`
+  /// by `members` from epoch 0, keeping the namespace `name`; `Change`
+  /// hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
   /// namespace.
   type Mutation =
-    | Charter({ shard: int, members: Set[str] })
+    | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
 
@@ -87,6 +93,8 @@ module registry {
     epochs: int -> int,
     // Each shard with the namespaces it mixes with.
     mixed: int -> Set[str],
+    // The names of every namespace, of either kind.
+    names: Set[str],
   }
 
   /// A recorded mutation: what it did, and the committee whose quorum
@@ -133,6 +141,7 @@ module registry {
   pure def admits(r: Registry, m: Mutation, signers: Set[str]): bool = match m {
     | Charter(c) =>
       Shards.contains(c.shard) and not(r.committees.keys().contains(c.shard))
+        and not(r.names.contains(c.name))
         and fit(c.members)
         and quorumOf(r.committees.get(0), signers) and quorumOf(c.members, signers)
     | Change(c) =>
@@ -153,6 +162,7 @@ module registry {
         committees: r.committees.put(c.shard, c.members),
         epochs: r.epochs.put(c.shard, 0),
         mixed: r.mixed.put(c.shard, Set()),
+        names: r.names.union(Set(c.name)),
       }
     | Change(c) =>
       { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
@@ -167,9 +177,13 @@ module registry {
     | Mix(x) => (x.shard, r.committees.get(x.shard))
   }
 
+  /// The names a charter may give its namespace: a new one, and one a
+  /// crash fault tolerant namespace has.
+  pure val Names: Set[str] = Set("ledger").union(Namespaces.keys())
+
   /// The mutations a principal may consent to, or a submitter send.
   pure val Mutations: Set[Mutation] =
-    tuples(Shards, Seats).map(t => Charter({ shard: t._1, members: t._2 }))
+    tuples(Shards, Seats, Names).map(t => Charter({ shard: t._1, members: t._2, name: t._3 }))
       .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
@@ -184,6 +198,7 @@ module registry {
       committees: Map(0 -> First),
       epochs: Map(0 -> 0),
       mixed: Map(0 -> Set()),
+      names: Namespaces.keys(),
     }),
     consented' = Set(),
     followed' = Shards.mapBy(_ => 0),
@@ -191,6 +206,7 @@ module registry {
       committees: Map(0 -> First),
       epochs: Map(0 -> 0),
       mixed: Map(0 -> Set()),
+      names: Namespaces.keys(),
     }),
   }
 
@@ -266,12 +282,24 @@ module registry {
     | Mix(_) => false
   }
 
-  /// No id is handed out twice: each charter names a shard no record
-  /// named before.
+  /// The name a charter gives its namespace, or none.
+  pure def nameOf(m: Mutation): Set[str] = match m {
+    | Charter(c) => Set(c.name)
+    | Change(_) => Set()
+    | Mix(_) => Set()
+  }
+
+  /// No id or name is handed out twice: each charter names a shard no
+  /// record named before, and a name no crash fault tolerant namespace
+  /// and no charter before has.
   val freshIds: bool = log.keys().forall(i => match log.get(i).mutation {
-    | Charter(_) =>
+    | Charter(c) =>
       log.get(i).shard != 0
-        and log.keys().forall(j => j < i implies log.get(j).shard != log.get(i).shard)
+        and not(Namespaces.keys().contains(c.name))
+        and log.keys().forall(j => j < i implies and {
+          log.get(j).shard != log.get(i).shard,
+          not(nameOf(log.get(j).mutation).contains(c.name)),
+        })
     | Change(_) => true
     | Mix(_) => true
   })
@@ -320,7 +348,7 @@ module n4f1 {
   ).*
 
   val ledger = Set("a1", "b1", "c1")
-  val charter = Charter({ shard: 1, members: ledger })
+  val charter = Charter({ shard: 1, members: ledger, name: "ledger" })
 
   /// s0 charters a shard once its committee and the shard's first one
   /// consent, and a follower then sees it.
@@ -336,19 +364,28 @@ module n4f1 {
   /// The faulty operator's node alone does not charter a shard.
   run forgedCharterTest =
     init
-      .then(record(Charter({ shard: 1, members: Set("d1") }), Set("d1", "d")))
+      .then(record(Charter({ shard: 1, members: Set("d1"), name: "ledger" }), Set("d1", "d")))
       .fail()
 
   /// An id is handed out once, and s0's never.
   run takenIdTest =
-    val again = Charter({ shard: 1, members: Set("a2", "b1", "c1") })
+    val again = Charter({ shard: 1, members: Set("a2", "b1", "c1"), name: "audit" })
     charterTest
       .then(consent(Set("a1", "a2", "b1", "c1"), again))
       .then(record(again, Set("a1", "a2", "b1", "c1")))
       .fail()
 
+  /// A name is handed out once: a crash fault tolerant namespace has
+  /// this one.
+  run takenNameTest =
+    val logs = Charter({ shard: 1, members: ledger, name: "logs" })
+    init
+      .then(consent(Set("a1", "b1", "c1"), logs))
+      .then(record(logs, Set("a1", "b1", "c1")))
+      .fail()
+
   run metaIdTest =
-    val meta = Charter({ shard: 0, members: ledger })
+    val meta = Charter({ shard: 0, members: ledger, name: "ledger" })
     init
       .then(consent(Set("a1", "b1", "c1"), meta))
       .then(record(meta, Set("a1", "b1", "c1")))

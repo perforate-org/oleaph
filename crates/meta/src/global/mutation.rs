@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
 use super::enrolment::{NodeCertificate, OperatorCertificate};
-use super::namespace::{ClaimCertificate, LeaveCertificate};
+use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
@@ -26,19 +26,54 @@ const CLAIM_TAG: u8 = 4;
 /// The tag of a shard's leave to take a namespace's word.
 const LEAVE_TAG: u8 = 5;
 
-/// A new BFT shard, with its first committee and where its members are.
+/// The flag of a charter that keeps no namespace.
+const UNNAMED: u8 = 0;
+/// The flag of a charter that keeps a namespace.
+const NAMED: u8 = 1;
+
+/// A new BFT shard, with its first committee and where its members are,
+/// and the namespace it keeps, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Charter {
     shard: ShardId,
     first: Change,
+    namespace: Option<Named>,
 }
 
 impl Charter {
     /// Shard `shard`, decided by `first`'s committee from its first
-    /// epoch on; or `None` unless `first` starts the first epoch.
+    /// epoch on, keeping no namespace; or `None` unless `first` starts
+    /// the first epoch.
     #[must_use]
     pub fn new(shard: ShardId, first: Change) -> Option<Self> {
-        (first.epoch() == Epoch::FIRST).then_some(Self { shard, first })
+        (first.epoch() == Epoch::FIRST).then_some(Self {
+            shard,
+            first,
+            namespace: None,
+        })
+    }
+
+    /// The same charter, whose shard keeps `namespace`.
+    #[must_use]
+    pub fn keeping(self, namespace: Named) -> Self {
+        Self {
+            namespace: Some(namespace),
+            ..self
+        }
+    }
+
+    /// The namespace the shard keeps, if any.
+    #[must_use]
+    pub const fn namespace(&self) -> Option<&Named> {
+        self.namespace.as_ref()
+    }
+
+    /// The namespace the shard keeps, if any, with the shard as its
+    /// holder.
+    pub(super) fn holding(&self) -> Option<(&Named, Holder)> {
+        self.namespace
+            .as_ref()
+            .map(|namespace| (namespace, Holder::Shard(self.shard)))
     }
 
     /// The shard it charters.
@@ -70,16 +105,29 @@ impl Charter {
         bytes
     }
 
-    /// Writes the shard, `u64`, then the first change.
+    /// Writes the shard, `u64`, the first change, then a flag, and the
+    /// namespace after it if there is one.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.shard.get().to_le_bytes())?;
-        self.first.encode(out)
+        self.first.encode(out)?;
+        match &self.namespace {
+            None => out.write_all(&[UNNAMED]),
+            Some(namespace) => {
+                out.write_all(&[NAMED])?;
+                namespace.encode(out)
+            }
+        }
     }
 
     /// Reads what [`Charter::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let shard = ShardId::new(reader.read()?);
-        Self::new(shard, Change::decode(reader)?).ok_or(DecodeError::Invalid)
+        let charter = Self::new(shard, Change::decode(reader)?).ok_or(DecodeError::Invalid)?;
+        match reader.read::<u8>()? {
+            UNNAMED => Ok(charter),
+            NAMED => Ok(charter.keeping(Named::decode(reader)?)),
+            flag => Err(DecodeError::Tag(flag)),
+        }
     }
 }
 

@@ -20,6 +20,7 @@ if runs run; then
   mutants=(
     "a change without today's committee|s/and c.epoch <= MaxEpoch and fit\(c.members\)\n        and quorumOf\(r.committees.get\(c.shard\), signers\)/and c.epoch <= MaxEpoch and fit(c.members)/"
     "an id handed out twice|s/Shards.contains\(c.shard\) and not\(r.committees.keys\(\).contains\(c.shard\)\)/Shards.contains(c.shard)/"
+    "a name handed out twice|s/\n        and not\(r.names.contains\(c.name\)\)//"
     "a charter without s0|s/and quorumOf\(r.committees.get\(0\), signers\) and quorumOf\(c.members, signers\)/and quorumOf(c.members, signers)/"
     "a mix without its operator|s/\n        and signers.contains\(Namespaces.get\(x.namespace\)\)//"
     "two seats of one operator|s/members != Set\(\) and members.map\(n => Owner.get\(n\)\).size\(\) == members.size\(\)/members != Set()/"

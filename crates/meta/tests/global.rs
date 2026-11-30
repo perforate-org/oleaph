@@ -19,8 +19,9 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, Listings,
-    Mutation, Node, NodeCertificate, OperatorCertificate, Refusal, Registry, Side, Standing,
+    Charter, CharterCertificate, Claim, ClaimCertificate, Holder, Leave, LeaveCertificate,
+    Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Refusal, Registry, Side,
+    Standing,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -224,12 +225,24 @@ fn recording(node: u64, operator: &SigningKey) -> Mutation {
     Mutation::Node(NodeCertificate::new(recorded, signature))
 }
 
-/// `operator`'s claim of `namespace`, signed by `signer`.
+/// Namespace `id`, named `name`.
+fn named(id: u32, name: &str) -> Named {
+    Named::new(NamespaceId::new(id), name.parse().unwrap())
+}
+
+/// `operator`'s claim of `namespace`, named `ns<namespace>`, signed by
+/// `signer`.
 fn claiming(namespace: u32, operator: &SigningKey, signer: &SigningKey) -> Mutation {
-    let claim = Claim::new(
-        NamespaceId::new(namespace),
-        Principal::of(&operator.verifying_key()),
-    );
+    claiming_as(
+        named(namespace, &format!("ns{namespace}")),
+        operator,
+        signer,
+    )
+}
+
+/// `operator`'s claim of `namespace`, signed by `signer`.
+fn claiming_as(namespace: Named, operator: &SigningKey, signer: &SigningKey) -> Mutation {
+    let claim = Claim::new(namespace, Principal::of(&operator.verifying_key()));
     let signature = signer.sign(&claim.statement(meta().domain()));
     Mutation::Claim(ClaimCertificate::new(claim, signature))
 }
@@ -789,10 +802,19 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(recording, node(42).statement(domain), "another node");
     assert_ne!(recording, node(41).statement(elsewhere), "another domain");
     assert_ne!(recording, admission, "an admission");
-    let claim = |id: u32| Claim::new(NamespaceId::new(id), Principal::of(&alice));
-    let claimed = claim(3).statement(domain);
-    assert_ne!(claimed, claim(4).statement(domain), "another namespace");
-    assert_ne!(claimed, claim(3).statement(elsewhere), "another domain");
+    let claim = |id: u32, name: &str| Claim::new(named(id, name), Principal::of(&alice));
+    let claimed = claim(3, "logs").statement(domain);
+    assert_ne!(
+        claimed,
+        claim(4, "logs").statement(domain),
+        "another namespace"
+    );
+    assert_ne!(claimed, claim(3, "sink").statement(domain), "another name");
+    assert_ne!(
+        claimed,
+        claim(3, "logs").statement(elsewhere),
+        "another domain"
+    );
     let leave = |shard: u64, id: u32| Leave::new(ShardId::new(shard), NamespaceId::new(id));
     let left = leave(7, 3).statement(domain);
     assert_ne!(left, leave(8, 3).statement(domain), "another shard");
@@ -824,8 +846,13 @@ fn an_admitted_operator_claims_its_namespaces() {
     assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(1));
     assert_eq!(
         Registry::namespace(meta.ledger.kv(), namespace).unwrap(),
-        Some(alice_is),
+        Some(Holder::Operator(alice_is)),
         "claimed"
+    );
+    assert_eq!(
+        Registry::named(meta.ledger.kv(), &"ns3".parse().unwrap()).unwrap(),
+        Some(namespace),
+        "by its name"
     );
     let bob = operator(6);
     assert_eq!(
@@ -836,8 +863,78 @@ fn an_admitted_operator_claims_its_namespaces() {
     assert_eq!(meta.make(&claiming(4, &bob, &bob)), meta.applied(2));
     assert_eq!(
         Registry::namespace(meta.ledger.kv(), NamespaceId::new(4)).unwrap(),
-        Some(Principal::of(&bob.verifying_key())),
+        Some(Holder::Operator(Principal::of(&bob.verifying_key()))),
         "each its own"
+    );
+    assert_eq!(
+        meta.make(&claiming_as(named(5, "ns3"), &bob, &bob)),
+        refused(&Refusal::Named("ns3".parse().unwrap())),
+        "a name once"
+    );
+}
+
+#[test]
+fn a_charter_keeps_its_namespace_by_its_name() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    let keeping = |shard: u64, namespace: Named| {
+        let charter = Charter::new(ShardId::new(shard), change(0, &members))
+            .unwrap()
+            .keeping(namespace);
+        let by_meta = signed(&[1, 2, 3], &charter.statement(self::meta().domain()));
+        let own = signed(
+            &[11, 12, 13],
+            &charter.statement(charter.vouchers().domain()),
+        );
+        Mutation::Charter(CharterCertificate::new(charter, by_meta, own))
+    };
+    let mutation = keeping(7, named(3, "ledger"));
+    let Mutation::Charter(certificate) = &mutation else {
+        panic!("a charter")
+    };
+    assert_eq!(
+        certificate.charter().namespace(),
+        Some(&named(3, "ledger")),
+        "the namespace it keeps"
+    );
+    assert_eq!(
+        Mutation::decode(&mutation.encode().unwrap()),
+        Ok(mutation.clone()),
+        "round trip"
+    );
+    assert_eq!(meta.make(&mutation), meta.applied(1));
+    let kv = meta.ledger.kv();
+    assert_eq!(
+        Registry::named(kv, &"ledger".parse().unwrap()).unwrap(),
+        Some(NamespaceId::new(3)),
+        "by its name"
+    );
+    assert_eq!(
+        Registry::namespace(kv, NamespaceId::new(3)).unwrap(),
+        Some(Holder::Shard(ShardId::new(7))),
+        "in its shard"
+    );
+    assert_eq!(
+        meta.make(&keeping(8, named(4, "ledger"))),
+        refused(&Refusal::Named("ledger".parse().unwrap())),
+        "a name once"
+    );
+    let alice = operator(5);
+    assert_eq!(
+        meta.make(&claiming_as(named(3, "logs"), &alice, &alice)),
+        refused(&Refusal::Claimed(NamespaceId::new(3))),
+        "an id once, for either kind"
+    );
+    assert_eq!(
+        meta.make(&leaving(
+            7,
+            domain_of(7, &members),
+            3,
+            &[11, 12, 13],
+            &alice
+        )),
+        refused(&Refusal::Unclaimed(NamespaceId::new(3))),
+        "no leave for a BFT namespace"
     );
 }
 

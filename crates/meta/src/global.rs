@@ -31,5 +31,5 @@ mod registry;
 
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
-pub use self::namespace::{Claim, ClaimCertificate, Leave, LeaveCertificate};
+pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
