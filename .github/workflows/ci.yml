@@ -85,10 +85,30 @@ jobs:
         with:
           args: --workspace
 
+  quint-specs:
+    name: list the quint specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      specs: ${{ steps.list.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "specs=$(specs/list.sh)" >> "$GITHUB_OUTPUT"
+
+  # Each spec in a job of its own, side by side; within one, check.sh runs
+  # the mutants and the simulations side by side too.
   quint:
-    name: quint specs
+    name: quint specs (${{ matrix.spec }})
+    needs: quint-specs
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        spec: ${{ fromJSON(needs.quint-specs.outputs.specs) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,12 +117,14 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: quint
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install quint
         run: npm install --global @informalsystems/quint@0.35.0
-      - run: specs/check.sh run
+      - run: specs/${{ matrix.spec }}/check.sh run
         env:
           QUINT_SAMPLES: 3000
 

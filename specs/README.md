@@ -421,8 +421,10 @@ specs/check.sh
 `specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外(CI の `quint` ジョブ)、
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`、約 30 分。`specs/` を変えたときと夜間だけ走る)、省略すると両方。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
-回数・評価器・感度分析(`check_mutants`)を使う。新しい仕様はディレクトリと `check.sh` を
-足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
+回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
+インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
+並べて走らせ、仕様の一覧は `specs/list.sh` が `*/check.sh` から作る。新しい仕様はディレクトリと
+`check.sh` を足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
 (`quint run`)、トレースの再生(Rust のツールチェーンも要る)、Apalache による有界モデル検査
 (`quint verify`)を走らせる。回数は環境変数で変えられる(`common.sh` 冒頭を参照)。固定トレースを作り直すには
 `specs/bft` で次を走らせる(`n4f0` も同様)。

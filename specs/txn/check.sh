@@ -44,11 +44,7 @@ if runs run; then
   )
   check_mutants "$spec" two byzantine mixed
 
-  for main in two byzantine; do
-    step "simulation of $main: safety"
-    quint run "${backend[@]}" --main "$main" --invariant safety \
-      --max-samples "$samples" --max-steps "$steps" "$spec"
-  done
+  simulate "$spec" two byzantine
 fi
 
 if runs verify; then

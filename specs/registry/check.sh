@@ -28,9 +28,7 @@ if runs run; then
   )
   check_mutants "$spec" n4f1
 
-  step "simulation of n4f1: safety"
-  quint run "${backend[@]}" --main n4f1 --invariant safety \
-    --max-samples "$samples" --max-steps "$steps" "$spec"
+  simulate "$spec" n4f1
 fi
 
 if runs verify; then
