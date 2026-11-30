@@ -7,7 +7,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::ic::CanisterKey;
 use oleaph_crypto::{
-    Algorithm, CanisterRoot, Chain, Delegation, Root, Signature, SignedDelegation, VerifyingKey,
+    CanisterRoot, Chain, Delegation, Root, Signature, SignedDelegation, VerifyingKey,
 };
 
 use crate::view::View;
@@ -34,28 +34,22 @@ pub(crate) fn read_view(reader: &mut Reader<'_>) -> Result<View, DecodeError> {
 
 /// Appends `signature` as `algorithm u8 | len u32 | bytes`.
 pub(crate) fn put_signature(out: &mut dyn Write, signature: &Signature) -> io::Result<()> {
-    out.write_all(&[signature.algorithm().id()])?;
-    put_bytes(out, signature.as_bytes())
+    signature.encode(out)
 }
 
 /// Reads a signature written by [`put_signature`].
 pub(crate) fn read_signature(reader: &mut Reader<'_>) -> Result<Signature, DecodeError> {
-    let id = reader.read::<u8>()?;
-    let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
-    Signature::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
+    Signature::decode(reader)
 }
 
 /// Appends `key` as `algorithm u8 | len u32 | bytes`.
 pub(crate) fn put_key(out: &mut dyn Write, key: &VerifyingKey) -> io::Result<()> {
-    out.write_all(&[key.algorithm().id()])?;
-    put_bytes(out, key.as_bytes())
+    key.encode(out)
 }
 
 /// Reads a key written by [`put_key`].
 pub(crate) fn read_key(reader: &mut Reader<'_>) -> Result<VerifyingKey, DecodeError> {
-    let id = reader.read::<u8>()?;
-    let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
-    VerifyingKey::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
+    VerifyingKey::decode(reader)
 }
 
 /// Appends how many items follow, as a `u32`.

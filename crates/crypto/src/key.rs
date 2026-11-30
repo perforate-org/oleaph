@@ -3,9 +3,12 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::io::{self, Write};
 use std::str::FromStr;
 
 use p256::elliptic_curve::ops::ReduceNonZero as _;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::Algorithm;
 use crate::der;
@@ -228,6 +231,27 @@ impl VerifyingKey {
         }
     }
 
+    /// Writes the algorithm, `u8`, then the key with its length, `u32`.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&[self.algorithm().id()])?;
+        put_bytes(out, self.as_bytes())
+    }
+
+    /// Reads what [`VerifyingKey::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, name no algorithm, or are no key of it.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = reader.read::<u8>()?;
+        let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
+        Self::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
+    }
+
     /// Whether `signature` is this key's signature over `message`. A
     /// signature of another algorithm never is.
     #[must_use]
@@ -371,6 +395,29 @@ impl Signature {
     pub const fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// Writes the algorithm, `u8`, then the signature with its length,
+    /// `u32`.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&[self.algorithm.id()])?;
+        put_bytes(out, &self.bytes)
+    }
+
+    /// Reads what [`Signature::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, name no algorithm, or are not as long as
+    /// its signatures.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = reader.read::<u8>()?;
+        let algorithm = Algorithm::from_id(id).ok_or(DecodeError::Tag(id))?;
+        Self::from_parts(algorithm, reader.bytes()?).ok_or(DecodeError::Invalid)
+    }
 }
 
 impl fmt::Display for Signature {
@@ -410,6 +457,7 @@ pub enum InvalidSignature {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_codec::Reader;
     use proptest::prelude::*;
 
     use super::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey};
@@ -651,6 +699,11 @@ mod tests {
             let key = SigningKey::from_seed(algorithm, seed);
             let signature = key.sign(&message);
             prop_assert!(key.verifying_key().verify(&message, &signature));
+            let mut bytes = Vec::new();
+            signature.encode(&mut bytes).unwrap();
+            let mut reader = Reader::new(&bytes);
+            prop_assert_eq!(Signature::decode(&mut reader), Ok(signature.clone()));
+            prop_assert_eq!(reader.finish(), Ok(()));
             prop_assert_eq!(signature.to_string().parse::<Signature>(), Ok(signature));
         }
 
@@ -662,6 +715,11 @@ mod tests {
                 Some(public.clone())
             );
             prop_assert_eq!(VerifyingKey::from_spki(&public.to_spki()), Some(public.clone()));
+            let mut bytes = Vec::new();
+            public.encode(&mut bytes).unwrap();
+            let mut reader = Reader::new(&bytes);
+            prop_assert_eq!(VerifyingKey::decode(&mut reader), Ok(public.clone()));
+            prop_assert_eq!(reader.finish(), Ok(()));
             prop_assert_eq!(public.to_string().parse::<VerifyingKey>(), Ok(public));
         }
     }

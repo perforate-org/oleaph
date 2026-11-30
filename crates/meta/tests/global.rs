@@ -18,7 +18,8 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Mutation, Refusal, Registry, Side, Standing,
+    Charter, CharterCertificate, Mutation, Node, NodeCertificate, OperatorCertificate, Refusal,
+    Registry, Side, Standing,
 };
 use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{Outcome, Version};
@@ -100,16 +101,52 @@ struct Meta {
     ledger: Ledger,
     registry: Registry,
     view: u64,
+    /// The version the tests start from, once the nodes they seat are
+    /// recorded.
+    base: u64,
 }
 
+/// The nodes the tests seat in committees, each run by an operator of
+/// its own.
+const SEATED: [u64; 16] = [5, 6, 7, 8, 11, 12, 13, 14, 21, 22, 23, 24, 31, 32, 33, 34];
+
 impl Meta {
+    /// The meta shard, with [`SEATED`] recorded.
     fn new() -> Self {
+        let mut meta = Self::bare();
+        for node in SEATED {
+            assert_eq!(
+                meta.make(&admission(&operator(node), &[1, 2, 3])),
+                meta.applied(1),
+                "admitting node {node}'s operator"
+            );
+            meta.base = Registry::version(meta.ledger.kv()).unwrap();
+            assert_eq!(
+                meta.make(&recording(node, &operator(node))),
+                meta.applied(1),
+                "recording node {node}"
+            );
+            meta.base = Registry::version(meta.ledger.kv()).unwrap();
+        }
+        meta
+    }
+
+    /// The meta shard, with nothing recorded.
+    fn bare() -> Self {
         let registry = Registry::new(ShardId::META, meta());
         Self {
             ledger: Ledger::new(ShardState::default()).ruled(Arc::new(registry.clone())),
             registry,
             view: 0,
+            base: 0,
         }
+    }
+
+    /// What the ledger settles a mutation the registry allows as: the
+    /// `version`th version of its state after [`Meta::base`].
+    const fn applied(&self, version: u64) -> Settled {
+        let version = self.base.checked_add(version).unwrap();
+        Settled::Applied(Applied::Data(Outcome::Committed(Version::new(version))))
     }
 
     /// How `command`, signed by a client, settles in a block of its own.
@@ -137,8 +174,12 @@ impl Meta {
         self.submit(mutation.encode().unwrap())
     }
 
+    /// The registry's version, after [`Meta::base`].
     fn version(&self) -> u64 {
-        Registry::version(self.ledger.kv()).unwrap()
+        Registry::version(self.ledger.kv())
+            .unwrap()
+            .checked_sub(self.base)
+            .unwrap()
     }
 
     fn standing(&self, shard: u64) -> Option<Standing> {
@@ -148,10 +189,32 @@ impl Meta {
     }
 }
 
-/// What the ledger settles a mutation the registry allows as: the next
-/// version of its state.
-const fn applied(version: u64) -> Settled {
-    Settled::Applied(Applied::Data(Outcome::Committed(Version::new(version))))
+/// The key of the operator of node `node`: one of its own.
+fn operator(node: u64) -> SigningKey {
+    key(node.checked_add(100).unwrap())
+}
+
+/// `operator`'s admission, signed by `by_meta` and the operator.
+fn admission(operator: &SigningKey, by_meta: &[u64]) -> Mutation {
+    let key = operator.verifying_key();
+    let statement = OperatorCertificate::statement(&key, meta().domain());
+    let own = operator.sign(&statement);
+    Mutation::Operator(OperatorCertificate::new(
+        key,
+        signed(by_meta, &statement),
+        own,
+    ))
+}
+
+/// Node `node`, which `operator` runs and vouches for.
+fn recording(node: u64, operator: &SigningKey) -> Mutation {
+    let recorded = Node::new(
+        NodeId::new(node),
+        key(node).verifying_key(),
+        Principal::of(&operator.verifying_key()),
+    );
+    let signature = operator.sign(&recorded.statement(meta().domain()));
+    Mutation::Node(NodeCertificate::new(recorded, signature))
 }
 
 fn refused(refusal: &Refusal) -> Settled {
@@ -176,16 +239,16 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     let members = [11, 12, 13, 14];
     assert_eq!(
         meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
-        applied(1)
+        meta.applied(1)
     );
     assert_eq!(meta.version(), 1, "one version");
     assert_eq!(
-        Registry::recorded(meta.ledger.kv(), 1).unwrap(),
+        Registry::recorded(meta.ledger.kv(), meta.base + 1).unwrap(),
         Some(charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
         "its record"
     );
     assert_eq!(
-        Registry::recorded(meta.ledger.kv(), 0).unwrap(),
+        Registry::recorded(meta.ledger.kv(), meta.base + 99).unwrap(),
         None,
         "no record of none"
     );
@@ -197,7 +260,7 @@ fn a_charter_with_both_sides_consent_is_recorded() {
     );
     assert_eq!(
         meta.make(&charter(8, &[21, 22, 23, 24], &[2, 3, 4], &[22, 23, 24])),
-        applied(2),
+        meta.applied(2),
         "another"
     );
     assert_eq!(meta.version(), 2, "one version each");
@@ -329,7 +392,7 @@ fn a_shard_is_chartered_once() {
     let members = [11, 12, 13, 14];
     assert_eq!(
         meta.make(&charter(7, &members, &[1, 2, 3], &[11, 12, 13])),
-        applied(1)
+        meta.applied(1)
     );
     assert_eq!(
         meta.make(&charter(7, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23])),
@@ -349,11 +412,11 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
     let first = [11, 12, 13, 14];
     assert_eq!(
         meta.make(&charter(7, &first, &[1, 2, 3], &[11, 12, 13])),
-        applied(1)
+        meta.applied(1)
     );
     let domain = domain_of(7, &first);
     let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
-    assert_eq!(meta.make(&next), applied(2));
+    assert_eq!(meta.make(&next), meta.applied(2));
     let Mutation::Change { certificate, .. } = &next else {
         panic!("a change")
     };
@@ -401,7 +464,7 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
             &[31, 32, 33, 34],
             &[21, 22, 23]
         )),
-        applied(3),
+        meta.applied(3),
         "the committee of today hands on"
     );
 }
@@ -410,7 +473,7 @@ fn a_committee_changes_with_a_quorum_of_today_s() {
 fn the_meta_shard_s_own_committee_changes_from_its_first() {
     let mut meta = Meta::new();
     let next = handover(0, self::meta().domain(), 1, &[5, 6, 7, 8], &[1, 2, 3]);
-    assert_eq!(meta.make(&next), applied(1));
+    assert_eq!(meta.make(&next), meta.applied(1));
     assert_eq!(
         meta.standing(0).unwrap().epoch(),
         Epoch::new(1),
@@ -497,12 +560,194 @@ fn mutations_round_trip() {
     assert_eq!(Mutation::decode(&bytes), Err(DecodeError::Invalid));
 }
 
+#[test]
+fn the_meta_shard_s_committee_admits_operators_that_consent() {
+    let mut meta = Meta::bare();
+    let alice = key(201);
+    let principal = Principal::of(&alice.verifying_key());
+    assert_eq!(
+        meta.make(&admission(&key(201), &[1, 2])),
+        refused(&Refusal::Unendorsed {
+            side: Side::Meta,
+            rejection: Rejection::Short { have: 2, need: 3 },
+        }),
+        "short of a quorum"
+    );
+    let key_ = alice.verifying_key();
+    let statement = OperatorCertificate::statement(&key_, self::meta().domain());
+    let impostor = Mutation::Operator(OperatorCertificate::new(
+        key_.clone(),
+        signed(&[1, 2, 3], &statement),
+        key(202).sign(&statement),
+    ));
+    assert_eq!(
+        meta.make(&impostor),
+        refused(&Refusal::Unvouched(principal)),
+        "without the operator"
+    );
+    assert_eq!(
+        Registry::operator(meta.ledger.kv(), principal).unwrap(),
+        None
+    );
+    assert_eq!(
+        meta.make(&admission(&key(201), &[1, 2, 3])),
+        meta.applied(1)
+    );
+    assert_eq!(
+        Registry::operator(meta.ledger.kv(), principal).unwrap(),
+        Some(key_),
+        "admitted"
+    );
+    assert_eq!(
+        meta.make(&admission(&key(201), &[2, 3, 4])),
+        refused(&Refusal::Admitted(principal)),
+        "once"
+    );
+}
+
+#[test]
+fn an_admitted_operator_vouches_for_its_nodes() {
+    let mut meta = Meta::bare();
+    let (alice, bob) = (key(201), key(202));
+    let alice_is = Principal::of(&alice.verifying_key());
+    assert_eq!(
+        meta.make(&recording(41, &key(201))),
+        refused(&Refusal::Stranger(alice_is)),
+        "not admitted"
+    );
+    assert_eq!(
+        meta.make(&admission(&key(201), &[1, 2, 3])),
+        meta.applied(1)
+    );
+    let forged = {
+        let node = Node::new(NodeId::new(41), key(41).verifying_key(), alice_is);
+        let signature = bob.sign(&node.statement(self::meta().domain()));
+        Mutation::Node(NodeCertificate::new(node, signature))
+    };
+    assert_eq!(
+        meta.make(&forged),
+        refused(&Refusal::Unvouched(alice_is)),
+        "another's signature"
+    );
+    assert_eq!(meta.make(&recording(41, &alice)), meta.applied(2));
+    let recorded = Registry::node(meta.ledger.kv(), NodeId::new(41))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (recorded.id(), recorded.key(), recorded.operator()),
+        (NodeId::new(41), &key(41).verifying_key(), alice_is),
+        "recorded"
+    );
+    assert_eq!(
+        meta.make(&recording(41, &key(201))),
+        refused(&Refusal::Recorded(NodeId::new(41))),
+        "a node is its operator's for good"
+    );
+    assert_eq!(
+        Registry::node(meta.ledger.kv(), NodeId::new(42)).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_committee_seats_recorded_nodes_of_operators_apart() {
+    let mut meta = Meta::new();
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 41], &[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Unseated(NodeId::new(41))),
+        "a node no operator vouches for"
+    );
+    // Node 41 under node 11's operator, which runs two members then.
+    let shared = operator(11);
+    let shared_is = Principal::of(&shared.verifying_key());
+    assert_eq!(meta.make(&recording(41, &shared)), meta.applied(1));
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 41], &[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Crowded(shared_is)),
+        "two of one operator"
+    );
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.applied(2),
+        "one of each"
+    );
+    let domain = domain_of(7, &[11, 12, 13, 14]);
+    assert_eq!(
+        meta.make(&handover(7, domain, 1, &[11, 12, 41], &[11, 12, 13])),
+        refused(&Refusal::Crowded(shared_is)),
+        "a change seats them apart too"
+    );
+}
+
+#[test]
+fn a_member_votes_with_the_key_it_is_recorded_under() {
+    let mut meta = Meta::new();
+    // Node 11's id, with node 41's key.
+    let impostor =
+        Committee::new(std::iter::once((NodeId::new(11), key(41).verifying_key())).collect())
+            .unwrap();
+    let peers = std::iter::once((
+        NodeId::new(11),
+        Peer::new(
+            SocketAddr::from(([127, 0, 0, 1], 7011)),
+            key(41).verifying_key(),
+        ),
+    ))
+    .collect();
+    let first = Change::new(Epoch::FIRST, impostor, peers).unwrap();
+    let charter = Charter::new(ShardId::new(7), first).unwrap();
+    let mutation = Mutation::Charter(CharterCertificate::new(
+        charter.clone(),
+        signed(&[1, 2, 3], &charter.statement(self::meta().domain())),
+        Signatures::new([(
+            NodeId::new(11),
+            key(41).sign(&charter.statement(charter.vouchers().domain())),
+        )]),
+    ));
+    assert_eq!(
+        meta.make(&mutation),
+        refused(&Refusal::Unseated(NodeId::new(11))),
+        "another key"
+    );
+}
+
 proptest! {
     #[test]
     fn any_bytes_read_or_are_refused(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
-        let mut meta = Meta::new();
+        let mut meta = Meta::bare();
         let settled = meta.submit(bytes);
         prop_assert!(matches!(settled, Settled::Disallowed(_)), "{settled:?}");
         prop_assert_eq!(meta.version(), 0);
     }
+}
+
+#[test]
+fn what_is_signed_names_whom_it_admits_and_where() {
+    let (domain, elsewhere) = (
+        meta().domain(),
+        Domain::of(ShardId::new(40), &committee(&[1, 2, 3, 4])),
+    );
+    let (alice, bob) = (key(201).verifying_key(), key(202).verifying_key());
+    let admission = OperatorCertificate::statement(&alice, domain);
+    assert_ne!(
+        admission,
+        OperatorCertificate::statement(&bob, domain),
+        "another operator"
+    );
+    assert_ne!(
+        admission,
+        OperatorCertificate::statement(&alice, elsewhere),
+        "another domain"
+    );
+    let node = |id: u64| {
+        Node::new(
+            NodeId::new(id),
+            key(id).verifying_key(),
+            Principal::of(&alice),
+        )
+    };
+    let recording = node(41).statement(domain);
+    assert_ne!(recording, node(42).statement(domain), "another node");
+    assert_ne!(recording, node(41).statement(elsewhere), "another domain");
+    assert_ne!(recording, admission, "an admission");
 }

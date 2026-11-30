@@ -7,6 +7,8 @@ use oleaph_bft::{Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers}
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
+use super::enrolment::{NodeCertificate, OperatorCertificate};
+
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
 
@@ -14,6 +16,10 @@ const CHARTER: &[u8] = b"oleaph-registry charter";
 const CHARTER_TAG: u8 = 0;
 /// The tag of a committee's change.
 const CHANGE_TAG: u8 = 1;
+/// The tag of an operator's admission.
+const OPERATOR_TAG: u8 = 2;
+/// The tag of a node its operator vouches for.
+const NODE_TAG: u8 = 3;
 
 /// A new BFT shard, with its first committee and where its members are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +149,11 @@ pub enum Mutation {
         /// The change, and its endorsements.
         certificate: ChangeCertificate,
     },
+    /// Admits an operator, with the consent of a quorum of the meta
+    /// shard's committee of today and of the operator.
+    Operator(OperatorCertificate),
+    /// Records a node its operator vouches for.
+    Node(NodeCertificate),
 }
 
 impl Mutation {
@@ -163,6 +174,14 @@ impl Mutation {
                 out.write_all(&shard.get().to_le_bytes())?;
                 certificate.encode(&mut out)?;
             }
+            Self::Operator(certificate) => {
+                out.push(OPERATOR_TAG);
+                certificate.encode(&mut out)?;
+            }
+            Self::Node(certificate) => {
+                out.push(NODE_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -181,6 +200,8 @@ impl Mutation {
                 shard: ShardId::new(reader.read()?),
                 certificate: ChangeCertificate::decode(&mut reader)?,
             },
+            OPERATOR_TAG => Self::Operator(OperatorCertificate::decode(&mut reader)?),
+            NODE_TAG => Self::Node(NodeCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

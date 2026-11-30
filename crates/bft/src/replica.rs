@@ -20,7 +20,7 @@ use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::merkle::Digest;
-use oleaph_crypto::{Principal, Signature, SigningKey};
+use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
@@ -731,6 +731,19 @@ impl<H: Host> Replica<H> {
     /// committee of the epoch it decides in.
     pub fn consent(&self, amendment: &Amendment) -> Result<(NodeId, Signature), Rejection> {
         self.countersign(|domain| amendment.statement(domain))
+    }
+
+    /// The key of the node's caller, which [`Replica::issue`] signs with.
+    #[must_use]
+    pub fn caller(&self) -> VerifyingKey {
+        self.host.caller().verifying_key()
+    }
+
+    /// The node's caller's signature on `message`: what the node's
+    /// operator signs with, when it names this key as its own.
+    #[must_use]
+    pub fn sign_as_caller(&self, message: &[u8]) -> Signature {
+        self.host.caller().sign(message)
     }
 
     /// This replica's signature on what `statement` makes of the domain

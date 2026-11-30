@@ -9,7 +9,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | --- | --- |
 | `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/bft` の `grounds`) |
 | `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
-| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)。憲章と委員会の変更まで |
+| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)。憲章・委員会の変更・運営者とノードの記録まで |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 
 ## `txn/txn.qnt`
@@ -386,8 +386,10 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   両方の定足数、Mix は BFT シャードの委員会の定足数と CFT 名前空間の運営者。
 - 委員会は運営者 1 人につき 1 席(`fit`)。地域・データセンターの上限は落とした。
 - 憲章は自分のシャード id を名指し、登録簿は同じ id を二度渡さない(s0 の id も渡さない)。
-- 実装は `oleaph_meta::global`。今は憲章と委員会の変更を検査する。Mix と 1 運営者 1 席は
-  配置規則と一緒に入る。
+- 実装は `oleaph_meta::global`。憲章・委員会の変更に加え、運営者の受け入れ(s0 の委員会の
+  定足数と本人)とノードの記録(運営者が署名)を持ち、委員会は記録されたノードを記録された
+  鍵で、1 運営者 1 席でだけ座らせる。`Owner` はこの記録の抽象。Mix は CFT 名前空間の記録と
+  一緒に入る。
 
 ### registry: 保証すること(`safety`、不変条件)
 
