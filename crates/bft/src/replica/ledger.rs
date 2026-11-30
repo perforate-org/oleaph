@@ -410,6 +410,18 @@ impl Ledger {
         self.receipts.lookup(id, expiry)
     }
 
+    /// The registry's version the ledger would take from `listed`, as of
+    /// the terms now: later than they follow, or why not.
+    ///
+    /// # Errors
+    ///
+    /// Why a block that held `listed` now would not take it.
+    pub fn listing(&self, listed: &Listed) -> Result<u64, Unlisted> {
+        let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
+        listing::check(&self.terms, self.state.shard().id(), listed, directory)
+            .map(|listing| listing.version())
+    }
+
     /// Takes what `listed` proves the registry the terms follow lists for
     /// the shard, and returns the registry's version.
     fn list(&mut self, listed: &Listed) -> Result<u64, Unlisted> {

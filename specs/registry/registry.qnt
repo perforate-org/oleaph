@@ -219,7 +219,9 @@ module registry {
   /// Shard `s` follows version `v`, which an s0 certificate proves: in
   /// the code, its ledger takes a `Listed` order of s0's proofs, which
   /// `Listings` reads, on terms that follow s0 (`Setting::Follow`), and
-  /// only of a version later than the one its terms hold.
+  /// only of a version later than the one its terms hold. Its members
+  /// fetch the proofs from s0's members now and then (`chores::follow`,
+  /// `Call::Listed`), so the action may come at any step.
   action follow(s: int, v: int): bool = all {
     v <= version,
     v > followed.get(s),

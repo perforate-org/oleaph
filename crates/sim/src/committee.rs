@@ -518,7 +518,9 @@ mod tests {
     use oleaph_raft::openraft::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
-    use super::{Committee, FORGED, Lie, NAMESPACE, forge, tamper};
+    use oleaph_storage::Span;
+
+    use super::{Committee, FORGED, Lie, NAMESPACE, SHARD, forge, tamper};
     use crate::{Cluster, Faults, Rng, SimClock};
 
     /// Writes `key` through `client`, waiting at most a minute: whether
@@ -555,6 +557,10 @@ mod tests {
             assert!(write(&client, FORGED).await, "healed");
             assert_eq!(committee.forged().await, [one, two, three, four], "written");
             assert_eq!(committee.refused(), 0, "nothing forged");
+            let listed = client
+                .listed(SHARD, committee.members(), vec![Span::FULL], |_| true)
+                .await;
+            assert!(listed.is_some(), "a member proves its keys for a follower");
         });
     }
 

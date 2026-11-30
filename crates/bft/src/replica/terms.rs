@@ -177,7 +177,8 @@ impl Terms {
 
     /// The committee and domain the terms believe for `shard`, if it is
     /// a peer.
-    pub(crate) fn believes(&self, shard: ShardId) -> Option<&Vouchers> {
+    #[must_use]
+    pub fn believes(&self, shard: ShardId) -> Option<&Vouchers> {
         self.peers.of(shard)
     }
 

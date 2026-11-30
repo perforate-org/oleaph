@@ -58,6 +58,7 @@ impl Tally {
             | Reply::Discarded(_)
             | Reply::NoReplica
             | Reply::Certified(_)
+            | Reply::Listed(_)
             | Reply::Uncertified => None,
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)

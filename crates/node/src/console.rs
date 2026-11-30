@@ -45,18 +45,17 @@
 //! [`crate::registration`] for how the global registry learns of both.
 //!
 //! The node that leads the meta shard also collects on its own, every
-//! [`sweep::EVERY`](crate::sweep::EVERY), and every node splits the shards
+//! [`sweep::EVERY`](crate::chores::sweep::EVERY), and every node splits the shards
 //! it leads once they pass their ceiling, every
-//! [`split::EVERY`](crate::split::EVERY).
+//! [`split::EVERY`](crate::chores::split::EVERY).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_bft::{Claim, Directory as _, Listed, Settled};
+use oleaph_bft::Settled;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
-use oleaph_meta::global::{Listings, Registry};
+use oleaph_meta::global::Registry;
 use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::Applied;
@@ -66,12 +65,12 @@ use oleaph_storage::WriteBatch;
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
+use crate::chores::{follow, report};
+use crate::namespace;
 use crate::proposal::Proposal;
 use crate::registration::Registration;
-use crate::{namespace, report};
 
-/// This node's replicas of BFT shards, by shard.
-pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
+pub use crate::charter::Committees;
 
 /// A key the console names: the key, and the namespace it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,11 +304,11 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             .join("\n"),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
-        Command::List(shard) => list(committees, shard).await,
+        Command::List(shard) => list(store, committees, ask, shard).await,
         Command::Vouch(file) => vouch(committees, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
-        Command::Collect => match crate::sweep::collect(store, ask).await {
+        Command::Collect => match crate::chores::sweep::collect(store, ask).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
@@ -503,28 +502,12 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
 }
 
 /// Offers `shard` proofs of what the registry its terms follow lists for
-/// it, from this node's replica of the registry, and waits until the
-/// committee takes them.
-async fn list(committees: &Committees, shard: ShardId) -> String {
-    let Some(replica) = committees.get(&shard) else {
-        return format!("error: no replica of {shard} here");
-    };
-    let Some((registry, _version)) = replica.terms().following() else {
-        return format!("error: {shard} follows no registry");
-    };
-    let Some(source) = committees.get(&registry) else {
-        return format!("error: no replica of {registry} here");
-    };
-    let proofs: Option<Vec<_>> = Listings::new()
-        .spans(shard)
-        .into_iter()
-        .map(|span| source.certify(&Claim::Keys(span)))
-        .collect();
-    let Some(listed) = proofs.and_then(Listed::new) else {
-        return format!("error: {registry} has not certified its state yet; try again");
-    };
-    match replica.list(&listed).await {
-        Ok(version) => format!("ok: {shard} follows {registry} at version {version}"),
+/// it, from this node's replica of the registry or else from the
+/// registry's members, and waits until the committee takes them.
+async fn list(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
+    let client = follow::client(store, quic);
+    match follow::one(committees, &client, shard).await {
+        Ok((registry, version)) => format!("ok: {shard} follows {registry} at version {version}"),
         Err(error) => format!("error: {error}"),
     }
 }
@@ -587,13 +570,13 @@ async fn get(replica: &Replica, key: &str) -> String {
     }
 }
 
-/// Splits the shard that holds `at` there; see [`crate::split::split`].
+/// Splits the shard that holds `at` there; see [`crate::chores::split::split`].
 async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
     let replica = match holder(store, ask, at).await {
         Ok(replica) => replica,
         Err(error) => return error,
     };
-    match crate::split::split(store, ask, replica.shard_id(), at.key.as_bytes()).await {
+    match crate::chores::split::split(store, ask, replica.shard_id(), at.key.as_bytes()).await {
         Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
         Err(error) => format!("error: {error}"),
     }

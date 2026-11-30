@@ -14,7 +14,7 @@ use oleaph_bft::{
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Deadline};
+use oleaph_storage::{Command, Deadline, Span};
 
 use crate::remote::{Call, Reply, Status, answer};
 use crate::terms::{claim, status, told};
@@ -190,6 +190,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                 Err(error) => Reply::Failed(error.to_string()),
             }
         }
+        Call::Listed(spans) => listed(replica, &spans),
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
@@ -197,6 +198,19 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             answer(replica, other).await
         }
     }
+}
+
+/// Proofs of the keys in each of `spans`, all of one state, as `replica`
+/// answers them for a shard that follows its shard, if it can.
+fn listed<H: Host>(replica: &Replica<H>, spans: &[Span]) -> Reply {
+    replica
+        .listed(spans)
+        .and_then(|listed| {
+            let mut bytes = Vec::new();
+            listed.encode(&mut bytes).ok()?;
+            Some(Reply::Listed(bytes))
+        })
+        .unwrap_or(Reply::Uncertified)
 }
 
 /// `call`, as `replica` answers it with a proof that its committee
