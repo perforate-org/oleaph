@@ -1,8 +1,8 @@
 name: quint model checking
 
 # Apalache's bounded model checking reads only the specs, and one of them
-# takes over half an hour, so it runs when the specs change, once a night,
-# and on demand. The rest of the Quint checks, trace validation against
+# takes over half an hour at depth 3, so it runs when the specs change,
+# once a night, and on demand. The rest of the Quint checks, trace validation against
 # the code among them, run in ci.yml on every change.
 on:
   pull_request:
@@ -78,4 +78,11 @@ jobs:
         with:
           path: ~/.quint
           key: quint-0.35.0-apalache-0.62.4
+      # A pull request explores every run of 2 steps (bft's takes some 2
+      # minutes, where 3 take over half an hour); a push to main and the
+      # nightly run explore every run of 3, so a violation that needs 3
+      # turns up within the hour after the merge. Random simulations of 40
+      # steps run on every pull request, in ci.yml.
       - run: specs/${{ matrix.spec }}/check.sh verify
+        env:
+          QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
