@@ -27,6 +27,11 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ならない。
 - 1 シャードで読むだけのトランザクション(`Local`)はログに書かず、`confirm`
   (`KvState::confirm`)でコミットする。
+- `Prepare` は同じものが二度、遅れて届いてよい(`redeliver`)。合意の層が提案し直した
+  写しや、ネットワークが遅らせた写しが、最初のものの後、拒まれた後、決定を伝えられた後の
+  いつ適用されてもよく、その答えは調整役に届かない。シャードの側の扱いは
+  `KvState::prepare` と同じで、決定を知っていれば何もせず、すでにロックを持っていれば
+  持ったまま準備済みと答える。
 - 部分はそのシャードで表すので、outline(`Outline`)はシャードの集合。信用できない
   調整役(`Untrusted`)は、部分を任意の outline で準備させ(`prepareLying`)、任意の
   シャードに任意の決定を伝えられる(`tellLying`)。BFT シャード(`Bft`)は、自分が準備した
@@ -62,9 +67,10 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   (既定 3000 本 × 40 ステップ)を見るだけ、`quint verify` は 3 ステップまでの全実行を
   見るだけ。
 - 落とした情報: 期限と時計、決定記録の回収(`Collect` の柵)、分割、範囲読み、
-  名前空間をまたぐトランザクション(`Mixed`)、ネットワーク上での重複・遅延した
-  `Prepare`(調整役の手順としては一度ずつ)、証明の暗号(証明は偽造できないものとして
+  名前空間をまたぐトランザクション(`Mixed`)、決定記録の回収の後に届く `Prepare` の
+  写し(実装では `Collect` の柵が拒む)、証明の暗号(証明は偽造できないものとして
   `proved` の要素だけを根拠にする)。実装との照合(トレースの再生)はまだない。
+  重複・遅延した `Decide` は、`tell` がいつでも何度でも起こせることで表している。
 
 ### txn: 前提が空虚でないこと(到達性のシナリオ、`quint test`)
 
@@ -77,6 +83,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `two::resolvedAfterCommitTest` | コミット点の後に残ったロックは、解決するとコミットになる |
 | `two::resolvedBeforeCommitTest` | コミット点の前に残ったロックは、解決するとプライマリでアボートされ、戻った調整役もそれを知る |
 | `two::noCommitBeforeEveryPrepareTest` | 全シャードが準備するまでプライマリはコミットしない |
+| `two::aLatePrepareAfterTheDecisionLocksNothingTest` | 決定を伝えられた後に届いた `Prepare` の写しは、何もロックしない |
+| `two::aDuplicatePrepareKeepsOneLockTest` | ロックを持っている間に届いた写しは、ロックを 1 つのまま保ち、トランザクションは一度だけコミットする |
+| `two::aLatePrepareAfterARefusalIsUndoneTest` | 拒まれた後に届いた写しは、衝突が消えていればロックするが、拒否を聞いた調整役がアボートするとロックは外れる |
 | `byzantine::groundedCommitTest` | 正直な実行は根拠をそろえて両方のシャードでコミットする |
 | `byzantine::noCommitBeforeEveryPartTest` | 他の部分の準備が示されるまで、嘘をつく調整役でもプライマリにコミットさせられない |
 | `byzantine::noCommitBeforeThePrimaryTest` | プライマリより先に他のシャードをコミットさせられない |
@@ -96,6 +105,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | prepare ignores locks | 準備で他のロックを見ない |
 | resolve ignores the primary | 解決がプライマリの決定によらずアボートする |
 | commits before every prepare | 全シャードの準備を待たずにコミットする |
+| a late prepare locks after the decision | 決定を知っているシャードも、遅れた `Prepare` でロックする |
+| a duplicate prepare is taken for a new one | すでにロックを持つシャードが、写しを新しい準備として扱う |
 | the primary commits on no grounds | プライマリが他の部分の準備の証明なしにコミットする |
 | another shard decides on no grounds | プライマリ以外がプライマリの決定の証明なしに決める |
 | prepares a part its outline leaves out | outline に載っていない部分を準備する |
@@ -193,6 +204,24 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   引き継ぎで追いつく。状態の受け渡しはモデルの外なので、モデルの `handOff` は
   終わりまでの確定を写すところだけを表す。
 
+### 仮定の一覧
+
+モデルが実装より振る舞いを絞っているところと、その理由。形式検証が外れる典型は、
+故障した参加者に許す振る舞いを仕様が絞りすぎていること(QBFT の安全性証明が、故障
+バリデータが転送できるメッセージを制限していて、緩めると反例が出た例など)なので、
+ここに全部並べ、緩められるものは緩めたインスタンスで見る。
+
+| 仮定 | なぜ安全性の結論を弱めないか、どこで見るか |
+| --- | --- |
+| 故障リーダーは 1 ビューで `Slots`(2)ブロックまで | 3 つ目の提案は 2 つ目と同じ規則で拒まれるか証明されるだけで、新しい規則に触れない(証明に要るのは「2 つの定足数が正しいレプリカを共有する」ことだけ)。状態空間のための制限で、ここは緩めていない |
+| 故障レプリカは固定(`n4f1` では n4、ビュー 2・4 のリーダー) | 故障したリーダーが最初のビューと過半のビューを率いる配置を `n4f1first`(n2、ビュー 1・3・5 のリーダー)で別に見る |
+| 提案の証明書は組み替えられるが、外せない | 外せる(`relay` は TC なしでも転送できる)。`n4f1first` のシナリオが、TC を外したブロックは自分が TC を知っていても拒まれることを示す |
+| ビュー 1 のリーダー表は全員一致 | 実装の番の記録は `LAG` ビュー前の番しか見ないので、ビュー 1 では記録が空で全員同じ表を引く(`core::schedule`) |
+| `Fetch` は必ず成功する | 提案はブロック本体を運ぶので、投票には要らない。`Fetch` は確定に要る祖先を取るためのもので、取れないレプリカは確定が遅れるだけ(振る舞いが減る方向) |
+| `Changes` のブロックは正しく署名された変更を持つ | 変更の署名検証は実装の `ChangeCertificate::verify` とその単体テストに任せる。偽の変更を持つブロックはモデルに現れない |
+| 委員会は 4 台、ビューは 5 まで | 有限の範囲。定足数の交わり(`2q ≥ n + f + 1`)は Kani が n ≤ 2²⁰ で証明している(`committee::quorums_intersect_in_an_honest_replica`)。同じ鍵の二重席は `Committee::new` が拒む |
+| 故障は運営者単位、1 運営者 1 レプリカ | charter と委員会の変更の提案が、同じ運営者の 2 席目を拒む。運営者の名前は自己申告なので、別名を名乗る運営者は見分けられない(運用で担保) |
+
 ### 抽象化が実装より広い(=安全側の)ところ
 
 レプリカはどの証明書・タイムアウト証明書をいつ知ってもよい。自分の票とタイムアウトは
@@ -218,6 +247,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `n4f1::aReplicaThatMissedTheEndIsHandedOnTest` | 終わりを取り逃したレプリカが、終えたレプリカから引き継いでエポックを終える |
 | `n4f1::nothingToHandOnBeforeTheEndTest` | エポックが終わる前には引き継ぐものがない |
 | `n4f2::forkDecidedTest` | 故障 2 台(許容量超え)なら `agreement` が破れる |
+| `n4f1first::aStrippedTimeoutCertificateJustifiesNothingTest` | 故障したリーダーが最初のビューで何も出さず、次のビューの TC 付きの提案から TC を外して転送しても、その提案には誰も投票しない |
+| `n4f1first::theBlockWithItsCertificateIsVotedForTest` | 同じ状態で TC 付きの提案には投票する(上のシナリオの失敗が TC を外したことによると示す) |
 | `n4f1lag::twoLeadersOfAViewTest` | 表が食い違うと正しいレプリカ 2 台が同じビューで提案するが、各自 1 回きりで、各レプリカは自分の表のリーダーのブロックだけを受け入れる |
 
 ### 感度分析
@@ -239,6 +270,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | proposes after the end | エポックを終えても提案する |
 | votes for any proposer | 提案者が自分の表のリーダーかを確かめない |
 | hands on before the end | 終えていないレプリカからも引き継ぐ |
+| justified without the timeout certificate | TC のない提案も、前のビューの証明書なしで正当とする |
 
 タイムアウト証明書付き提案の high 検査(`b.justify >= tc.high.view`)を外す変種は置かない。
 受け手は投票の前に TC が運ぶ証明書を学ぶので、ロック検査が同じブロックを拒み、どの
@@ -300,6 +332,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `n4f0` | 4 台、全員正しい |
 | `n4f2` | 4 台、2 台故障。安全性が破れるべき構成 |
 | `n4f1lag` | `n4f1` から変更を除き、n1 だけが別のリーダー表を引く(`Lags`) |
+| `n4f1first` | 4 台、1 台故障(n2。ビュー 1・3・5 のリーダー)、変更なし |
 
 ## `attest/attest.qnt`
 

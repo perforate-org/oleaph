@@ -4,8 +4,8 @@
 //! A whole cluster runs on one thread under [`openraft_rt_sim::SimRuntime`]:
 //! tasks run in a fixed order, time is virtual and jumps to the next timer,
 //! and every random choice, Raft's election timeouts as well as the
-//! network's losses, delays and partitions, comes from one seed. A failing
-//! seed therefore fails the same way every time it runs.
+//! network's losses, delays, duplicates and partitions, comes from one
+//! seed. A failing seed therefore fails the same way every time it runs.
 //!
 //! Replicas are real: each node's store writes its replicas' signed logs and
 //! snapshots to a temporary directory, and a crash throws away everything

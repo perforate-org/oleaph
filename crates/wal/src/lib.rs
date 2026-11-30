@@ -51,6 +51,7 @@
 
 mod bytes;
 mod checksum;
+pub mod disk;
 mod error;
 mod frame;
 mod log;
@@ -58,9 +59,9 @@ mod lsn;
 mod seal;
 mod segment;
 
+pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::MAX_PAYLOAD_LEN;
 pub use log::{Options, RecoveryReport, Start, TailDamage, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{Digest, Integrity, Protection, SealDamage};
-pub use segment::sync_dir;

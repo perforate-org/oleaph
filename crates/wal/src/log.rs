@@ -1,7 +1,6 @@
 //! The log: opening with replay and tail repair, appending, purging.
 
-use std::fs::{self, File};
-use std::io::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,8 +11,9 @@ use crate::lsn::{Lsn, LsnRange};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
+use crate::disk::{self, Appender, sync_dir};
 use crate::seal::{Digest, Head, Integrity, Opened, Seal, SealDamage};
-use crate::segment::{self, Format, Header, Segment, sync_dir};
+use crate::segment::{self, Format, Header, Segment};
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +252,7 @@ pub struct Wal {
     segment_size: u64,
     /// Oldest first; the last one is active.
     segments: Vec<Segment>,
-    active: File,
+    active: Appender,
     active_len: u64,
     next: Lsn,
     chain: Chain,
@@ -367,7 +367,7 @@ impl Wal {
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+        disk::create_dir_all(&dir)?;
         let mut segments = Segment::list(&dir)?;
         let after = match start {
             Start::After(after) => after,

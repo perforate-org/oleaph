@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write as _};
 use std::path::PathBuf;
 
-use oleaph_wal::{Lsn, LsnFiles, sync_dir};
+use oleaph_wal::{Lsn, LsnFiles, disk};
 
 use oleaph_codec::{DecodeError, Format};
 
@@ -38,7 +38,7 @@ impl Snapshots {
     /// Opens `dir`, creating it when needed and removing temporary files
     /// that a crash left behind.
     pub(crate) fn open(dir: PathBuf) -> Result<Self> {
-        fs::create_dir_all(&dir)?;
+        disk::create_dir_all(&dir)?;
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             if entry
@@ -46,7 +46,7 @@ impl Snapshots {
                 .to_str()
                 .is_some_and(|name| name.starts_with(TEMP_PREFIX))
             {
-                fs::remove_file(entry.path())?;
+                disk::remove_file(&entry.path())?;
             }
         }
         Ok(Self { dir })
@@ -75,22 +75,17 @@ impl Snapshots {
     /// Writes `state` as the newest snapshot and deletes the older ones.
     pub(crate) fn write(&self, state: &LoggedState) -> Result<Lsn> {
         let applied = state.applied();
-        let mut file = tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .tempfile_in(&self.dir)?;
-        FORMAT
-            .write(BufWriter::new(file.as_file_mut()), |out| {
-                out.write_all(&applied.get().to_le_bytes())?;
-                state.state().encode(out)
-            })?
-            .flush()?;
-        file.as_file().sync_all()?;
-        let path = self.path(applied);
-        drop(file.persist(&path).map_err(|error| error.error)?);
-        sync_dir(&self.dir)?;
+        disk::replace(&self.dir, &self.path(applied), TEMP_PREFIX, |file| {
+            FORMAT
+                .write(BufWriter::new(file), |out| {
+                    out.write_all(&applied.get().to_le_bytes())?;
+                    state.state().encode(out)
+                })?
+                .flush()
+        })?;
         for (lsn, older) in self.list()? {
             if lsn < applied {
-                fs::remove_file(older)?;
+                disk::remove_file(&older)?;
             }
         }
         Ok(applied)

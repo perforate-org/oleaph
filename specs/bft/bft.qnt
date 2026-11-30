@@ -523,12 +523,13 @@ module bft {
     }
   }
 
-  /// Any block passed on with any genuine timeout certificate: the leader's
-  /// signature does not cover it.
-  action relay(b: BlockId, tc: TC): bool = all {
+  /// Any block passed on with any genuine timeout certificate, or with
+  /// none: the leader's signature does not cover it, so anyone can strip
+  /// the certificate a block came with.
+  action relay(b: BlockId, t: MaybeTC): bool = all {
     b != Genesis,
-    not(proposals.contains({ block: b, timeout: Entered(tc) })),
-    proposals' = proposals.union(Set({ block: b, timeout: Entered(tc) })),
+    not(proposals.contains({ block: b, timeout: t })),
+    proposals' = proposals.union(Set({ block: b, timeout: t })),
     replicas' = replicas,
     blocks' = blocks,
     votes' = votes,
@@ -593,7 +594,8 @@ module bft {
       faultyVote(f, b),
       faultyTimeout(f, v, q),
       faultyPropose(f, v, slot, q, time),
-      all { tcs != Set(), nondet tc = tcs.oneOf() relay(b, tc) },
+      nondet t = tcs.map(tc => Entered(tc)).union(Set(NoTC)).oneOf()
+      relay(b, t),
     },
   }
 
@@ -852,7 +854,7 @@ module n4f1 {
       .then(collectTimeouts("n1", GaveUp3))
       .then(collectTimeouts("n3", GaveUp3))
       .then(faultyPropose("n4", 4, 0, { view: 2, block: 4 }, 0))
-      .then(relay(8, GaveUp3))
+      .then(relay(8, Entered(GaveUp3)))
       .then(faultyVote("n4", 8))
       .then(receiveProposal("n1", { block: 8, timeout: Entered(GaveUp3) }))
       .then(receiveProposal("n3", { block: 8, timeout: Entered(GaveUp3) }))
@@ -922,6 +924,55 @@ module n4f1c0 {
     LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
+}
+
+/// Four replicas, one of them faulty: n2, which leads views 1, 3 and 5,
+/// so that the faulty replica leads the first view, which no correct
+/// replica's proposal opens, and most of the others.
+module n4f1first {
+  import schedule.*
+  import bft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n2"),
+    MaxView = 5,
+    Slots = 2,
+    LeaderOf = Leaders,
+    Lagging = Set(),
+    LaggingLeaderOf = Leaders,
+    Changes = Set(),
+  ).*
+
+  pure val GaveUp1: TC = { view: 1, high: GenesisQC }
+
+  /// The faulty n2 proposes nothing in view 1, and the others give up on
+  /// it. n4 leads view 2 with the timeout certificate, and n3 enters view
+  /// 2 with it too.
+  run gaveUpOnTheFirstView =
+    init
+      .expect(blocks.keys() == Set(Genesis))
+      .then(timeout("n1"))
+      .then(timeout("n3"))
+      .then(timeout("n4"))
+      .then(collectTimeouts("n4", GaveUp1))
+      .then(collectTimeouts("n3", GaveUp1))
+      .expect(proposals.contains({ block: 4, timeout: Entered(GaveUp1) }))
+      .expect(replicas.get("n3").view == 2 and replicas.get("n3").voted == 1)
+
+  /// n2 strips the certificate off n4's block and passes the block on
+  /// without it: n3 refuses it, though it knows the certificate itself,
+  /// since the block extends no certificate of view 1.
+  run aStrippedTimeoutCertificateJustifiesNothingTest =
+    gaveUpOnTheFirstView
+      .then(relay(4, NoTC))
+      .then(receiveProposal("n3", { block: 4, timeout: NoTC }))
+      .fail()
+
+  /// The same block, with its certificate, is one n3 votes for.
+  run theBlockWithItsCertificateIsVotedForTest =
+    gaveUpOnTheFirstView
+      .then(relay(4, NoTC))
+      .then(receiveProposal("n3", { block: 4, timeout: Entered(GaveUp1) }))
+      .expect(votes.contains({ voter: "n3", view: 2, block: 4 }) and safety)
 }
 
 /// `n4f1` without the change, in which n1 draws other leaders than the

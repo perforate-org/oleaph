@@ -1,0 +1,204 @@
+//! The file system operations that make data durable, in one place.
+//!
+//! The log's segments and every file a store replaces whole (snapshots,
+//! the BFT states) go through these, so that what survives a power loss
+//! is decided by one set of rules.
+//!
+//! A write is durable once its file is synced. A file or directory that
+//! was created, renamed or removed is durable once its directory is
+//! synced. [`create_dir_all`] and [`replace`] do both before they
+//! return.
+//!
+//! With the `power-loss` feature, every operation is also recorded for
+//! the directories [`power_loss::watch`] names, and [`power_loss::lose`]
+//! throws away what was not durable yet, as a power loss would: the
+//! simulator's crashes use it.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+#[cfg(feature = "power-loss")]
+pub mod power_loss;
+
+/// What a store does to a file, recorded when the `power-loss` feature
+/// is on and a watched directory holds the file.
+#[cfg(feature = "power-loss")]
+use power_loss::note;
+
+/// Does nothing: nothing is recorded without the `power-loss` feature.
+#[cfg(not(feature = "power-loss"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the recording note of the power-loss feature"
+)]
+const fn note(_event: Event<'_>) -> io::Result<()> {
+    Ok(())
+}
+
+/// One operation on a file or a directory.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(feature = "power-loss"),
+    expect(dead_code, reason = "read only by the power-loss feature's recorder")
+)]
+enum Event<'path> {
+    /// A file was created, empty.
+    CreatedFile(&'path Path),
+    /// A directory was created, empty.
+    CreatedDir(&'path Path),
+    /// A file was opened that existed already: what it holds counts as
+    /// durable.
+    Opened(&'path Path),
+    /// A file was synced while `len` bytes long.
+    Synced(&'path Path, u64),
+    /// A directory was synced.
+    SyncedDir(&'path Path),
+    /// A file is about to be removed.
+    Removing(&'path Path),
+    /// A file is about to be renamed over `to`, in the same directory.
+    Renaming(&'path Path, &'path Path),
+}
+
+/// Flushes a directory's entries, so that files created, renamed or removed
+/// in it survive a crash.
+///
+/// # Errors
+///
+/// When the directory cannot be opened or synced.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()?;
+    note(Event::SyncedDir(dir))
+}
+
+/// Creates `dir` and every missing directory above it, each one durable
+/// in its parent before the next is made inside it.
+///
+/// # Errors
+///
+/// When a directory cannot be created, or its parent cannot be synced.
+pub fn create_dir_all(dir: &Path) -> io::Result<()> {
+    let missing: Vec<&Path> = dir.ancestors().take_while(|at| !at.exists()).collect();
+    for created in missing.into_iter().rev() {
+        // One level at a time; another thread may have made it since.
+        fs::create_dir_all(created)?;
+        note(Event::CreatedDir(created))?;
+        sync_dir(parent(created))?;
+    }
+    Ok(())
+}
+
+/// Removes the file at `path`. Its removal is durable once its directory
+/// is synced.
+///
+/// # Errors
+///
+/// When the file cannot be removed, or is not there.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    note(Event::Removing(path))?;
+    fs::remove_file(path)
+}
+
+/// Replaces the file at `path`, in `dir`, durably, with what `write`
+/// writes.
+///
+/// It writes to a temporary file in `dir` whose name starts with
+/// `prefix`, syncs it, renames it over `path`, and syncs `dir`. A crash leaves the
+/// old file or the new one, and perhaps the temporary file, which the
+/// store removes when it opens.
+///
+/// # Errors
+///
+/// When the file cannot be written, synced or renamed, or when `write`
+/// fails.
+pub fn replace<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
+    note(Event::CreatedFile(temp.path()))?;
+    write(temp.as_file_mut())?;
+    let file = temp.as_file();
+    file.sync_all()?;
+    note(Event::Synced(temp.path(), file.metadata()?.len()))?;
+    note(Event::Renaming(temp.path(), path))?;
+    drop(temp.persist(path).map_err(|error| error.error)?);
+    sync_dir(dir)
+}
+
+/// A file a store appends to, such as a log segment.
+#[derive(Debug)]
+pub(crate) struct Appender {
+    file: File,
+    path: PathBuf,
+}
+
+impl Appender {
+    /// Creates the file at `path`, which must not exist. It is durable in
+    /// its directory once that is synced.
+    pub(crate) fn create_new(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .create_new(true)
+            .append(true)
+            .open(path)?;
+        note(Event::CreatedFile(path))?;
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Opens the file at `path` to append to it.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().append(true).open(path)?;
+        note(Event::Opened(path))?;
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// How long the file is.
+    pub(crate) fn len(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+
+    /// Writes all of `bytes` at the end. They are durable once synced.
+    pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)
+    }
+
+    /// Cuts the file to `len` bytes, durably.
+    pub(crate) fn truncate(&self, len: u64) -> io::Result<()> {
+        self.file.set_len(len)?;
+        self.sync_all()
+    }
+
+    /// Syncs the file's data, and its metadata as far as reading the data
+    /// back needs it.
+    pub(crate) fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()?;
+        self.synced()
+    }
+
+    /// Syncs the file's data and metadata.
+    pub(crate) fn sync_all(&self) -> io::Result<()> {
+        self.file.sync_all()?;
+        self.synced()
+    }
+
+    fn synced(&self) -> io::Result<()> {
+        if cfg!(feature = "power-loss") {
+            note(Event::Synced(&self.path, self.len()?))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// The directory that holds `path`: `.` for a bare name.
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}

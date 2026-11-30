@@ -127,7 +127,7 @@ impl Committee {
             .iter()
             .map(|id| (*id, secret(*id).public_key(KeyPurpose::Consensus)))
             .collect();
-        let committee = oleaph_bft::Committee::new(keys).ok_or(SimError::Uncharted)?;
+        let committee = oleaph_bft::Committee::new(keys).map_err(|_unfit| SimError::Uncharted)?;
         let domain = Domain::of(SHARD, &committee);
         let root = tempfile::tempdir()?;
         let network = Network::new(seed, Faults::default());
@@ -213,6 +213,12 @@ impl Committee {
         self.refused.load(Ordering::Relaxed)
     }
 
+    /// How many duplicated requests and messages reached a member.
+    #[must_use]
+    pub fn echoes(&self) -> u64 {
+        self.network.echoes()
+    }
+
     /// The members whose state holds a write the liar forged.
     pub async fn forged(&self) -> Vec<NodeId> {
         let mut holding = Vec::new();
@@ -245,6 +251,12 @@ impl Committee {
         if lie == Some(Lie::Impersonation) && matches!(call, Call::Submit(_)) {
             self.impersonate(replica);
         }
+        // The request may come again later, as a duplicate whose answer
+        // is lost.
+        let (again, echoed) = (call.clone(), Arc::clone(replica));
+        self.network.echo(CLIENT, id, move || async move {
+            let _lost: Reply = answer_bft(&echoed, again).await;
+        });
         let reply = answer_bft(replica, call).await;
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
@@ -451,6 +463,12 @@ impl Host for Wire {
             return;
         };
         let (from, network, directory) = (self.node, self.network.clone(), self.directory.clone());
+        let (again, echoed) = (encoded.clone(), directory.clone());
+        network.echo(from, to, move || async move {
+            if let (Some(replica), Ok(decoded)) = (echoed.find(to), Message::decode(&again)) {
+                replica.receive(from, decoded);
+            }
+        });
         drop(SimRuntime::spawn(async move {
             if network.ferry(from, to).await == Passage::Lost {
                 return;

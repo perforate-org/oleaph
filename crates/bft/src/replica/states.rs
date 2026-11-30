@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardState;
-use oleaph_wal::sync_dir;
+use oleaph_wal::{disk, sync_dir};
 
 use super::receipts::Receipts;
 use super::terms::Terms;
@@ -114,7 +114,7 @@ impl States {
     /// Opens `dir`, creating it when needed and removing temporary files
     /// that a crash left behind.
     pub(crate) fn open(dir: PathBuf) -> io::Result<Self> {
-        fs::create_dir_all(&dir)?;
+        disk::create_dir_all(&dir)?;
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let temporary = entry
@@ -122,7 +122,7 @@ impl States {
                 .to_str()
                 .is_some_and(|name| name.starts_with(TEMP_PREFIX));
             if temporary {
-                fs::remove_file(entry.path())?;
+                disk::remove_file(&entry.path())?;
             }
         }
         Ok(Self { dir })
@@ -131,14 +131,10 @@ impl States {
     /// Writes `snapshot` durably, and returns the checkpoint that names
     /// it.
     pub(crate) fn keep(&self, snapshot: &Snapshot) -> io::Result<Checkpoint> {
-        let mut file = tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .tempfile_in(&self.dir)?;
-        file.as_file_mut().write_all(&snapshot.encoded)?;
-        file.as_file().sync_all()?;
         let path = self.path(snapshot.checkpoint.height());
-        drop(file.persist(&path).map_err(|error| error.error)?);
-        sync_dir(&self.dir)?;
+        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| {
+            file.write_all(&snapshot.encoded)
+        })?;
         Ok(snapshot.checkpoint)
     }
 
@@ -197,7 +193,7 @@ impl States {
                 .and_then(parse)
                 .is_some_and(|kept| kept < height);
             if below {
-                fs::remove_file(entry.path())?;
+                disk::remove_file(&entry.path())?;
             }
         }
         sync_dir(&self.dir)

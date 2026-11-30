@@ -100,6 +100,32 @@ fn run(seed: u64) -> Run {
     })
 }
 
+/// How a node stops.
+#[derive(Debug, Clone, Copy)]
+enum Stop {
+    /// Its process stops: what reached the file system survives.
+    Crash,
+    /// Its power goes: what was not durable is lost.
+    PowerOff,
+}
+
+/// Stops a node that is up, drawn by `rng`, as `how` says.
+async fn stop(cluster: &mut Cluster, rng: &mut Rng, how: Stop) -> Result<String, SimError> {
+    let name = match how {
+        Stop::Crash => "crash",
+        Stop::PowerOff => "power-off",
+    };
+    let Some(id) = rng.pick(&cluster.up()).copied() else {
+        return Ok(format!("{name}: none up"));
+    };
+    match how {
+        Stop::Crash => cluster.crash(id).await?,
+        Stop::PowerOff => cluster.lose_power(id).await?,
+    }
+    assert!(cluster.down().contains(&id), "{id} is down");
+    Ok(format!("{name} {id}"))
+}
+
 /// Takes one random step.
 async fn act(
     cluster: &mut Cluster,
@@ -127,14 +153,8 @@ async fn act(
             let outcome = cluster.split(&at).await;
             format!("split {} -> {outcome:?}", String::from_utf8_lossy(&at))
         }
-        56..66 => match rng.pick(&cluster.up()).copied() {
-            Some(id) => {
-                cluster.crash(id).await?;
-                assert!(cluster.down().contains(&id), "{id} is down");
-                format!("crash {id}")
-            }
-            None => "crash: none up".to_owned(),
-        },
+        56..62 => stop(cluster, rng, Stop::Crash).await?,
+        62..66 => stop(cluster, rng, Stop::PowerOff).await?,
         66..78 => match rng.pick(&cluster.down()).copied() {
             Some(id) => {
                 cluster.restart(id).await?;
@@ -154,8 +174,10 @@ async fn act(
             "heal".to_owned()
         }
         90..92 => {
+            // Every node loses power at once: an acknowledged write that
+            // a quorum had not made durable is lost now.
             for id in cluster.up() {
-                cluster.crash(id).await?;
+                cluster.lose_power(id).await?;
             }
             for id in cluster.ids() {
                 cluster.restart(id).await?;
@@ -266,7 +288,14 @@ fn random_faults_never_lose_an_acknowledged_write() {
         for event in &trace {
             let kind = event.split_whitespace().nth(1).unwrap_or_default();
             if [
-                "crash", "restart", "isolate", "join", "leave", "split", "move",
+                "crash",
+                "power-off",
+                "restart",
+                "isolate",
+                "join",
+                "leave",
+                "split",
+                "move",
             ]
             .contains(&kind)
             {
@@ -281,8 +310,8 @@ fn random_faults_never_lose_an_acknowledged_write() {
     assert!(split > 0, "some splits succeed");
     assert_eq!(
         faults.len(),
-        7,
-        "replicas crashed, restarted, were cut off, joined, left and moved, shards split: {faults:?}"
+        8,
+        "replicas crashed, lost power, restarted, were cut off, joined, left and moved, shards split: {faults:?}"
     );
 }
 
