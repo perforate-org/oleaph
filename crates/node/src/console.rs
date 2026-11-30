@@ -26,13 +26,17 @@
 //! committees               the epoch and committee of each BFT shard this node holds a replica of
 //! endorse <proposal>       sign the committee change the file proposes; prints a line to add to it
 //! change <proposal>        submit the change with the endorsements the file holds
+//! terms                    the terms each BFT shard this node holds decides transactions across shards on
+//! vouchers                 the lines that make each BFT shard this node holds a peer in another's amendment
+//! consent <amendment>      sign the amendment to a shard's terms the file names; prints a line to add to it
+//! amend <amendment>        submit the amendment with the endorsements the file holds
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
 //! quit
 //! ```
 //!
 //! See [`crate::proposal`] for how a BFT shard's committee
-//! changes.
+//! changes, and [`crate::amendment`] for how its terms do.
 //!
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::sweep::EVERY), and every node splits the shards
@@ -45,11 +49,12 @@ use std::sync::Arc;
 
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
-use oleaph_meta::{Assurance, Meta, Mixing, NamespaceName};
+use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::WriteBatch;
 
+use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::proposal::Proposal;
 use crate::{namespace, report};
@@ -125,6 +130,15 @@ pub enum Command {
     /// Submits the committee change a proposal file names, with its
     /// endorsements.
     Change(PathBuf),
+    /// Shows the terms of each BFT shard.
+    Terms,
+    /// Shows the lines that make each BFT shard a peer.
+    Vouchers,
+    /// Consents to the amendment an amendment file names.
+    Consent(PathBuf),
+    /// Submits the amendment an amendment file names, with its
+    /// endorsements.
+    Amend(PathBuf),
     /// Forgets old decisions on transactions across shards.
     Collect,
     /// Backs up every shard the node holds to a new directory.
@@ -147,6 +161,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | endorse <proposal> | change <proposal> \
+                    | terms | vouchers | consent <amendment> | amend <amendment> \
                     | collect | backup <dir> | quit";
 
 impl Command {
@@ -176,6 +191,10 @@ impl Command {
             ["committees"] => Self::Committees,
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
+            ["terms"] => Self::Terms,
+            ["vouchers"] => Self::Vouchers,
+            ["consent", file] => Self::Consent(PathBuf::from(file)),
+            ["amend", file] => Self::Amend(PathBuf::from(file)),
             ["collect"] => Self::Collect,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["quit"] => Self::Quit,
@@ -249,6 +268,18 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             .join("\n"),
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
+        Command::Terms => committees
+            .iter()
+            .map(|(shard, replica)| format!("{shard} terms {}", replica.terms()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Command::Vouchers => committees
+            .iter()
+            .map(|(shard, replica)| peer_lines(*shard, &replica.vouchers()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Command::Consent(file) => consent(committees, &file),
+        Command::Amend(file) => amend(committees, &file).await,
         Command::Collect => match crate::sweep::collect(store, ask).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
@@ -297,6 +328,47 @@ async fn change(committees: &Committees, file: &Path) -> String {
             let shard = proposal.shard();
             match replica.change(proposal.certificate()).await {
                 Ok(epoch) => format!("ok: {shard} goes on in {epoch}"),
+                Err(error) => format!("error: {error}"),
+            }
+        }
+        Err(error) => error,
+    }
+}
+
+/// The amendment in `file`, and this node's replica of its shard.
+fn amending(
+    committees: &Committees,
+    file: &Path,
+) -> Result<(AmendmentFile, Arc<BftReplica>), String> {
+    let text = std::fs::read_to_string(file)
+        .map_err(|error| format!("error: {}: {error}", file.display()))?;
+    let amendment = AmendmentFile::parse(&text)
+        .map_err(|error| format!("error: {}: {error}", file.display()))?;
+    let replica = committees
+        .get(&amendment.shard())
+        .ok_or_else(|| format!("error: no replica of {} here", amendment.shard()))?;
+    Ok((amendment, Arc::clone(replica)))
+}
+
+/// This node's consent to the amendment in `file`, as the line to add to
+/// it.
+fn consent(committees: &Committees, file: &Path) -> String {
+    match amending(committees, file) {
+        Ok((amendment, replica)) => amendment
+            .consent(&replica)
+            .unwrap_or_else(|rejection| format!("error: {rejection}")),
+        Err(error) => error,
+    }
+}
+
+/// Submits the amendment in `file`, and waits until the committee decides
+/// it.
+async fn amend(committees: &Committees, file: &Path) -> String {
+    match amending(committees, file) {
+        Ok((amendment, replica)) => {
+            let shard = amendment.shard();
+            match replica.amend(amendment.certificate()).await {
+                Ok(serial) => format!("ok: {shard} is on terms {serial}"),
                 Err(error) => format!("error: {error}"),
             }
         }
@@ -415,9 +487,23 @@ async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName
         return no_meta();
     };
     let (shown_one, shown_other) = (one.to_string(), other.to_string());
-    match Box::pin(Meta::new(&meta, ask).mix(one, other)).await {
+    let client = Meta::new(&meta, ask);
+    match Box::pin(client.mix(one, other)).await {
         Ok(Mixing::Allowed(mix)) => {
-            format!("ok: {shown_one} and {shown_other} may share a transaction, as {mix}")
+            let allowed =
+                format!("ok: {shown_one} and {shown_other} may share a transaction, as {mix}");
+            // The BFT side decides on proven grounds until its committee
+            // amends its terms to take the CFT side's word.
+            let registry = client.registry().await.ok();
+            match registry.and_then(|registry| {
+                crash_side(registry.namespaces().map(|(_, namespace)| namespace), mix)
+            }) {
+                Some(cft) => format!(
+                    "{allowed}; amend the bft side's terms with `mix {}`",
+                    cft.get()
+                ),
+                None => allowed,
+            }
         }
         Ok(Mixing::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(Mixing::Alike | _) => {
@@ -425,6 +511,18 @@ async fn mix(store: &Store, ask: &Quic, one: NamespaceName, other: NamespaceName
         }
         Err(error) => format!("error: {error}"),
     }
+}
+
+/// The crash fault tolerant one of the namespaces `mix` lets share a
+/// transaction, among `namespaces`.
+fn crash_side<'a>(
+    mut namespaces: impl Iterator<Item = &'a Namespace>,
+    mix: Mix,
+) -> Option<NamespaceId> {
+    let pair: [NamespaceId; 2] = mix.namespaces().into();
+    namespaces
+        .find(|namespace| pair.contains(&namespace.id()) && namespace.assurance() == Assurance::Cft)
+        .map(Namespace::id)
 }
 
 /// One block per shard: the shard, then what `show` says of its replica.
@@ -477,8 +575,8 @@ mod tests {
 
     use oleaph_consensus::{Members, NodeId, Peer};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
-
-    use oleaph_meta::{Assurance, NamespaceName};
+    use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
+    use oleaph_shard::NamespaceId;
 
     use super::{Command, Key, members};
 
@@ -490,6 +588,27 @@ mod tests {
     fn peer(id: u8) -> Peer {
         let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Transport);
         Peer::new(format!("127.0.0.1:700{id}").parse().unwrap(), key)
+    }
+
+    #[test]
+    fn the_crash_fault_tolerant_side_of_a_mix_takes_the_word() {
+        let (cft, bft, other) = (
+            NamespaceId::DEFAULT,
+            NamespaceId::new(7),
+            NamespaceId::new(8),
+        );
+        let namespaces = [
+            Namespace::new(bft, Assurance::Bft),
+            Namespace::new(other, Assurance::Cft),
+            Namespace::new(cft, Assurance::Cft),
+        ];
+        let mix = Mix::new(cft, bft).unwrap();
+        assert_eq!(super::crash_side(namespaces.iter(), mix), Some(cft), "cft");
+        assert_eq!(
+            super::crash_side(namespaces[..2].iter(), mix),
+            None,
+            "unknown"
+        );
     }
 
     #[test]
@@ -549,6 +668,11 @@ mod tests {
             ("change p", Some(Command::Change("p".into()))),
             ("endorse", None),
             ("change p q", None),
+            ("terms", Some(Command::Terms)),
+            ("vouchers", Some(Command::Vouchers)),
+            ("consent a", Some(Command::Consent("a".into()))),
+            ("amend a", Some(Command::Amend("a".into()))),
+            ("amend", None),
             ("quit", Some(Command::Quit)),
             ("backup b", Some(Command::Backup("b".into()))),
             ("backup", None),

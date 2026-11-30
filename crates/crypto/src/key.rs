@@ -311,8 +311,10 @@ fn read_tagged(text: &str) -> Result<(Algorithm, Vec<u8>), Untagged> {
     Ok((algorithm, bytes))
 }
 
-/// Lowercase or uppercase hex, two digits per byte.
-pub(crate) fn from_hex(hex: &str) -> Option<Vec<u8>> {
+/// The bytes `hex` spells, in lowercase or uppercase hex, two digits per
+/// byte, if it is hex.
+#[must_use]
+pub fn from_hex(hex: &str) -> Option<Vec<u8>> {
     let mut digits = hex.chars();
     let mut bytes = Vec::with_capacity(hex.len().checked_div(2)?);
     while let Some(high) = digits.next() {

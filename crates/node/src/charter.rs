@@ -34,6 +34,12 @@
 //! operator runs two members: a committee tolerates a third of its
 //! members failing only when they fail apart.
 //!
+//! A shard starts on proven grounds: it decides its part of a transaction
+//! across shards only on proof of how the transaction stands elsewhere,
+//! from shards whose committees its terms name as peers. Its committee
+//! amends the terms as other shards are chartered and namespaces are let
+//! mix; see [`crate::amendment`].
+//!
 //! A charter names the shard's first committee, and stays the same
 //! however the committee changes: the committee decides each change, with
 //! where its new members are, and a node learns the committee of today
@@ -45,9 +51,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::{Committee, Config, Core, Domain, Journal, Ledger, Unfit, Writers};
+use oleaph_bft::{
+    Committee, Config, Core, Domain, Journal, Ledger, Setting, Terms, Unfit, Writers,
+};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Trust, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
 use oleaph_meta::{Chartered, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -92,8 +100,8 @@ pub enum CharterError {
     OtherKeys(NodeId),
 }
 
-/// What is wrong with one line of a charter or a
-/// [proposal](crate::proposal).
+/// What is wrong with one line of a charter, a
+/// [proposal](crate::proposal) or an [amendment](crate::amendment).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Problem {
@@ -112,6 +120,12 @@ pub enum Problem {
     /// A second epoch line.
     #[error("a proposal names one epoch")]
     SecondEpoch,
+    /// A second serial line.
+    #[error("an amendment names one serial")]
+    SecondSerial,
+    /// A second setting.
+    #[error("an amendment makes one setting")]
+    SecondSetting,
     /// A member named twice.
     #[error("{0} is a member already")]
     SameNode(NodeId),
@@ -138,6 +152,8 @@ pub enum Form {
     Charter,
     /// A [proposal](crate::proposal::Proposal).
     Proposal,
+    /// An [amendment](crate::amendment::AmendmentFile).
+    Amendment,
 }
 
 impl std::fmt::Display for Form {
@@ -151,6 +167,11 @@ impl std::fmt::Display for Form {
             Self::Proposal => {
                 "`shard <id>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>` or \
+                 `endorsement <id> <signature>`"
+            }
+            Self::Amendment => {
+                "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \
+                 `peer <shard id> <domain>`, `voter <id> <consensus key>` or \
                  `endorsement <id> <signature>`"
             }
         })
@@ -182,6 +203,26 @@ pub(crate) fn shard_line(shard: &mut Option<ShardId>, id: &str) -> Result<(), Pr
         Some(_) => Err(Problem::SecondShard),
         None => Ok(()),
     }
+}
+
+/// Takes the endorsement of node `id`, whose signature `signature` spells,
+/// into `endorsements`, which held none of it before.
+pub(crate) fn endorsement_line(
+    endorsements: &mut BTreeMap<NodeId, Signature>,
+    id: &str,
+    signature: &str,
+) -> Result<(), Problem> {
+    let signer = node_id(id).ok_or(Problem::Unreadable)?;
+    let signature = signature.parse().map_err(|_| Problem::Unreadable)?;
+    match endorsements.insert(signer, signature) {
+        Some(_) => Err(Problem::SameSigner(signer)),
+        None => Ok(()),
+    }
+}
+
+/// The line that adds `signer`'s endorsement `signature` to a file.
+pub(crate) fn endorsement(signer: NodeId, signature: &Signature) -> String {
+    format!("endorsement {} {signature}", signer.get())
 }
 
 /// The members that `member` lines name, each run by its own operator.
@@ -397,6 +438,7 @@ impl Seat<'_> {
         let key = self.secret.signing_key(KeyPurpose::Consensus);
         let config = Config::new(self.node, key, committee, domain);
         let ledger = Ledger::new(state)
+            .on(Terms::first().with(Setting::Prove))
             .writers(writers)
             .trust(trust)
             .replay(&recovered, config.vouchers())?;

@@ -1,0 +1,341 @@
+//! An amendment to a BFT shard's terms: the file its operators pass
+//! around, consent to, and submit, as they do a
+//! [proposal](crate::proposal).
+//!
+//! ```text
+//! # a comment
+//! shard <id>
+//! serial <n>
+//! prove | mix <namespace id> | peer <shard id> <domain>
+//! voter <id> <consensus key>
+//! endorsement <id> <signature>
+//! ```
+//!
+//! The serial is the one of the terms it amends, as `terms` shows them,
+//! and the amendment makes one setting:
+//!
+//! - `prove`: decide the shard's parts of transactions across shards on
+//!   proven grounds alone. A charter starts the shard so.
+//! - `mix <namespace id>`: take the coordinator's word for transactions
+//!   decided in that namespace, a crash fault tolerant one that `mix` on
+//!   the console let the shard's namespace share transactions with. Its
+//!   shards prove nothing, so the shard is only as safe as they are there.
+//! - `peer <shard id> <domain>`: believe the proofs of that shard, signed
+//!   in that domain by the committee the `voter` lines name, in place of
+//!   any it believed of it. `vouchers` on a console of one of its members
+//!   prints these lines; take a new peer line when its committee changes.
+//!
+//! Each member of the committee of today checks the amendment and
+//! consents to it with `consent <file>`, which prints an `endorsement`
+//! line to add to the file. Once the endorsements make a quorum, any
+//! member submits it with `amend <file>`.
+
+use std::collections::BTreeMap;
+
+use oleaph_bft::{Amendment, AmendmentCertificate, Committee, Domain, Setting, Unfit, Vouchers};
+use oleaph_crypto::{Signature, VerifyingKey};
+use oleaph_net::BftReplica;
+use oleaph_raft::NodeId;
+use oleaph_shard::{NamespaceId, ShardId};
+
+use crate::args::{key, node_id};
+use crate::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
+
+/// An amendment and the endorsements gathered for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmendmentFile {
+    shard: ShardId,
+    amendment: Amendment,
+    endorsements: BTreeMap<NodeId, Signature>,
+}
+
+/// What is wrong with an amendment.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum AmendmentError {
+    /// One line is wrong.
+    #[error("line {line}: {problem}")]
+    Line {
+        /// Its number, from 1.
+        line: usize,
+        /// What is wrong with it.
+        problem: Problem,
+    },
+    /// No line names the shard.
+    #[error("no `shard <id>` line")]
+    NoShard,
+    /// No line names the serial.
+    #[error("no `serial <n>` line")]
+    NoSerial,
+    /// No line makes a setting.
+    #[error("no `prove`, `mix` or `peer` line")]
+    NoSetting,
+    /// `voter` lines without the `peer` line they belong to.
+    #[error("`voter` lines name a peer's committee, with a `peer` line")]
+    Voters,
+    /// The voters make no committee.
+    #[error("the voters make no committee: {0}")]
+    Committee(#[from] Unfit),
+}
+
+/// What a setting line names, before the voters of a peer are read.
+#[derive(Debug, Clone, Copy)]
+enum Named {
+    Prove,
+    Mix(NamespaceId),
+    Peer(ShardId, Domain),
+}
+
+/// The lines of an amendment read so far.
+#[derive(Default)]
+struct Draft {
+    shard: Option<ShardId>,
+    serial: Option<u64>,
+    setting: Option<Named>,
+    voters: BTreeMap<NodeId, VerifyingKey>,
+    endorsements: BTreeMap<NodeId, Signature>,
+}
+
+impl Draft {
+    /// Takes in one line.
+    fn line(&mut self, words: &[&str]) -> Result<(), Problem> {
+        match words {
+            ["shard", id] => shard_line(&mut self.shard, id),
+            ["serial", n] => {
+                let n = n.parse().map_err(|_| Problem::Unreadable)?;
+                match self.serial.replace(n) {
+                    Some(_) => Err(Problem::SecondSerial),
+                    None => Ok(()),
+                }
+            }
+            ["prove"] => self.set(Named::Prove),
+            ["mix", id] => {
+                let id = id.parse().map_err(|_| Problem::Unreadable)?;
+                self.set(Named::Mix(NamespaceId::new(id)))
+            }
+            ["peer", id, domain] => {
+                let id = id.parse().map_err(|_| Problem::Unreadable)?;
+                let domain = Domain::parse(domain).map_err(|_| Problem::Unreadable)?;
+                self.set(Named::Peer(ShardId::new(id), domain))
+            }
+            ["voter", id, public] => {
+                let (Some(node), Some(public)) = (node_id(id), key(public)) else {
+                    return Err(Problem::Unreadable);
+                };
+                match self.voters.insert(node, public) {
+                    Some(_) => Err(Problem::SameNode(node)),
+                    None => Ok(()),
+                }
+            }
+            ["endorsement", id, signature] => {
+                endorsement_line(&mut self.endorsements, id, signature)
+            }
+            _ => Err(Problem::Unknown(Form::Amendment)),
+        }
+    }
+
+    /// Takes the setting a line names, which no line named before.
+    const fn set(&mut self, named: Named) -> Result<(), Problem> {
+        match self.setting.replace(named) {
+            Some(_) => Err(Problem::SecondSetting),
+            None => Ok(()),
+        }
+    }
+
+    /// The amendment the lines make.
+    fn finish(self) -> Result<AmendmentFile, AmendmentError> {
+        let shard = self.shard.ok_or(AmendmentError::NoShard)?;
+        let serial = self.serial.ok_or(AmendmentError::NoSerial)?;
+        let setting = match self.setting.ok_or(AmendmentError::NoSetting)? {
+            Named::Peer(peer, domain) => {
+                Setting::Peer(peer, Vouchers::new(Committee::new(self.voters)?, domain))
+            }
+            Named::Prove | Named::Mix(_) if !self.voters.is_empty() => {
+                return Err(AmendmentError::Voters);
+            }
+            Named::Prove => Setting::Prove,
+            Named::Mix(namespace) => Setting::Mix(namespace),
+        };
+        Ok(AmendmentFile {
+            shard,
+            amendment: Amendment::new(serial, setting),
+            endorsements: self.endorsements,
+        })
+    }
+}
+
+impl AmendmentFile {
+    /// Reads an amendment.
+    ///
+    /// # Errors
+    ///
+    /// When `text` is not a valid amendment.
+    pub fn parse(text: &str) -> Result<Self, AmendmentError> {
+        let mut draft = Draft::default();
+        read_lines(text, |words| draft.line(words))
+            .map_err(|(line, problem)| AmendmentError::Line { line, problem })?;
+        draft.finish()
+    }
+
+    /// The shard whose terms it amends.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// `replica`'s consent to the amendment, as the line that adds it to
+    /// the file.
+    ///
+    /// # Errors
+    ///
+    /// As [`BftReplica::consent`].
+    pub fn consent(&self, replica: &BftReplica) -> Result<String, oleaph_bft::Rejection> {
+        replica
+            .consent(&self.amendment)
+            .map(|(signer, signature)| endorsement(signer, &signature))
+    }
+
+    /// The amendment with the endorsements the file holds, for the
+    /// committee to check.
+    #[must_use]
+    pub fn certificate(self) -> AmendmentCertificate {
+        AmendmentCertificate::new(self.amendment, self.endorsements)
+    }
+}
+
+/// The lines that make `shard`, whose committee and domain are
+/// `vouchers`, a peer in an amendment to another shard's terms.
+#[must_use]
+pub fn peer_lines(shard: ShardId, vouchers: &Vouchers) -> String {
+    let committee = vouchers.committee();
+    let voters = committee.members().filter_map(|node| {
+        committee
+            .key(node)
+            .map(|public| format!("\nvoter {} {public}", node.get()))
+    });
+    let peer = format!("peer {} {}", shard.get(), vouchers.domain());
+    std::iter::once(peer).chain(voters).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use oleaph_bft::{
+        Amendment, AmendmentCertificate, Committee, Domain, Setting, Unfit, Vouchers,
+    };
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_raft::NodeId;
+    use oleaph_shard::{NamespaceId, ShardId};
+
+    use super::{AmendmentError, AmendmentFile, peer_lines};
+    use crate::charter::{Form, Problem, endorsement};
+
+    fn secret(id: u8) -> NodeSecret {
+        NodeSecret::from_seed([id; 32])
+    }
+
+    fn vouchers() -> Vouchers {
+        let voters = [1, 2].map(|id| {
+            (
+                NodeId::new(u64::from(id)),
+                secret(id).public_key(KeyPurpose::Consensus),
+            )
+        });
+        let committee = Committee::new(BTreeMap::from(voters)).unwrap();
+        Vouchers::new(committee, Domain::new([9; 32]))
+    }
+
+    #[test]
+    fn an_amendment_carries_its_endorsements_into_a_certificate() {
+        let base = "# take the default namespace's word\nshard 40\nserial 1\nmix 0\n";
+        let file = AmendmentFile::parse(base).unwrap();
+        assert_eq!(file.shard(), ShardId::new(40), "shard");
+        let amendment = Amendment::new(1, Setting::Mix(NamespaceId::DEFAULT));
+        assert_eq!(
+            file.certificate(),
+            AmendmentCertificate::new(amendment.clone(), []),
+            "none yet"
+        );
+        let signature = secret(1)
+            .signing_key(KeyPurpose::Consensus)
+            .sign(b"amendment");
+        let line = endorsement(NodeId::new(1), &signature);
+        let endorsed = AmendmentFile::parse(&format!("{base}{line}\n")).unwrap();
+        assert_eq!(
+            endorsed.certificate(),
+            AmendmentCertificate::new(amendment, [(NodeId::new(1), signature)]),
+            "with the endorsement"
+        );
+        let prove = AmendmentFile::parse("shard 40\nserial 0\nprove").unwrap();
+        assert_eq!(
+            prove.certificate(),
+            AmendmentCertificate::new(Amendment::new(0, Setting::Prove), []),
+            "prove"
+        );
+    }
+
+    #[test]
+    fn a_peer_reads_as_its_member_prints_it() {
+        let lines = peer_lines(ShardId::new(41), &vouchers());
+        assert_eq!(lines.lines().count(), 3, "the peer and each voter");
+        let file = AmendmentFile::parse(&format!("shard 40\nserial 2\n{lines}")).unwrap();
+        assert_eq!(
+            file.certificate(),
+            AmendmentCertificate::new(
+                Amendment::new(2, Setting::Peer(ShardId::new(41), vouchers())),
+                []
+            ),
+            "the same committee and domain"
+        );
+    }
+
+    #[test]
+    fn a_bad_amendment_says_what_is_wrong() {
+        let line = |line, problem| Err(AmendmentError::Line { line, problem });
+        let peer = peer_lines(ShardId::new(41), &vouchers());
+        let voter = peer.lines().nth(1).unwrap().to_owned();
+        let domain = "09".repeat(32);
+        let cases = [
+            ("serial x".to_owned(), line(1, Problem::Unreadable)),
+            (
+                "serial 1\nserial 2".to_owned(),
+                line(2, Problem::SecondSerial),
+            ),
+            ("prove\nmix 0".to_owned(), line(2, Problem::SecondSetting)),
+            ("mix x".to_owned(), line(1, Problem::Unreadable)),
+            (format!("peer x {domain}"), line(1, Problem::Unreadable)),
+            ("peer 41 ab".to_owned(), line(1, Problem::Unreadable)),
+            ("voter 1 x".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("{voter}\n{voter}"),
+                line(2, Problem::SameNode(NodeId::new(1))),
+            ),
+            (
+                "epoch 1".to_owned(),
+                line(1, Problem::Unknown(Form::Amendment)),
+            ),
+            ("serial 1\nprove".to_owned(), Err(AmendmentError::NoShard)),
+            ("shard 40\nprove".to_owned(), Err(AmendmentError::NoSerial)),
+            (
+                "shard 40\nserial 1".to_owned(),
+                Err(AmendmentError::NoSetting),
+            ),
+            (
+                format!("shard 40\nserial 1\nprove\n{voter}"),
+                Err(AmendmentError::Voters),
+            ),
+            (
+                format!("shard 40\nserial 1\nmix 0\n{voter}"),
+                Err(AmendmentError::Voters),
+            ),
+            (
+                format!("shard 40\nserial 1\npeer 41 {domain}"),
+                Err(AmendmentError::Committee(Unfit::Empty)),
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(AmendmentFile::parse(&text), expected, "{text}");
+        }
+    }
+}

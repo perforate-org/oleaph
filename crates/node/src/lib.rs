@@ -9,6 +9,7 @@
 //! <dir>/bft/<id>/                the journal of each BFT shard's replica
 //! ```
 
+pub mod amendment;
 pub mod args;
 pub mod charter;
 pub mod console;
