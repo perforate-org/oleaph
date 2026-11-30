@@ -30,9 +30,11 @@
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
 /// the mutations, and the registry in the meta shard's key-value state
-/// the `history` here. It checks
-/// charters and committee changes so far; mixes, and that a committee
-/// seats one node of each operator, come with the distribution rules.
+/// the `history` here. `Owner` is what the registry's records of
+/// operators and nodes say: an operator is admitted with the consent of a
+/// quorum of s0's committee and its own, and vouches for its nodes, so a
+/// committee seats only recorded nodes, one of each operator (`fit`).
+/// Mixes come with the records of crash fault tolerant namespaces.
 module registry {
   // ------------------------------------------------------------------
   // Parameters

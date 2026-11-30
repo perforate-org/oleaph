@@ -148,6 +148,10 @@ pub enum Problem {
     /// A second `ic-root-key` line.
     #[error("a charter names one Internet Computer")]
     SecondRootKey,
+    /// A second line naming what a registration records, or its
+    /// operator's signature.
+    #[error("a registration records one thing, with one signature of its operator")]
+    SecondSubject,
     /// A second `registry` line.
     #[error("a charter says once that its shard keeps the registry")]
     SecondRegistry,
@@ -195,9 +199,11 @@ impl std::fmt::Display for Form {
                  `endorsement <id> <signature>`"
             }
             Self::Registration => {
-                "`registry <id>`, `shard <id>`, `epoch <n>`, \
+                "`registry <id>`, `shard <id>`, `operator <key>`, \
+                 `node <id> <consensus key> <operator>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
-                 `endorsement <id> <signature>` or `vouch <id> <signature>`"
+                 `endorsement <id> <signature>`, `vouch <id> <signature>` or \
+                 `signature <signature>`"
             }
             Self::Amendment => {
                 "`shard <id>`, `serial <n>`, `prove`, `mix <namespace id>`, \

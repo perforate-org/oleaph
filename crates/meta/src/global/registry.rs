@@ -10,22 +10,26 @@
 //! registry/version             the count of mutations recorded, u64
 //! registry/record/<version>    the mutation that made the version
 //! registry/shard/<shard>       the shard's epoch and its vouchers
+//! registry/operator/<principal> an admitted operator's key
+//! registry/node/<node>         a node: its key and its operator
 //! ```
 //!
-//! Versions and shards in keys are big-endian, so that they sort in
-//! order. A record is never overwritten: each mutation is one version
+//! Versions, shards and nodes in keys are big-endian, so that they sort
+//! in order. A record is never overwritten: each mutation is one version
 //! further.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Bound;
 
-use oleaph_bft::{Disallowed, Epoch, Rejection, Rules, Vouchers};
+use oleaph_bft::{Committee, Disallowed, Epoch, Rejection, Rules, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::Principal;
+use oleaph_consensus::NodeId;
+use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, KvState, WriteBatch};
 
+use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
 use super::mutation::{CharterCertificate, Mutation};
 
 /// The key of the count of mutations recorded.
@@ -34,6 +38,10 @@ const VERSION: &[u8] = b"registry/version";
 const RECORDS: &[u8] = b"registry/record/";
 /// Where the standing of each shard is kept.
 const SHARDS: &[u8] = b"registry/shard/";
+/// Where the key of each admitted operator is kept.
+const OPERATORS: &[u8] = b"registry/operator/";
+/// Where each node is kept.
+const NODES: &[u8] = b"registry/node/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -43,6 +51,16 @@ fn record_key(version: u64) -> Vec<u8> {
 /// The key of the standing of `shard`.
 fn shard_key(shard: ShardId) -> Vec<u8> {
     [SHARDS, &shard.get().to_be_bytes()].concat()
+}
+
+/// The key of `operator`'s key.
+fn operator_key(operator: Principal) -> Vec<u8> {
+    [OPERATORS, operator.as_bytes()].concat()
+}
+
+/// The key of node `node`.
+fn node_key(node: NodeId) -> Vec<u8> {
+    [NODES, &node.get().to_be_bytes()].concat()
 }
 
 /// Where a shard stands: the epoch it is in, and who vouches for it in
@@ -83,11 +101,10 @@ impl Standing {
 
     /// Reads what [`Standing::to_bytes`] wrote.
     fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let epoch = Epoch::new(reader.read()?);
-        let vouchers = Vouchers::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(Self::new(epoch, vouchers))
+        whole(bytes, |reader| {
+            let epoch = Epoch::new(reader.read()?);
+            Ok(Self::new(epoch, Vouchers::decode(reader)?))
+        })
     }
 }
 
@@ -143,6 +160,25 @@ pub enum Refusal {
     /// What the registry holds does not read.
     #[error("the registry does not read: {0}")]
     Unreadable(DecodeError),
+    /// An operator admitted before.
+    #[error("{0} is admitted already")]
+    Admitted(Principal),
+    /// An operator no one admitted.
+    #[error("{0} is not an admitted operator")]
+    Stranger(Principal),
+    /// An operator that does not sign what it must.
+    #[error("{0} does not consent")]
+    Unvouched(Principal),
+    /// A node recorded before: a node is its operator's for good.
+    #[error("node {0} is recorded already")]
+    Recorded(NodeId),
+    /// A member that no operator vouches for under the key it votes with.
+    #[error("node {0} is not recorded under the key it votes with")]
+    Unseated(NodeId),
+    /// A committee that seats two nodes of one operator, which may fail
+    /// together.
+    #[error("{0} runs two of the members")]
+    Crowded(Principal),
 }
 
 /// The registry of the global meta shard: what its rules allow, from the
@@ -168,10 +204,8 @@ impl Registry {
     /// When what `kv` holds is not a count.
     pub fn version(kv: &KvState) -> Result<u64, Refusal> {
         kv.get(VERSION).map_or(Ok(0), |bytes| {
-            let mut reader = Reader::new(bytes);
-            let version = reader.read().map_err(Refusal::Unreadable)?;
-            reader.finish().map_err(Refusal::Unreadable)?;
-            Ok(version)
+            whole(bytes, |reader: &mut Reader<'_>| reader.read::<u64>())
+                .map_err(Refusal::Unreadable)
         })
     }
 
@@ -239,11 +273,37 @@ impl Registry {
         Ok(shards)
     }
 
-    /// Where the shard that `mutation` names stands once it is made, if
-    /// the registry in `kv` allows it.
-    fn check(&self, kv: &KvState, mutation: &Mutation) -> Result<(ShardId, Standing), Refusal> {
+    /// The key of `operator`, if `kv` records it admitted.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<VerifyingKey>, Refusal> {
+        kv.get(&operator_key(operator))
+            .map(|bytes| whole(bytes, VerifyingKey::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// Node `node`, if `kv` records it.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn node(kv: &KvState, node: NodeId) -> Result<Option<Node>, Refusal> {
+        kv.get(&node_key(node))
+            .map(|bytes| whole(bytes, Node::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What `mutation` writes, if the registry in `kv` allows it.
+    fn check(&self, kv: &KvState, mutation: &Mutation) -> Result<WriteBatch, Refusal> {
         match mutation {
-            Mutation::Charter(certificate) => self.charter(kv, certificate),
+            Mutation::Charter(certificate) => {
+                let (shard, standing) = self.charter(kv, certificate)?;
+                Ok(WriteBatch::new().put(shard_key(shard), standing.to_bytes()))
+            }
             Mutation::Change { shard, certificate } => {
                 let today = self.standing(kv, *shard)?.ok_or(Refusal::Unknown(*shard))?;
                 let vouchers = today.vouchers();
@@ -253,12 +313,58 @@ impl Registry {
                         side: Side::Committee,
                         rejection,
                     })?;
-                Ok((
-                    *shard,
-                    Standing::new(certificate.epoch(), vouchers.after(certificate)),
-                ))
+                fit(kv, certificate.committee())?;
+                let standing = Standing::new(certificate.epoch(), vouchers.after(certificate));
+                Ok(WriteBatch::new().put(shard_key(*shard), standing.to_bytes()))
             }
+            Mutation::Operator(certificate) => self.admit(kv, certificate),
+            Mutation::Node(certificate) => self.vouch(kv, certificate),
         }
+    }
+
+    /// The vouchers of the meta shard of today.
+    fn meta(&self, kv: &KvState) -> Result<Vouchers, Refusal> {
+        let meta = self
+            .standing(kv, self.meta)?
+            .ok_or(Refusal::Unknown(self.meta))?;
+        Ok(meta.vouchers().clone())
+    }
+
+    /// What admitting the operator `certificate` names writes, if the
+    /// registry in `kv` allows it.
+    fn admit(
+        &self,
+        kv: &KvState,
+        certificate: &OperatorCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let operator = certificate.operator();
+        if Self::operator(kv, operator)?.is_some() {
+            return Err(Refusal::Admitted(operator));
+        }
+        let key = certificate
+            .consented(&self.meta(kv)?)
+            .map_err(|dissent| match dissent {
+                Dissent::Meta(rejection) => Refusal::Unendorsed {
+                    side: Side::Meta,
+                    rejection,
+                },
+                Dissent::Operator => Refusal::Unvouched(operator),
+            })?;
+        Ok(WriteBatch::new().put(operator_key(operator), key))
+    }
+
+    /// What recording the node `certificate` names writes, if the
+    /// registry in `kv` allows it.
+    fn vouch(&self, kv: &KvState, certificate: &NodeCertificate) -> Result<WriteBatch, Refusal> {
+        let (node, operator) = certificate.claim();
+        if Self::node(kv, node)?.is_some() {
+            return Err(Refusal::Recorded(node));
+        }
+        let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+        let bytes = certificate
+            .vouched(&key, self.meta(kv)?.domain())
+            .ok_or(Refusal::Unvouched(operator))?;
+        Ok(WriteBatch::new().put(node_key(node), bytes))
     }
 
     /// Where the shard that `certificate` charters stands, if the
@@ -282,22 +388,49 @@ impl Registry {
         endorsed(certificate, Side::Meta, meta.vouchers())?;
         let first = charter.vouchers();
         endorsed(certificate, Side::Members, &first)?;
+        fit(kv, first.committee())?;
         Ok((shard, Standing::new(Epoch::FIRST, first)))
     }
 
     /// The changes that record `command` in `kv`.
     fn record(&self, kv: &KvState, command: &[u8]) -> Result<Command, Refusal> {
         let mutation = Mutation::decode(command).map_err(Refusal::Garbled)?;
-        let (shard, standing) = self.check(kv, &mutation)?;
+        let batch = self.check(kv, &mutation)?;
         let version = Self::version(kv)?
             .checked_add(1)
             .ok_or(Refusal::Exhausted)?;
-        let batch = WriteBatch::new()
+        let batch = batch
             .put(VERSION, version.to_le_bytes().to_vec())
-            .put(record_key(version), command)
-            .put(shard_key(shard), standing.to_bytes());
+            .put(record_key(version), command);
         Ok(Command::Kv(batch))
     }
+}
+
+/// What `decode` reads of all of `bytes`.
+fn whole<T>(
+    bytes: &[u8],
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<T, DecodeError> {
+    let mut reader = Reader::new(bytes);
+    let value = decode(&mut reader)?;
+    reader.finish()?;
+    Ok(value)
+}
+
+/// Checks that `committee` seats only nodes recorded under the keys
+/// they vote with, one of each operator.
+fn fit(kv: &KvState, committee: &Committee) -> Result<(), Refusal> {
+    let mut operators = std::collections::BTreeSet::new();
+    for member in committee.members() {
+        let node = Registry::node(kv, member)?.ok_or(Refusal::Unseated(member))?;
+        if committee.key(member) != Some(node.key()) {
+            return Err(Refusal::Unseated(member));
+        }
+        if !operators.insert(node.operator()) {
+            return Err(Refusal::Crowded(node.operator()));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that a quorum of `vouchers`' committee, on `side`, signed the

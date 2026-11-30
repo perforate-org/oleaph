@@ -527,6 +527,18 @@ fn a_node_serves_its_metrics() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// What `oleaph key <dir> <flag>` prints of the node's caller.
+fn caller_of(dir: &Path, flag: &str) -> String {
+    let output = Command::new(OLEAPH)
+        .arg("key")
+        .arg(dir)
+        .arg(flag)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "key succeeds");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
 /// The consensus key `oleaph key --consensus` prints for `dir`.
 fn consensus_key_of(dir: &Path) -> String {
     let output = Command::new(OLEAPH)
@@ -630,6 +642,66 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Admits the operator of the node `console` runs, keeping its keys in
+/// `dir`, to the registry s90, and records the node, whose consensus key
+/// is `consensus`, through the registration `file`.
+fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
+    // Another operator's: the node vouches as a member only.
+    let stranger = tempfile::tempdir().unwrap();
+    let foreign = format!(
+        "registry 90\noperator {}\n",
+        caller_of(stranger.path(), "--caller-key")
+    );
+    std::fs::write(file, &foreign).unwrap();
+    let countersigned = console.ask(&format!("vouch {file}"), 1);
+    assert!(
+        countersigned.starts_with("vouch 1 ed25519:"),
+        "{countersigned}"
+    );
+    let stranger_node = format!(
+        "registry 90\nnode 2 {consensus} {}\n",
+        caller_of(stranger.path(), "--caller")
+    );
+    std::fs::write(file, &stranger_node).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: this node signs none of it",
+        "another operator's node"
+    );
+
+    let operator = format!("registry 90\noperator {}\n", caller_of(dir, "--caller-key"));
+    std::fs::write(file, &operator).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        format!("error: {file}: no `signature <signature>` line of its operator"),
+        "unsigned"
+    );
+    let signed = console.ask(&format!("vouch {file}"), 2);
+    let lines: Vec<&str> = signed.lines().collect();
+    assert!(
+        matches!(lines.as_slice(), [vouch, signature]
+            if vouch.starts_with("vouch 1 ed25519:") && signature.starts_with("signature ed25519:")),
+        "as a member of the registry and as the operator: {signed}"
+    );
+    std::fs::write(file, format!("{operator}{signed}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 1",
+        "admitted"
+    );
+    let caller = caller_of(dir, "--caller");
+    let node = format!("registry 90\nnode 1 {consensus} {caller}\n");
+    std::fs::write(file, &node).unwrap();
+    let signature = console.ask(&format!("vouch {file}"), 1);
+    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    std::fs::write(file, format!("{node}{signature}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 2",
+        "recorded"
+    );
+}
+
 #[test]
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
@@ -657,27 +729,29 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "a shard of data records nothing"
     );
 
-    // The ledger's charter, as a registration.
     let file = dir.path().join("registration");
-    let charter = format!("registry 90\nshard 40\n{member}");
-    std::fs::write(&file, &charter).unwrap();
     let file = file.to_str().unwrap();
+    enrol(&mut console, dir.path(), file, &consensus);
+
+    // The ledger's charter, as a registration.
+    let charter = format!("registry 90\nshard 40\n{member}");
+    std::fs::write(file, &charter).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
         "error: the meta shard's committee does not consent: \
          0 signatures where 1 are needed",
         "unsigned"
     );
-    let signed = console.ask(&format!("vouch {file}"), 2);
-    let lines: Vec<&str> = signed.lines().collect();
+    let vouched = console.ask(&format!("vouch {file}"), 2);
+    let lines: Vec<&str> = vouched.lines().collect();
     assert!(
         lines[0].starts_with("endorsement 1 ed25519:") && lines[1].starts_with("vouch 1 ed25519:"),
-        "as a member of both committees: {signed}"
+        "as a member of both committees: {vouched}"
     );
-    std::fs::write(file, format!("{charter}{signed}\n")).unwrap();
+    std::fs::write(file, format!("{charter}{vouched}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
-        "ok: the registry records s40",
+        "ok: the registry is at version 3",
         "recorded"
     );
     let recorded = console.ask("registry 90", 1);
@@ -706,7 +780,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     std::fs::write(file, format!("registry 90\n{change}{endorsement}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
-        "ok: the registry records s40",
+        "ok: the registry is at version 4",
         "recorded"
     );
     let changed = console.ask("registry 90", 1);

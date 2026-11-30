@@ -30,7 +30,7 @@
 //! vouchers                 the lines that make each BFT shard this node holds a peer in another's amendment
 //! consent <amendment>      sign the amendment to a shard's terms the file names; prints a line to add to it
 //! amend <amendment>        submit the amendment with the endorsements the file holds
-//! vouch <registration>     sign the registration the file names; prints the lines to add to it
+//! vouch <registration>     sign the registration the file names, as a member or an operator; prints the lines to add to it
 //! register <registration>  submit the registration to the registry, with the signatures the file holds
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch and committee
 //! collect                  forget the decisions on transactions across shards long past their deadline
@@ -413,17 +413,18 @@ fn vouch(committees: &Committees, file: &Path) -> String {
         Ok(registration) => registration,
         Err(error) => return error,
     };
-    let endorsed = committees
-        .get(&registration.shard())
-        .map(|replica| registration.endorse(replica));
-    let vouched = committees
-        .get(&registration.registry())
-        .and_then(|replica| registration.vouch(replica));
-    let lines: Vec<String> = [endorsed, vouched]
+    let endorsed = registration
+        .shard()
+        .and_then(|shard| committees.get(&shard))
+        .and_then(|replica| registration.endorse(replica));
+    let registry = committees.get(&registration.registry());
+    let vouched = registry.and_then(|replica| registration.vouch(replica));
+    let mut lines: Vec<String> = [endorsed, vouched]
         .into_iter()
         .flatten()
         .map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")))
         .collect();
+    lines.extend(registry.and_then(|replica| registration.sign(replica)));
     if lines.is_empty() {
         "error: this node signs none of it".to_owned()
     } else {
@@ -441,14 +442,22 @@ async fn register(committees: &Committees, file: &Path) -> String {
     let Some(replica) = committees.get(&registration.registry()) else {
         return format!("error: no replica of {} here", registration.registry());
     };
-    let shard = registration.shard();
-    let command = match registration.mutation().encode() {
+    let mutation = match registration.mutation() {
+        Ok(mutation) => mutation,
+        Err(error) => return format!("error: {}: {error}", file.display()),
+    };
+    let command = match mutation.encode() {
         Ok(command) => command,
         Err(error) => return format!("error: {error}"),
     };
     match replica.issue(command).await {
         Ok(Settled::Applied(Applied::Data(Outcome::Committed(_)))) => {
-            format!("ok: the registry records {shard}")
+            let version = replica.read(Registry::version).await;
+            match version {
+                Ok(Ok(version)) => format!("ok: the registry is at version {version}"),
+                Ok(Err(refusal)) => format!("error: {refusal}"),
+                Err(error) => format!("error: {error}"),
+            }
         }
         Ok(Settled::Disallowed(disallowed)) => format!("error: {disallowed}"),
         Ok(other) => format!("error: the registration settled as {other:?}"),
