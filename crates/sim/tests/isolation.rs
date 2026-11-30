@@ -332,7 +332,13 @@ async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.up()).copied() else {
         return;
     };
-    cluster.crash(id).await.unwrap();
+    // Half the crashes are power losses, which throw away what was not
+    // durable yet.
+    if rng.chance(500) {
+        cluster.lose_power(id).await.unwrap();
+    } else {
+        cluster.crash(id).await.unwrap();
+    }
 }
 
 async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::ShardState;
-use oleaph_wal::sync_dir;
+use oleaph_wal::disk;
 
 use crate::codec::{meta, put_meta};
 use crate::error::{Error, Result, SnapshotDamage};
@@ -98,7 +98,7 @@ impl SnapshotDir {
     /// Opens `dir`, creating it when needed and removing temporary files
     /// that a crash left behind.
     pub(crate) fn open(dir: &Path) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        disk::create_dir_all(dir)?;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             if entry
@@ -106,7 +106,7 @@ impl SnapshotDir {
                 .to_str()
                 .is_some_and(|name| name.starts_with(TEMP_PREFIX))
             {
-                fs::remove_file(entry.path())?;
+                disk::remove_file(&entry.path())?;
             }
         }
         Ok(Self {
@@ -125,13 +125,9 @@ impl SnapshotDir {
 
     /// Replaces the stored snapshot with `snapshot`, durably.
     pub(crate) fn store(&self, snapshot: &SnapshotBytes) -> Result<()> {
-        let mut file = tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .tempfile_in(&self.dir)?;
-        file.write_all(&snapshot.0)?;
-        file.as_file().sync_all()?;
-        drop(file.persist(self.path()).map_err(|error| error.error)?);
-        sync_dir(&self.dir)?;
+        disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
+            file.write_all(&snapshot.0)
+        })?;
         Ok(())
     }
 

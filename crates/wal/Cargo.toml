@@ -15,11 +15,16 @@ blake3.workspace = true
 crc32c.workspace = true
 oleaph-crypto.workspace = true
 oleaph-metrics.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 proptest.workspace = true
+
+[features]
+# Records what the disk module does in watched directories, so that a test
+# can throw away what was not durable yet, as a power loss would.
+power-loss = []
 
 [lints]
 workspace = true

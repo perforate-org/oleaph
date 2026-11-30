@@ -8,11 +8,12 @@
 //! digest of the record before its first one: the anchor its chain starts
 //! from.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::bytes;
+use crate::disk::{self, Appender, sync_dir};
 use crate::lsn::{Lsn, LsnFiles};
 use crate::seal::{Digest, Protection};
 
@@ -116,12 +117,9 @@ impl Segment {
 
     /// Creates the segment for `first` in `dir`, writes and syncs its header,
     /// and syncs `dir` so that the file survives a crash.
-    pub(crate) fn create(dir: &Path, first: Lsn, format: Format) -> io::Result<(Self, File)> {
+    pub(crate) fn create(dir: &Path, first: Lsn, format: Format) -> io::Result<(Self, Appender)> {
         let segment = Self::in_dir(dir, first);
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(&segment.path)?;
+        let mut file = Appender::create_new(&segment.path)?;
         file.write_all(&header(first, format))?;
         file.sync_all()?;
         sync_dir(dir)?;
@@ -130,32 +128,21 @@ impl Segment {
 
     /// Reopens the segment to append after its last valid frame at `len`,
     /// cutting off anything beyond it.
-    pub(crate) fn reopen(&self, len: u64) -> io::Result<File> {
-        let file = OpenOptions::new().append(true).open(&self.path)?;
-        if file.metadata()?.len() != len {
-            file.set_len(len)?;
-            file.sync_all()?;
+    pub(crate) fn reopen(&self, len: u64) -> io::Result<Appender> {
+        let file = Appender::open(&self.path)?;
+        if file.len()? != len {
+            file.truncate(len)?;
         }
         Ok(file)
     }
 
     /// Deletes the file. A file that is already gone counts as deleted.
     pub(crate) fn remove(&self) -> io::Result<()> {
-        match fs::remove_file(&self.path) {
+        match disk::remove_file(&self.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     }
-}
-
-/// Flushes a directory's entries, so that files created, renamed or removed
-/// in it survive a crash.
-///
-/// # Errors
-///
-/// When the directory cannot be opened or synced.
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
 }
 
 fn header(first: Lsn, format: Format) -> Vec<u8> {

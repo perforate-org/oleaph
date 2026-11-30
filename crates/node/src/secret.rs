@@ -40,10 +40,13 @@ pub fn load_or_create(dir: &Path) -> io::Result<(NodeSecret, Origin)> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let mut seed = [0_u8; 32];
             getrandom::fill(&mut seed).map_err(io::Error::other)?;
-            fs::create_dir_all(dir)?;
+            oleaph_wal::disk::create_dir_all(dir)?;
             let mut file = owner_only().open(&path)?;
             file.write_all(&seed)?;
             file.sync_all()?;
+            // The file's entry too: a node that came back without it would
+            // make itself a new identity.
+            oleaph_wal::sync_dir(dir)?;
             Ok((NodeSecret::from_seed(seed), Origin::Created))
         }
         Err(error) => Err(error),

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_shard::ShardId;
-use oleaph_wal::sync_dir;
+use oleaph_wal::{disk, sync_dir};
 use parking_lot::Mutex;
 
 use crate::error::Result;
@@ -55,9 +55,8 @@ impl Layout {
             sown: Arc::default(),
         };
         for dir in [layout.root.join(SHARDS), layout.root.join(SEEDS)] {
-            fs::create_dir_all(&dir)?;
+            disk::create_dir_all(&dir)?;
         }
-        sync_dir(&layout.root)?;
         let left = ids(&layout.root.join(SEEDS))?;
         layout.sown.lock().extend(left);
         Ok(layout)
@@ -86,8 +85,8 @@ impl Layout {
     /// store to plant.
     pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
         let dir = self.seed_dir(id);
+        // Opening the seed's directory makes it durable in SEEDS.
         SnapshotDir::open(&dir)?.store(seed)?;
-        sync_dir(&self.root.join(SEEDS))?;
         let _new: bool = self.sown.lock().insert(id);
         Ok(())
     }

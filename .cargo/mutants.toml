@@ -6,8 +6,6 @@ exclude_re = [
     "replace Algorithm::id -> u8 with 1",
     # Kani harnesses and the checksum stand-in they use run under `cargo kani`.
     "proofs::",
-    # Directory syncs only matter after power loss.
-    "replace sync_dir -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)",
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.
     "<impl Drop for GroupCommit>::drop",
