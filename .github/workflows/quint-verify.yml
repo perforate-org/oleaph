@@ -35,14 +35,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # A pull request checks the specs it changes; a change to what they
+      # share, or to this workflow, checks them all.
       - id: list
-        run: echo "specs=$(specs/list.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            specs="$(specs/list.sh "origin/${{ github.base_ref }}" .github/workflows/quint-verify.yml)"
+          else
+            specs="$(specs/list.sh)"
+          fi
+          echo "specs=$specs" >> "$GITHUB_OUTPUT"
 
   # Each spec in a job of its own, side by side.
   quint-verify:
     name: quint model checking (${{ matrix.spec }})
     needs: quint-specs
+    if: needs.quint-specs.outputs.specs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
