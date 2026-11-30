@@ -727,7 +727,7 @@ mod proofs {
     /// The bytes hold one part: more run the solver out of memory, and
     /// proptest covers outlines of several.
     #[kani::proof]
-    #[kani::unwind(3)]
+    #[kani::unwind(34)]
     fn outlines_decode_totally_and_roundtrip() {
         let buf: [u8; 40] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
