@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8a2fc8d42ca6e5cac87240371780bb423b6a0ae9072176f77f7d937ec90e24d0 # shrinks to id = 0, namespace = 0, key = [], transaction = Transaction { read_at: Version(0), reads: ReadSet { keys: {}, ranges: [] }, writes: WriteBatch { ops: [Put { key: [], value: [] }] } }, deadline = 0, commits = false

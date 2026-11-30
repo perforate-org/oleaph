@@ -197,6 +197,9 @@ const OUTLINE: &str = "oleaph 2026-11 transaction outline";
 /// should touch, and few enough to decode without fear.
 pub const MAX_PARTS: usize = 1024;
 
+/// How many bytes a part's digest takes.
+const PART_LEN: usize = 32;
+
 /// One shard's part of a transaction across shards: what it reads and
 /// writes in one namespace. Its writes may be none, on a shard it only
 /// read.
@@ -341,6 +344,12 @@ impl Outline {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
         if !(1..=MAX_PARTS).contains(&count) {
+            return Err(DecodeError::Invalid);
+        }
+        // Each part is 32 bytes: a count of more than what is left can
+        // hold is not an outline, and the loop below runs no further than
+        // the input.
+        if count.saturating_mul(PART_LEN) > reader.remaining() {
             return Err(DecodeError::Invalid);
         }
         let mut parts: Vec<PartDigest> = Vec::new();
@@ -638,6 +647,14 @@ mod tests {
         let over = u32::try_from(MAX_PARTS).unwrap() + 1;
         many.extend_from_slice(&over.to_le_bytes());
         assert_eq!(decode(&many), Err(DecodeError::Invalid), "too many");
+        let mut short = 2_u32.to_le_bytes().to_vec();
+        short.extend_from_slice(&[1; 32]);
+        short.extend_from_slice(&[2; 31]);
+        assert_eq!(
+            decode(&short),
+            Err(DecodeError::Invalid),
+            "more than it holds"
+        );
         for parts in [[2, 1], [1, 1]] {
             let mut encoded = 2_u32.to_le_bytes().to_vec();
             for byte in parts {
@@ -710,7 +727,7 @@ mod proofs {
     /// The bytes hold one part: more run the solver out of memory, and
     /// proptest covers outlines of several.
     #[kani::proof]
-    #[kani::unwind(42)]
+    #[kani::unwind(3)]
     fn outlines_decode_totally_and_roundtrip() {
         let buf: [u8; 40] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());

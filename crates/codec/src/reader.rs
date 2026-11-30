@@ -86,6 +86,12 @@ impl<'a> Reader<'a> {
         self.take(usize::try_from(len).map_err(|_| DecodeError::Truncated)?)
     }
 
+    /// How many bytes are left, without taking them.
+    #[must_use]
+    pub const fn remaining(&self) -> usize {
+        self.rest.len()
+    }
+
     /// Takes every byte that is left.
     pub const fn rest(&mut self) -> &'a [u8] {
         let rest = self.rest;
@@ -143,6 +149,14 @@ mod tests {
             Err(DecodeError::Trailing),
             "left over"
         );
+    }
+
+    #[test]
+    fn what_remains_is_counted_and_left() {
+        let mut reader = Reader::new(&[1, 2, 3]);
+        let _first = reader.read::<u8>().unwrap();
+        assert_eq!(reader.remaining(), 2, "after one");
+        assert_eq!(reader.rest(), [2, 3], "still there");
     }
 
     proptest! {
