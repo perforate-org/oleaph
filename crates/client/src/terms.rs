@@ -15,7 +15,12 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Get { key, .. } => Claim::Keys(one(key)?),
         Call::Scan { span, .. } => Claim::Keys(span.clone()),
         Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
-        Call::Propose(_) | Call::Submit(_) | Call::Certified(_) | Call::Vouchers => return None,
+        Call::Txn(id) => Claim::Txn(*id),
+        Call::Propose(_)
+        | Call::Grounded(..)
+        | Call::Submit(_)
+        | Call::Certified(_)
+        | Call::Vouchers => return None,
     })
 }
 
@@ -52,6 +57,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Applied(Applied::Misrouted(shard)) => Status::Misrouted(shard),
         Settled::Repeated(receipt) => receipted(receipt),
         Settled::Forbidden(_) => Status::Forbidden,
+        Settled::Ungrounded(_) => Status::Ungrounded,
         Settled::Applied(_)
         | Settled::Garbled
         | Settled::Exhausted
@@ -65,10 +71,10 @@ pub(crate) fn told(settled: Settled) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled};
+    use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled, Ungrounded};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
-    use oleaph_storage::{Command, End, Outcome, Span, Version, WriteBatch};
+    use oleaph_storage::{Command, End, Outcome, Span, TxnId, Version, WriteBatch};
 
     use super::{claim, one, status, told};
     use crate::remote::{Call, Status};
@@ -102,10 +108,13 @@ mod tests {
             Some(Claim::Receipt(IngressId::new(ingress))),
             "status"
         );
+        let id = TxnId::new(5);
+        assert_eq!(claim(&Call::Txn(id)), Some(Claim::Txn(id)), "txn");
         let write = Call::Propose(Command::Kv(WriteBatch::new()));
         for call in [
             write,
             Call::Submit(Vec::new()),
+            Call::Grounded(Box::new(Command::Kv(WriteBatch::new())), vec![Vec::new()]),
             Call::Certified(Box::new(Call::Begin)),
             Call::Vouchers,
         ] {
@@ -135,6 +144,10 @@ mod tests {
                 Status::Applied(committed.clone()),
             ),
             (Settled::Forbidden(sender), Status::Forbidden),
+            (
+                Settled::Ungrounded(Ungrounded::Undecided),
+                Status::Ungrounded,
+            ),
             (Settled::Untimely, Status::Unapplied),
             (Settled::Garbled, Status::Unapplied),
         ] {

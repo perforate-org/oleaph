@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_bft::{
-    DRIFT, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica, SignedIngress, Time,
+    DRIFT, Grounds, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
@@ -111,9 +111,15 @@ impl Signer {
     }
 
     /// `command`, as an ingress for `shard` that expires a lifetime after
-    /// `now`, signed: the call that hands it to a member, and the call
-    /// that asks what became of it.
-    pub(crate) fn sign(&self, shard: &Shard, command: Command, now: Deadline) -> Option<[Call; 2]> {
+    /// `now`, signed, with `grounds` if any: the call that hands it to a
+    /// member, and the call that asks what became of it.
+    pub(crate) fn sign(
+        &self,
+        shard: &Shard,
+        command: Command,
+        now: Deadline,
+        grounds: Option<&Grounds>,
+    ) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
         let now = moment(now);
         let ingress = Ingress::new(
@@ -127,7 +133,11 @@ impl Signer {
             expiry: ingress.expiry().get(),
         };
         let signed = SignedIngress::delegated(self.chain.clone(), &self.session, shard, ingress);
-        Some([Call::Submit(Order::Command(signed).encode()), status])
+        let order = match grounds {
+            Some(grounds) => grounds.order(signed).ok()?,
+            None => Order::Command(signed),
+        };
+        Some([Call::Submit(order.encode()), status])
     }
 }
 
@@ -138,6 +148,7 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         Status::Applied(outcome) => Reply::Applied(outcome),
         Status::Misrouted(shard) => Reply::Misrouted(shard),
         Status::Pending => return None,
+        Status::Ungrounded => Reply::Status(Status::Ungrounded),
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
         Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
@@ -170,14 +181,8 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Status { ingress, expiry } => Reply::Status(status(
             replica.status(IngressId::new(ingress), Time::new(expiry)),
         )),
-        Call::Certified(call) => claim(&call)
-            .and_then(|claim| replica.certify(&claim))
-            .and_then(|certified| {
-                let mut bytes = Vec::new();
-                certified.encode(&mut bytes).ok()?;
-                Some(Reply::Certified(bytes))
-            })
-            .unwrap_or(Reply::Uncertified),
+        Call::Certified(call) => certified(replica, &call),
+        Call::Txn(_) => certified(replica, &call),
         Call::Vouchers => {
             let mut bytes = Vec::new();
             match replica.vouchers().encode(&mut bytes) {
@@ -185,15 +190,31 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                 Err(error) => Reply::Failed(error.to_string()),
             }
         }
+        Call::Grounded(..) => {
+            Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
+        }
         other @ (Call::Begin | Call::Get { .. } | Call::Scan { .. } | Call::Propose(_)) => {
             answer(replica, other).await
         }
     }
 }
 
+/// `call`, as `replica` answers it with a proof that its committee
+/// vouches for, if it can.
+fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
+    claim(call)
+        .and_then(|claim| replica.certify(&claim))
+        .and_then(|certified| {
+            let mut bytes = Vec::new();
+            certified.encode(&mut bytes).ok()?;
+            Some(Reply::Certified(bytes))
+        })
+        .unwrap_or(Reply::Uncertified)
+}
+
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Order, Time};
+    use oleaph_bft::{Grounds, Order, Time};
     use oleaph_crypto::{Algorithm, Principal, SigningKey, Trust};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Command, Deadline, Outcome, Version, WriteBatch};
@@ -211,7 +232,7 @@ mod tests {
         let command = Command::Kv(WriteBatch::new().put("k", "v"));
         let writer = Signer::key(key(1));
         let [submit, status] = writer
-            .sign(&shard, command.clone(), Deadline::new(3))
+            .sign(&shard, command.clone(), Deadline::new(3), None)
             .unwrap();
         let Call::Submit(order) = submit else {
             panic!("{submit:?}");
@@ -249,8 +270,27 @@ mod tests {
             signed.verify(&elsewhere, now, &Trust::keys_only()).is_err(),
             "no other shard"
         );
-        let [_, again] = writer.sign(&shard, command, Deadline::new(3)).unwrap();
+        let [_, again] = writer
+            .sign(&shard, command, Deadline::new(3), None)
+            .unwrap();
         assert_ne!(again, status, "a fresh nonce each time");
+    }
+
+    #[test]
+    fn a_write_on_grounds_is_signed_with_them() {
+        let shard = Shard::first();
+        let command = Command::Kv(WriteBatch::new().put("k", "v"));
+        let grounds = Grounds::new(Vec::new()).unwrap();
+        let [submit, _] = Signer::key(key(1))
+            .sign(&shard, command, Deadline::new(3), Some(&grounds))
+            .unwrap();
+        let Call::Submit(order) = submit else {
+            panic!("{submit:?}");
+        };
+        assert!(
+            matches!(Order::decode(&order), Ok(Order::Grounded(..))),
+            "grounded"
+        );
     }
 
     #[test]
@@ -261,7 +301,7 @@ mod tests {
             (0..2)
                 .map(|_| {
                     writer
-                        .sign(&shard, command.clone(), Deadline::new(3))
+                        .sign(&shard, command.clone(), Deadline::new(3), None)
                         .unwrap()
                 })
                 .collect::<Vec<_>>()
@@ -287,6 +327,11 @@ mod tests {
             "misrouted"
         );
         assert_eq!(settled(Status::Pending), None, "pending");
+        assert_eq!(
+            settled(Status::Ungrounded),
+            Some(Reply::Status(Status::Ungrounded)),
+            "the coordinator offers grounds"
+        );
         for failed in [
             Status::Unapplied,
             Status::Forbidden,

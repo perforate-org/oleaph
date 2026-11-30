@@ -7,7 +7,9 @@ use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Outcome, Prepare, Primary, TxnId,
 };
 
-use crate::remote::{Call, Reply};
+use std::time::Duration;
+
+use crate::remote::{Call, Reply, Status};
 use crate::shards::Shards;
 
 /// The lock a transaction across shards holds on a shard: which one,
@@ -75,12 +77,14 @@ impl Lock {
         let Some(primary_shard) = shards.locate(primary.namespace(), primary.key()) else {
             return;
         };
+        // The primary aborts on no grounds, and the shard decides as the
+        // primary did.
         let abort = Decide::new(id, primary.clone(), deadline, Decision::Abort);
-        let Some(decided) = decide(shards, primary_shard, abort).await else {
+        let Some(decided) = decide(shards, primary_shard, abort, &[]).await else {
             return;
         };
         let outcome = Decide::new(id, primary, deadline, decision(decided));
-        let _decided: Option<Decided> = decide(shards, shard.id(), outcome).await;
+        let _decided: Option<Decided> = decide(shards, shard.id(), outcome, &[primary_shard]).await;
     }
 }
 
@@ -94,16 +98,56 @@ pub async fn resolve_expired(shards: &impl Shards, shard: &Shard, abort: &Abort)
     true
 }
 
+/// How many times a coordinator offers a decision with proofs, once a
+/// shard asks for them, before it gives up: the members it asks may lag
+/// behind the step a proof must show, by a block or two.
+const GROUNDING_ROUNDS: u32 = 8;
+
+/// How long a coordinator waits before it gathers proofs again.
+const GROUNDING_PAUSE: Duration = Duration::from_millis(500);
+
 /// Tells `shard`'s leader `decide`: how the shard decided, or `None` when
-/// it did not say.
+/// it did not say. A Byzantine fault tolerant shard that asks for proofs
+/// is given those of where the transaction stands on each of
+/// `witnesses`: the other parts' shards, for the primary to commit; the
+/// primary's, for another shard to decide as it did.
 pub(crate) async fn decide(
     shards: &impl Shards,
     shard: ShardId,
     decide: Decide,
+    witnesses: &[ShardId],
 ) -> Option<Decided> {
-    let reply = shards
-        .call(shard, Call::Propose(Command::Decide(decide)))
-        .await?;
+    let command = Command::Decide(decide.clone());
+    let mut reply = shards.call(shard, Call::Propose(command.clone())).await?;
+    for _ in 0..GROUNDING_ROUNDS {
+        if reply != Reply::Status(Status::Ungrounded) {
+            break;
+        }
+        let proofs = gather(shards, witnesses, decide.id()).await;
+        reply = shards
+            .call(shard, Call::Grounded(Box::new(command.clone()), proofs))
+            .await?;
+        if reply == Reply::Status(Status::Ungrounded) {
+            shards.pause(GROUNDING_PAUSE).await;
+        }
+    }
+    decided(reply)
+}
+
+/// The proofs of where transaction `id` stands on each of `witnesses`
+/// that a member proves.
+async fn gather(shards: &impl Shards, witnesses: &[ShardId], id: TxnId) -> Vec<Vec<u8>> {
+    let mut proofs = Vec::new();
+    for witness in witnesses {
+        if let Some(Reply::Certified(proof)) = shards.call(*witness, Call::Txn(id)).await {
+            proofs.push(proof);
+        }
+    }
+    proofs
+}
+
+/// How a shard decided, as `reply` says, if it says.
+fn decided(reply: Reply) -> Option<Decided> {
     let Reply::Applied(outcome) = reply else {
         return None;
     };
@@ -126,6 +170,8 @@ pub(crate) const fn decision(decided: Decided) -> Decision {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use futures_util::FutureExt as _;
     use oleaph_meta::Assurance;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
@@ -134,7 +180,7 @@ mod tests {
     use parking_lot::Mutex;
 
     use super::{Lock, resolve_expired};
-    use crate::remote::{Call, Reply};
+    use crate::remote::{Call, Reply, Status};
     use crate::shards::Shards;
 
     /// Keys before `m` on the first shard, where every transaction was
@@ -267,5 +313,117 @@ mod tests {
         let resolved = resolve_expired(&shards, &second, &abort);
         assert!(resolved.now_or_never().unwrap(), "expired");
         assert!(shards.told.lock().is_empty(), "nothing told");
+    }
+
+    /// As [`Decided`], but shard 2 decides only with a proof from the
+    /// first shard, which its members give from the `proving`th time it
+    /// is asked on.
+    struct Grounding {
+        proving: usize,
+        asked: Mutex<usize>,
+        offered: Mutex<Vec<Vec<Vec<u8>>>>,
+        pauses: Mutex<usize>,
+    }
+
+    impl Grounding {
+        fn after(proving: usize) -> Self {
+            Self {
+                proving,
+                asked: Mutex::new(0),
+                offered: Mutex::new(Vec::new()),
+                pauses: Mutex::new(0),
+            }
+        }
+
+        /// What the second shard's member answers when offered `proofs`:
+        /// `decided` once there are any.
+        fn offer(&self, proofs: Vec<Vec<u8>>, decided: Reply) -> Reply {
+            let reply = if proofs.is_empty() {
+                Reply::Status(Status::Ungrounded)
+            } else {
+                decided
+            };
+            self.offered.lock().push(proofs);
+            reply
+        }
+
+        /// What the first shard's member answers when asked for `id`'s proof.
+        fn prove(&self, id: TxnId) -> Reply {
+            let mut asked = self.asked.lock();
+            *asked = asked.saturating_add(1);
+            if *asked < self.proving {
+                Reply::Uncertified
+            } else {
+                Reply::Certified(id.get().to_le_bytes().to_vec())
+            }
+        }
+    }
+
+    impl Shards for Grounding {
+        fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+            Decided::default().locate(namespace, key)
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            Some(Assurance::Bft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+            let rolled_back = Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(3))));
+            Some(match (shard.get(), call) {
+                (1, Call::Propose(Command::Decide(_))) => rolled_back,
+                (1, Call::Txn(id)) => self.prove(id),
+                (2, Call::Propose(Command::Decide(_))) => Reply::Status(Status::Ungrounded),
+                (2, Call::Grounded(_, proofs)) => self.offer(proofs, rolled_back),
+                _ => return None,
+            })
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(100)
+        }
+
+        async fn pause(&self, _length: Duration) {
+            let mut pauses = self.pauses.lock();
+            *pauses = pauses.saturating_add(1);
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn a_shard_that_asks_for_grounds_is_given_the_primary_s_proof() {
+        let shards = Grounding::after(2);
+        let (second, abort) = (second(), locked(99));
+        let resolved = resolve_expired(&shards, &second, &abort);
+        assert!(resolved.now_or_never().unwrap(), "resolved");
+        let proof = TxnId::new(3).get().to_le_bytes().to_vec();
+        assert_eq!(
+            *shards.offered.lock(),
+            [Vec::new(), vec![proof]],
+            "offered again once the primary's member proved it"
+        );
+        assert_eq!(*shards.pauses.lock(), 1, "a pause while unproved");
+    }
+
+    #[test]
+    fn a_coordinator_offers_grounds_a_bounded_number_of_times() {
+        let shards = Grounding::after(usize::MAX);
+        let (second, abort) = (second(), locked(99));
+        let resolved = resolve_expired(&shards, &second, &abort);
+        assert!(resolved.now_or_never().unwrap(), "expired");
+        let offered = shards.offered.lock().len();
+        assert_eq!(
+            offered,
+            usize::try_from(super::GROUNDING_ROUNDS).unwrap(),
+            "then it gives up"
+        );
+        assert_eq!(offered, *shards.pauses.lock(), "a pause after each");
     }
 }

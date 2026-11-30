@@ -12,9 +12,15 @@
 //! A transaction may span namespaces. Namespaces alike in assurance mix
 //! freely; a crash fault tolerant one and a Byzantine fault tolerant one
 //! mix only with the leave the registry gives that pair, a [`Mixed`]. The
-//! transaction is then decided on the Byzantine fault tolerant side, but
-//! is only as safe as its crash fault tolerant side, whose operator it
-//! trusts.
+//! transaction is then decided on the crash fault tolerant side, and is
+//! only as safe as that side, whose operator it trusts: the Byzantine
+//! fault tolerant shards take the coordinator's word for it, as their
+//! committees agreed to when the namespaces were let mix.
+//!
+//! A Byzantine fault tolerant shard may ask for proofs before it decides
+//! a part it holds prepared: the coordinator then gathers them from the
+//! other shards, as their members prove where the transaction stands, and
+//! offers the decision again with them.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -308,14 +314,19 @@ impl<S: Shards> Across<'_, S> {
                 break;
             }
         }
+        let others: Vec<ShardId> = told
+            .into_iter()
+            .filter(|shard| *shard != primary_shard)
+            .collect();
         let proposal = Decide::new(id, primary_key.clone(), deadline, proposed);
-        let Some(decided) = decide(coordinator.shards, primary_shard, proposal).await else {
+        let Some(decided) = decide(coordinator.shards, primary_shard, proposal, &others).await
+        else {
             return Transacted::Unknown;
         };
         let outcome = Decide::new(id, primary_key, deadline, decision(decided));
-        for shard in told.into_iter().filter(|shard| *shard != primary_shard) {
+        for shard in others {
             let _decided: Option<Decided> =
-                decide(coordinator.shards, shard, outcome.clone()).await;
+                decide(coordinator.shards, shard, outcome.clone(), &[primary_shard]).await;
         }
         match decided {
             Decided::Committed(version) => Transacted::Committed(version),
@@ -398,18 +409,22 @@ fn prepared(reply: Option<Reply>) -> Prepared {
 
 /// The primary of a transaction with `parts`: the shard and the first key
 /// it writes, or, when it writes nothing, the start of the first shard it
-/// read. When it touched a Byzantine fault tolerant namespace, it is
-/// decided there, so only its parts are looked at. `None` when it touched
-/// no shard.
+/// read. When it mixes namespaces of both assurances, it is decided on
+/// the crash fault tolerant side, so only those parts are looked at: a
+/// crash fault tolerant shard proves nothing, so a Byzantine fault
+/// tolerant primary could never be shown its parts prepared, while a
+/// Byzantine fault tolerant shard takes the coordinator's word for a
+/// primary in a namespace it is let mix with. `None` when it touched no
+/// shard.
 fn primary(parts: &[(ShardId, Part)]) -> Option<(ShardId, Primary)> {
-    let trusted: Vec<&(ShardId, Part)> = parts
+    let trusting: Vec<&(ShardId, Part)> = parts
         .iter()
-        .filter(|(_, part)| part.assurance == Assurance::Bft)
+        .filter(|(_, part)| part.assurance == Assurance::Cft)
         .collect();
-    if trusted.is_empty() {
+    if trusting.is_empty() {
         first(&parts.iter().collect::<Vec<_>>())
     } else {
-        first(&trusted)
+        first(&trusting)
     }
 }
 
@@ -531,6 +546,8 @@ mod tests {
                 other @ (Call::Get { .. }
                 | Call::Scan { .. }
                 | Call::Propose(_)
+                | Call::Txn(_)
+                | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }
                 | Call::Certified(_)
@@ -766,6 +783,8 @@ mod tests {
                 }
                 other @ (Call::Scan { .. }
                 | Call::Propose(_)
+                | Call::Txn(_)
+                | Call::Grounded(..)
                 | Call::Submit(_)
                 | Call::Status { .. }
                 | Call::Certified(_)
@@ -843,14 +862,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_transaction_is_decided_on_the_bft_side() {
+    fn a_mixed_transaction_is_decided_on_the_cft_side() {
         let shards = Spaces::default();
         let mixed = Mixed::given(Mix::new(NamespaceId::DEFAULT, BFT).unwrap());
         let committed = async {
             let mut txn = Coordinator::new(&shards).begin(NamespaceId::DEFAULT);
             txn.admit(mixed);
-            txn.put(b"a", "1").await.unwrap();
             txn.put_in(BFT, b"b", "2").await.unwrap();
+            txn.put(b"a", "1").await.unwrap();
             txn.commit().await
         }
         .now_or_never()
@@ -858,23 +877,31 @@ mod tests {
         assert_eq!(committed, Transacted::Committed(Version::new(3)), "commits");
         assert_eq!(
             told(&shards),
-            [ShardId::new(4), ShardId::FIRST],
-            "bft first"
+            [ShardId::FIRST, ShardId::new(4)],
+            "cft first"
         );
-        assert_eq!(primary_of(&shards), Primary::new(BFT, "b"), "its write");
+        assert_eq!(
+            primary_of(&shards),
+            Primary::new(NamespaceId::DEFAULT, "a"),
+            "its write"
+        );
 
         let read = Spaces::default();
         let reading = async {
             let mut txn = Coordinator::new(&read).begin(NamespaceId::DEFAULT);
             txn.admit(mixed);
-            txn.put(b"a", "1").await.unwrap();
-            let _value = txn.get_in(BFT, b"b").await.unwrap();
+            let _value = txn.get(b"a").await.unwrap();
+            txn.put_in(BFT, b"b", "2").await.unwrap();
             txn.commit().await
         }
         .now_or_never()
         .unwrap();
         assert_eq!(reading, Transacted::Committed(Version::new(3)), "commits");
-        assert_eq!(told(&read), [ShardId::new(4), ShardId::FIRST], "bft first");
-        assert_eq!(primary_of(&read), Primary::new(BFT, ""), "where it read");
+        assert_eq!(told(&read), [ShardId::FIRST, ShardId::new(4)], "cft first");
+        assert_eq!(
+            primary_of(&read),
+            Primary::new(NamespaceId::DEFAULT, ""),
+            "where it read"
+        );
     }
 }

@@ -6,6 +6,7 @@
 //! call    = 1 begin | 2 get version bytes(key) | 3 scan version span
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call | 8 vouchers
+//!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -15,13 +16,14 @@
 //!         | 13 certified bytes(certified) | 14 uncertified
 //!         | 15 vouchers bytes(vouchers)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
-//!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten
+//!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
 //! ```
 //!
 //! An `order` is an ingress its sender signed, as a Byzantine fault
 //! tolerant shard's ledger reads it, and `id` and `expiry` name one. A
-//! `certified` call is a begin, get, scan or status. The `certified` and
+//! `certified` call is a begin, get, scan, status or txn. A `proof` is a
+//! `certified` reply's bytes. The `certified` and
 //! `vouchers` a reply carries are as `oleaph_bft`'s `Certified` and
 //! `Vouchers` encode them.
 //!
@@ -39,7 +41,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Command, End, KeyValue, Outcome, Span, Unreadable, Version};
+use oleaph_storage::{
+    Abort, Command, End, KeyValue, MAX_PARTS, Outcome, Span, TxnId, Unreadable, Version,
+};
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -52,6 +56,8 @@ const SUBMIT: u8 = 5;
 const STATUS: u8 = 6;
 const CERTIFY: u8 = 7;
 const VOUCHERS: u8 = 8;
+const TXN: u8 = 9;
+const GROUNDED: u8 = 10;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -76,6 +82,7 @@ const FORBIDDEN: u8 = 3;
 const PENDING: u8 = 4;
 const EXPIRED: u8 = 5;
 const FORGOTTEN: u8 = 6;
+const UNGROUNDED: u8 = 7;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -130,6 +137,15 @@ pub enum Call {
     Certified(Box<Self>),
     /// Who vouches for a Byzantine fault tolerant shard's state now.
     Vouchers,
+    /// Where a transaction across shards stands, which only a Byzantine
+    /// fault tolerant shard's member answers, with a proof: a
+    /// [`Reply::Certified`] of it.
+    Txn(TxnId),
+    /// [`Call::Propose`], with the proofs from other shards that a
+    /// Byzantine fault tolerant shard needs to decide a transaction
+    /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
+    /// tolerant shard takes the coordinator's word, and the command alone.
+    Grounded(Box<Command>, Vec<Vec<u8>>),
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -152,6 +168,10 @@ pub enum Status {
     Expired,
     /// Its expiry is so long past that what became of it is forgotten.
     Forgotten,
+    /// It decides a transaction across shards without the proofs the
+    /// shard needs: it changed nothing and left no receipt, so it may come
+    /// again with them ([`Call::Grounded`]).
+    Ungrounded,
 }
 
 /// How a node answers a [`Request`].
@@ -274,6 +294,17 @@ impl Call {
                 call.encode(out)?;
             }
             Self::Vouchers => out.push(VOUCHERS),
+            Self::Txn(id) => {
+                out.push(TXN);
+                out.extend_from_slice(&id.get().to_le_bytes());
+            }
+            Self::Grounded(command, proofs) => {
+                out.push(GROUNDED);
+                let encoded = command.clone().encode().map_err(io::Error::other)?;
+                put_bytes(out, encoded.payload())?;
+                put_count(out, proofs.len())?;
+                proofs.iter().try_for_each(|proof| put_bytes(out, proof))?;
+            }
         }
         Ok(())
     }
@@ -283,7 +314,7 @@ impl Call {
     pub const fn is_provable(&self) -> bool {
         matches!(
             self,
-            Self::Begin | Self::Get { .. } | Self::Scan { .. } | Self::Status { .. }
+            Self::Begin | Self::Get { .. } | Self::Scan { .. } | Self::Status { .. } | Self::Txn(_)
         )
     }
 
@@ -314,6 +345,19 @@ impl Call {
                 }
             }
             VOUCHERS => Ok(Self::Vouchers),
+            TXN => Ok(Self::Txn(TxnId::new(reader.read()?))),
+            GROUNDED => {
+                let command = Command::decode(reader.bytes()?)?;
+                let count = reader.read::<u32>()?;
+                if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
+                    return Err(DecodeError::Invalid);
+                }
+                let mut proofs = Vec::new();
+                for _ in 0..count {
+                    proofs.push(reader.bytes()?.to_vec());
+                }
+                Ok(Self::Grounded(Box::new(command), proofs))
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -484,6 +528,7 @@ impl Status {
             Self::Pending => out.push(PENDING),
             Self::Expired => out.push(EXPIRED),
             Self::Forgotten => out.push(FORGOTTEN),
+            Self::Ungrounded => out.push(UNGROUNDED),
         }
         Ok(())
     }
@@ -497,6 +542,7 @@ impl Status {
             PENDING => Ok(Self::Pending),
             EXPIRED => Ok(Self::Expired),
             FORGOTTEN => Ok(Self::Forgotten),
+            UNGROUNDED => Ok(Self::Ungrounded),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -585,16 +631,23 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 .await;
             held(replica, |held| held.holds(start, end), read, Reply::Entries)
         }
-        Call::Propose(command) => match replica.propose(command).await {
-            Ok(outcome) => Reply::Applied(outcome),
-            Err(error) => failed(error),
-        },
+        Call::Propose(command) => propose(replica, command).await,
+        // A crash fault tolerant shard takes the coordinator's word.
+        Call::Grounded(command, _) => propose(replica, *command).await,
         Call::Submit(_) | Call::Status { .. } => {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
-        Call::Certified(_) | Call::Vouchers => {
+        Call::Certified(_) | Call::Vouchers | Call::Txn(_) => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
+    }
+}
+
+/// What `replica` did with `command`.
+async fn propose(replica: &impl Replicated, command: Command) -> Reply {
+    match replica.propose(command).await {
+        Ok(outcome) => Reply::Applied(outcome),
+        Err(error) => failed(error),
     }
 }
 
@@ -879,8 +932,14 @@ mod tests {
             }),
             (any::<[u8; 32]>(), any::<u64>())
                 .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+            any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
         ];
         prop_oneof![
+            any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
+            (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(key, proofs)| {
+                let command = Command::Kv(WriteBatch::new().delete(key));
+                Call::Grounded(Box::new(command), proofs)
+            }),
             read.prop_map(|call| Call::Certified(Box::new(call))),
             Just(Call::Vouchers),
             Just(Call::Begin),
@@ -938,6 +997,7 @@ mod tests {
             Just(Status::Pending),
             Just(Status::Expired),
             Just(Status::Forgotten),
+            Just(Status::Ungrounded),
         ]
     }
 
@@ -978,6 +1038,10 @@ mod tests {
         for call in [
             Call::Submit(vec![1]),
             Call::Vouchers,
+            Call::Grounded(
+                Box::new(Command::Kv(WriteBatch::new().put("k", "v"))),
+                Vec::new(),
+            ),
             Call::Certified(Box::new(Call::Begin)),
             Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
         ] {
@@ -989,6 +1053,46 @@ mod tests {
                 "{call:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
+        let grounded = |count: usize| {
+            let command = Command::Kv(WriteBatch::new().put("k", "v"));
+            let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
+            Request::Shard(ShardId::new(3), call)
+        };
+        let most = grounded(oleaph_storage::MAX_PARTS);
+        assert_eq!(
+            Request::decode(&most.encode().unwrap()),
+            Ok(most),
+            "as many"
+        );
+        let more = grounded(oleaph_storage::MAX_PARTS.checked_add(1).unwrap());
+        assert_eq!(
+            Request::decode(&more.encode().unwrap()),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one more"
+        );
+    }
+
+    #[test]
+    fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
+        let replica = Fake::new(Route::Here);
+        let command = Command::Kv(WriteBatch::new().put("k", "v"));
+        let grounded = Call::Grounded(Box::new(command.clone()), vec![vec![1]]);
+        assert_eq!(
+            ask(&replica, grounded),
+            ask(&Fake::new(Route::Here), Call::Propose(command)),
+            "as proposed"
+        );
+        assert!(
+            matches!(
+                ask(&replica, Call::Txn(oleaph_storage::TxnId::new(1))),
+                Reply::Failed(_)
+            ),
+            "proves nothing"
+        );
     }
 
     proptest! {

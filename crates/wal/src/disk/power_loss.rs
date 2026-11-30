@@ -77,7 +77,7 @@ pub fn watch(dir: &Path) -> io::Result<()> {
     copies_name.push(".power-loss");
     let copies = dir.with_file_name(copies_name);
     fs::create_dir_all(&copies)?;
-    drop(lock().watched.insert(dir.to_path_buf(), copies));
+    lock().watch(dir, copies);
     Ok(())
 }
 
@@ -121,6 +121,11 @@ impl Record {
             pending: Vec::new(),
             copies: 0,
         }
+    }
+
+    /// Starts recording what is done in `dir`, keeping copies in `copies`.
+    fn watch(&mut self, dir: &Path, copies: PathBuf) {
+        drop(self.watched.insert(dir.to_path_buf(), copies));
     }
 
     fn note(&mut self, event: Event<'_>) -> io::Result<()> {
