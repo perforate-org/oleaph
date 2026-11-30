@@ -32,8 +32,7 @@ use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::ShardId;
 
-use crate::args::node_id;
-use crate::charter::{Form, Problem, Seats, read_lines, shard_line};
+use crate::charter::{Form, Problem, Seats, endorsement_line, read_lines, shard_line};
 
 /// A committee change and the endorsements gathered for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,12 +89,7 @@ impl Draft {
             }
             ["member", fields @ ..] => self.seats.take(fields),
             ["endorsement", id, signature] => {
-                let signer = node_id(id).ok_or(Problem::Unreadable)?;
-                let signature = signature.parse().map_err(|_| Problem::Unreadable)?;
-                match self.endorsements.insert(signer, signature) {
-                    Some(_) => Err(Problem::SameSigner(signer)),
-                    None => Ok(()),
-                }
+                endorsement_line(&mut self.endorsements, id, signature)
             }
             _ => Err(Problem::Unknown(Form::Proposal)),
         }
@@ -168,11 +162,7 @@ impl Proposal {
 
 /// The line that adds `endorsement` to a proposal.
 fn line(endorsement: &Endorsement) -> String {
-    format!(
-        "endorsement {} {}",
-        endorsement.signer().get(),
-        endorsement.signature()
-    )
+    crate::charter::endorsement(endorsement.signer(), endorsement.signature())
 }
 
 #[cfg(test)]

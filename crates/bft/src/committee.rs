@@ -10,6 +10,7 @@
 //! whom to reach, and whom to trust, from what the committee decided.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -40,6 +41,18 @@ impl Domain {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// The domain `text` spells in hex, as it shows.
+    ///
+    /// # Errors
+    ///
+    /// When `text` is not 64 hex digits.
+    pub fn parse(text: &str) -> Result<Self, InvalidDomain> {
+        oleaph_crypto::from_hex(text)
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .map(Self)
+            .ok_or(InvalidDomain)
     }
 
     /// The domain of shard `shard` decided by `committee`: a hash of the
@@ -76,6 +89,19 @@ const NEXT_DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft next domain";
 
 /// The key derivation context of shard domains. Fixed forever.
 const DOMAIN_CONTEXT: &str = "oleaph 2026-11 bft shard domain";
+
+/// Shows the 32 bytes in lowercase hex.
+impl fmt::Display for Domain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// Why text is not a [`Domain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a domain is 64 hex digits")]
+#[non_exhaustive]
+pub struct InvalidDomain;
 
 /// Who vouches for a shard's state: the committee of an epoch and the
 /// domain its members sign in.
@@ -548,6 +574,22 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
         Committee::new(members).unwrap()
+    }
+
+    #[test]
+    fn a_domain_reads_as_it_shows() {
+        let domain = Domain::new([0xab; 32]);
+        let shown = domain.to_string();
+        assert_eq!(shown, "ab".repeat(32), "hex");
+        assert_eq!(Domain::parse(&shown), Ok(domain), "back");
+        assert_eq!(
+            Domain::parse(&shown.to_uppercase()),
+            Ok(domain),
+            "either case"
+        );
+        for wrong in ["", "ab", &"ab".repeat(33), &"zz".repeat(32)] {
+            assert_eq!(Domain::parse(wrong), Err(super::InvalidDomain), "{wrong}");
+        }
     }
 
     #[test]

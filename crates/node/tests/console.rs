@@ -587,6 +587,13 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
         "{committee}"
     );
 
+    let vouchers = console.ask("vouchers", 2);
+    let lines: Vec<&str> = vouchers.lines().collect();
+    assert!(
+        lines[0].starts_with("peer 40 ") && lines[1] == format!("voter 1 {consensus}"),
+        "the lines that make it a peer: {vouchers}"
+    );
+
     let file = dir.path().join("proposal");
     let proposal = format!("# the same member, in the next epoch\nshard 40\nepoch 1\n{member}");
     std::fs::write(&file, &proposal).unwrap();
@@ -703,13 +710,14 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         "listed"
     );
 
-    mixing_needs_leave(&mut console, client_dir, &peer);
+    mixing_needs_leave(&mut console, dir.path(), client_dir, &peer);
     assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// One transaction across the default namespace and the BFT `ledger`
-/// commits only once the console gives them leave to mix.
-fn mixing_needs_leave(console: &mut Console, client_dir: &str, peer: &str) {
+/// commits only once the console gives them leave to mix, and the
+/// ledger's committee amends its terms to take the default's word.
+fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer: &str) {
     let default = |args: &[&str]| {
         let common = ["--dir", client_dir, "--peer", peer];
         client(&[common.as_slice(), args].concat())
@@ -723,8 +731,35 @@ fn mixing_needs_leave(console: &mut Console, client_dir: &str, peer: &str) {
     );
     assert_eq!(
         console.ask("mix default ledger", 1),
-        "ok: default and ledger may share a transaction, as ns0+ns7",
+        "ok: default and ledger may share a transaction, as ns0+ns7; \
+         amend the bft side's terms with `mix 0`",
         "leave"
+    );
+    assert_eq!(console.ask("terms", 1), "s40 terms 0: proven", "proven");
+    let file = dir.join("amendment");
+    let amendment = "# take the default namespace's word\nshard 40\nserial 0\nmix 0\n";
+    std::fs::write(&file, amendment).unwrap();
+    let file = file.to_str().unwrap();
+    assert_eq!(
+        console.ask(&format!("amend {file}"), 1),
+        "error: 0 signatures where 1 are needed",
+        "unendorsed"
+    );
+    let endorsement = console.ask(&format!("consent {file}"), 1);
+    assert!(
+        endorsement.starts_with("endorsement 1 ed25519:"),
+        "{endorsement}"
+    );
+    std::fs::write(file, format!("{amendment}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("amend {file}"), 1),
+        "ok: s40 is on terms 1",
+        "amended"
+    );
+    assert_eq!(
+        console.ask("terms", 1),
+        "s40 terms 1: proven, mix ns0",
+        "takes the default's word"
     );
     let (mixed, said) = default(&both);
     assert!(mixed && said.starts_with("committed at"), "commits: {said}");

@@ -17,6 +17,7 @@
 //! applies twice or out of turn.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -259,6 +260,25 @@ impl Terms {
     }
 }
 
+/// Shows the serial, how the shard decides, and whom it believes and takes
+/// the word of: `2: proven, peer s41, mix ns0`.
+impl fmt::Display for Terms {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let proving = match self.proving {
+            Proving::OnWord => "on word",
+            Proving::Proven => "proven",
+        };
+        write!(f, "{}: {proving}", self.serial)?;
+        self.peers
+            .committees
+            .keys()
+            .try_for_each(|shard| write!(f, ", peer {shard}"))?;
+        self.mixed
+            .iter()
+            .try_for_each(|namespace| write!(f, ", mix {namespace}"))
+    }
+}
+
 /// One change to a shard's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -480,6 +500,17 @@ mod tests {
             ShardId::new(shard),
             Vouchers::new(committee(), Domain::new([2; 32])),
         )
+    }
+
+    #[test]
+    fn terms_show_how_the_shard_decides_and_on_whose_word() {
+        assert_eq!(Terms::first().to_string(), "0: on word", "first");
+        let mut terms = Terms::first()
+            .with(Setting::Prove)
+            .with(Setting::Peer(ShardId::new(41), vouchers()))
+            .with(Setting::Mix(NamespaceId::DEFAULT));
+        terms.serial = 3;
+        assert_eq!(terms.to_string(), "3: proven, peer s41, mix ns0", "amended");
     }
 
     #[test]
