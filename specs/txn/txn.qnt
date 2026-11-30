@@ -220,12 +220,14 @@ module txn {
   /// what some proof shows. The primary aborts on no grounds, and commits
   /// once every other part of its outline is shown prepared with it;
   /// another shard decides as a standing at the primary decides its part.
-  /// A shard that holds no part prepared needs none.
+  /// A shard that holds no part prepared needs none, and one whose
+  /// primary is on a CFT shard takes the coordinator's word: its terms
+  /// let its namespace mix with the primary's (`Terms::taking`).
   def grounded(t: str, s: str, d: Decision): bool = {
     val held = shards.get(s)
     val o = held.outline.get(t)
     val p = Primary.get(t)
-    if (not(Bft.contains(s)) or not(held.locks.contains(t))) true
+    if (not(Bft.contains(s)) or not(Bft.contains(p)) or not(held.locks.contains(t))) true
     else if (s == p) d == Abort or o.forall(q => q == s or proved.exists(h => h.shard == q and h.txn == t and h.locked and h.outline == o))
     else proved.exists(h => h.shard == p and h.txn == t and decides(h, o) == d)
   }
@@ -773,4 +775,38 @@ module byzantine {
       .then(tellLying("T1", "A", Commit))
       .then(tellLying("T1", "B", Commit))
       .fail()
+}
+
+/// A CFT shard A, holding `x`, and a BFT shard B, holding `z`, whose
+/// terms let their namespaces mix.
+///
+/// - T1 writes `x` and `z`, deciding on A; its coordinator cannot be
+///   trusted.
+/// - R reads `z` on B alone, and writes nothing.
+///
+/// B takes the word of T1's coordinator, as its operators agreed to when
+/// they let the namespaces mix: `safety` is not checked here, and the
+/// scenario shows what that agreement gives up.
+module mixed {
+  import txn(
+    ShardOf = Map("x" -> "A", "z" -> "B"),
+    Reads = Map("T1" -> Set(), "R" -> Set("z")),
+    Writes = Map("T1" -> Set("x", "z"), "R" -> Set()),
+    Primary = Map("T1" -> "A", "R" -> "B"),
+    Across = Set("T1"),
+    Local = Set("R"),
+    Bft = Set("B"),
+    Untrusted = Set("T1"),
+  ).*
+
+  /// B commits its part on the coordinator's word alone, before the
+  /// primary decided.
+  run onWordTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(tellLying("T1", "B", Commit))
+      .expect(shards.get("B").decided.get("T1") == Commit and shards.get("A").decided.get("T1") == Undecided)
 }

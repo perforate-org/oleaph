@@ -31,7 +31,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
 
-use crate::committee::{ChangeCertificate, Committee, Domain};
+use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
 use crate::view::{Epoch, View};
 use crate::vote::BlockId;
@@ -480,6 +480,12 @@ impl Succession {
     #[must_use]
     pub const fn domain(&self) -> Domain {
         self.domain
+    }
+
+    /// Who decides the epoch: the committee it starts, in its domain.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        Vouchers::new(self.change.committee().clone(), self.domain)
     }
 
     /// Checks that the epoch before, `epoch` decided by `committee` in

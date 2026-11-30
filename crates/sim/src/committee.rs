@@ -403,7 +403,7 @@ fn start(
     let (journal, recovered) = Journal::open(home.join("bft"), oleaph_wal::Options::default())
         .map_err(io::Error::other)?;
     let state = ShardState::new(shard.clone(), KvState::default());
-    let ledger = Ledger::new(state).replay(&recovered)?;
+    let ledger = Ledger::new(state).replay(&recovered, config.vouchers())?;
     let core = Core::recover(config, recovered);
     Ok(Arc::new_cyclic(|replica| {
         let wire = Wire {

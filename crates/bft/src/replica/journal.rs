@@ -231,6 +231,7 @@ mod tests {
     use crate::checkpoint::Height;
     use crate::core::{Record, Recovered, Safety, Schedule};
     use crate::fixture::{certify, committee, succession_to};
+    use crate::replica::terms::Terms;
     use crate::view::View;
     use crate::vote::{BlockId, Justify};
 
@@ -248,6 +249,7 @@ mod tests {
                     (
                         &ShardState::default(),
                         &Receipts::default(),
+                        &Terms::first(),
                         &Schedule::default(),
                     ),
                 )
@@ -294,6 +296,7 @@ mod tests {
             (
                 &ShardState::default(),
                 &Receipts::default(),
+                &Terms::first(),
                 &Schedule::default(),
             ),
         )
@@ -358,6 +361,7 @@ mod tests {
             (
                 &ShardState::default(),
                 &Receipts::default(),
+                &Terms::first(),
                 &Schedule::default(),
             ),
         )
@@ -369,7 +373,7 @@ mod tests {
         let snapshot = Snapshot::take(
             Height::new(2),
             (second.id(), second.view()),
-            (&state, &Receipts::default(), &schedule),
+            (&state, &Receipts::default(), &Terms::first(), &schedule),
         )
         .unwrap();
         let certificate = certify(journal.keep(&snapshot).unwrap());
@@ -397,7 +401,7 @@ mod tests {
         let (start, height, block) = recovered.start().unwrap();
         assert_eq!(
             decode(start),
-            Ok((state, Receipts::default(), schedule.clone())),
+            Ok((state, Receipts::default(), Terms::first(), schedule.clone())),
             "its state"
         );
         assert_eq!(recovered.schedule(), &schedule, "the turns on record");

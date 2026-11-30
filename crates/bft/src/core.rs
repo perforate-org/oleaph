@@ -20,7 +20,7 @@ use crate::attest::{Attestation, Attestations};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
 };
-use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::timeout::{Timeout, TimeoutCertificate};
@@ -58,6 +58,12 @@ impl Config {
             committee,
             domain,
         }
+    }
+
+    /// Who vouches for what it decides: its committee, in its domain.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        Vouchers::new(self.committee.clone(), self.domain)
     }
 }
 
@@ -466,6 +472,13 @@ impl Core {
         self.config.domain
     }
 
+    /// Who vouches for what it decides now: its committee, in this
+    /// epoch's domain.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        self.config.vouchers()
+    }
+
     /// The leader of the view it is in.
     #[must_use]
     pub fn leader(&self) -> Option<NodeId> {
@@ -502,6 +515,25 @@ impl Core {
     /// As [`ChangeCertificate::verify`], for the committee of its epoch.
     pub fn admits(&self, change: &ChangeCertificate) -> Result<(), Rejection> {
         change.verify(&self.config.committee, self.config.domain, self.epoch())
+    }
+
+    /// This replica's signature, as a member of the committee, on the
+    /// statement `statement` makes for the domain of the epoch it decides
+    /// in.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Stranger`] when this replica is not a member of the
+    /// committee.
+    pub(crate) fn countersign(
+        &self,
+        statement: impl FnOnce(Domain) -> Vec<u8>,
+    ) -> Result<(NodeId, Signature), Rejection> {
+        let node = self.node();
+        if self.config.committee.key(node).is_none() {
+            return Err(Rejection::Stranger(node));
+        }
+        Ok((node, self.config.key.sign(&statement(self.config.domain))))
     }
 
     /// This replica's consent to `change`, which ends the epoch it

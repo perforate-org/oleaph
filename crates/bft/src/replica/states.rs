@@ -3,7 +3,8 @@
 //!
 //! File `<height as 20 digits>.state` holds the record of the leaders'
 //! last turns, then the state as [`ShardState::encode`] writes it, then
-//! the receipts of its recent ingress, and nothing else:
+//! the receipts of its recent ingress, then the shard's terms, and
+//! nothing else:
 //! the root of a certified checkpoint names its bytes, so loading checks
 //! them against the certificate. A state is written to a temporary file, synced,
 //! renamed into place and the directory synced, and leftover temporary
@@ -18,6 +19,7 @@ use oleaph_shard::ShardState;
 use oleaph_wal::{disk, sync_dir};
 
 use super::receipts::Receipts;
+use super::terms::Terms;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, span};
 use crate::core::Schedule;
 use crate::view::View;
@@ -25,6 +27,19 @@ use crate::vote::BlockId;
 
 const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
+
+/// What a replica keeps of its state at a checkpoint: the shard's state,
+/// the receipts of its recent ingress, its terms and the turns of its
+/// leaders on record.
+pub(crate) type Parts<'kept> = (
+    &'kept ShardState,
+    &'kept Receipts,
+    &'kept Terms,
+    &'kept Schedule,
+);
+
+/// [`Parts`], owned, as [`decode`] reads them back.
+pub(crate) type Kept = (ShardState, Receipts, Terms, Schedule);
 
 /// A replica's state at one of its checkpoints, encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +49,9 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// The state `state`, with the `receipts` of its recent ingress and
-    /// the `schedule` of its leaders, which block `block`, of its view,
-    /// left at `height`.
+    /// The state `state`, with the `receipts` of its recent ingress, the
+    /// `terms` it decides on and the `schedule` of its leaders, which
+    /// block `block`, of its view, left at `height`.
     ///
     /// # Errors
     ///
@@ -44,12 +59,13 @@ impl Snapshot {
     pub(crate) fn take(
         height: Height,
         (block, view): (BlockId, View),
-        (state, receipts, schedule): (&ShardState, &Receipts, &Schedule),
+        (state, receipts, terms, schedule): Parts<'_>,
     ) -> io::Result<Self> {
         let mut encoded = Vec::new();
         schedule.encode(&mut encoded)?;
         state.encode(&mut encoded)?;
         receipts.encode(&mut encoded)?;
+        terms.encode(&mut encoded)?;
         let root = Manifest::over(&encoded).root();
         Ok(Self {
             checkpoint: Checkpoint::new(height, block, view, root),
@@ -63,19 +79,19 @@ impl Snapshot {
     }
 }
 
-/// The state, receipts and schedule that `encoded` holds, all of it, as
-/// [`Snapshot::take`] encodes them.
+/// What `encoded` holds, all of it, as [`Snapshot::take`] encodes it.
 ///
 /// # Errors
 ///
 /// When it holds none.
-pub(crate) fn decode(encoded: &[u8]) -> Result<(ShardState, Receipts, Schedule), DecodeError> {
+pub(crate) fn decode(encoded: &[u8]) -> Result<Kept, DecodeError> {
     let mut reader = Reader::new(encoded);
     let schedule = Schedule::decode(&mut reader)?;
     let state = ShardState::decode(&mut reader)?;
     let receipts = Receipts::decode(&mut reader)?;
+    let terms = Terms::decode(&mut reader)?;
     reader.finish()?;
-    Ok((state, receipts, schedule))
+    Ok((state, receipts, terms, schedule))
 }
 
 /// The schedule that `encoded` holds, as [`Snapshot::take`] encodes it:
@@ -205,6 +221,7 @@ mod tests {
     use super::super::receipts::Receipts;
     use super::{Height, Snapshot, States, parse};
     use crate::core::Schedule;
+    use crate::replica::terms::Terms;
     use crate::view::View;
     use crate::vote::BlockId;
 
@@ -221,7 +238,12 @@ mod tests {
         let snapshot = Snapshot::take(
             height,
             (BlockId::new([1; 32]), View::new(2)),
-            (&state, &Receipts::default(), &Schedule::default()),
+            (
+                &state,
+                &Receipts::default(),
+                &Terms::first(),
+                &Schedule::default(),
+            ),
         )
         .unwrap();
         let checkpoint = states.keep(&snapshot).unwrap();
@@ -231,6 +253,7 @@ mod tests {
         Schedule::default().encode(&mut encoded).unwrap();
         state.encode(&mut encoded).unwrap();
         Receipts::default().encode(&mut encoded).unwrap();
+        Terms::first().encode(&mut encoded).unwrap();
         assert_eq!(
             states.chunk(height, 0).unwrap(),
             Some(encoded),

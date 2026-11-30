@@ -12,17 +12,18 @@ use oleaph_codec::Reader;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
 use oleaph_crypto::SigningKey;
 use oleaph_shard::ShardState;
-use oleaph_storage::{Command, KvState, Outcome, WriteBatch};
+use oleaph_storage::{Command, KvState, NamespaceId, Outcome, WriteBatch};
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
 use super::{Certified, Claim, Host, Journal, Ledger, Replica, Settled};
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval};
 use crate::committee::Vouchers;
 use crate::core::{Config, Core};
-use crate::fixture::{self, DOMAIN, change_to, committee, key};
+use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -82,7 +83,7 @@ fn open_on(
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
     let ledger = Ledger::new(state)
-        .replay(&recovered)
+        .replay(&recovered, vouchers())
         .unwrap()
         .every(interval);
     let config = Config::new(node, key(node.get()), committee(), DOMAIN);
@@ -193,6 +194,33 @@ fn a_host_tells_the_time_by_the_system_clock() {
     assert!(
         now <= Time::of(SystemTime::now()),
         "{now} after the system clock"
+    );
+}
+
+#[test]
+fn the_committee_amends_the_terms_every_replica_decides_on() {
+    let cluster = Cluster::new();
+    let amendment = Amendment::new(0, Setting::Mix(NamespaceId::new(3)));
+    let signatures: Vec<_> = (1..=3)
+        .map(|node| cluster.replica(node).consent(&amendment).unwrap())
+        .collect();
+    let short = AmendmentCertificate::new(amendment.clone(), signatures.iter().take(2).cloned());
+    assert!(
+        cluster.run(cluster.replica(4).amend(short)).is_err(),
+        "a quorum signs"
+    );
+    let certificate = AmendmentCertificate::new(amendment, signatures);
+    let serial = cluster.run(cluster.replica(4).amend(certificate.clone()));
+    assert_eq!(serial.unwrap(), 1, "amended");
+    cluster.pump(2000);
+    let mut expected = Terms::first();
+    assert_eq!(expected.amend(&certificate, &vouchers()), Ok(1));
+    for replica in cluster.replicas.values() {
+        assert_eq!(replica.terms(), expected, "{}", replica.node());
+    }
+    assert!(
+        cluster.run(cluster.replica(1).amend(certificate)).is_err(),
+        "not twice"
     );
 }
 
