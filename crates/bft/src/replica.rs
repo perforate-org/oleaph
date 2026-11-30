@@ -22,7 +22,7 @@ use oleaph_consensus::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::{Applied, Shard};
-use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
+use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Span, Version};
 use parking_lot::Mutex;
 
 pub(crate) use self::receipts::Receipts;
@@ -663,6 +663,23 @@ impl<H: Host> Replica<H> {
     /// at.
     #[must_use]
     pub fn certify(&self, claim: &Claim) -> Option<Certified> {
+        self.certify_each(std::slice::from_ref(claim))?.pop()
+    }
+
+    /// Proofs of the keys in each of `spans`, all of one state the
+    /// committee certified, for a shard that follows this one as its
+    /// registry: if more than `f` members attested the state the replica
+    /// is at, and there are at most 16 spans.
+    #[must_use]
+    pub fn listed(&self, spans: &[Span]) -> Option<Listed> {
+        let claims: Vec<_> = spans.iter().cloned().map(Claim::Keys).collect();
+        Listed::new(self.certify_each(&claims)?)
+    }
+
+    /// A proof of each of `claims`, all of the state the replica is at,
+    /// with the committee's certificate of it, if more than `f` members
+    /// attested it.
+    fn certify_each(&self, claims: &[Claim]) -> Option<Vec<Certified>> {
         let inner = self.inner.lock();
         let certificate = inner.attested.clone()?;
         let ledger = &inner.ledger;
@@ -671,9 +688,23 @@ impl<H: Host> Replica<H> {
         if (certificate.height(), certificate.root()) != (ledger.height(), ledger.attested()) {
             return None;
         }
-        let proof = ledger.prove(claim);
+        let certified = claims
+            .iter()
+            .map(|claim| Certified::new(ledger.prove(claim), certificate.clone()))
+            .collect();
         drop(inner);
-        Some(Certified::new(proof, certificate))
+        Some(certified)
+    }
+
+    /// The registry's version the shard would take from `listed`, as of
+    /// the last block this replica decided: one later than its terms
+    /// follow. A member offers only a listing that brings one.
+    ///
+    /// # Errors
+    ///
+    /// Why the ledger would not take it now.
+    pub fn listing(&self, listed: &Listed) -> std::result::Result<u64, Unlisted> {
+        self.inner.lock().ledger.listing(listed)
     }
 
     /// This replica's consent to `change`, which ends the epoch it

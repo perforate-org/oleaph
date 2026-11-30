@@ -20,7 +20,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Vouchers => return None,
+        | Call::Vouchers
+        | Call::Listed(_) => return None,
     })
 }
 

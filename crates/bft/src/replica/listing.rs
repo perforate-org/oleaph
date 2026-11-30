@@ -75,6 +75,32 @@ impl Listing {
             mixed,
         }
     }
+
+    /// The registry's version it is of.
+    #[must_use]
+    pub const fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+/// What `listed` proves the registry `terms` follow lists for `here`, as
+/// `directory` reads it, if it is of a later version than the terms
+/// follow.
+pub(crate) fn check(
+    terms: &Terms,
+    here: ShardId,
+    listed: &Listed,
+    directory: &dyn Directory,
+) -> Result<Listing, Unlisted> {
+    let (registry, held) = terms.following().ok_or(Unlisted::Unfollowed)?;
+    let vouchers = terms
+        .believes(registry)
+        .ok_or(Unlisted::Unknown(registry))?;
+    let listing = listed.read(here, registry, vouchers, directory)?;
+    if listing.version <= held {
+        return Err(Unlisted::Stale(held));
+    }
+    Ok(listing)
 }
 
 /// Takes what `listed` proves the registry `terms` follow lists for
@@ -85,16 +111,13 @@ pub(crate) fn take(
     listed: &Listed,
     directory: &dyn Directory,
 ) -> Result<u64, Unlisted> {
-    let (registry, held) = terms.following().ok_or(Unlisted::Unfollowed)?;
-    let vouchers = terms
-        .believes(registry)
-        .ok_or(Unlisted::Unknown(registry))?;
-    let listing = listed.read(here, registry, vouchers, directory)?;
-    if listing.version <= held {
-        return Err(Unlisted::Stale(held));
-    }
-    terms.follow(listing.version, listing.peers, listing.mixed);
-    Ok(listing.version)
+    let Listing {
+        version,
+        peers,
+        mixed,
+    } = check(terms, here, listed, directory)?;
+    terms.follow(version, peers, mixed);
+    Ok(version)
 }
 
 /// Proofs of a registry's keys, one for each span its [`Directory`]
@@ -123,13 +146,21 @@ impl Listed {
     }
 
     /// Writes the count of proofs, `u32`, then each.
-    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or a proof is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.proofs.len())?;
         self.proofs.iter().try_for_each(|proof| proof.encode(out))
     }
 
     /// Reads what [`Listed::encode`] wrote, all of `bytes`.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` hold more than 16 proofs, or anything else.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let count = read_count(&mut reader)?;
         if usize::try_from(count).map_or(true, |count| count > MAX_PROOFS) {
@@ -388,6 +419,44 @@ mod tests {
             ledger.terms().to_string(),
             "0: on word, peer s1, mix ns4, mix ns5, follow s1 at 2",
             "in place of the last"
+        );
+    }
+
+    #[test]
+    fn a_member_sees_whether_the_shard_would_take_a_listing() {
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        assert_eq!(ledger.listing(&first), Ok(1), "a later version");
+        assert_eq!(
+            ledger.terms().following(),
+            Some((ShardId::new(1), 0)),
+            "unchanged by a look"
+        );
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(
+            ledger.listing(&first),
+            Err(Unlisted::Stale(1)),
+            "taken already"
+        );
+        let unread = Ledger::new(ShardState::default())
+            .on(believing().with(Setting::Follow(ShardId::new(1))));
+        assert_eq!(
+            unread.listing(&first),
+            Err(Unlisted::Unfollowed),
+            "no directory"
+        );
+    }
+
+    #[test]
+    fn a_listing_has_a_fixed_encoding() {
+        let listed = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
+        let mut bytes = Vec::new();
+        listed.encode(&mut bytes).unwrap();
+        assert_eq!(Listed::decode(&bytes), Ok(listed), "round trip");
+        assert_eq!(
+            Listing::new(4, Peers::none(), BTreeSet::new()).version(),
+            4,
+            "its version"
         );
     }
 

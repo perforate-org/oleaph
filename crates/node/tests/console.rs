@@ -779,19 +779,19 @@ fn follow(console: &mut Console, dir: &Path) {
         .join("\n");
     amend(console, dir, 0, &peer);
     amend(console, dir, 1, "follow 90");
+    // The node offers the listing on its own, now and then.
+    let followed =
+        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 6\ns90 terms 0: proven";
+    let started = Instant::now();
+    let mut terms = console.ask("terms", 2);
+    while terms != followed && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(200));
+        terms = console.ask("terms", 2);
+    }
+    assert_eq!(terms, followed, "whom the registry lists");
     assert_eq!(
         console.ask("list 40", 1),
-        "ok: s40 follows s90 at version 6",
-        "the registry's listing"
-    );
-    assert_eq!(
-        console.ask("terms", 2),
-        "s40 terms 2: proven, peer s40, peer s90, mix ns5, follow s90 at 6\ns90 terms 0: proven",
-        "whom the registry lists"
-    );
-    assert_eq!(
-        console.ask("list 40", 1),
-        "error: the shard follows version 6 of the registry already",
+        "error: no member of s90 proves a version later than s40 follows",
         "once"
     );
 }

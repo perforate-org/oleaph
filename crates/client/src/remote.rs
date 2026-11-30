@@ -58,6 +58,7 @@ const CERTIFY: u8 = 7;
 const VOUCHERS: u8 = 8;
 const TXN: u8 = 9;
 const GROUNDED: u8 = 10;
+const LIST: u8 = 11;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -74,6 +75,11 @@ const STATUSED: u8 = 12;
 const CERTIFIED: u8 = 13;
 const UNCERTIFIED: u8 = 14;
 const VOUCHED: u8 = 15;
+const LISTED: u8 = 16;
+
+/// The most spans one [`Call::Listed`] names: as many proofs as a
+/// listing holds.
+const MAX_SPANS: usize = 16;
 
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
@@ -146,6 +152,11 @@ pub enum Call {
     /// across shards: each a [`Reply::Certified`]'s bytes. A crash fault
     /// tolerant shard takes the coordinator's word, and the command alone.
     Grounded(Box<Command>, Vec<Vec<u8>>),
+    /// Proofs of the keys in each span, all of one state its committee
+    /// certified, which a member of a Byzantine fault tolerant registry
+    /// gives the shards that follow it: a [`Reply::Listed`]. At most 16
+    /// spans.
+    Listed(Vec<Span>),
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -222,6 +233,8 @@ pub enum Reply {
     Uncertified,
     /// The answer to [`Call::Vouchers`].
     Vouchers(Vec<u8>),
+    /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
+    Listed(Vec<u8>),
 }
 
 impl Request {
@@ -305,6 +318,11 @@ impl Call {
                 put_count(out, proofs.len())?;
                 proofs.iter().try_for_each(|proof| put_bytes(out, proof))?;
             }
+            Self::Listed(spans) => {
+                out.push(LIST);
+                put_count(out, spans.len())?;
+                spans.iter().try_for_each(|span| span.encode(out))?;
+            }
         }
         Ok(())
     }
@@ -358,6 +376,17 @@ impl Call {
                 }
                 Ok(Self::Grounded(Box::new(command), proofs))
             }
+            LIST => {
+                let count = reader.read::<u32>()?;
+                if usize::try_from(count).map_or(true, |count| count > MAX_SPANS) {
+                    return Err(DecodeError::Invalid);
+                }
+                let mut spans = Vec::new();
+                for _ in 0..count {
+                    spans.push(Span::decode(reader)?);
+                }
+                Ok(Self::Listed(spans))
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -384,7 +413,8 @@ impl Reply {
             | Self::Status(_)
             | Self::Certified(_)
             | Self::Uncertified
-            | Self::Vouchers(_) => None,
+            | Self::Vouchers(_)
+            | Self::Listed(_) => None,
         }
     }
 
@@ -460,6 +490,10 @@ impl Reply {
                 out.push(VOUCHED);
                 put_bytes(&mut out, vouchers)?;
             }
+            Self::Listed(listed) => {
+                out.push(LISTED);
+                put_bytes(&mut out, listed)?;
+            }
         }
         Ok(out)
     }
@@ -505,6 +539,7 @@ impl Reply {
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
+            LISTED => Self::Listed(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -637,7 +672,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Submit(_) | Call::Status { .. } => {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
-        Call::Certified(_) | Call::Vouchers | Call::Txn(_) => {
+        Call::Certified(_) | Call::Vouchers | Call::Txn(_) | Call::Listed(_) => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
     }
@@ -957,6 +992,7 @@ mod tests {
             bytes().prop_map(Call::Submit),
             (any::<[u8; 32]>(), any::<u64>())
                 .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+            (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
         ]
     }
 
@@ -985,6 +1021,7 @@ mod tests {
             bytes().prop_map(Reply::Certified),
             Just(Reply::Uncertified),
             bytes().prop_map(Reply::Vouchers),
+            bytes().prop_map(Reply::Listed),
         ]
     }
 
@@ -1053,6 +1090,24 @@ mod tests {
                 "{call:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
+        let listed =
+            |count: usize| Request::Shard(ShardId::new(3), Call::Listed(vec![Span::FULL; count]));
+        let most = listed(16);
+        assert_eq!(
+            Request::decode(&most.encode().unwrap()),
+            Ok(most),
+            "as many"
+        );
+        let more = listed(17);
+        assert_eq!(
+            Request::decode(&more.encode().unwrap()),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one more"
+        );
     }
 
     #[test]

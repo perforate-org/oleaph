@@ -71,6 +71,9 @@ use oleaph_storage::KvState;
 use crate::NodeError;
 use crate::args::{addr, key, node_id};
 
+/// This node's replicas of BFT shards, by shard.
+pub type Committees = BTreeMap<ShardId, Arc<BftReplica>>;
+
 /// A BFT shard and its committee, as its charter names them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Charter {

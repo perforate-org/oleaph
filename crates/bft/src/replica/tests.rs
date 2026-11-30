@@ -12,13 +12,13 @@ use oleaph_codec::Reader;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
 use oleaph_crypto::SigningKey;
 use oleaph_shard::ShardState;
-use oleaph_storage::{Command, KvState, NamespaceId, Outcome, WriteBatch};
+use oleaph_storage::{Command, End, KvState, NamespaceId, Outcome, Span, WriteBatch};
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
-use super::{Certified, Claim, Host, Journal, Ledger, Listed, Replica, Settled};
+use super::{Certified, Claim, Host, Journal, Ledger, Listed, Replica, Settled, Unlisted};
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval};
 use crate::committee::Vouchers;
@@ -425,6 +425,35 @@ fn a_member_proves_the_state_its_committee_certified() {
     let vouched = read.open(&vouchers).expect("vouched");
     let newest = cluster.run(replica.read(KvState::version)).unwrap();
     assert_eq!(vouched.state().unwrap().version(), newest, "its state");
+}
+
+#[test]
+fn a_member_proves_spans_of_one_state_for_a_follower() {
+    let cluster = Cluster::starting(|_| ShardState::default(), every_block());
+    let _put = cluster
+        .run(cluster.replica(1).propose(put("a", "1")))
+        .unwrap();
+    cluster.pump(2000);
+    let replica = cluster.replica(1);
+    let spans = [Span::FULL, Span::new("a", End::Unbounded).unwrap()];
+    let listed = replica.listed(&spans).expect("listed");
+    let mut bytes = Vec::new();
+    listed.encode(&mut bytes).unwrap();
+    assert_eq!(Listed::decode(&bytes), Ok(listed.clone()), "round trip");
+    let single = Listed::new(vec![replica.certify(&Claim::Keys(Span::FULL)).unwrap()]).unwrap();
+    let mut one = Vec::new();
+    single.encode(&mut one).unwrap();
+    assert!(bytes.len() > one.len(), "a proof for each span");
+    assert_eq!(
+        replica.listed(&vec![Span::FULL; 17]),
+        None,
+        "more spans than a listing holds"
+    );
+    assert_eq!(
+        replica.listing(&listed),
+        Err(Unlisted::Unfollowed),
+        "a shard that follows no registry"
+    );
 }
 
 #[test]

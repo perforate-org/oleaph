@@ -12,16 +12,14 @@
 pub mod amendment;
 pub mod args;
 pub mod charter;
+pub mod chores;
 pub mod console;
 pub mod metrics;
 pub mod namespace;
 pub mod proposal;
 pub mod registration;
-pub mod report;
 pub mod secret;
 pub mod session;
-pub mod split;
-pub mod sweep;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -36,8 +34,10 @@ use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use crate::args::{Settings, Start};
+use crate::charter::Committees;
 use crate::charter::{Charter, CharterError};
-use crate::console::{Committees, Reply, execute};
+use crate::chores::{follow, report, split, sweep};
+use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
 
 /// Why a node stopped.
@@ -127,6 +127,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut sweeps = tokio::time::interval(sweep::EVERY);
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
+    let mut follows = tokio::time::interval(follow::EVERY);
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
@@ -150,6 +151,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = checks.tick() => {
                 // A shard left too large is split on the next check.
                 drop(split::grow(&store, &quic, settings.ceiling()).await);
+                continue;
+            }
+            _ = follows.tick() => {
+                // A shard left behind its registry follows on the next round.
+                follow::follow(&store, &committees, &quic).await;
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {

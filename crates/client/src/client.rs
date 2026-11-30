@@ -26,6 +26,10 @@ use crate::shards::Shards;
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
+#[cfg(feature = "bft")]
+use oleaph_bft::Listed;
+#[cfg(feature = "bft")]
+use oleaph_storage::Span;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -193,6 +197,31 @@ impl<R: Reach, T: Time> Client<R, T> {
             }
         }
         false
+    }
+
+    /// Proofs of `registry`'s keys in each of `spans`, all of one state,
+    /// which a shard that follows the registry `takes`: from one member
+    /// of `members` after another, until one gives such proofs. A member
+    /// this client cannot reach, or whose proofs the shard would not
+    /// take, is passed over.
+    #[cfg(feature = "bft")]
+    pub async fn listed(
+        &self,
+        registry: ShardId,
+        members: impl IntoIterator<Item = NodeId>,
+        spans: Vec<Span>,
+        takes: impl Fn(&Listed) -> bool,
+    ) -> Option<Listed> {
+        let request = Request::Shard(registry, Call::Listed(spans));
+        for (id, peer) in members.into_iter().filter_map(|id| self.reached(id)) {
+            let Some(Reply::Listed(bytes)) = self.ask_member(id, peer, &request).await else {
+                continue;
+            };
+            if let Some(listed) = Listed::decode(&bytes).ok().filter(|listed| takes(listed)) {
+                return Some(listed);
+            }
+        }
+        None
     }
 
     /// Routes each namespace by `registry` from now on, once it holds
@@ -410,7 +439,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Status { .. }
             | Call::Certified(_)
             | Call::Vouchers
-            | Call::Txn(_) => return None,
+            | Call::Txn(_)
+            | Call::Listed(_) => return None,
         };
         let target = self
             .known
@@ -1037,6 +1067,33 @@ mod tests {
 
     fn agreed(client: &Client<Nodes, Stopped>, call: Call) -> Option<Reply> {
         client.call(ledger().id(), call).now_or_never().flatten()
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn a_follower_takes_the_listing_of_the_first_member_that_gives_one_it_would_take() {
+        let empty = oleaph_bft::Listed::new(Vec::new()).unwrap();
+        let mut bytes = Vec::new();
+        empty.encode(&mut bytes).unwrap();
+        let client = committee(&[
+            (1, Node::Down),
+            (2, Node::Says(Reply::Uncertified)),
+            (3, Node::Says(Reply::Listed(vec![9]))),
+            (4, Node::Says(Reply::Listed(bytes))),
+        ]);
+        let members = || (1..=4).map(NodeId::new);
+        let spans = vec![Span::FULL];
+        let taken = client
+            .listed(ledger().id(), members(), spans.clone(), |_| true)
+            .now_or_never()
+            .unwrap();
+        assert_eq!(taken, Some(empty), "the last member's");
+        assert_eq!(client.reach.calls(), [1, 2, 3, 4], "each in turn");
+        let refused = client
+            .listed(ledger().id(), members(), spans, |_| false)
+            .now_or_never()
+            .unwrap();
+        assert_eq!(refused, None, "none the shard would take");
     }
 
     #[test]

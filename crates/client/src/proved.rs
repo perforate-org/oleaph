@@ -66,7 +66,8 @@ pub(crate) fn answer(
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)
-        | Call::Vouchers => None,
+        | Call::Vouchers
+        | Call::Listed(_) => None,
     }
 }
 
