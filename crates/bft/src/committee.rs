@@ -122,6 +122,25 @@ impl Vouchers {
         Self { committee, domain }
     }
 
+    /// Who vouches for shard `shard` in its first epoch: `first`'s
+    /// committee, signing in the domain of the shard and the committee.
+    #[must_use]
+    pub fn first(shard: ShardId, first: &Change) -> Self {
+        let committee = first.committee.clone();
+        let domain = Domain::of(shard, &committee);
+        Self { committee, domain }
+    }
+
+    /// Who vouches for the shard in the epoch `change` starts, after
+    /// this one: its committee, signing in the next domain.
+    #[must_use]
+    pub fn after(&self, change: &ChangeCertificate) -> Self {
+        Self {
+            committee: change.change.committee.clone(),
+            domain: self.domain.next(change),
+        }
+    }
+
     /// The committee.
     #[must_use]
     pub const fn committee(&self) -> &Committee {
@@ -253,7 +272,13 @@ impl Committee {
         }
     }
 
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Writes the count of members, `u32`, then each member's id and
+    /// key, in id order.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or there are more members than a `u32` counts.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.members.len())?;
         self.members.iter().try_for_each(|(node, key)| {
             put_node(out, *node)?;
@@ -261,7 +286,13 @@ impl Committee {
         })
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Committee::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or name no member, a member twice or out
+    /// of order, or one key for two members.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = read_count(reader)?;
         let mut members = BTreeMap::new();
         for _ in 0..count {
@@ -369,7 +400,13 @@ impl Change {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
     }
 
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Writes the epoch, `u64`, the committee, then each member's peer,
+    /// in the committee's order.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or the committee is too large for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.epoch.get().to_le_bytes())?;
         self.committee.encode(out)?;
         // In the committee's order, so each peer needs no id of its own.
@@ -380,7 +417,12 @@ impl Change {
         })
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Change::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let epoch = Epoch::new(reader.read()?);
         let committee = Committee::decode(reader)?;
         let peers = committee
@@ -433,22 +475,90 @@ impl Endorsement {
     }
 }
 
+/// Members' signatures on one statement, at most one each: a quorum of
+/// them is what it takes for a committee to say something.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Signatures(BTreeMap<NodeId, Signature>);
+
+impl Signatures {
+    /// `signatures`, each the one its signer claims as its own; a later
+    /// one of a signer replaces an earlier.
+    #[must_use]
+    pub fn new(signatures: impl IntoIterator<Item = (NodeId, Signature)>) -> Self {
+        Self(signatures.into_iter().collect())
+    }
+
+    /// Checks that a quorum of `committee` signed `statement`.
+    ///
+    /// # Errors
+    ///
+    /// When a signer is not a member, a signature is not its signer's,
+    /// or the signers are fewer than a quorum.
+    pub fn verify(&self, committee: &Committee, statement: &[u8]) -> Result<(), Rejection> {
+        let need = committee.quorum();
+        let have = self.0.len();
+        if have < need {
+            return Err(Rejection::Short { have, need });
+        }
+        self.0
+            .iter()
+            .try_for_each(|(signer, signature)| committee.check(*signer, statement, signature))
+    }
+
+    /// Writes the count, `u32`, then each signer and signature, in
+    /// signer order.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or there are more than a `u32` counts.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.0.len())?;
+        self.0.iter().try_for_each(|(signer, signature)| {
+            put_node(out, *signer)?;
+            put_signature(out, signature)
+        })
+    }
+
+    /// Reads what [`Signatures::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, a signature does not parse, or the
+    /// signers are out of order or repeat.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let count = read_count(reader)?;
+        let mut signatures = BTreeMap::new();
+        for _ in 0..count {
+            let signer = read_node(reader)?;
+            if signatures
+                .last_key_value()
+                .is_some_and(|(last, _): (&NodeId, _)| *last >= signer)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            drop(signatures.insert(signer, read_signature(reader)?));
+        }
+        Ok(Self(signatures))
+    }
+}
+
 /// A [`Change`] with the consent of a quorum of the committee it follows:
 /// what it takes to end an epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangeCertificate {
     change: Change,
-    signatures: BTreeMap<NodeId, Signature>,
+    signatures: Signatures,
 }
 
 impl ChangeCertificate {
     /// `change`, with `endorsements`.
     #[must_use]
     pub fn new(change: Change, endorsements: impl IntoIterator<Item = Endorsement>) -> Self {
-        let signatures = endorsements
-            .into_iter()
-            .map(|endorsement| (endorsement.signer, endorsement.signature))
-            .collect();
+        let signatures = Signatures::new(
+            endorsements
+                .into_iter()
+                .map(|endorsement| (endorsement.signer, endorsement.signature)),
+        );
         Self { change, signatures }
     }
 
@@ -496,40 +606,28 @@ impl ChangeCertificate {
         if epoch.next() != Some(self.change.epoch) {
             return Err(Rejection::OtherEpoch(self.change.epoch, epoch));
         }
-        let need = committee.quorum();
-        let have = self.signatures.len();
-        if have < need {
-            return Err(Rejection::Short { have, need });
-        }
-        let signed = self.change.signed(domain);
         self.signatures
-            .iter()
-            .try_for_each(|(signer, signature)| committee.check(*signer, &signed, signature))
+            .verify(committee, &self.change.signed(domain))
     }
 
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Writes the change, then its signatures.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or a part is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
-        put_count(out, self.signatures.len())?;
-        self.signatures.iter().try_for_each(|(signer, signature)| {
-            put_node(out, *signer)?;
-            put_signature(out, signature)
-        })
+        self.signatures.encode(out)
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`ChangeCertificate::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let change = Change::decode(reader)?;
-        let count = read_count(reader)?;
-        let mut signatures = BTreeMap::new();
-        for _ in 0..count {
-            let signer = read_node(reader)?;
-            if signatures
-                .last_key_value()
-                .is_some_and(|(last, _): (&NodeId, _)| *last >= signer)
-            {
-                return Err(DecodeError::Invalid);
-            }
-            drop(signatures.insert(signer, read_signature(reader)?));
-        }
+        let signatures = Signatures::decode(reader)?;
         Ok(Self { change, signatures })
     }
 }

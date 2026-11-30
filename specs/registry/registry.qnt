@@ -25,6 +25,14 @@
 ///   first one; a shard takes a namespace's word with a quorum of its
 ///   committee and the namespace's operator.
 /// - A committee seats one node of each operator (`fit`).
+/// - A charter names its shard's id, which the registry hands out once.
+///
+/// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
+/// `Registry` is the state machine (`admits` and `apply`), `Mutation`
+/// the mutations, and the registry in the meta shard's key-value state
+/// the `history` here. It checks
+/// charters and committee changes so far; mixes, and that a committee
+/// seats one node of each operator, come with the distribution rules.
 module registry {
   // ------------------------------------------------------------------
   // Parameters
@@ -59,12 +67,12 @@ module registry {
   // Types
   // ------------------------------------------------------------------
 
-  /// A change to the registry: `Charter` charters a new shard, decided
-  /// by its members from epoch 0; `Change` hands a shard on to `members`
+  /// A change to the registry: `Charter` charters shard `shard`, decided
+  /// by `members` from epoch 0; `Change` hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
   /// namespace.
   type Mutation =
-    | Charter(Set[str])
+    | Charter({ shard: int, members: Set[str] })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
 
@@ -119,9 +127,10 @@ module registry {
   /// Whether `m` may be recorded on `r`, the registry now, signed by
   /// `signers`: the checks of the registry's state machine.
   pure def admits(r: Registry, m: Mutation, signers: Set[str]): bool = match m {
-    | Charter(members) =>
-      fit(members) and r.committees.keys().size() <= MaxShards
-        and quorumOf(r.committees.get(0), signers) and quorumOf(members, signers)
+    | Charter(c) =>
+      Shards.contains(c.shard) and not(r.committees.keys().contains(c.shard))
+        and fit(c.members)
+        and quorumOf(r.committees.get(0), signers) and quorumOf(c.members, signers)
     | Change(c) =>
       r.committees.keys().contains(c.shard) and c.epoch == r.epochs.get(c.shard) + 1
         and c.epoch <= MaxEpoch and fit(c.members)
@@ -133,14 +142,13 @@ module registry {
         and signers.contains(Namespaces.get(x.namespace))
   }
 
-  /// `r` with `m` made; a charter takes the next id.
+  /// `r` with `m` made.
   pure def apply(r: Registry, m: Mutation): Registry = match m {
-    | Charter(members) =>
-      val id = r.committees.keys().size()
+    | Charter(c) =>
       {
-        committees: r.committees.put(id, members),
-        epochs: r.epochs.put(id, 0),
-        mixed: r.mixed.put(id, Set()),
+        committees: r.committees.put(c.shard, c.members),
+        epochs: r.epochs.put(c.shard, 0),
+        mixed: r.mixed.put(c.shard, Set()),
       }
     | Change(c) =>
       { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
@@ -150,14 +158,14 @@ module registry {
 
   /// The shard a mutation is about, and the committee it rests on.
   pure def about(r: Registry, m: Mutation): (int, Set[str]) = match m {
-    | Charter(members) => (r.committees.keys().size(), r.committees.get(0))
+    | Charter(c) => (c.shard, r.committees.get(0))
     | Change(c) => (c.shard, r.committees.get(c.shard))
     | Mix(x) => (x.shard, r.committees.get(x.shard))
   }
 
   /// The mutations a principal may consent to, or a submitter send.
   pure val Mutations: Set[Mutation] =
-    Seats.map(s => Charter(s))
+    tuples(Shards, Seats).map(t => Charter({ shard: t._1, members: t._2 }))
       .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
@@ -222,7 +230,9 @@ module registry {
     // Mostly what someone consented to: anything else needs a quorum of
     // faulty signers, which the state machine refuses.
     nondet m = (if (consented == Set()) Mutations else consented.map(c => c._2)).oneOf()
-    nondet signers = Principals.filter(p => faulty(p) or consented.contains((p, m))).powerset().oneOf()
+    // Everyone who may sign it: who consented varies, and a subset of
+    // every size would cost the simulation most of its speed.
+    val signers = Principals.filter(p => faulty(p) or consented.contains((p, m)))
     record(m, signers),
     nondet s = Shards.oneOf()
     nondet v = Versions.oneOf()
@@ -301,7 +311,7 @@ module n4f1 {
   ).*
 
   val ledger = Set("a1", "b1", "c1")
-  val charter = Charter(ledger)
+  val charter = Charter({ shard: 1, members: ledger })
 
   /// s0 charters a shard once its committee and the shard's first one
   /// consent, and a follower then sees it.
@@ -317,7 +327,22 @@ module n4f1 {
   /// The faulty operator's node alone does not charter a shard.
   run forgedCharterTest =
     init
-      .then(record(Charter(Set("d1")), Set("d1", "d")))
+      .then(record(Charter({ shard: 1, members: Set("d1") }), Set("d1", "d")))
+      .fail()
+
+  /// An id is handed out once, and s0's never.
+  run takenIdTest =
+    val again = Charter({ shard: 1, members: Set("a2", "b1", "c1") })
+    charterTest
+      .then(consent(Set("a1", "a2", "b1", "c1"), again))
+      .then(record(again, Set("a1", "a2", "b1", "c1")))
+      .fail()
+
+  run metaIdTest =
+    val meta = Charter({ shard: 0, members: ledger })
+    init
+      .then(consent(Set("a1", "b1", "c1"), meta))
+      .then(record(meta, Set("a1", "b1", "c1")))
       .fail()
 
   /// A shard changes its committee with a quorum of today's, one epoch on.

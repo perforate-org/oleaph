@@ -1,0 +1,189 @@
+//! The changes the registry takes, each with the signatures of the side
+//! that bears its risk.
+
+use std::io::{self, Write};
+
+use oleaph_bft::{Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers};
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_shard::ShardId;
+
+/// What a signature on a charter is over, after the domain.
+const CHARTER: &[u8] = b"oleaph-registry charter";
+
+/// The tag of a charter, as a mutation encodes.
+const CHARTER_TAG: u8 = 0;
+/// The tag of a committee's change.
+const CHANGE_TAG: u8 = 1;
+
+/// A new BFT shard, with its first committee and where its members are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Charter {
+    shard: ShardId,
+    first: Change,
+}
+
+impl Charter {
+    /// Shard `shard`, decided by `first`'s committee from its first
+    /// epoch on; or `None` unless `first` starts the first epoch.
+    #[must_use]
+    pub fn new(shard: ShardId, first: Change) -> Option<Self> {
+        (first.epoch() == Epoch::FIRST).then_some(Self { shard, first })
+    }
+
+    /// The shard it charters.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// Its first committee, and where the members are.
+    #[must_use]
+    pub const fn first(&self) -> &Change {
+        &self.first
+    }
+
+    /// Who vouches for the shard in its first epoch.
+    #[must_use]
+    pub fn vouchers(&self) -> Vouchers {
+        Vouchers::first(self.shard, &self.first)
+    }
+
+    /// What a member of a committee that signs in `domain` signs to
+    /// consent to it.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), CHARTER].concat();
+        // Writing to a vector does not fail, and a committee holds fewer
+        // members than a `u32` counts.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Writes the shard, `u64`, then the first change.
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.shard.get().to_le_bytes())?;
+        self.first.encode(out)
+    }
+
+    /// Reads what [`Charter::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let shard = ShardId::new(reader.read()?);
+        Self::new(shard, Change::decode(reader)?).ok_or(DecodeError::Invalid)
+    }
+}
+
+/// A [`Charter`] with the consent of both sides that bear its risk.
+///
+/// They are a quorum of the meta shard's committee of today, which
+/// vouches for the shard to everyone who follows the registry, and a
+/// quorum of the first committee, which is to decide it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharterCertificate {
+    charter: Charter,
+    by_meta: Signatures,
+    by_members: Signatures,
+}
+
+impl CharterCertificate {
+    /// `charter`, with the signatures of members of the meta shard's
+    /// committee in its domain, and of the first committee in the new
+    /// shard's.
+    #[must_use]
+    pub const fn new(charter: Charter, by_meta: Signatures, by_members: Signatures) -> Self {
+        Self {
+            charter,
+            by_meta,
+            by_members,
+        }
+    }
+
+    /// The charter.
+    #[must_use]
+    pub const fn charter(&self) -> &Charter {
+        &self.charter
+    }
+
+    /// The signatures of the meta shard's committee.
+    #[must_use]
+    pub const fn by_meta(&self) -> &Signatures {
+        &self.by_meta
+    }
+
+    /// The signatures of the first committee.
+    #[must_use]
+    pub const fn by_members(&self) -> &Signatures {
+        &self.by_members
+    }
+
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.charter.encode(out)?;
+        self.by_meta.encode(out)?;
+        self.by_members.encode(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let charter = Charter::decode(reader)?;
+        let by_meta = Signatures::decode(reader)?;
+        let by_members = Signatures::decode(reader)?;
+        Ok(Self::new(charter, by_meta, by_members))
+    }
+}
+
+/// A change to the registry, as a client signs it into the meta shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mutation {
+    /// Charters a new shard.
+    Charter(CharterCertificate),
+    /// Hands `shard` on to the committee `certificate` names, with the
+    /// consent of a quorum of its committee of today.
+    Change {
+        /// The shard.
+        shard: ShardId,
+        /// The change, and its endorsements.
+        certificate: ChangeCertificate,
+    },
+}
+
+impl Mutation {
+    /// The bytes of it, as a command to the meta shard.
+    ///
+    /// # Errors
+    ///
+    /// When a part is too long for its prefix.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        match self {
+            Self::Charter(certificate) => {
+                out.push(CHARTER_TAG);
+                certificate.encode(&mut out)?;
+            }
+            Self::Change { shard, certificate } => {
+                out.push(CHANGE_TAG);
+                out.write_all(&shard.get().to_le_bytes())?;
+                certificate.encode(&mut out)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads what [`Mutation::encode`] wrote, all of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or run on, name no mutation, or a part
+    /// does not parse.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let mutation = match reader.read::<u8>()? {
+            CHARTER_TAG => Self::Charter(CharterCertificate::decode(&mut reader)?),
+            CHANGE_TAG => Self::Change {
+                shard: ShardId::new(reader.read()?),
+                certificate: ChangeCertificate::decode(&mut reader)?,
+            },
+            tag => return Err(DecodeError::Tag(tag)),
+        };
+        reader.finish()?;
+        Ok(mutation)
+    }
+}

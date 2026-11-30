@@ -1046,8 +1046,10 @@ name = "oleaph-meta"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "oleaph-bft",
  "oleaph-codec",
  "oleaph-consensus",
+ "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
  "proptest",
