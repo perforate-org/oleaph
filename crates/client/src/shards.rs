@@ -2,6 +2,7 @@
 //! is, and a way to the leader of each.
 
 use std::future::Future;
+use std::time::Duration;
 
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -31,6 +32,12 @@ pub trait Shards: Sync {
 
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
+
+    /// Waits `length`, as a coordinator does before it asks again. Not at
+    /// all, unless the shards keep a clock that runs.
+    fn pause(&self, _length: Duration) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 
     /// An id that no other transaction has.
     fn next_txn(&self) -> TxnId;

@@ -354,6 +354,14 @@ impl<R: Reach, T: Time> Client<R, T> {
             self.provers.lock().forget(shard);
             return None;
         };
+        if let Call::Txn(id) = call {
+            // The proof is the answer, for the shard that decides on it to
+            // check again.
+            let _standing = vouched.txn(*id).ok()?;
+            let mut bytes = Vec::new();
+            certified.encode(&mut bytes).ok()?;
+            return Some(Reply::Certified(bytes));
+        }
         let floor = self.provers.lock().floor(shard);
         proved::answer(call, &vouched, moment(self.time.now()), floor)
     }
@@ -388,8 +396,21 @@ impl<R: Reach, T: Time> Client<R, T> {
         shard: ShardId,
         call: Call,
     ) -> Option<Reply> {
-        let Call::Propose(command) = call else {
-            return None;
+        let (command, grounds) = match call {
+            Call::Propose(command) => (command, None),
+            Call::Grounded(command, proofs) => {
+                let proofs: Option<Vec<_>> =
+                    proofs.iter().map(|bytes| proved::decode(bytes)).collect();
+                (*command, Some(oleaph_bft::Grounds::new(proofs?)?))
+            }
+            Call::Begin
+            | Call::Get { .. }
+            | Call::Scan { .. }
+            | Call::Submit(_)
+            | Call::Status { .. }
+            | Call::Certified(_)
+            | Call::Vouchers
+            | Call::Txn(_) => return None,
         };
         let target = self
             .known
@@ -397,10 +418,10 @@ impl<R: Reach, T: Time> Client<R, T> {
             .maps
             .values()
             .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())?;
-        let [submit, ask] = self
-            .signer
-            .as_ref()?
-            .sign(&target, command, self.time.now())?;
+        let [submit, ask] =
+            self.signer
+                .as_ref()?
+                .sign(&target, command, self.time.now(), grounds.as_ref())?;
         // Members that take longer to settle the ingress than the client
         // waits still hand it on: the client asks what became of it, as
         // one member proves or enough agree, until it settled, or until
@@ -479,7 +500,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let committee = self.known.lock().committees.get(&shard).cloned();
         let reply = match committee {
-            Some(committee) if !matches!(call, Call::Propose(_)) => {
+            Some(committee) if !matches!(call, Call::Propose(_) | Call::Grounded(..)) => {
                 self.time
                     .within(CALL_TIMEOUT, self.read(&committee, call, shard))
                     .await
@@ -507,6 +528,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn now(&self) -> Deadline {
         self.time.now()
+    }
+
+    async fn pause(&self, length: Duration) {
+        self.time.pause(length).await;
     }
 
     fn next_txn(&self) -> TxnId {
@@ -921,6 +946,14 @@ mod tests {
         assert!(begin(&client, ShardId::FIRST).is_some(), "answered");
         assert_eq!(client.reach.calls(), [1, 2, 3], "every replica in turn");
         assert_eq!(*client.time.pauses.lock(), 2, "a pause after each miss");
+    }
+
+    #[test]
+    fn a_coordinator_pauses_on_the_client_s_clock() {
+        let nodes = Nodes::new(&[(1, Node::Leads)], registry(&[Shard::first()]));
+        let client = client(nodes, &[1]);
+        client.pause(Duration::from_secs(1)).now_or_never().unwrap();
+        assert_eq!(*client.time.pauses.lock(), 1, "paused");
     }
 
     #[test]

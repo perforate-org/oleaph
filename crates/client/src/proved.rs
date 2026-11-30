@@ -60,7 +60,13 @@ pub(crate) fn answer(
                 .ok()?;
             (fresh || !matches!(lookup, Lookup::Pending)).then(|| Reply::Status(status(lookup)))
         }
-        Call::Propose(_) | Call::Submit(_) | Call::Certified(_) | Call::Vouchers => None,
+        // The proof itself answers where a transaction stands.
+        Call::Txn(_)
+        | Call::Propose(_)
+        | Call::Grounded(..)
+        | Call::Submit(_)
+        | Call::Certified(_)
+        | Call::Vouchers => None,
     }
 }
 
