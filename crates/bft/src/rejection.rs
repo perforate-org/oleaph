@@ -75,4 +75,8 @@ pub enum Rejection {
     /// change leads: the epoch it would start.
     #[error("a checkpoint that does not end the epoch before {0} where its change leads")]
     Unended(Epoch),
+    /// An amendment to other terms than the shard's, whose serial is
+    /// this: it amends nothing.
+    #[error("an amendment out of turn: the terms are at serial {0}")]
+    OutOfTurn(u64),
 }

@@ -75,10 +75,10 @@ pub use core::{
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Certified, Claim, Grounding, Grounds, Host, Journal, Keys, LIFETIME, Ledger, Lookup,
-    Peers, Proof, Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW,
-    Writers,
+    Admit, Certified, Claim, Grounds, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof,
+    Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
+pub use replica::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};
@@ -99,7 +99,7 @@ mod fixture {
     use crate::checkpoint::{
         Checkpoint, CheckpointCertificate, Height, Share, StateRoot, Succession, Tally,
     };
-    use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
+    use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
     use crate::view::{Epoch, Time, View};
     use crate::vote::BlockId;
 
@@ -139,6 +139,11 @@ mod fixture {
             .map(|node| (NodeId::new(node), key(node).verifying_key()))
             .collect();
         Committee::new(members).unwrap()
+    }
+
+    /// [`committee`], signing in [`DOMAIN`].
+    pub(crate) fn vouchers() -> Vouchers {
+        Vouchers::new(committee(), DOMAIN)
     }
 
     /// The leader of `view` in [`committee`], with no turns on record.

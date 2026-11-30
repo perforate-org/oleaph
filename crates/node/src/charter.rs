@@ -393,13 +393,14 @@ impl Seat<'_> {
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
+        let domain = Domain::of(shard, &committee);
+        let key = self.secret.signing_key(KeyPurpose::Consensus);
+        let config = Config::new(self.node, key, committee, domain);
         let ledger = Ledger::new(state)
             .writers(writers)
             .trust(trust)
-            .replay(&recovered)?;
-        let domain = Domain::of(shard, &committee);
-        let key = self.secret.signing_key(KeyPurpose::Consensus);
-        let core = Core::recover(Config::new(self.node, key, committee, domain), recovered);
+            .replay(&recovered, config.vouchers())?;
+        let core = Core::recover(config, recovered);
         let caller = self.secret.signing_key(KeyPurpose::Caller);
         Ok(Wiring::new(quic, shard, caller)?.start(core, journal, ledger, peers))
     }

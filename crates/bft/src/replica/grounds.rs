@@ -24,85 +24,49 @@
 //! locks nothing.
 //!
 //! The ledger checks the grounds as it applies a decision, against the
-//! committees of [`Peers`], which every replica of the shard takes alike,
-//! so that every one decides alike. Until a registry certifies the
-//! committees of shards (P5c), the node's configuration names them. A
-//! ledger asks for grounds only when its [`Grounding`] says so: until the
-//! coordinator gathers them, and a transaction that also touches a CFT
-//! shard, which proves nothing, has its own terms, a ledger takes the
-//! coordinator's word, as a CFT shard does.
+//! committees of the [`Peers`](crate::Peers) its shard's
+//! [`Terms`](crate::Terms) name, which are part of its state, so that
+//! every replica decides alike. It asks for grounds only when the terms
+//! say so: a shard takes the coordinator's word until its committee
+//! amends them to prove, and for a transaction whose primary is in a
+//! namespace it is let mix with, which proves nothing.
 
-use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::Shard;
 use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, Standing, TxnId};
 
 use super::certified::{Certified, Vouched};
+use super::terms::{Peers, Taking, Terms};
 use crate::block::{Order, SignedIngress};
-use crate::committee::Vouchers;
 
-/// The committees of the other shards whose proofs a shard believes.
-///
-/// Every replica of the shard must take the same, before it replays.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Peers {
-    committees: BTreeMap<ShardId, Vouchers>,
-}
-
-impl Peers {
-    /// No other shard's.
-    #[must_use]
-    pub const fn none() -> Self {
-        Self {
-            committees: BTreeMap::new(),
-        }
-    }
-
-    /// The same peers, and `shard`, whose committee and domain are
-    /// `vouchers`, in place of whichever it had.
-    #[must_use]
-    pub fn with(mut self, shard: ShardId, vouchers: Vouchers) -> Self {
-        drop(self.committees.insert(shard, vouchers));
-        self
-    }
-
-    /// The proof of `certified`, if the committee of the shard it is from
-    /// certified it.
-    fn open<'certified>(&self, certified: &'certified Certified) -> Option<Vouched<'certified>> {
-        let vouchers = self.committees.get(&certified.claimed())?;
-        certified.open(vouchers).ok()
+/// Whether `here`, a shard that holds `prepared` prepared, if anything,
+/// may take `decide` on `grounds`, on its `terms`.
+pub(crate) fn check(
+    here: &Shard,
+    terms: &Terms,
+    prepared: Option<&Prepare>,
+    decide: &Decide,
+    grounds: &Grounds,
+) -> Result<(), Ungrounded> {
+    let Some(prepared) = prepared else {
+        return Ok(());
+    };
+    match terms.taking(prepared.primary().namespace()) {
+        Taking::OnWord => Ok(()),
+        Taking::Proven(peers) => prove(here, prepared, decide, grounds, peers),
     }
 }
 
-/// What a shard decides a part it holds prepared on. Every replica of the
-/// shard must take the same, before it replays.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Grounding {
-    /// The coordinator's word, as a CFT shard takes it.
-    #[default]
-    OnWord,
-    /// Grounds alone, proofs that the committees of these peers certified.
-    Proven(Peers),
-}
-
-impl Grounding {
-    /// Whether `here`, a shard that holds `prepared` prepared, if
-    /// anything, may take `decide` on `grounds`.
-    pub(crate) fn check(
-        &self,
-        here: &Shard,
-        prepared: Option<&Prepare>,
-        decide: &Decide,
-        grounds: &Grounds,
-    ) -> Result<(), Ungrounded> {
-        match self {
-            Self::OnWord => Ok(()),
-            Self::Proven(peers) => check(here, prepared, decide, grounds, peers),
-        }
-    }
+/// The proof of `certified`, if the committee `peers` name for the shard
+/// it is from certified it.
+fn open<'certified>(
+    peers: &Peers,
+    certified: &'certified Certified,
+) -> Option<Vouched<'certified>> {
+    let vouchers = peers.of(certified.claimed())?;
+    certified.open(vouchers).ok()
 }
 
 /// The proofs that go with a decision: as many as its outline has parts.
@@ -159,7 +123,7 @@ impl Grounds {
         self.proofs
             .iter()
             .filter_map(|certified| {
-                let vouched = peers.open(certified)?;
+                let vouched = open(peers, certified)?;
                 let shard = vouched.state().ok()?.shard().clone();
                 let standing = vouched.txn(id).ok()??;
                 Some((shard, standing))
@@ -182,18 +146,15 @@ pub enum Ungrounded {
     Elsewhere,
 }
 
-/// Whether `here`, a shard that holds `prepared` prepared, if anything,
-/// may take `decide` on `grounds`, believing the committees of `peers`.
-fn check(
+/// Whether `here`, a shard that holds `prepared` prepared, may take
+/// `decide` on `grounds`, believing the committees of `peers`.
+fn prove(
     here: &Shard,
-    prepared: Option<&Prepare>,
+    prepared: &Prepare,
     decide: &Decide,
     grounds: &Grounds,
     peers: &Peers,
 ) -> Result<(), Ungrounded> {
-    let Some(prepared) = prepared else {
-        return Ok(());
-    };
     let primary = prepared.primary();
     if decide.primary() != primary {
         return Err(Ungrounded::Elsewhere);
@@ -239,11 +200,12 @@ mod tests {
         Part, Prepare, Primary, Span, TxnId, Version,
     };
 
-    use super::{Grounding, Grounds, Peers, Ungrounded};
+    use super::{Grounds, Ungrounded};
     use crate::attest::{Attestation, StateCertificate};
     use crate::block::{Block, Order, SignedIngress};
     use crate::committee::{Domain, Vouchers};
-    use crate::fixture::{caller, committee, ingress, key};
+    use crate::fixture::{caller, committee, ingress, key, vouchers};
+    use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
     use crate::view::{Time, View};
     use crate::vote::Justify;
@@ -271,16 +233,21 @@ mod tests {
         Domain::new([u8::try_from(id).unwrap(); 32])
     }
 
-    /// The committees of both shards.
-    fn peers() -> Peers {
-        [1, 2].into_iter().fold(Peers::none(), |peers, id| {
-            peers.with(ShardId::new(id), Vouchers::new(committee(), domain(id)))
-        })
+    /// Terms that prove, believing the committees of both shards.
+    fn proving() -> Terms {
+        [1, 2]
+            .into_iter()
+            .fold(Terms::first().with(Setting::Prove), |terms, id| {
+                terms.with(Setting::Peer(
+                    ShardId::new(id),
+                    Vouchers::new(committee(), domain(id)),
+                ))
+            })
     }
 
     fn ledger(id: u64) -> Ledger {
         let state = ShardState::new(shard(id), KvState::default());
-        Ledger::new(state).grounding(Grounding::Proven(peers()))
+        Ledger::new(state).on(proving())
     }
 
     fn primary() -> Primary {
@@ -321,7 +288,7 @@ mod tests {
             Time::new(view),
             vec![command],
         );
-        ledger.apply(&block).remove(0)
+        ledger.apply(&block, &vouchers()).remove(0)
     }
 
     /// Prepares the part that writes `key` on shard `id` with `outline`.
@@ -509,6 +476,16 @@ mod tests {
     #[test]
     fn a_ledger_may_take_the_coordinators_word() {
         let mut there = Ledger::new(ShardState::new(shard(2), KvState::default()));
+        prepare(&mut there, 2, "x", outline());
+        let settled = apply(&mut there, ordered(2, &decide(Decision::Commit), 3, None));
+        assert!(committed(&settled), "committed: {settled:?}");
+    }
+
+    #[test]
+    fn a_namespace_let_mix_is_taken_on_word() {
+        let state = ShardState::new(shard(2), KvState::default());
+        let mixed = proving().with(Setting::Mix(NamespaceId::DEFAULT));
+        let mut there = Ledger::new(state).on(mixed);
         prepare(&mut there, 2, "x", outline());
         let settled = apply(&mut there, ordered(2, &decide(Decision::Commit), 3, None));
         assert!(committed(&settled), "committed: {settled:?}");

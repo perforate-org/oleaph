@@ -123,12 +123,12 @@ impl Block {
 }
 
 /// What one command of a block asks: a command for the shard, alone or
-/// with the grounds for it, or the change of committee that ends the
-/// epoch.
+/// with the grounds for it, the change of committee that ends the epoch,
+/// or an amendment to the shard's terms.
 ///
-/// It encodes as a tag byte, then the [`SignedIngress`]; the grounds,
-/// `u32` length prefixed, and the signed ingress; or the change
-/// certificate.
+/// It encodes as a tag byte, then the [`SignedIngress`]; the change
+/// certificate; the grounds, `u32` length prefixed, and the signed
+/// ingress; or the amendment's bytes, to the end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Order {
@@ -143,11 +143,17 @@ pub enum Order {
     /// shards, which anyone may attach, so the client's signature does
     /// not cover them. The ledger reads them as it applies the command.
     Grounded(SignedIngress, Vec<u8>),
+    /// The bytes of an [`AmendmentCertificate`](crate::AmendmentCertificate)
+    /// to the shard's [`Terms`](crate::Terms), which the ledger reads and
+    /// makes once it finds a quorum of the committee of the block's epoch
+    /// signed it.
+    Amend(Vec<u8>),
 }
 
 const COMMAND: u8 = 0;
 const CHANGE: u8 = 1;
 const GROUNDED: u8 = 2;
+const AMEND: u8 = 3;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -176,6 +182,7 @@ impl Order {
                 ingress.encode(&mut out);
                 out
             }
+            Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
         }
     }
 
@@ -197,6 +204,7 @@ impl Order {
                 let grounds = reader.bytes()?.to_vec();
                 Ok(Self::Grounded(SignedIngress::decode(&mut reader)?, grounds))
             }
+            AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -905,6 +913,12 @@ mod orders {
             let ingress = fixture::ingress(1, nonce, bytes);
             let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
             let order = Order::Grounded(signed, grounds);
+            prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+        }
+
+        #[test]
+        fn amendments_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+            let order = Order::Amend(bytes);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 

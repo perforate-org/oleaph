@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardState};
@@ -13,12 +13,14 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
 use super::certified::{Claim, Proof, StateTree, Summary};
-use super::grounds::{Grounding, Grounds, Ungrounded};
+use super::grounds::{self, Grounds, Ungrounded};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::states::{Snapshot, decode};
+use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
+use crate::committee::Vouchers;
 use crate::core::{Recovered, Schedule};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -41,9 +43,12 @@ pub enum Settled {
     /// A committee change, which takes no version: the committee of the
     /// epoch decides from the block after on.
     Change(Epoch),
-    /// A committee change the committee did not make, for the reason
-    /// given: it changes nothing.
+    /// A committee change or an amendment the committee did not make, for
+    /// the reason given: it changes nothing.
     Refused(Rejection),
+    /// An amendment to the shard's terms, which made the terms of this
+    /// serial. It takes no version.
+    Amended(u64),
     /// A command whose expiry passed, or lies more than
     /// [`WINDOW`](crate::WINDOW) ahead of the ledger's clock: it changes
     /// nothing.
@@ -123,7 +128,7 @@ pub struct Ledger {
     interval: Interval,
     writers: Writers,
     trust: Trust,
-    grounding: Grounding,
+    terms: Terms,
 }
 
 impl Ledger {
@@ -140,7 +145,7 @@ impl Ledger {
             interval: Interval::DEFAULT,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
-            grounding: Grounding::OnWord,
+            terms: Terms::first(),
         }
     }
 
@@ -159,12 +164,18 @@ impl Ledger {
         Self { trust, ..self }
     }
 
-    /// The same ledger, which decides a transaction across shards on
-    /// `grounding`. Every replica of the shard must take the same, before
-    /// it replays.
+    /// The same ledger, which starts on `terms`, as the charter sets
+    /// them, before any block is decided. Every replica of the shard must
+    /// take the same, before it replays; amendments change them after.
     #[must_use]
-    pub fn grounding(self, grounding: Grounding) -> Self {
-        Self { grounding, ..self }
+    pub fn on(self, terms: Terms) -> Self {
+        Self { terms, ..self }
+    }
+
+    /// The terms it decides its parts of transactions across shards on.
+    #[must_use]
+    pub const fn terms(&self) -> &Terms {
+        &self.terms
     }
 
     /// The same ledger, with a checkpoint every `interval` blocks.
@@ -175,19 +186,22 @@ impl Ledger {
 
     /// This ledger, of the state before any block was decided, moved on
     /// to the state that `recovered` kept at its checkpoint, if any, and
-    /// with the blocks that `recovered` decided past it applied again.
+    /// with the blocks that `recovered` decided past it applied again, as
+    /// the committee of their epoch decided them: the charter's,
+    /// `charter`, or the one the last change `recovered` holds made.
     ///
     /// # Errors
     ///
     /// When the kept state does not decode.
-    pub fn replay(self, recovered: &Recovered) -> io::Result<Self> {
+    pub fn replay(self, recovered: &Recovered, charter: Vouchers) -> io::Result<Self> {
         let mut ledger = match recovered.start() {
             Some((encoded, height, last)) => {
-                let (state, receipts, _schedule) = decode(encoded).map_err(undecodable)?;
+                let (state, receipts, terms, _schedule) = decode(encoded).map_err(undecodable)?;
                 Self {
                     tree: StateTree::of(state.kv(), &receipts),
                     state,
                     receipts,
+                    terms,
                     height,
                     last,
                     ..self
@@ -195,15 +209,17 @@ impl Ledger {
             }
             None => self,
         };
+        let vouchers = recovered.vouchers(charter);
         for block in recovered.decided() {
-            let _settled = ledger.apply(block);
+            let _settled = ledger.apply(block, &vouchers);
         }
         Ok(ledger)
     }
 
     /// Applies the commands of `block`, the block decided after the last
-    /// one applied, and returns what became of each.
-    pub fn apply(&mut self, block: &Block) -> Vec<Settled> {
+    /// one applied by the committee and in the domain of `vouchers`, and
+    /// returns what became of each.
+    pub fn apply(&mut self, block: &Block, vouchers: &Vouchers) -> Vec<Settled> {
         self.height = self.height.next().unwrap_or(self.height);
         self.last = (block.id(), block.view());
         let mut forgotten = Vec::new();
@@ -214,7 +230,7 @@ impl Ledger {
         block
             .commands()
             .iter()
-            .map(|command| self.settle(command, block.time()))
+            .map(|command| self.settle(command, block.time(), vouchers))
             .collect()
     }
 
@@ -240,7 +256,7 @@ impl Ledger {
         Snapshot::take(
             self.height,
             self.last,
-            (&self.state, &self.receipts, schedule),
+            (&self.state, &self.receipts, &self.terms, schedule),
         )
     }
 
@@ -263,13 +279,14 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let (state, receipts, schedule) = decode(encoded).map_err(undecodable)?;
+        let (state, receipts, terms, schedule) = decode(encoded).map_err(undecodable)?;
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
-        let snapshot = Snapshot::take(height, last, (&state, &receipts, &schedule))?;
+        let snapshot = Snapshot::take(height, last, (&state, &receipts, &terms, &schedule))?;
         self.tree = StateTree::of(state.kv(), &receipts);
         self.state = state;
         self.receipts = receipts;
+        self.terms = terms;
         self.height = height;
         self.last = last;
         Ok((snapshot, schedule))
@@ -292,7 +309,7 @@ impl Ledger {
     /// What the attested root says of the shard besides its keys and
     /// receipts.
     fn summary(&self) -> Summary {
-        Summary::of(&self.state, self.receipts.now())
+        Summary::of(&self.state, self.receipts.now(), &self.terms)
     }
 
     /// A proof of what the shard holds in `span`, against
@@ -355,9 +372,10 @@ impl Ledger {
         self.receipts.lookup(id, expiry)
     }
 
-    /// What becomes of `command`, in a block made at `time`. A change it
-    /// takes as made: only the core knows whether the committee made it.
-    fn settle(&mut self, command: &[u8], time: Time) -> Settled {
+    /// What becomes of `command`, in a block made at `time` by the
+    /// committee of `vouchers`. A change it takes as made: only the core
+    /// knows whether the committee made it.
+    fn settle(&mut self, command: &[u8], time: Time, vouchers: &Vouchers) -> Settled {
         let (signed, grounds) = match Order::decode(command) {
             Ok(Order::Command(signed)) => (signed, Grounds::default()),
             // Grounds that do not decode ground nothing.
@@ -365,6 +383,18 @@ impl Ledger {
                 (signed, Grounds::decode(&grounds).unwrap_or_default())
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
+            Ok(Order::Amend(bytes)) => {
+                let mut reader = Reader::new(&bytes);
+                let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
+                    .and_then(|certificate| reader.finish().map(|()| certificate))
+                else {
+                    return Settled::Garbled;
+                };
+                return self
+                    .terms
+                    .amend(&certificate, vouchers)
+                    .map_or_else(Settled::Refused, Settled::Amended);
+            }
             Err(_) => return Settled::Garbled,
         };
         if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
@@ -387,9 +417,8 @@ impl Ledger {
         };
         if let Command::Decide(decide) = encoded.command() {
             let prepared = self.state.kv().prepared(decide.id());
-            let checked = self
-                .grounding
-                .check(self.state.shard(), prepared, decide, &grounds);
+            let checked =
+                grounds::check(self.state.shard(), &self.terms, prepared, decide, &grounds);
             if let Err(ungrounded) = checked {
                 return Settled::Ungrounded(ungrounded);
             }
@@ -462,7 +491,9 @@ mod tests {
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
     use crate::core::{Record, Recovered, Schedule};
-    use crate::fixture::{caller, change_to, ingress, key, order, shard};
+    use crate::fixture::{DOMAIN, caller, change_to, ingress, key, order, shard, vouchers};
+    use crate::rejection::Rejection as Refusal;
+    use crate::replica::terms::{Amendment, AmendmentCertificate, Peers, Setting, Taking, Terms};
     use crate::view::Epoch;
     use crate::view::Time;
     use crate::view::View;
@@ -470,16 +501,18 @@ mod tests {
 
     use std::num::NonZeroU64;
 
-    use oleaph_storage::{KvState, Retention};
+    use oleaph_consensus::NodeId;
+    use oleaph_storage::{KvState, NamespaceId, Retention};
     use proptest::prelude::*;
 
     use crate::replica::certified::StateTree;
 
-    fn encoded(state: &ShardState, receipts: &Receipts) -> Vec<u8> {
+    fn encoded(state: &ShardState, receipts: &Receipts, terms: &Terms) -> Vec<u8> {
         let mut out = Vec::new();
         Schedule::default().encode(&mut out).unwrap();
         state.encode(&mut out).unwrap();
         receipts.encode(&mut out).unwrap();
+        terms.encode(&mut out).unwrap();
         out
     }
 
@@ -497,7 +530,7 @@ mod tests {
             vec![put("a", "1"), b"garbage".to_vec(), put("a", "2")],
         );
         let mut ledger = Ledger::new(ShardState::default());
-        let settled = ledger.apply(&block);
+        let settled = ledger.apply(&block, &vouchers());
         assert_eq!(
             settled,
             vec![
@@ -530,7 +563,7 @@ mod tests {
         assert_eq!(ledger.lookup(&twice), Lookup::Pending, "not yet");
         let committed = Outcome::Committed(Version::new(1));
         assert_eq!(
-            ledger.apply(&first),
+            ledger.apply(&first, &vouchers()),
             vec![
                 Settled::Applied(Applied::Data(committed.clone())),
                 Settled::Repeated(Receipt::Data(committed.clone())),
@@ -545,7 +578,7 @@ mod tests {
             vec![order(&twice)],
         );
         assert_eq!(
-            ledger.apply(&later),
+            ledger.apply(&later, &vouchers()),
             vec![Settled::Repeated(Receipt::Data(committed.clone()))],
             "nor in a later block"
         );
@@ -558,7 +591,11 @@ mod tests {
         assert_eq!(ledger.lookup(&ingress(1)), Lookup::Expired, "never");
         let garbled = crate::fixture::ingress(9, 2, b"junk".to_vec());
         let third = Block::untimed(View::new(3), Justify::Genesis, vec![order(&garbled)]);
-        assert_eq!(ledger.apply(&third), vec![Settled::Garbled], "garbled");
+        assert_eq!(
+            ledger.apply(&third, &vouchers()),
+            vec![Settled::Garbled],
+            "garbled"
+        );
         assert_eq!(
             ledger.lookup(&garbled),
             Lookup::Settled(Receipt::Unapplied),
@@ -577,14 +614,14 @@ mod tests {
             |view, commands| Block::new(View::new(view), Justify::Genesis, Time::ZERO, commands);
         let mut open = Ledger::new(ShardState::default());
         assert_eq!(
-            open.apply(&block(1, vec![forged])),
+            open.apply(&block(1, vec![forged]), &vouchers()),
             vec![Settled::Forged(Forgery::Sender)],
             "forged"
         );
         assert_eq!(open.lookup(&genuine), Lookup::Pending, "no trace");
         let committed = Outcome::Committed(Version::new(1));
         assert_eq!(
-            open.apply(&block(2, vec![order(&genuine)])),
+            open.apply(&block(2, vec![order(&genuine)]), &vouchers()),
             vec![Settled::Applied(Applied::Data(committed))],
             "the sender's own applies after"
         );
@@ -592,7 +629,7 @@ mod tests {
         let others = Writers::Only(BTreeSet::from([Principal::of(&key(1).verifying_key())]));
         let mut closed = Ledger::new(ShardState::default()).writers(others);
         assert_eq!(
-            closed.apply(&block(1, vec![order(&genuine)])),
+            closed.apply(&block(1, vec![order(&genuine)]), &vouchers()),
             vec![Settled::Forbidden(me)],
             "not a writer"
         );
@@ -628,14 +665,14 @@ mod tests {
         );
         let mut untrusting = Ledger::new(ShardState::default());
         assert_eq!(
-            untrusting.apply(&block),
+            untrusting.apply(&block, &vouchers()),
             vec![Settled::Forged(Forgery::Delegation(Broken::Untrusted))],
             "no Internet Computer"
         );
         let mut trusting =
             Ledger::new(ShardState::default()).trust(Trust::internet_computer(RootKey::mainnet()));
         assert_eq!(
-            trusting.apply(&block),
+            trusting.apply(&block, &vouchers()),
             vec![Settled::Forged(Forgery::Delegation(Broken::Canister(
                 Rejection::Malformed
             )))],
@@ -647,23 +684,104 @@ mod tests {
     fn receipts_survive_a_restart() {
         let mut ledger = Ledger::new(ShardState::default());
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
-        let _first = ledger.apply(&first);
+        let _first = ledger.apply(&first, &vouchers());
         let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut fresh = Ledger::new(ShardState::default());
-        let _restarted = fresh.restart(&certificate, &encoded(&ledger.state, &ledger.receipts));
+        let _restarted = fresh.restart(
+            &certificate,
+            &encoded(&ledger.state, &ledger.receipts, &ledger.terms),
+        );
         assert_eq!(fresh, ledger, "the same receipts");
         assert_eq!(
-            fresh.apply(&Block::untimed(
-                View::new(2),
-                Justify::Genesis,
-                vec![put("a", "1")]
-            )),
+            fresh.apply(
+                &Block::untimed(View::new(2), Justify::Genesis, vec![put("a", "1")]),
+                &vouchers()
+            ),
             vec![Settled::Repeated(Receipt::Data(Outcome::Committed(
                 Version::new(1)
             )))],
             "still applied once"
         );
+    }
+
+    /// `setting`, amending the terms of `serial`, signed by `signers`.
+    fn amendment(serial: u64, setting: Setting, signers: &[u64]) -> Vec<u8> {
+        let amendment = Amendment::new(serial, setting);
+        let signatures: Vec<_> = signers
+            .iter()
+            .map(|node| amendment.endorse(&key(*node), DOMAIN, NodeId::new(*node)))
+            .collect();
+        AmendmentCertificate::new(amendment, signatures)
+            .order()
+            .unwrap()
+            .encode()
+    }
+
+    #[test]
+    fn an_amendment_changes_the_terms_once_and_in_turn() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let before = ledger.attested();
+        let first = amendment(0, Setting::Prove, &[1, 2, 3]);
+        let block = Block::untimed(View::new(1), Justify::Genesis, vec![first.clone()]);
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![Settled::Amended(1)],
+            "amended"
+        );
+        assert_eq!(ledger.terms().serial(), 1, "the next serial");
+        assert_eq!(
+            ledger.terms().taking(NamespaceId::DEFAULT),
+            Taking::Proven(&Peers::none()),
+            "proving"
+        );
+        assert_eq!(ledger.kv().version(), Version::new(0), "no version taken");
+        assert_ne!(ledger.attested(), before, "the attested root covers them");
+        assert_eq!(ledger.attested(), ledger.afresh(), "as a fresh tree");
+        let again = Block::untimed(View::new(2), Justify::Genesis, vec![first]);
+        assert_eq!(
+            ledger.apply(&again, &vouchers()),
+            vec![Settled::Refused(Refusal::OutOfTurn(1))],
+            "not twice"
+        );
+    }
+
+    #[test]
+    fn an_amendment_needs_a_quorum_of_the_committee() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let short = amendment(0, Setting::Prove, &[1, 2]);
+        let stranger = amendment(0, Setting::Prove, &[1, 2, 5]);
+        let whole = amendment(0, Setting::Prove, &[1, 2, 3]);
+        let longer = Order::Amend([whole.get(1..).unwrap(), &[0]].concat()).encode();
+        let garbled = Order::Amend(vec![1, 2]).encode();
+        let commands = vec![short, stranger, longer, garbled];
+        let block = Block::untimed(View::new(1), Justify::Genesis, commands);
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![
+                Settled::Refused(Refusal::Short { have: 2, need: 3 }),
+                Settled::Refused(Refusal::Stranger(NodeId::new(5))),
+                Settled::Garbled,
+                Settled::Garbled,
+            ],
+            "refused"
+        );
+        assert_eq!(ledger.terms(), &Terms::first(), "unchanged");
+    }
+
+    #[test]
+    fn terms_survive_a_restart() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![mix]);
+        let _first = ledger.apply(&first, &vouchers());
+        let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
+        let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
+        let mut fresh = Ledger::new(ShardState::default());
+        let encoded = encoded(&ledger.state, &ledger.receipts, &ledger.terms);
+        let _restarted = fresh.restart(&certificate, &encoded).unwrap();
+        assert_eq!(fresh.terms(), ledger.terms(), "the same terms");
+        assert_eq!(fresh.attested(), ledger.attested(), "the same root");
     }
 
     #[test]
@@ -672,7 +790,7 @@ mod tests {
         let block = Block::untimed(View::new(1), Justify::Genesis, vec![change, put("a", "1")]);
         let mut ledger = Ledger::new(ShardState::default());
         assert_eq!(
-            ledger.apply(&block),
+            ledger.apply(&block, &vouchers()),
             vec![
                 Settled::Change(Epoch::new(1)),
                 Settled::Applied(Applied::Data(Outcome::Committed(Version::new(1)))),
@@ -688,10 +806,10 @@ mod tests {
         recovered.note(Record::Block(first.clone()));
         recovered.note(Record::Committed(first.id(), View::new(1)));
         let mut ledger = Ledger::new(ShardState::default());
-        let _settled = ledger.apply(&first);
+        let _settled = ledger.apply(&first, &vouchers());
         assert_eq!(
             Ledger::new(ShardState::default())
-                .replay(&recovered)
+                .replay(&recovered, vouchers())
                 .unwrap(),
             ledger,
             "the same state"
@@ -701,27 +819,28 @@ mod tests {
     #[test]
     fn a_replay_starts_from_the_kept_state() {
         let mut ledger = Ledger::new(ShardState::default());
-        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
-        let _first = ledger.apply(&first);
+        let prove = amendment(0, Setting::Prove, &[1, 2, 3]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1"), prove]);
+        let _first = ledger.apply(&first, &vouchers());
         let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut recovered = Recovered::default();
         recovered.note(Record::Checkpoint(certificate));
         recovered.rest_on(
-            encoded(&ledger.state, &ledger.receipts),
+            encoded(&ledger.state, &ledger.receipts, &ledger.terms),
             Schedule::default(),
         );
         assert_eq!(
             Ledger::new(ShardState::default())
-                .replay(&recovered)
+                .replay(&recovered, vouchers())
                 .unwrap(),
             ledger,
-            "its state, receipts, height and last block"
+            "its state, receipts, terms, height and last block"
         );
         recovered.rest_on(b"garbage".to_vec(), Schedule::default());
         assert!(
             Ledger::new(ShardState::default())
-                .replay(&recovered)
+                .replay(&recovered, vouchers())
                 .is_err(),
             "undecodable"
         );
@@ -737,7 +856,7 @@ mod tests {
             "nothing decided"
         );
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
-        let _first = ledger.apply(&first);
+        let _first = ledger.apply(&first, &vouchers());
         assert_eq!(ledger.height(), Height::new(1), "one block");
         assert_eq!(
             ledger.checkpoint(&Schedule::default()).unwrap(),
@@ -745,14 +864,14 @@ mod tests {
             "between"
         );
         let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
-        let _second = ledger.apply(&second);
+        let _second = ledger.apply(&second, &vouchers());
         let snapshot = ledger.checkpoint(&Schedule::default()).unwrap().unwrap();
         let checkpoint = snapshot.checkpoint();
         assert_eq!(checkpoint.height(), Height::new(2), "at two");
         assert_eq!(checkpoint.block(), second.id(), "after the second");
         assert_eq!(
             checkpoint.root(),
-            Manifest::over(&encoded(&ledger.state, &ledger.receipts)).root(),
+            Manifest::over(&encoded(&ledger.state, &ledger.receipts, &ledger.terms)).root(),
             "of the state"
         );
     }
@@ -764,7 +883,7 @@ mod tests {
             Version::new(1),
             Command::Kv(WriteBatch::new().put("t", "1")),
         );
-        let encoded = encoded(&theirs, &Receipts::default());
+        let encoded = encoded(&theirs, &Receipts::default(), &Terms::first());
         let at = |height| {
             let checkpoint = Checkpoint::new(
                 Height::new(height),
@@ -776,7 +895,7 @@ mod tests {
         };
         let mut ledger = Ledger::new(ShardState::default());
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
-        let _first = ledger.apply(&first);
+        let _first = ledger.apply(&first, &vouchers());
         let before = ledger.clone();
         for height in [0, 1] {
             assert!(ledger.restart(&at(height), &encoded).is_err(), "{height}");
@@ -831,7 +950,7 @@ mod tests {
                     })
                     .collect();
                 let block = Block::new(View::new(view), Justify::Genesis, Time::new(time), commands);
-                let _settled = ledger.apply(&block);
+                let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),
                     StateTree::of(ledger.kv(), &ledger.receipts).attested(&ledger.summary())

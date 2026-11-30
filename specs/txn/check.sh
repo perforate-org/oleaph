@@ -22,6 +22,11 @@ if runs run; then
   step "scenarios of byzantine"
   quint test "${backend[@]}" --main byzantine "$spec"
 
+  # A BFT shard whose namespace is let mix with a CFT one takes the
+  # coordinator's word for a transaction whose primary is there.
+  step "scenarios of mixed"
+  quint test "${backend[@]}" --main mixed "$spec"
+
   mutants=(
     "read-only commits unconfirmed|s/val confirmed = not\(conflict\(s, t\)\)/val confirmed = true/"
     "prepare ignores changed reads|s/val changed = reads\.exists/val changed = false and reads.exists/"
@@ -33,8 +38,9 @@ if runs run; then
     "prepares a part its outline leaves out|s/ or not\(o\.contains\(s\)\) or conflict/ or conflict/"
     "follows a commit of another outline|s/if \(h\.decided == Commit and h\.outline == o\) Commit/if (h.decided == Commit) Commit/"
     "counts a part prepared with another outline|s/h\.locked and h\.outline == o\)\)/h.locked))/"
+    "asks a mixed primary for grounds|s/ or not\(Bft\.contains\(p\)\)//"
   )
-  check_mutants "$spec" two byzantine
+  check_mutants "$spec" two byzantine mixed
 
   for main in two byzantine; do
     step "simulation of $main: safety"

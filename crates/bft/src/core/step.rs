@@ -7,6 +7,7 @@ use super::schedule::Schedule;
 use crate::attest::StateCertificate;
 use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
+use crate::committee::Vouchers;
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::View;
@@ -370,6 +371,14 @@ impl Recovered {
     #[cfg(test)]
     pub(crate) fn eras(&self) -> &[Succession] {
         &self.eras
+    }
+
+    /// Who decided [`Recovered::decided`]: the committee the last change
+    /// it holds made, in that epoch's domain, or else the charter's,
+    /// `charter`.
+    #[must_use]
+    pub fn vouchers(&self, charter: Vouchers) -> Vouchers {
+        self.eras.last().map_or(charter, Succession::vouchers)
     }
 
     /// The certified checkpoint whose state the replica kept, if any.

@@ -3,7 +3,8 @@
 //!
 //! After each block, a replica names its whole state by one [`Digest`],
 //! the shard's *attested root*: the hash of a [`Summary`] (the shard, its
-//! newest version and retention, and the ledger's clock) and of the root
+//! newest version and retention, the ledger's clock and the digest of
+//! its [`Terms`](crate::Terms)) and of the root
 //! of a [`Tree`] that holds
 //!
 //! - each key, under `k` and the key, with its [`Versions`] as they
@@ -30,6 +31,7 @@ use oleaph_storage::{
     End, KvState, Retention, Span, Standing, TxnId, Unreadable, Version, Versions,
 };
 
+use super::terms::Terms;
 use crate::attest::StateCertificate;
 use crate::block::IngressId;
 use crate::committee::Vouchers;
@@ -104,16 +106,19 @@ pub struct Summary {
     version: Version,
     retention: Retention,
     clock: Time,
+    terms: Digest,
 }
 
 impl Summary {
-    /// The summary of `state` with the ledger's clock at `clock`.
-    pub(crate) fn of(state: &ShardState, clock: Time) -> Self {
+    /// The summary of `state` with the ledger's clock at `clock`, on
+    /// `terms`.
+    pub(crate) fn of(state: &ShardState, clock: Time, terms: &Terms) -> Self {
         Self {
             shard: state.shard().clone(),
             version: state.kv().version(),
             retention: state.kv().retention(),
             clock,
+            terms: terms.digest(),
         }
     }
 
@@ -136,7 +141,7 @@ impl Summary {
     }
 
     /// Writes the summary: the shard, then the version, the retention and
-    /// the clock, `u64` each.
+    /// the clock, `u64` each, then the digest of the terms.
     ///
     /// # Errors
     ///
@@ -145,7 +150,8 @@ impl Summary {
         self.shard.encode(out)?;
         out.write_all(&self.version.get().to_le_bytes())?;
         out.write_all(&self.retention.get().get().to_le_bytes())?;
-        out.write_all(&self.clock.get().to_le_bytes())
+        out.write_all(&self.clock.get().to_le_bytes())?;
+        out.write_all(self.terms.as_bytes())
     }
 
     /// Reads a summary [`Summary::encode`] wrote.
@@ -158,12 +164,31 @@ impl Summary {
         let version = Version::new(reader.read()?);
         let retention = std::num::NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let clock = Time::new(reader.read()?);
+        let terms = Digest::new(reader.read()?);
         Ok(Self {
             shard,
             version,
             retention: Retention::new(retention),
             clock,
+            terms,
         })
+    }
+
+    /// What a read of `span` at version `at` finds instead of keys, if
+    /// the shard does not answer it: the span is not all the shard's, or
+    /// the version is not readable.
+    fn refuses(&self, span: &Span, at: Version) -> Option<Keys> {
+        let last = match span.end() {
+            End::Before(before) => Bound::Excluded(before.as_slice()),
+            End::Unbounded | _ => Bound::Unbounded,
+        };
+        if !self.shard.span().holds(Bound::Included(span.start()), last) {
+            return Some(Keys::Misrouted(self.shard.clone()));
+        }
+        self.retention
+            .readable(self.version, at)
+            .err()
+            .map(Keys::Unreadable)
     }
 
     /// The attested root of a state with this summary and a tree with
@@ -434,19 +459,8 @@ impl Proof {
         );
         let leaves = self.leaves(root, range)?;
         let summary = &self.summary;
-        let last = match span.end() {
-            End::Before(before) => Bound::Excluded(before.as_slice()),
-            End::Unbounded | _ => Bound::Unbounded,
-        };
-        if !summary
-            .shard
-            .span()
-            .holds(Bound::Included(span.start()), last)
-        {
-            return Ok(Keys::Misrouted(summary.shard.clone()));
-        }
-        if let Err(unreadable) = summary.retention.readable(summary.version, at) {
-            return Ok(Keys::Unreadable(unreadable));
+        if let Some(refused) = summary.refuses(span, at) {
+            return Ok(refused);
         }
         let mut entries = Vec::new();
         for (label, content) in leaves {
@@ -682,7 +696,7 @@ mod tests {
 
     use super::{Keys, Proof, StateTree, Unproved};
     use crate::block::Block;
-    use crate::fixture::{ingress, order, shard};
+    use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
     use crate::view::{Time, View};
     use crate::vote::Justify;
@@ -721,8 +735,11 @@ mod tests {
             .zip(1..)
             .map(|(key, nonce)| command(WriteBatch::new().put(key, key), nonce))
             .collect();
-        let _put = ledger.apply(&block(1, puts));
-        let _removed = ledger.apply(&block(2, vec![command(WriteBatch::new().delete("b"), 9)]));
+        let _put = ledger.apply(&block(1, puts), &vouchers());
+        let _removed = ledger.apply(
+            &block(2, vec![command(WriteBatch::new().delete("b"), 9)]),
+            &vouchers(),
+        );
         ledger
     }
 
@@ -907,7 +924,10 @@ mod tests {
         let outline = Outline::alone(&part).unwrap().digest();
         let digest = part.digest().unwrap();
         let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
-        let _prepared = ledger.apply(&block(3, vec![ordered(Command::Prepare(prepare), 20)]));
+        let _prepared = ledger.apply(
+            &block(3, vec![ordered(Command::Prepare(prepare), 20)]),
+            &vouchers(),
+        );
         let proof = round_trip(&ledger.prove_txn(id));
         let prepared = Standing::new(
             primary.clone(),
@@ -945,7 +965,10 @@ mod tests {
             "the transaction is not a key"
         );
         let decide = Decide::new(id, primary.clone(), deadline, Decision::Commit);
-        let _decided = ledger.apply(&block(4, vec![ordered(Command::Decide(decide), 21)]));
+        let _decided = ledger.apply(
+            &block(4, vec![ordered(Command::Decide(decide), 21)]),
+            &vouchers(),
+        );
         let committed = Standing::new(
             primary,
             deadline,
@@ -963,7 +986,10 @@ mod tests {
         assert_eq!(ledger.afresh(), root, "the tree follows the decision");
         let fence = Command::Collect(Collect::Fence(Deadline::new(2_000)));
         let forget = Command::Collect(Collect::Forget(Deadline::new(2_000)));
-        let _collected = ledger.apply(&block(5, vec![ordered(fence, 22), ordered(forget, 23)]));
+        let _collected = ledger.apply(
+            &block(5, vec![ordered(fence, 22), ordered(forget, 23)]),
+            &vouchers(),
+        );
         let collected = ledger.attested();
         assert_eq!(
             ledger.prove_txn(id).txn(collected, id),

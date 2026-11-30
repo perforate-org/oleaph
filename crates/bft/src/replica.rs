@@ -20,7 +20,7 @@ use oleaph_consensus::{
     Duty, Error, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::merkle::Digest;
-use oleaph_crypto::{Principal, SigningKey};
+use oleaph_crypto::{Principal, Signature, SigningKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version};
 use parking_lot::Mutex;
@@ -43,10 +43,11 @@ use crate::vote::BlockId;
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
-pub use self::grounds::{Grounding, Grounds, Peers, Ungrounded};
+pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
 use self::states::Snapshot;
+pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
 
 mod catchup;
 mod certified;
@@ -55,6 +56,7 @@ mod journal;
 mod ledger;
 mod receipts;
 mod states;
+mod terms;
 
 /// How long a view's timer runs before its first timeout. Each timeout
 /// in a row doubles it, up to eight times as long.
@@ -430,7 +432,8 @@ struct Acting<'replica, H> {
 
 impl<H: Host> Act for Acting<'_, H> {
     fn decide(&mut self, block: &Block, schedule: &Schedule) {
-        let outcomes = self.inner.ledger.apply(block);
+        let vouchers = self.inner.core.vouchers();
+        let outcomes = self.inner.ledger.apply(block, &vouchers);
         for (command, settled) in block.commands().iter().zip(outcomes) {
             let settled = self.inner.verdict(command, settled);
             self.inner.tell(command, &settled);
@@ -648,8 +651,7 @@ impl<H: Host> Replica<H> {
     /// it decides in, and the epoch's domain.
     #[must_use]
     pub fn vouchers(&self) -> Vouchers {
-        let inner = self.inner.lock();
-        Vouchers::new(inner.core.committee().clone(), inner.core.domain())
+        self.inner.lock().core.vouchers()
     }
 
     /// A proof of `claim` and the committee's certificate of the state it
@@ -702,8 +704,60 @@ impl<H: Host> Replica<H> {
             | Settled::Repeated(_)
             | Settled::Forged(_)
             | Settled::Forbidden(_)
-            | Settled::Ungrounded(_)) => Err(Error::Failed(
+            | Settled::Ungrounded(_)
+            | Settled::Amended(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
+            )),
+        }
+    }
+
+    /// The terms the shard decides its parts of transactions across
+    /// shards on, as of the last block this replica decided.
+    #[must_use]
+    pub fn terms(&self) -> Terms {
+        self.inner.lock().ledger.terms().clone()
+    }
+
+    /// This replica's consent to `amendment`: one of the signatures an
+    /// [`AmendmentCertificate`] needs. The ledger makes it only if it
+    /// amends the terms of [`Replica::terms`].
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Stranger`] when this replica is not a member of the
+    /// committee of the epoch it decides in.
+    pub fn consent(&self, amendment: &Amendment) -> Result<(NodeId, Signature), Rejection> {
+        let inner = self.inner.lock();
+        inner.core.countersign(|domain| amendment.statement(domain))
+    }
+
+    /// Submits `certificate`, an amendment to the shard's terms, and waits
+    /// until a decided block holds it: the serial of the terms it made.
+    ///
+    /// # Errors
+    ///
+    /// When the committee did not sign it, or it amends other terms, or
+    /// as [`Replicated::propose`].
+    pub async fn amend(&self, certificate: AmendmentCertificate) -> Result<u64> {
+        let vouchers = self.vouchers();
+        let verified = certificate.verify(&vouchers).map(|_| ());
+        verified.map_err(|rejection| Error::Failed(rejection.to_string().into()))?;
+        let order = certificate
+            .order()
+            .map_err(|error| Error::Failed(error.to_string().into()))?;
+        match self.submit(order).await? {
+            Settled::Amended(serial) => Ok(serial),
+            Settled::Refused(rejection) => Err(Error::Failed(rejection.to_string().into())),
+            other @ (Settled::Applied(_)
+            | Settled::Garbled
+            | Settled::Exhausted
+            | Settled::Change(_)
+            | Settled::Untimely
+            | Settled::Repeated(_)
+            | Settled::Forged(_)
+            | Settled::Forbidden(_)
+            | Settled::Ungrounded(_)) => Err(Error::Failed(
+                format!("the amendment settled as {other:?}").into(),
             )),
         }
     }
@@ -839,7 +893,8 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Refused(_)
             | Settled::Forged(_)
             | Settled::Forbidden(_)
-            | Settled::Ungrounded(_)) => Err(Error::Failed(
+            | Settled::Ungrounded(_)
+            | Settled::Amended(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
         }
