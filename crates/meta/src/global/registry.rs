@@ -12,13 +12,15 @@
 //! registry/shard/<shard>       the shard's epoch and its vouchers
 //! registry/operator/<principal> an admitted operator's key
 //! registry/node/<node>         a node: its key and its operator
+//! registry/namespace/<namespace> the operator that claims it
+//! registry/leave/<shard><namespace> a shard's leave to take its word
 //! ```
 //!
-//! Versions, shards and nodes in keys are big-endian, so that they sort
+//! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
 //! in order. A record is never overwritten: each mutation is one version
 //! further.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 
@@ -26,11 +28,12 @@ use oleaph_bft::{Committee, Disallowed, Epoch, Rejection, Rules, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, VerifyingKey};
-use oleaph_shard::ShardId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, KvState, WriteBatch};
 
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
 use super::mutation::{CharterCertificate, Mutation};
+use super::namespace::{ClaimCertificate, LeaveCertificate};
 
 /// The key of the count of mutations recorded.
 const VERSION: &[u8] = b"registry/version";
@@ -42,6 +45,10 @@ const SHARDS: &[u8] = b"registry/shard/";
 const OPERATORS: &[u8] = b"registry/operator/";
 /// Where each node is kept.
 const NODES: &[u8] = b"registry/node/";
+/// Where the operator of each namespace is kept.
+const NAMESPACES: &[u8] = b"registry/namespace/";
+/// Where each shard's leaves are kept.
+const LEAVES: &[u8] = b"registry/leave/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -61,6 +68,21 @@ fn operator_key(operator: Principal) -> Vec<u8> {
 /// The key of node `node`.
 fn node_key(node: NodeId) -> Vec<u8> {
     [NODES, &node.get().to_be_bytes()].concat()
+}
+
+/// The key of the operator of `namespace`.
+fn namespace_key(namespace: NamespaceId) -> Vec<u8> {
+    [NAMESPACES, &namespace.get().to_be_bytes()].concat()
+}
+
+/// The prefix of `shard`'s leaves.
+fn leaves_key(shard: ShardId) -> Vec<u8> {
+    [LEAVES, &shard.get().to_be_bytes()].concat()
+}
+
+/// The key of `shard`'s leave to take `namespace`'s word.
+fn leave_key(shard: ShardId, namespace: NamespaceId) -> Vec<u8> {
+    [leaves_key(shard).as_slice(), &namespace.get().to_be_bytes()].concat()
 }
 
 /// Where a shard stands: the epoch it is in, and who vouches for it in
@@ -179,6 +201,23 @@ pub enum Refusal {
     /// together.
     #[error("{0} runs two of the members")]
     Crowded(Principal),
+    /// A namespace claimed before: a namespace is its operator's for good.
+    #[error("namespace {0} is claimed already")]
+    Claimed(NamespaceId),
+    /// A namespace no operator claims.
+    #[error("namespace {0} is not claimed")]
+    Unclaimed(NamespaceId),
+    /// A leave for the meta shard, which keeps only the registry.
+    #[error("the meta shard takes no namespace's word")]
+    Registry,
+    /// A leave the shard has already.
+    #[error("{shard} takes namespace {namespace}'s word already")]
+    Left {
+        /// The shard.
+        shard: ShardId,
+        /// The namespace.
+        namespace: NamespaceId,
+    },
 }
 
 /// The registry of the global meta shard: what its rules allow, from the
@@ -297,6 +336,37 @@ impl Registry {
             .map_err(Refusal::Unreadable)
     }
 
+    /// The operator that claims `namespace`, if `kv` records it.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Principal>, Refusal> {
+        kv.get(&namespace_key(namespace))
+            .map(|bytes| {
+                Principal::from_bytes(bytes).ok_or(Refusal::Unreadable(DecodeError::Invalid))
+            })
+            .transpose()
+    }
+
+    /// The namespaces whose word `shard` takes, as `kv` records them.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of them does not read.
+    pub fn leaves(kv: &KvState, shard: ShardId) -> Result<BTreeSet<NamespaceId>, Refusal> {
+        let prefix = leaves_key(shard);
+        kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, _)| {
+                key.strip_prefix(prefix.as_slice())
+                    .and_then(|id| <[u8; 4]>::try_from(id).ok())
+                    .map(|id| NamespaceId::new(u32::from_be_bytes(id)))
+                    .ok_or(Refusal::Unreadable(DecodeError::Invalid))
+            })
+            .collect()
+    }
+
     /// What `mutation` writes, if the registry in `kv` allows it.
     fn check(&self, kv: &KvState, mutation: &Mutation) -> Result<WriteBatch, Refusal> {
         match mutation {
@@ -319,7 +389,48 @@ impl Registry {
             }
             Mutation::Operator(certificate) => self.admit(kv, certificate),
             Mutation::Node(certificate) => self.vouch(kv, certificate),
+            Mutation::Claim(certificate) => self.claim(kv, certificate),
+            Mutation::Leave(certificate) => self.leave(kv, certificate),
         }
+    }
+
+    /// What recording the namespace `certificate` claims writes, if the
+    /// registry in `kv` allows it.
+    fn claim(&self, kv: &KvState, certificate: &ClaimCertificate) -> Result<WriteBatch, Refusal> {
+        let (namespace, operator) = certificate.subject();
+        if Self::namespace(kv, namespace)?.is_some() {
+            return Err(Refusal::Claimed(namespace));
+        }
+        let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+        if !certificate.signed_by(&key, self.meta(kv)?.domain()) {
+            return Err(Refusal::Unvouched(operator));
+        }
+        Ok(WriteBatch::new().put(namespace_key(namespace), operator.as_bytes().to_vec()))
+    }
+
+    /// What recording the leave `certificate` names writes, if the
+    /// registry in `kv` allows it.
+    fn leave(&self, kv: &KvState, certificate: &LeaveCertificate) -> Result<WriteBatch, Refusal> {
+        let (shard, namespace) = certificate.subject();
+        if shard == self.meta {
+            return Err(Refusal::Registry);
+        }
+        let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
+        let operator = Self::namespace(kv, namespace)?.ok_or(Refusal::Unclaimed(namespace))?;
+        if Self::leaves(kv, shard)?.contains(&namespace) {
+            return Err(Refusal::Left { shard, namespace });
+        }
+        let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+        certificate
+            .consented(today.vouchers(), &key, self.meta(kv)?.domain())
+            .map_err(|dissent| match dissent {
+                Dissent::Committee(rejection) => Refusal::Unendorsed {
+                    side: Side::Committee,
+                    rejection,
+                },
+                Dissent::Operator => Refusal::Unvouched(operator),
+            })?;
+        Ok(WriteBatch::new().put(leave_key(shard, namespace), Vec::new()))
     }
 
     /// The vouchers of the meta shard of today.
@@ -344,7 +455,7 @@ impl Registry {
         let key = certificate
             .consented(&self.meta(kv)?)
             .map_err(|dissent| match dissent {
-                Dissent::Meta(rejection) => Refusal::Unendorsed {
+                Dissent::Committee(rejection) => Refusal::Unendorsed {
                     side: Side::Meta,
                     rejection,
                 },
@@ -420,7 +531,7 @@ fn whole<T>(
 /// Checks that `committee` seats only nodes recorded under the keys
 /// they vote with, one of each operator.
 fn fit(kv: &KvState, committee: &Committee) -> Result<(), Refusal> {
-    let mut operators = std::collections::BTreeSet::new();
+    let mut operators = BTreeSet::new();
     for member in committee.members() {
         let node = Registry::node(kv, member)?.ok_or(Refusal::Unseated(member))?;
         if committee.key(member) != Some(node.key()) {

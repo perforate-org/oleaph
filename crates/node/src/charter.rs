@@ -200,7 +200,8 @@ impl std::fmt::Display for Form {
             }
             Self::Registration => {
                 "`registry <id>`, `shard <id>`, `operator <key>`, \
-                 `node <id> <consensus key> <operator>`, `epoch <n>`, \
+                 `node <id> <consensus key> <operator>`, `namespace <id> <operator>`, \
+                 `leave <namespace id> <operator>`, `epoch <n>`, \
                  `member <id> <addr> <transport key> <consensus key> <operator>`, \
                  `endorsement <id> <signature>`, `vouch <id> <signature>` or \
                  `signature <signature>`"
@@ -290,6 +291,11 @@ impl Seats {
         drop(self.voters.insert(node, consensus));
         drop(self.peers.insert(node, Peer::new(at, transport)));
         Ok(())
+    }
+
+    /// Whether no `member` line named anyone.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.peers.is_empty()
     }
 
     /// The committee of the members, and where each is.
