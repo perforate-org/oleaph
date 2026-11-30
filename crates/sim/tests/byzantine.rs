@@ -222,6 +222,9 @@ fn run(seed: u64) -> Checked {
             }
         }
         assert_eq!(last, Some(Fate::Committed), "seed {seed}: the last read");
+        // Clients' requests and members' messages arrived twice now and
+        // then: a copy applied as a new write would show in the history.
+        assert!(committee.echoes() > 0, "seed {seed}: duplicates arrived");
         assert_eq!(
             committee.forged().await,
             [],

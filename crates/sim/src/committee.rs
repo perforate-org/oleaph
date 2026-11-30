@@ -213,6 +213,12 @@ impl Committee {
         self.refused.load(Ordering::Relaxed)
     }
 
+    /// How many duplicated requests and messages reached a member.
+    #[must_use]
+    pub fn echoes(&self) -> u64 {
+        self.network.echoes()
+    }
+
     /// The members whose state holds a write the liar forged.
     pub async fn forged(&self) -> Vec<NodeId> {
         let mut holding = Vec::new();
@@ -359,6 +365,14 @@ fn forge(mut value: Vec<u8>) -> Vec<u8> {
 /// reply may be lost, or come late.
 impl Reach for &Committee {
     async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
+        if let (Request::Shard(shard, call), Some(replica)) = (request, self.members.get(&node))
+            && *shard == self.shard.id()
+        {
+            let (call, replica) = (call.clone(), Arc::clone(replica));
+            self.network.echo(CLIENT, node, move || async move {
+                let _lost: Reply = answer_bft(&replica, call).await;
+            });
+        }
         if self.network.ferry(CLIENT, node).await == Passage::Lost {
             return Err(io::Error::other("the request was lost"));
         }
@@ -451,6 +465,12 @@ impl Host for Wire {
             return;
         };
         let (from, network, directory) = (self.node, self.network.clone(), self.directory.clone());
+        let (again, echoed) = (encoded.clone(), directory.clone());
+        network.echo(from, to, move || async move {
+            if let (Some(replica), Ok(decoded)) = (echoed.find(to), Message::decode(&again)) {
+                replica.receive(from, decoded);
+            }
+        });
         drop(SimRuntime::spawn(async move {
             if network.ferry(from, to).await == Passage::Lost {
                 return;

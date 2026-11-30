@@ -14,7 +14,8 @@ if runs run; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: commits across shards, a coordinator that
   # stops before and after the commit point, conflicts that abort, and a
-  # read-only transaction that meets a lock left after a commit point.
+  # read-only transaction that meets a lock left after a commit point, and
+  # copies of a prepare that arrive twice or late.
   step "scenarios of two"
   quint test "${backend[@]}" --main two "$spec"
 
@@ -24,6 +25,8 @@ if runs run; then
     "prepare ignores locks|s/val locked = shards/val locked = false and shards/"
     "resolve ignores the primary|s/s, t, atPrimary\.result\)/s, t, Abort)/"
     "commits before every prepare|s/c\.prepared == shardsOf\(t\)/c.prepared.size() > 0/"
+    "a late prepare locks after the decision|s/if \(held\.decided\.get\(t\) != Undecided\)/if (false)/"
+    "a duplicate prepare is taken for a new one|s/else if \(held\.locks\.contains\(t\)\)/else if (false)/"
   )
   check_mutants "$spec" two
 

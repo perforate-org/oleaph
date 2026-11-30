@@ -19,6 +19,11 @@
 ///   on. Anyone may then tell a shard how the primary decided, and anyone
 ///   may resolve a lock, at any time: the model has no clock, so every
 ///   deadline may have passed (a resolve that comes early only aborts).
+/// - A `Prepare` may reach its shard more than once and late: a copy the
+///   consensus layer proposes again, or one that the network held back,
+///   may be applied after the first, after a refusal, or after the shard
+///   was told the decision. Only the first copy's answer reaches the
+///   coordinator.
 /// - Commit points are recorded on a ghost: `serial` holds each key's
 ///   value in the order the transactions committed, and a transaction's
 ///   reads must equal it at its commit point.
@@ -99,6 +104,9 @@ module txn {
   var kv: str -> List[Write]
   var coords: str -> Coordinator
   var ghost: Ghost
+  /// The prepares a coordinator sent, as (transaction, shard): any of
+  /// them may be applied again.
+  var sent: Set[(str, str)]
 
   // ------------------------------------------------------------------
   // A shard's state, read
@@ -155,6 +163,18 @@ module txn {
     }
   }
 
+  /// `KvState::prepare` of `t`'s part on shard `s` as it is now: what the
+  /// shard holds after, and whether it refused. A shard that was told
+  /// how `t` was decided, or finds a conflict, locks nothing; one that
+  /// holds `t`'s lock already keeps it, and says it prepared.
+  def prepareOn(s: str, t: str): { shard: ShardState, refused: bool } = {
+    val held = shards.get(s)
+    if (held.decided.get(t) != Undecided) { shard: held, refused: true }
+    else if (held.locks.contains(t)) { shard: held, refused: false }
+    else if (conflict(s, t)) { shard: held, refused: true }
+    else { shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)) }, refused: false }
+  }
+
   /// `decideIn` on shard `s` as it is now.
   def decideOn(s: str, t: str, d: Decision): Decided = decideIn(shards.get(s), kv, s, t, d)
 
@@ -182,6 +202,7 @@ module txn {
       phase: Running,
     }),
     ghost' = { serial: Keys.mapBy(_ => Initial), stale: Set() },
+    sent' = Set(),
   }
 
   /// `Call::Begin`: `t` takes the version `s` applied last.
@@ -190,7 +211,7 @@ module txn {
     coords.get(t).phase == Running,
     coords.get(t).readAt.get(s) == NotBegun,
     coords' = coords.setBy(t, c => { ...c, readAt: c.readAt.set(s, shards.get(s).version) }),
-    shards' = shards, kv' = kv, ghost' = ghost,
+    shards' = shards, kv' = kv, ghost' = ghost, sent' = sent,
   }
 
   /// `Call::Get`: `t` reads `k` at its read version of `k`'s shard.
@@ -202,32 +223,34 @@ module txn {
       at != NotBegun,
       coords.get(t).seen.get(k) == Unread,
       coords' = coords.setBy(t, c => { ...c, seen: c.seen.set(k, valueAt(k, at)) }),
-      shards' = shards, kv' = kv, ghost' = ghost,
+      shards' = shards, kv' = kv, ghost' = ghost, sent' = sent,
     }
   }
 
-  /// `Command::Prepare` of `t`'s part on `s`, from its coordinator. A
-  /// shard that decided `t` already, or finds a conflict, locks nothing,
-  /// and the coordinator will abort.
+  /// `Command::Prepare` of `t`'s part on `s`, from its coordinator, which
+  /// hears the answer. A refusal makes the coordinator abort.
   action prepare(t: str, s: str): bool = {
-    val held = shards.get(s)
-    val refuses = held.decided.get(t) != Undecided or conflict(s, t)
+    val prepared = prepareOn(s, t)
     all {
       Across.contains(t),
       shardsOf(t).contains(s),
       coords.get(t).phase == Running,
       coords.get(t).readAt.get(s) != NotBegun,
       readAll(t),
-      not(coords.get(t).prepared.contains(s)),
-      if (refuses) all {
-        coords' = coords.setBy(t, c => { ...c, phase: Refusing }),
-        shards' = shards,
-      } else all {
-        coords' = coords.setBy(t, c => { ...c, prepared: c.prepared.union(Set(s)) }),
-        shards' = shards.set(s, { ...held, version: held.version + 1, locks: held.locks.union(Set(t)) }),
-      },
+      not(sent.contains((t, s))),
+      coords' = coords.setBy(t, c => if (prepared.refused) { ...c, phase: Refusing } else { ...c, prepared: c.prepared.union(Set(s)) }),
+      shards' = shards.set(s, prepared.shard),
+      sent' = sent.union(Set((t, s))),
       kv' = kv, ghost' = ghost,
     }
+  }
+
+  /// A copy of a prepare sent before reaches its shard again, at any
+  /// later time, and its answer is lost.
+  action redeliver(t: str, s: str): bool = all {
+    sent.contains((t, s)),
+    shards' = shards.set(s, prepareOn(s, t).shard),
+    coords' = coords, kv' = kv, ghost' = ghost, sent' = sent,
   }
 
   /// The coordinator decides `t` on its primary: commit once every shard
@@ -246,6 +269,7 @@ module txn {
       kv' = decided.store,
       coords' = coords.set(t, { ...c, phase: if (decided.result == Commit) Committed else Aborted }),
       ghost' = if (fresh and decided.result == Commit) commitPoint(t) else ghost,
+      sent' = sent,
     }
   }
 
@@ -261,7 +285,7 @@ module txn {
       d != Undecided,
       shards' = shards.set(s, decided.shard),
       kv' = decided.store,
-      coords' = coords, ghost' = ghost,
+      coords' = coords, ghost' = ghost, sent' = sent,
     }
   }
 
@@ -282,7 +306,7 @@ module txn {
         shards' = shards.set(p, atPrimary.shard).set(s, here.shard),
         kv' = here.store,
       },
-      coords' = coords, ghost' = ghost,
+      coords' = coords, ghost' = ghost, sent' = sent,
     }
   }
 
@@ -300,7 +324,7 @@ module txn {
       readAll(t),
       coords' = coords.set(t, { ...c, phase: if (confirmed) Committed else Aborted }),
       ghost' = if (confirmed) commitPoint(t) else ghost,
-      shards' = shards, kv' = kv,
+      shards' = shards, kv' = kv, sent' = sent,
     }
   }
 
@@ -312,6 +336,7 @@ module txn {
       begin(t, s),
       read(t, k),
       prepare(t, s),
+      redeliver(t, s),
       decidePrimary(t),
       tell(t, s),
       resolve(t, s),
@@ -450,6 +475,52 @@ module two {
       .then(resolve("T1", "B"))
       .then(decidePrimary("T1"))
       .expect(coords.get("T1").phase == Aborted and Shards.forall(s => shards.get(s).decided.get("T1") == Abort) and safety)
+
+  /// A copy of T1's prepare reaches B again after B was told T1
+  /// committed: B takes no new lock, and nothing changes.
+  run aLatePrepareAfterTheDecisionLocksNothingTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(decidePrimary("T1"))
+      .then(tell("T1", "B"))
+      .then(redeliver("T1", "B"))
+      .expect(shards.get("B").locks == Set() and shards.get("B").decided.get("T1") == Commit and safety)
+
+  /// A copy of T1's prepare reaches B again while B holds T1's lock: B
+  /// keeps the one lock, and T1 commits once.
+  run aDuplicatePrepareKeepsOneLockTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(redeliver("T1", "B"))
+      .expect(shards.get("B").locks == Set("T1") and shards.get("B").version == 1)
+      .then(decidePrimary("T1"))
+      .then(tell("T1", "B"))
+      .expect(kv.get("z") == List({ at: 2, by: "T1" }) and safety)
+
+  /// T4's prepare is refused by T3's lock, which a resolver then aborts.
+  /// A late copy of T4's prepare finds no conflict any more and locks,
+  /// but T4's coordinator heard the refusal: it aborts T4 at the
+  /// primary, which drops the lock.
+  run aLatePrepareAfterARefusalIsUndoneTest =
+    init
+      .then(begin("T3", "A"))
+      .then(begin("T4", "A"))
+      .then(read("T3", "x"))
+      .then(read("T4", "x"))
+      .then(prepare("T3", "A"))
+      .then(prepare("T4", "A"))
+      .expect(coords.get("T4").phase == Refusing)
+      .then(resolve("T3", "A"))
+      .then(redeliver("T4", "A"))
+      .expect(shards.get("A").locks == Set("T4"))
+      .then(decidePrimary("T4"))
+      .expect(coords.get("T4").phase == Aborted and shards.get("A").locks == Set() and safety)
 
   /// The primary does not commit before every shard locked its part.
   run noCommitBeforeEveryPrepareTest =

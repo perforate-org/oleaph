@@ -27,6 +27,11 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ならない。
 - 1 シャードで読むだけのトランザクション(`Local`)はログに書かず、`confirm`
   (`KvState::confirm`)でコミットする。
+- `Prepare` は同じものが二度、遅れて届いてよい(`redeliver`)。合意の層が提案し直した
+  写しや、ネットワークが遅らせた写しが、最初のものの後、拒まれた後、決定を伝えられた後の
+  いつ適用されてもよく、その答えは調整役に届かない。シャードの側の扱いは
+  `KvState::prepare` と同じで、決定を知っていれば何もせず、すでにロックを持っていれば
+  持ったまま準備済みと答える。
 
 ### txn: 保証すること(`safety`、不変条件)
 
@@ -44,8 +49,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   (既定 3000 本 × 40 ステップ)を見るだけ、`quint verify` は 3 ステップまでの全実行を
   見るだけ。
 - 落とした情報: 期限と時計、決定記録の回収(`Collect` の柵)、分割、範囲読み、
-  名前空間をまたぐトランザクション(`Mixed`)、ネットワーク上での重複・遅延した
-  `Prepare`(調整役の手順としては一度ずつ)。実装との照合(トレースの再生)はまだない。
+  名前空間をまたぐトランザクション(`Mixed`)、決定記録の回収の後に届く `Prepare` の
+  写し(実装では `Collect` の柵が拒む)。実装との照合(トレースの再生)はまだない。
+  重複・遅延した `Decide` は、`tell` がいつでも何度でも起こせることで表している。
 
 ### txn: 前提が空虚でないこと(到達性のシナリオ、`quint test`)
 
@@ -58,6 +64,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `two::resolvedAfterCommitTest` | コミット点の後に残ったロックは、解決するとコミットになる |
 | `two::resolvedBeforeCommitTest` | コミット点の前に残ったロックは、解決するとプライマリでアボートされ、戻った調整役もそれを知る |
 | `two::noCommitBeforeEveryPrepareTest` | 全シャードが準備するまでプライマリはコミットしない |
+| `two::aLatePrepareAfterTheDecisionLocksNothingTest` | 決定を伝えられた後に届いた `Prepare` の写しは、何もロックしない |
+| `two::aDuplicatePrepareKeepsOneLockTest` | ロックを持っている間に届いた写しは、ロックを 1 つのまま保ち、トランザクションは一度だけコミットする |
+| `two::aLatePrepareAfterARefusalIsUndoneTest` | 拒まれた後に届いた写しは、衝突が消えていればロックするが、拒否を聞いた調整役がアボートするとロックは外れる |
 
 ### txn: 感度分析
 
@@ -68,6 +77,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | prepare ignores locks | 準備で他のロックを見ない |
 | resolve ignores the primary | 解決がプライマリの決定によらずアボートする |
 | commits before every prepare | 全シャードの準備を待たずにコミットする |
+| a late prepare locks after the decision | 決定を知っているシャードも、遅れた `Prepare` でロックする |
+| a duplicate prepare is taken for a new one | すでにロックを持つシャードが、写しを新しい準備として扱う |
 
 1 つ目の変種は、このモデルのランダムシミュレーションでも数十本で反例が出る。調整役が
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、

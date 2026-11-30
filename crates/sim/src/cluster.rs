@@ -690,6 +690,12 @@ impl Cluster {
         self.network.chunks_kept()
     }
 
+    /// How many duplicated requests reached a replica.
+    #[must_use]
+    pub fn echoes(&self) -> u64 {
+        self.network.echoes()
+    }
+
     /// Where each replica of the first shard that is up stands.
     #[must_use]
     pub fn statuses(&self) -> Vec<(NodeId, Status)> {
