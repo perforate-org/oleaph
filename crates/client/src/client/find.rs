@@ -164,8 +164,9 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_bft::{
-        BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Domain,
-        Endorsement, Epoch, Height, Share, StateRoot, Succession, View, Vouchers,
+        BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Division,
+        Domain, Endorsement, Epoch, Height, Share, Signatures, StateRoot, Succession, View,
+        Vouchers,
     };
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
@@ -238,6 +239,8 @@ mod tests {
     struct Members {
         registry: BTreeMap<Vec<u8>, Vec<u8>>,
         successions: BTreeMap<NodeId, Vec<Succession>>,
+        /// What each tells of the split its committee endorsed.
+        divided: BTreeMap<NodeId, Vec<u8>>,
         down: BTreeSet<NodeId>,
         /// What a region meta answers when asked where the shards are.
         map: Option<Registry>,
@@ -266,6 +269,10 @@ mod tests {
                 },
                 Call::Get { key, .. } => Reply::Value(self.registry.get(key).cloned()),
                 Call::Successions(epoch) => self.successions(node, *epoch)?,
+                Call::Divided => self
+                    .divided
+                    .get(&node)
+                    .map_or(Reply::Uncertified, |told| Reply::Divided(told.clone())),
                 Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Submit(_)
@@ -274,8 +281,7 @@ mod tests {
                 | Call::Vouchers
                 | Call::Txn(_)
                 | Call::Grounded(..)
-                | Call::Listed(_)
-                | Call::Divided => Reply::Uncertified,
+                | Call::Listed(_) => Reply::Uncertified,
             })
         }
     }
@@ -420,6 +426,57 @@ mod tests {
         assert_eq!(
             told(BTreeMap::from([(NodeId::new(1), vec![forged])])),
             Vec::new(),
+            "none that checks"
+        );
+    }
+
+    #[test]
+    fn a_client_learns_of_a_split_from_a_member_whose_word_checks() {
+        let committee = [1, 2, 3, 4];
+        let first = Vouchers::first(GLOBAL, &change(0, &committee));
+        let standing = Standing::new(
+            Epoch::FIRST,
+            first.clone(),
+            change(0, &committee).peers().clone(),
+        );
+        let division = Division::new(GLOBAL, oleaph_shard::Epoch::ZERO, "m");
+        let signed = |signers: &[u64]| {
+            let statement = division.statement(first.domain());
+            Signatures::new(
+                signers
+                    .iter()
+                    .map(|node| (NodeId::new(*node), key(*node).sign(&statement))),
+            )
+        };
+        let told = |signatures: &Signatures| {
+            let mut bytes = vec![1];
+            division.encode(&mut bytes).unwrap();
+            signatures.encode(&mut bytes).unwrap();
+            bytes
+        };
+        let ask = |divided: BTreeMap<NodeId, Vec<u8>>| {
+            let members = Members {
+                divided,
+                down: BTreeSet::from([NodeId::new(2)]),
+                ..Members::default()
+            };
+            client(members)
+                .divided(GLOBAL, &standing)
+                .now_or_never()
+                .unwrap()
+        };
+        let quorum = signed(&[1, 2, 3]);
+        assert_eq!(
+            ask(BTreeMap::from([
+                (NodeId::new(1), told(&signed(&[6, 7, 8]))),
+                (NodeId::new(3), told(&quorum)),
+            ])),
+            Some((division.clone(), quorum)),
+            "past a forger and one down"
+        );
+        assert_eq!(
+            ask(BTreeMap::from([(NodeId::new(1), told(&signed(&[1, 2])))])),
+            None,
             "none that checks"
         );
     }

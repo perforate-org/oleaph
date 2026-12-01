@@ -229,7 +229,8 @@ pub(crate) mod fixture {
     /// When the members attested the state, by their clocks.
     pub(crate) const ATTESTED: Time = Time::new(1_000_000_000_000);
 
-    fn key(member: u8) -> SigningKey {
+    /// Member `member`'s key.
+    pub(crate) fn key(member: u8) -> SigningKey {
         SigningKey::from_seed(Algorithm::Ed25519, [member; 32])
     }
 
@@ -289,9 +290,11 @@ mod tests {
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
 
-    use super::fixture::{ATTESTED, certified, encoded, ledger, vouchers};
-    use super::{FRESHNESS, Provers, answer, decode};
-    use crate::remote::{Call, Reply, Status};
+    use oleaph_bft::{Division, Signatures};
+
+    use super::fixture::{ATTESTED, DOMAIN, certified, encoded, key, ledger, vouchers};
+    use super::{FRESHNESS, Provers, answer, decode, divided};
+    use crate::remote::{Call, NONE, Reply, SOME, Status};
     use crate::terms::claim;
 
     /// The keys before `m`.
@@ -522,5 +525,51 @@ mod tests {
         provers.wrote(shard, &Reply::Status(Status::Pending));
         assert_eq!(provers.floor(shard), Version::new(8), "not a write");
         assert_eq!(provers.floor(ShardId::new(6)), Version::ZERO, "its shard's");
+    }
+
+    #[test]
+    fn a_split_holds_when_a_quorum_of_the_committee_signs_it() {
+        let division = Division::new(ShardId::new(40), Epoch::ZERO, "m");
+        let signed = |members: &[u8]| {
+            let statement = division.statement(DOMAIN);
+            Signatures::new(members.iter().map(|member| {
+                let id = NodeId::new(u64::from(*member));
+                (id, key(*member).sign(&statement))
+            }))
+        };
+        let told = |signatures: &Signatures| {
+            let mut bytes = vec![SOME];
+            division.encode(&mut bytes).unwrap();
+            signatures.encode(&mut bytes).unwrap();
+            bytes
+        };
+        let quorum = signed(&[1, 2, 3]);
+        let bytes = told(&quorum);
+        assert_eq!(
+            divided(&bytes, ShardId::new(40), &vouchers()),
+            Some((division.clone(), quorum)),
+            "a quorum's"
+        );
+        assert_eq!(
+            divided(&bytes, ShardId::new(41), &vouchers()),
+            None,
+            "another shard's"
+        );
+        assert_eq!(
+            divided(&told(&signed(&[1, 2])), ShardId::new(40), &vouchers()),
+            None,
+            "too few"
+        );
+        assert_eq!(
+            divided(&[NONE], ShardId::new(40), &vouchers()),
+            None,
+            "none known"
+        );
+        let longer = [bytes.as_slice(), &[0]].concat();
+        assert_eq!(
+            divided(&longer, ShardId::new(40), &vouchers()),
+            None,
+            "more after"
+        );
     }
 }

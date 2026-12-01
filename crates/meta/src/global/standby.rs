@@ -124,3 +124,17 @@ impl Standby {
         Ok(None)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::Ceiling;
+    use oleaph_storage::KvState;
+
+    use super::Standby;
+
+    #[test]
+    fn a_registry_that_requires_nothing_yet_splits_bft_shards_above_the_default() {
+        let standby = Standby::kept(&KvState::default());
+        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "64 MiB");
+    }
+}
