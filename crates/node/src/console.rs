@@ -147,6 +147,10 @@ pub enum Command {
     /// Endorses, through a BFT shard's blocks, the replacement of a member
     /// that clearly stopped, as the node does on its own now and then.
     Replace(ShardId),
+    /// Endorses, through a BFT shard's blocks, a split of the shard once
+    /// it grew past the ceiling the registry sets, as the node does on
+    /// its own now and then.
+    Divide(ShardId),
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -194,7 +198,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
-                    | remove <id> | committees | turns | replacements <id> | replace <id> | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
@@ -228,6 +232,7 @@ impl Command {
             ["turns"] => Self::Turns,
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),
             ["replace", id] => Self::Replace(ShardId::new(id.parse().ok()?)),
+            ["divide", id] => Self::Divide(ShardId::new(id.parse().ok()?)),
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -313,6 +318,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,
         Command::Replace(shard) => replace(store, committees, ask, shard).await,
+        Command::Divide(shard) => divide(store, committees, ask, shard).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => committees
@@ -663,6 +669,19 @@ async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: Sha
     }
 }
 
+/// Has this node endorse, through `shard`'s blocks, a split of the shard
+/// if it grew past the ceiling the registry its terms follow sets.
+async fn divide(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
+    match crate::chores::endorse::divide(store, committees, quic, shard).await {
+        Ok(None) => "none to split".to_owned(),
+        Ok(Some(division)) => format!(
+            "ok: endorsed splitting {shard} at {}",
+            String::from_utf8_lossy(division.at())
+        ),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 /// Offers `shard` proofs of what the registry its terms follow lists for
 /// it, from this node's replica of the registry or else from the
 /// registry's members, and waits until the committee takes them.
@@ -978,6 +997,10 @@ mod tests {
             (
                 "replace 40",
                 Some(Command::Replace(oleaph_shard::ShardId::new(40))),
+            ),
+            (
+                "divide 40",
+                Some(Command::Divide(oleaph_shard::ShardId::new(40))),
             ),
             ("mix default", None),
             ("mix default Payments", None),

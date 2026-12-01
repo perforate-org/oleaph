@@ -17,7 +17,7 @@ use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
+use crate::remote::{Call, MAX_SUCCESSIONS, NONE, Reply, SOME, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -193,6 +193,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         }
         Call::Listed(spans) => listed(replica, &spans),
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
+        Call::Divided => divided(replica),
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
@@ -215,6 +216,28 @@ fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
     });
     match written {
         Ok(()) => Reply::Successions(bytes),
+        Err(error) => Reply::Failed(error.to_string()),
+    }
+}
+
+/// The split a quorum of `replica`'s committee endorsed, with their
+/// signatures, if it knows of one.
+fn divided<H: Host>(replica: &Replica<H>) -> Reply {
+    let mut bytes = Vec::new();
+    let written = match replica.divided() {
+        None => {
+            bytes.push(NONE);
+            Ok(())
+        }
+        Some((division, signatures)) => {
+            bytes.push(SOME);
+            division
+                .encode(&mut bytes)
+                .and_then(|()| signatures.encode(&mut bytes))
+        }
+    };
+    match written {
+        Ok(()) => Reply::Divided(bytes),
         Err(error) => Reply::Failed(error.to_string()),
     }
 }

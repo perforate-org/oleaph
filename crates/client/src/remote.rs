@@ -60,6 +60,7 @@ const TXN: u8 = 9;
 const GROUNDED: u8 = 10;
 const LIST: u8 = 11;
 const SUCCEED: u8 = 12;
+const DIVIDE: u8 = 13;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -78,6 +79,7 @@ const UNCERTIFIED: u8 = 14;
 const VOUCHED: u8 = 15;
 const LISTED: u8 = 16;
 const SUCCEEDED: u8 = 17;
+const DIVIDED: u8 = 18;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
@@ -97,8 +99,8 @@ const EXPIRED: u8 = 5;
 const FORGOTTEN: u8 = 6;
 const UNGROUNDED: u8 = 7;
 
-const NONE: u8 = 0;
-const SOME: u8 = 1;
+pub(crate) const NONE: u8 = 0;
+pub(crate) const SOME: u8 = 1;
 
 /// What a client asks a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +171,11 @@ pub enum Call {
     /// [`Reply::Successions`]. A client that believes the committee of
     /// that epoch checks each against the one before.
     Successions(u64),
+    /// The split of its span a quorum of a Byzantine fault tolerant
+    /// shard's committee endorsed through its blocks, with their
+    /// signatures, as a member knows: a [`Reply::Divided`]. The registry
+    /// checks the signatures as it records the split.
+    Divided,
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -250,6 +257,9 @@ pub enum Reply {
     /// The answer to [`Call::Successions`]: their count, `u32`, then each
     /// succession's bytes.
     Successions(Vec<u8>),
+    /// The answer to [`Call::Divided`]: a tag, none or some, then the
+    /// split and the signatures.
+    Divided(Vec<u8>),
 }
 
 impl Request {
@@ -342,6 +352,7 @@ impl Call {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
             }
+            Self::Divided => out.push(DIVIDE),
         }
         Ok(())
     }
@@ -407,6 +418,7 @@ impl Call {
                 Ok(Self::Listed(spans))
             }
             SUCCEED => Ok(Self::Successions(reader.read()?)),
+            DIVIDE => Ok(Self::Divided),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -435,7 +447,8 @@ impl Reply {
             | Self::Uncertified
             | Self::Vouchers(_)
             | Self::Listed(_)
-            | Self::Successions(_) => None,
+            | Self::Successions(_)
+            | Self::Divided(_) => None,
         }
     }
 
@@ -519,6 +532,10 @@ impl Reply {
                 out.push(SUCCEEDED);
                 put_bytes(&mut out, successions)?;
             }
+            Self::Divided(divided) => {
+                out.push(DIVIDED);
+                put_bytes(&mut out, divided)?;
+            }
         }
         Ok(out)
     }
@@ -566,6 +583,7 @@ impl Reply {
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
             SUCCEEDED => Self::Successions(reader.bytes()?.to_vec()),
+            DIVIDED => Self::Divided(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -702,7 +720,8 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         | Call::Vouchers
         | Call::Txn(_)
         | Call::Listed(_)
-        | Call::Successions(_) => {
+        | Call::Successions(_)
+        | Call::Divided => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
     }
@@ -1024,6 +1043,7 @@ mod tests {
                 .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
             (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
             any::<u64>().prop_map(Call::Successions),
+            Just(Call::Divided),
         ]
     }
 
@@ -1054,6 +1074,7 @@ mod tests {
             bytes().prop_map(Reply::Vouchers),
             bytes().prop_map(Reply::Listed),
             bytes().prop_map(Reply::Successions),
+            bytes().prop_map(Reply::Divided),
         ]
     }
 

@@ -17,13 +17,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use oleaph_bft::{Certified, IngressId, Keys, Lookup, Succession, Time, Vouched, Vouchers};
+use oleaph_bft::{
+    Certified, Division, IngressId, Keys, Lookup, Signatures, Succession, Time, Vouched, Vouchers,
+};
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Outcome, Unreadable, Version};
 
-use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, SOME, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -68,7 +70,8 @@ pub(crate) fn answer(
         | Call::Certified(_)
         | Call::Vouchers
         | Call::Listed(_)
-        | Call::Successions(_) => None,
+        | Call::Successions(_)
+        | Call::Divided => None,
     }
 }
 
@@ -114,6 +117,27 @@ pub(crate) fn successions(bytes: &[u8]) -> Option<Vec<Succession>> {
         .collect::<Option<Vec<_>>>()?;
     reader.finish().ok()?;
     Some(successions)
+}
+
+/// What `bytes`, a [`Reply::Divided`], hold: a split of `shard`, with
+/// the signatures of a quorum of `vouchers`, the committee the registry
+/// records for it, in its domain; or `None`, also when the member knew of
+/// none.
+pub(crate) fn divided(
+    bytes: &[u8],
+    shard: ShardId,
+    vouchers: &Vouchers,
+) -> Option<(Division, Signatures)> {
+    let mut reader = Reader::new(bytes);
+    if reader.read::<u8>().ok()? != SOME {
+        return None;
+    }
+    let division = Division::decode(&mut reader).ok()?;
+    let signatures = Signatures::decode(&mut reader).ok()?;
+    reader.finish().ok()?;
+    let statement = division.statement(vouchers.domain());
+    let signed = signatures.verify(vouchers.committee(), &statement).is_ok();
+    (division.shard() == shard && signed).then_some((division, signatures))
 }
 
 /// What a client keeps to believe proofs: whom each shard's proofs are

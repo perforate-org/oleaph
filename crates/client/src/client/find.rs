@@ -274,7 +274,8 @@ mod tests {
                 | Call::Vouchers
                 | Call::Txn(_)
                 | Call::Grounded(..)
-                | Call::Listed(_) => Reply::Uncertified,
+                | Call::Listed(_)
+                | Call::Divided => Reply::Uncertified,
             })
         }
     }

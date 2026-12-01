@@ -189,6 +189,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     drop(endorse::divide(&store, &committees, &quic, *shard).await);
                     // A registry records the changes it misses on the next round.
                     drop(chores::record::record(&store, &committees, &quic, *shard).await);
+                    // And the splits its shards' committees endorsed.
+                    drop(chores::record::divide(&store, &committees, &quic, *shard).await);
                 }
                 continue;
             }
