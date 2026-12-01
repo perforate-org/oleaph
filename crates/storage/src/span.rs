@@ -6,6 +6,10 @@ use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
 
 /// Names a namespace: a key space of its own, split into shards of its
 /// own, whose consensus is chosen when it is made. The same key in two
@@ -40,8 +44,27 @@ impl fmt::Display for NamespaceId {
 const END_UNBOUNDED: u8 = 0;
 const END_BEFORE: u8 = 1;
 
+verus! {
+
+/// Whether `a` comes before `b` in the order of keys, in proofs: byte by
+/// byte, and a key before every longer key it starts.
+pub open spec fn precedes(a: Seq<u8>, b: Seq<u8>) -> bool
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        b.len() > 0
+    } else if b.len() == 0 {
+        false
+    } else if a[0] != b[0] {
+        a[0] < b[0]
+    } else {
+        precedes(a.drop_first(), b.drop_first())
+    }
+}
+
 /// Where a [`Span`] ends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[verifier::external_derive]
 #[non_exhaustive]
 pub enum End {
     /// Just before this key, which is not in the span.
@@ -51,14 +74,49 @@ pub enum End {
 }
 
 impl End {
-    /// Whether `key` comes before the end.
-    #[must_use]
-    pub fn is_after(&self, key: &[u8]) -> bool {
+    /// Whether `key` comes before the end, in proofs.
+    pub open spec fn spec_is_after(&self, key: Seq<u8>) -> bool {
         match self {
-            Self::Before(end) => key < end.as_slice(),
+            Self::Before(end) => precedes(key, end@),
             Self::Unbounded => true,
         }
     }
+
+    /// Whether `key` comes before the end.
+    #[must_use]
+    pub fn is_after(&self, key: &[u8]) -> (after: bool)
+        ensures
+            after == self.spec_is_after(key@),
+    {
+        match self {
+            Self::Before(end) => before(key, end.as_slice()),
+            Self::Unbounded => true,
+        }
+    }
+
+    /// A copy of the end.
+    fn copied(&self) -> (copy: Self)
+        ensures
+            forall|key: Seq<u8>| copy.spec_is_after(key) == self.spec_is_after(key),
+    {
+        match self {
+            Self::Before(end) => Self::Before(copy(end.as_slice())),
+            Self::Unbounded => Self::Unbounded,
+        }
+    }
+}
+
+/// Whether `key` is between `start` and `end`, in proofs.
+pub open spec fn between(start: Bound<&[u8]>, end: Bound<&[u8]>, key: Seq<u8>) -> bool {
+    (match start {
+        Bound::Unbounded => true,
+        Bound::Included(from) => !precedes(key, from@),
+        Bound::Excluded(from) => precedes(from@, key),
+    }) && (match end {
+        Bound::Unbounded => true,
+        Bound::Included(to) => !precedes(to@, key),
+        Bound::Excluded(to) => precedes(key, to@),
+    })
 }
 
 /// A non-empty half-open range of keys, `[start, end)`: every key from
@@ -74,7 +132,12 @@ impl End {
 /// assert_eq!(left.end(), &End::Before(b"f".to_vec()));
 /// assert_eq!(right.start(), b"f");
 /// ```
+///
+/// Verus proves, for every key, that a span is never empty, that a split
+/// partitions it, and that the ranges it holds have no key outside it
+/// (`verus/README.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[verifier::external_derive]
 pub struct Span {
     start: Vec<u8>,
     end: End,
@@ -82,22 +145,53 @@ pub struct Span {
 
 impl Span {
     /// Every key.
-    pub const FULL: Self = Self {
+    pub exec const FULL: Self = Self {
         start: Vec::new(),
         end: End::Unbounded,
     };
 
+    /// The first key, in proofs.
+    pub closed spec fn first(&self) -> Seq<u8> {
+        self.start@
+    }
+
+    /// Whether `key` is in the span, in proofs.
+    pub closed spec fn has(&self, key: Seq<u8>) -> bool {
+        !precedes(key, self.start@) && self.end.spec_is_after(key)
+    }
+
+    /// Its start is before its end: it is not empty.
+    #[verifier::type_invariant]
+    spec fn inhabited(&self) -> bool {
+        self.end.spec_is_after(self.start@)
+    }
+
     /// The keys from `start` up to `end`, or `None` when there are none.
     #[must_use]
+    #[verifier::external_body]
     pub fn new(start: impl Into<Vec<u8>>, end: End) -> Option<Self> {
-        let start = start.into();
-        end.is_after(&start).then_some(Self { start, end })
+        Self::of(start.into(), end)
+    }
+
+    /// The keys from `start` up to `end`, or `None` when there are none.
+    #[expect(clippy::if_then_some_else_none, reason = "Verus has no specification of `bool::then`")]
+    fn of(start: Vec<u8>, end: End) -> (span: Option<Self>)
+        ensures
+            span is Some <==> end.spec_is_after(start@),
+            span matches Some(span) ==> forall|key: Seq<u8>|
+                #[trigger] span.has(key) <==> !precedes(key, start@) && end.spec_is_after(key),
+    {
+        if end.is_after(start.as_slice()) {
+            Some(Self { start, end })
+        } else {
+            None
+        }
     }
 
     /// The first key.
     #[must_use]
-    pub fn start(&self) -> &[u8] {
-        &self.start
+    pub const fn start(&self) -> &[u8] {
+        self.start.as_slice()
     }
 
     /// Where it ends.
@@ -108,31 +202,47 @@ impl Span {
 
     /// Whether `key` is in the span.
     #[must_use]
-    pub fn contains(&self, key: &[u8]) -> bool {
-        key >= self.start.as_slice() && self.end.is_after(key)
+    pub fn contains(&self, key: &[u8]) -> (inside: bool)
+        ensures
+            inside == self.has(key@),
+    {
+        !before(key, self.start.as_slice()) && self.end.is_after(key)
     }
 
     /// Whether every key between `start` and `end` is in the span.
     #[must_use]
-    pub fn holds(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+    #[expect(clippy::len_zero, reason = "Verus has no specification of `is_empty` on slices")]
+    pub fn holds(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> (held: bool)
+        ensures
+            held ==> forall|key: Seq<u8>| between(start, end, key) ==> #[trigger] self.has(key),
+    {
         let from = self.start.as_slice();
         let starts_inside = match start {
-            Bound::Unbounded => from.is_empty(),
-            Bound::Included(key) => key >= from,
-            Bound::Excluded(key) => key >= from || is_successor(from, key),
+            Bound::Unbounded => from.len() == 0,
+            Bound::Included(key) => !before(key, from),
+            Bound::Excluded(key) => !before(key, from) || is_successor(from, key),
         };
         let ends_inside = match (end, &self.end) {
             (_, End::Unbounded) => true,
             (Bound::Unbounded, End::Before(_)) => false,
-            (Bound::Included(key), End::Before(limit)) => key < limit.as_slice(),
-            (Bound::Excluded(key), End::Before(limit)) => key <= limit.as_slice(),
+            (Bound::Included(key), End::Before(limit)) => before(key, limit.as_slice()),
+            (Bound::Excluded(key), End::Before(limit)) => !before(limit.as_slice(), key),
         };
-        starts_inside && ends_inside
+        let held = starts_inside && ends_inside;
+        proof {
+            if held {
+                assert forall|key: Seq<u8>| between(start, end, key) implies #[trigger] self.has(key) by {
+                    held_keys_are_inside(self.start@, &self.end, start, end, key);
+                }
+            }
+        }
+        held
     }
 
     /// The keys between `start` and `end` that are in the span, as bounds
     /// that [`Span::holds`].
     #[must_use]
+    #[verifier::external]
     pub fn clip<'a>(
         &'a self,
         start: Bound<&'a [u8]>,
@@ -155,20 +265,45 @@ impl Span {
     }
 
     /// The two spans either side of `at`, which must be in the span and
-    /// after its start, so that neither is empty.
+    /// after its start, so that neither is empty. Every key of the span is
+    /// in exactly one of them, the left one before `at`.
     #[must_use]
-    pub fn split_at(&self, at: &[u8]) -> Option<(Self, Self)> {
-        (self.contains(at) && at > self.start.as_slice()).then(|| {
+    #[expect(clippy::if_then_some_else_none, reason = "Verus has no specification of `bool::then`")]
+    pub fn split_at(&self, at: &[u8]) -> (halves: Option<(Self, Self)>)
+        ensures
+            halves is Some <==> self.has(at@) && precedes(self.first(), at@),
+            halves matches Some((left, right)) ==> forall|key: Seq<u8>|
+                (#[trigger] self.has(key) <==> left.has(key) || right.has(key))
+                    && !(left.has(key) && right.has(key))
+                    && (left.has(key) <==> self.has(key) && precedes(key, at@)),
+    {
+        proof { use_type_invariant(self); }
+        if self.contains(at) && before(self.start.as_slice(), at) {
             let left = Self {
-                start: self.start.clone(),
-                end: End::Before(at.to_vec()),
+                start: copy(self.start.as_slice()),
+                end: End::Before(copy(at)),
             };
             let right = Self {
-                start: at.to_vec(),
-                end: self.end.clone(),
+                start: copy(at),
+                end: self.end.copied(),
             };
-            (left, right)
-        })
+            proof {
+                assert forall|key: Seq<u8>| (#[trigger] self.has(key) <==> left.has(key) || right.has(key))
+                    && !(left.has(key) && right.has(key))
+                    && (left.has(key) <==> self.has(key) && precedes(key, at@)) by {
+                    order_is_total(key, at@);
+                    order_is_strict(key, at@);
+                    order_is_transitive(self.start@, at@, key);
+                    order_is_transitive(key, at@, self.start@);
+                    if let End::Before(end) = &self.end {
+                        order_is_transitive(key, at@, end@);
+                    }
+                }
+            }
+            Some((left, right))
+        } else {
+            None
+        }
     }
 
     /// Writes the span as `start | 0` when it is unbounded, or
@@ -177,6 +312,7 @@ impl Span {
     /// # Errors
     ///
     /// When `out` fails or a key is too long for its prefix.
+    #[verifier::external]
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         put_bytes(out, &self.start)?;
         match &self.end {
@@ -195,6 +331,7 @@ impl Span {
     /// [`DecodeError::Truncated`] when the input ends early,
     /// [`DecodeError::Tag`] for an unknown end, and
     /// [`DecodeError::Invalid`] when the span is empty.
+    #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let start = reader.bytes()?.to_vec();
         let end = match reader.read::<u8>()? {
@@ -206,6 +343,149 @@ impl Span {
     }
 }
 
+/// Whether `a` comes before `b` in the order of keys. Trusted: it is the
+/// order of byte slices, which Verus has no specification of.
+#[verifier::external_body]
+fn before(a: &[u8], b: &[u8]) -> (earlier: bool)
+    ensures
+        earlier == precedes(a@, b@),
+{
+    a < b
+}
+
+/// A copy of `key`. Trusted: Verus has no specification of `to_vec`.
+#[verifier::external_body]
+fn copy(key: &[u8]) -> (copy: Vec<u8>)
+    ensures
+        copy@ == key@,
+{
+    key.to_vec()
+}
+
+/// Whether `key` is the first key after `before`: `before` and a zero.
+/// Trusted: Verus has no specification of `split_last`.
+#[verifier::external_body]
+fn is_successor(key: &[u8], before: &[u8]) -> (next: bool)
+    ensures
+        next == (key@ == before@.push(0)),
+{
+    key.split_last() == Some((&0, before))
+}
+
+/// No key comes before itself, and of two keys one comes first unless
+/// they are the same.
+proof fn order_is_total(a: Seq<u8>, b: Seq<u8>)
+    ensures
+        a == b || precedes(a, b) || precedes(b, a),
+        !precedes(a, a),
+    decreases a.len(),
+{
+    if a.len() > 0 && b.len() > 0 && a[0] == b[0] {
+        order_is_total(a.drop_first(), b.drop_first());
+        if a.drop_first() == b.drop_first() {
+            assert(a == seq![a[0]] + a.drop_first());
+            assert(b == seq![b[0]] + b.drop_first());
+        }
+    }
+    if a.len() > 0 {
+        order_is_total(a.drop_first(), a.drop_first());
+    }
+}
+
+/// Two keys never come before each other.
+proof fn order_is_strict(a: Seq<u8>, b: Seq<u8>)
+    ensures
+        !(precedes(a, b) && precedes(b, a)),
+    decreases a.len(),
+{
+    if a.len() > 0 && b.len() > 0 && a[0] == b[0] {
+        order_is_strict(a.drop_first(), b.drop_first());
+    }
+}
+
+/// The order of keys is transitive.
+proof fn order_is_transitive(a: Seq<u8>, b: Seq<u8>, c: Seq<u8>)
+    ensures
+        precedes(a, b) && precedes(b, c) ==> precedes(a, c),
+        !precedes(b, a) && !precedes(c, b) ==> !precedes(c, a),
+    decreases a.len() + b.len() + c.len(),
+{
+    if a.len() > 0 && b.len() > 0 && c.len() > 0 {
+        order_is_transitive(a.drop_first(), b.drop_first(), c.drop_first());
+    }
+    order_is_total(a, b);
+    order_is_total(b, c);
+    order_is_total(a, c);
+}
+
+/// No key comes between `before` and `before` followed by a zero.
+proof fn nothing_comes_between(before: Seq<u8>, key: Seq<u8>)
+    ensures
+        precedes(before, key) ==> !precedes(key, before.push(0)),
+    decreases before.len(),
+{
+    reveal_with_fuel(precedes, 2);
+    let next = before.push(0);
+    if before.len() == 0 {
+        if key.len() > 0 {
+            assert(next.len() == 1 && next[0] == 0);
+            assert(next.drop_first().len() == 0);
+        }
+    } else if key.len() > 0 {
+        assert(next[0] == before[0]);
+        assert(next.drop_first() =~= before.drop_first().push(0));
+        if before[0] == key[0] {
+            nothing_comes_between(before.drop_first(), key.drop_first());
+        }
+    }
+}
+
+/// What [`Span::holds`] checks keeps every key between the bounds inside.
+proof fn held_keys_are_inside(from: Seq<u8>, end: &End, start: Bound<&[u8]>, to: Bound<&[u8]>, key: Seq<u8>)
+    requires
+        match start {
+            Bound::Unbounded => from.len() == 0,
+            Bound::Included(first) => !precedes(first@, from),
+            Bound::Excluded(first) => !precedes(first@, from) || from == first@.push(0),
+        },
+        match (to, end) {
+            (_, End::Unbounded) => true,
+            (Bound::Unbounded, End::Before(_)) => false,
+            (Bound::Included(last), End::Before(limit)) => precedes(last@, limit@),
+            (Bound::Excluded(last), End::Before(limit)) => !precedes(limit@, last@),
+        },
+        between(start, to, key),
+    ensures
+        !precedes(key, from) && end.spec_is_after(key),
+{
+    match start {
+        Bound::Unbounded => {}
+        Bound::Included(first) => order_is_transitive(from, first@, key),
+        Bound::Excluded(first) => {
+            order_is_total(first@, key);
+            order_is_strict(first@, key);
+            order_is_transitive(from, first@, key);
+            nothing_comes_between(first@, key);
+            order_is_total(key, from);
+        }
+    }
+    if let End::Before(limit) = end {
+        match to {
+            Bound::Included(last) => {
+                order_is_transitive(key, last@, limit@);
+                order_is_total(key, last@);
+            }
+            Bound::Excluded(last) => {
+                order_is_transitive(key, last@, limit@);
+                order_is_total(last@, limit@);
+            }
+            Bound::Unbounded => {}
+        }
+    }
+}
+
+} // verus!
+
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[{}, ", self.start.escape_ascii())?;
@@ -214,11 +494,6 @@ impl fmt::Display for Span {
             End::Unbounded => f.write_str("..)"),
         }
     }
-}
-
-/// Whether `key` is the first key after `before`: `before` and a zero.
-fn is_successor(key: &[u8], before: &[u8]) -> bool {
-    key.split_last() == Some((&0, before))
 }
 
 #[cfg(test)]

@@ -758,7 +758,7 @@ fn held<T>(
 }
 
 /// The keys of `span` as range bounds.
-fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
+const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
     let end = match span.end() {
         End::Before(end) => Bound::Excluded(end.as_slice()),
         End::Unbounded | _ => Bound::Unbounded,
