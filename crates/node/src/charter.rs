@@ -57,7 +57,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Change, Committee, Config, Core, Domain, Epoch, Journal, Ledger, Setting, Terms, Unfit, Writers,
+    Change, Committee, Config, Core, Domain, Epoch, Journal, Ledger, Setting, Terms, Unfit,
+    Vouchers, Writers,
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
@@ -595,6 +596,41 @@ impl Kin {
             .vouchers()
             .cloned()
             .ok_or(NodeError::Unlisted(shard))?;
+        self.run(Ledger::born(parted), &vouchers, dir, peers)
+    }
+
+    /// Starts the node's replica of `shard`, which a split made while
+    /// the node took the state of the shard it split from past the split,
+    /// blank, with `vouchers` its first committee, whose members are at
+    /// `peers`, and its journal in `dir`.
+    ///
+    /// It takes the state at a checkpoint that committee certified. A
+    /// replica that ran before goes on from what its journal holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Seat::start`].
+    pub fn adopt(
+        &self,
+        shard: ShardId,
+        vouchers: &Vouchers,
+        dir: &Path,
+        peers: BTreeMap<NodeId, Peer>,
+    ) -> Result<Arc<BftReplica>, NodeError> {
+        self.run(Ledger::awaiting(shard), vouchers, dir, peers)
+    }
+
+    /// Starts the node's replica of the shard of `ledger`, from it, as its
+    /// journal in `dir` goes on, deciding with the committee of
+    /// `vouchers`, whose members are at `peers`.
+    fn run(
+        &self,
+        ledger: Ledger,
+        vouchers: &Vouchers,
+        dir: &Path,
+        peers: BTreeMap<NodeId, Peer>,
+    ) -> Result<Arc<BftReplica>, NodeError> {
+        let shard = ledger.shard().id();
         let committee = vouchers.committee().clone();
         let config = Config::new(
             self.node,
@@ -603,7 +639,7 @@ impl Kin {
             vouchers.domain(),
         );
         let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
-        let ledger = Ledger::born(parted)
+        let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
             .listed(Arc::new(Listings::new()))
