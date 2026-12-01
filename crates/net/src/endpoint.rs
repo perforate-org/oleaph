@@ -14,7 +14,7 @@ use oleaph_shard::ShardId;
 use quinn::crypto::rustls::QuicServerConfig;
 
 #[cfg(feature = "bft")]
-use crate::bft::{BftReplica, Committees};
+use crate::bft::Replicas;
 use crate::connection::{Channel, MAX_MESSAGE, Quic};
 use crate::roster::{Caller, Members, Roster};
 use crate::tls::{Identity, presented_key};
@@ -52,7 +52,7 @@ pub struct Endpoint {
     clients: Vec<VerifyingKey>,
     transport: Arc<quinn::TransportConfig>,
     #[cfg(feature = "bft")]
-    committees: Committees,
+    committees: Replicas,
 }
 
 impl Endpoint {
@@ -81,7 +81,7 @@ impl Endpoint {
             clients: Vec::new(),
             transport: Arc::new(transport),
             #[cfg(feature = "bft")]
-            committees: Committees::default(),
+            committees: Replicas::default(),
         })
     }
 
@@ -93,12 +93,12 @@ impl Endpoint {
     }
 
     /// Serves the BFT `replicas` too, by shard, and trusts the members of
-    /// their committees with their messages.
+    /// their committees with their messages, as `replicas` grows.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn with_bft(self, replicas: BTreeMap<ShardId, Arc<BftReplica>>) -> Self {
+    pub fn with_bft(self, replicas: Replicas) -> Self {
         Self {
-            committees: Committees::new(replicas),
+            committees: replicas,
             ..self
         }
     }
@@ -183,7 +183,7 @@ struct Serving {
     inbox: Inbox,
     quic: Quic,
     #[cfg(feature = "bft")]
-    committees: Committees,
+    committees: Replicas,
 }
 
 /// Accepts connections until the endpoint closes.

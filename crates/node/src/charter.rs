@@ -61,10 +61,12 @@ use oleaph_bft::{
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
+use oleaph_crypto::{
+    KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
+};
 use oleaph_meta::global::{Listings, Registry};
 use oleaph_meta::{Chartered, NamespaceName};
-use oleaph_net::{BftReplica, Quic, Wiring};
+use oleaph_net::{BftReplica, Birth, Births, Quic, Wiring};
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
@@ -496,14 +498,21 @@ pub struct Seat<'secret> {
 
 impl Seat<'_> {
     /// Starts the node's replica of the shard, with its journal in `dir`,
-    /// reaching the others through `quic`. A replica that ran before goes
-    /// on from what its journal holds.
+    /// reaching the others through `quic`, and handing on to `births` the
+    /// shards its splits make. A replica that ran before goes on from
+    /// what its journal holds. Returns the replica, and what a replica of
+    /// a shard its splits make starts like.
     ///
     /// # Errors
     ///
     /// When the journal cannot be opened, or the state it kept does not
     /// decode, or there is no Tokio runtime.
-    pub fn start(self, dir: &Path, quic: Quic) -> Result<Arc<BftReplica>, NodeError> {
+    pub fn start(
+        self,
+        dir: &Path,
+        quic: Quic,
+        births: Births,
+    ) -> Result<(Arc<BftReplica>, Kin), NodeError> {
         let Charter {
             shard,
             keeps,
@@ -518,6 +527,15 @@ impl Seat<'_> {
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
         let domain = Domain::of(shard, &committee);
         let key = self.secret.signing_key(KeyPurpose::Consensus);
+        let kin = Kin {
+            node: self.node,
+            consensus: key.clone(),
+            caller: self.secret.signing_key(KeyPurpose::Caller),
+            writers: writers.clone(),
+            trust: trust.clone(),
+            quic: quic.clone(),
+            births: births.clone(),
+        };
         let config = Config::new(self.node, key, committee, domain);
         let ledger = Ledger::new(state)
             .on(Terms::first().with(Setting::Prove))
@@ -527,10 +545,76 @@ impl Seat<'_> {
             Keeps::Data => ledger.listed(Arc::new(Listings::new())),
             Keeps::Registry => ledger.ruled(Arc::new(Registry::new(shard, &first))),
         }
-        .replay(&recovered, config.vouchers())?;
+        .replay_parting(&recovered, config.vouchers(), |parted| {
+            // A node that stops listening starts no replica of it.
+            drop(births.send(Birth::new(shard, parted)));
+        })?;
         let core = Core::recover(config, recovered);
-        let caller = self.secret.signing_key(KeyPurpose::Caller);
-        Ok(Wiring::new(quic, shard, caller)?.start(core, journal, ledger, peers))
+        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?;
+        Ok((wiring.start(core, journal, ledger, peers), kin))
+    }
+}
+
+/// How a node starts its replicas of the shards a chartered shard's
+/// splits make.
+///
+/// Each runs under the node's own keys, lets the same writers write,
+/// trusts the same keys and follows the registry, reaches its committee
+/// through the same transport, and hands on the shards its own splits
+/// make in the same way.
+#[derive(Debug, Clone)]
+pub struct Kin {
+    node: NodeId,
+    consensus: SigningKey,
+    caller: SigningKey,
+    writers: Writers,
+    trust: Trust,
+    quic: Quic,
+    births: Births,
+}
+
+impl Kin {
+    /// Starts the node's replica of the shard `birth` names, with its
+    /// journal in `dir`, reaching the members of its first committee at
+    /// `peers`. A replica that ran before goes on from what its journal
+    /// holds.
+    ///
+    /// # Errors
+    ///
+    /// When the registry listed no committee of the shard, or as
+    /// [`Seat::start`].
+    pub fn start(
+        &self,
+        birth: &Birth,
+        dir: &Path,
+        peers: BTreeMap<NodeId, Peer>,
+    ) -> Result<Arc<BftReplica>, NodeError> {
+        let parted = birth.parted().clone();
+        let shard = parted.shard();
+        let vouchers = parted
+            .vouchers()
+            .cloned()
+            .ok_or(NodeError::Unlisted(shard))?;
+        let committee = vouchers.committee().clone();
+        let config = Config::new(
+            self.node,
+            self.consensus.clone(),
+            committee,
+            vouchers.domain(),
+        );
+        let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
+        let ledger = Ledger::born(parted)
+            .writers(self.writers.clone())
+            .trust(self.trust.clone())
+            .listed(Arc::new(Listings::new()))
+            .replay_parting(&recovered, config.vouchers(), |parted| {
+                // A node that stops listening starts no replica of it.
+                drop(self.births.send(Birth::new(shard, parted)));
+            })?;
+        let core = Core::recover(config, recovered);
+        let (quic, births) = (self.quic.clone(), self.births.clone());
+        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?;
+        Ok(wiring.start(core, journal, ledger, peers))
     }
 }
 

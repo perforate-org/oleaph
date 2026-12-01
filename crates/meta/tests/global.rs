@@ -27,8 +27,8 @@ use oleaph_meta::global::{
     RequirementsCertificate, Share, Shortfall, Side, Standby, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
-use oleaph_storage::{KvState, Outcome, Version};
 use proptest::prelude::*;
 
 /// The key of `node`, seeded by its id.
@@ -1928,7 +1928,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     );
     assert_eq!(
         follower.apply(&block, &self::meta()),
-        vec![Settled::Listed(version)]
+        vec![Settled::Listed(version, Vec::new())]
     );
     assert_eq!(
         follower.terms().to_string(),
@@ -1948,4 +1948,53 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         ),
         "another shard's listing, of the same version"
     );
+}
+
+#[test]
+fn a_shard_that_follows_the_registry_splits_as_it_records() {
+    let (mut meta, domain) = ledger_to_split();
+    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    let version = meta.version();
+    assert_eq!(
+        meta.make(&splitting(7, 0, "m", domain, &[11, 12, 13])),
+        meta.applied(version + 1)
+    );
+    let mut kv = KvState::default();
+    let _put = kv.apply(
+        Version::new(1),
+        Command::Kv(WriteBatch::new().put("z", "2")),
+    );
+    let terms = Terms::first()
+        .with(Setting::Peer(ShardId::META, self::meta()))
+        .with(Setting::Follow(ShardId::META));
+    let mut follower = Ledger::new(ShardState::new(Shard::whole(namespace, shard), kv))
+        .on(terms)
+        .listed(Arc::new(Listings::new()));
+    let block = Block::new(
+        View::new(1),
+        Justify::Genesis,
+        Time::ZERO,
+        vec![listed(&meta, 7).order().unwrap().encode()],
+    );
+    let recorded = Registry::version(meta.ledger.kv()).unwrap();
+    let settled = follower.apply(&block, &self::meta());
+    let [Settled::Listed(taken, parted)] = settled.as_slice() else {
+        panic!("not listed: {settled:?}");
+    };
+    let [right] = parted.as_slice() else {
+        panic!("one new shard: {parted:?}");
+    };
+    assert_eq!(*taken, recorded);
+    let span = |id| Registry::span(meta.ledger.kv(), id).unwrap();
+    assert_eq!(Some(follower.shard()), span(shard).as_ref(), "as recorded");
+    assert_eq!(follower.kv().get(b"z"), None, "handed on");
+    let vouchers = meta.standing(10).unwrap().vouchers().clone();
+    assert_eq!(
+        right.vouchers(),
+        Some(&vouchers),
+        "as the registry lists it"
+    );
+    let right = Ledger::born(right.clone());
+    assert_eq!(Some(right.shard()), span(ShardId::new(10)).as_ref());
+    assert_eq!(right.kv().get(b"z"), Some(b"2".as_slice()), "with its keys");
 }

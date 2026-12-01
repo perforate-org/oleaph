@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, Split};
 use oleaph_storage::{NamespaceId, Span};
 
 use super::certified::{Certified, Keys, Unproved};
@@ -63,6 +63,7 @@ pub struct Listing {
     version: u64,
     peers: Peers,
     mixed: BTreeSet<NamespaceId>,
+    splits: Vec<Split>,
 }
 
 impl Listing {
@@ -76,13 +77,42 @@ impl Listing {
             version,
             peers,
             mixed,
+            splits: Vec::new(),
         }
+    }
+
+    /// The same listing, which also records `split` of the shard's span,
+    /// after the splits it records already: the shard splits so, if its
+    /// span is in the split's epoch by then.
+    #[must_use]
+    pub fn splitting(mut self, split: Split) -> Self {
+        self.splits.push(split);
+        self
     }
 
     /// The registry's version it is of.
     #[must_use]
     pub const fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Has `terms` follow it, once `split` made each split of the shard's
+    /// span it records, earliest first, and returns the registry's
+    /// version; the terms stay as they were if a split cannot be made.
+    pub(crate) fn follow(
+        self,
+        terms: &mut Terms,
+        mut split: impl FnMut(&Split) -> Result<(), Unlisted>,
+    ) -> Result<u64, Unlisted> {
+        let Self {
+            version,
+            peers,
+            mixed,
+            splits,
+        } = self;
+        splits.iter().try_for_each(&mut split)?;
+        terms.follow(version, peers, mixed);
+        Ok(version)
     }
 }
 
@@ -104,23 +134,6 @@ pub(crate) fn check(
         return Err(Unlisted::Stale(held));
     }
     Ok(listing)
-}
-
-/// Takes what `listed` proves the registry `terms` follow lists for
-/// `here`, as `directory` reads it, and returns the registry's version.
-pub(crate) fn take(
-    terms: &mut Terms,
-    here: ShardId,
-    listed: &Listed,
-    directory: &dyn Directory,
-) -> Result<u64, Unlisted> {
-    let Listing {
-        version,
-        peers,
-        mixed,
-    } = check(terms, here, listed, directory)?;
-    terms.follow(version, peers, mixed);
-    Ok(version)
 }
 
 /// Proofs of a registry's keys, one for each span its [`Directory`]
@@ -256,6 +269,10 @@ pub enum Unlisted {
     /// A version of the registry no later than the one the terms follow.
     #[error("the shard follows version {0} of the registry already")]
     Stale(u64),
+    /// A split the registry records, which the shard cannot make while a
+    /// transaction across shards is prepared in it.
+    #[error("the shard holds a prepared transaction, and cannot split yet")]
+    Locked,
 }
 
 /// What a shard reads the registry it follows by, if anything.
@@ -299,14 +316,18 @@ mod tests {
     use std::sync::Arc;
 
     use oleaph_consensus::NodeId;
-    use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
-    use oleaph_storage::{Command, End, KvState, NamespaceId, Span, WriteBatch};
+    use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
+    use oleaph_storage::{
+        Command, Deadline, Draft, End, KvState, NamespaceId, Prepare, Primary, Span, TxnId,
+        Version, WriteBatch,
+    };
 
     use super::{Directory, Listed, Listing, Unlisted};
     use crate::attest::{Attestation, StateCertificate};
     use crate::block::{Block, Order};
     use crate::committee::Domain;
     use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
+    use crate::replica::Parted;
     use crate::replica::certified::Certified;
     use crate::replica::rules::Disallowed;
     use crate::replica::terms::{Peers, Setting, Terms};
@@ -315,8 +336,9 @@ mod tests {
     use crate::vote::Justify;
 
     /// A registry whose keys under `dir/` list, at a version as many as
-    /// they are, the namespaces `dir/mix/<n>` name and, with `dir/peer`,
-    /// shard 2 as a peer.
+    /// they are, the namespaces `dir/mix/<n>` name, with `dir/peer`,
+    /// shard 2 as a peer, and the splits `dir/split/<e>/<at>` name: of
+    /// the span in epoch `e`, at `at`, to shard `8 + e`.
     #[derive(Debug)]
     struct Toy;
 
@@ -331,14 +353,26 @@ mod tests {
             entries: &[(Vec<u8>, Vec<u8>)],
         ) -> Result<Listing, Disallowed> {
             let peer = |(key, _): &&(Vec<u8>, Vec<u8>)| key.as_slice() == b"dir/peer";
+            let split = |(key, _): &&(Vec<u8>, Vec<u8>)| key.starts_with(b"dir/split/");
             let peers = if entries.iter().any(|entry| peer(&entry)) {
                 Peers::none().with(ShardId::new(2), vouchers())
             } else {
                 Peers::none()
             };
+            let splits = entries.iter().filter(split).map(|(key, _)| {
+                let rest = key.strip_prefix(b"dir/split/").unwrap();
+                let rest = std::str::from_utf8(rest).unwrap();
+                let (epoch, at) = rest.split_once('/').unwrap();
+                let epoch: u64 = epoch.parse().unwrap();
+                Split::new(
+                    at,
+                    ShardId::new(epoch.checked_add(8).unwrap()),
+                    Epoch::new(epoch),
+                )
+            });
             let mixed = entries
                 .iter()
-                .filter(|entry| !peer(entry))
+                .filter(|entry| !peer(entry) && !split(entry))
                 .map(|(key, _)| {
                     key.strip_prefix(b"dir/mix/")
                         .and_then(|n| std::str::from_utf8(n).ok())
@@ -348,7 +382,7 @@ mod tests {
                 })
                 .collect::<Result<BTreeSet<_>, _>>()?;
             let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
-            Ok(Listing::new(version, peers, mixed))
+            Ok(splits.fold(Listing::new(version, peers, mixed), Listing::splitting))
         }
     }
 
@@ -422,7 +456,7 @@ mod tests {
         let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
         assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 0)));
         let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
-        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
             "0: on word, peer s1, mix ns3, follow s1 at 1",
@@ -434,11 +468,113 @@ mod tests {
             "once"
         );
         let later = listed(&registry(&["dir/mix/4", "dir/mix/5"]), [3, 4], DOMAIN);
-        assert_eq!(take(&mut ledger, &later), Settled::Listed(2));
+        assert_eq!(take(&mut ledger, &later), Settled::Listed(2, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
             "0: on word, peer s1, mix ns4, mix ns5, follow s1 at 2",
             "in place of the last"
+        );
+    }
+
+    /// Shard 7 holding the keys `keys`, its span in `epoch`.
+    fn holding(keys: &[&str], epoch: u64) -> Ledger {
+        let shard = Shard::new(
+            NamespaceId::DEFAULT,
+            ShardId::new(7),
+            Span::new("", End::Unbounded).unwrap(),
+            Epoch::new(epoch),
+        );
+        let mut kv = KvState::default();
+        let batch = keys
+            .iter()
+            .fold(WriteBatch::new(), |batch, key| batch.put(*key, *key));
+        let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
+        Ledger::new(ShardState::new(shard, kv))
+            .on(believing().with(Setting::Follow(ShardId::new(1))))
+            .listed(Arc::new(Toy))
+    }
+
+    /// The keys `ledger` holds, and its shard.
+    fn told(ledger: &Ledger) -> (Vec<&[u8]>, String) {
+        let keys = ledger.kv().all_versions().map(|(key, _)| key).collect();
+        (keys, ledger.shard().to_string())
+    }
+
+    #[test]
+    fn a_follower_splits_its_span_as_the_registry_records() {
+        let mut ledger = holding(&["a", "g", "m", "z"], 0);
+        let twice = registry(&["dir/split/0/m", "dir/split/1/g"]);
+        let Settled::Listed(2, parted) = take(&mut ledger, &listed(&twice, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
+        assert_eq!(
+            told(&ledger),
+            (vec![b"a".as_slice()], ledger.shard().to_string()),
+            "the keys before both splits stay"
+        );
+        assert_eq!(ledger.shard().span().end(), &End::Before(b"g".to_vec()));
+        assert_eq!(ledger.shard().epoch(), Epoch::new(2), "split twice");
+        assert_eq!(ledger.attested(), ledger.afresh(), "the tree follows");
+        for each in &parted {
+            let mut bytes = Vec::new();
+            each.encode(&mut bytes).unwrap();
+            assert_eq!(Parted::decode(&bytes), Ok(each.clone()), "round trip");
+        }
+        assert_eq!(
+            parted.iter().map(Parted::shard).collect::<Vec<_>>(),
+            [ShardId::new(8), ShardId::new(9)]
+        );
+        let parted: Vec<_> = parted.into_iter().map(Ledger::born).collect();
+        let told: Vec<_> = parted.iter().map(told).collect();
+        assert_eq!(
+            told,
+            [
+                (
+                    vec![b"m".as_slice(), b"z"],
+                    "s8 [m, ..) at e1 in ns0".to_owned()
+                ),
+                (vec![b"g".as_slice()], "s9 [g, m) at e2 in ns0".to_owned()),
+            ],
+            "each new shard's keys, earliest first"
+        );
+        let later = registry(&["dir/split/0/m", "dir/split/1/g", "dir/split/2/c"]);
+        let Settled::Listed(3, again) = take(&mut ledger, &listed(&later, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
+        assert_eq!(
+            again.iter().map(Parted::shard).collect::<Vec<_>>(),
+            [ShardId::new(10)],
+            "only the split of the span in its epoch now"
+        );
+        assert_eq!(ledger.shard().epoch(), Epoch::new(3));
+    }
+
+    #[test]
+    fn a_follower_holding_a_prepared_transaction_splits_later() {
+        let mut kv = KvState::default();
+        let mut draft = Draft::new(kv.version());
+        draft.put("z", "v");
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, "z"),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let _outcome = kv.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
+        let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
+        let mut ledger = Ledger::new(ShardState::new(shard.clone(), kv))
+            .on(believing().with(Setting::Follow(ShardId::new(1))))
+            .listed(Arc::new(Toy));
+        let once = registry(&["dir/split/0/m"]);
+        assert_eq!(
+            take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+            Settled::Unlisted(Unlisted::Locked)
+        );
+        assert_eq!(ledger.shard(), &shard, "unsplit");
+        assert_eq!(
+            ledger.terms().following(),
+            Some((ShardId::new(1), 0)),
+            "nor followed, to take again once decided"
         );
     }
 
@@ -452,7 +588,7 @@ mod tests {
             Some((ShardId::new(1), 0)),
             "unchanged by a look"
         );
-        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.listing(&first),
             Err(Unlisted::Stale(1)),
@@ -536,7 +672,7 @@ mod tests {
                 &mut ledger,
                 &listed(&registry(&["dir/peer"]), [1, 2], DOMAIN)
             ),
-            Settled::Listed(1),
+            Settled::Listed(1, Vec::new()),
         );
         assert_eq!(
             ledger.terms().to_string(),

@@ -45,7 +45,7 @@ use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
-pub use self::ledger::{Admit, Ledger, Settled, Writers};
+pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
@@ -88,6 +88,13 @@ pub trait Host: Send + Sync {
     /// The key the node signs the ingress it proposes with, as a caller
     /// that the shard's writers may name.
     fn caller(&self) -> &SigningKey;
+
+    /// Learns of `parted`, a shard a split of this one made as a decided
+    /// block took a listing, for the node to start a replica of, if it
+    /// sits in its committee. Every member learns of the same at the same
+    /// block; a replica that replays its journal does not tell again (see
+    /// [`Ledger::replay_parting`]).
+    fn part(&self, parted: &Parted);
 
     /// The time on the node's clock, by which the replica dates the
     /// blocks it proposes and judges the ones it votes for.
@@ -439,6 +446,9 @@ impl<H: Host> Act for Acting<'_, H> {
         let vouchers = self.inner.core.vouchers();
         let outcomes = self.inner.ledger.apply(block, &vouchers);
         for (command, settled) in block.commands().iter().zip(outcomes) {
+            for each in settled.parted() {
+                self.host.part(each);
+            }
             let settled = self.inner.verdict(command, settled);
             self.inner.tell(command, &settled);
         }
@@ -768,7 +778,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Amended(_)
-            | Settled::Listed(_)
+            | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the endorsement settled as {other:?}").into(),
             )),
@@ -801,7 +811,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Amended(_)
-            | Settled::Listed(_)
+            | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
@@ -882,7 +892,7 @@ impl<H: Host> Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
-            | Settled::Listed(_)
+            | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the amendment settled as {other:?}").into(),
             )),
@@ -902,7 +912,7 @@ impl<H: Host> Replica<H> {
             .order()
             .map_err(|error| Error::Failed(error.to_string().into()))?;
         match self.submit(order).await? {
-            Settled::Listed(version) => Ok(version),
+            Settled::Listed(version, _) => Ok(version),
             Settled::Unlisted(unlisted) => Err(Error::Failed(unlisted.to_string().into())),
             other @ (Settled::Applied(_)
             | Settled::Garbled
@@ -1067,7 +1077,7 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Amended(_)
-            | Settled::Listed(_)
+            | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
