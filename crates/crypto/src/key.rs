@@ -547,6 +547,29 @@ mod tests {
         );
     }
 
+    /// Where `value` lands in a hash table.
+    fn hashed(value: &impl std::hash::Hash) -> u64 {
+        use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+        BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+    }
+
+    #[test]
+    fn ecdsa_keys_hash_as_their_encoding() {
+        for algorithm in [Algorithm::EcdsaP256, Algorithm::EcdsaSecp256k1] {
+            let public = |seed| SigningKey::from_seed(algorithm, [seed; 32]).verifying_key();
+            assert_eq!(
+                hashed(&public(1)),
+                hashed(&public(1)),
+                "{algorithm:?}: same"
+            );
+            assert_ne!(
+                hashed(&public(1)),
+                hashed(&public(2)),
+                "{algorithm:?}: others"
+            );
+        }
+    }
+
     #[test]
     fn a_signature_reads_back_from_its_text() {
         let signature = key(1).sign(b"message");
