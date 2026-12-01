@@ -13,7 +13,7 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a chartered shard, a changed committee, a
-  # mix, a region's word, and followers of each version.
+  # mix, a region's word, a node's address, and followers of each version.
   step "scenarios of n4f1"
   quint test "${backend[@]}" --main n4f1 "$spec"
 
@@ -27,6 +27,8 @@ if runs run; then
     "an epoch skipped|s/c.epoch == r.epochs.get\(c.shard\) \+ 1/c.epoch > r.epochs.get(c.shard)/"
     "a region without its operator|s/\n        and signers.contains\(l.operator\)//"
     "a region played again|s/l.serial > r.regions.get\(l.operator\)/l.serial >= r.regions.get(l.operator)/"
+    "an address without its operator|s/\n        and signers.contains\(Owner.get\(l.node\)\)//"
+    "an address played again|s/l.serial > r.listens.get\(l.node\)/l.serial >= r.listens.get(l.node)/"
     "a charter short of the requirements|s/and fit\(c.members\) and meets\(r.requirements, c.members\)\n        and quorumOf\(r.committees.get\(0\)/and fit(c.members)\n        and quorumOf(r.committees.get(0)/"
     "a change short of the requirements|s/and c.epoch <= MaxEpoch and fit\(c.members\) and meets\(r.requirements, c.members\)/and c.epoch <= MaxEpoch and fit(c.members)/"
     "requirements without s0|s/q.serial > r.requirements.serial\n        and quorumOf\(r.committees.get\(0\), signers\)/q.serial > r.requirements.serial/"

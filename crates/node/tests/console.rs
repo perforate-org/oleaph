@@ -702,10 +702,11 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     );
 }
 
-/// Has the registry's committee, the node `console` runs alone, set
-/// what members must meet through the registration `file`, once, and
-/// finds no member to replace.
-fn require(console: &mut Console, file: &str) {
+/// Has the registry's committee, the node `console` runs alone and whose
+/// keys `dir` keeps, set what members must meet through the registration
+/// `file`, once, and find no member to replace; and has the node's
+/// operator say where it listens, with the transport key `transport`.
+fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     let requirements = "registry 90\nrequirements 1 16 32 1000 any faults 50 8 3\n";
     std::fs::write(file, requirements).unwrap();
     let vouch = console.ask(&format!("vouch {file}"), 1);
@@ -727,6 +728,28 @@ fn require(console: &mut Console, file: &str) {
         console.ask("replacements 91", 1),
         "error: no replica of s91 here",
         "no registry here"
+    );
+    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
+    std::fs::write(
+        file,
+        format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {stranger}\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: this node signs none of it",
+        "another operator's word"
+    );
+    let caller = caller_of(dir, "--caller");
+    let listen = format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {caller}\n");
+    std::fs::write(file, &listen).unwrap();
+    let signature = console.ask(&format!("vouch {file}"), 1);
+    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    std::fs::write(file, format!("{listen}{signature}\n")).unwrap();
+    let said = console.ask(&format!("register {file}"), 1);
+    assert!(
+        said.starts_with("ok: the registry is at version "),
+        "{said}"
     );
 }
 
@@ -973,7 +996,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
     find_logs(&mut console, dir.path(), file, &transport, registry);
-    require(&mut console, file);
+    require(&mut console, dir.path(), file, &transport);
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),

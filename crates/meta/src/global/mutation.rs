@@ -8,6 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
 use super::enrolment::{NodeCertificate, OperatorCertificate};
+use super::listening::ListeningCertificate;
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::RegionCertificate;
 use super::requirement::RequirementsCertificate;
@@ -31,6 +32,8 @@ const LEAVE_TAG: u8 = 5;
 const LOCATE_TAG: u8 = 6;
 /// The tag of the requirements the meta shard's committee sets.
 const REQUIRE_TAG: u8 = 7;
+/// The tag of where a node listens, as its operator says.
+const LISTEN_TAG: u8 = 8;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -224,6 +227,8 @@ pub enum Mutation {
     /// Sets what the registry requires of a committee's members, with
     /// the consent of a quorum of the meta shard's committee of today.
     Require(RequirementsCertificate),
+    /// Records where a node listens, as its operator says.
+    Listen(ListeningCertificate),
 }
 
 impl Mutation {
@@ -268,6 +273,10 @@ impl Mutation {
                 out.push(REQUIRE_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Listen(certificate) => {
+                out.push(LISTEN_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -292,6 +301,7 @@ impl Mutation {
             LEAVE_TAG => Self::Leave(LeaveCertificate::decode(&mut reader)?),
             LOCATE_TAG => Self::Locate(RegionCertificate::decode(&mut reader)?),
             REQUIRE_TAG => Self::Require(RequirementsCertificate::decode(&mut reader)?),
+            LISTEN_TAG => Self::Listen(ListeningCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

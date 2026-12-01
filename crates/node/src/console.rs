@@ -535,7 +535,8 @@ fn turns(committees: &Committees) -> String {
 
 /// For each member of each of `committees` to replace, by what the
 /// registry that `registry` keeps requires, how it lapsed and the standby
-/// node to seat in its place, such as `s40 4 stopped: replace with 5`.
+/// node to seat in its place, such as
+/// `s40 4 stopped: replace with 5@127.0.0.1:7005`.
 async fn replacements(committees: &Committees, registry: ShardId) -> String {
     let Some(keeper) = committees.get(&registry) else {
         return format!("error: no replica of {registry} here");
@@ -577,7 +578,13 @@ fn replacing(
         for member in members {
             let with = Registry::replacement(kv, committee, *member)?.map_or_else(
                 || "no standby node fits".to_owned(),
-                |node| format!("replace with {}", node.get()),
+                |listening| {
+                    format!(
+                        "replace with {}@{}",
+                        listening.node().get(),
+                        listening.peer().addr()
+                    )
+                },
             );
             lines.push(format!("{} {how}: {with}", member.get()));
         }

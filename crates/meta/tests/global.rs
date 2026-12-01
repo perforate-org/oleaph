@@ -21,9 +21,10 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
     Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Finding, Found,
-    Holder, Lapses, Leave, LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node,
-    NodeCertificate, OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry,
-    Requirements, RequirementsCertificate, Share, Shortfall, Side, Standing, Step,
+    Holder, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate, Listings,
+    MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Place, Refusal,
+    Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share, Shortfall,
+    Side, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -243,6 +244,15 @@ fn recording_as(node: u64, operator: &SigningKey, declared: Declaration) -> Muta
     );
     let signature = operator.sign(&recorded.statement(meta().domain()));
     Mutation::Node(NodeCertificate::new(recorded, signature))
+}
+
+/// Where node `node` listens, as its operator's `serial`th word, signed
+/// by `signer`.
+fn listening_at(node: u64, serial: u64, signer: &SigningKey) -> Mutation {
+    let peer = change(0, &[node]).peers().values().next().unwrap().clone();
+    let listening = Listening::new(NodeId::new(node), serial, peer);
+    let signature = signer.sign(&listening.statement(meta().domain()));
+    Mutation::Listen(ListeningCertificate::new(listening, signature))
 }
 
 /// Namespace `id`, named `name`.
@@ -609,8 +619,8 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![8]),
-        refused(&Refusal::Garbled(DecodeError::Tag(8)))
+        meta.submit(vec![9]),
+        refused(&Refusal::Garbled(DecodeError::Tag(9)))
     );
     assert_eq!(
         meta.submit(Vec::new()),
@@ -651,6 +661,7 @@ fn mutations_round_trip() {
         leaving(7, meta().domain(), 3, &[11, 12, 13], &key(201)),
         locating(&key(201), 1, &[41, 42, 43], &key(201)),
         requiring(1, 8, [Share::Faults, Share::Any], &[1, 2, 3]),
+        listening_at(41, 3, &key(201)),
         requiring(2, 8, [Share::Any, Share::Most(NonZeroU16::MIN)], &[1, 2, 3]),
     ] {
         let bytes = mutation.encode().unwrap();
@@ -944,38 +955,106 @@ fn a_standby_node_that_fits_replaces_a_member() {
             &committee(&[11, 12, 13, 14]),
             NodeId::new(leaving),
         )
+        .map(|found| found.map(|listening| listening.node().get()))
     };
     assert_eq!(
         replacement(&meta, 12),
-        Ok(Some(NodeId::new(5))),
-        "the least that sits nowhere"
+        Ok(None),
+        "no standby node said where it listens"
     );
+    let mut version = 1;
+    for (node, replaced, why) in [
+        (6, 6, "the only one that said"),
+        (5, 5, "the least that sits nowhere"),
+        (11, 5, "a member is no standby"),
+    ] {
+        version += 1;
+        assert_eq!(
+            meta.make(&listening_at(node, 1, &operator(node))),
+            meta.applied(version)
+        );
+        assert_eq!(replacement(&meta, 12), Ok(Some(replaced)), "{why}");
+    }
     assert_eq!(replacement(&meta, 5), Ok(None), "not a member");
     // Three of a data center at most: every standby node stands in
     // tokyo/tokyo-1 with three of the members.
     let three = Share::Most(NonZeroU16::new(3).unwrap());
     assert_eq!(
         meta.make(&requiring(1, 8, [Share::Any, three], &[1, 2, 3])),
-        meta.applied(2)
+        meta.applied(version + 1)
     );
     assert_eq!(replacement(&meta, 12), Ok(None), "none fits");
     let osaka = Declaration::new(place("osaka", "osaka-1"), Capacity::new(8, 32, 1000));
     for mutation in [
         admission(&operator(41), &[1, 2, 3]),
         recording_as(41, &operator(41), osaka),
+        listening_at(41, 1, &operator(41)),
     ] {
         let _settled = meta.make(&mutation);
     }
-    assert_eq!(
-        replacement(&meta, 12),
-        Ok(Some(NodeId::new(41))),
-        "one apart"
-    );
+    assert_eq!(replacement(&meta, 12), Ok(Some(41)), "one apart");
     assert_eq!(
         Registry::replacement(meta.ledger.kv(), &committee(&[1, 2, 3, 4]), NodeId::new(1)),
         Ok(None),
         "the meta shard's first committee, whose nodes no operator records"
     );
+}
+
+#[test]
+fn an_operator_says_where_its_node_listens() {
+    let mut meta = Meta::new();
+    let (alice, stranger) = (operator(5), key(201));
+    assert_eq!(
+        meta.make(&listening_at(41, 1, &alice)),
+        refused(&Refusal::Unrecorded(NodeId::new(41))),
+        "no such node"
+    );
+    assert_eq!(
+        meta.make(&listening_at(5, 1, &stranger)),
+        refused(&Refusal::Unvouched(Principal::of(&alice.verifying_key()))),
+        "another's signature"
+    );
+    assert_eq!(
+        Registry::listening(meta.ledger.kv(), NodeId::new(5)),
+        Ok(None)
+    );
+    assert_eq!(meta.make(&listening_at(5, 2, &alice)), meta.applied(1));
+    let held = Registry::listening(meta.ledger.kv(), NodeId::new(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (held.node(), held.serial(), held.peer()),
+        (
+            NodeId::new(5),
+            2,
+            change(0, &[5]).peers().values().next().unwrap()
+        ),
+        "recorded"
+    );
+    for serial in [1, 2] {
+        assert_eq!(
+            meta.make(&listening_at(5, serial, &alice)),
+            refused(&Refusal::Outdated { held: 2 }),
+            "serial {serial} is not past 2"
+        );
+    }
+    assert_eq!(meta.make(&listening_at(5, 3, &alice)), meta.applied(2));
+    assert_eq!(
+        meta.make(&listening_at(6, 1, &operator(6))),
+        meta.applied(3),
+        "each node its own"
+    );
+    let (domain, elsewhere) = (self::meta().domain(), domain_of(40, &[11, 12, 13, 14]));
+    let said = held.statement(domain);
+    let moved = change(0, &[6]).peers().values().next().unwrap().clone();
+    for other in [
+        Listening::new(NodeId::new(6), 2, held.peer().clone()),
+        Listening::new(NodeId::new(5), 3, held.peer().clone()),
+        Listening::new(NodeId::new(5), 2, moved),
+    ] {
+        assert_ne!(said, other.statement(domain), "another word");
+    }
+    assert_ne!(said, held.statement(elsewhere), "another domain");
 }
 
 #[test]

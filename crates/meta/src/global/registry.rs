@@ -18,6 +18,7 @@
 //! registry/leave/<shard><namespace> a shard's leave to take its word
 //! registry/region/<principal> where an operator's region meta listens
 //! registry/requirements        what members must meet, once set
+//! registry/listen/<node>       where a node listens
 //! ```
 //!
 //! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
@@ -39,6 +40,7 @@ use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
+use super::listening::{Listening, ListeningCertificate};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::{Region, RegionCertificate};
@@ -63,6 +65,8 @@ const LEAVES: &[u8] = b"registry/leave/";
 const NAMES: &[u8] = b"registry/name/";
 /// Where the region meta of each operator is kept.
 const REGIONS: &[u8] = b"registry/region/";
+/// Where each node listens, as its operator says.
+const LISTENINGS: &[u8] = b"registry/listen/";
 /// The key of what the registry requires of members, once set.
 const REQUIREMENTS: &[u8] = b"registry/requirements";
 
@@ -84,6 +88,11 @@ fn operator_key(operator: Principal) -> Vec<u8> {
 /// The key of `operator`'s region meta.
 pub(super) fn region_key(operator: Principal) -> Vec<u8> {
     [REGIONS, operator.as_bytes()].concat()
+}
+
+/// The key of node `node`.
+fn listening_key(node: NodeId) -> Vec<u8> {
+    [LISTENINGS, &node.get().to_be_bytes()].concat()
 }
 
 /// The key of node `node`.
@@ -277,6 +286,9 @@ pub enum Refusal {
     /// A committee that falls short of what the registry requires.
     #[error("the committee falls short: {0}")]
     Unfit(Shortfall),
+    /// A node no operator vouched for.
+    #[error("node {0} is not recorded")]
+    Unrecorded(NodeId),
     /// A namespace held before: a namespace is its holder's for good.
     #[error("namespace {0} is held already")]
     Claimed(NamespaceId),
@@ -504,14 +516,16 @@ impl Registry {
             Mutation::Leave(certificate) => self.leave(kv, certificate),
             Mutation::Locate(certificate) => self.locate(kv, certificate),
             Mutation::Require(certificate) => self.require(kv, certificate),
+            Mutation::Listen(certificate) => self.listen(kv, certificate),
         }
     }
 
     /// The node to seat in `leaving`'s place in `committee`, a shard's
-    /// committee of today, if any fits: a standby node, one recorded that
-    /// sits neither in `committee` nor in any committee the registry in
-    /// `kv` records, of the least id with which the committee fits what
-    /// the registry requires, as a change would have to.
+    /// committee of today, and where it listens, if any fits: a standby
+    /// node, one recorded that sits neither in `committee` nor in any
+    /// committee the registry in `kv` records and whose operator said
+    /// where it listens, of the least id with which the committee fits
+    /// what the registry requires, as a change would have to.
     ///
     /// # Errors
     ///
@@ -520,7 +534,7 @@ impl Registry {
         kv: &KvState,
         committee: &Committee,
         leaving: NodeId,
-    ) -> Result<Option<NodeId>, Refusal> {
+    ) -> Result<Option<Listening>, Refusal> {
         let seated: BTreeSet<NodeId> = Self::recorded_shards(kv)?
             .values()
             .flat_map(|standing| standing.vouchers().committee().members())
@@ -537,11 +551,51 @@ impl Registry {
             let Some(next) = node.replacing(committee, leaving) else {
                 continue;
             };
+            let Some(listening) = Self::listening(kv, node.id())? else {
+                continue;
+            };
             if fit(kv, &next).is_ok() {
-                return Ok(Some(node.id()));
+                return Ok(Some(listening));
             }
         }
         Ok(None)
+    }
+
+    /// Where node `node` listens, if its operator said.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn listening(kv: &KvState, node: NodeId) -> Result<Option<Listening>, Refusal> {
+        kv.get(&listening_key(node))
+            .map(|bytes| whole(bytes, Listening::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What recording where the node `certificate` names listens writes,
+    /// if the registry in `kv` allows it.
+    fn listen(
+        &self,
+        kv: &KvState,
+        certificate: &ListeningCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let (node, serial) = certificate.subject();
+        let operator = Self::node(kv, node)?
+            .ok_or(Refusal::Unrecorded(node))?
+            .operator();
+        let key = Self::operator(kv, operator)?.ok_or(Refusal::Stranger(operator))?;
+        if let Some(held) = Self::listening(kv, node)?
+            && held.serial() >= serial
+        {
+            return Err(Refusal::Outdated {
+                held: held.serial(),
+            });
+        }
+        let bytes = certificate
+            .vouched(&key, self.meta(kv)?.domain())
+            .ok_or(Refusal::Unvouched(operator))?;
+        Ok(WriteBatch::new().put(listening_key(node), bytes))
     }
 
     /// What the registry in `kv` requires of members: what the meta
