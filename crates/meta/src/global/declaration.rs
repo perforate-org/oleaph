@@ -211,3 +211,45 @@ impl fmt::Display for Declaration {
         write!(f, "{}, {}", self.place, self.capacity)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{BadLabel, Capacity, Declaration, Label, Place};
+
+    #[test]
+    fn a_declaration_reads_as_its_operator_writes_it() {
+        let place = Place::new("tokyo".parse().unwrap(), "tokyo-1".parse().unwrap());
+        let capacity = Capacity::new(8, 32, 1000);
+        assert_eq!(
+            (capacity.cores(), capacity.memory(), capacity.bandwidth()),
+            (8, 32, 1000)
+        );
+        let declared = Declaration::new(place.clone(), capacity);
+        assert_eq!((declared.place(), declared.capacity()), (&place, capacity));
+        assert_eq!(
+            (place.region().as_str(), place.datacenter().to_string()),
+            ("tokyo", "tokyo-1".to_owned())
+        );
+        assert_eq!(
+            declared.to_string(),
+            "tokyo/tokyo-1, 8 cores, 32 GiB, 1000 Mbit/s"
+        );
+        for text in ["", "Tokyo", "tokyo-", "1tokyo"] {
+            assert_eq!(text.parse::<Label>(), Err(BadLabel), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_capacity_meets_the_least_in_each_part() {
+        let least = Capacity::new(8, 32, 1000);
+        assert!(least.meets(least), "as much");
+        for short in [
+            Capacity::new(7, 32, 1000),
+            Capacity::new(8, 31, 1000),
+            Capacity::new(8, 32, 999),
+        ] {
+            assert!(!short.meets(least), "{short}");
+            assert!(least.meets(short), "more than {short}");
+        }
+    }
+}

@@ -840,6 +840,11 @@ fn the_meta_shard_s_committee_sets_what_members_require() {
         "recorded"
     );
     assert_eq!(set.lapses(), Lapses::default(), "its lapses");
+    let (domain, elsewhere) = (self::meta().domain(), domain_of(40, &[11, 12, 13, 14]));
+    let required = set.statement(domain);
+    let later = Requirements::new(3, set.least(), set.region(), set.datacenter(), set.lapses());
+    assert_ne!(required, later.statement(domain), "another set");
+    assert_ne!(required, set.statement(elsewhere), "another domain");
     for serial in [1, 2] {
         assert_eq!(
             meta.make(&requiring(serial, 16, faults, &[1, 2, 3])),

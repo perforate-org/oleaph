@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU16;
+use std::str::FromStr;
 
 use oleaph_bft::{Committee, Domain, OWN_TURNS, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
@@ -73,6 +74,25 @@ impl Share {
                 .map(Self::Most)
                 .ok_or(DecodeError::Invalid),
             tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}
+
+/// Text that is not a [`Share`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("a share is `any`, `faults`, or a count from 1")]
+pub struct BadShare;
+
+impl FromStr for Share {
+    type Err = BadShare;
+
+    /// Reads what [`Share`]'s `Display` writes.
+    fn from_str(text: &str) -> Result<Self, BadShare> {
+        match text {
+            "any" => Ok(Self::Any),
+            "faults" => Ok(Self::Faults),
+            _ => text.parse().map(Self::Most).map_err(|_| BadShare),
         }
     }
 }
@@ -377,7 +397,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, SigningKey};
 
-    use super::{Lapses, Requirements, Share, Shortfall};
+    use super::{BadShare, Lapses, Requirements, Share, Shortfall};
     use crate::global::{Capacity, Declaration, Place};
 
     /// Node `id`, declared in `datacenter` of `region` with `cores`
@@ -551,6 +571,12 @@ mod tests {
             [Share::Any, Share::Faults, most].map(|share| share.to_string()),
             ["any", "faults", "2"].map(str::to_owned)
         );
+        for share in [Share::Any, Share::Faults, most] {
+            assert_eq!(share.to_string().parse(), Ok(share));
+        }
+        for text in ["", "0", "-1", "Any", "65536"] {
+            assert_eq!(text.parse::<Share>(), Err(BadShare), "{text:?}");
+        }
     }
 }
 
