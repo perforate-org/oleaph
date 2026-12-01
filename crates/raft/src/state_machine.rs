@@ -263,6 +263,7 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
         stored.dir.store(&snapshot).map_err(Error::into_io)?;
         self.machine.lock().install(&held, state);
         stored.current = Some((held, snapshot));
+        drop(stored);
         Ok(())
     }
 
@@ -273,5 +274,56 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
             .current
             .clone()
             .map(|(meta, snapshot)| Snapshot { meta, snapshot }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::ShardState;
+
+    use super::Stored;
+    use crate::snapshot::{SnapshotBytes, SnapshotDir};
+    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta};
+
+    fn meta(index: u64) -> SnapshotMeta {
+        let leader = LeaderId {
+            term: 1,
+            node_id: NodeId::new(1),
+        };
+        SnapshotMeta {
+            last_log_id: Some(LogId::new(leader, index)),
+            ..SnapshotMeta::default()
+        }
+    }
+
+    fn bytes(meta: &SnapshotMeta) -> SnapshotBytes {
+        SnapshotBytes::encode(meta, &ShardState::default()).unwrap()
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_one() {
+        let home = tempfile::tempdir().unwrap();
+        let mut stored = Stored {
+            dir: SnapshotDir::open(home.path()).unwrap(),
+            current: None,
+        };
+        let (old, new) = (meta(3), meta(7));
+        stored.keep(&new, &bytes(&new)).unwrap();
+        stored.keep(&old, &bytes(&old)).unwrap();
+        assert_eq!(stored.dir.load().unwrap(), Some(bytes(&new)), "on disk");
+        assert_eq!(
+            stored.current.as_ref().map(|(held, _)| held),
+            Some(&new),
+            "held"
+        );
+        let newer = meta(9);
+        stored.keep(&newer, &bytes(&newer)).unwrap();
+        assert_eq!(stored.dir.load().unwrap(), Some(bytes(&newer)), "newer");
+        stored.keep(&newer, &bytes(&meta(9))).unwrap();
+        assert_eq!(
+            stored.current.as_ref().map(|(held, _)| held),
+            Some(&newer),
+            "as new"
+        );
     }
 }

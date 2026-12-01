@@ -42,6 +42,10 @@ pub type Snapshot = openraft::Snapshot<LeaderId, Membership, SnapshotBytes>;
 /// snapshot while Raft sends the same one, and a shard's snapshot is as
 /// large as the shard.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the encoded Vec is taken as it is; Arc<[u8]> would copy a shard-sized buffer"
+)]
 pub struct SnapshotBytes(Arc<Vec<u8>>);
 
 impl SnapshotBytes {
