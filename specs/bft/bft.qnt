@@ -23,7 +23,12 @@
 /// - The model runs one epoch. A block in `Changes` holds a committee
 ///   change the committee admits (`Core::change_in`): deciding it ends the
 ///   epoch, and the replica decides nothing after it and votes and
-///   proposes no more. What follows, the next committee in its own domain,
+///   proposes no more. A change that members endorse through the blocks
+///   (`Order::Endorse`, gathered in `core::annals`) is no other: once a
+///   quorum's endorsements are decided, each replica holds the change with
+///   their signatures as a command, and a block that holds it is in
+///   `Changes` like any other. Which blocks hold one is up to the leaders,
+///   so the model leaves the gathering out. What follows, the next committee in its own domain,
 ///   starts afresh, so it is this epoch again with other members.
 /// - Time is counted in steps of the drift (`core::DRIFT`). Each correct
 ///   replica's clock runs on its own (`Core::tick`), never back, a crash

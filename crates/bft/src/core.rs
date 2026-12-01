@@ -13,6 +13,7 @@ use oleaph_crypto::{Signature, SigningKey};
 use crate::block::{Block, Order, Proposal, prune};
 use oleaph_crypto::merkle::Digest;
 
+pub use self::annals::Annals;
 pub use self::schedule::{LAG, OWN_TURNS, Schedule, TURNS, Track};
 pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
@@ -171,8 +172,9 @@ pub struct Core {
     /// Those it showed how its epochs succeeded, since its view began or
     /// its timer last fired: once in that time each.
     handed: BTreeSet<NodeId>,
-    /// Who leads each view, as the decided blocks record.
-    schedule: Schedule,
+    /// What the decided blocks record: who leads each view, and the
+    /// endorsements of a change.
+    annals: Annals,
     /// The latest time its node's clock told it.
     now: Time,
     /// Blocks the event in hand taught it, to write down.
@@ -206,7 +208,7 @@ impl Core {
     #[must_use]
     pub fn recover(config: Config, recovered: Recovered) -> Self {
         let decided: Vec<Block> = recovered.decided().into_iter().cloned().collect();
-        let schedule = recovered.schedule().clone();
+        let annals = recovered.annals().clone();
         let (safety, blocks, committed, certified, eras) = recovered.into_parts();
         let mut core = Self {
             config,
@@ -231,7 +233,7 @@ impl Core {
             attestations: Attestations::default(),
             ending: None,
             handed: BTreeSet::new(),
-            schedule: Schedule::default(),
+            annals: Annals::default(),
             now: Time::ZERO,
             learned: Vec::new(),
             effects: Effects::default(),
@@ -241,7 +243,7 @@ impl Core {
         }
         // The turns on record at the checkpoint, and those of the blocks
         // decided past it.
-        core.schedule = schedule;
+        core.annals = annals;
         for block in &decided {
             core.take_turns(block);
         }
@@ -251,6 +253,7 @@ impl Core {
             .blocks
             .get(&core.committed.0)
             .and_then(|block| core.change_in(block));
+        core.take_up();
         core
     }
 
@@ -276,13 +279,13 @@ impl Core {
     /// replica took from the others instead of deciding the blocks up to
     /// it, and returns the records the journal needs, as
     /// [`Core::compact`] does. The blocks after it it decides as usual,
-    /// drawing leaders by `schedule`, the turns on record there.
+    /// drawing leaders by `annals`, what the decided blocks record there.
     pub(crate) fn rebase(
         &mut self,
         certificate: &CheckpointCertificate,
-        schedule: Schedule,
+        annals: Annals,
     ) -> Vec<Record> {
-        self.schedule = schedule;
+        self.annals = annals;
         self.committed = cmp::max_by_key(
             self.committed,
             (certificate.block(), certificate.view()),
@@ -358,7 +361,7 @@ impl Core {
         self.shared = None;
         self.ending = None;
         self.handed.clear();
-        self.schedule = Schedule::default();
+        self.annals = Annals::default();
     }
 
     /// Follows `successions` past the epoch it decides in, as a member of
@@ -412,10 +415,10 @@ impl Core {
         &mut self,
         succession: Succession,
         certificate: &CheckpointCertificate,
-        schedule: Schedule,
+        annals: Annals,
     ) -> Vec<Record> {
         self.begin(succession);
-        self.rebase(certificate, schedule)
+        self.rebase(certificate, annals)
     }
 
     /// Shows `to`, who sent what this epoch's committee cannot have
@@ -479,9 +482,9 @@ impl Core {
         self.leader_of(self.view)
     }
 
-    /// The leader of `view`, as its schedule draws it.
+    /// The leader of `view`, as its annals draw it.
     fn leader_of(&self, view: View) -> Option<NodeId> {
-        self.schedule.leader(&self.config.committee, view)
+        self.annals.leader(&self.config.committee, view)
     }
 
     /// The last block it decided.
@@ -509,7 +512,7 @@ impl Core {
     /// in its epoch record them.
     #[must_use]
     pub fn tracks(&self) -> BTreeMap<NodeId, Track> {
-        self.schedule.tracks().clone()
+        self.annals.tracks().clone()
     }
 
     /// The change it decided, which ends its epoch, if it did.
@@ -672,7 +675,7 @@ impl Core {
         // Stopped at the end of its epoch: it takes the state there again,
         // and moves on if the committee certified it already.
         if self.ending.is_some() {
-            self.effects.end(self.committed.0, self.schedule.clone());
+            self.effects.end(self.committed.0, self.annals.clone());
             if let Some(base) = self
                 .base
                 .clone()
@@ -1037,10 +1040,24 @@ impl Core {
             self.pending
                 .retain(|command| !block.commands().contains(command));
             self.take_turns(&block);
-            self.effects.decide(block, self.schedule.clone());
+            self.effects.decide(block, self.annals.clone());
         }
         if self.ending.is_some() {
-            self.effects.end(self.committed.0, self.schedule.clone());
+            self.effects.end(self.committed.0, self.annals.clone());
+        }
+        self.take_up();
+    }
+
+    /// Holds the change a quorum of the committee endorsed in the decided
+    /// blocks, if one did and none ended the epoch yet, to offer as any
+    /// other command: every replica that decided alike holds the same
+    /// bytes, so the leader proposes it once.
+    fn take_up(&mut self) {
+        if self.ending.is_some() {
+            return;
+        }
+        if let Some(change) = self.annals.endorsed(&self.config.committee) {
+            self.hold(vec![Order::Change(change).encode()]);
         }
     }
 
@@ -1050,9 +1067,10 @@ impl Core {
     /// replicas start from the state at that block.
     fn take_turns(&mut self, block: &Block) {
         if self.change_in(block).is_some() {
-            self.schedule = Schedule::default();
+            self.annals = Annals::default();
         } else {
-            self.schedule.record(&self.config.committee, block);
+            let (committee, domain) = (&self.config.committee, self.config.domain);
+            self.annals.record(committee, domain, self.epoch(), block);
         }
     }
 
@@ -1240,6 +1258,7 @@ impl Core {
     }
 }
 
+mod annals;
 mod schedule;
 #[cfg(test)]
 mod sim;
