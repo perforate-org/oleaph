@@ -659,7 +659,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "{countersigned}"
     );
     let stranger_node = format!(
-        "registry 90\nnode 2 {consensus} {}\n",
+        "registry 90\nnode 2 {consensus} {} tokyo tokyo-1 8 32 1000\n",
         caller_of(stranger.path(), "--caller")
     );
     std::fs::write(file, &stranger_node).unwrap();
@@ -690,7 +690,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "admitted"
     );
     let caller = caller_of(dir, "--caller");
-    let node = format!("registry 90\nnode 1 {consensus} {caller}\n");
+    let node = format!("registry 90\nnode 1 {consensus} {caller} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
     assert!(signature.starts_with("signature ed25519:"), "{signature}");

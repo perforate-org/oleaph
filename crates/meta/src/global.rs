@@ -12,7 +12,8 @@
 //! and of its own first committee, which is to decide it. An operator is
 //! admitted with a quorum of the meta shard's committee and its own
 //! consent, and vouches for its nodes; a committee seats only recorded
-//! nodes, one of each operator, so that its members fail apart. An
+//! nodes, one of each operator, so that its members fail apart; the
+//! operator declares where each node stands and what it runs on. An
 //! operator claims its crash fault tolerant namespaces, and a shard takes
 //! a namespace's word with a quorum of its committee and the consent of
 //! the namespace's operator. An operator says where its region meta
@@ -27,6 +28,7 @@
 //! The protocol is specified in `specs/registry`. It is built with the
 //! `bft` feature: a Raft-only build does not depend on the BFT crate.
 
+mod declaration;
 mod enrolment;
 mod finding;
 mod mutation;
@@ -34,6 +36,7 @@ mod namespace;
 mod region;
 mod registry;
 
+pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};

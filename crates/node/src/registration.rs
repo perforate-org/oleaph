@@ -5,7 +5,8 @@
 //! ```text
 //! # a comment
 //! registry <id>
-//! shard <id> | operator <key> | node <id> <consensus key> <operator>
+//! shard <id> | operator <key>
+//!   | node <id> <consensus key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>
 //!   | namespace <id> <name> <operator> | region <operator> <serial>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
@@ -25,10 +26,12 @@
 //!   from then on. It needs a quorum of the registry's committee of
 //!   today, whose `vouch` lines sign it, and the operator's own
 //!   `signature`, which its node signs.
-//! - **A node**, `node <id> <consensus key> <operator>`: the operator, as
-//!   `oleaph key <dir> --caller` prints its principal, vouches for the
-//!   node as its own with a `signature`. A committee seats only recorded
-//!   nodes, under the keys they are recorded with, one of each operator.
+//! - **A node**, `node <id> <consensus key> <operator>` followed by
+//!   `<region> <datacenter> <cores> <memory GiB> <Mbit/s>`: the operator,
+//!   as `oleaph key <dir> --caller` prints its principal, vouches for the
+//!   node as its own with a `signature`, and declares where it stands and
+//!   what it runs on. A committee seats only recorded nodes, under the
+//!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
 //!   as its [charter](crate::charter) or a [proposal](crate::proposal)
 //!   names them. Without an `epoch` line, or with `epoch 0`, it charters
@@ -67,8 +70,9 @@ use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Signa
 use oleaph_consensus::Peer;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, MAX_ENTRIES,
-    Mutation, Named, Node, NodeCertificate, OperatorCertificate, Region, RegionCertificate,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Leave,
+    LeaveCertificate, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate,
+    Place, Region, RegionCertificate,
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
@@ -204,13 +208,25 @@ impl Draft {
                 let operator = key(text).ok_or(Problem::Unreadable)?;
                 once(&mut self.operator, operator)
             }
-            ["node", id, text, operator] => {
+            [
+                "node",
+                id,
+                text,
+                operator,
+                region,
+                datacenter,
+                cores,
+                memory,
+                bandwidth,
+            ] => {
                 let (Some(id), Some(key), Ok(operator)) =
                     (node_id(id), key(text), operator.parse::<Principal>())
                 else {
                     return Err(Problem::Unreadable);
                 };
-                once(&mut self.node, Node::new(id, key, operator))
+                let declared = declaration(region, datacenter, [cores, memory, bandwidth])
+                    .ok_or(Problem::Unreadable)?;
+                once(&mut self.node, Node::new(id, key, operator, declared))
             }
             ["namespace", id, name, operator] => {
                 let (namespace, operator) = namespace_of(id, operator)?;
@@ -552,6 +568,19 @@ fn vouch(signer: NodeId, signature: &Signature) -> String {
     format!("vouch {} {signature}", signer.get())
 }
 
+/// What an operator declares of a node: its `region` and `datacenter`,
+/// and its cores, memory in GiB and bandwidth in Mbit/s, as `numbers`.
+fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Declaration> {
+    let [cores, memory, bandwidth] = numbers;
+    let place = Place::new(region.parse().ok()?, datacenter.parse().ok()?);
+    let capacity = Capacity::new(
+        cores.parse().ok()?,
+        memory.parse().ok()?,
+        bandwidth.parse().ok()?,
+    );
+    Some(Declaration::new(place, capacity))
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_bft::Epoch;
@@ -715,6 +744,28 @@ mod tests {
     }
 
     #[test]
+    fn a_node_s_declaration_must_read() {
+        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        for undeclared in [
+            "Tokyo tokyo-1 8 32 1000",
+            "tokyo tokyo- 8 32 1000",
+            "tokyo tokyo-1 eight 32 1000",
+            "tokyo tokyo-1 8 32 -1",
+            "tokyo tokyo-1 8 32",
+        ] {
+            let text = format!("registry 90\nnode 4 {consensus} {principal} {undeclared}\n");
+            assert!(
+                matches!(
+                    Registration::parse(&text),
+                    Err(RegistrationError::Line { line: 2, .. })
+                ),
+                "{undeclared}"
+            );
+        }
+    }
+
+    #[test]
     fn a_registration_admits_an_operator_or_records_a_node() {
         let operator = secret(9).public_key(KeyPurpose::Caller);
         let principal = oleaph_crypto::Principal::of(&operator);
@@ -738,7 +789,9 @@ mod tests {
         );
 
         let consensus = secret(4).public_key(KeyPurpose::Consensus);
-        let node = format!("registry 90\nnode 4 {consensus} {principal}\nsignature {signature}\n");
+        let node = format!(
+            "registry 90\nnode 4 {consensus} {principal} tokyo tokyo-1 8 32 1000\nsignature {signature}\n"
+        );
         let Mutation::Node(certificate) = Registration::parse(&node).unwrap().mutation().unwrap()
         else {
             panic!("a node")
@@ -748,6 +801,11 @@ mod tests {
             (oleaph_raft::NodeId::new(4), principal),
             "its id and operator"
         );
+        assert_eq!(
+            certificate.node().declared().to_string(),
+            "tokyo/tokyo-1, 8 cores, 32 GiB, 1000 Mbit/s",
+            "what its operator declares"
+        );
         for (text, error) in [
             (
                 format!("{node}{}\n", signed("vouch", 1)),
@@ -755,7 +813,7 @@ mod tests {
             ),
             (format!("{node}shard 40\n"), RegistrationError::Subjects),
             (
-                format!("{admission}node 4 {consensus} {principal}\n"),
+                format!("{admission}node 4 {consensus} {principal} tokyo tokyo-1 8 32 1000\n"),
                 RegistrationError::Subjects,
             ),
             (
@@ -773,7 +831,7 @@ mod tests {
                 },
             ),
             (
-                "registry 90\nnode 4 nokey someone\n".to_owned(),
+                "registry 90\nnode 4 nokey someone tokyo tokyo-1 8 32 1000\n".to_owned(),
                 RegistrationError::Line {
                     line: 2,
                     problem: Problem::Unreadable,

@@ -51,17 +51,26 @@ impl NamespaceName {
 
     /// Checks `bytes` against the rule [`NamespaceName`] states.
     fn check(bytes: &[u8]) -> Result<(), BadName> {
-        let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-            return Err(BadName);
-        };
-        let allowed =
-            |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-        let fits = bytes.len() <= MAX_NAME
-            && first.is_ascii_lowercase()
-            && *last != b'-'
-            && bytes.iter().all(allowed);
-        if fits { Ok(()) } else { Err(BadName) }
+        if is_label(bytes) {
+            Ok(())
+        } else {
+            Err(BadName)
+        }
     }
+}
+
+/// Whether `bytes` spell a DNS label: 1 to 63 lowercase ASCII letters,
+/// digits and hyphens, starting with a letter and not ending with a
+/// hyphen. Namespace names and the places nodes stand in are labels.
+pub(crate) fn is_label(bytes: &[u8]) -> bool {
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
+    bytes.len() <= MAX_NAME
+        && first.is_ascii_lowercase()
+        && *last != b'-'
+        && bytes.iter().all(allowed)
 }
 
 impl FromStr for NamespaceName {

@@ -718,7 +718,7 @@ fn fit(kv: &KvState, committee: &Committee) -> Result<(), Refusal> {
     let mut operators = BTreeSet::new();
     for member in committee.members() {
         let node = Registry::node(kv, member)?.ok_or(Refusal::Unseated(member))?;
-        if committee.key(member) != Some(node.key()) {
+        if !node.sits_in(committee) {
             return Err(Refusal::Unseated(member));
         }
         if !operators.insert(node.operator()) {

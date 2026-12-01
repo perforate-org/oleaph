@@ -19,9 +19,9 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Finding, Found, Holder, Leave,
-    LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
-    OperatorCertificate, Refusal, Region, RegionCertificate, Registry, Side, Standing, Step,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Finding, Found,
+    Holder, Leave, LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
+    OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Side, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -214,12 +214,21 @@ fn admission(operator: &SigningKey, by_meta: &[u64]) -> Mutation {
     ))
 }
 
+/// A node in `tokyo/tokyo-1` with `cores` cores, 32 GiB and 1000 Mbit/s.
+fn declared(cores: u16) -> Declaration {
+    Declaration::new(
+        Place::new("tokyo".parse().unwrap(), "tokyo-1".parse().unwrap()),
+        Capacity::new(cores, 32, 1000),
+    )
+}
+
 /// Node `node`, which `operator` runs and vouches for.
 fn recording(node: u64, operator: &SigningKey) -> Mutation {
     let recorded = Node::new(
         NodeId::new(node),
         key(node).verifying_key(),
         Principal::of(&operator.verifying_key()),
+        declared(8),
     );
     let signature = operator.sign(&recorded.statement(meta().domain()));
     Mutation::Node(NodeCertificate::new(recorded, signature))
@@ -698,7 +707,12 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         meta.applied(1)
     );
     let forged = {
-        let node = Node::new(NodeId::new(41), key(41).verifying_key(), alice_is);
+        let node = Node::new(
+            NodeId::new(41),
+            key(41).verifying_key(),
+            alice_is,
+            declared(8),
+        );
         let signature = bob.sign(&node.statement(self::meta().domain()));
         Mutation::Node(NodeCertificate::new(node, signature))
     };
@@ -712,9 +726,26 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (recorded.id(), recorded.key(), recorded.operator()),
-        (NodeId::new(41), &key(41).verifying_key(), alice_is),
+        recorded,
+        Node::new(
+            NodeId::new(41),
+            key(41).verifying_key(),
+            alice_is,
+            declared(8)
+        ),
         "recorded"
+    );
+    assert!(
+        recorded.sits_in(
+            &Committee::new(BTreeMap::from([(NodeId::new(41), key(41).verifying_key())])).unwrap()
+        ),
+        "under its key"
+    );
+    assert!(
+        !recorded.sits_in(
+            &Committee::new(BTreeMap::from([(NodeId::new(41), key(42).verifying_key())])).unwrap()
+        ),
+        "not under another"
     );
     assert_eq!(
         meta.make(&recording(41, &key(201))),
@@ -822,10 +853,22 @@ fn what_is_signed_names_whom_it_admits_and_where() {
             NodeId::new(id),
             key(id).verifying_key(),
             Principal::of(&alice),
+            declared(8),
         )
     };
     let recording = node(41).statement(domain);
     assert_ne!(recording, node(42).statement(domain), "another node");
+    let elsewhere_declared = Node::new(
+        NodeId::new(41),
+        key(41).verifying_key(),
+        Principal::of(&alice),
+        declared(16),
+    );
+    assert_ne!(
+        recording,
+        elsewhere_declared.statement(domain),
+        "another declaration"
+    );
     assert_ne!(recording, node(41).statement(elsewhere), "another domain");
     assert_ne!(recording, admission, "an admission");
     let claim = |id: u32, name: &str| Claim::new(named(id, name), Principal::of(&alice));

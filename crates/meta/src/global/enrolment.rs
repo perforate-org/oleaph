@@ -6,10 +6,12 @@
 
 use std::io::{self, Write};
 
-use oleaph_bft::{Domain, Rejection, Signatures, Vouchers};
+use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
+
+use super::declaration::Declaration;
 
 /// What a signature on an operator's admission is over, after the domain.
 const OPERATOR: &[u8] = b"oleaph-registry operator";
@@ -96,19 +98,38 @@ impl OperatorCertificate {
     }
 }
 
-/// A node an operator runs: its id and the key it signs consensus with.
+/// A node an operator runs: its id, the key it signs consensus with, and
+/// what its operator declares of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     id: NodeId,
     key: VerifyingKey,
     operator: Principal,
+    declared: Declaration,
 }
 
 impl Node {
-    /// Node `id`, signing with `key`, run by `operator`.
+    /// Node `id`, signing with `key`, run by `operator`, which declares
+    /// `declared` of it.
     #[must_use]
-    pub const fn new(id: NodeId, key: VerifyingKey, operator: Principal) -> Self {
-        Self { id, key, operator }
+    pub const fn new(
+        id: NodeId,
+        key: VerifyingKey,
+        operator: Principal,
+        declared: Declaration,
+    ) -> Self {
+        Self {
+            id,
+            key,
+            operator,
+            declared,
+        }
+    }
+
+    /// What its operator declares of it.
+    #[must_use]
+    pub const fn declared(&self) -> &Declaration {
+        &self.declared
     }
 
     /// Its id.
@@ -117,10 +138,10 @@ impl Node {
         self.id
     }
 
-    /// The key it signs consensus with.
+    /// Whether `committee` seats it under the key it is recorded with.
     #[must_use]
-    pub const fn key(&self) -> &VerifyingKey {
-        &self.key
+    pub fn sits_in(&self, committee: &Committee) -> bool {
+        committee.key(self.id) == Some(&self.key)
     }
 
     /// Who runs it.
@@ -138,11 +159,13 @@ impl Node {
         bytes
     }
 
-    /// Writes the id, `u64`, the key, then the operator with its length.
+    /// Writes the id, `u64`, the key, the operator with its length, then
+    /// the declaration.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.id.get().to_le_bytes())?;
         self.key.encode(out)?;
-        put_bytes(out, self.operator.as_bytes())
+        put_bytes(out, self.operator.as_bytes())?;
+        self.declared.encode(out)
     }
 
     /// Reads what [`Node::encode`] wrote.
@@ -150,7 +173,8 @@ impl Node {
         let id = NodeId::new(reader.read()?);
         let key = VerifyingKey::decode(reader)?;
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
-        Ok(Self::new(id, key, operator))
+        let declared = Declaration::decode(reader)?;
+        Ok(Self::new(id, key, operator, declared))
     }
 }
 
