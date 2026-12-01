@@ -1190,6 +1190,8 @@ dependencies = [
  "proptest",
  "tempfile",
  "thiserror",
+ "verus_builtin_macros",
+ "vstd",
 ]
 
 [[package]]

@@ -63,7 +63,7 @@ rustls = { version = "0.23.46", default-features = false, features = [
 # Verus: the specs and proofs in `verus!` blocks, erased from an ordinary
 # build. Pinned to the release `verus/version` names.
 verus_builtin_macros = "=0.0.0-2026-11-22-0344"
-vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
 tokio = { version = "1.54", features = ["rt", "net", "time", "sync", "macros"] }
 
 [workspace.lints.rust]

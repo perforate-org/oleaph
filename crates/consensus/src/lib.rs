@@ -32,6 +32,3 @@ pub use error::{BoxedError, Error, Result};
 pub use node::{NodeId, Peer};
 pub use replicated::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 pub use tolerance::Tolerance;
-// Under Verus only: what other crates' proofs say `f` is.
-#[cfg(verus_keep_ghost)]
-pub use tolerance::faulty;

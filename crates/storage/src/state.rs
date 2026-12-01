@@ -17,6 +17,12 @@ use crate::span::Span;
 use crate::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::txn::{ReadOnly, ReadSet, Transaction};
 use crate::version::{Retention, Unreadable, Version};
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
+#[cfg(feature = "verify")]
+use vstd::view::View as _;
 
 pub use self::footprint::Footprint;
 use self::locks::Locks;
@@ -581,44 +587,198 @@ impl<'a> View<'a> {
     }
 }
 
+verus! {
+
 /// The versions of one key's value that are still readable, oldest
-/// first, each a value or a removal. Never empty.
+/// first, each a value or a removal, each newer than the one before.
 ///
 /// It encodes as the count of versions, `u32`, then each version, `u64`,
 /// with tag `1` and a length prefixed value, or tag `0` for a removal.
+///
+/// Verus proves the reads and forgetting for histories of every length
+/// (`verus/README.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Versions(Vec<(Version, Option<Vec<u8>>)>);
 
+/// The entries of `history` at or before version `at`, in proofs: a read
+/// at `at` sees the last of them.
+pub open spec fn seen(history: Seq<(Version, Option<Vec<u8>>)>, at: int) -> int
+    decreases history.len(),
+{
+    if history.len() == 0 || history[0].0.raw() > at {
+        0
+    } else {
+        1 + seen(history.drop_first(), at)
+    }
+}
+
 impl Versions {
+    /// The entries, in proofs.
+    pub closed spec fn entries(self) -> Seq<(Version, Option<Vec<u8>>)> {
+        self.0@
+    }
+
+    /// Each version is newer than the one before: what `decode` checks
+    /// and `write` and `forget` keep.
+    pub closed spec fn ordered(self) -> bool {
+        forall|i: int, j: int|
+            0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw()
+    }
+
+    /// The entry a read at `at` sees, in proofs: the last one written at or
+    /// before it.
+    pub closed spec fn visible(self, at: int) -> Option<(Version, Option<Vec<u8>>)> {
+        let k = seen(self.0@, at);
+        if k == 0 {
+            None
+        } else {
+            Some(self.0@[k - 1])
+        }
+    }
+
+    /// How many entries are at or before `at`: by bisection, as the
+    /// versions are ordered.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds and every step without overflow"
+    )]
+    fn written(&self, at: Version) -> (count: usize)
+        requires
+            self.ordered(),
+        ensures
+            count <= self.0.len(),
+            forall|i: int| 0 <= i < count ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
+            forall|i: int| count <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
+    {
+        let (mut low, mut high) = (0_usize, self.0.len());
+        while low < high
+            invariant
+                low <= high <= self.0.len(),
+                forall|i: int| 0 <= i < low ==> #[trigger] self.0@[i].0.raw() <= at.raw(),
+                forall|i: int| high <= i < self.0.len() ==> #[trigger] self.0@[i].0.raw() > at.raw(),
+                forall|i: int, j: int|
+                    0 <= i < j < self.0.len() ==> #[trigger] self.0[i].0.raw() < #[trigger] self.0[j].0.raw(),
+            decreases high - low,
+        {
+            let middle = low + (high - low) / 2;
+            if self.0[middle].0.get() <= at.get() {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// The entry a read at `at` sees: the last one written at or before it.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "Verus proves the index in bounds"
+    )]
+    fn entry(&self, at: Version) -> (entry: Option<&(Version, Option<Vec<u8>>)>)
+        requires
+            self.ordered(),
+        ensures
+            entry matches Some(e) ==> self.visible(at.raw()) == Some(*e),
+            entry is None ==> self.visible(at.raw()) is None,
+    {
+        let count = self.written(at);
+        proof { seen_is_counted(self.0@, at.raw(), count as int); }
+        if count == 0 {
+            None
+        } else {
+            Some(&self.0[count - 1])
+        }
+    }
+
     /// The value at version `at`: the one written last at or before it.
     #[must_use]
+    #[verifier::external_body]
     pub fn at(&self, at: Version) -> Option<&[u8]> {
-        let written = self.0.partition_point(|(version, _)| *version <= at);
-        let (_, value) = self.0.get(written.checked_sub(1)?)?;
-        value.as_deref()
+        self.entry(at).and_then(|(_, value)| value.as_deref())
     }
 
     /// The version that wrote the key last.
+    #[expect(
+        clippy::option_if_let_else,
+        reason = "Verus has no specification of `map_or`"
+    )]
     #[must_use]
-    pub fn newest(&self) -> Version {
-        self.0.last().map_or(Version::ZERO, |(version, _)| *version)
+    pub fn newest(&self) -> (newest: Version)
+        ensures
+            self.entries().len() == 0 ==> newest.raw() == 0,
+            self.entries().len() > 0 ==> newest == self.entries().last().0,
+    {
+        match self.0.last() {
+            Some(last) => last.0,
+            None => Version::new(0),
+        }
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
     /// key twice keeps the last write.
-    fn write(&mut self, version: Version, value: Option<Vec<u8>>) {
-        match self.0.last_mut() {
-            Some((last, written)) if *last == version => *written = value,
-            Some(_) | None => self.0.push((version, value)),
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "Verus proves the index in bounds"
+    )]
+    fn write(&mut self, version: Version, value: Option<Vec<u8>>)
+        requires
+            old(self).ordered(),
+            old(self).0.len() > 0 ==> old(self).0@.last().0.raw() <= version.raw(),
+        ensures
+            final(self).ordered(),
+            final(self).0.len() > 0,
+            final(self).0@.last() == (version, value),
+    {
+        let len = self.0.len();
+        if len > 0 && self.0[len - 1].0.get() == version.get() {
+            let _rewritten = self.0.pop();
         }
+        self.0.push((version, value));
     }
 
     /// Drops the versions no read at `horizon` or later can see: all but
-    /// the newest at or before it. Says whether it dropped any.
-    fn forget(&mut self, horizon: Version) -> Forgot {
-        let seen = self.0.partition_point(|(version, _)| *version <= horizon);
-        let dropped = seen.saturating_sub(1);
-        drop(self.0.drain(..dropped));
+    /// the newest at or before it. Says whether it dropped any. Every read
+    /// at `horizon` or later sees what it saw before, the version that
+    /// wrote the key last stays, and a history that was not empty stays so.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves it cannot underflow"
+    )]
+    fn forget(&mut self, horizon: Version) -> (forgot: Forgot)
+        requires
+            old(self).ordered(),
+        ensures
+            final(self).ordered(),
+            forall|at: int| at >= horizon.raw() ==> #[trigger] final(self).visible(at) == old(self).visible(at),
+            final(self).entries().len() == 0 <==> old(self).entries().len() == 0,
+            old(self).entries().len() > 0 ==> final(self).entries().last() == old(self).entries().last(),
+    {
+        let ghost before = self.0@;
+        let kept = self.written(horizon);
+        let dropped = if kept == 0 { 0 } else { kept - 1 };
+        drop_front(&mut self.0, dropped);
+        proof {
+            let after = self.0@;
+            assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) == old(self).visible(at) by {
+                seen_partitions(before, at);
+                let k = seen(before, at);
+                if k < kept {
+                    assert(before[k as int].0.raw() <= horizon.raw());
+                }
+                assert forall|i: int| 0 <= i < k - dropped implies #[trigger] after[i].0.raw() <= at by {
+                    assert(after[i] == before[i + dropped]);
+                }
+                assert forall|i: int| k - dropped <= i < after.len() implies #[trigger] after[i].0.raw() > at by {
+                    assert(after[i] == before[i + dropped]);
+                }
+                seen_is_counted(after, at, k - dropped);
+            }
+        }
         if dropped == 0 {
             Forgot::Nothing
         } else {
@@ -629,11 +789,29 @@ impl Versions {
     /// Whether every readable version sees the key removed, so the key can
     /// go. A transaction that read it at a readable version cannot
     /// conflict with the removal either: the removal is not after it.
-    fn is_gone(&self, horizon: Version) -> bool {
-        match self.0.as_slice() {
-            [(version, None)] => *version <= horizon,
-            _ => false,
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves the index in bounds"
+    )]
+    fn is_gone(&self, horizon: Version) -> (gone: bool)
+        requires
+            self.ordered(),
+        ensures
+            gone ==> forall|at: int| at >= horizon.raw() ==> #[trigger] self.visible(at) matches Some((_, None)),
+    {
+        if self.0.len() != 1 {
+            return false;
         }
+        let (version, value) = &self.0[0];
+        let gone = value.is_none() && version.get() <= horizon.get();
+        proof {
+            if gone {
+                assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) matches Some((_, None)) by {
+                    seen_is_counted(self.0@, at, 1);
+                }
+            }
+        }
+        gone
     }
 
     /// Writes the versions.
@@ -642,6 +820,7 @@ impl Versions {
     ///
     /// When `out` fails or there are too many versions, or a value is too
     /// long, for its prefix.
+    #[verifier::external]
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.0.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -665,6 +844,7 @@ impl Versions {
     ///
     /// When the input ends early, a tag is unknown, or the versions are
     /// none, out of order or newer than `newest`.
+    #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let count = reader.read::<u32>()?;
         let mut versions: Vec<(Version, Option<Vec<u8>>)> = Vec::new();
@@ -688,6 +868,84 @@ impl Versions {
     }
 }
 
+/// `seen` counts the entries at or before `at` when they come first.
+proof fn seen_is_counted(history: Seq<(Version, Option<Vec<u8>>)>, at: int, count: int)
+    requires
+        0 <= count <= history.len(),
+        forall|i: int| 0 <= i < count ==> #[trigger] history[i].0.raw() <= at,
+        forall|i: int| count <= i < history.len() ==> #[trigger] history[i].0.raw() > at,
+    ensures
+        seen(history, at) == count,
+    decreases history.len(),
+{
+    if history.len() > 0 && count > 0 {
+        let rest = history.drop_first();
+        assert forall|i: int| 0 <= i < count - 1 implies #[trigger] rest[i].0.raw() <= at by {
+            assert(rest[i] == history[i + 1]);
+        }
+        assert forall|i: int| count - 1 <= i < rest.len() implies #[trigger] rest[i].0.raw() > at by {
+            assert(rest[i] == history[i + 1]);
+        }
+        seen_is_counted(rest, at, count - 1);
+    }
+}
+
+/// In an ordered history, the entries `seen` counts come first.
+proof fn seen_partitions(history: Seq<(Version, Option<Vec<u8>>)>, at: int)
+    requires
+        forall|i: int, j: int|
+            0 <= i < j < history.len() ==> #[trigger] history[i].0.raw() < #[trigger] history[j].0.raw(),
+    ensures
+        0 <= seen(history, at) <= history.len(),
+        forall|i: int| 0 <= i < seen(history, at) ==> #[trigger] history[i].0.raw() <= at,
+        forall|i: int| seen(history, at) <= i < history.len() ==> #[trigger] history[i].0.raw() > at,
+    decreases history.len(),
+{
+    if history.len() > 0 && history[0].0.raw() <= at {
+        let rest = history.drop_first();
+        assert forall|i: int, j: int| 0 <= i < j < rest.len() implies #[trigger] rest[i].0.raw() < #[trigger] rest[j].0.raw() by {
+            assert(rest[i] == history[i + 1] && rest[j] == history[j + 1]);
+        }
+        seen_partitions(rest, at);
+        assert forall|i: int| 0 <= i < seen(history, at) implies #[trigger] history[i].0.raw() <= at by {
+            if i > 0 {
+                assert(history[i] == rest[i - 1]);
+            }
+        }
+        assert forall|i: int| seen(history, at) <= i < history.len() implies #[trigger] history[i].0.raw() > at by {
+            assert(history[i] == rest[i - 1]);
+        }
+    } else if history.len() > 0 {
+        assert forall|i: int| 0 <= i < history.len() implies #[trigger] history[i].0.raw() > at by {
+            if i > 0 {
+                assert(history[0].0.raw() < history[i].0.raw());
+            }
+        }
+    }
+}
+
+/// Drops the first `count` entries of `entries`, keeping the rest in
+/// order. Trusted: it is `Vec::drain`, which Verus has no specification
+/// of.
+#[verifier::external_body]
+fn drop_front<T>(entries: &mut Vec<T>, count: usize)
+    requires
+        count <= old(entries).len(),
+    ensures
+        final(entries)@ == old(entries)@.subrange(count as int, old(entries).len() as int),
+{
+    drop(entries.drain(..count));
+}
+
+/// Whether forgetting dropped any version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Forgot {
+    Nothing,
+    Some,
+}
+
+} // verus!
+
 /// Forgets what `history` holds behind `horizon`, telling `noted` of
 /// `key` if that changes it, and says whether the key stays.
 fn keeps(
@@ -702,13 +960,6 @@ fn keeps(
         noted(key);
     }
     kept
-}
-
-/// Whether forgetting dropped any version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Forgot {
-    Nothing,
-    Some,
 }
 
 /// A [`KvState`] and the last log record applied to it.
@@ -756,39 +1007,3 @@ fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(kani)]
-mod proofs {
-    use super::Versions;
-    use crate::version::Version;
-
-    /// Forgetting what the horizon cannot see changes no read at or after
-    /// the horizon, nor the version that wrote the key last; and a key is
-    /// gone only when such a read finds it removed. Two versions are
-    /// enough to drop one; values are empty, so only their presence
-    /// matters.
-    #[kani::proof]
-    #[kani::unwind(3)]
-    fn forgetting_keeps_every_readable_version() {
-        let (older, newer): (u8, u8) = kani::any();
-        kani::assume(older < newer);
-        let (older_removed, newer_removed): (bool, bool) = kani::any();
-        let value = |removed: bool| if removed { None } else { Some(Vec::new()) };
-        let mut history = Versions(vec![
-            (Version::new(u64::from(older)), value(older_removed)),
-            (Version::new(u64::from(newer)), value(newer_removed)),
-        ]);
-        let horizon = Version::new(u64::from(kani::any::<u8>()));
-        let at = Version::new(u64::from(kani::any::<u8>()));
-        kani::assume(at >= horizon);
-        let read = history.at(at).is_some();
-        let newest = history.newest();
-        let _forgot = history.forget(horizon);
-        assert_eq!(history.at(at).is_some(), read, "same read");
-        assert_eq!(history.newest(), newest, "same last write");
-        assert!(!history.0.is_empty(), "never empty");
-        if history.is_gone(horizon) {
-            assert!(!read, "gone only when removed");
-        }
-    }
-}
