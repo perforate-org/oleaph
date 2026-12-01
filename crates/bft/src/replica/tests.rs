@@ -530,6 +530,12 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
         Interval::DEFAULT,
     );
     assert_eq!(follower.run(follower.replica(1).list(&listed)).unwrap(), 1);
+    let recorded = follower.replica(2).splits(&listed).unwrap();
+    assert_eq!(
+        recorded.iter().map(Split::right).collect::<Vec<_>>(),
+        [ShardId::new(8)],
+        "the split the registry records"
+    );
     follower.until(|cluster| {
         cluster
             .replicas
@@ -1019,4 +1025,83 @@ fn a_member_that_missed_the_first_checkpoint_of_an_epoch_takes_it() {
     cluster.until(|cluster| cluster.replica(3).epoch() == Epoch::new(1));
     let state = cluster.run(cluster.replica(3).read(Clone::clone)).unwrap();
     assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "the newest state");
+}
+
+/// The state node `node`'s replica in `cluster` serves.
+fn read(cluster: &Cluster, node: u64) -> oleaph_consensus::Result<KvState> {
+    cluster.run(cluster.replica(node).read(Clone::clone))
+}
+
+#[test]
+fn a_member_that_missed_a_split_takes_the_new_shard_s_first_checkpoint() {
+    let mut kv = KvState::default();
+    let _applied = kv.apply(Version::new(1), put("z", "2"));
+    let right = Shard::whole(NamespaceId::DEFAULT, ShardId::new(8));
+    let parted = Parted::new(ShardState::new(right, kv), Terms::first());
+    let late = NodeId::new(4);
+    let mut cluster = Cluster::of(
+        |node| {
+            if node == late {
+                Ledger::awaiting(ShardId::new(8))
+            } else {
+                Ledger::born(parted.clone())
+            }
+        },
+        Interval::DEFAULT,
+    );
+    assert!(read(&cluster, 4).is_err(), "it serves no state it lacks");
+    let _put = cluster
+        .run(cluster.replica(1).propose(put("a", "1")))
+        .unwrap();
+    // A shard a split made checkpoints at its first block, however long
+    // the interval.
+    cluster.until(|cluster| read(cluster, 4).is_ok());
+    let first = cluster.replica(1).checkpoint().unwrap();
+    assert_eq!(first.height(), Height::new(1), "the first block");
+    let mine = read(&cluster, 4).unwrap();
+    assert_eq!(mine, read(&cluster, 1).unwrap(), "the same state");
+    assert_eq!(mine.get(b"z"), Some(b"2".as_slice()), "the keys handed on");
+    let _later = cluster
+        .run(cluster.replica(4).propose(put("b", "1")))
+        .unwrap();
+    cluster.pump(2000);
+    let held = read(&cluster, 1).unwrap();
+    assert_eq!(
+        held.get(b"b"),
+        Some(b"1".as_slice()),
+        "and goes on deciding"
+    );
+    let before = read(&cluster, 4).unwrap();
+    drop(cluster.replicas.remove(&late));
+    let again = open_on(
+        &cluster.dir,
+        &cluster.wire,
+        late,
+        Ledger::awaiting(ShardId::new(8)),
+        Interval::DEFAULT,
+    );
+    let after = cluster.run(again.read(Clone::clone)).unwrap();
+    assert_eq!(after, before, "it restarts from the state it took");
+}
+
+#[test]
+fn a_replica_that_awaits_its_state_keeps_to_the_newest_checkpoint() {
+    let cluster = Cluster::starting(|_| ShardState::default(), every_block());
+    let mut certified = Vec::new();
+    for key in ["a", "b"] {
+        let _put = cluster
+            .run(cluster.replica(1).propose(put(key, "1")))
+            .unwrap();
+        cluster.pump(2000);
+        certified.push(cluster.replica(1).checkpoint().unwrap());
+    }
+    let [older, newer] = certified.as_slice() else {
+        panic!("two checkpoints");
+    };
+    assert!(newer.supersedes(older), "{newer:?}");
+    let apart = Cluster::of(|_| Ledger::awaiting(ShardId::new(8)), every_block());
+    let awaiting = apart.replica(1);
+    awaiting.receive(NodeId::new(2), Message::Certified(newer.clone()));
+    awaiting.receive(NodeId::new(3), Message::Certified(older.clone()));
+    assert_eq!(awaiting.checkpoint().as_ref(), Some(newer), "the newer one");
 }

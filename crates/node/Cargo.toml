@@ -19,6 +19,7 @@ path = "src/main.rs"
 getrandom = "0.4.3"
 oleaph-bft.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
+oleaph-codec.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 # The `ic-root-key` line reads the Internet Computer's root key.

@@ -10,20 +10,27 @@
 //! The new shard's replica starts like the chartered shard it descends
 //! from ([`Kin`]), and reaches the members of its first committee where
 //! the replica it split from reaches them.
+//!
+//! A replica that took the state of its shard past a split, from the
+//! others, hands on nothing: the node learns of the shard the split made
+//! from the registry, and adopts it ([`Adoption`]), as `<shard>.adopted`.
+//! Its replica starts blank, and takes the state at a checkpoint the new
+//! shard's committee certified.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use oleaph_bft::Parted;
+use oleaph_bft::{Listed, Parted, Terms, Vouchers};
+use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
-use oleaph_net::{Birth, Replicas, Taken};
+use oleaph_net::{Birth, Quic, Replicas, Store, Taken};
 use oleaph_raft::{NodeId, Peer};
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, Split};
 
 use crate::NodeError;
-use crate::charter::Kin;
+use crate::charter::{Committees, Kin};
 
 /// What starts the replicas of the shards splits make: the place their
 /// journals are kept, and what each shard's replicas start like.
@@ -53,89 +60,273 @@ impl Lineage {
         if replicas.get(shard).is_some() {
             return Ok(Taken::Held);
         }
-        let (from, parent) = (birth.from(), replicas.get(birth.from()));
-        let (Some(kin), Some(parent)) = (self.kin.get(&from).cloned(), parent) else {
-            return Err(NodeError::Orphan(shard, from));
-        };
+        let (kin, peers) = self.kin(shard, birth.from(), replicas)?;
         keep(&self.dir, birth)?;
-        let members = parent.members();
-        let peers: BTreeMap<NodeId, Peer> = members
-            .peers()
-            .map(|(node, peer)| (node, peer.clone()))
-            .collect();
         let journal = self.dir.join(shard.get().to_string());
         let replica = kin.start(birth, &journal, peers)?;
         drop(self.kin.insert(shard, kin));
         Ok(replicas.insert(shard, replica))
     }
 
-    /// Starts a replica of each shard a birth kept in its place names,
-    /// earliest first, so that each starts after the one it split from.
+    /// Starts a blank replica of the shard `adoption` names among
+    /// `replicas`, unless one runs already, once it kept the adoption.
     ///
     /// # Errors
     ///
-    /// As [`Lineage::bear`], or when a kept birth does not read.
+    /// As [`Lineage::bear`].
+    pub fn adopt(&mut self, adoption: &Adoption, replicas: &Replicas) -> Result<Taken, NodeError> {
+        let shard = adoption.shard;
+        if replicas.get(shard).is_some() {
+            return Ok(Taken::Held);
+        }
+        let from = adoption.from;
+        let (kin, peers) = self.kin(shard, from, replicas)?;
+        Kept::Adopted(adoption.clone()).keep(&self.dir)?;
+        let journal = self.dir.join(shard.get().to_string());
+        let replica = kin.adopt(shard, &adoption.vouchers, &journal, peers)?;
+        drop(self.kin.insert(shard, kin));
+        Ok(replicas.insert(shard, replica))
+    }
+
+    /// What the replica of `shard`, which split from `from`, starts like,
+    /// and where it reaches its first committee: where the node's replica
+    /// of `from` reaches its own.
+    fn kin(
+        &self,
+        shard: ShardId,
+        from: ShardId,
+        replicas: &Replicas,
+    ) -> Result<(Kin, BTreeMap<NodeId, Peer>), NodeError> {
+        let (Some(kin), Some(parent)) = (self.kin.get(&from).cloned(), replicas.get(from)) else {
+            return Err(NodeError::Orphan(shard, from));
+        };
+        let members = parent.members();
+        let peers = members
+            .peers()
+            .map(|(node, peer)| (node, peer.clone()))
+            .collect();
+        Ok((kin, peers))
+    }
+
+    /// Starts a replica of each shard a birth or an adoption kept in its
+    /// place names, earliest first, so that each starts after the one it
+    /// split from.
+    ///
+    /// # Errors
+    ///
+    /// As [`Lineage::bear`], or when a kept birth or adoption does not
+    /// read.
     pub fn restart(&mut self, replicas: &Replicas) -> Result<(), NodeError> {
-        for birth in kept(&self.dir)?.values() {
-            let _taken = self.bear(birth, replicas)?;
+        for kept in kept(&self.dir)?.values() {
+            let _taken = match kept {
+                Kept::Born(birth) => self.bear(birth, replicas)?,
+                Kept::Adopted(adoption) => self.adopt(adoption, replicas)?,
+            };
         }
         Ok(())
     }
 }
 
-/// Where `shard`'s birth is kept in `dir`.
-fn path(dir: &Path, shard: ShardId) -> PathBuf {
-    dir.join(format!("{}.birth", shard.get()))
+/// The shards splits of `shard` made that this node, `node`, belongs to
+/// but runs no replica of: it took `shard`'s state past those splits.
+///
+/// The registry `shard` follows records the splits, and `shard`'s terms
+/// believe the new shards' committees. The replica is among
+/// `committees`, and the registry's members are asked through `quic`, as
+/// `store` knows them. A shard that follows no registry, or whose
+/// registry no member proves, has none.
+pub async fn missed(
+    store: &Store,
+    committees: &Committees,
+    quic: &Quic,
+    shard: ShardId,
+    node: NodeId,
+) -> Vec<Adoption> {
+    let Some(replica) = committees.get(&shard) else {
+        return Vec::new();
+    };
+    let terms = replica.terms();
+    let takes = |listed: &Listed| replica.splits(listed).is_ok();
+    let splits = crate::listed(store, quic, committees, shard, takes)
+        .await
+        .and_then(|listed| replica.splits(&listed).ok())
+        .unwrap_or_default();
+    let held = |right: &ShardId| committees.contains_key(right);
+    adoptions(shard, &splits, &terms, node, held)
 }
 
-/// Keeps `birth` in `dir`, as `from u64 | parted`, unless it is kept
-/// already; it is written whole or not at all.
-fn keep(dir: &Path, birth: &Birth) -> io::Result<()> {
-    let kept = path(dir, birth.parted().shard());
-    if kept.exists() {
-        return Ok(());
+/// What `node` adopts of the shards `splits` of `from` made: each it does
+/// not hold already, and whose committee, as `terms` believe it, it
+/// belongs to.
+fn adoptions(
+    from: ShardId,
+    splits: &[Split],
+    terms: &Terms,
+    node: NodeId,
+    held: impl Fn(&ShardId) -> bool,
+) -> Vec<Adoption> {
+    splits
+        .iter()
+        .map(Split::right)
+        .filter(|right| !held(right))
+        .filter_map(|right| {
+            let vouchers = terms.believes(right)?;
+            let _member = vouchers.committee().key(node)?;
+            Some(Adoption::new(from, right, vouchers.clone()))
+        })
+        .collect()
+}
+
+/// A shard a split made, which this node adopts: it replicates the shard
+/// though its replica of the one that split took the state past the split.
+///
+/// The replica starts blank, and takes the state at a checkpoint the
+/// shard's committee certified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adoption {
+    from: ShardId,
+    shard: ShardId,
+    vouchers: Vouchers,
+}
+
+impl Adoption {
+    /// `shard`, which a split of `from` made, and whose first committee
+    /// is `vouchers`', as the registry listed it to `from`.
+    #[must_use]
+    pub const fn new(from: ShardId, shard: ShardId, vouchers: Vouchers) -> Self {
+        Self {
+            from,
+            shard,
+            vouchers,
+        }
     }
-    let mut bytes = birth.from().get().to_le_bytes().to_vec();
-    birth.parted().encode(&mut bytes)?;
-    fs::create_dir_all(dir)?;
-    let partial = kept.with_extension("birth.partial");
-    fs::write(&partial, bytes)?;
-    fs::rename(partial, kept)
+
+    /// The shard it adopts.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
 }
 
-/// The births kept in `dir`, by the shard each names.
-fn kept(dir: &Path) -> io::Result<BTreeMap<ShardId, Birth>> {
+/// A shard a split made, as the node keeps it to start its replica again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kept {
+    /// Handed on by a split the node's replica made: `<shard>.birth`,
+    /// as `from u64 | parted`.
+    Born(Birth),
+    /// Learned of from the registry: `<shard>.adopted`, as
+    /// `from u64 | shard u64 | vouchers`.
+    Adopted(Adoption),
+}
+
+impl Kept {
+    /// The file name's extension.
+    const fn extension(&self) -> &'static str {
+        match self {
+            Self::Born(_) => BORN,
+            Self::Adopted(_) => ADOPTED,
+        }
+    }
+
+    /// The shard it names.
+    const fn shard(&self) -> ShardId {
+        match self {
+            Self::Born(birth) => birth.parted().shard(),
+            Self::Adopted(adoption) => adoption.shard,
+        }
+    }
+
+    /// Keeps it in `dir`, unless it is kept already; it is written whole
+    /// or not at all.
+    fn keep(&self, dir: &Path) -> io::Result<()> {
+        let kept = path(dir, self.shard(), self.extension());
+        if kept.exists() {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        match self {
+            Self::Born(birth) => {
+                bytes.extend(birth.from().get().to_le_bytes());
+                birth.parted().encode(&mut bytes)?;
+            }
+            Self::Adopted(adoption) => {
+                bytes.extend(adoption.from.get().to_le_bytes());
+                bytes.extend(adoption.shard.get().to_le_bytes());
+                adoption.vouchers.encode(&mut bytes)?;
+            }
+        }
+        fs::create_dir_all(dir)?;
+        let partial = kept.with_extension(format!("{}.partial", self.extension()));
+        fs::write(&partial, bytes)?;
+        fs::rename(partial, kept)
+    }
+}
+
+/// The extension of a kept birth.
+const BORN: &str = "birth";
+
+/// The extension of a kept adoption.
+const ADOPTED: &str = "adopted";
+
+/// Where the shard `shard` is kept in `dir`, as a file of `extension`.
+fn path(dir: &Path, shard: ShardId, extension: &str) -> PathBuf {
+    dir.join(format!("{}.{extension}", shard.get()))
+}
+
+/// Keeps `birth` in `dir`, as [`Kept::Born`].
+fn keep(dir: &Path, birth: &Birth) -> io::Result<()> {
+    Kept::Born(birth.clone()).keep(dir)
+}
+
+/// The births and adoptions kept in `dir`, by the shard each names.
+fn kept(dir: &Path) -> io::Result<BTreeMap<ShardId, Kept>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => return Err(error),
     };
-    let mut births = BTreeMap::new();
+    let mut all = BTreeMap::new();
     for entry in entries {
         let file = entry?.path();
-        if file
-            .extension()
-            .is_some_and(|extension| extension == "birth")
-        {
-            let birth = read(&fs::read(&file)?)?;
-            drop(births.insert(birth.parted().shard(), birth));
-        }
+        let extension = file.extension().and_then(|extension| extension.to_str());
+        let kept = match extension {
+            Some(BORN) => Kept::Born(born(&fs::read(&file)?)?),
+            Some(ADOPTED) => Kept::Adopted(adopted(&fs::read(&file)?)?),
+            Some(_) | None => continue,
+        };
+        drop(all.insert(kept.shard(), kept));
     }
-    Ok(births)
+    Ok(all)
 }
 
-/// Reads what [`keep`] wrote.
-fn read(bytes: &[u8]) -> io::Result<Birth> {
-    let (from, parted) = bytes.split_first_chunk::<8>().ok_or_else(|| {
-        io::Error::new(
-            ErrorKind::InvalidData,
-            "a birth too short to name its shard",
-        )
-    })?;
-    let from = ShardId::new(u64::from_le_bytes(*from));
-    let parted =
-        Parted::decode(parted).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+/// The shard id the first eight of `bytes` name, and the rest.
+fn shard(bytes: &[u8]) -> io::Result<(ShardId, &[u8])> {
+    let (id, rest) = bytes
+        .split_first_chunk::<8>()
+        .ok_or_else(|| invalid("too short to name its shard"))?;
+    Ok((ShardId::new(u64::from_le_bytes(*id)), rest))
+}
+
+/// Reads what [`Kept::Born`] keeps.
+fn born(bytes: &[u8]) -> io::Result<Birth> {
+    let (from, parted) = shard(bytes)?;
+    let parted = Parted::decode(parted).map_err(invalid)?;
     Ok(Birth::new(from, parted))
+}
+
+/// Reads what [`Kept::Adopted`] keeps.
+fn adopted(bytes: &[u8]) -> io::Result<Adoption> {
+    let (from, rest) = shard(bytes)?;
+    let (id, rest) = shard(rest)?;
+    let mut reader = Reader::new(rest);
+    let vouchers = Vouchers::decode(&mut reader).map_err(invalid)?;
+    reader.finish().map_err(invalid)?;
+    Ok(Adoption::new(from, id, vouchers))
+}
+
+/// A kept file that does not read, for `error`.
+fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]
@@ -144,14 +335,18 @@ mod tests {
 
     use oleaph_bft::{Parted, Terms};
     use oleaph_net::Birth;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState};
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
     use oleaph_storage::{Command, End, KvState, Span, Version, WriteBatch};
 
     use std::collections::BTreeMap;
 
     use oleaph_net::Replicas;
 
-    use super::{Lineage, keep, kept, path};
+    use oleaph_bft::{Committee, Domain, Setting, Vouchers};
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_raft::NodeId;
+
+    use super::{ADOPTED, Adoption, BORN, Kept, Lineage, adoptions, keep, kept, path};
     use crate::NodeError;
 
     /// Shard `id`, from `m` on, split from shard 7, holding `value` at `m`.
@@ -183,7 +378,11 @@ mod tests {
             [ShardId::new(8), ShardId::new(9)],
             "every birth kept, and nothing else"
         );
-        assert_eq!(read.get(&ShardId::new(8)), Some(&first), "the first kept");
+        assert_eq!(
+            read.get(&ShardId::new(8)),
+            Some(&Kept::Born(first)),
+            "the first kept"
+        );
         let file = dir.path().join("file");
         fs::write(&file, b"").unwrap();
         assert!(kept(&file).is_err(), "a place that is no directory");
@@ -195,11 +394,68 @@ mod tests {
             ),
             "a birth of a shard this node runs no replica of"
         );
-        fs::write(path(&bft, ShardId::new(10)), [1, 2, 3]).unwrap();
+        fs::write(path(&bft, ShardId::new(10), BORN), [1, 2, 3]).unwrap();
         assert!(kept(&bft).is_err(), "too short to name its shard");
         let mut torn = 7_u64.to_le_bytes().to_vec();
         torn.push(0);
-        fs::write(path(&bft, ShardId::new(10)), torn).unwrap();
+        fs::write(path(&bft, ShardId::new(10), BORN), torn).unwrap();
         assert!(kept(&bft).is_err(), "no shard after it");
+    }
+
+    #[test]
+    fn an_adoption_is_kept_once_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let bft = dir.path().join("bft");
+        let adoption = Adoption::new(ShardId::new(7), ShardId::new(9), vouchers(1));
+        assert_eq!(adoption.shard(), ShardId::new(9), "its shard");
+        Kept::Adopted(adoption.clone()).keep(&bft).unwrap();
+        keep(&bft, &birth(8, "1")).unwrap();
+        let read = kept(&bft).unwrap();
+        assert_eq!(
+            read.get(&ShardId::new(9)),
+            Some(&Kept::Adopted(adoption.clone())),
+            "read back"
+        );
+        assert_eq!(read.len(), 2, "beside the birth");
+        let mut lineage = Lineage::new(bft.clone(), BTreeMap::new());
+        assert!(
+            matches!(
+                lineage.adopt(&adoption, &Replicas::default()),
+                Err(NodeError::Orphan(shard, from)) if (shard, from) == (ShardId::new(9), ShardId::new(7))
+            ),
+            "an adoption of a shard split from one this node runs no replica of"
+        );
+        let kept_at = path(&bft, ShardId::new(9), ADOPTED);
+        let mut longer = fs::read(&kept_at).unwrap();
+        longer.push(0);
+        fs::write(&kept_at, &longer).unwrap();
+        assert!(kept(&bft).is_err(), "more than an adoption");
+        fs::write(&kept_at, 7_u64.to_le_bytes()).unwrap();
+        assert!(kept(&bft).is_err(), "no shard of its own");
+    }
+
+    /// Who vouches for a shard of node `node`'s alone.
+    fn vouchers(node: u64) -> Vouchers {
+        let seed = u8::try_from(node).unwrap();
+        let key = NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Consensus);
+        let committee = Committee::new(BTreeMap::from([(NodeId::new(node), key)])).unwrap();
+        Vouchers::new(committee, Domain::new([seed; 32]))
+    }
+
+    #[test]
+    fn a_node_adopts_the_new_shards_of_its_committees_it_holds_no_replica_of() {
+        let split = |right| Split::new("m", ShardId::new(right), Epoch::new(right));
+        let splits = [split(8), split(9), split(10), split(11)];
+        // s8 is held, s9 is node 2's, s10 is unlisted, s11 is to adopt.
+        let terms = Terms::first()
+            .with(Setting::Peer(ShardId::new(8), vouchers(1)))
+            .with(Setting::Peer(ShardId::new(9), vouchers(2)))
+            .with(Setting::Peer(ShardId::new(11), vouchers(1)));
+        let held = |shard: &ShardId| *shard == ShardId::new(8);
+        let from = ShardId::new(7);
+        assert_eq!(
+            adoptions(from, &splits, &terms, NodeId::new(1), held),
+            [Adoption::new(from, ShardId::new(11), vouchers(1))]
+        );
     }
 }

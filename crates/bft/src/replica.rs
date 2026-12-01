@@ -21,7 +21,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
-use oleaph_shard::{Applied, Ceiling, Shard};
+use oleaph_shard::{Applied, Ceiling, Shard, Split};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Span, Version};
 use parking_lot::Mutex;
 
@@ -109,6 +109,11 @@ pub trait Host: Send + Sync {
 #[derive(Debug)]
 enum Health {
     Running,
+    /// It holds no state yet: a split made the shard while its node took
+    /// the state of the shard it split from, past the split. It takes the
+    /// state at a checkpoint the shard's committee certified before it
+    /// decides or serves anything.
+    Awaiting,
     /// Its journal failed to write: it might forget what it would send,
     /// so it sends nothing until it is opened again.
     Stopped,
@@ -125,6 +130,9 @@ impl Health {
     fn check(&self) -> Result<()> {
         match self {
             Self::Running => Ok(()),
+            Self::Awaiting => Err(Error::Failed(
+                "the replica awaits the state of its shard".into(),
+            )),
             Self::Stopped => Err(Error::Failed(
                 "the replica stopped: its journal failed to write".into(),
             )),
@@ -265,7 +273,7 @@ impl Inner {
 
     /// What to ask the others for next, while it catches up.
     fn asks(&mut self) -> Vec<(NodeId, Message)> {
-        if self.health.check().is_err() {
+        if !matches!(self.health, Health::Running | Health::Awaiting) {
             return Vec::new();
         }
         let others = self.others();
@@ -273,6 +281,25 @@ impl Inner {
             .as_mut()
             .map(|catchup| catchup.asks(&others))
             .unwrap_or_default()
+    }
+
+    /// Takes in `certificate`, a checkpoint its committee certified, while
+    /// it awaits its state: the state to take, if newer than the one it
+    /// takes already.
+    fn hear(&mut self, certificate: CheckpointCertificate) {
+        let vouchers = self.core.vouchers();
+        let signed = certificate
+            .verify(vouchers.committee(), vouchers.domain())
+            .is_ok();
+        if signed
+            && self
+                .certified
+                .as_ref()
+                .is_none_or(|known| certificate.supersedes(known))
+        {
+            self.certified = Some(certificate);
+            self.catch_up();
+        }
     }
 
     /// The other members of the committee that holds the state it takes:
@@ -346,6 +373,10 @@ impl Inner {
             Some(succession) => self.core.leap(succession, certificate, annals),
             None => self.core.rebase(certificate, annals),
         };
+        // It holds its shard's state now, and decides from here on.
+        if matches!(self.health, Health::Awaiting) {
+            self.health = Health::Running;
+        }
         self.settle(certificate, records);
         let _judged = self.own.judge(certificate);
         self.waiting.clear();
@@ -428,9 +459,21 @@ impl Inner {
         self.waiting.clear();
     }
 
+    /// The ledger, unless it awaits its shard's state: what it holds
+    /// then is no state of the shard.
+    fn held(&self) -> Result<&Ledger> {
+        match self.health {
+            Health::Awaiting => self.health.check().map(|()| &self.ledger),
+            Health::Running | Health::Stopped | Health::Diverged(_) | Health::Retired(_) => {
+                Ok(&self.ledger)
+            }
+        }
+    }
+
     /// The shard and the version of its decided state.
-    fn position(&self) -> (Shard, Version) {
-        (self.ledger.shard().clone(), self.ledger.kv().version())
+    fn position(&self) -> Result<(Shard, Version)> {
+        let ledger = self.held()?;
+        Ok((ledger.shard().clone(), ledger.kv().version()))
     }
 }
 
@@ -517,6 +560,11 @@ impl<H: Host> Replica<H> {
         peers: BTreeMap<NodeId, Peer>,
         host: H,
     ) -> Self {
+        let health = if ledger.awaits() {
+            Health::Awaiting
+        } else {
+            Health::Running
+        };
         let replica = Self {
             host,
             inner: Mutex::new(Inner {
@@ -532,11 +580,29 @@ impl<H: Host> Replica<H> {
                 catchup: None,
                 leap: None,
                 peers,
-                health: Health::Running,
+                health,
             }),
         };
-        replica.handle(&mut replica.inner.lock(), Event::Start);
+        {
+            let inner = &mut replica.inner.lock();
+            if matches!(inner.health, Health::Awaiting) {
+                replica.await_state(inner);
+            } else {
+                replica.handle(inner, Event::Start);
+            }
+        }
         replica
+    }
+
+    /// Asks the others for the newest checkpoint their committee
+    /// certified, by the genesis block, which none of them holds, and
+    /// arms a timer to ask again: a replica that awaits its state is in
+    /// no view whose timer would.
+    fn await_state(&self, inner: &Inner) {
+        for member in inner.others() {
+            self.host.send(member, &Message::Fetch(BlockId::GENESIS));
+        }
+        self.host.wake(View::GENESIS, BASE_TIMEOUT);
     }
 
     /// Takes in `message`, which the transport authenticated as `from`'s.
@@ -548,7 +614,11 @@ impl<H: Host> Replica<H> {
     /// for the state it catches up to.
     pub fn expire(&self, view: View) {
         let inner = &mut self.inner.lock();
-        self.handle(inner, Event::Expired(view));
+        if matches!(inner.health, Health::Awaiting) {
+            self.await_state(inner);
+        } else {
+            self.handle(inner, Event::Expired(view));
+        }
         inner.retry();
         self.ask(inner);
     }
@@ -556,8 +626,13 @@ impl<H: Host> Replica<H> {
     /// Takes in `message` from `from`: the parts of a checkpoint's state
     /// here, the rest in the core.
     fn take_in(&self, inner: &mut Inner, from: NodeId, message: Message) {
-        if inner.health.check().is_err() {
-            return;
+        match inner.health {
+            Health::Running => {}
+            Health::Awaiting => {
+                self.await_in(inner, message);
+                return;
+            }
+            Health::Stopped | Health::Diverged(_) | Health::Retired(_) => return,
         }
         match message {
             Message::Want(height, part) => {
@@ -596,6 +671,33 @@ impl<H: Host> Replica<H> {
             | Message::Attestation(_)) => self.handle(inner, Event::Received { from, message }),
         }
         // The state it took in may have started an epoch.
+        inner.learn(&self.host);
+        self.ask(inner);
+    }
+
+    /// Takes in `message` while the replica awaits its state: only what
+    /// leads to the state at a certified checkpoint, and the rest once it
+    /// holds that state and starts deciding.
+    fn await_in(&self, inner: &mut Inner, message: Message) {
+        match message {
+            Message::Certified(certificate) => inner.hear(certificate),
+            Message::Handoff(successions, newest) => inner.follow(&successions, newest.as_ref()),
+            Message::Manifest(height, manifest) => inner.take_manifest(height, manifest),
+            Message::Chunk(height, index, bytes) => inner.take_chunk(height, index, bytes),
+            Message::Want(..)
+            | Message::Proposal(_)
+            | Message::Vote(_)
+            | Message::Timeout(_)
+            | Message::Fetch(_)
+            | Message::Deliver(_)
+            | Message::Skip(_)
+            | Message::Forward(_)
+            | Message::Checkpoint(_)
+            | Message::Attestation(_) => {}
+        }
+        if matches!(inner.health, Health::Running) {
+            self.handle(inner, Event::Start);
+        }
         inner.learn(&self.host);
         self.ask(inner);
     }
@@ -733,6 +835,17 @@ impl<H: Host> Replica<H> {
     /// Why the ledger would not take it now.
     pub fn listing(&self, listed: &Listed) -> std::result::Result<u64, Unlisted> {
         self.inner.lock().ledger.listing(listed)
+    }
+
+    /// The splits of the shard's span that `listed` proves its registry
+    /// records, earliest first: its node replicates the shards they made,
+    /// though it took the state past a split rather than make it.
+    ///
+    /// # Errors
+    ///
+    /// Why the proofs prove nothing of the registry.
+    pub fn splits(&self, listed: &Listed) -> std::result::Result<Vec<Split>, Unlisted> {
+        self.inner.lock().ledger.splits(listed)
     }
 
     /// This replica's consent to `change`, which ends the epoch it
@@ -1098,7 +1211,7 @@ impl<H: Host> Replicated for Replica<H> {
     }
 
     async fn begin(&self) -> Result<Txn<'_, H>> {
-        let (shard, read_at) = self.inner.lock().position();
+        let (shard, read_at) = self.inner.lock().position()?;
         Ok(Txn {
             replica: self,
             shard,
@@ -1107,7 +1220,7 @@ impl<H: Host> Replicated for Replica<H> {
     }
 
     async fn read<R: Send>(&self, read: impl FnOnce(&KvState) -> R + Send) -> Result<R> {
-        Ok(read(self.inner.lock().ledger.kv()))
+        Ok(read(self.inner.lock().held()?.kv()))
     }
 
     async fn propose(&self, command: Command) -> Result<Outcome> {

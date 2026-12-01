@@ -34,6 +34,13 @@
 ///   in `core::annals` too) changes nothing the committee decides: a
 ///   member hands the quorum's signatures to the registry, which the
 ///   registry spec models (`Split`), so it is a command like any other.
+///   The new shard's replicas start from the keys the split hands on,
+///   which every member makes alike at the same block. A member that took
+///   the state past the split instead (`Health::Awaiting`) decides and
+///   votes in nothing until it holds a checkpoint the new committee
+///   certified, as a crashed replica that catches up does: the model's
+///   crashed replicas cover it, and the new shard checkpoints at its first
+///   block (`ledger::Origin::Parted`) so that it waits little.
 /// - Time is counted in steps of the drift (`core::DRIFT`). Each correct
 ///   replica's clock runs on its own (`Core::tick`), never back, a crash
 ///   included; a correct leader dates its block by it, and a correct

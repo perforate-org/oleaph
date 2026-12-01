@@ -125,15 +125,38 @@ pub(crate) fn check(
     listed: &Listed,
     directory: &dyn Directory,
 ) -> Result<Listing, Unlisted> {
-    let (registry, held) = terms.following().ok_or(Unlisted::Unfollowed)?;
+    let listing = recorded(terms, here, listed, directory)?;
+    match terms.following() {
+        Some((_, held)) if listing.version <= held => Err(Unlisted::Stale(held)),
+        Some(_) | None => Ok(listing),
+    }
+}
+
+/// The splits of `here`'s span that `listed` proves the registry `terms`
+/// follow records, as `directory` reads it, at whatever version, earliest
+/// first.
+pub(crate) fn splits(
+    terms: &Terms,
+    here: ShardId,
+    listed: &Listed,
+    directory: &dyn Directory,
+) -> Result<Vec<Split>, Unlisted> {
+    recorded(terms, here, listed, directory).map(|listing| listing.splits)
+}
+
+/// What `listed` proves the registry `terms` follow lists for `here`, as
+/// `directory` reads it, at whatever version.
+fn recorded(
+    terms: &Terms,
+    here: ShardId,
+    listed: &Listed,
+    directory: &dyn Directory,
+) -> Result<Listing, Unlisted> {
+    let (registry, _held) = terms.following().ok_or(Unlisted::Unfollowed)?;
     let vouchers = terms
         .believes(registry)
         .ok_or(Unlisted::Unknown(registry))?;
-    let listing = listed.read(here, registry, vouchers, directory)?;
-    if listing.version <= held {
-        return Err(Unlisted::Stale(held));
-    }
-    Ok(listing)
+    listed.read(here, registry, vouchers, directory)
 }
 
 /// Proofs of a registry's keys, one for each span its [`Directory`]
@@ -547,6 +570,27 @@ mod tests {
             "only the split of the span in its epoch now"
         );
         assert_eq!(ledger.shard().epoch(), Epoch::new(3));
+        // Every split the registry records, at a version past or not.
+        let rights = |listed: &Listed| {
+            ledger
+                .splits(listed)
+                .map(|splits| splits.iter().map(Split::right).collect::<Vec<_>>())
+        };
+        let (eight, nine) = (ShardId::new(8), ShardId::new(9));
+        assert_eq!(
+            rights(&listed(&twice, [1, 2], DOMAIN)),
+            Ok(vec![eight, nine])
+        );
+        assert_eq!(
+            rights(&listed(&later, [1, 2], DOMAIN)),
+            Ok(vec![eight, nine, ShardId::new(10)])
+        );
+        let unfollowing = follower(believing());
+        assert_eq!(
+            unfollowing.splits(&listed(&later, [1, 2], DOMAIN)),
+            Err(Unlisted::Unfollowed),
+            "a shard that follows no registry"
+        );
     }
 
     #[test]

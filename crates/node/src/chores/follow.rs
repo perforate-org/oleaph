@@ -9,14 +9,12 @@
 
 use std::time::Duration;
 
-use oleaph_bft::{Directory as _, Listed};
-use oleaph_client::Client;
-use oleaph_meta::global::Listings;
-use oleaph_net::{BftReplica, Quic, Store, Wall};
+use oleaph_bft::Listed;
+use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
 use crate::charter::Committees;
-use crate::client;
+use crate::listed;
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -60,39 +58,14 @@ pub async fn follow(
     quic: &Quic,
     shard: ShardId,
 ) -> Result<(ShardId, u64), Unfollowed> {
-    let client = client(store, quic);
     let replica = committees.get(&shard).ok_or(Unfollowed::NoReplica(shard))?;
     let (registry, _version) = replica
         .terms()
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
-    let listed = listed(committees, &client, replica, shard, registry)
+    let takes = |listed: &Listed| replica.listing(listed).is_ok();
+    let listed = listed(store, quic, committees, shard, takes)
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))
-}
-
-/// Proofs of what `registry` lists for `shard` that `replica` would
-/// take: from this node's own replica of the registry, if it keeps one
-/// that proves a later version, or else from a member of the registry's
-/// committee that `replica`'s terms believe.
-async fn listed(
-    committees: &Committees,
-    client: &Client<Quic, Wall>,
-    replica: &BftReplica,
-    shard: ShardId,
-    registry: ShardId,
-) -> Option<Listed> {
-    let spans = Listings::new().spans(shard);
-    let takes = |listed: &Listed| replica.listing(listed).is_ok();
-    let own = committees
-        .get(&registry)
-        .and_then(|source| source.listed(&spans))
-        .filter(takes);
-    if own.is_some() {
-        return own;
-    }
-    let terms = replica.terms();
-    let members = terms.believes(registry)?.committee().members();
-    client.listed(registry, members, spans, takes).await
 }

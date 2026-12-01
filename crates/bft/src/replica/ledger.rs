@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
-use oleaph_storage::{Command, KvState, Noted, TxnId, Version};
+use oleaph_storage::{Command, KvState, NamespaceId, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
@@ -159,6 +159,34 @@ pub struct Ledger {
     terms: Terms,
     commands: Commands,
     directing: Directing,
+    origin: Origin,
+}
+
+/// Where a ledger's state comes from, which says where its checkpoints
+/// fall and whether it holds the state at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A charter's shard: a checkpoint every interval.
+    Chartered,
+    /// A shard a split made, from the keys the split handed on: a
+    /// checkpoint at its first block too, so that a member that missed
+    /// the split soon has a certified state to take.
+    Parted,
+    /// A shard a split made while the replica took the state of the shard
+    /// it split from, past the split: it holds nothing until it takes the
+    /// state at a checkpoint the shard's committee certified.
+    Awaited,
+}
+
+impl Origin {
+    /// Where the state comes from once the replica took it at a
+    /// checkpoint.
+    const fn taken(self) -> Self {
+        match self {
+            Self::Chartered => Self::Chartered,
+            Self::Parted | Self::Awaited => Self::Parted,
+        }
+    }
 }
 
 impl Ledger {
@@ -178,6 +206,7 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
+            origin: Origin::Chartered,
         }
     }
 
@@ -186,7 +215,30 @@ impl Ledger {
     /// starts with. The rest is as for [`Ledger::new`].
     #[must_use]
     pub fn born(parted: Parted) -> Self {
-        Self::new(parted.state).on(parted.terms)
+        Self {
+            origin: Origin::Parted,
+            ..Self::new(parted.state).on(parted.terms)
+        }
+    }
+
+    /// A ledger of `shard`, which a split made while the replica took the
+    /// state of the shard it split from past the split: it holds nothing,
+    /// and the replica decides and serves nothing, until it takes the
+    /// state at a checkpoint the shard's committee certified. The rest is
+    /// as for [`Ledger::new`].
+    #[must_use]
+    pub fn awaiting(shard: ShardId) -> Self {
+        let unknown = Shard::whole(NamespaceId::DEFAULT, shard);
+        Self {
+            origin: Origin::Awaited,
+            ..Self::new(ShardState::new(unknown, KvState::default()))
+        }
+    }
+
+    /// Whether it awaits the state of its shard, as [`Ledger::awaiting`]
+    /// says.
+    pub(crate) const fn awaits(&self) -> bool {
+        matches!(self.origin, Origin::Awaited)
     }
 
     /// The same ledger, in which only `writers` write. Every replica of
@@ -282,6 +334,7 @@ impl Ledger {
                     terms,
                     height,
                     last,
+                    origin: self.origin.taken(),
                     ..self
                 }
             }
@@ -324,7 +377,12 @@ impl Ledger {
     ///
     /// When the state does not encode, as [`ShardState::encode`].
     pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Snapshot>> {
-        if !self.interval.at(self.height) {
+        let first = Height::ZERO.next() == Some(self.height);
+        let falls = match self.origin {
+            Origin::Parted => first || self.interval.at(self.height),
+            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
+        };
+        if !falls {
             return Ok(None);
         }
         self.snapshot(annals).map(Some)
@@ -372,6 +430,7 @@ impl Ledger {
         self.terms = terms;
         self.height = height;
         self.last = last;
+        self.origin = self.origin.taken();
         Ok((snapshot, annals))
     }
 
@@ -465,6 +524,17 @@ impl Ledger {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
         listing::check(&self.terms, self.state.shard().id(), listed, directory)
             .map(|listing| listing.version())
+    }
+
+    /// The splits of the shard's span that `listed` proves the registry
+    /// the terms follow records, earliest first, at whatever version.
+    ///
+    /// # Errors
+    ///
+    /// Why the proofs prove nothing of the registry.
+    pub fn splits(&self, listed: &Listed) -> Result<Vec<Split>, Unlisted> {
+        let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
+        listing::splits(&self.terms, self.state.shard().id(), listed, directory)
     }
 
     /// Takes what `listed` proves the registry the terms follow lists for

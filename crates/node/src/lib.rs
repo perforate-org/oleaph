@@ -27,8 +27,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::Chartered;
+use oleaph_meta::global::Listings;
 use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -36,7 +38,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::mpsc;
 
 use crate::args::{Settings, Start};
-use crate::charter::{Charter, CharterError, Kin};
+use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{endorse, follow, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
@@ -165,18 +167,24 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             Some(birth) = born.recv() => {
-                // A replica left unstarted starts as the node starts again.
-                if let Err(error) = lineage.bear(&birth, &replicas) {
-                    let told = format!("oleaph: a shard a split made did not start: {error}\n");
-                    tokio::io::stderr().write_all(told.as_bytes()).await?;
-                }
+                tell(lineage.bear(&birth, &replicas)).await?;
                 continue;
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
                 let committees = replicas.all();
+                let mut missed = Vec::new();
                 for shard in committees.keys() {
                     drop(follow::follow(&store, &committees, &quic, *shard).await);
+                    missed.extend(lineage::missed(&store, &committees, &quic, *shard, settings.id()).await);
+                }
+                // The shards splits handed on first: a replica that made
+                // the split starts from what it handed on.
+                while let Ok(birth) = born.try_recv() {
+                    tell(lineage.bear(&birth, &replicas)).await?;
+                }
+                for adoption in &missed {
+                    tell(lineage.adopt(adoption, &replicas)).await?;
                 }
                 continue;
             }
@@ -211,6 +219,16 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         }
     }
     store.shutdown().await?;
+    Ok(())
+}
+
+/// Tells on stderr why a replica of a shard a split made did not start,
+/// if it did not: it starts as the node starts again.
+async fn tell(started: Result<oleaph_net::Taken, NodeError>) -> io::Result<()> {
+    if let Err(error) = started {
+        let told = format!("oleaph: a shard a split made did not start: {error}\n");
+        tokio::io::stderr().write_all(told.as_bytes()).await?;
+    }
     Ok(())
 }
 
@@ -351,6 +369,34 @@ fn restore(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), Node
         Ok(()) | Err(oleaph_raft::Error::Initialized) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Proofs of what the registry `shard` follows lists for it that
+/// `takes`: from this node's own replica of the registry, among
+/// `committees` with its replica of `shard`, if it keeps one whose proofs
+/// it takes, or else from a member of the registry's committee that
+/// `shard`'s terms believe, reached through `quic` as `store` knows them.
+pub(crate) async fn listed(
+    store: &Store,
+    quic: &Quic,
+    committees: &Committees,
+    shard: ShardId,
+    takes: impl Fn(&Listed) -> bool,
+) -> Option<Listed> {
+    let terms = committees.get(&shard)?.terms();
+    let (registry, _version) = terms.following()?;
+    let spans = Listings::new().spans(shard);
+    let own = committees
+        .get(&registry)
+        .and_then(|source| source.listed(&spans))
+        .filter(&takes);
+    if own.is_some() {
+        return own;
+    }
+    let members = terms.believes(registry)?.committee().members();
+    client(store, quic)
+        .listed(registry, members, spans, takes)
+        .await
 }
 
 /// A client that reaches the nodes `store` knows of through `quic`.

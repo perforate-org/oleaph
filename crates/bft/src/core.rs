@@ -745,7 +745,9 @@ impl Core {
                     return Ok(());
                 }
                 // A block it no longer holds may be one a checkpoint let
-                // go: the asker can take the state at it instead.
+                // go: the asker can take the state at it instead. None
+                // holds the genesis block: a replica that awaits its
+                // shard's state asks for it to learn the newest checkpoint.
                 let answer = self.blocks.get(&id).map_or_else(
                     || self.base.clone().map(Message::Certified),
                     |block| Some(Message::Deliver(block.clone())),
