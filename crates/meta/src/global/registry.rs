@@ -367,7 +367,7 @@ impl Registry {
     }
 
     /// Where `shard` stands in `kv`, if it is chartered: the meta shard
-    /// is, with its first committee, until it changes.
+    /// is, with its first committee, before the first record writes it down.
     ///
     /// # Errors
     ///
@@ -397,7 +397,7 @@ impl Registry {
     }
 
     /// Where every shard `kv` records stands: every chartered one, and
-    /// the meta shard once its committee changed.
+    /// the meta shard once anything is recorded.
     ///
     /// # Errors
     ///
@@ -781,10 +781,25 @@ impl Registry {
         ))
     }
 
+    /// `batch`, with where the meta shard stands as its charter names
+    /// it, if `kv` records nothing of it yet and `batch` does not either:
+    /// the registry's first record writes the meta shard's first
+    /// committee down beside every other shard's, so that proofs of the
+    /// registry's keys show it.
+    fn founded(&self, kv: &KvState, batch: WriteBatch) -> WriteBatch {
+        let key = shard_key(self.meta);
+        let recorded = kv.get(&key).is_some() || batch.ops().iter().any(|op| op.key() == key);
+        if recorded {
+            batch
+        } else {
+            batch.put(key, self.first.to_bytes())
+        }
+    }
+
     /// The changes that record `command` in `kv`.
     fn record(&self, kv: &KvState, command: &[u8]) -> Result<Command, Refusal> {
         let mutation = Mutation::decode(command).map_err(Refusal::Garbled)?;
-        let batch = self.check(kv, &mutation)?;
+        let batch = self.founded(kv, self.check(kv, &mutation)?);
         let version = Self::version(kv)?
             .checked_add(1)
             .ok_or(Refusal::Exhausted)?;
@@ -899,8 +914,9 @@ fn endorsed(
 /// How a shard follows the registry: by the proofs of its version, every
 /// shard's standing and the shard's own leaves.
 ///
-/// The meta shard's own committee is listed once it changed; until then,
-/// a follower goes on believing the first, which it believed to follow.
+/// The meta shard's own committee is listed once anything is recorded;
+/// until then, a follower goes on believing the first, which it believed
+/// to follow.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Listings;
