@@ -231,6 +231,8 @@ mod tests {
     #[test]
     fn a_standing_shows_what_it_was_made_of() {
         let primary = Primary::new(NamespaceId::new(2), "p");
+        assert_eq!(primary.namespace(), NamespaceId::new(2), "its namespace");
+        assert_eq!(primary.key(), b"p", "its key");
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
             part: PartDigest::new([2; 32]),

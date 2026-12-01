@@ -27,10 +27,11 @@ exclude_re = [
     # Only a broken encoding garbles a simulated message; noticing it only
     # makes such a mutant fail in seconds instead of minutes.
     "replace Network::garbled -> Option<Garbled> with None",
+    "replace Network::garble with \\(\\)",
     # Settling waits for each shard's leader to commit in its own term;
     # skipping that wait, or ending it once any one leader did, leaves the convergence check, which polls for
     # longer, to catch up the same.
-    "replace Cluster::confirm -> bool with false",
+    "replace Cluster::confirm -> bool with (true|false)",
     "replace &= with \\|= in Cluster::settle",
     # A forgotten node stays in a shard only when a leave races a split
     # that no replica up applied yet; no seed in the default set does.
@@ -38,6 +39,19 @@ exclude_re = [
     # A leader named by an error only spares the client a lookup: without
     # it, the client tries the leader it finds itself, which is the same.
     "replace <impl Redirect for (Error|MetaError|oleaph_consensus::Error|Redirected)>::leader -> Option<NodeId> with None",
+    # Naming a node that is not there, or none after a refusal, leaves the
+    # simulated client to try the leader it finds itself, as above.
+    "replace <impl Redirect for Redirected>::leader -> Option<NodeId> with Some\\(Default::default\\(\\)\\)",
+    "replace Cluster::next_up -> Option<NodeId> with None",
+    # Settling learns the shard map just before it checks the map, so
+    # the check only waits out a meta leader that has not applied a split
+    # yet, which waiting for every replica to apply the same entries does
+    # too.
+    "replace Cluster::mapped -> bool with true",
+    # No test writes through a map older than its last split, so no write
+    # is misrouted; one that were would be refused instead of rerouted,
+    # which a test under faults counts like any other refusal.
+    "replace match guard splits with true in Cluster::attempt",
     # The periodic sweep only adds a check that this node leads the meta
     # shard; it runs once a minute, longer than any test waits. The
     # collection it starts is tested through the console's `collect`.

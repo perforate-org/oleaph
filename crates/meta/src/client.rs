@@ -1,6 +1,7 @@
 //! The operations on the meta shard, each run on its leader.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction as _};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
@@ -26,8 +27,18 @@ const ATTEMPTS: usize = 8;
 /// [`MetaError::Exhausted`] when every id is taken, and
 /// [`MetaError::Contended`] when other transactions kept overtaking it.
 pub async fn allocate(meta: &impl Replicated) -> Result<ShardId> {
+    retried(|| try_allocate(meta)).await
+}
+
+/// Runs `attempt` until it does not abort, [`ATTEMPTS`] times at most:
+/// an abort means another transaction overtook it, and running it again
+/// may succeed.
+async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
     for _ in 0..ATTEMPTS {
-        match try_allocate(meta).await {
+        match attempt().await {
             Err(MetaError::Consensus(error)) if error.is_aborted() => {}
             outcome => return outcome,
         }
@@ -84,13 +95,7 @@ pub async fn create(
     replicas: &BTreeSet<NodeId>,
     membership: u64,
 ) -> Result<Created> {
-    for _ in 0..ATTEMPTS {
-        match try_create(meta, name, replicas, membership).await {
-            Err(MetaError::Consensus(error)) if error.is_aborted() => {}
-            outcome => return outcome,
-        }
-    }
-    Err(MetaError::Contended)
+    retried(|| try_create(meta, name, replicas, membership)).await
 }
 
 async fn try_create(
@@ -138,13 +143,7 @@ pub async fn charter(
     shard: ShardId,
     members: &BTreeSet<NodeId>,
 ) -> Result<Created> {
-    for _ in 0..ATTEMPTS {
-        match try_charter(meta, name, namespace, shard, members).await {
-            Err(MetaError::Consensus(error)) if error.is_aborted() => {}
-            outcome => return outcome,
-        }
-    }
-    Err(MetaError::Contended)
+    retried(|| try_charter(meta, name, namespace, shard, members)).await
 }
 
 async fn try_charter(
@@ -208,13 +207,7 @@ pub async fn mix(
     one: &NamespaceName,
     other: &NamespaceName,
 ) -> Result<Mixing> {
-    for _ in 0..ATTEMPTS {
-        match try_mix(meta, one, other).await {
-            Err(MetaError::Consensus(error)) if error.is_aborted() => {}
-            outcome => return outcome,
-        }
-    }
-    Err(MetaError::Contended)
+    retried(|| try_mix(meta, one, other)).await
 }
 
 async fn try_mix(
@@ -259,13 +252,7 @@ fn recorded(
 /// [`MetaError::Record`] when the record there does not decode, and
 /// [`MetaError::Contended`] when other transactions kept overtaking it.
 pub async fn report(meta: &impl Replicated, placement: &Placement) -> Result<Reported> {
-    for _ in 0..ATTEMPTS {
-        match try_report(meta, placement).await {
-            Err(MetaError::Consensus(error)) if error.is_aborted() => {}
-            outcome => return outcome,
-        }
-    }
-    Err(MetaError::Contended)
+    retried(|| try_report(meta, placement)).await
 }
 
 async fn try_report(meta: &impl Replicated, placement: &Placement) -> Result<Reported> {
@@ -293,4 +280,69 @@ async fn try_report(meta: &impl Replicated, placement: &Placement) -> Result<Rep
 /// [`MetaError::Record`] when a record does not decode.
 pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
     Ok(meta.read(Registry::read).await??)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::future::ready;
+
+    use futures_util::FutureExt as _;
+    use oleaph_storage::{Abort, TxnId};
+
+    use super::{ATTEMPTS, retried};
+    use crate::error::{MetaError, Result};
+
+    fn aborted() -> MetaError {
+        let abort = Abort::RolledBack(TxnId::new(1));
+        MetaError::Consensus(oleaph_consensus::Error::Storage(
+            oleaph_storage::Error::Aborted(abort),
+        ))
+    }
+
+    /// Runs `retried` on attempts that answer `answers` in turn, and
+    /// returns its outcome and how many attempts it made.
+    fn run(answers: impl Fn(usize) -> Result<u8>) -> (Result<u8>, usize) {
+        let made = Cell::new(0);
+        let outcome = retried(|| {
+            let answer = answers(made.get());
+            made.set(made.get().saturating_add(1));
+            ready(answer)
+        })
+        .now_or_never();
+        (outcome.expect("ready at once"), made.get())
+    }
+
+    #[test]
+    fn an_abort_runs_the_attempt_again() {
+        let (outcome, made) = run(|made| if made < 2 { Err(aborted()) } else { Ok(7) });
+        assert!(matches!(outcome, Ok(7)), "{outcome:?}");
+        assert_eq!(made, 3, "two aborts, then the commit");
+    }
+
+    #[test]
+    fn another_error_ends_it_at_once() {
+        let (outcome, made) = run(|_| {
+            Err(MetaError::Consensus(oleaph_consensus::Error::NotLeader {
+                leader: None,
+            }))
+        });
+        assert!(
+            matches!(
+                outcome,
+                Err(MetaError::Consensus(
+                    oleaph_consensus::Error::NotLeader { .. }
+                ))
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(made, 1, "not run again");
+    }
+
+    #[test]
+    fn aborting_every_time_is_contention() {
+        let (outcome, made) = run(|_| Err(aborted()));
+        assert!(matches!(outcome, Err(MetaError::Contended)), "{outcome:?}");
+        assert_eq!(made, ATTEMPTS, "every attempt");
+    }
 }
