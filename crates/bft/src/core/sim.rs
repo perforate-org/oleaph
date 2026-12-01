@@ -448,7 +448,7 @@ impl Sim {
             self.apply(node, Event::Start);
         }
         let n = self.replicas.len();
-        let spread = self.committee.faults().saturating_add(1);
+        let spread = self.committee.tolerance().one_honest();
         for c in 0..COMMANDS {
             let at = self.rng.below(SETTLED);
             let first = usize::try_from(self.rng.below(u64::try_from(n).unwrap())).unwrap();
