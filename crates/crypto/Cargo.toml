@@ -14,6 +14,9 @@ categories.workspace = true
 # The Internet Computer's certificates and canister signatures, for BFT
 # shards; a Raft-only build leaves BLS12-381 out.
 ic = ["dep:bls12_381", "dep:sha2-bls"]
+# For Verus only (verus/check.sh): the library its proofs use. An ordinary
+# build erases the proofs and needs only `verus_builtin_macros`.
+verify = ["dep:vstd"]
 
 [dependencies]
 # BLS12-381 with hashing to the curve, which is behind `experimental`.
@@ -27,6 +30,8 @@ sha2.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }
 thiserror.workspace = true
+verus_builtin_macros.workspace = true
+vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
@@ -38,6 +43,9 @@ proptest.workspace = true
 [[bench]]
 name = "merkle"
 harness = false
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

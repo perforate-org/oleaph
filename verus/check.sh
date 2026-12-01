@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 # Each crate whose `verus!` blocks are verified; its `verify` feature
 # brings in vstd. They are verified together: one that depends on another
 # compiles it under Verus too, which needs that one's `verify` as well.
-crates=(oleaph-storage oleaph-consensus)
+crates=(oleaph-crypto oleaph-storage oleaph-consensus)
 packages=()
 features=()
 for crate in "${crates[@]}"; do
@@ -51,6 +51,11 @@ variants=(
   "crates/storage/src/span.rs|an unbounded range held from a one-byte start|s{Bound::Unbounded => from\.len\(\) == 0,}{Bound::Unbounded => from.len() <= 1,}"
   "crates/storage/src/span.rs|the successor the wrong way round|s{\|\| is_successor\(from, key\)}{|| is_successor(key, from)}"
   "crates/storage/src/span.rs|a range held past the end|s{=> !before\(limit\.as_slice\(\), key\),}{=> !before(key, limit.as_slice()),}"
+  "crates/crypto/src/merkle/bits.rs|the wrong bit of a byte|s{\(byte >> shift\) & 1 == 1}{(byte >> shift) & 2 == 2}"
+  "crates/crypto/src/merkle/bits.rs|a byte that does not lead with a one|s#if bit == 0 \{\n(\s*)true(\s*\} else \{\s*let byte)#if bit == 0 {\n\1false\2#"
+  "crates/crypto/src/merkle/bits.rs|a split one bit early|s{Position::new\(byte, leading \+ 1\)}{Position::new(byte, leading)}"
+  "crates/crypto/src/merkle/bits.rs|a prefix split inside the byte|s{Position::new\(byte, 0\)}{Position::new(byte, 1)}"
+  "crates/crypto/src/merkle/bits.rs|a common prefix of different bytes|s{ && a\[same\] == b\[same\]}{}"
 )
 
 backup="$(mktemp)"

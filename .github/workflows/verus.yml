@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "crates/consensus/**"
+      - "crates/crypto/**"
       - "crates/storage/**"
       - "verus/**"
       - "Cargo.lock"
@@ -15,6 +16,7 @@ on:
     branches: [main]
     paths:
       - "crates/consensus/**"
+      - "crates/crypto/**"
       - "crates/storage/**"
       - "verus/**"
       - "Cargo.lock"
