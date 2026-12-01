@@ -16,6 +16,7 @@
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::ShardState;
@@ -37,15 +38,21 @@ pub type Snapshot = openraft::Snapshot<LeaderId, Membership, SnapshotBytes>;
 /// An encoded snapshot, as it is stored and sent to other replicas.
 ///
 /// Its contents are checked when it is installed, so bytes from anywhere
-/// can be wrapped.
+/// can be wrapped. Clones share the bytes: the replica keeps its stored
+/// snapshot while Raft sends the same one, and a shard's snapshot is as
+/// large as the shard.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SnapshotBytes(Vec<u8>);
+#[expect(
+    clippy::rc_buffer,
+    reason = "the encoded Vec is taken as it is; Arc<[u8]> would copy a shard-sized buffer"
+)]
+pub struct SnapshotBytes(Arc<Vec<u8>>);
 
 impl SnapshotBytes {
     /// Wraps bytes received from another replica.
     #[must_use]
-    pub const fn from_vec(bytes: Vec<u8>) -> Self {
-        Self(bytes)
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
     }
 
     /// The encoded snapshot.
@@ -62,7 +69,7 @@ impl SnapshotBytes {
             out.write_all(&head)?;
             state.encode(out)
         })?;
-        Ok(Self(framed))
+        Ok(Self::from_vec(framed))
     }
 
     /// Whether it passes its checksum and holds `expected`, without
@@ -117,7 +124,7 @@ impl SnapshotDir {
     /// The stored snapshot, if there is one.
     pub(crate) fn load(&self) -> Result<Option<SnapshotBytes>> {
         match fs::read(self.path()) {
-            Ok(bytes) => Ok(Some(SnapshotBytes(bytes))),
+            Ok(bytes) => Ok(Some(SnapshotBytes::from_vec(bytes))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -126,7 +133,7 @@ impl SnapshotDir {
     /// Replaces the stored snapshot with `snapshot`, durably.
     pub(crate) fn store(&self, snapshot: &SnapshotBytes) -> Result<()> {
         disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
-            file.write_all(&snapshot.0)
+            file.write_all(snapshot.as_slice())
         })?;
         Ok(())
     }
