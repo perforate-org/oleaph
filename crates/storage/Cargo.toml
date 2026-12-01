@@ -21,6 +21,7 @@ thiserror.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 oleaph-crypto.workspace = true
+oleaph-itf.workspace = true
 proptest.workspace = true
 
 [[bench]]

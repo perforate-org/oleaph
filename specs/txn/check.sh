@@ -47,6 +47,27 @@ if runs run; then
   simulate "$spec" two byzantine
 fi
 
+if runs replay; then
+  # Trace validation: runs of the model, replayed step by step against
+  # the shards' state (crates/storage/tests/trace.rs), which must do what
+  # the model did.
+  record_traces "$spec" two byzantine
+  # Random runs seldom split a transaction by its outline: a lying
+  # coordinator prepares one part with an outline that leaves the other
+  # out, the primary commits, and the other part aborts as the primary's
+  # standing says. A run that does is a run that breaks the invariant
+  # below; finding one takes seconds.
+  quint run "${backend[@]}" --main byzantine --mbt --max-samples 100000 --max-steps "$trace_steps" \
+    --invariant 'not(shards.get("A").decided.get("T1") == Commit and shards.get("B").decided.get("T1") == Abort)' \
+    --out-itf "$replayed/byzantine-split.itf.json" "$spec" > /dev/null 2>&1 || true
+  if [ ! -f "$replayed/byzantine-split.itf.json" ]; then
+    echo "no run splits T1 by its outline: the model no longer reaches it"
+    exit 1
+  fi
+  step "trace validation: $traces runs of $trace_steps steps of two and of byzantine, and one that splits a transaction by its outline, replayed against crates/storage"
+  OLEAPH_TXN_TRACES="$replayed" cargo test --locked -q -p oleaph-storage --test trace
+fi
+
 if runs verify; then
   for main in two byzantine; do
     step "model checking of $main: safety in every run of $depth steps"

@@ -1,0 +1,21 @@
+[package]
+name = "oleaph-itf"
+description = "Reads the runs of Quint models, in the Informal Trace Format, for replaying them against the code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

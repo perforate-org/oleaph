@@ -975,12 +975,12 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-itf",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
  "parking_lot",
  "proptest",
- "serde_json",
  "tempfile",
  "thiserror",
 ]
@@ -1048,6 +1048,15 @@ name = "oleaph-history"
 version = "0.0.1"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "oleaph-itf"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -1175,6 +1184,7 @@ dependencies = [
  "criterion",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-itf",
  "oleaph-wal",
  "parking_lot",
  "proptest",

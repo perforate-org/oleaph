@@ -19,12 +19,12 @@
 
 mod itf;
 
+use std::cmp;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::{cmp, env, fs};
+use std::path::Path;
 
 use oleaph_consensus::NodeId;
-use serde_json::Value;
+use oleaph_itf::Trace;
 
 use super::{Config, Core, DRIFT, Event, Following};
 use crate::block::{Block as RealBlock, Order, Proposal as RealProposal};
@@ -109,7 +109,17 @@ struct State {
     votes: BTreeSet<Vote>,
     timeouts: BTreeSet<Timeout>,
     action: String,
-    picks: BTreeMap<String, Value>,
+    picks: Picks,
+}
+
+/// The choices the action that led to a state made, of those the replay
+/// reads.
+#[derive(Debug, Clone, Default)]
+struct Picks {
+    replica: Option<Name>,
+    proposal: Option<Proposal>,
+    qc: Option<Qc>,
+    tc: Option<Tc>,
 }
 
 /// A correct replica as the code runs it.
@@ -695,32 +705,17 @@ fn other(name: &str) -> NodeId {
         .unwrap_or(me)
 }
 
-fn traces() -> Vec<PathBuf> {
-    let dir = env::var_os("OLEAPH_BFT_TRACES").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/bft/traces"),
-        PathBuf::from,
-    );
-    let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.to_string_lossy().ends_with(".itf.json"))
-        .collect();
-    paths.sort();
-    paths
-}
-
 #[test]
 fn the_code_follows_the_model() {
-    let paths = traces();
+    let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/bft/traces");
+    let paths = oleaph_itf::traces("OLEAPH_BFT_TRACES", &fixed).unwrap();
     assert!(!paths.is_empty(), "no traces to replay");
     for path in paths {
-        let text = fs::read_to_string(&path).unwrap();
-        let trace: Value = serde_json::from_str(&text).unwrap();
+        let trace = Trace::read(&path).unwrap();
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        Replay::new(name).replay(&State::all(&trace));
+        Replay::new(name).replay(&State::all(&trace).unwrap());
     }
 }
