@@ -175,14 +175,15 @@ mod tests {
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
-    use oleaph_meta::NamespaceName;
-    use oleaph_meta::global::{Finding, Found, Step};
+    use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
+    use oleaph_meta::{Assurance, Namespace, NamespaceName, Registry};
     use oleaph_shard::{NamespaceId, Shard, ShardId};
     use oleaph_storage::{Deadline, Version};
     use parking_lot::Mutex;
 
+    use crate::client::tests::placed;
     use crate::remote::{Call, MAX_SUCCESSIONS, Reach, Reply, Request, put_count};
-    use crate::{Client, Time};
+    use crate::{Client, Shards as _, Time};
 
     /// The global meta shard of the tests.
     const GLOBAL: ShardId = ShardId::new(0);
@@ -243,6 +244,8 @@ mod tests {
         registry: BTreeMap<Vec<u8>, Vec<u8>>,
         successions: BTreeMap<NodeId, Vec<Succession>>,
         down: BTreeSet<NodeId>,
+        /// What a region meta answers when asked where the shards are.
+        map: Option<Registry>,
         asked: Mutex<Vec<NodeId>>,
     }
 
@@ -251,6 +254,12 @@ mod tests {
             self.asked.lock().push(node);
             if self.down.contains(&node) {
                 return Err(io::Error::other("down"));
+            }
+            if let (Request::Map, Some(registry)) = (request, &self.map) {
+                return Ok(Reply::Map {
+                    registry: registry.clone(),
+                    peers: BTreeMap::new(),
+                });
             }
             let Request::Shard(GLOBAL, call) = request else {
                 return Ok(Reply::NoReplica);
@@ -398,6 +407,114 @@ mod tests {
             Epoch::new(1),
             "past a member that withholds what the next one tells"
         );
+    }
+
+    /// A registry in which the name `text` leads, read after read, to
+    /// `values`.
+    fn leading(text: &str, values: Vec<Vec<u8>>) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let mut finding = Finding::new(name(text));
+        let mut registry = BTreeMap::new();
+        for value in values {
+            let key = finding.key();
+            let step = finding.read(Some(&value)).unwrap();
+            drop(registry.insert(key, value));
+            match step {
+                Step::Read(next) => finding = next,
+                Step::Found(_) => break,
+                _ => panic!("an unknown step"),
+            }
+        }
+        registry
+    }
+
+    #[test]
+    fn a_client_routes_a_bft_namespace_it_found_to_its_shard() {
+        let shard = ShardId::new(90);
+        let standing = Standing::new(
+            Epoch::FIRST,
+            Vouchers::first(shard, &change(0, &[11, 12, 13, 14])),
+            change(0, &[11, 12, 13, 14]).peers().clone(),
+        );
+        let mut holder = vec![1];
+        holder.extend_from_slice(&shard.get().to_le_bytes());
+        let members = Members {
+            registry: leading(
+                "ledger",
+                vec![5_u32.to_le_bytes().to_vec(), holder, standing.to_bytes()],
+            ),
+            ..Members::default()
+        };
+        let client = client(members);
+        let ledger = NamespaceId::new(5);
+        assert_eq!(
+            client.learn_named(&name("ledger")).now_or_never(),
+            Some(Some(ledger))
+        );
+        assert_eq!(client.namespace(&name("ledger")), Some(ledger), "by name");
+        assert_eq!(client.locate(ledger, b"k"), Some(shard), "to its shard");
+        assert_eq!(client.assurance(ledger), Some(Assurance::Bft), "BFT");
+        assert_eq!(
+            client.known.lock().committees.get(&shard),
+            Some(&(11..=14).map(NodeId::new).collect()),
+            "its committee"
+        );
+        assert!(
+            client.reached(NodeId::new(12)).is_some(),
+            "where a member listens"
+        );
+        assert_eq!(
+            client.learn_named(&name("nowhere")).now_or_never(),
+            Some(None),
+            "no name"
+        );
+    }
+
+    #[test]
+    fn a_client_routes_a_cft_namespace_it_found_as_its_operator_s_region_meta_maps_it() {
+        let operator = Principal::of(&key(9).verifying_key());
+        let entries = change(0, &[20]).peers().clone();
+        let region = Region::new(operator, 1, entries).unwrap();
+        let mut bytes = Vec::new();
+        region.encode(&mut bytes).unwrap();
+        let mut holder = vec![0];
+        put_bytes(&mut holder, operator.as_bytes()).unwrap();
+        let logs = NamespaceId::new(4);
+        let shard = Shard::whole(logs, ShardId::new(40));
+        let mapped = placed(
+            &[shard],
+            &[20],
+            &[(name("logs"), Namespace::new(logs, Assurance::Cft))],
+            &[],
+        );
+        let members = Members {
+            registry: leading("logs", vec![4_u32.to_le_bytes().to_vec(), holder, bytes]),
+            map: Some(mapped),
+            ..Members::default()
+        };
+        let client = client(members);
+        assert_eq!(
+            client.learn_named(&name("logs")).now_or_never(),
+            Some(Some(logs))
+        );
+        assert_eq!(
+            client.locate(logs, b"k"),
+            Some(ShardId::new(40)),
+            "as mapped"
+        );
+        assert!(
+            client.reach.asked.lock().contains(&NodeId::new(20)),
+            "the region meta asked"
+        );
+    }
+
+    #[test]
+    fn a_client_does_not_route_where_its_operator_has_not_said() {
+        let client = client(Members {
+            registry: registry(Principal::of(&key(9).verifying_key())),
+            map: Some(placed(&[], &[], &[], &[])),
+            ..Members::default()
+        });
+        assert_eq!(client.learn_named(&name("logs")).now_or_never(), Some(None));
     }
 
     #[test]

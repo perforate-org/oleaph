@@ -159,8 +159,10 @@ impl Standing {
     }
 
     /// The epoch, `u64`, the vouchers, then each member's node, `u64`,
-    /// and peer, in the committee's order.
-    fn to_bytes(&self) -> Vec<u8> {
+    /// and peer, in the committee's order: what the registry keeps of
+    /// the shard.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = self.epoch.get().to_le_bytes().to_vec();
         // Writing to a vector does not fail, and a committee read from a
         // mutation holds fewer members than a `u32` counts.

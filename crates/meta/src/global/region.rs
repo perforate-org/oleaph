@@ -71,8 +71,13 @@ impl Region {
     }
 
     /// Writes the operator with its length, the serial, `u64`, the count
-    /// of entries, `u8`, then each entry's node, `u64`, and peer.
-    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// of entries, `u8`, then each entry's node, `u64`, and peer: what
+    /// the registry keeps of the operator's region.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_bytes(out, self.operator.as_bytes())?;
         out.write_all(&self.serial.to_le_bytes())?;
         // `new` holds the count to `MAX_ENTRIES`.

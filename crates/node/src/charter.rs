@@ -59,6 +59,7 @@ use std::sync::Arc;
 use oleaph_bft::{
     Change, Committee, Config, Core, Domain, Epoch, Journal, Ledger, Setting, Terms, Unfit, Writers,
 };
+use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, Signature, Trust, VerifyingKey};
 use oleaph_meta::global::{Listings, Registry};
@@ -399,6 +400,13 @@ impl Charter {
     #[must_use]
     pub const fn shard(&self) -> ShardId {
         self.shard
+    }
+
+    /// `client`, finding namespaces in the shard, the global meta shard,
+    /// from the first committee and where its members listen.
+    #[must_use]
+    pub fn finding<R: Reach, T: Time>(&self, client: Client<R, T>) -> Client<R, T> {
+        client.finding(self.shard, &self.first)
     }
 
     /// What the shard keeps.
