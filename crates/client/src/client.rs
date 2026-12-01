@@ -114,25 +114,22 @@ struct Known {
 
 impl Known {
     /// Routes the Byzantine fault tolerant namespace `namespace`, named
-    /// `name`, to `shard`, which keeps all of it and stands as `standing`
-    /// says; `None` when no map holds the one shard.
+    /// `name`, by `map`, whose shards stand as `standings` say.
     #[cfg(feature = "bft")]
     fn keep(
         &mut self,
         name: &NamespaceName,
-        namespace: NamespaceId,
-        shard: ShardId,
-        standing: &Standing,
-    ) -> Option<()> {
-        let map = ShardMap::from_shards(namespace, [Shard::whole(namespace, shard)])?;
-        let _named = self
-            .namespaces
-            .insert(name.clone(), Namespace::new(namespace, Assurance::Bft));
-        let _mapped = self.maps.insert(namespace, map);
-        let committee = standing.vouchers().committee().members().collect();
-        let _seated = self.committees.insert(shard, committee);
-        self.members.extend(standing.peers().clone());
-        Some(())
+        map: ShardMap,
+        standings: &BTreeMap<ShardId, Standing>,
+    ) {
+        let namespace = Namespace::new(map.namespace(), Assurance::Bft);
+        let _named = self.namespaces.insert(name.clone(), namespace);
+        let _mapped = self.maps.insert(map.namespace(), map);
+        for (shard, standing) in standings {
+            let committee = standing.vouchers().committee().members().collect();
+            let _seated = self.committees.insert(*shard, committee);
+            self.members.extend(standing.peers().clone());
+        }
     }
 }
 
@@ -289,15 +286,17 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn learn_named(&self, name: &NamespaceName) -> Option<NamespaceId> {
         match self.find(name).await? {
-            Found::Shard {
+            Found::Shards {
                 namespace,
-                shard,
-                standing,
+                map,
+                standings,
             } => {
-                self.provers
-                    .lock()
-                    .learn(shard, standing.vouchers().clone());
-                self.known.lock().keep(name, namespace, shard, &standing)?;
+                let mut provers = self.provers.lock();
+                for (shard, standing) in &standings {
+                    provers.learn(*shard, standing.vouchers().clone());
+                }
+                drop(provers);
+                self.known.lock().keep(name, map, &standings);
                 Some(namespace)
             }
             Found::Region {
@@ -311,6 +310,27 @@ impl<R: Reach, T: Time> Client<R, T> {
                 (self.namespace(name)? == namespace).then_some(namespace)
             }
             Found::Region { .. } | Found::Unnamed | _ => None,
+        }
+    }
+
+    /// Finds the Byzantine fault tolerant namespace of `held`, a shard
+    /// that no longer holds what this client asked of it, again by the
+    /// name this client found it by, so that it routes by the shards that
+    /// keep it now; whether it found it again.
+    #[cfg(feature = "bft")]
+    async fn found_again(&self, held: &Shard) -> bool {
+        let name = self
+            .known
+            .lock()
+            .namespaces
+            .iter()
+            .find(|(_, known)| {
+                known.id() == held.namespace() && known.assurance() == Assurance::Bft
+            })
+            .map(|(name, _)| name.clone());
+        match name {
+            Some(name) => self.learn_named(&name).await.is_some(),
+            None => false,
         }
     }
 
@@ -743,6 +763,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         .flatten()?;
         #[cfg(feature = "bft")]
         self.provers.lock().wrote(shard, &reply);
+        #[cfg(feature = "bft")]
+        if let Reply::Misrouted(held) = &reply
+            && self.found_again(held).await
+        {
+            return Some(reply);
+        }
         if matches!(reply, Reply::Misrouted(_)) {
             let _learned: bool = self.learn().await;
         }

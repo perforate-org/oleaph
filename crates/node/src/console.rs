@@ -626,15 +626,26 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
         Some(Found::Unnamed) => format!("no namespace is named {name}"),
-        Some(Found::Shard {
+        Some(Found::Shards {
             namespace,
-            shard,
-            standing,
-        }) => format!(
-            "{name} is {namespace}, kept by {shard} in {} with members {}",
-            standing.epoch(),
-            listening(standing.peers())
-        ),
+            map,
+            standings,
+        }) => {
+            let kept: Vec<String> = map
+                .iter()
+                .map(|shard| {
+                    let id = shard.id();
+                    standings.get(&id).map_or_else(
+                        || format!("{id} somewhere"),
+                        |standing| {
+                            let members = listening(standing.peers());
+                            format!("{id} in {} with members {members}", standing.epoch())
+                        },
+                    )
+                })
+                .collect();
+            format!("{name} is {namespace}, kept by {}", kept.join("; "))
+        }
         Some(Found::Region {
             namespace,
             operator,

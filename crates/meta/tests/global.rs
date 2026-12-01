@@ -26,7 +26,7 @@ use oleaph_meta::global::{
     OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Requirements,
     RequirementsCertificate, Share, Shortfall, Side, Standby, Standing, Step,
 };
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
@@ -1479,8 +1479,7 @@ fn a_region_lists_one_to_sixteen_members_in_order() {
     assert_eq!(Mutation::decode(&swapped), Err(DecodeError::Invalid));
 }
 
-/// Where the namespace named `name` lives, as a client finds it in
-/// `kv`, key by key.
+/// Where the namespace named `name` lives, as a client finds it in `kv`.
 fn found(kv: &KvState, name: &str) -> Result<Found, DecodeError> {
     let name = name.parse().map_err(|_| DecodeError::Invalid)?;
     let mut finding = Finding::new(name);
@@ -1511,12 +1510,13 @@ fn a_client_finds_a_namespace_by_its_name() {
     assert_eq!(meta.make(&claiming(4, &alice, &alice)), meta.applied(2));
     let alice_is = Principal::of(&alice.verifying_key());
 
+    let whole = Shard::whole(NamespaceId::new(3), ShardId::new(7));
     assert_eq!(
         found(meta.ledger.kv(), "ledger"),
-        Ok(Found::Shard {
+        Ok(Found::Shards {
             namespace: NamespaceId::new(3),
-            shard: ShardId::new(7),
-            standing: meta.standing(7).unwrap(),
+            map: ShardMap::from_shards(NamespaceId::new(3), [whole]).unwrap(),
+            standings: BTreeMap::from([(ShardId::new(7), meta.standing(7).unwrap())]),
         }),
         "a BFT namespace, in its shard"
     );

@@ -100,7 +100,7 @@ fn splits_key(shard: ShardId) -> Vec<u8> {
 }
 
 /// The key of `shard`'s split of its span in `epoch`.
-fn split_key(shard: ShardId, epoch: oleaph_shard::Epoch) -> Vec<u8> {
+pub(super) fn split_key(shard: ShardId, epoch: oleaph_shard::Epoch) -> Vec<u8> {
     [splits_key(shard).as_slice(), &epoch.get().to_be_bytes()].concat()
 }
 
