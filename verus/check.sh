@@ -45,6 +45,12 @@ variants=(
   "crates/storage/src/state.rs|forgetting the version the horizon reads|s{if kept == 0 \{ 0 \} else \{ kept - 1 \}}{if kept == 0 { 0 } else { kept }}"
   "crates/storage/src/state.rs|a removal after the horizon counts as gone|s{value\.is_none\(\) && version\.get\(\) <= horizon\.get\(\)}{value.is_none()}"
   "crates/storage/src/state.rs|a batch's second write of a key kept twice|s{let _rewritten = self\.0\.pop\(\);}{let _rewritten = 0;}"
+  "crates/storage/src/span.rs|a span without its start|s{!before\(key, self\.start\.as_slice\(\)\) && self\.end\.is_after\(key\)}{before(self.start.as_slice(), key) && self.end.is_after(key)}"
+  "crates/storage/src/span.rs|a split at the start|s{if self\.contains\(at\) && before\(self\.start\.as_slice\(\), at\)}{if self.contains(at)}"
+  "crates/storage/src/span.rs|a right half without an end|s{end: self\.end\.copied\(\),}{end: End::Unbounded,}"
+  "crates/storage/src/span.rs|an unbounded range held from a one-byte start|s{Bound::Unbounded => from\.len\(\) == 0,}{Bound::Unbounded => from.len() <= 1,}"
+  "crates/storage/src/span.rs|the successor the wrong way round|s{\|\| is_successor\(from, key\)}{|| is_successor(key, from)}"
+  "crates/storage/src/span.rs|a range held past the end|s{=> !before\(limit\.as_slice\(\), key\),}{=> !before(key, limit.as_slice()),}"
 )
 
 backup="$(mktemp)"
