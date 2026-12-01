@@ -27,6 +27,7 @@ oleaph-meta = { path = "crates/meta" }
 oleaph-history = { path = "crates/history" }
 oleaph-sim = { path = "crates/sim" }
 oleaph-net = { path = "crates/net" }
+oleaph-quorum = { path = "crates/quorum" }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"
@@ -59,6 +60,9 @@ rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
     "std",
 ] }
+# Verus: the specs and proofs in `verus!` blocks, erased from an ordinary
+# build. Pinned to the release `verus/version` names.
+vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false }
 tokio = { version = "1.54", features = ["rt", "net", "time", "sync", "macros"] }
 
 [workspace.lints.rust]
@@ -75,7 +79,7 @@ single_use_lifetimes = "deny"
 let_underscore_drop = "deny"
 redundant_lifetimes = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)"] }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(verus_keep_ghost)"] }
 
 [workspace.lints.clippy]
 # Groups: everything in pedantic and nursery, plus cargo metadata.

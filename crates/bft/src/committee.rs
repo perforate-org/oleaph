@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey, VerifyingKey};
+use oleaph_quorum::Tolerance;
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
@@ -203,6 +204,7 @@ pub enum Unfit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committee {
     members: BTreeMap<NodeId, VerifyingKey>,
+    tolerance: Tolerance,
 }
 
 impl Committee {
@@ -212,16 +214,14 @@ impl Committee {
     ///
     /// When there are none, or two share a key.
     pub fn new(members: BTreeMap<NodeId, VerifyingKey>) -> Result<Self, Unfit> {
-        if members.is_empty() {
-            return Err(Unfit::Empty);
-        }
+        let tolerance = Tolerance::of(members.len()).ok_or(Unfit::Empty)?;
         let mut holders = HashMap::with_capacity(members.len());
         for (node, key) in &members {
             if let Some(first) = holders.insert(key, *node) {
                 return Err(Unfit::SharedKey(first, *node));
             }
         }
-        Ok(Self { members })
+        Ok(Self { members, tolerance })
     }
 
     /// How many replicas decide.
@@ -230,16 +230,22 @@ impl Committee {
         self.members.len()
     }
 
+    /// What the committee tolerates, and so how many must agree on what.
+    #[must_use]
+    pub const fn tolerance(&self) -> Tolerance {
+        self.tolerance
+    }
+
     /// How many faulty replicas the committee tolerates.
     #[must_use]
-    pub fn faults(&self) -> usize {
-        faults(self.size())
+    pub const fn faults(&self) -> usize {
+        self.tolerance.faults()
     }
 
     /// How many replicas must sign a certificate.
     #[must_use]
-    pub fn quorum(&self) -> usize {
-        quorum(self.size())
+    pub const fn quorum(&self) -> usize {
+        self.tolerance.quorum()
     }
 
     /// The key `node` votes with, if it is a member.
@@ -667,19 +673,6 @@ impl ChangeCertificate {
     }
 }
 
-/// How many of `n` replicas may be faulty: the most `f` with `3f + 1 <= n`.
-const fn faults(n: usize) -> usize {
-    match n.saturating_sub(1).checked_div(3) {
-        Some(f) => f,
-        None => 0,
-    }
-}
-
-/// How many of `n` replicas make a quorum: all but the faulty ones.
-const fn quorum(n: usize) -> usize {
-    n.saturating_sub(faults(n))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -692,7 +685,7 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-    use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit, faults, quorum};
+    use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, View};
@@ -727,19 +720,6 @@ mod tests {
 
     #[test]
     fn sizes_tolerate_a_third() {
-        let cases = [
-            (1, 0, 1),
-            (3, 0, 3),
-            (4, 1, 3),
-            (6, 1, 5),
-            (7, 2, 5),
-            (10, 3, 7),
-        ];
-        for (n, f, q) in cases {
-            assert_eq!(faults(n), f, "faults of {n}");
-            assert_eq!(quorum(n), q, "quorum of {n}");
-        }
-        assert_eq!(faults(0), 0, "none");
         let four = committee(4);
         assert_eq!(four.size(), 4, "size");
         assert_eq!(four.faults(), 1, "faults");
@@ -938,23 +918,5 @@ mod tests {
             Domain::of(ShardId::new(1), &committee(5)),
             "another committee"
         );
-    }
-}
-
-#[cfg(kani)]
-mod proofs {
-    use super::{faults, quorum};
-
-    /// Any two quorums of `n` replicas share at least `f + 1` of them, so
-    /// at least one honest one, and the honest replicas alone make a
-    /// quorum.
-    #[kani::proof]
-    fn quorums_intersect_in_an_honest_replica() {
-        let n: usize = kani::any_where(|n: &usize| (1..=1 << 20).contains(n));
-        let f = faults(n);
-        let q = quorum(n);
-        assert!(3 * f < n, "at most a third is faulty");
-        assert!(q + q >= n + f + 1, "two quorums share f + 1");
-        assert!(q <= n - f, "the honest make a quorum");
     }
 }

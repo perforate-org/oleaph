@@ -77,6 +77,7 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/wal` | 追記型 WAL。チェックサム版と署名版 |
 | `crates/storage` | 版付きの状態、トランザクション(二相コミットの準備と決定を含む)、キー範囲 `Span`、group commit、スナップショット、`Db` |
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
+| `crates/quorum` | BFT 委員会で何台が揃えばよいか(故障許容数 `f`、クォーラム `n - f`、`f + 1`、`2f + 1`)。依存なしの純粋関数で、Verus がすべての `n` について証明する |
 | `crates/consensus` | 合意層の境界: `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
 | `crates/meta` | メタシャード: シャード ID の割り当て、配置の登録簿 `Registry`、配置の報告。合意層には `Replicated` 越しにだけ触れる |
 | `crates/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
@@ -89,7 +90,8 @@ OleaphDB はそのデータベース本体を指す。
 
 プロトコルの仕様は `specs/` に [Quint](https://quint-lang.org/) で書き、`specs/check.sh` で
 シミュレーションとモデル検査にかける(今は `bft/bft.qnt`: BFT 合意の安全性、ビュー切り替え、
-クラッシュ復旧。詳細は `specs/README.md`)。
+クラッシュ復旧。詳細は `specs/README.md`)。依存のない小さな純粋関数は `verus/check.sh` で
+[Verus](https://github.com/verus-lang/verus) がすべての入力について証明する(詳細は `verus/README.md`)。
 
 シミュレーションは既定で 12 シード。`OLEAPH_SIM_SEEDS=500 cargo test -p oleaph-sim --release`
 で増やし、失敗したシードは `OLEAPH_SIM_SEED=<seed>` で再現する。シードはコアの数だけ並べて回す(`oleaph_sim::each_seed`)。

@@ -30,6 +30,7 @@ qlty check --all && qlty smells --all
 cargo kani --workspace                   # formal proofs (#[cfg(kani)] modules)
 cargo mutants --workspace                # mutation testing
 specs/check.sh                           # Quint specs (quint, Java 17+)
+verus/check.sh                           # Verus proofs (verus/README.md)
 ```
 
 - Errors flagged by `deslop-please` must be fixed from first principles, not by
@@ -40,7 +41,8 @@ specs/check.sh                           # Quint specs (quint, Java 17+)
   `#[expect(lint, reason = "...")]`.
 - Property tests (proptest) for codecs and for the database against a model;
   Kani proofs for parsing totality and round trips. Use Verus when a proof
-  needs more than bounded model checking.
+  needs more than bounded model checking: small pure functions in crates
+  without dependencies (`verus/README.md`).
 - Protocols (consensus, cross-shard commit) get a Quint spec in `specs/`
   that names the code it models; a change to the protocol changes the spec
   in the same pull request.

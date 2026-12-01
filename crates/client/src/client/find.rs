@@ -50,13 +50,8 @@ impl Global {
 
     /// How many members of the committee it followed to are enough that
     /// one of them is honest: `f + 1`.
-    fn enough(&self) -> usize {
-        let committee = self.vouchers.committee();
-        committee
-            .members()
-            .count()
-            .saturating_sub(committee.quorum())
-            .saturating_add(1)
+    const fn enough(&self) -> usize {
+        self.vouchers.committee().tolerance().one_honest()
     }
 
     /// The first member of the committee it followed to that `asked`
