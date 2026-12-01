@@ -203,6 +203,7 @@ fn a_transaction_reads_only_the_keys_of_its_shard() {
         let outcome = cluster
             .transact(|txn| {
                 txn.put("key-0055", "mine");
+                txn.delete("key-003");
                 seen = txn.range(Unbounded, Unbounded)?;
                 beyond = Some(txn.get(b"key-015"));
                 Ok(())
@@ -213,10 +214,16 @@ fn a_transaction_reads_only_the_keys_of_its_shard() {
             .iter()
             .map(|(key, _)| String::from_utf8_lossy(key).into_owned())
             .collect();
-        let mut expected: Vec<String> = (0..10).map(|index| format!("key-{index:03}")).collect();
+        let mut expected: Vec<String> = (0..10)
+            .filter(|index| *index != 3)
+            .map(|index| format!("key-{index:03}"))
+            .collect();
         expected.push("key-0055".to_owned());
         expected.sort();
-        assert_eq!(keys, expected, "the first shard's keys and its own write");
+        assert_eq!(
+            keys, expected,
+            "the first shard's keys and its own writes, a deletion among them"
+        );
         assert!(
             matches!(beyond, Some(Err(oleaph_consensus::Error::Misrouted { .. }))),
             "a key of the other shard: {beyond:?}"

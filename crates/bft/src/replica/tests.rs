@@ -268,6 +268,7 @@ fn a_transaction_commits_on_the_decided_state() {
     let cluster = Cluster::new();
     let replica = cluster.replica(3);
     let _put = cluster.run(replica.propose(put("k", "v"))).unwrap();
+    let _gone = cluster.run(replica.propose(put("gone", "v"))).unwrap();
     let mut txn = cluster.run(replica.begin()).unwrap();
     assert_eq!(
         txn.get(b"k").unwrap(),
@@ -287,6 +288,8 @@ fn a_transaction_commits_on_the_decided_state() {
     let committed = cluster.run(txn.commit()).unwrap();
     let value = cluster.run(replica.read(|kv| kv.get(b"k").map(<[u8]>::to_vec)));
     assert_eq!(value.unwrap(), Some(b"w".to_vec()), "committed");
+    let gone = cluster.run(replica.read(|kv| kv.get(b"gone").map(<[u8]>::to_vec)));
+    assert_eq!(gone.unwrap(), None, "deleted");
     assert!(committed.get() > 0, "a version");
     let empty = cluster.run(replica.begin()).unwrap();
     let read_at = cluster.run(replica.read(KvState::version)).unwrap();

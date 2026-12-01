@@ -207,15 +207,15 @@ impl<K> Link<K> {
     {
         let target = self.target;
         for chunk in chunks(snapshot, size) {
-            let last = chunk.is_last();
             let wait = chunk_deadline(&chunk, deadline);
             let request = Request::InstallSnapshot { vote, chunk };
             let answer = self
                 .exchange(request, wait, |response| match response {
                     Response::InstallSnapshot(installed) => Some(Answer::Done(installed)),
-                    Response::Received if !last => Some(Answer::Kept),
-                    Response::Received
-                    | Response::Refused(_)
+                    // A last chunk only received ends the loop below
+                    // with no answer, as a mismatch.
+                    Response::Received => Some(Answer::Kept),
+                    Response::Refused(_)
                     | Response::AppendEntries(_)
                     | Response::Vote(_)
                     | Response::PreVote(_) => None,
@@ -457,6 +457,10 @@ mod tests {
         }
     }
 
+    fn never_installed(_nth: usize, _chunk: &SnapshotChunk) -> Response<Test> {
+        Response::Received
+    }
+
     fn early(_nth: usize, _chunk: &SnapshotChunk) -> Response<Test> {
         Response::InstallSnapshot(SnapshotResponse::new(leader()))
     }
@@ -546,6 +550,16 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(seen.len(), 2, "stopped at the refusal");
+    }
+
+    #[test]
+    fn a_last_chunk_received_but_not_installed_is_a_mismatch() {
+        let (outcome, seen) = send(7 << 20, never_installed, Cancel::Never);
+        assert!(
+            matches!(outcome, Err(StreamingError::Network(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.len(), 3, "every chunk sent");
     }
 
     #[test]

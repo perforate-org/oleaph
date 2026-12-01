@@ -26,7 +26,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use oleaph_meta::{Assurance, Mix, Registry};
+use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decided, Decision, Draft, Outcome, Outline, Part as Piece,
@@ -74,19 +74,12 @@ pub enum Transacted {
 }
 
 /// Leave for one transaction to span two namespaces of different
-/// assurances, as the registry gives it: see [`Across::admit`].
+/// assurances, as the registry gives it: see [`Across::admit`]. A client
+/// hands one out as [`Client::mixed`](crate::Client::mixed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mixed(Mix);
 
 impl Mixed {
-    /// Leave to mix `one` and `other`, if `registry` gives it.
-    #[must_use]
-    pub fn of(registry: &Registry, one: NamespaceId, other: NamespaceId) -> Option<Self> {
-        Mix::new(one, other)
-            .filter(|_| registry.mixes(one, other))
-            .map(Self)
-    }
-
     /// The leave the registry gave as `mix`.
     pub(crate) const fn given(mix: Mix) -> Self {
         Self(mix)
