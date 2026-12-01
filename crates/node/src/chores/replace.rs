@@ -22,7 +22,7 @@ use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
 
 use crate::charter::Committees;
-use crate::chores::follow::client;
+use crate::client;
 
 /// How often the node looks for members to replace.
 pub const EVERY: Duration = Duration::from_secs(10);

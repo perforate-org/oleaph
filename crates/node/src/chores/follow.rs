@@ -16,6 +16,7 @@ use oleaph_net::{BftReplica, Quic, Store, Wall};
 use oleaph_shard::ShardId;
 
 use crate::charter::Committees;
+use crate::client;
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -69,18 +70,6 @@ pub async fn follow(
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))
-}
-
-/// A client that reaches the nodes `store` knows of through `quic`.
-#[must_use]
-pub fn client(store: &Store, quic: &Quic) -> Client<Quic, Wall> {
-    // It starts no transaction, so its ids need no origin.
-    Client::new(
-        quic.clone(),
-        Wall::default(),
-        store.inbox().memberships().nodes(),
-        0,
-    )
 }
 
 /// Proofs of what `registry` lists for `shard` that `replica` would

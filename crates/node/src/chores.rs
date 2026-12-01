@@ -3,6 +3,7 @@
 //! again on the next.
 
 pub mod follow;
+pub mod record;
 pub mod replace;
 pub mod report;
 pub mod split;

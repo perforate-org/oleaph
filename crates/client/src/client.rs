@@ -29,7 +29,7 @@ use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::Listed;
+use oleaph_bft::{Listed, Succession};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -351,6 +351,32 @@ impl<R: Reach, T: Time> Client<R, T> {
             }
         }
         None
+    }
+
+    /// How `shard`, which `standing` says where it stands, went on past
+    /// that epoch: the successions one of its members there tells, each
+    /// checked against the committee before it. It asks one member after
+    /// another until one tells a chain that checks, and returns none when
+    /// none does, or the shard went on no further.
+    #[cfg(feature = "bft")]
+    pub async fn successions(&self, shard: ShardId, standing: &Standing) -> Vec<Succession> {
+        let request = Request::Shard(shard, Call::Successions(standing.epoch().get()));
+        for (id, peer) in standing.peers() {
+            let Some(Reply::Successions(bytes)) =
+                self.ask_member(*id, peer.clone(), &request).await
+            else {
+                continue;
+            };
+            let Some(successions) = proved::successions(&bytes) else {
+                continue;
+            };
+            let chained =
+                Succession::chain(standing.vouchers(), standing.epoch(), &successions).is_ok();
+            if chained && !successions.is_empty() {
+                return successions;
+            }
+        }
+        Vec::new()
     }
 
     /// Routes each namespace by `registry` from now on, once it holds

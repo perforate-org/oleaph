@@ -165,6 +165,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 // A member left unreplaced is looked at on the next round.
                 for shard in committees.keys() {
                     drop(replace::replace(&store, &committees, &quic, *shard).await);
+                    // A registry records the changes it misses on the next round.
+                    drop(chores::record::record(&store, &committees, &quic, *shard).await);
                 }
                 continue;
             }
@@ -304,4 +306,16 @@ fn restore(from: &Path, dir: &Path, node: NodeId, peer: Peer) -> Result<(), Node
         Ok(()) | Err(oleaph_raft::Error::Initialized) => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// A client that reaches the nodes `store` knows of through `quic`.
+#[must_use]
+pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
+    // It starts no transaction, so its ids need no origin.
+    oleaph_client::Client::new(
+        quic.clone(),
+        oleaph_net::Wall::default(),
+        store.inbox().memberships().nodes(),
+        0,
+    )
 }
