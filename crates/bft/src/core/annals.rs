@@ -94,20 +94,51 @@ impl Annals {
     /// first endorser has the least id.
     #[must_use]
     pub fn endorsed(&self, committee: &Committee) -> Option<ChangeCertificate> {
-        quorum(&self.endorsed, committee)
+        quorum(&self.endorsed, committee, |_| true)
             .map(|(change, endorsements)| ChangeCertificate::new(change, endorsements))
     }
 
-    /// The split a quorum of `committee` endorses, with their
-    /// signatures, if one does, chosen as [`Annals::endorsed`] chooses.
+    /// The split of `shard`, as it is, that a quorum of `committee`
+    /// endorses, with their signatures, if one does, chosen as
+    /// [`Annals::endorsed`] chooses. One of the span before the shard last
+    /// split is no longer one.
     #[must_use]
-    pub fn divided(&self, committee: &Committee) -> Option<(Division, Signatures)> {
-        quorum(&self.divided, committee).map(|(division, endorsements)| {
+    pub fn divided(
+        &self,
+        committee: &Committee,
+        shard: &oleaph_shard::Shard,
+    ) -> Option<(Division, Signatures)> {
+        let current = |division: &Division| division.splits(shard);
+        quorum(&self.divided, committee, current).map(|(division, endorsements)| {
             let signatures = endorsements
                 .into_iter()
                 .map(|endorsement| (endorsement.signer(), endorsement.signature().clone()));
             (division, Signatures::new(signatures))
         })
+    }
+
+    /// The split of `shard`, as it is, that the most members endorse,
+    /// and of those the one at the least key, if any member endorses one:
+    /// what a member that finds the shard too large endorses too, so that
+    /// the members' endorsements gather into one.
+    #[must_use]
+    pub fn division(&self, shard: &oleaph_shard::Shard) -> Option<Division> {
+        let mut counted: Vec<(&Division, usize)> = Vec::new();
+        for (division, _) in self.divided.values() {
+            if !division.splits(shard) {
+                continue;
+            }
+            match counted.iter_mut().find(|(other, _)| *other == division) {
+                Some((_, count)) => *count = count.saturating_add(1),
+                None => counted.push((division, 1)),
+            }
+        }
+        counted
+            .into_iter()
+            .max_by(|(one, ones), (other, others)| {
+                ones.cmp(others).then_with(|| other.at().cmp(one.at()))
+            })
+            .map(|(division, _)| division.clone())
     }
 
     /// Whether `member`'s latest endorsement of a split on record is of
@@ -156,13 +187,17 @@ impl Annals {
 }
 
 /// What a quorum of `committee` endorses in `latest`, with their
-/// endorsements, if they endorse one thing: of those endorsed, the one
-/// whose first endorser has the least id.
+/// endorsements, if they endorse one thing that is `current`: of those
+/// endorsed, the one whose first endorser has the least id.
 fn quorum<T: PartialEq + Clone>(
     latest: &Latest<T>,
     committee: &Committee,
+    current: impl Fn(&T) -> bool,
 ) -> Option<(T, Vec<Endorsement>)> {
     latest.values().find_map(|(endorsed, _)| {
+        if !current(endorsed) {
+            return None;
+        }
         let endorsements: Vec<Endorsement> = latest
             .values()
             .filter(|(other, _)| other == endorsed)
@@ -220,7 +255,8 @@ mod tests {
 
     use super::Annals;
     use crate::block::{Block, Order};
-    use oleaph_shard::ShardId;
+    use oleaph_shard::{Shard, ShardId};
+    use oleaph_storage::{End, NamespaceId, Span};
 
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
     use crate::fixture::{DOMAIN, change_to, committee, key};
@@ -245,6 +281,11 @@ mod tests {
         let signature = key(signer).sign(&division.statement(domain));
         let endorsement = Endorsement::new(NodeId::new(node), signature);
         Order::Divide(division.clone(), endorsement).encode()
+    }
+
+    /// Shard 7, whole, in its first span.
+    fn seven() -> Shard {
+        Shard::whole(NamespaceId::DEFAULT, ShardId::new(7))
     }
 
     /// Shard 7, in its first span, split at `at`.
@@ -321,18 +362,51 @@ mod tests {
                 divide(4, 4, Domain::new([2; 32]), &at_m),
             ],
         );
-        assert_eq!(annals.divided(&committee()), None, "two and one");
+        let seven = seven();
+        assert_eq!(annals.divided(&committee(), &seven), None, "two and one");
         assert_eq!(annals.endorsed(&committee()), None, "no change");
-        recorded(&mut annals, 2, vec![divide(3, 3, DOMAIN, &at_m)]);
+        assert_eq!(annals.division(&seven), Some(at_m.clone()), "the most");
+        recorded(&mut annals, 2, vec![divide(2, 2, DOMAIN, &at_n)]);
+        assert_eq!(
+            annals.division(&seven),
+            Some(at_n.clone()),
+            "the most again"
+        );
+        recorded(&mut annals, 3, vec![divide(3, 3, DOMAIN, &division("o"))]);
+        assert_eq!(annals.division(&seven), Some(at_m.clone()), "the least key");
+        recorded(
+            &mut annals,
+            4,
+            vec![divide(1, 1, DOMAIN, &at_m), divide(2, 2, DOMAIN, &at_m)],
+        );
+        recorded(&mut annals, 5, vec![divide(3, 3, DOMAIN, &at_m)]);
         let signatures = [1, 2, 3].map(|node| {
             let statement = at_m.statement(DOMAIN);
             (NodeId::new(node), key(node).sign(&statement))
         });
         assert_eq!(
-            annals.divided(&committee()),
+            annals.divided(&committee(), &seven),
             Some((at_m.clone(), Signatures::new(signatures))),
             "node 3's latest makes three"
         );
+        // Once the shard split, its span is in a later epoch, and no
+        // endorsement of the split before splits it.
+        let split = seven
+            .split(&at_m.split(ShardId::new(8)))
+            .expect("splits")
+            .left()
+            .clone();
+        assert_eq!(annals.divided(&committee(), &split), None, "made");
+        assert_eq!(annals.division(&split), None, "none to join");
+        let other = Shard::whole(NamespaceId::DEFAULT, ShardId::new(9));
+        assert_eq!(annals.division(&other), None, "another shard's");
+        let narrow = Shard::new(
+            NamespaceId::DEFAULT,
+            ShardId::new(7),
+            Span::new(b"a".to_vec(), End::Before(b"m".to_vec())).expect("a span"),
+            oleaph_shard::Epoch::ZERO,
+        );
+        assert_eq!(annals.division(&narrow), None, "outside its span");
         assert!(annals.divides(NodeId::new(3), &at_m), "its latest");
         assert!(!annals.divides(NodeId::new(3), &at_n), "not its first");
         assert!(!annals.divides(NodeId::new(4), &at_m), "none of its own");

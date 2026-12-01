@@ -25,6 +25,15 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
+    /// 64 MiB, for a BFT shard: each member checks a state it receives
+    /// against its committee's certificate before it takes it, and every
+    /// member, not one leader, hashes the whole state at each checkpoint,
+    /// so its shards stay half the size of a CFT shard's.
+    pub const BFT: Self = match NonZeroU64::new(64 << 20) {
+        Some(bytes) => Self(bytes),
+        None => Self(NonZeroU64::MIN),
+    };
+
     /// A ceiling of `bytes`.
     #[must_use]
     pub const fn new(bytes: NonZeroU64) -> Self {

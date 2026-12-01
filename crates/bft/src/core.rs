@@ -531,11 +531,20 @@ impl Core {
         self.annals.divides(self.node(), division)
     }
 
-    /// The split a quorum of the committee endorsed in the blocks it
-    /// decided in its epoch, with their signatures, if one did.
+    /// The split of `shard`, as it is, that a quorum of the committee
+    /// endorsed in the blocks it decided in its epoch, with their
+    /// signatures, if one did.
     #[must_use]
-    pub fn divided(&self) -> Option<(Division, Signatures)> {
-        self.annals.divided(&self.config.committee)
+    pub fn divided(&self, shard: &oleaph_shard::Shard) -> Option<(Division, Signatures)> {
+        self.annals.divided(&self.config.committee, shard)
+    }
+
+    /// The split of `shard`, as it is, that the most members endorse in
+    /// the blocks it decided in its epoch, as [`Annals::division`] picks
+    /// it.
+    #[must_use]
+    pub fn division(&self, shard: &oleaph_shard::Shard) -> Option<Division> {
+        self.annals.division(shard)
     }
 
     /// This replica's consent to `division`, in the domain of the epoch

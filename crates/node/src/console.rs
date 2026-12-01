@@ -652,7 +652,7 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
 /// member that clearly stopped, reading the registry its terms follow
 /// from this node's replica of it or else from its members.
 async fn replace(store: &Store, committees: &Committees, quic: &Quic, shard: ShardId) -> String {
-    match crate::chores::replace::replace(store, committees, quic, shard).await {
+    match crate::chores::endorse::replace(store, committees, quic, shard).await {
         Ok(None) => "none to replace".to_owned(),
         Ok(Some(change)) => format!(
             "ok: endorsed {shard} going on in {} with members {}",

@@ -21,7 +21,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
-use oleaph_shard::{Applied, Shard};
+use oleaph_shard::{Applied, Ceiling, Shard};
 use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Span, Version};
 use parking_lot::Mutex;
 
@@ -783,7 +783,21 @@ impl<H: Host> Replica<H> {
     /// it.
     #[must_use]
     pub fn divided(&self) -> Option<(Division, Signatures)> {
-        self.inner.lock().core.divided()
+        let inner = self.inner.lock();
+        inner.core.divided(inner.ledger.shard())
+    }
+
+    /// The split of the shard to endorse, as this replica decided it, if
+    /// its state is above `ceiling`: the one the most members endorse
+    /// already, if any does, so that the members' endorsements gather
+    /// into one, or else at the key that halves the state.
+    #[must_use]
+    pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
+        let inner = self.inner.lock();
+        let at = ceiling.split_point(inner.ledger.kv())?;
+        let shard = inner.ledger.shard();
+        let ours = || Division::new(shard.id(), shard.epoch(), at);
+        Some(inner.core.division(shard).unwrap_or_else(ours))
     }
 
     /// Endorses `division` through the shard's blocks, and waits until a

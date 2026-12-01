@@ -556,6 +556,21 @@ impl Division {
         self.shard
     }
 
+    /// The key it splits at: the first of the new shard's.
+    #[must_use]
+    pub fn at(&self) -> &[u8] {
+        &self.at
+    }
+
+    /// Whether it splits `shard` as it is: the same shard, in the epoch
+    /// of its span, at a key strictly inside the span.
+    #[must_use]
+    pub fn splits(&self, shard: &oleaph_shard::Shard) -> bool {
+        self.shard == shard.id()
+            && self.epoch == shard.epoch()
+            && shard.span().split_at(&self.at).is_some()
+    }
+
     /// The split of the shard's span it is, with the keys from the split
     /// on under `right`.
     #[must_use]

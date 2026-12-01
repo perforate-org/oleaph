@@ -1,4 +1,10 @@
-//! Replacing a member that clearly stopped.
+//! What a member endorses through its shard's blocks, as the registry says.
+//!
+//! A member of a shard that follows a registry endorses the replacement
+//! of a member that clearly stopped, and a split of the shard once it
+//! grew too large.
+//!
+//! # Replacing a member
 //!
 //! Each member of a shard that follows a registry looks, now and then, at
 //! the turns its decided blocks record, and when a member missed its last
@@ -11,10 +17,26 @@
 //! registry endorses the same change. One that read another version may
 //! endorse another for a while; it endorses anew on a later round, and
 //! only its latest endorsement counts.
+//!
+//! # Splitting the shard
+//!
+//! Each member looks, now and then, at the shard's state as it decided
+//! it, and when the state is above the ceiling the registry's
+//! requirements set, endorses a split of the shard's span. Once a quorum
+//! of the committee endorsed one split so, a member of the registry's
+//! committee registers it, the registry hands out the new shard's id, and
+//! the shard splits as it follows the registry.
+//!
+//! Members that decided up to different blocks would halve the state at
+//! different keys, so a member endorses the split the most members
+//! endorse already, if any does, and halves the state itself only when
+//! none does. A faulty member may so draw the others to a split at a key
+//! that halves the state unevenly; the larger half splits again once it
+//! is above the ceiling.
 
 use std::time::Duration;
 
-use oleaph_bft::{Change, Entries, Listed};
+use oleaph_bft::{Change, Division, Entries, Listed};
 use oleaph_client::Client;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::global::{Refusal, Standby};
@@ -24,13 +46,14 @@ use oleaph_shard::ShardId;
 use crate::charter::Committees;
 use crate::client;
 
-/// How often the node looks for members to replace.
+/// How often the node looks for members to replace and shards to split.
 pub const EVERY: Duration = Duration::from_secs(10);
 
-/// Why a member did not endorse the replacement of another.
+/// Why a member did not endorse the replacement of another, or a split of
+/// its shard.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum Unreplaced {
+pub enum Unendorsed {
     /// The node keeps no replica of the shard.
     #[error("no replica of {0} here")]
     NoReplica(ShardId),
@@ -38,11 +61,12 @@ pub enum Unreplaced {
     #[error("this node is no member of {0}'s committee")]
     Stranger(ShardId),
     /// The shard's terms follow no registry, and the shard keeps none
-    /// that records it.
+    /// that records it; or, to split, it follows none: it keeps one,
+    /// which never splits.
     #[error("{0} follows no registry")]
     Unfollowing(ShardId),
     /// No member of the registry reached proved its keys.
-    #[error("no member of {registry} proves whom to seat in {shard}")]
+    #[error("no member of {registry} proves what {shard} is to do")]
     Unread {
         /// The shard.
         shard: ShardId,
@@ -70,29 +94,29 @@ pub enum Unreplaced {
 ///
 /// # Errors
 ///
-/// [`Unreplaced`].
+/// [`Unendorsed`].
 pub async fn replace(
     store: &Store,
     committees: &Committees,
     quic: &Quic,
     shard: ShardId,
-) -> Result<Option<Change>, Unreplaced> {
+) -> Result<Option<Change>, Unendorsed> {
     let client = client(store, quic);
-    let replica = committees.get(&shard).ok_or(Unreplaced::NoReplica(shard))?;
+    let replica = committees.get(&shard).ok_or(Unendorsed::NoReplica(shard))?;
     if replica.vouchers().committee().key(replica.node()).is_none() {
-        return Err(Unreplaced::Stranger(shard));
+        return Err(Unendorsed::Stranger(shard));
     }
     let standby = if let Some((registry, _version)) = replica.terms().following() {
         read(committees, &client, replica, registry)
             .await
             .map(Standby::new)
-            .ok_or(Unreplaced::Unread { shard, registry })?
+            .ok_or(Unendorsed::Unread { shard, registry })?
     } else {
         // A shard that follows no registry may keep one: it reads its own
         // keys, as it decided them.
         let own = replica.read(Standby::kept).await?;
         if !own.records(shard) {
-            return Err(Unreplaced::Unfollowing(shard));
+            return Err(Unendorsed::Unfollowing(shard));
         }
         own
     };
@@ -104,6 +128,45 @@ pub async fn replace(
     }
     replica.second(change.clone()).await?;
     Ok(Some(change))
+}
+
+/// Has this node's replica of `shard` endorse a split of the shard, and
+/// returns the split it endorsed.
+///
+/// It endorses one if the shard's state is above the ceiling of the
+/// registry it follows, unless it endorsed that split already. It reads
+/// the ceiling as [`replace`] reads whom to seat.
+///
+/// # Errors
+///
+/// [`Unendorsed`].
+pub async fn divide(
+    store: &Store,
+    committees: &Committees,
+    quic: &Quic,
+    shard: ShardId,
+) -> Result<Option<Division>, Unendorsed> {
+    let replica = committees.get(&shard).ok_or(Unendorsed::NoReplica(shard))?;
+    if replica.vouchers().committee().key(replica.node()).is_none() {
+        return Err(Unendorsed::Stranger(shard));
+    }
+    let (registry, _version) = replica
+        .terms()
+        .following()
+        .ok_or(Unendorsed::Unfollowing(shard))?;
+    let client = client(store, quic);
+    let standby = read(committees, &client, replica, registry)
+        .await
+        .map(Standby::new)
+        .ok_or(Unendorsed::Unread { shard, registry })?;
+    let Some(division) = replica.division(standby.ceiling()?) else {
+        return Ok(None);
+    };
+    if replica.divides(&division) {
+        return Ok(None);
+    }
+    replica.divide(division.clone()).await?;
+    Ok(Some(division))
 }
 
 /// The keys of `registry` that say whom to seat in a member's place, as

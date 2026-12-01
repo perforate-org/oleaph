@@ -73,7 +73,9 @@
 //!   and a member is a candidate for replacement once its missed turns
 //!   as leader, over at least `least turns` of them, run past the
 //!   committee's 75th percentile by more than `margin %`, and has
-//!   plainly stopped after `stop turns` missed in a row. It needs a
+//!   plainly stopped after `stop turns` missed in a row. A last word, if
+//!   any, is how many MiB a shard grows to before its committee splits
+//!   it, 64 unless given. It needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.
 //!
@@ -83,6 +85,7 @@
 //! registry submits it with `register <file>`.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Signatures, Unfit};
 use oleaph_consensus::Peer;
@@ -95,7 +98,7 @@ use oleaph_meta::global::{
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{Ceiling, NamespaceId, ShardId};
 
 use crate::args::{addr, key, node_id};
 use crate::charter::{Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line};
@@ -681,9 +684,13 @@ fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Dec
 
 /// The `serial`th requirements, from the words after the serial: the
 /// least cores, memory in GiB and bandwidth in Mbit/s, the shares of a
-/// region and a data center, and the lapses' margin, least turns and
-/// stop.
+/// region and a data center, the lapses' margin, least turns and stop,
+/// and, if given, the MiB a shard splits above.
 fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
+    let (words, ceiling) = match words {
+        [words @ .., mib] if words.len() == 8 => (words, Some(mebibytes(mib)?)),
+        words => (words, None),
+    };
     let [
         cores,
         memory,
@@ -707,13 +714,24 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         least.parse().ok()?,
         stop.parse().ok()?,
     )?;
-    Some(Requirements::new(
+    let requirements = Requirements::new(
         serial,
         least_capacity,
         region.parse().ok()?,
         datacenter.parse().ok()?,
         lapses,
-    ))
+    );
+    Some(match ceiling {
+        Some(ceiling) => requirements.splitting_above(ceiling),
+        None => requirements,
+    })
+}
+
+/// The ceiling of `mib` MiB, unless it is none or more than a `u64` of
+/// bytes counts.
+fn mebibytes(mib: &str) -> Option<Ceiling> {
+    let bytes = mib.parse::<u64>().ok()?.checked_mul(1 << 20)?;
+    NonZeroU64::new(bytes).map(Ceiling::new)
 }
 
 #[cfg(test)]
@@ -911,9 +929,30 @@ mod tests {
             (50, 8, 3),
             "when a member lapses"
         );
+        assert_eq!(
+            set.ceiling(),
+            oleaph_shard::Ceiling::BFT,
+            "the default ceiling"
+        );
+        let splitting = format!(
+            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16\n{}\n",
+            signed("vouch", 1)
+        );
+        let Mutation::Require(split) = Registration::parse(&splitting).unwrap().mutation().unwrap()
+        else {
+            panic!("requirements")
+        };
+        assert_eq!(
+            split.requirements().ceiling().bytes().get(),
+            16 << 20,
+            "16 MiB"
+        );
         for unreadable in [
             "requirements 2 16 32 1000 faults 1 50 8",
-            "requirements 2 16 32 1000 faults 1 50 8 3 4",
+            "requirements 2 16 32 1000 faults 1 50 8 3 0",
+            "requirements 2 16 32 1000 faults 1 50 8 3 big",
+            "requirements 2 16 32 1000 faults 1 50 8 3 17592186044416",
+            "requirements 2 16 32 1000 faults 1 50 8 3 4 5",
             "requirements two 16 32 1000 faults 1 50 8 3",
             "requirements 2 16 32 1000 some 1 50 8 3",
             "requirements 2 16 32 1000 faults 0 50 8 3",
