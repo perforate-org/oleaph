@@ -18,7 +18,7 @@ if runs run; then
   quint test "${backend[@]}" --main n4f1 "$spec"
 
   mutants=(
-    "a change without today's committee|s/and c.epoch <= MaxEpoch and fit\(c.members\)\n        and quorumOf\(r.committees.get\(c.shard\), signers\)/and c.epoch <= MaxEpoch and fit(c.members)/"
+    "a change without today's committee|s/and meets\(r.requirements, c.members\)\n        and quorumOf\(r.committees.get\(c.shard\), signers\)/and meets(r.requirements, c.members)/"
     "an id handed out twice|s/Shards.contains\(c.shard\) and not\(r.committees.keys\(\).contains\(c.shard\)\)/Shards.contains(c.shard)/"
     "a name handed out twice|s/\n        and not\(r.names.contains\(c.name\)\)//"
     "a charter without s0|s/and quorumOf\(r.committees.get\(0\), signers\) and quorumOf\(c.members, signers\)/and quorumOf(c.members, signers)/"
