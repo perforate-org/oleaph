@@ -736,8 +736,8 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     );
     assert_eq!(
         console.ask("replace 90", 1),
-        "error: s90 follows no registry",
-        "the registry follows none"
+        "none to replace",
+        "the registry follows none, and reads its own keys"
     );
     assert_eq!(
         console.ask("replace 91", 1),
@@ -885,14 +885,19 @@ fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
     );
 }
 
-/// What `console` shows for `command`, a line long, once it is `done`, or
-/// after 30 seconds.
-fn awaited(console: &mut Console, command: &str, done: impl Fn(&str) -> bool) -> String {
+/// What `console` shows for `command`, `lines` long, once it is `done`,
+/// or after 30 seconds.
+fn awaited(
+    console: &mut Console,
+    command: &str,
+    lines: usize,
+    done: impl Fn(&str) -> bool,
+) -> String {
     let started = Instant::now();
-    let mut shown = console.ask(command, 1);
+    let mut shown = console.ask(command, lines);
     while !done(&shown) && started.elapsed() < Duration::from_secs(30) {
         std::thread::sleep(Duration::from_millis(200));
-        shown = console.ask(command, 1);
+        shown = console.ask(command, lines);
     }
     shown
 }
@@ -904,6 +909,11 @@ fn follow(console: &mut Console, dir: &Path) {
         console.ask("list 40", 1),
         "error: s40 follows no registry",
         "not yet"
+    );
+    assert_eq!(
+        console.ask("replace 40", 1),
+        "error: s40 follows no registry",
+        "and keeps none that records it"
     );
     let vouchers = console.ask("vouchers", 4);
     let peer = vouchers
@@ -982,11 +992,11 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "ok: the registry is at version 3",
         "recorded"
     );
-    let recorded = console.ask("registry 90", 1);
+    let recorded = console.ask("registry 90", 2);
     assert!(
         recorded.starts_with("s40 epoch 0 domain ")
-            && recorded.ends_with(&format!(" members 1@{listen}")),
-        "{recorded}"
+            && recorded.contains(&format!(" members 1@{listen}\ns90 epoch 0 domain ")),
+        "the ledger, then the registry's own first committee: {recorded}"
     );
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
@@ -1008,7 +1018,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     // The node, a member of the registry's committee, records it on its
     // own, now and then.
-    let changed = awaited(&mut console, "registry 90", |shown| {
+    let changed = awaited(&mut console, "registry 90", 2, |shown| {
         shown.starts_with("s40 epoch 1 domain ")
     });
     assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");

@@ -37,7 +37,8 @@ pub enum Unreplaced {
     /// The node is no member of the shard's committee.
     #[error("this node is no member of {0}'s committee")]
     Stranger(ShardId),
-    /// The shard's terms follow no registry.
+    /// The shard's terms follow no registry, and the shard keeps none
+    /// that records it.
     #[error("{0} follows no registry")]
     Unfollowing(ShardId),
     /// No member of the registry reached proved its keys.
@@ -61,8 +62,9 @@ pub enum Unreplaced {
 ///
 /// It endorses, through the shard's blocks, the change that seats a
 /// standby node in the member's place, if a member stopped and a node
-/// fits, unless it endorsed that change already. It reads the registry
-/// the shard follows from this node's replica of it, if it keeps one, or
+/// fits, unless it endorsed that change already. A shard that keeps the
+/// registry reads it from its own replica; any other reads the registry
+/// it follows from this node's replica of it, if it keeps one, or
 /// else from the registry's members, which it reaches through `quic` as
 /// `store` knows them.
 ///
@@ -80,15 +82,20 @@ pub async fn replace(
     if replica.vouchers().committee().key(replica.node()).is_none() {
         return Err(Unreplaced::Stranger(shard));
     }
-    let (registry, _version) = replica
-        .terms()
-        .following()
-        .ok_or(Unreplaced::Unfollowing(shard))?;
-    let unread = Unreplaced::Unread { shard, registry };
-    let entries = read(committees, &client, replica, registry)
-        .await
-        .ok_or(unread)?;
-    let standby = Standby::new(entries);
+    let standby = if let Some((registry, _version)) = replica.terms().following() {
+        read(committees, &client, replica, registry)
+            .await
+            .map(Standby::new)
+            .ok_or(Unreplaced::Unread { shard, registry })?
+    } else {
+        // A shard that follows no registry may keep one: it reads its own
+        // keys, as it decided them.
+        let own = replica.read(Standby::kept).await?;
+        if !own.records(shard) {
+            return Err(Unreplaced::Unfollowing(shard));
+        }
+        own
+    };
     let Some(change) = standby.change(shard, replica.epoch(), &replica.tracks())? else {
         return Ok(None);
     };

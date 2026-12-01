@@ -1,20 +1,21 @@
-//! Whom to seat in a member's place, for a node that keeps no replica of
-//! the registry: it reads the registry's keys that say so from proofs
-//! that the registry's committee certified, and judges as the registry
-//! would.
+//! Whom to seat in a member's place: a node that keeps no replica of the
+//! registry reads the registry's keys that say so from proofs that the
+//! registry's committee certified, one that keeps it from its own replica,
+//! and either judges as the registry would.
 //!
 //! Every member of a shard that read the same version of the registry
 //! seats the same node, by the same change, so that their endorsements of
 //! it gather into one.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 
 use oleaph_bft::{Change, Entries, Epoch, Track};
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Command, KvState, Span, Version, WriteBatch};
 
-use super::registry::{Refusal, Registry, standby_spans};
+use super::registry::{Refusal, Registry, shard_key, standby_spans};
 
 /// The registry's keys that say whom to seat in a member's place: every
 /// shard's standing, every node, where each listens, and the
@@ -42,6 +43,29 @@ impl Standby {
         let mut kv = KvState::default();
         let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
         Self { kv }
+    }
+
+    /// The registry's keys that `kv`, a replica's own state of it, holds
+    /// in [`Standby::spans`]: for a node that keeps the registry, which
+    /// needs no proof of what it decided itself.
+    #[must_use]
+    pub fn kept(kv: &KvState) -> Self {
+        let entries = Self::spans()
+            .iter()
+            .flat_map(|span| {
+                kv.range(Bound::Included(span.start()), Bound::Unbounded)
+                    .take_while(|(key, _)| span.contains(key))
+                    .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            })
+            .collect();
+        Self::new(entries)
+    }
+
+    /// Whether the keys record `shard`: false for a shard that keeps no
+    /// registry, read as [`Standby::kept`].
+    #[must_use]
+    pub fn records(&self, shard: ShardId) -> bool {
+        self.kv.get(&shard_key(shard)).is_some()
     }
 
     /// The change that hands `shard`, which decides in `epoch` and whose

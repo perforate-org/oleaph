@@ -249,9 +249,14 @@ fn recording_as(node: u64, operator: &SigningKey, declared: Declaration) -> Muta
 /// Where node `node` listens, as its operator's `serial`th word, signed
 /// by `signer`.
 fn listening_at(node: u64, serial: u64, signer: &SigningKey) -> Mutation {
+    listening_in(meta().domain(), node, serial, signer)
+}
+
+/// [`listening_at`], signed in `domain`, the meta shard's of the day.
+fn listening_in(domain: Domain, node: u64, serial: u64, signer: &SigningKey) -> Mutation {
     let peer = change(0, &[node]).peers().values().next().unwrap().clone();
     let listening = Listening::new(NodeId::new(node), serial, peer);
-    let signature = signer.sign(&listening.statement(meta().domain()));
+    let signature = signer.sign(&listening.statement(domain));
     Mutation::Listen(ListeningCertificate::new(listening, signature))
 }
 
@@ -408,8 +413,8 @@ fn a_charter_with_both_sides_consent_is_recorded() {
             .keys()
             .copied()
             .collect::<Vec<_>>(),
-        [7, 8].map(ShardId::new),
-        "the meta shard's own committee never changed"
+        [0, 7, 8].map(ShardId::new),
+        "the meta shard's first committee, written with the first record"
     );
 }
 
@@ -1001,6 +1006,31 @@ fn a_standby_node_that_fits_replaces_a_member() {
 }
 
 #[test]
+fn the_meta_shard_stands_as_its_last_change_left_it() {
+    let mut meta = Meta::new();
+    let first = meta.standing(0);
+    let version = meta.version();
+    assert_eq!(
+        meta.make(&listening_at(6, 1, &operator(6))),
+        meta.applied(version + 1)
+    );
+    assert_eq!(meta.standing(0), first, "the first committee, written down");
+    let handing = handover(0, domain_of(0, &[1, 2, 3, 4]), 1, &[5, 6, 7, 8], &[1, 2, 3]);
+    assert_eq!(meta.make(&handing), meta.applied(version + 2));
+    let changed = meta.standing(0).unwrap();
+    let domain = changed.vouchers().domain();
+    assert_eq!(
+        meta.make(&listening_in(domain, 6, 2, &operator(6))),
+        meta.applied(version + 3)
+    );
+    assert_eq!(
+        meta.standing(0),
+        Some(changed),
+        "a later record leaves the change"
+    );
+}
+
+#[test]
 fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
     let mut meta = Meta::new();
     assert_eq!(
@@ -1022,6 +1052,9 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         })
         .collect();
     let standby = Standby::new(entries);
+    let kept_here = Standby::kept(kv);
+    assert!(kept_here.records(ShardId::new(7)), "chartered");
+    assert!(!kept_here.records(ShardId::new(8)), "never chartered");
     let (kept, stopped) = (Track::new(8, 0).unwrap(), Track::new(8, 0b111).unwrap());
     let tracks = |of_12| {
         [(11, kept), (12, of_12), (13, kept), (14, kept)]
@@ -1063,6 +1096,20 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         standby.change(shard, Epoch::FIRST, &tracks(kept)),
         Ok(None),
         "none stopped"
+    );
+    assert_eq!(
+        kept_here.change(shard, Epoch::FIRST, &tracks(stopped)),
+        Ok(Some(handed)),
+        "alike, read from the registry's own replica"
+    );
+    let first = [1, 2, 3, 4]
+        .map(|node| (NodeId::new(node), Track::new(8, 0).unwrap()))
+        .into_iter()
+        .collect();
+    assert_eq!(
+        standby.change(ShardId::META, Epoch::FIRST, &first),
+        Ok(None),
+        "the meta shard's first committee is recorded with the first record"
     );
     assert_eq!(
         standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped)),
