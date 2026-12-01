@@ -17,6 +17,7 @@
 //! registry/name/<name>         the namespace that goes by the name
 //! registry/leave/<shard><namespace> a shard's leave to take its word
 //! registry/region/<principal> where an operator's region meta listens
+//! registry/requirements        what members must meet, once set
 //! ```
 //!
 //! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
@@ -37,10 +38,11 @@ use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
-use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate};
+use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::{Region, RegionCertificate};
+use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
 use crate::NamespaceName;
 
 /// The key of the count of mutations recorded.
@@ -61,6 +63,8 @@ const LEAVES: &[u8] = b"registry/leave/";
 const NAMES: &[u8] = b"registry/name/";
 /// Where the region meta of each operator is kept.
 const REGIONS: &[u8] = b"registry/region/";
+/// The key of what the registry requires of members, once set.
+const REQUIREMENTS: &[u8] = b"registry/requirements";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -270,6 +274,9 @@ pub enum Refusal {
     /// together.
     #[error("{0} runs two of the members")]
     Crowded(Principal),
+    /// A committee that falls short of what the registry requires.
+    #[error("the committee falls short: {0}")]
+    Unfit(Shortfall),
     /// A namespace held before: a namespace is its holder's for good.
     #[error("namespace {0} is held already")]
     Claimed(NamespaceId),
@@ -290,9 +297,9 @@ pub enum Refusal {
         /// The namespace.
         namespace: NamespaceId,
     },
-    /// A region no newer than the one recorded: each word of an
-    /// operator's says more than the one before it.
-    #[error("the region's serial is not past {held}")]
+    /// A region or requirements no newer than those recorded: each word
+    /// says more than the one before it.
+    #[error("the serial is not past {held}")]
     Outdated {
         /// The serial recorded.
         held: u64,
@@ -496,7 +503,44 @@ impl Registry {
             Mutation::Claim(certificate) => self.claim(kv, certificate),
             Mutation::Leave(certificate) => self.leave(kv, certificate),
             Mutation::Locate(certificate) => self.locate(kv, certificate),
+            Mutation::Require(certificate) => self.require(kv, certificate),
         }
+    }
+
+    /// What the registry in `kv` requires of members: what the meta
+    /// shard's committee set last, or [`Requirements::none`].
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn requirements(kv: &KvState) -> Result<Requirements, Refusal> {
+        kv.get(REQUIREMENTS)
+            .map(|bytes| whole(bytes, Requirements::decode))
+            .transpose()
+            .map(|set| set.unwrap_or_else(Requirements::none))
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What setting the requirements `certificate` names writes, if the
+    /// registry in `kv` allows it.
+    fn require(
+        &self,
+        kv: &KvState,
+        certificate: &RequirementsCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let held = Self::requirements(kv)?;
+        if !certificate.supersedes(&held) {
+            return Err(Refusal::Outdated {
+                held: held.serial(),
+            });
+        }
+        let bytes = certificate
+            .consented(&self.meta(kv)?)
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Meta,
+                rejection,
+            })?;
+        Ok(WriteBatch::new().put(REQUIREMENTS, bytes))
     }
 
     /// Where `operator`'s region meta listens, if `kv` records it.
@@ -713,19 +757,18 @@ pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeErro
 }
 
 /// Checks that `committee` seats only nodes recorded under the keys
-/// they vote with, one of each operator.
+/// they vote with, one of each operator, that meet what the registry
+/// requires.
 fn fit(kv: &KvState, committee: &Committee) -> Result<(), Refusal> {
-    let mut operators = BTreeSet::new();
-    for member in committee.members() {
-        let node = Registry::node(kv, member)?.ok_or(Refusal::Unseated(member))?;
-        if !node.sits_in(committee) {
-            return Err(Refusal::Unseated(member));
-        }
-        if !operators.insert(node.operator()) {
-            return Err(Refusal::Crowded(node.operator()));
-        }
-    }
-    Ok(())
+    let members = committee
+        .members()
+        .map(|member| Registry::node(kv, member)?.ok_or(Refusal::Unseated(member)))
+        .collect::<Result<Vec<_>, _>>()?;
+    seat(committee, &members, &Registry::requirements(kv)?).map_err(|unseat| match unseat {
+        Unseat::Key(member) => Refusal::Unseated(member),
+        Unseat::Crowded(operator) => Refusal::Crowded(operator),
+        Unseat::Unfit(shortfall) => Refusal::Unfit(shortfall),
+    })
 }
 
 /// Checks that a quorum of `vouchers`' committee, on `side`, signed the

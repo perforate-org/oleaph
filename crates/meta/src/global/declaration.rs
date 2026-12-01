@@ -141,13 +141,13 @@ impl Capacity {
             && self.bandwidth >= least.bandwidth
     }
 
-    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+    pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.cores.to_le_bytes())?;
         out.write_all(&self.memory.to_le_bytes())?;
         out.write_all(&self.bandwidth.to_le_bytes())
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(reader.read()?, reader.read()?, reader.read()?))
     }
 }

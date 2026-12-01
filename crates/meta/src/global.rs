@@ -13,7 +13,8 @@
 //! admitted with a quorum of the meta shard's committee and its own
 //! consent, and vouches for its nodes; a committee seats only recorded
 //! nodes, one of each operator, so that its members fail apart; the
-//! operator declares where each node stands and what it runs on. An
+//! operator declares where each node stands and what it runs on, and the
+//! meta shard's committee sets what it requires of members by that. An
 //! operator claims its crash fault tolerant namespaces, and a shard takes
 //! a namespace's word with a quorum of its committee and the consent of
 //! the namespace's operator. An operator says where its region meta
@@ -35,6 +36,7 @@ mod mutation;
 mod namespace;
 mod region;
 mod registry;
+mod requirement;
 
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
@@ -43,3 +45,4 @@ pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
+pub use self::requirement::{Lapses, Requirements, RequirementsCertificate, Share, Shortfall};

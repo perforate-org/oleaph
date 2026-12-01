@@ -27,6 +27,11 @@ if runs run; then
     "an epoch skipped|s/c.epoch == r.epochs.get\(c.shard\) \+ 1/c.epoch > r.epochs.get(c.shard)/"
     "a region without its operator|s/\n        and signers.contains\(l.operator\)//"
     "a region played again|s/l.serial > r.regions.get\(l.operator\)/l.serial >= r.regions.get(l.operator)/"
+    "a charter short of the requirements|s/and fit\(c.members\) and meets\(r.requirements, c.members\)\n        and quorumOf\(r.committees.get\(0\)/and fit(c.members)\n        and quorumOf(r.committees.get(0)/"
+    "a change short of the requirements|s/and c.epoch <= MaxEpoch and fit\(c.members\) and meets\(r.requirements, c.members\)/and c.epoch <= MaxEpoch and fit(c.members)/"
+    "requirements without s0|s/q.serial > r.requirements.serial\n        and quorumOf\(r.committees.get\(0\), signers\)/q.serial > r.requirements.serial/"
+    "requirements played again|s/q.serial > r.requirements.serial/q.serial >= r.requirements.serial/"
+    "a shared data center allowed|s/Faults => count <= faults\(n\) or count == 1/Faults => true/"
     "a version s0 did not reach|s/v <= version,/v <= version + 1,/"
   )
   check_mutants "$spec" n4f1

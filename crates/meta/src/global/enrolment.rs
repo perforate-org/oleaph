@@ -4,6 +4,7 @@
 //! A committee seats one node of each operator, so that its members fail
 //! apart: the registry seats only nodes it knows the operator of.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
@@ -12,6 +13,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 
 use super::declaration::Declaration;
+use super::requirement::{Requirements, Shortfall};
 
 /// What a signature on an operator's admission is over, after the domain.
 const OPERATOR: &[u8] = b"oleaph-registry operator";
@@ -26,6 +28,42 @@ pub(super) enum Dissent {
     Committee(Rejection),
     /// The operator itself.
     Operator,
+}
+
+/// Why a committee may not seat its members.
+#[derive(Debug)]
+pub(super) enum Unseat {
+    /// A member votes with a key other than the one it is recorded with.
+    Key(NodeId),
+    /// Two members are of one operator, which may fail them together.
+    Crowded(Principal),
+    /// The members fall short of what the registry requires.
+    Unfit(Shortfall),
+}
+
+/// Checks that `committee` seats `members`, the nodes recorded under its
+/// members' ids, under the keys they are recorded with, one of each
+/// operator, and that they meet `requirements`.
+pub(super) fn seat(
+    committee: &Committee,
+    members: &[Node],
+    requirements: &Requirements,
+) -> Result<(), Unseat> {
+    let mut operators = BTreeSet::new();
+    for node in members {
+        if committee.key(node.id) != Some(&node.key) {
+            return Err(Unseat::Key(node.id));
+        }
+        if !operators.insert(node.operator) {
+            return Err(Unseat::Crowded(node.operator));
+        }
+    }
+    requirements
+        .met(
+            committee,
+            members.iter().map(|node| (node.id, &node.declared)),
+        )
+        .map_err(Unseat::Unfit)
 }
 
 /// An operator's admission: its key, with the consent of a quorum of the
@@ -136,12 +174,6 @@ impl Node {
     #[must_use]
     pub const fn id(&self) -> NodeId {
         self.id
-    }
-
-    /// Whether `committee` seats it under the key it is recorded with.
-    #[must_use]
-    pub fn sits_in(&self, committee: &Committee) -> bool {
-        committee.key(self.id) == Some(&self.key)
     }
 
     /// Who runs it.
