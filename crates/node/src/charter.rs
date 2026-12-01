@@ -396,6 +396,19 @@ impl Charter {
         draft.finish()
     }
 
+    /// The charter in the file `path`.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, or the charter is wrong.
+    pub fn read(path: &Path) -> Result<Self, NodeError> {
+        let text = std::fs::read_to_string(path)?;
+        Self::parse(&text).map_err(|error| NodeError::Charter {
+            path: path.to_owned(),
+            error,
+        })
+    }
+
     /// The shard.
     #[must_use]
     pub const fn shard(&self) -> ShardId {

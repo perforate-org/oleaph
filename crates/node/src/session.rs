@@ -13,6 +13,7 @@ use oleaph_shard::NamespaceId;
 
 use crate::NodeError;
 use crate::args::{Op, Session};
+use crate::charter::Charter;
 use crate::secret;
 
 /// Runs `session` as one transaction and says what it read and how it
@@ -31,20 +32,20 @@ pub async fn run(session: &Session) -> Result<String, NodeError> {
     // caller key, so that no node can change them or write as this
     // client.
     let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-    let client =
+    let mut client =
         Client::new(endpoint.transport(), Wall::default(), entry, origin()?).signing(caller);
-    if !client.learn().await {
+    if let Some(registry) = session.registry() {
+        client = Charter::read(registry)?.finding(client);
+    }
+    // A client that finds namespaces in the registry needs no node to map
+    // the shards.
+    if !client.learn().await && session.registry().is_none() {
         return Err(NodeError::Unreached);
     }
-    let id = |name: &NamespaceName| {
-        client
-            .namespace(name)
-            .ok_or_else(|| NodeError::NoNamespace(name.clone()))
-    };
-    let mut txn = Coordinator::new(&client).begin(id(session.namespace())?);
+    let mut txn = Coordinator::new(&client).begin(id(&client, session, session.namespace()).await?);
     let mut steps = Vec::new();
     for (namespace, op) in session.ops() {
-        steps.push((id(namespace)?, op));
+        steps.push((id(&client, session, namespace).await?, op));
     }
     // Leave the registry gives to mix the namespaces the steps name.
     let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
@@ -64,6 +65,23 @@ pub async fn run(session: &Session) -> Result<String, NodeError> {
     };
     shown.push_str(&outcome);
     Ok(shown)
+}
+
+/// The namespace named `name`, as `client` learned the namespaces, or
+/// else as it finds it in the registry `session` names.
+async fn id(
+    client: &Client<Quic, Wall>,
+    session: &Session,
+    name: &NamespaceName,
+) -> Result<NamespaceId, NodeError> {
+    if let Some(id) = client.namespace(name) {
+        return Ok(id);
+    }
+    let found = match session.registry() {
+        Some(_) => client.learn_named(name).await,
+        None => None,
+    };
+    found.ok_or_else(|| NodeError::NoNamespace(name.clone()))
 }
 
 /// Applies `steps`, each an operation on a key of a namespace, to `txn`,
