@@ -975,7 +975,6 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
- "oleaph-quorum",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -996,7 +995,6 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-meta",
- "oleaph-quorum",
  "oleaph-shard",
  "oleaph-storage",
  "parking_lot",
@@ -1022,7 +1020,10 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
+ "proptest",
  "thiserror",
+ "verus_builtin_macros",
+ "vstd",
 ]
 
 [[package]]
@@ -1112,14 +1113,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
-]
-
-[[package]]
-name = "oleaph-quorum"
-version = "0.0.1"
-dependencies = [
- "proptest",
- "vstd",
 ]
 
 [[package]]

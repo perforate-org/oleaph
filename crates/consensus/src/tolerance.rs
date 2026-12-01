@@ -11,8 +11,13 @@
 //!
 //! Verus proves each of these for every `n`, not only for the sizes a test
 //! or a bounded proof reaches (`verus/README.md` in the repository says
-//! how to run it). The proofs are erased from an ordinary build.
+//! how to run it). Only this module is verified; an ordinary build erases
+//! the proofs and needs only the `verus!` macro, and the `verify` feature
+//! brings in `vstd` for Verus.
 
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
 use vstd::prelude::*;
 
 verus! {

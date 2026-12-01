@@ -41,8 +41,8 @@ verus/check.sh                           # Verus proofs (verus/README.md)
   `#[expect(lint, reason = "...")]`.
 - Property tests (proptest) for codecs and for the database against a model;
   Kani proofs for parsing totality and round trips. Use Verus when a proof
-  needs more than bounded model checking: small pure functions in crates
-  without dependencies (`verus/README.md`).
+  needs more than bounded model checking: small pure functions that call
+  nothing else (`verus/README.md`).
 - Protocols (consensus, cross-shard commit) get a Quint spec in `specs/`
   that names the code it models; a change to the protocol changes the spec
   in the same pull request.

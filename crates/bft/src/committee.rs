@@ -14,9 +14,8 @@ use std::fmt;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::{NodeId, Peer};
+use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_crypto::{Signature, SigningKey, VerifyingKey};
-use oleaph_quorum::Tolerance;
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
@@ -63,12 +62,7 @@ impl Domain {
     pub fn of(shard: ShardId, committee: &Committee) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key(DOMAIN_CONTEXT);
         let _shard = hasher.update(&shard.get().to_le_bytes());
-        for (node, key) in &committee.members {
-            let _member = hasher
-                .update(&node.get().to_le_bytes())
-                .update(&[key.algorithm().id()])
-                .update(key.as_bytes());
-        }
+        committee.name(&mut hasher);
         Self(*hasher.finalize().as_bytes())
     }
 
@@ -228,6 +222,17 @@ impl Committee {
     #[must_use]
     pub fn size(&self) -> usize {
         self.members.len()
+    }
+
+    /// Feeds `hasher` every member's id and key, in id order: what tells
+    /// this committee from any other.
+    fn name(&self, hasher: &mut blake3::Hasher) {
+        for (node, key) in &self.members {
+            let _member = hasher
+                .update(&node.get().to_le_bytes())
+                .update(&[key.algorithm().id()])
+                .update(key.as_bytes());
+        }
     }
 
     /// What the committee tolerates, and so how many must agree on what.

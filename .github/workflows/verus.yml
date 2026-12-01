@@ -2,18 +2,18 @@ name: verus proofs
 
 # Verus proves a few small, pure functions for every input (verus/README.md).
 # It needs a toolchain of its own, so it runs apart from ci.yml, and only
-# when a verified crate, the proofs' setup, or the dependencies change.
+# when a crate with proofs, the proofs' setup, or the dependencies change.
 on:
   pull_request:
     paths:
-      - "crates/quorum/**"
+      - "crates/consensus/**"
       - "verus/**"
       - "Cargo.lock"
       - ".github/workflows/verus.yml"
   push:
     branches: [main]
     paths:
-      - "crates/quorum/**"
+      - "crates/consensus/**"
       - "verus/**"
       - "Cargo.lock"
       - ".github/workflows/verus.yml"

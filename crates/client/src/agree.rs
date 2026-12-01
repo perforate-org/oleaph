@@ -10,7 +10,7 @@
 //! member names that version or a lower one, so it is no older than the
 //! honest members' own.
 
-use oleaph_quorum::Tolerance;
+use oleaph_consensus::Tolerance;
 use oleaph_shard::Shard;
 use oleaph_storage::{Abort, Unreadable, Version};
 
