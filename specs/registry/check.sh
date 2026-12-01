@@ -49,6 +49,26 @@ if runs run; then
   simulate "$spec" n4f1
 fi
 
+if runs replay; then
+  # Trace validation: runs of the model, replayed step by step against
+  # s0's registry and the ledgers of the shards that follow it
+  # (crates/meta/tests/trace.rs), which must do what the model did.
+  record_traces "$spec" n4f1
+  # Random runs seldom split shard 1 twice before it follows: a run that
+  # does hands two new shards on in one step, the second split off the
+  # span the first left. It breaks the invariant below; finding one takes
+  # seconds.
+  quint run "${backend[@]}" --main n4f1 --mbt --max-samples 100000 --max-steps "$trace_steps" \
+    --invariant 'held.keys().size() < 3' \
+    --out-itf "$replayed/n4f1-parted.itf.json" "$spec" > /dev/null 2>&1 || true
+  if [ ! -f "$replayed/n4f1-parted.itf.json" ]; then
+    echo "no run hands two new shards on: the model no longer reaches it"
+    exit 1
+  fi
+  step "trace validation: $traces runs of $trace_steps steps of n4f1, and one that parts a shard in three, replayed against crates/meta"
+  OLEAPH_REGISTRY_TRACES="$replayed" cargo test --locked -q -p oleaph-meta --features bft --test trace
+fi
+
 if runs verify; then
   step "model checking of n4f1: safety in every run of $depth steps"
   quint verify --main n4f1 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"

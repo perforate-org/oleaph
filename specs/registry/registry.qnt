@@ -409,24 +409,26 @@ module registry {
   /// fetch the proofs from s0's members now and then (`chores::follow`,
   /// `Call::Listed`), so the action may come at any step.
   ///
-  /// A shard that keeps a namespace has a replica once chartered, holding
-  /// the whole namespace, or once the shard it split from made the split
-  /// (`Parted`); until then, nothing follows for it. As it
-  /// follows, it makes each split the registry records of its span from
-  /// the epoch it holds on (`Ledger::list`), and the new shard's replica
-  /// starts from what each hands on.
+  /// A shard has a replica once chartered, holding the whole namespace
+  /// it keeps, or once the shard it split from made the split
+  /// (`Parted`); until then, nothing follows for it. As it follows, it
+  /// makes each split the registry records of its span from the epoch it
+  /// holds on (`Ledger::list`), and the new shard's replica starts from
+  /// what each hands on, on the terms the split left: following the same
+  /// version (`Parted::new`), so that it follows only later ones.
   action follow(s: int, v: int): bool = all {
     v <= version,
     v > followed.get(s),
     val r = history.get(v)
-    val kept = r.spaces.keys().contains(s)
     val whole = { start: 0, end: End, gen: 0 }
+    val after = parted(r, s, if (held.keys().contains(s)) held else held.put(s, whole))
+    val moved = after.keys().exclude(held.keys()).union(Set(s))
     all {
-      not(kept) or held.keys().contains(s) or r.starts.get(s) == 0,
-      held' = if (kept) parted(r, s, if (held.keys().contains(s)) held else held.put(s, whole)) else held,
+      held.keys().contains(s) or (r.spaces.keys().contains(s) and r.starts.get(s) == 0),
+      held' = after,
+      followed' = followed.keys().mapBy(t => if (moved.contains(t)) v else followed.get(t)),
+      believed' = believed.keys().mapBy(t => if (moved.contains(t)) r else believed.get(t)),
     },
-    followed' = followed.set(s, v),
-    believed' = believed.set(s, history.get(v)),
     log' = log, history' = history, consented' = consented,
   }
 
@@ -749,7 +751,7 @@ module n4f1 {
       .then(record(first, Set("b")))
       .then(consent(Set("b"), second))
       .then(record(second, Set("b")))
-      .then(all { assert(now.regions.get("b") == 2), assert(safety), follow(1, 2) })
+      .then(all { assert(now.regions.get("b") == 2), assert(safety), consent(Set("b"), second) })
 
   /// No word of the operator's is played again.
   run replayedLocateTest =
@@ -778,7 +780,7 @@ module n4f1 {
       .then(record(first, Set("a")))
       .then(consent(Set("a"), second))
       .then(record(second, Set("a")))
-      .then(all { assert(now.listens.get("a2") == 2), assert(safety), follow(1, 2) })
+      .then(all { assert(now.listens.get("a2") == 2), assert(safety), consent(Set("a"), second) })
 
   /// No word on where a node listens is played again.
   run replayedListenTest =
@@ -818,8 +820,26 @@ module n4f1 {
 
   /// A shard that skips the versions of two splits makes both as it
   /// follows, earliest first, and each new shard's replica starts from
-  /// the keys its split handed on.
+  /// the keys its split handed on, following the same version.
   run followSplitsTest =
+    val locate = Locate({ operator: "b", serial: 1 })
+    partedTest
+      .then(all {
+        assert(held.get(1) == { start: 0, end: 1, gen: 2 }),
+        assert(held.get(2) == { start: 2, end: End, gen: 1 }),
+        assert(held.get(3) == { start: 1, end: 2, gen: 2 }),
+        assert(followed.get(2) == 3 and followed.get(3) == 3),
+        assert(believed.get(3) == history.get(3)),
+        assert(safety),
+        consent(Set("b"), locate),
+      })
+      .then(record(locate, Set("b")))
+      .then(follow(3, 4))
+      .then(all { assert(safety), follow(2, 4) })
+      .then(all { assert(safety), consent(Set("b"), locate) })
+
+  /// Two splits recorded, and shard 1 following both at once.
+  run partedTest =
     val first = Split({ shard: 1, gen: 0, at: 2 })
     val second = Split({ shard: 1, gen: 1, at: 1 })
     val committee = Set("a1", "b1", "c1")
@@ -829,15 +849,12 @@ module n4f1 {
       .then(consent(committee, second))
       .then(record(second, committee))
       .then(follow(1, 3))
-      .then(all {
-        assert(held.get(1) == { start: 0, end: 1, gen: 2 }),
-        assert(held.get(2) == { start: 2, end: End, gen: 1 }),
-        assert(held.get(3) == { start: 1, end: 2, gen: 2 }),
-        assert(safety),
-        follow(3, 3),
-      })
-      .then(all { assert(safety), follow(2, 3) })
-      .then(all { assert(safety), consent(committee, first) })
+
+  /// A new shard's replica follows no version its split came with.
+  run bornStaleTest = partedTest.then(follow(3, 3)).fail()
+
+  /// Nor does a shard follow before it has a replica.
+  run unbornTest = charterTest.then(follow(2, 1)).fail()
 
   /// The faulty operator's node alone does not split it.
   run forgedSplitTest =
