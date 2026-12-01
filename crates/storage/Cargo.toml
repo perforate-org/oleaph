@@ -17,6 +17,8 @@ oleaph-codec.workspace = true
 parking_lot.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+verus_builtin_macros.workspace = true
+vstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 criterion.workspace = true
@@ -31,6 +33,14 @@ harness = false
 [[bench]]
 name = "footprint"
 harness = false
+
+[features]
+# For Verus only (verus/check.sh): the library its proofs use. An ordinary
+# build erases the proofs and needs only `verus_builtin_macros`.
+verify = ["dep:vstd"]
+
+[package.metadata.verus]
+verify = true
 
 [lints]
 workspace = true

@@ -8,26 +8,43 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Each crate whose `verus!` blocks are verified; its `verify` feature
-# brings in vstd.
-crates=(oleaph-consensus)
-
-verify() {
-  cargo verus focus -p "$1" --features verify 2>&1
-}
-
+# brings in vstd. They are verified together: one that depends on another
+# compiles it under Verus too, which needs that one's `verify` as well.
+crates=(oleaph-storage oleaph-consensus)
+packages=()
+features=()
 for crate in "${crates[@]}"; do
-  printf '\n### verify %s\n' "$crate"
-  verify "$crate"
+  packages+=(-p "$crate")
+  features+=("$crate/verify")
 done
 
-# A variant: the crate, its file, what the change breaks, and a Perl
+# The workspace lints judge the ordinary build, which erases the proofs;
+# under Verus they would also judge what the proofs add (spec functions,
+# the methods Verus gives an enum), so they only warn here.
+verify() {
+  RUSTFLAGS="--cap-lints=warn" cargo verus focus "${packages[@]}" \
+    --features "$(IFS=,; echo "${features[*]}")" 2>&1
+}
+
+printf '\n### verify %s\n' "${crates[*]}"
+verify
+
+# A variant: the file, what the change breaks, and a Perl
 # substitution that makes it. The substitution must change the file.
 variants=(
-  "oleaph-consensus|crates/consensus/src/tolerance.rs|a third rounds to a half|s{\(self\.members - 1\) / 3}{(self.members - 1) / 2}"
-  "oleaph-consensus|crates/consensus/src/tolerance.rs|a quorum one short|s{self\.members - self\.faults\(\)}{self.members - self.faults() - 1}"
-  "oleaph-consensus|crates/consensus/src/tolerance.rs|f + 1 without the one|s{self\.faults\(\) \+ 1\n}{self.faults()\n}"
-  "oleaph-consensus|crates/consensus/src/tolerance.rs|2f + 1 one too many|s{2 \* self\.faults\(\) \+ 1}{2 * self.faults() + 2}"
-  "oleaph-consensus|crates/consensus/src/tolerance.rs|an empty committee|s{if members == 0 \{}{if members == usize::MAX \{}"
+  "crates/consensus/src/tolerance.rs|a third rounds to a half|s{\(self\.members - 1\) / 3}{(self.members - 1) / 2}"
+  "crates/consensus/src/tolerance.rs|a quorum one short|s{self\.members - self\.faults\(\)}{self.members - self.faults() - 1}"
+  "crates/consensus/src/tolerance.rs|f + 1 without the one|s{self\.faults\(\) \+ 1\n}{self.faults()\n}"
+  "crates/consensus/src/tolerance.rs|2f + 1 one too many|s{2 \* self\.faults\(\) \+ 1}{2 * self.faults() + 2}"
+  "crates/consensus/src/tolerance.rs|an empty committee|s{if members == 0 \{}{if members == usize::MAX \{}"
+  "crates/storage/src/version.rs|the horizon one too far|s{newest\.0\.saturating_sub\(self\.0\.get\(\)\)}{newest.0.saturating_sub(self.0.get() - 1)}"
+  "crates/storage/src/version.rs|the horizon itself forgotten|s{if at\.0 < horizon\.0}{if at.0 <= horizon.0}"
+  "crates/storage/src/version.rs|the newest version ahead|s{if at\.0 > newest\.0}{if at.0 >= newest.0}"
+  "crates/storage/src/version.rs|windows twice as long|s{version\.0 / self\.0\.get\(\)\n}{version.0 / self.0.get() / 2\n}"
+  "crates/storage/src/state.rs|a read misses its own version|s{self\.0\[middle\]\.0\.get\(\) <= at\.get\(\)}{self.0[middle].0.get() < at.get()}"
+  "crates/storage/src/state.rs|forgetting the version the horizon reads|s{if kept == 0 \{ 0 \} else \{ kept - 1 \}}{if kept == 0 { 0 } else { kept }}"
+  "crates/storage/src/state.rs|a removal after the horizon counts as gone|s{value\.is_none\(\) && version\.get\(\) <= horizon\.get\(\)}{value.is_none()}"
+  "crates/storage/src/state.rs|a batch's second write of a key kept twice|s{let _rewritten = self\.0\.pop\(\);}{let _rewritten = 0;}"
 )
 
 backup="$(mktemp)"
@@ -36,13 +53,13 @@ trap restore EXIT
 
 failed=0
 for variant in "${variants[@]}"; do
-  IFS='|' read -r crate file name change <<<"$variant"
+  IFS='|' read -r file name change <<<"$variant"
   cp "$file" "$backup"
   perl -0pi -e "$change" "$file"
   if cmp -s "$file" "$backup"; then
     printf 'variant "%s" changes nothing: fix its substitution\n' "$name"
     failed=1
-  elif output="$(verify "$crate")"; then
+  elif output="$(verify)"; then
     printf 'variant "%s" still verifies: the proofs miss it\n' "$name"
     failed=1
   elif grep -Eq 'verification results:: [0-9]+ verified, [1-9][0-9]* errors' <<<"$output"; then

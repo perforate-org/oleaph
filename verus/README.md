@@ -9,6 +9,8 @@ to, in a `verus!` block; the rest of the crate is not verified.
 
 | Module | What is proved |
 | --- | --- |
+| `oleaph_storage::version` | The horizon of a retention `r` is `r` behind the newest version, or the first; a read at `at` is readable exactly when the horizon `<= at <=` the newest; the horizon only moves forward; two versions in one sweep window are less than `r` apart. For every version and retention. |
+| `oleaph_storage::state` (`Versions`) | Reads find the last version at or before them (by bisection); forgetting behind the horizon changes no read at or after it, nor the last write, and leaves a history that was not empty so; a key counts as gone only when every read at or after the horizon finds it removed; writes keep the versions ordered. For histories of every length (Kani covered two versions). `Vec::drain` is trusted, as Verus has no specification of it. |
 | `oleaph_consensus::tolerance` | A committee of `n` tolerates `f`, the most with `3f + 1 <= n`. Two quorums of `n - f` share `f + 1` members, so an honest one; the honest members alone make a quorum, and are at least `f + 1` and `2f + 1`; none of it overflows. For every `n`, up to `usize::MAX`. |
 
 The specifications and proofs sit beside the code in `verus! { ... }`
@@ -34,7 +36,12 @@ and never needs Verus or `vstd`; the crate's `verify` feature brings in
   every proved function keeps tests that kill its mutants.
 
 A fact moves from Kani to Verus when it should hold for every size: the
-quorum arithmetic was a Kani proof for `n` up to 2^20 before.
+quorum arithmetic was a Kani proof for `n` up to 2^20 before, and
+forgetting old versions one for histories of two versions.
+
+Functions outside `verus!` call the verified ones without Verus checking
+their preconditions: `Versions::write` must get the newest version, as
+the state machine gives it. `rustfmt` does not format inside `verus!`.
 
 ## Running it
 
@@ -47,7 +54,10 @@ the Rust toolchain it asks for (`verus --version --output-json` names it;
 verus/check.sh
 ```
 
-It verifies each crate with `cargo verus focus --features verify`, then makes small breaks
+It verifies the crates together with `cargo verus focus` and their
+`verify` features (a crate with proofs that another depends on is compiled
+under Verus too), with lints only warning: they judge the ordinary build.
+Then it makes small breaks
 in the code (variants, listed in the script) and requires each to fail
 verification, not merely to fail to compile: a proof that a break does not
 upset proves less than it seems to. The `verus proofs` workflow runs it when
@@ -66,6 +76,8 @@ solver, which the `z3-solver` wheel on PyPI also carries, then
    `verify = ["dep:vstd"]` with an optional `vstd`, put
    `[package.metadata.verus] verify = true` in its manifest, and add it to
    `crates` in `check.sh` and its path to `.github/workflows/verus.yml`.
+   `vstd`'s prelude brings a `View` trait; where the module has a type of
+   that name, import the trait as `use vstd::view::View as _;`.
    Import `verus` as `tolerance.rs` does.
 3. The workspace lints still apply to the erased code: arithmetic that
    Verus proves cannot overflow carries
