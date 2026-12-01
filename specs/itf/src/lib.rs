@@ -375,7 +375,10 @@ pub fn traces(var: &str, default: &Path) -> Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Shape, Trace};
+    use std::fs;
+    use std::path::Path;
+
+    use super::{Error, Shape, Trace, traces};
 
     const TRACE: &str = r##"{
         "vars": ["m::n", "m::s"],
@@ -475,5 +478,86 @@ mod tests {
             ),
             "a state that is no record"
         );
+    }
+
+    #[test]
+    fn says_what_it_expected() {
+        let trace = Trace::parse(TRACE).unwrap();
+        let first = trace.steps().next().unwrap();
+        let set = first.var("s").unwrap();
+        let shown = [
+            (set.int().err().unwrap(), "an integer"),
+            (set.text().err().unwrap(), "a string"),
+            (set.list().err().unwrap(), "a list"),
+            (set.map().err().unwrap(), "a map"),
+            (set.tuple().err().unwrap(), "a tuple"),
+            (set.variant().err().unwrap(), "a value of a sum type"),
+            (first.var("n").unwrap().set().err().unwrap(), "a set"),
+            (
+                set.set().unwrap().next().unwrap().field("x").err().unwrap(),
+                "a record",
+            ),
+            (Trace::parse("{}").err().unwrap(), "a trace"),
+            (Trace::parse(r#"{"states": [1]}"#).err().unwrap(), "a state"),
+        ];
+        for (error, expected) in shown {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with(&format!("expected {expected}, found ")),
+                "{error}"
+            );
+        }
+        let long = format!(r#"{{"states": ["{}"]}}"#, "x".repeat(500));
+        let Err(Error::Shape { found, .. }) = Trace::parse(&long) else {
+            panic!("a state that is a string");
+        };
+        assert_eq!(found.chars().count(), 120, "shows the start only");
+    }
+
+    #[test]
+    fn reads_plain_numbers_and_unprefixed_names() {
+        let trace = Trace::parse(
+            r##"{"states": [{"n": 5, "m": -5, "big": {"#bigint": "99999999999999999999"}}]}"##,
+        )
+        .unwrap();
+        let step = trace.steps().next().unwrap();
+        assert_eq!(step.var("n").unwrap().int().unwrap(), 5, "an integer");
+        assert_eq!(step.var("n").unwrap().nat().unwrap(), 5, "a natural");
+        assert_eq!(step.var("m").unwrap().int().unwrap(), -5, "a negative one");
+        assert!(step.var("m").unwrap().nat().is_err(), "not a natural");
+        assert!(step.var("big").unwrap().int().is_err(), "out of range");
+        assert!(step.var("big").unwrap().nat().is_err(), "out of range too");
+        assert!(
+            matches!(step.action(), Err(Error::NoVariable(_))),
+            "no action without --mbt"
+        );
+        let pair = Trace::parse(r##"{"states": [{"m": {"#map": [["k"]]}}]}"##).unwrap();
+        let map = pair.steps().next().unwrap().var("m").unwrap();
+        assert!(map.map().is_err(), "a pair that is not one");
+    }
+
+    #[test]
+    fn lists_the_traces_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b.itf.json", "a.itf.json", "c.json", "d.itf"] {
+            fs::write(dir.path().join(name), "{}").unwrap();
+        }
+        let found = traces("OLEAPH_ITF_NO_SUCH_VARIABLE", dir.path()).unwrap();
+        let names: Vec<_> = found
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.itf.json", "b.itf.json"], "only traces, in order");
+        // Cargo sets this one for tests: the crate's directory, which holds
+        // no traces, is read in place of the default.
+        let elsewhere = traces("CARGO_MANIFEST_DIR", Path::new("/no/such/dir")).unwrap();
+        assert!(elsewhere.is_empty(), "the directory the variable names");
+        let missing = traces("OLEAPH_ITF_NO_SUCH_VARIABLE", Path::new("/no/such/dir"));
+        assert!(matches!(missing, Err(Error::Io { .. })), "no directory");
+        let unread = Trace::read(&dir.path().join("none.itf.json"));
+        assert!(matches!(unread, Err(Error::Io { .. })), "no file");
+        let read = Trace::read(&dir.path().join("a.itf.json"));
+        assert!(matches!(read, Err(Error::Shape { .. })), "not a trace");
     }
 }
