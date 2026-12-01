@@ -176,6 +176,21 @@ impl Node {
         self.id
     }
 
+    /// `committee` with it seated in `leaving`'s place, if `leaving` is a
+    /// member and it is not.
+    pub(super) fn replacing(&self, committee: &Committee, leaving: NodeId) -> Option<Committee> {
+        if committee.key(leaving).is_none() || committee.key(self.id).is_some() {
+            return None;
+        }
+        let members = committee
+            .members()
+            .filter(|member| *member != leaving)
+            .filter_map(|member| committee.key(member).map(|key| (member, key.clone())))
+            .chain(std::iter::once((self.id, self.key.clone())))
+            .collect();
+        Committee::new(members).ok()
+    }
+
     /// Who runs it.
     #[must_use]
     pub const fn operator(&self) -> Principal {

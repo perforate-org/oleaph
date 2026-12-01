@@ -15,11 +15,12 @@ use std::io::{self, Write};
 use std::num::NonZeroU16;
 use std::str::FromStr;
 
-use oleaph_bft::{Committee, Domain, OWN_TURNS, Rejection, Signatures, Vouchers};
+use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
 use super::declaration::{Capacity, Declaration, Label, Place};
+use super::lapse::Lapses;
 
 /// What a signature on requirements is over, after the domain.
 const REQUIREMENTS: &[u8] = b"oleaph-registry requirements";
@@ -103,74 +104,6 @@ impl fmt::Display for Share {
             Self::Any => f.write_str("any"),
             Self::Faults => f.write_str("faults"),
             Self::Most(most) => write!(f, "{most}"),
-        }
-    }
-}
-
-/// When a member lapses so far, on its own turns as leader, that it is
-/// to be replaced.
-///
-/// A member is a candidate once it has led `least` turns or more and its
-/// rate of missed turns is over the rate of the committee's 75th
-/// percentile by more than `margin` percent. It has plainly stopped once
-/// it missed its last `stop` turns while the others keep theirs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Lapses {
-    margin: u8,
-    least: u8,
-    stop: u8,
-}
-
-impl Lapses {
-    /// A margin of `margin` percent over at least `least` turns, and a
-    /// stop after `stop` missed turns in a row; or `None` unless the
-    /// margin is a percentage and the turns are ones a track keeps
-    /// ([`OWN_TURNS`]), with `stop` at least 1.
-    #[must_use]
-    pub fn new(margin: u8, least: u8, stop: u8) -> Option<Self> {
-        let kept = |turns: u8| u32::from(turns) <= OWN_TURNS;
-        (margin <= 100 && kept(least) && stop >= 1 && kept(stop)).then_some(Self {
-            margin,
-            least,
-            stop,
-        })
-    }
-
-    /// The margin, in percent over the committee's 75th percentile.
-    #[must_use]
-    pub const fn margin(self) -> u8 {
-        self.margin
-    }
-
-    /// The fewest turns a candidate has led.
-    #[must_use]
-    pub const fn least(self) -> u8 {
-        self.least
-    }
-
-    /// The missed turns in a row that tell a member plainly stopped.
-    #[must_use]
-    pub const fn stop(self) -> u8 {
-        self.stop
-    }
-
-    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&[self.margin, self.least, self.stop])
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::new(reader.read()?, reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)
-    }
-}
-
-impl Default for Lapses {
-    /// Over 50% after 8 turns, as ICP measures its nodes; a stop after 3
-    /// missed turns in a row.
-    fn default() -> Self {
-        Self {
-            margin: 50,
-            least: 8,
-            stop: 3,
         }
     }
 }
@@ -392,12 +325,13 @@ mod tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroU16;
 
-    use oleaph_bft::{Committee, OWN_TURNS};
+    use oleaph_bft::Committee;
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, SigningKey};
 
-    use super::{BadShare, Lapses, Requirements, Share, Shortfall};
+    use super::{BadShare, Requirements, Share, Shortfall};
+    use crate::global::Lapses;
     use crate::global::{Capacity, Declaration, Place};
 
     /// Node `id`, declared in `datacenter` of `region` with `cores`
@@ -502,37 +436,6 @@ mod tests {
     }
 
     #[test]
-    fn lapses_are_percentages_of_turns_a_track_keeps() {
-        let turns = u8::try_from(OWN_TURNS).unwrap();
-        assert_eq!(
-            Lapses::new(100, turns, turns).map(|lapses| (
-                lapses.margin(),
-                lapses.least(),
-                lapses.stop()
-            )),
-            Some((100, turns, turns))
-        );
-        assert_eq!(Lapses::new(0, 0, 1).map(Lapses::stop), Some(1));
-        for (margin, least, stop) in [
-            (101, 8, 3),
-            (50, turns + 1, 3),
-            (50, 8, 0),
-            (50, 8, turns + 1),
-        ] {
-            assert_eq!(
-                Lapses::new(margin, least, stop),
-                None,
-                "{margin} {least} {stop}"
-            );
-        }
-        assert_eq!(
-            Lapses::default(),
-            Lapses::new(50, 8, 3).unwrap(),
-            "ICP's margin"
-        );
-    }
-
-    #[test]
     fn requirements_round_trip_and_refuse_what_is_not_one() {
         let most = Share::Most(NonZeroU16::new(300).unwrap());
         for requirements in [Requirements::none(), requiring(8, Share::Faults, most)] {
@@ -584,7 +487,8 @@ mod tests {
 mod proofs {
     use oleaph_codec::Reader;
 
-    use super::{Lapses, Share};
+    use super::Share;
+    use crate::global::lapse::Lapses;
 
     /// Decoding a share or lapses never panics, and what decodes encodes
     /// back to the bytes it was read from.

@@ -53,16 +53,16 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_bft::Settled;
+use oleaph_bft::{Committee, Settled, Track};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
-use oleaph_meta::global::{Found, Registry};
+use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::Outcome;
 use oleaph_storage::WriteBatch;
+use oleaph_storage::{KvState, Outcome};
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
@@ -140,6 +140,10 @@ pub enum Command {
     /// Shows, for each member of each BFT shard, how many of its own last
     /// turns to lead it missed, of how many it had.
     Turns,
+    /// Shows, for each BFT shard, the members to replace by what the
+    /// registry this node keeps a replica of requires, and the standby
+    /// node to seat in each one's place.
+    Replacements(ShardId),
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -187,7 +191,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
-                    | remove <id> | committees | turns | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | replacements <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
@@ -219,6 +223,7 @@ impl Command {
             ["remove", id] => Self::Remove(node_id(id)?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
+            ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -302,6 +307,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             .collect::<Vec<_>>()
             .join("\n"),
         Command::Turns => turns(committees),
+        Command::Replacements(registry) => replacements(committees, registry).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => committees
@@ -525,6 +531,58 @@ fn turns(committees: &Committees) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// For each member of each of `committees` to replace, by what the
+/// registry that `registry` keeps requires, how it lapsed and the standby
+/// node to seat in its place, such as `s40 4 stopped: replace with 5`.
+async fn replacements(committees: &Committees, registry: ShardId) -> String {
+    let Some(keeper) = committees.get(&registry) else {
+        return format!("error: no replica of {registry} here");
+    };
+    let mut lines = Vec::new();
+    for (shard, replica) in committees {
+        let tracks = replica.tracks();
+        let committee = replica.vouchers().committee().clone();
+        match keeper
+            .read(move |kv| replacing(kv, &tracks, &committee))
+            .await
+        {
+            Ok(Ok(found)) => lines.extend(found.into_iter().map(|line| format!("{shard} {line}"))),
+            Ok(Err(refusal)) => return format!("error: {refusal}"),
+            Err(error) => return format!("error: {error}"),
+        }
+    }
+    if lines.is_empty() {
+        "none to replace".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
+/// The members of `committee` to replace by `tracks`, their own last
+/// turns, as the registry in `kv` judges them, each with how it lapsed
+/// and the standby node to seat in its place.
+fn replacing(
+    kv: &KvState,
+    tracks: &BTreeMap<NodeId, Track>,
+    committee: &Committee,
+) -> Result<Vec<String>, Refusal> {
+    let assessment = Registry::requirements(kv)?.lapses().assess(tracks);
+    let mut lines = Vec::new();
+    for (how, members) in [
+        ("stopped", assessment.stopped()),
+        ("lapsed", assessment.lapsed()),
+    ] {
+        for member in members {
+            let with = Registry::replacement(kv, committee, *member)?.map_or_else(
+                || "no standby node fits".to_owned(),
+                |node| format!("replace with {}", node.get()),
+            );
+            lines.push(format!("{} {how}: {with}", member.get()));
+        }
+    }
+    Ok(lines)
 }
 
 /// Each of `peers` as its node and where it listens, such as
@@ -864,6 +922,10 @@ mod tests {
                 Some(Command::Mix(NamespaceName::default_name(), payments)),
             ),
             ("turns", Some(Command::Turns)),
+            (
+                "replacements 90",
+                Some(Command::Replacements(oleaph_shard::ShardId::new(90))),
+            ),
             ("mix default", None),
             ("mix default Payments", None),
             (

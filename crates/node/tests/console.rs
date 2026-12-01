@@ -703,7 +703,8 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
 }
 
 /// Has the registry's committee, the node `console` runs alone, set
-/// what members must meet through the registration `file`, once.
+/// what members must meet through the registration `file`, once, and
+/// finds no member to replace.
 fn require(console: &mut Console, file: &str) {
     let requirements = "registry 90\nrequirements 1 16 32 1000 any faults 50 8 3\n";
     std::fs::write(file, requirements).unwrap();
@@ -716,6 +717,16 @@ fn require(console: &mut Console, file: &str) {
         console.ask(&format!("register {file}"), 1),
         "error: the serial is not past 1",
         "once"
+    );
+    assert_eq!(
+        console.ask("replacements 90", 1),
+        "none to replace",
+        "a node alone keeps its every turn"
+    );
+    assert_eq!(
+        console.ask("replacements 91", 1),
+        "error: no replica of s91 here",
+        "no registry here"
     );
 }
 
