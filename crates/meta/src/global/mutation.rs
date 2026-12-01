@@ -7,6 +7,7 @@ use oleaph_bft::{Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers}
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
+use super::division::DivisionCertificate;
 use super::enrolment::{NodeCertificate, OperatorCertificate};
 use super::listening::ListeningCertificate;
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
@@ -34,6 +35,8 @@ const LOCATE_TAG: u8 = 6;
 const REQUIRE_TAG: u8 = 7;
 /// The tag of where a node listens, as its operator says.
 const LISTEN_TAG: u8 = 8;
+/// The tag of a shard's split.
+const SPLIT_TAG: u8 = 9;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -229,6 +232,10 @@ pub enum Mutation {
     Require(RequirementsCertificate),
     /// Records where a node listens, as its operator says.
     Listen(ListeningCertificate),
+    /// Splits a shard's span, with the consent of a quorum of its
+    /// committee of today, and hands the keys from the split on to a new
+    /// shard.
+    Split(DivisionCertificate),
 }
 
 impl Mutation {
@@ -277,6 +284,10 @@ impl Mutation {
                 out.push(LISTEN_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Split(certificate) => {
+                out.push(SPLIT_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -302,6 +313,7 @@ impl Mutation {
             LOCATE_TAG => Self::Locate(RegionCertificate::decode(&mut reader)?),
             REQUIRE_TAG => Self::Require(RequirementsCertificate::decode(&mut reader)?),
             LISTEN_TAG => Self::Listen(ListeningCertificate::decode(&mut reader)?),
+            SPLIT_TAG => Self::Split(DivisionCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;
