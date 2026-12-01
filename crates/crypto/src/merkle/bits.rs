@@ -9,19 +9,67 @@
 
 use std::cmp::Ordering;
 
+#[cfg(not(feature = "verify"))]
+use verus_builtin_macros::verus;
+#[cfg(feature = "verify")]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::bits::{axiom_u8_leading_zeros, u8_leading_zeros};
+
+verus! {
+
+/// The bit of `key` at bit `bit` of the group of byte `byte`, in proofs:
+/// `true` for a `1`. Past the key's bytes every bit is `0`.
+pub(crate) open spec fn bit_of(key: Seq<u8>, byte: int, bit: int) -> bool {
+    if byte < 0 || byte >= key.len() {
+        false
+    } else if bit == 0 {
+        true
+    } else {
+        (key[byte] >> ((8 - bit) as u8)) & 1u8 == 1u8
+    }
+}
+
+/// Whether position `(byte, bit)` comes before `(at_byte, at_bit)`, in
+/// proofs.
+pub(crate) open spec fn earlier(byte: int, bit: int, at_byte: int, at_bit: int) -> bool {
+    byte < at_byte || (byte == at_byte && bit < at_bit)
+}
+
 /// A place in a key's bits: in the group of the `byte`-th byte, the bit
 /// that says a byte follows (`bit` 0) or one of the byte's own bits
 /// (`bit` 1 to 8, the most significant first). Positions order as the
 /// bits they name do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[verifier::external_derive]
 pub(crate) struct Position {
     byte: u32,
     bit: u8,
 }
 
 impl Position {
+    /// A group has nine bits.
+    #[verifier::type_invariant]
+    spec fn in_group(self) -> bool {
+        self.bit <= 8
+    }
+
+    /// The byte, in proofs.
+    pub(crate) closed spec fn group(self) -> int {
+        self.byte as int
+    }
+
+    /// The bit within the group, in proofs.
+    pub(crate) closed spec fn place(self) -> int {
+        self.bit as int
+    }
+
     /// The bit `bit` of the group of byte `byte`, if there is one.
-    pub(crate) const fn new(byte: u32, bit: u8) -> Option<Self> {
+    pub(crate) const fn new(byte: u32, bit: u8) -> (at: Option<Self>)
+        ensures
+            at is Some <==> bit <= 8,
+            at matches Some(at) ==> at.group() == byte && at.place() == bit,
+    {
         if bit <= 8 {
             Some(Self { byte, bit })
         } else {
@@ -30,18 +78,27 @@ impl Position {
     }
 
     /// The byte whose group it is in.
-    pub(crate) const fn byte(self) -> u32 {
+    pub(crate) const fn byte(self) -> (byte: u32)
+        ensures
+            byte == self.group(),
+    {
         self.byte
     }
 
     /// The bit within the group: 0 says a byte follows.
-    pub(crate) const fn bit(self) -> u8 {
+    pub(crate) const fn bit(self) -> (bit: u8)
+        ensures
+            bit == self.place(),
+            bit <= 8,
+    {
+        proof { use_type_invariant(self); }
         self.bit
     }
 }
 
 /// Which way a tree branches at a bit: the keys with a `0` there go left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[verifier::external_derive]
 pub(crate) enum Side {
     Left,
     Right,
@@ -49,7 +106,10 @@ pub(crate) enum Side {
 
 impl Side {
     /// The other side.
-    pub(crate) const fn other(self) -> Self {
+    pub(crate) const fn other(self) -> (other: Self)
+        ensures
+            other != self,
+    {
         match self {
             Self::Left => Self::Right,
             Self::Right => Self::Left,
@@ -58,32 +118,131 @@ impl Side {
 }
 
 /// The bit of `key` at `at`: the side of a branch at `at` it goes to.
-pub(crate) fn side(key: &[u8], at: Position) -> Side {
-    let byte = usize::try_from(at.byte)
-        .ok()
-        .and_then(|index| key.get(index));
-    let set = match (byte, at.bit.checked_sub(1)) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        (Some(byte), Some(shift)) => byte.checked_shl(u32::from(shift)).unwrap_or(0) & 0x80 != 0,
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "Verus proves the index in bounds and the shift below the width of a byte"
+)]
+pub(crate) fn side(key: &[u8], at: Position) -> (side: Side)
+    ensures
+        (side == Side::Right) == bit_of(key@, at.group(), at.place()),
+{
+    let bit = at.bit();
+    let set = match usize::try_from(at.byte()) {
+        Ok(index) if index < key.len() => {
+            if bit == 0 {
+                true
+            } else {
+                let byte = key[index];
+                let shift = 8 - bit;
+                (byte >> shift) & 1 == 1
+            }
+        }
+        Ok(_) | Err(_) => false,
     };
     if set { Side::Right } else { Side::Left }
 }
 
 /// The first position at which `a` and `b` differ, unless they are the
-/// same key.
-pub(crate) fn split(a: &[u8], b: &[u8]) -> Option<Position> {
-    let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let byte = u32::try_from(same).ok()?;
-    match (a.get(same), b.get(same)) {
-        (None, None) => None,
-        (Some(_), None) | (None, Some(_)) => Position::new(byte, 0),
-        (Some(x), Some(y)) => {
-            let leading = u8::try_from((x ^ y).leading_zeros()).ok()?;
-            Position::new(byte, leading.checked_add(1)?)
+/// same key: before it every bit of the two is the same, and at it they
+/// differ. `None` also when they share more than `u32::MAX` bytes.
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "Verus proves every index in bounds and every step without overflow"
+)]
+pub(crate) fn split(a: &[u8], b: &[u8]) -> (at: Option<Position>)
+    ensures
+        at is None ==> a@ == b@ || a.len() > u32::MAX || b.len() > u32::MAX,
+        at matches Some(at) ==> {
+            &&& bit_of(a@, at.group(), at.place()) != bit_of(b@, at.group(), at.place())
+            &&& forall|byte: int, bit: int|
+                0 <= bit <= 8 && earlier(byte, bit, at.group(), at.place())
+                    ==> #[trigger] bit_of(a@, byte, bit) == bit_of(b@, byte, bit)
+        },
+{
+    let mut same = 0_usize;
+    while same < a.len() && same < b.len() && a[same] == b[same]
+        invariant
+            same <= a.len(),
+            same <= b.len(),
+            forall|i: int| 0 <= i < same ==> #[trigger] a@[i] == b@[i],
+        decreases a.len() - same,
+    {
+        same += 1;
+    }
+    let Ok(byte) = u32::try_from(same) else {
+        return None;
+    };
+    if same < a.len() && same < b.len() {
+        let (x, y) = (a[same], b[same]);
+        let differ = x ^ y;
+        let leading = differ.leading_zeros();
+        proof { bits_first_differ_at_the_leading_zeros(x, y); }
+        let Ok(leading) = u8::try_from(leading) else {
+            return None;
+        };
+        proof {
+            assert forall|at: int, bit: int|
+                0 <= bit <= 8 && earlier(at, bit, same as int, leading + 1)
+                    implies #[trigger] bit_of(a@, at, bit) == bit_of(b@, at, bit) by {
+                if at < same {
+                    if 0 <= at {
+                        assert(a@[at] == b@[at]);
+                    }
+                } else if bit >= 1 {
+                    assert((x >> ((8 - bit) as u8)) & 1u8 == (y >> ((8 - bit) as u8)) & 1u8);
+                }
+            }
+            assert((8 - (leading + 1)) as u8 == (7 - leading) as u8);
         }
+        Position::new(byte, leading + 1)
+    } else if same < a.len() || same < b.len() {
+        proof {
+            assert forall|at: int, bit: int|
+                0 <= bit <= 8 && earlier(at, bit, same as int, 0)
+                    implies #[trigger] bit_of(a@, at, bit) == bit_of(b@, at, bit) by {
+                if 0 <= at {
+                    assert(a@[at] == b@[at]);
+                }
+            }
+        }
+        Position::new(byte, 0)
+    } else {
+        proof { assert(a@ =~= b@); }
+        None
     }
 }
+
+/// Two bytes agree at every bit above the first one their `xor` sets,
+/// and differ there.
+proof fn bits_first_differ_at_the_leading_zeros(x: u8, y: u8)
+    requires
+        x != y,
+    ensures
+        u8_leading_zeros(x ^ y) < 8,
+        forall|bit: int| 1 <= bit <= u8_leading_zeros(x ^ y) ==>
+            (#[trigger] (x >> ((8 - bit) as u8)) & 1u8) == (y >> ((8 - bit) as u8)) & 1u8,
+        ((x >> (7 - u8_leading_zeros(x ^ y)) as u8) & 1u8 == 1u8)
+            != ((y >> (7 - u8_leading_zeros(x ^ y)) as u8) & 1u8 == 1u8),
+{
+    assert(x ^ y != 0) by (bit_vector)
+        requires x != y;
+    axiom_u8_leading_zeros(x ^ y);
+    let zeros = u8_leading_zeros(x ^ y);
+    let d = x ^ y;
+    assert forall|bit: int| 1 <= bit <= zeros implies
+        (#[trigger] (x >> ((8 - bit) as u8)) & 1u8) == (y >> ((8 - bit) as u8)) & 1u8 by {
+        let shift = (8 - bit) as u8;
+        assert(8 - zeros <= shift < 8);
+        assert((d >> shift) & 1u8 == 0u8);
+        assert(((x ^ y) >> shift) & 1u8 == 0u8 ==> (x >> shift) & 1u8 == (y >> shift) & 1u8) by (bit_vector);
+    }
+    let top = (7 - zeros) as u8;
+    assert(((x ^ y) >> top) & 1u8 != 0u8 ==> (((x >> top) & 1u8 == 1u8) != ((y >> top) & 1u8 == 1u8))) by (bit_vector);
+}
+
+} // verus!
 
 /// How `key` orders against every key of a subtree that hangs on the
 /// `side` of a branch at `at`, under which `known` is a key on the other

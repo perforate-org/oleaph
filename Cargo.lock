@@ -1041,6 +1041,8 @@ dependencies = [
  "sha2 0.10.9",
  "sha2 0.11.2",
  "thiserror",
+ "verus_builtin_macros",
+ "vstd",
 ]
 
 [[package]]
