@@ -560,6 +560,61 @@ mod tests {
     }
 
     #[test]
+    fn a_client_finds_a_bft_namespace_again_once_a_shard_of_it_split() {
+        let (shard, right) = (ShardId::new(90), ShardId::new(91));
+        let standing = |id: ShardId| {
+            Standing::new(
+                Epoch::FIRST,
+                Vouchers::first(id, &change(0, &[11, 12, 13, 14])),
+                change(0, &[11, 12, 13, 14]).peers().clone(),
+            )
+            .to_bytes()
+        };
+        let mut holder = vec![1];
+        holder.extend_from_slice(&shard.get().to_le_bytes());
+        let mut split = Vec::new();
+        oleaph_shard::Split::new("m", right, oleaph_shard::Epoch::ZERO)
+            .encode(&mut split)
+            .unwrap();
+        let found = [5_u32.to_le_bytes().to_vec(), holder, standing(shard)];
+        let registry = |values: &[Vec<u8>]| leading("ledger", values.to_vec());
+        let client = client(Members {
+            registry: registry(&found),
+            ..Members::default()
+        });
+        let ledger = NamespaceId::new(5);
+        assert_eq!(
+            client.learn_named(&name("ledger")).now_or_never(),
+            Some(Some(ledger))
+        );
+        let held = Shard::whole(ledger, shard);
+        let split = [found.as_slice(), &[split, standing(right)]].concat();
+        let mut split_client = client;
+        split_client.reach = Members {
+            registry: registry(&split),
+            ..Members::default()
+        };
+        assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
+        assert_eq!(
+            split_client.found_again(&held).now_or_never(),
+            Some(true),
+            "found again"
+        );
+        assert_eq!(split_client.locate(ledger, b"z"), Some(right), "after");
+        assert_eq!(split_client.locate(ledger, b"a"), Some(shard), "the left");
+        assert!(
+            split_client.known.lock().committees.contains_key(&right),
+            "the new shard's committee"
+        );
+        let other = Shard::whole(NamespaceId::new(6), shard);
+        assert_eq!(
+            split_client.found_again(&other).now_or_never(),
+            Some(false),
+            "not found by name"
+        );
+    }
+
+    #[test]
     fn a_client_routes_a_cft_namespace_it_found_as_its_operator_s_region_meta_maps_it() {
         let operator = Principal::of(&key(9).verifying_key());
         let entries = change(0, &[20]).peers().clone();

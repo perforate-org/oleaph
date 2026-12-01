@@ -1133,6 +1133,23 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let tail = in_ledger(&["put", "z", "too"]);
     assert!(tail.1.starts_with("committed at"), "{tail:?}");
     split_ledger(&mut console, dir.path(), file);
+    // A client finds both halves by the splits the registry records, and
+    // reads each key where it now lives.
+    for (key, value) in [("a", "found"), ("z", "too")] {
+        let (held, told) = in_ledger(&["get", key]);
+        assert!(held, "reads {key}: {told}");
+        assert_eq!(
+            told.lines().next(),
+            Some(format!("{key} = {value}").as_str()),
+            "{told}"
+        );
+    }
+    let found = console.ask(&format!("find {registry} ledger"), 1);
+    assert!(
+        found.starts_with("ledger is ns7, kept by s40 in epoch 0 with members ")
+            && found.contains("; s91 in epoch 0 with members "),
+        "{found}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }
 
