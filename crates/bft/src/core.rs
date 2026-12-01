@@ -855,7 +855,7 @@ impl Core {
         let Some(stated) = self.stated else {
             return;
         };
-        let need = self.config.committee.faults().saturating_add(1);
+        let need = self.config.committee.tolerance().one_honest();
         if let Some(certificate) =
             self.attestations
                 .count(attestation, stated, (self.config.domain, need))

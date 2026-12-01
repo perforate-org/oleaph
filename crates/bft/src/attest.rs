@@ -198,7 +198,7 @@ impl StateCertificate {
     ///
     /// When it has `f` signatures or fewer, or one is not its signer's.
     pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
-        let need = committee.faults().saturating_add(1);
+        let need = committee.tolerance().one_honest();
         let have = self.signed.len();
         if have < need {
             return Err(Rejection::Short { have, need });
@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn two_of_four_alike_certify_a_state() {
         let committee = committee();
-        let need = committee.faults() + 1;
+        let need = committee.tolerance().one_honest();
         let own = (Height::new(5), root(7));
         let mut kept = Attestations::default();
         assert_eq!(
