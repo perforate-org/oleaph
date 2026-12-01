@@ -616,7 +616,7 @@ async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> 
         Ok(charter) => charter,
         Err(error) => return format!("error: {error}"),
     };
-    let client = charter.finding(follow::client(store, quic));
+    let client = charter.finding(crate::client(store, quic));
     match client.find(name).await {
         None => format!("error: no member of {} answered", charter.shard()),
         Some(Found::Unnamed) => format!("no namespace is named {name}"),

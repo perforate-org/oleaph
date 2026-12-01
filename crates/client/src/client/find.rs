@@ -392,6 +392,43 @@ mod tests {
     }
 
     #[test]
+    fn a_client_learns_how_a_shard_went_on_from_a_member_whose_word_checks() {
+        let committee = [1, 2, 3, 4];
+        let first = Vouchers::first(GLOBAL, &change(0, &committee));
+        let standing = Standing::new(
+            Epoch::FIRST,
+            first.clone(),
+            change(0, &committee).peers().clone(),
+        );
+        let next = succession(first.domain(), change(1, &[1, 2, 3, 5]), &[1, 2, 3]);
+        let forged = succession(first.domain(), change(1, &[6, 7, 8, 9]), &[6, 7, 8]);
+        let told = |successions: BTreeMap<NodeId, Vec<Succession>>| {
+            let members = Members {
+                successions,
+                down: BTreeSet::from([NodeId::new(2)]),
+                ..Members::default()
+            };
+            client(members)
+                .successions(GLOBAL, &standing)
+                .now_or_never()
+                .unwrap()
+        };
+        assert_eq!(
+            told(BTreeMap::from([
+                (NodeId::new(1), vec![forged.clone()]),
+                (NodeId::new(3), vec![next.clone()]),
+            ])),
+            vec![next],
+            "past a forger and one down"
+        );
+        assert_eq!(
+            told(BTreeMap::from([(NodeId::new(1), vec![forged])])),
+            Vec::new(),
+            "none that checks"
+        );
+    }
+
+    #[test]
     fn one_member_telling_of_nothing_newer_is_not_enough() {
         let first = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
         let next = succession(first.domain(), change(1, &[1, 2, 3, 4]), &[1, 2, 3]);

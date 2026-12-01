@@ -885,6 +885,18 @@ fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
     );
 }
 
+/// What `console` shows for `command`, a line long, once it is `done`, or
+/// after 30 seconds.
+fn awaited(console: &mut Console, command: &str, done: impl Fn(&str) -> bool) -> String {
+    let started = Instant::now();
+    let mut shown = console.ask(command, 1);
+    while !done(&shown) && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(200));
+        shown = console.ask(command, 1);
+    }
+    shown
+}
+
 /// Has s40, which the node `console` runs with its files in `dir`,
 /// believe the registry s90 and follow it.
 fn follow(console: &mut Console, dir: &Path) {
@@ -994,14 +1006,18 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
         "ok: s40 goes on in epoch 1",
         "changed"
     );
+    // The node, a member of the registry's committee, records it on its
+    // own, now and then.
+    let changed = awaited(&mut console, "registry 90", |shown| {
+        shown.starts_with("s40 epoch 1 domain ")
+    });
+    assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
     std::fs::write(file, format!("registry 90\n{change}{endorsement}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
-        "ok: the registry is at version 4",
-        "recorded"
+        "error: the committee of today does not consent: a change to epoch 1 from epoch 1",
+        "recorded once"
     );
-    let changed = console.ask("registry 90", 1);
-    assert!(changed.starts_with("s40 epoch 1 domain "), "{changed}");
 
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),
