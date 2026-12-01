@@ -507,6 +507,43 @@ impl Registry {
         }
     }
 
+    /// The node to seat in `leaving`'s place in `committee`, a shard's
+    /// committee of today, if any fits: a standby node, one recorded that
+    /// sits neither in `committee` nor in any committee the registry in
+    /// `kv` records, of the least id with which the committee fits what
+    /// the registry requires, as a change would have to.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds does not read.
+    pub fn replacement(
+        kv: &KvState,
+        committee: &Committee,
+        leaving: NodeId,
+    ) -> Result<Option<NodeId>, Refusal> {
+        let seated: BTreeSet<NodeId> = Self::recorded_shards(kv)?
+            .values()
+            .flat_map(|standing| standing.vouchers().committee().members())
+            .chain(committee.members())
+            .collect();
+        for (_, bytes) in kv
+            .range(Bound::Included(NODES), Bound::Unbounded)
+            .take_while(|(key, _)| key.starts_with(NODES))
+        {
+            let node = whole(bytes, Node::decode).map_err(Refusal::Unreadable)?;
+            if seated.contains(&node.id()) {
+                continue;
+            }
+            let Some(next) = node.replacing(committee, leaving) else {
+                continue;
+            };
+            if fit(kv, &next).is_ok() {
+                return Ok(Some(node.id()));
+            }
+        }
+        Ok(None)
+    }
+
     /// What the registry in `kv` requires of members: what the meta
     /// shard's committee set last, or [`Requirements::none`].
     ///

@@ -932,6 +932,53 @@ fn a_committee_meets_what_the_registry_requires() {
 }
 
 #[test]
+fn a_standby_node_that_fits_replaces_a_member() {
+    let mut meta = Meta::new();
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.applied(1)
+    );
+    let replacement = |on: &Meta, leaving: u64| {
+        Registry::replacement(
+            on.ledger.kv(),
+            &committee(&[11, 12, 13, 14]),
+            NodeId::new(leaving),
+        )
+    };
+    assert_eq!(
+        replacement(&meta, 12),
+        Ok(Some(NodeId::new(5))),
+        "the least that sits nowhere"
+    );
+    assert_eq!(replacement(&meta, 5), Ok(None), "not a member");
+    // Three of a data center at most: every standby node stands in
+    // tokyo/tokyo-1 with three of the members.
+    let three = Share::Most(NonZeroU16::new(3).unwrap());
+    assert_eq!(
+        meta.make(&requiring(1, 8, [Share::Any, three], &[1, 2, 3])),
+        meta.applied(2)
+    );
+    assert_eq!(replacement(&meta, 12), Ok(None), "none fits");
+    let osaka = Declaration::new(place("osaka", "osaka-1"), Capacity::new(8, 32, 1000));
+    for mutation in [
+        admission(&operator(41), &[1, 2, 3]),
+        recording_as(41, &operator(41), osaka),
+    ] {
+        let _settled = meta.make(&mutation);
+    }
+    assert_eq!(
+        replacement(&meta, 12),
+        Ok(Some(NodeId::new(41))),
+        "one apart"
+    );
+    assert_eq!(
+        Registry::replacement(meta.ledger.kv(), &committee(&[1, 2, 3, 4]), NodeId::new(1)),
+        Ok(None),
+        "the meta shard's first committee, whose nodes no operator records"
+    );
+}
+
+#[test]
 fn a_member_votes_with_the_key_it_is_recorded_under() {
     let mut meta = Meta::new();
     // Node 11's id, with node 41's key.

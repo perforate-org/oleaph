@@ -56,6 +56,15 @@ pub struct Track {
 }
 
 impl Track {
+    /// `turns` turns on record, of which it missed those whose bits are
+    /// set in `missed`, the last the lowest; or `None` unless the turns
+    /// are at most [`OWN_TURNS`] and only their bits are set.
+    #[must_use]
+    pub fn new(turns: u32, missed: u64) -> Option<Self> {
+        let beyond = u64::MAX.checked_shl(turns).unwrap_or(0);
+        (turns <= OWN_TURNS && missed & beyond == 0).then_some(Self { turns, missed })
+    }
+
     /// How many of its turns are on record.
     #[must_use]
     pub const fn turns(self) -> u32 {
@@ -321,17 +330,15 @@ impl Schedule {
         let mut tracks = BTreeMap::new();
         for _ in 0..members {
             let member = read_node(reader)?;
-            let had: u32 = reader.read()?;
-            let missed: u64 = reader.read()?;
-            // Only turns on record are set, and each member once, in order.
-            let beyond = u64::MAX.checked_shl(had).unwrap_or(0);
+            let track = Track::new(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
+            // Each member once, in order.
             let after_last = tracks
                 .last_key_value()
                 .is_none_or(|(last, _)| *last < member);
-            if had > OWN_TURNS || missed & beyond != 0 || !after_last {
+            if !after_last {
                 return Err(DecodeError::Invalid);
             }
-            let _first = tracks.insert(member, Track { turns: had, missed });
+            let _first = tracks.insert(member, track);
         }
         Ok(Self { tip, turns, tracks })
     }
