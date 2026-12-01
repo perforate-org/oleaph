@@ -8,7 +8,9 @@ name: mutants
 on:
   pull_request:
   schedule:
-    - cron: "0 18 * * *" # 03:00 in Japan
+    # Off the top of the hour, when GitHub drops scheduled runs under load:
+    # the run at 18:00 UTC never started.
+    - cron: "23 18 * * *" # 03:23 in Japan
   workflow_dispatch:
 
 concurrency:
