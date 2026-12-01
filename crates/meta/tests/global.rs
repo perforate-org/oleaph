@@ -13,8 +13,8 @@ use std::sync::Arc;
 use oleaph_bft::{
     Attestation, Block, Certified, Change, ChangeCertificate, Committee, Directory as _,
     Disallowed, Domain, Endorsement, Epoch, Ingress, Justify, Ledger, Listed, Nonce, Order,
-    Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time, View,
-    Vouchers,
+    Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time, Track,
+    View, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
@@ -24,7 +24,7 @@ use oleaph_meta::global::{
     Holder, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate, Listings,
     MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Place, Refusal,
     Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share, Shortfall,
-    Side, Standing, Step,
+    Side, Standby, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -955,7 +955,7 @@ fn a_standby_node_that_fits_replaces_a_member() {
             &committee(&[11, 12, 13, 14]),
             NodeId::new(leaving),
         )
-        .map(|found| found.map(|listening| listening.node().get()))
+        .map(|found| found.map(|successor| successor.listening().node().get()))
     };
     assert_eq!(
         replacement(&meta, 12),
@@ -997,6 +997,82 @@ fn a_standby_node_that_fits_replaces_a_member() {
         Registry::replacement(meta.ledger.kv(), &committee(&[1, 2, 3, 4]), NodeId::new(1)),
         Ok(None),
         "the meta shard's first committee, whose nodes no operator records"
+    );
+}
+
+#[test]
+fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
+    let mut meta = Meta::new();
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        meta.applied(1)
+    );
+    assert_eq!(
+        meta.make(&listening_at(6, 1, &operator(6))),
+        meta.applied(2)
+    );
+    let kv = meta.ledger.kv();
+    let entries = Standby::spans()
+        .iter()
+        .flat_map(|span| {
+            kv.iter()
+                .filter(|(key, _)| span.contains(key))
+                .map(|(key, value)| (key.to_vec(), value.to_vec()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let standby = Standby::new(entries);
+    let (kept, stopped) = (Track::new(8, 0).unwrap(), Track::new(8, 0b111).unwrap());
+    let tracks = |of_12| {
+        [(11, kept), (12, of_12), (13, kept), (14, kept)]
+            .into_iter()
+            .map(|(node, track)| (NodeId::new(node), track))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let shard = ShardId::new(7);
+    let handed = standby
+        .change(shard, Epoch::FIRST, &tracks(stopped))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        handed.epoch(),
+        Epoch::new(1),
+        "the epoch after the charter's"
+    );
+    assert_eq!(
+        handed
+            .committee()
+            .members()
+            .map(NodeId::get)
+            .collect::<Vec<_>>(),
+        [6, 11, 13, 14],
+        "node 6 in 12's place"
+    );
+    let listening = Registry::listening(kv, NodeId::new(6)).unwrap().unwrap();
+    assert_eq!(
+        handed.peers().get(&NodeId::new(6)),
+        Some(listening.peer()),
+        "where node 6 said it listens"
+    );
+    assert_eq!(
+        handed.peers().get(&NodeId::new(11)),
+        change(0, &[11, 12, 13, 14]).peers().get(&NodeId::new(11)),
+        "the others where the registry has them"
+    );
+    assert_eq!(
+        standby.change(shard, Epoch::FIRST, &tracks(kept)),
+        Ok(None),
+        "none stopped"
+    );
+    assert_eq!(
+        standby.change(ShardId::new(8), Epoch::FIRST, &tracks(stopped)),
+        Err(Refusal::Unknown(ShardId::new(8))),
+        "no such shard"
+    );
+    assert_eq!(
+        standby.change(shard, Epoch::new(1), &tracks(stopped)),
+        Err(Refusal::Behind(shard, Epoch::FIRST)),
+        "the registry has not recorded the shard's last change"
     );
 }
 

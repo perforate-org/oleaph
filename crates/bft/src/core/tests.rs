@@ -6,7 +6,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_wal::Options;
 
-use super::{Config, Core, DRIFT, Event, Following, Schedule};
+use super::{Annals, Config, Core, DRIFT, Event, Following};
 use crate::attest::Attestation;
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
@@ -1078,17 +1078,25 @@ fn a_quorum_of_shares_certifies_a_checkpoint() {
 /// Node 1 submitted a change for an epoch that does not follow. Returns the
 /// replicas, the blocks node 1 decided and the change.
 fn end_epoch() -> (BTreeMap<NodeId, Core>, Vec<Block>, ChangeCertificate) {
+    let ends = change_to(1, &[1, 2, 3]);
+    let (cores, decided) = run_with(|node, _| match node.get() {
+        // For an epoch that does not follow: it changes nothing.
+        1 => Order::Change(change_to(2, &[1, 2, 3])).encode(),
+        2 => Order::Change(ends.clone()).encode(),
+        _ => format!("from {node}").into_bytes(),
+    });
+    (cores, decided, ends)
+}
+
+/// The replicas of the tests' committee, each of which `command` gave a
+/// command to submit, once they ran until each decided alike, and the
+/// blocks they decided.
+fn run_with(command: impl Fn(NodeId, &Core) -> Vec<u8>) -> (BTreeMap<NodeId, Core>, Vec<Block>) {
     let nodes: Vec<NodeId> = (1..=4).map(NodeId::new).collect();
     let mut cores: BTreeMap<NodeId, Core> = nodes.iter().map(|node| (*node, core(*node))).collect();
-    let ends = change_to(1, &[1, 2, 3]);
     let mut network = Lossless::default();
     for (node, core) in &mut cores {
-        let command = match node.get() {
-            // For an epoch that does not follow: it changes nothing.
-            1 => Order::Change(change_to(2, &[1, 2, 3])).encode(),
-            2 => Order::Change(ends.clone()).encode(),
-            _ => format!("from {node}").into_bytes(),
-        };
+        let command = command(*node, core);
         let submitted = core.handle(Event::Submitted(command)).persisted();
         network.take(*node, &submitted, &nodes);
         let started = core.handle(Event::Start).persisted();
@@ -1116,7 +1124,30 @@ fn end_epoch() -> (BTreeMap<NodeId, Core>, Vec<Block>, ChangeCertificate) {
     for (node, blocks) in &network.decided {
         assert_eq!(blocks, &decided, "{node}: the same blocks");
     }
-    (cores, decided, ends)
+    (cores, decided)
+}
+
+#[test]
+fn a_quorum_that_endorses_through_the_blocks_ends_the_epoch() {
+    let ends = change_to(1, &[1, 2, 3]);
+    let other = change_to(1, &[1, 2, 4]);
+    let (cores, decided) = run_with(|node, core| {
+        // Node 4 endorses another change, which no quorum endorses.
+        let change = if node.get() == 4 { &other } else { &ends }.change();
+        Order::Endorse(change.clone(), core.endorse(change).unwrap()).encode()
+    });
+    for (node, core) in &cores {
+        assert_eq!(
+            core.ending(),
+            Some(&ends),
+            "{node}: the change a quorum endorsed"
+        );
+    }
+    let last = decided.last().unwrap();
+    assert!(
+        last.commands().contains(&Order::Change(ends).encode()),
+        "the last block holds the change, with the quorum's signatures"
+    );
 }
 
 #[test]
@@ -1306,12 +1337,12 @@ fn a_restarted_replica_draws_the_leaders_it_drew() {
         recovered.note(Record::Block(block.clone()));
     }
     recovered.note(Record::Committed(third.id(), third.view()));
-    let mut expected = Schedule::default();
-    expected.record(&committee(), &first);
-    expected.record(&committee(), &third);
-    assert_ne!(expected, Schedule::default(), "turns on record");
+    let mut expected = Annals::default();
+    expected.record(&committee(), DOMAIN, Epoch::FIRST, &first);
+    expected.record(&committee(), DOMAIN, Epoch::FIRST, &third);
+    assert_ne!(expected, Annals::default(), "turns on record");
     let restarted = Core::recover(config(NodeId::new(1)), recovered);
-    assert_eq!(restarted.schedule, expected, "the turns it decided");
+    assert_eq!(restarted.annals, expected, "the turns it decided");
     let silent = committee().leader(View::new(2));
     assert!(
         (11..200).all(|view| restarted.leader_of(View::new(view)) != silent),
@@ -1327,7 +1358,7 @@ fn a_restarted_replica_draws_the_leaders_it_drew() {
     }
     ended.note(Record::Committed(last.id(), last.view()));
     let at_the_end = Core::recover(config(NodeId::new(4)), ended);
-    assert_eq!(at_the_end.schedule, Schedule::default(), "afresh");
+    assert_eq!(at_the_end.annals, Annals::default(), "afresh");
 }
 
 #[test]
@@ -1398,7 +1429,7 @@ fn a_replica_takes_the_newest_state_of_the_epoch_it_follows_to() {
     assert_eq!(behind.epoch(), Epoch::FIRST, "not yet in the next epoch");
 
     // Once it holds that state, it starts the epoch there.
-    let records = behind.leap(first.clone(), &newest, Schedule::default());
+    let records = behind.leap(first.clone(), &newest, Annals::default());
     assert_eq!(behind.epoch(), Epoch::new(1), "in the next epoch");
     assert_eq!(behind.ending(), None, "deciding again");
     assert_eq!(behind.committee(), first.change().committee());
@@ -1503,4 +1534,26 @@ fn a_replica_shows_one_that_missed_an_epoch_how_it_ended_once_a_timeout() {
         0,
         "no epoch ended, nothing to show"
     );
+}
+
+#[test]
+fn a_restarted_replica_offers_the_change_its_blocks_endorse() {
+    let ends = change_to(1, &[1, 2, 3]);
+    let endorse = |node: u64| {
+        let endorsement = core(NodeId::new(node)).endorse(ends.change()).unwrap();
+        Order::Endorse(ends.change().clone(), endorsement).encode()
+    };
+    let first = Block::untimed(View::new(1), Justify::Genesis, vec![endorse(1), endorse(2)]);
+    let second = Block::untimed(View::new(2), certify(1, first.id()), vec![endorse(3)]);
+    let offered = Order::Change(ends).encode();
+    let mut recovered = Recovered::default();
+    for block in [&first, &second] {
+        recovered.note(Record::Block(block.clone()));
+    }
+    recovered.note(Record::Committed(first.id(), first.view()));
+    let short = Core::recover(config(NodeId::new(4)), recovered.clone());
+    assert!(!short.pending.contains(&offered), "two endorse it");
+    recovered.note(Record::Committed(second.id(), second.view()));
+    let restarted = Core::recover(config(NodeId::new(4)), recovered);
+    assert_eq!(restarted.pending, vec![offered], "three do");
 }

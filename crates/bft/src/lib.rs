@@ -72,8 +72,8 @@ pub use committee::{
     Vouchers,
 };
 pub use core::{
-    Act, Config, Core, DRIFT, Effects, Event, LAG, OWN_TURNS, Recovered, Safety, Schedule, Step,
-    TURNS, Timer, To, Track,
+    Act, Annals, Config, Core, DRIFT, Effects, Event, LAG, OWN_TURNS, Recovered, Safety, Schedule,
+    Step, TURNS, Timer, To, Track,
 };
 pub use message::Message;
 pub use rejection::Rejection;
@@ -82,7 +82,7 @@ pub use replica::{
     Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
-pub use replica::{Directory, Listed, Listing, Unlisted};
+pub use replica::{Directory, Entries, Listed, Listing, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};

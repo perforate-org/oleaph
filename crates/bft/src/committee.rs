@@ -473,6 +473,41 @@ impl Endorsement {
     pub const fn signature(&self) -> &Signature {
         &self.signature
     }
+
+    /// Checks that its signer, a member of `committee`, consents to
+    /// `change` in `domain`.
+    ///
+    /// # Errors
+    ///
+    /// When the signer is not a member, or the signature is not its.
+    pub fn verify(
+        &self,
+        committee: &Committee,
+        domain: Domain,
+        change: &Change,
+    ) -> Result<(), Rejection> {
+        committee.check(self.signer, &change.signed(domain), &self.signature)
+    }
+
+    /// Writes the signer, then the signature.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_node(out, self.signer)?;
+        put_signature(out, &self.signature)
+    }
+
+    /// Reads what [`Endorsement::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or the signature does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let signer = read_node(reader)?;
+        Ok(Self::new(signer, read_signature(reader)?))
+    }
 }
 
 /// Members' signatures on one statement, at most one each: a quorum of

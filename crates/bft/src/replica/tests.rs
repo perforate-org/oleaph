@@ -652,6 +652,29 @@ fn only_a_replica_behind_the_certified_state_asks_for_it() {
 }
 
 #[test]
+fn members_that_second_a_change_through_the_blocks_hand_the_shard_on() {
+    let cluster = Cluster::new();
+    let change = change_to(1, &[1, 2, 3]).change().clone();
+    let stale = change_to(2, &[1, 2, 3]).change().clone();
+    let refused = cluster.run(cluster.replica(1).second(stale));
+    assert!(refused.is_err(), "not the next epoch");
+    for node in 1..=2 {
+        cluster
+            .run(cluster.replica(node).second(change.clone()))
+            .unwrap();
+    }
+    assert_eq!(cluster.replica(1).epoch(), Epoch::FIRST, "two second it");
+    cluster.until(|cluster| (1..=2).all(|node| cluster.replica(node).seconded(&change)));
+    assert!(!cluster.replica(3).seconded(&change), "not 3 yet");
+    cluster
+        .run(cluster.replica(3).second(change.clone()))
+        .unwrap();
+    cluster.until(|cluster| (1..=3).all(|node| cluster.replica(node).epoch() == Epoch::new(1)));
+    let late = cluster.run(cluster.replica(4).second(change));
+    assert!(late.is_err(), "the epoch ended");
+}
+
+#[test]
 fn a_committee_hands_the_shard_on_to_the_next() {
     let mut cluster = Cluster::new();
     let _put = cluster

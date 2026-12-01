@@ -24,7 +24,7 @@ use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId};
 use crate::checkpoint::{CheckpointCertificate, Height, Interval};
 use crate::committee::Vouchers;
-use crate::core::{Recovered, Schedule};
+use crate::core::{Annals, Recovered};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
@@ -46,6 +46,9 @@ pub enum Settled {
     /// A committee change, which takes no version: the committee of the
     /// epoch decides from the block after on.
     Change(Epoch),
+    /// One member's endorsement of a committee change, which the core
+    /// gathers: it takes no version.
+    Endorsed,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -272,35 +275,35 @@ impl Ledger {
             .collect()
     }
 
-    /// The state, with `schedule`, the turns on record there, when a
+    /// The state, with `annals`, what the decided blocks record there, when a
     /// checkpoint falls at the height it reached.
     ///
     /// # Errors
     ///
     /// When the state does not encode, as [`ShardState::encode`].
-    pub(crate) fn checkpoint(&self, schedule: &Schedule) -> io::Result<Option<Snapshot>> {
+    pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Snapshot>> {
         if !self.interval.at(self.height) {
             return Ok(None);
         }
-        self.snapshot(schedule).map(Some)
+        self.snapshot(annals).map(Some)
     }
 
-    /// The state, with `schedule`, at the height it reached.
+    /// The state, with `annals`, at the height it reached.
     ///
     /// # Errors
     ///
     /// As [`Ledger::checkpoint`].
-    pub(crate) fn snapshot(&self, schedule: &Schedule) -> io::Result<Snapshot> {
+    pub(crate) fn snapshot(&self, annals: &Annals) -> io::Result<Snapshot> {
         Snapshot::take(
             self.height,
             self.last,
-            (&self.state, &self.receipts, &self.terms, schedule),
+            (&self.state, &self.receipts, &self.terms, annals),
         )
     }
 
     /// Starts again from `encoded`, the state that `certificate`
     /// certifies, as if it had applied the blocks up to it, and returns
-    /// that state to keep, with the turns on record there.
+    /// that state to keep, with what the decided blocks record there.
     ///
     /// # Errors
     ///
@@ -310,24 +313,24 @@ impl Ledger {
         &mut self,
         certificate: &CheckpointCertificate,
         encoded: &[u8],
-    ) -> io::Result<(Snapshot, Schedule)> {
+    ) -> io::Result<(Snapshot, Annals)> {
         if certificate.height() <= self.height {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the state is no further than the ledger's",
             ));
         }
-        let (state, receipts, terms, schedule) = decode(encoded).map_err(undecodable)?;
+        let (state, receipts, terms, annals) = decode(encoded).map_err(undecodable)?;
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
-        let snapshot = Snapshot::take(height, last, (&state, &receipts, &terms, &schedule))?;
+        let snapshot = Snapshot::take(height, last, (&state, &receipts, &terms, &annals))?;
         self.tree = StateTree::of(state.kv(), &receipts);
         self.state = state;
         self.receipts = receipts;
         self.terms = terms;
         self.height = height;
         self.last = last;
-        Ok((snapshot, schedule))
+        Ok((snapshot, annals))
     }
 
     /// The attested root of the state it holds: what its committee's
@@ -440,6 +443,7 @@ impl Ledger {
                 (signed, Grounds::decode(&grounds).unwrap_or_default())
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
+            Ok(Order::Endorse(..)) => return Settled::Endorsed,
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)
@@ -562,7 +566,7 @@ mod tests {
     use crate::block::{Forgery, SignedIngress};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
-    use crate::core::{Record, Recovered, Schedule};
+    use crate::core::{Annals, Record, Recovered};
     use crate::fixture::{DOMAIN, caller, change_to, ingress, key, order, shard, vouchers};
     use crate::rejection::Rejection as Refusal;
     use crate::replica::terms::{Amendment, AmendmentCertificate, Peers, Setting, Taking, Terms};
@@ -581,7 +585,7 @@ mod tests {
 
     fn encoded(state: &ShardState, receipts: &Receipts, terms: &Terms) -> Vec<u8> {
         let mut out = Vec::new();
-        Schedule::default().encode(&mut out).unwrap();
+        Annals::default().encode(&mut out).unwrap();
         state.encode(&mut out).unwrap();
         receipts.encode(&mut out).unwrap();
         terms.encode(&mut out).unwrap();
@@ -830,7 +834,7 @@ mod tests {
         let mut ledger = Ledger::new(ShardState::default());
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
-        let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
+        let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut fresh = Ledger::new(ShardState::default());
         let _restarted = fresh.restart(
@@ -920,7 +924,7 @@ mod tests {
         let mix = amendment(0, Setting::Mix(NamespaceId::new(3)), &[1, 2, 3]);
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![mix]);
         let _first = ledger.apply(&first, &vouchers());
-        let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
+        let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut fresh = Ledger::new(ShardState::default());
         let encoded = encoded(&ledger.state, &ledger.receipts, &ledger.terms);
@@ -967,13 +971,13 @@ mod tests {
         let prove = amendment(0, Setting::Prove, &[1, 2, 3]);
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1"), prove]);
         let _first = ledger.apply(&first, &vouchers());
-        let snapshot = ledger.snapshot(&Schedule::default()).unwrap();
+        let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut recovered = Recovered::default();
         recovered.note(Record::Checkpoint(certificate));
         recovered.rest_on(
             encoded(&ledger.state, &ledger.receipts, &ledger.terms),
-            Schedule::default(),
+            Annals::default(),
         );
         assert_eq!(
             Ledger::new(ShardState::default())
@@ -982,7 +986,7 @@ mod tests {
             ledger,
             "its state, receipts, terms, height and last block"
         );
-        recovered.rest_on(b"garbage".to_vec(), Schedule::default());
+        recovered.rest_on(b"garbage".to_vec(), Annals::default());
         assert!(
             Ledger::new(ShardState::default())
                 .replay(&recovered, vouchers())
@@ -996,7 +1000,7 @@ mod tests {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
         assert_eq!(
-            ledger.checkpoint(&Schedule::default()).unwrap(),
+            ledger.checkpoint(&Annals::default()).unwrap(),
             None,
             "nothing decided"
         );
@@ -1004,13 +1008,13 @@ mod tests {
         let _first = ledger.apply(&first, &vouchers());
         assert_eq!(ledger.height(), Height::new(1), "one block");
         assert_eq!(
-            ledger.checkpoint(&Schedule::default()).unwrap(),
+            ledger.checkpoint(&Annals::default()).unwrap(),
             None,
             "between"
         );
         let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
         let _second = ledger.apply(&second, &vouchers());
-        let snapshot = ledger.checkpoint(&Schedule::default()).unwrap().unwrap();
+        let snapshot = ledger.checkpoint(&Annals::default()).unwrap().unwrap();
         let checkpoint = snapshot.checkpoint();
         assert_eq!(checkpoint.height(), Height::new(2), "at two");
         assert_eq!(checkpoint.block(), second.id(), "after the second");
@@ -1048,8 +1052,8 @@ mod tests {
         }
         assert!(ledger.restart(&at(3), b"garbage").is_err(), "undecodable");
         assert_eq!(ledger, before, "as it was");
-        let (snapshot, schedule) = ledger.restart(&at(3), &encoded).unwrap();
-        assert_eq!(schedule, Schedule::default(), "the turns it holds");
+        let (snapshot, annals) = ledger.restart(&at(3), &encoded).unwrap();
+        assert_eq!(annals, Annals::default(), "the turns it holds");
         assert_eq!(
             snapshot.checkpoint().height(),
             Height::new(3),

@@ -10,7 +10,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{ChangeCertificate, Committee, Domain};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
 use crate::rejection::Rejection;
 use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
@@ -152,6 +152,11 @@ pub enum Order {
     /// registry the shard's terms follow lists for it, which the ledger
     /// takes once they check against the registry's committee.
     List(Vec<u8>),
+    /// One member's endorsement of a committee change. The core gathers
+    /// the endorsements of the decided blocks, each member's latest, and
+    /// once a quorum endorse one change, offers the change, with their
+    /// signatures, as a [`Order::Change`].
+    Endorse(Change, Endorsement),
 }
 
 const COMMAND: u8 = 0;
@@ -159,6 +164,7 @@ const CHANGE: u8 = 1;
 const GROUNDED: u8 = 2;
 const AMEND: u8 = 3;
 const LIST: u8 = 4;
+const ENDORSE: u8 = 5;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -189,6 +195,14 @@ impl Order {
             }
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
+            Self::Endorse(change, endorsement) => {
+                let mut out = vec![ENDORSE];
+                // Writing to a vector does not fail, and a committee
+                // holds fewer members than a `u32` counts.
+                let _change = change.encode(&mut out);
+                let _endorsement = endorsement.encode(&mut out);
+                out
+            }
         }
     }
 
@@ -212,6 +226,12 @@ impl Order {
             }
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
+            ENDORSE => {
+                let change = Change::decode(&mut reader)?;
+                let endorsement = Endorsement::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Endorse(change, endorsement))
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -675,8 +695,11 @@ mod orders {
     };
     use oleaph_shard::{NamespaceId, Shard, ShardId};
 
+    use oleaph_consensus::NodeId;
+
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
-    use crate::fixture::{self, change_to};
+    use crate::committee::Endorsement;
+    use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
 
     /// When the tests' blocks are made: before every delegation ends.
@@ -749,7 +772,7 @@ mod orders {
             Err(Forgery::Signature),
             "another shard"
         );
-        let impostor = SignedIngress::sign(&fixture::key(1), &shard, ingress);
+        let impostor = SignedIngress::sign(&key(1), &shard, ingress);
         assert_eq!(
             impostor.verify(&shard, NOW, &KEYS),
             Err(Forgery::Sender),
@@ -802,7 +825,7 @@ mod orders {
         let unchained = Chain::new(
             fixture::caller().verifying_key(),
             vec![SignedDelegation::sign(
-                &fixture::key(1),
+                &key(1),
                 Delegation::new(session.verifying_key(), 10),
             )],
         );
@@ -897,6 +920,21 @@ mod orders {
         );
         assert_eq!(Order::decode(&[7, 1]), Err(DecodeError::Tag(7)), "unknown");
         assert!(Order::decode(&[]).is_err(), "empty");
+        let certificate = change_to(1, &[1, 2, 3]);
+        let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
+        let endorse = Order::Endorse(certificate.change().clone(), endorsement);
+        assert_eq!(
+            Order::decode(&endorse.encode()),
+            Ok(endorse.clone()),
+            "endorsement"
+        );
+        let mut trailing = endorse.encode();
+        trailing.push(0);
+        assert_eq!(
+            Order::decode(&trailing),
+            Err(DecodeError::Trailing),
+            "a trailing endorsement"
+        );
     }
 
     proptest! {

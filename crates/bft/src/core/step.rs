@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::schedule::Schedule;
+use super::annals::Annals;
 use crate::attest::StateCertificate;
 use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
@@ -121,16 +121,17 @@ impl Timer {
 
 /// What carries out a step's [`Effects`]: the node a replica runs on.
 pub trait Act {
-    /// Applies `block`, the next decided block, after which `schedule`
-    /// holds the turns on record, which a checkpoint there keeps. Every
+    /// Applies `block`, the next decided block, after which `annals`
+    /// holds what the epoch's decided blocks record, which a checkpoint
+    /// there keeps. Every
     /// honest replica decides the same blocks in the same order.
-    fn decide(&mut self, block: &Block, schedule: &Schedule);
+    fn decide(&mut self, block: &Block, annals: &Annals);
 
     /// Learns that `block`, the last block decided, ends the epoch: the
-    /// state there, with `schedule`, is a checkpoint, wherever the
+    /// state there, with `annals`, is a checkpoint, wherever the
     /// interval falls, for the committee to certify and the next one to
     /// start from.
-    fn end(&mut self, block: BlockId, schedule: &Schedule);
+    fn end(&mut self, block: BlockId, annals: &Annals);
 
     /// Learns that a quorum certified `certificate`'s checkpoint, which
     /// the state it applied must match at that height.
@@ -154,8 +155,8 @@ pub trait Act {
 pub struct Effects {
     messages: Vec<Outgoing>,
     /// Each with the turns on record after it.
-    decided: Vec<(Block, Schedule)>,
-    end: Option<(BlockId, Schedule)>,
+    decided: Vec<(Block, Annals)>,
+    end: Option<(BlockId, Annals)>,
     certified: Option<CheckpointCertificate>,
     attested: Option<StateCertificate>,
     timer: Option<Timer>,
@@ -167,15 +168,15 @@ impl Effects {
         self.messages.push(Outgoing::new(to, message));
     }
 
-    pub(crate) fn decide(&mut self, block: Block, schedule: Schedule) {
-        self.decided.push((block, schedule));
+    pub(crate) fn decide(&mut self, block: Block, annals: Annals) {
+        self.decided.push((block, annals));
     }
 
     /// Has the driver take the state at `block`, which ends the epoch,
-    /// with `schedule`. An epoch ends at one block, so the first one
+    /// with `annals`. An epoch ends at one block, so the first one
     /// stands.
-    pub(crate) fn end(&mut self, block: BlockId, schedule: Schedule) {
-        let _first = self.end.get_or_insert((block, schedule));
+    pub(crate) fn end(&mut self, block: BlockId, annals: Annals) {
+        let _first = self.end.get_or_insert((block, annals));
     }
 
     /// Hands on `certificate`. Should a step certify two checkpoints,
@@ -217,11 +218,11 @@ impl Effects {
     /// the certified checkpoint and the attested state, then send the messages, in order, then
     /// arm the timer.
     pub fn carry_out(&self, act: &mut impl Act) {
-        for (block, schedule) in &self.decided {
-            act.decide(block, schedule);
+        for (block, annals) in &self.decided {
+            act.decide(block, annals);
         }
-        if let Some((block, schedule)) = &self.end {
-            act.end(*block, schedule);
+        if let Some((block, annals)) = &self.end {
+            act.end(*block, annals);
         }
         if let Some(certificate) = &self.certified {
             act.certify(certificate);
@@ -319,7 +320,7 @@ pub struct Recovered {
     /// oldest first.
     eras: Vec<Succession>,
     /// The turns on record at that checkpoint.
-    schedule: Schedule,
+    annals: Annals,
 }
 
 impl Default for Recovered {
@@ -331,7 +332,7 @@ impl Default for Recovered {
             committed: (BlockId::GENESIS, View::GENESIS),
             base: None,
             eras: Vec::new(),
-            schedule: Schedule::default(),
+            annals: Annals::default(),
         }
     }
 }
@@ -348,7 +349,7 @@ impl Recovered {
             Record::Checkpoint(certificate) => {
                 prune(&mut self.blocks, certificate.block(), certificate.view());
                 self.base = Some((certificate, None));
-                self.schedule = Schedule::default();
+                self.annals = Annals::default();
             }
             // Written again with every compaction, so only a new one starts
             // afresh. It follows the checkpoint that ended the epoch
@@ -387,17 +388,17 @@ impl Recovered {
     }
 
     /// Takes in `state`, the bytes of the state at its checkpoint, which
-    /// holds `schedule`.
-    pub(crate) fn rest_on(&mut self, state: Vec<u8>, schedule: Schedule) {
+    /// holds `annals`.
+    pub(crate) fn rest_on(&mut self, state: Vec<u8>, annals: Annals) {
         if let Some((_, base)) = &mut self.base {
             *base = Some(state);
-            self.schedule = schedule;
+            self.annals = annals;
         }
     }
 
     /// The turns on record at its checkpoint: none before any.
-    pub(crate) const fn schedule(&self) -> &Schedule {
-        &self.schedule
+    pub(crate) const fn annals(&self) -> &Annals {
+        &self.annals
     }
 
     /// The bytes of the state to apply [`Recovered::decided`] to, its

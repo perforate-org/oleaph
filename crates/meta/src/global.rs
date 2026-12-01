@@ -40,14 +40,16 @@ mod namespace;
 mod region;
 mod registry;
 mod requirement;
+mod standby;
 
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
-pub use self::listening::{Listening, ListeningCertificate};
+pub use self::listening::{Listening, ListeningCertificate, Successor};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};
 pub use self::registry::{Listings, Refusal, Registry, Side, Standing};
 pub use self::requirement::{BadShare, Requirements, RequirementsCertificate, Share, Shortfall};
+pub use self::standby::Standby;

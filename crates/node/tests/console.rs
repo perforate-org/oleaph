@@ -729,6 +729,21 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
         "error: no replica of s91 here",
         "no registry here"
     );
+    assert_eq!(
+        console.ask("replace 40", 1),
+        "none to replace",
+        "s40 reads the registry it follows, and its member keeps its turns"
+    );
+    assert_eq!(
+        console.ask("replace 90", 1),
+        "error: s90 follows no registry",
+        "the registry follows none"
+    );
+    assert_eq!(
+        console.ask("replace 91", 1),
+        "error: no replica of s91 here",
+        "no shard here"
+    );
     let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
     std::fs::write(
         file,

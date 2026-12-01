@@ -40,11 +40,12 @@ use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
-use super::listening::{Listening, ListeningCertificate};
+use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::{Region, RegionCertificate};
 use super::requirement::{Requirements, RequirementsCertificate, Shortfall};
+
 use crate::NamespaceName;
 
 /// The key of the count of mutations recorded.
@@ -250,6 +251,10 @@ pub enum Refusal {
     /// A change of a shard never chartered.
     #[error("{0} is not chartered")]
     Unknown(ShardId),
+    /// A shard the registry records in an earlier epoch than the one it
+    /// decides in: the registry has not recorded its last change yet.
+    #[error("the registry records {0} in {1}")]
+    Behind(ShardId, Epoch),
     /// A side that bears the mutation's risk does not consent to it.
     #[error("{side} does not consent: {rejection}")]
     Unendorsed {
@@ -534,7 +539,7 @@ impl Registry {
         kv: &KvState,
         committee: &Committee,
         leaving: NodeId,
-    ) -> Result<Option<Listening>, Refusal> {
+    ) -> Result<Option<Successor>, Refusal> {
         let seated: BTreeSet<NodeId> = Self::recorded_shards(kv)?
             .values()
             .flat_map(|standing| standing.vouchers().committee().members())
@@ -555,7 +560,7 @@ impl Registry {
                 continue;
             };
             if fit(kv, &next).is_ok() {
-                return Ok(Some(listening));
+                return Ok(Some(Successor::new(next, listening)));
             }
         }
         Ok(None)
@@ -813,6 +818,18 @@ fn left_of(prefix: &[u8], key: &[u8]) -> Result<NamespaceId, Refusal> {
         .and_then(|id| <[u8; 4]>::try_from(id).ok())
         .map(|id| NamespaceId::new(u32::from_be_bytes(id)))
         .ok_or(Refusal::Unreadable(DecodeError::Invalid))
+}
+
+/// The spans of the registry's keys that say whom to seat in a member's
+/// place, as [`Registry::replacement`] reads them: every shard's
+/// standing, every node, where each listens, and the requirements.
+pub(super) fn standby_spans() -> Vec<Span> {
+    // The requirements are one key, which no other key starts with.
+    let requirements = Span::new(REQUIREMENTS, End::Before([REQUIREMENTS, &[0]].concat()));
+    [under(SHARDS), under(NODES), under(LISTENINGS), requirements]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The span of every key that starts with `prefix`.

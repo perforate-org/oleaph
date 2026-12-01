@@ -34,7 +34,7 @@ use crate::checkpoint::{
 };
 use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
 use crate::core::{Act, Record, Timer, To};
-use crate::core::{Core, Event, Following, Schedule, Track};
+use crate::core::{Annals, Core, Event, Following, Track};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -46,7 +46,7 @@ pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouc
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
-pub use self::listing::{Directory, Listed, Listing, Unlisted};
+pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
 pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
@@ -325,7 +325,7 @@ impl Inner {
         // A state no further than its own, or one that does not decode: a
         // quorum of the committee is faulty, and the replica waits for
         // its own blocks.
-        let Ok((snapshot, schedule)) = self.ledger.restart(certificate, encoded) else {
+        let Ok((snapshot, annals)) = self.ledger.restart(certificate, encoded) else {
             return;
         };
         let kept = self.journal.keep(&snapshot);
@@ -334,8 +334,8 @@ impl Inner {
             return;
         }
         let records = match self.leap.take() {
-            Some(succession) => self.core.leap(succession, certificate, schedule),
-            None => self.core.rebase(certificate, schedule),
+            Some(succession) => self.core.leap(succession, certificate, annals),
+            None => self.core.rebase(certificate, annals),
         };
         self.settle(certificate, records);
         let _judged = self.own.judge(certificate);
@@ -435,7 +435,7 @@ struct Acting<'replica, H> {
 }
 
 impl<H: Host> Act for Acting<'_, H> {
-    fn decide(&mut self, block: &Block, schedule: &Schedule) {
+    fn decide(&mut self, block: &Block, annals: &Annals) {
         let vouchers = self.inner.core.vouchers();
         let outcomes = self.inner.ledger.apply(block, &vouchers);
         for (command, settled) in block.commands().iter().zip(outcomes) {
@@ -443,13 +443,13 @@ impl<H: Host> Act for Acting<'_, H> {
             self.inner.tell(command, &settled);
         }
         // A state that does not encode never took its keys in.
-        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint(schedule) {
+        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint(annals) {
             self.inner.reach(&snapshot);
         }
     }
 
-    fn end(&mut self, block: BlockId, schedule: &Schedule) {
-        let Ok(snapshot) = self.inner.ledger.snapshot(schedule) else {
+    fn end(&mut self, block: BlockId, annals: &Annals) {
+        let Ok(snapshot) = self.inner.ledger.snapshot(annals) else {
             return;
         };
         // The state is at the block that ends the epoch, decided first.
@@ -733,6 +733,48 @@ impl<H: Host> Replica<H> {
         self.inner.lock().core.endorse(change)
     }
 
+    /// Whether the blocks this replica decided in its epoch hold its own
+    /// endorsement of `change`, through [`Replica::second`], as its
+    /// latest.
+    #[must_use]
+    pub fn seconded(&self, change: &Change) -> bool {
+        self.inner.lock().core.seconded(change)
+    }
+
+    /// Endorses `change` through the shard's blocks, and waits until a
+    /// decided block holds the endorsement: once a quorum of the
+    /// committee endorsed one change so, each member offers it, with
+    /// their signatures, and the committee decides it as
+    /// [`Replica::change`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::endorse`], or [`Replicated::propose`].
+    pub async fn second(&self, change: Change) -> Result<()> {
+        let endorsed = self.endorse(&change);
+        let endorsement =
+            endorsed.map_err(|rejection| Error::Failed(rejection.to_string().into()))?;
+        match self.submit(Order::Endorse(change, endorsement)).await? {
+            Settled::Endorsed => Ok(()),
+            other @ (Settled::Applied(_)
+            | Settled::Garbled
+            | Settled::Exhausted
+            | Settled::Change(_)
+            | Settled::Refused(_)
+            | Settled::Untimely
+            | Settled::Repeated(_)
+            | Settled::Forged(_)
+            | Settled::Forbidden(_)
+            | Settled::Ungrounded(_)
+            | Settled::Disallowed(_)
+            | Settled::Amended(_)
+            | Settled::Listed(_)
+            | Settled::Unlisted(_)) => Err(Error::Failed(
+                format!("the endorsement settled as {other:?}").into(),
+            )),
+        }
+    }
+
     /// Submits `change`, which ends the epoch, and waits until a decided
     /// block holds it. The committee of the epoch it starts decides from
     /// the block after; this replica goes on in it, or retires if that
@@ -750,6 +792,7 @@ impl<H: Host> Replica<H> {
             Settled::Refused(rejection) => Err(Error::Failed(rejection.to_string().into())),
             other @ (Settled::Applied(_)
             | Settled::Garbled
+            | Settled::Endorsed
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Repeated(_)
@@ -830,6 +873,7 @@ impl<H: Host> Replica<H> {
             Settled::Refused(rejection) => Err(Error::Failed(rejection.to_string().into())),
             other @ (Settled::Applied(_)
             | Settled::Garbled
+            | Settled::Endorsed
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Untimely
@@ -862,6 +906,7 @@ impl<H: Host> Replica<H> {
             Settled::Unlisted(unlisted) => Err(Error::Failed(unlisted.to_string().into())),
             other @ (Settled::Applied(_)
             | Settled::Garbled
+            | Settled::Endorsed
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Refused(_)
@@ -1012,6 +1057,7 @@ impl<H: Host> Replicated for Replica<H> {
             other @ (Settled::Applied(_)
             | Settled::Repeated(Receipt::Unapplied | Receipt::Forbidden)
             | Settled::Garbled
+            | Settled::Endorsed
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Change(_)

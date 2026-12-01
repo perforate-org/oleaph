@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::states::{Snapshot, States, schedule};
+use super::states::{Snapshot, States, annals};
 use crate::block::Block;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, Succession};
 use crate::core::{Effects, Record, Recovered, Safety, Step};
@@ -136,9 +136,9 @@ impl Journal {
         })?;
         if let Some(certificate) = recovered.checkpoint() {
             let state = states.load(certificate)?;
-            let schedule = schedule(&state)
+            let annals = annals(&state)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            recovered.rest_on(state, schedule);
+            recovered.rest_on(state, annals);
         }
         Ok((Self { wal, states }, recovered))
     }
@@ -229,10 +229,10 @@ mod tests {
     use super::Journal;
     use crate::block::Block;
     use crate::checkpoint::Height;
-    use crate::core::{Record, Recovered, Safety, Schedule};
-    use crate::fixture::{certify, committee, succession_to};
+    use crate::core::{Annals, Record, Recovered, Safety};
+    use crate::fixture::{DOMAIN, certify, committee, succession_to};
     use crate::replica::terms::Terms;
-    use crate::view::View;
+    use crate::view::{Epoch, View};
     use crate::vote::{BlockId, Justify};
 
     #[test]
@@ -250,7 +250,7 @@ mod tests {
                         &ShardState::default(),
                         &Receipts::default(),
                         &Terms::first(),
-                        &Schedule::default(),
+                        &Annals::default(),
                     ),
                 )
                 .unwrap()
@@ -297,7 +297,7 @@ mod tests {
                 &ShardState::default(),
                 &Receipts::default(),
                 &Terms::first(),
-                &Schedule::default(),
+                &Annals::default(),
             ),
         )
         .unwrap();
@@ -362,18 +362,18 @@ mod tests {
                 &ShardState::default(),
                 &Receipts::default(),
                 &Terms::first(),
-                &Schedule::default(),
+                &Annals::default(),
             ),
         )
         .unwrap();
         let _older = journal.keep(&older).unwrap();
-        let mut schedule = Schedule::default();
-        schedule.record(&committee(), &first);
-        schedule.record(&committee(), &second);
+        let mut annals = Annals::default();
+        annals.record(&committee(), DOMAIN, Epoch::FIRST, &first);
+        annals.record(&committee(), DOMAIN, Epoch::FIRST, &second);
         let snapshot = Snapshot::take(
             Height::new(2),
             (second.id(), second.view()),
-            (&state, &Receipts::default(), &Terms::first(), &schedule),
+            (&state, &Receipts::default(), &Terms::first(), &annals),
         )
         .unwrap();
         let certificate = certify(journal.keep(&snapshot).unwrap());
@@ -401,10 +401,10 @@ mod tests {
         let (start, height, block) = recovered.start().unwrap();
         assert_eq!(
             decode(start),
-            Ok((state, Receipts::default(), Terms::first(), schedule.clone())),
+            Ok((state, Receipts::default(), Terms::first(), annals.clone())),
             "its state"
         );
-        assert_eq!(recovered.schedule(), &schedule, "the turns on record");
+        assert_eq!(recovered.annals(), &annals, "the turns on record");
         assert_eq!(
             (height, block),
             (Height::new(2), (second.id(), second.view())),

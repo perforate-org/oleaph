@@ -44,37 +44,28 @@ pub enum Unfollowed {
     Failed(#[from] oleaph_consensus::Error),
 }
 
-/// Has each of `committees`, this node's replicas, that follows a
-/// registry take what the registry lists of a later version, asking the
-/// registry's members through `quic`.
-pub async fn follow(store: &Store, committees: &Committees, quic: &Quic) {
-    let client = client(store, quic);
-    for shard in committees.keys() {
-        // A shard that did not follow tries again on the next round.
-        drop(one(committees, &client, *shard).await);
-    }
-}
-
 /// Has this node's replica of `shard` take a later version of what its
 /// registry lists: the registry, and the version the shard then follows.
 ///
 /// The replica is among `committees`, and the registry's members are
-/// asked through `client`.
+/// asked through `quic`, as `store` knows them.
 ///
 /// # Errors
 ///
 /// [`Unfollowed`].
-pub async fn one(
+pub async fn follow(
+    store: &Store,
     committees: &Committees,
-    client: &Client<Quic, Wall>,
+    quic: &Quic,
     shard: ShardId,
 ) -> Result<(ShardId, u64), Unfollowed> {
+    let client = client(store, quic);
     let replica = committees.get(&shard).ok_or(Unfollowed::NoReplica(shard))?;
     let (registry, _version) = replica
         .terms()
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
-    let listed = listed(committees, client, replica, shard, registry)
+    let listed = listed(committees, &client, replica, shard, registry)
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))

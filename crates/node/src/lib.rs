@@ -36,7 +36,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use crate::args::{Settings, Start};
 use crate::charter::Committees;
 use crate::charter::{Charter, CharterError};
-use crate::chores::{follow, report, split, sweep};
+use crate::chores::{follow, replace, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::namespace::Uncreated;
 
@@ -128,6 +128,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
     let mut follows = tokio::time::interval(follow::EVERY);
+    let mut replaces = tokio::time::interval(replace::EVERY);
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
@@ -155,7 +156,16 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
-                follow::follow(&store, &committees, &quic).await;
+                for shard in committees.keys() {
+                    drop(follow::follow(&store, &committees, &quic, *shard).await);
+                }
+                continue;
+            }
+            _ = replaces.tick() => {
+                // A member left unreplaced is looked at on the next round.
+                for shard in committees.keys() {
+                    drop(replace::replace(&store, &committees, &quic, *shard).await);
+                }
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {
