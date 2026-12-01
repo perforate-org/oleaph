@@ -47,24 +47,21 @@ if runs run; then
   check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag n4f1first
 
   simulate "$spec" n4f0 n4f1 n4f1lag n4f1first
+fi
 
+if runs replay; then
   # Trace validation: runs of the model, replayed step by step against the
   # code (crates/bft/src/core/trace.rs), which must do what the model did.
-  mkdir "$scratch/traces"
-  for main in n4f0 n4f1; do
-    quint run "${backend[@]}" --main "$main" --invariant safety --mbt \
-      --max-samples "$traces" --n-traces "$traces" --max-steps "$steps" \
-      --out-itf "$scratch/traces/$main-{seq}.itf.json" "$spec" > /dev/null
-  done
+  record_traces "$spec" n4f0 n4f1
   # Random runs seldom end the epoch: since replicas' clocks tick, not one
   # in some hundred thousand does, and a search for one took past CI's
   # limit. So the run that ends it is the fixed one in traces/, a run that
   # breaks `not(endedEverywhere)`: every correct replica ends the epoch,
   # some of them steps before the others. A change to the model that it no
   # longer follows needs a new one, which specs/README.md says how to make.
-  cp traces/n4f1-ended.itf.json "$scratch/traces/"
-  step "trace validation: $traces runs of n4f0 and of n4f1, and the fixed one that ends the epoch, replayed against crates/bft"
-  OLEAPH_BFT_TRACES="$scratch/traces" cargo test --locked -q -p oleaph-bft --lib core::trace
+  cp traces/n4f1-ended.itf.json "$replayed/"
+  step "trace validation: $traces runs of $trace_steps steps of n4f0 and of n4f1, and the fixed one that ends the epoch, replayed against crates/bft"
+  OLEAPH_BFT_TRACES="$replayed" cargo test --locked -q -p oleaph-bft --lib core::trace
 fi
 
 if runs verify; then

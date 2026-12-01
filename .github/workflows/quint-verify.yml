@@ -3,7 +3,8 @@ name: quint model checking
 # Apalache's bounded model checking reads only the specs, and one of them
 # takes over half an hour at depth 3, so it runs when the specs change,
 # once a night, and on demand. The rest of the Quint checks, trace validation against
-# the code among them, run in ci.yml on every change.
+# the code among them, run in ci.yml on every change; each night, trace
+# validation runs again here with many more and longer runs.
 on:
   pull_request:
     paths:
@@ -88,3 +89,59 @@ jobs:
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
+
+  # Trace validation runs on every change in ci.yml, with 100 runs of 40
+  # steps of each instance. Each night, and on demand, it replays ten times
+  # as many runs, twice as long, against the code, for each spec that has
+  # traces to replay (a `traces` directory).
+  replay-specs:
+    name: list the specs replayed against the code
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      specs: ${{ steps.list.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          specs="$(cd specs && printf '%s\n' */traces | cut -d/ -f1 | jq -R . | jq -sc .)"
+          echo "specs=$specs" >> "$GITHUB_OUTPUT"
+
+  replay:
+    name: trace validation, 1000 runs of 80 steps (${{ matrix.spec }})
+    needs: replay-specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        spec: ${{ fromJSON(needs.replay-specs.outputs.specs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: quint
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install quint
+        run: npm install --global @informalsystems/quint@0.35.0
+      - run: specs/${{ matrix.spec }}/check.sh replay
+        env:
+          QUINT_TRACES: 1000
+          QUINT_TRACE_STEPS: 80
+          QUINT_TRACE_DIR: ${{ runner.temp }}/traces
+      # The runs, to replay locally the one the code did not follow.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traces-${{ matrix.spec }}
+          path: ${{ runner.temp }}/traces
+          retention-days: 14

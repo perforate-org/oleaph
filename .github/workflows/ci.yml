@@ -113,7 +113,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The trace validation replays the model's runs against crates/bft.
+      # Trace validation replays the models' runs against crates/bft and
+      # crates/storage.
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2

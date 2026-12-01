@@ -6,31 +6,44 @@
 # QUINT_DEPTH    steps the model checker explores    (default 3)
 # QUINT_TRACES   runs of each instance replayed against the code
 #                                                    (default 100)
+# QUINT_TRACE_STEPS  steps per replayed run          (default QUINT_STEPS)
+# QUINT_TRACE_DIR    a new directory to write the replayed runs into, one
+#                    subdirectory per spec, kept after the checks to look
+#                    into a run the code did not follow
+#                    (default a temporary one)
 
 # Which checks run, the first argument of specs/check.sh: `all` (the
 # default), `run` (the evaluator's: scenarios, mutants, simulations and
-# trace validation) or `verify` (Apalache's bounded model checking). CI
-# runs the two parts as two jobs.
+# trace validation), `verify` (Apalache's bounded model checking) or
+# `replay` (trace validation alone). CI runs `run` and `verify` as two
+# jobs on every change, and `replay` with many more and longer runs each
+# night.
 part="${1:-all}"
 case "$part" in
-  all | run | verify) ;;
+  all | run | verify | replay) ;;
   *)
-    echo "usage: specs/check.sh [all | run | verify]" >&2
+    echo "usage: specs/check.sh [all | run | verify | replay]" >&2
     exit 2
     ;;
 esac
-runs() { [ "$part" = all ] || [ "$part" = "$1" ]; }
+# Whether the checks of PART run: trace validation is part of `run`.
+runs() {
+  [ "$part" = all ] || [ "$part" = "$1" ] || { [ "$1" = replay ] && [ "$part" = run ]; }
+}
 
 samples="${QUINT_SAMPLES:-2000}"
 steps="${QUINT_STEPS:-40}"
 depth="${QUINT_DEPTH:-3}"
 traces="${QUINT_TRACES:-100}"
+trace_steps="${QUINT_TRACE_STEPS:-$steps}"
 # The TypeScript evaluator ships with quint; the Rust one is fetched from
 # GitHub's API on first use, which CI runners may be rate-limited on.
 backend=(--backend typescript --verbosity 1)
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
+# check.sh runs in its spec's directory.
+replayed="${QUINT_TRACE_DIR:-$scratch}/$(basename "$PWD")"
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -107,6 +120,24 @@ simulate() {
   simulated_spec="$1"
   shift
   side_by_side simulate_one "$@"
+}
+
+# Writes QUINT_TRACES random runs of each instance, of QUINT_TRACE_STEPS
+# steps, with the action and choices of every step, into
+# $replayed/INSTANCE-N.itf.json, for the code to replay.
+#
+# Usage: record_traces SPEC INSTANCE...
+record_traces() {
+  recorded_spec="$1"
+  shift
+  mkdir -p "$replayed"
+  side_by_side record_one "$@"
+}
+
+record_one() {
+  quint run "${backend[@]}" --main "$1" --invariant safety --mbt \
+    --max-samples "$traces" --n-traces "$traces" --max-steps "$trace_steps" \
+    --out-itf "$replayed/$1-{seq}.itf.json" "$recorded_spec" > /dev/null
 }
 
 simulate_one() {

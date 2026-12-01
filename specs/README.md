@@ -12,6 +12,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 
+`itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
+トレースの再生(`crates/bft`、`crates/storage`)が使う。
+
 ## `txn/txn.qnt`
 
 ### txn: モデル
@@ -70,8 +73,35 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 - 落とした情報: 期限と時計、決定記録の回収(`Collect` の柵)、分割、範囲読み、
   名前空間をまたぐトランザクション(`Mixed`)、決定記録の回収の後に届く `Prepare` の
   写し(実装では `Collect` の柵が拒む)、証明の暗号(証明は偽造できないものとして
-  `proved` の要素だけを根拠にする)。実装との照合(トレースの再生)はまだない。
+  `proved` の要素だけを根拠にする)。実装との照合(トレースの再生、下)は `KvState` まで
+  で、BFT シャードの根拠の検査(`grounds::check`)と調整役のコード(`crates/client`)は照合の外。
   重複・遅延した `Decide` は、`tell` がいつでも何度でも起こせることで表している。
+
+### txn: トレースの再生(trace validation)
+
+`crates/storage/tests/trace.rs` は、モデルの実行(ITF トレース、`bft` と同じく `oleaph-itf` で読む)を 1 ステップずつシャードの
+`KvState` に再生する。再生側が調整役とネットワークを演じ、モデルのシャードごとに `KvState`、
+トランザクションとシャードごとに `Draft` を持ち、行動に当たるコマンドを渡す: 行動が名指す
+outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`tell`・`resolve`)か嘘の
+調整役が選んだ決定の `Decide`、読み、読むだけのトランザクションの `confirm`。各ステップの後で、
+シャードごとにどのトランザクションがロック中・どの outline で・どう決まったか、キーごとに
+モデルが書いた各版の値、調整役ごとに読んだ値・準備済みと聞いたシャード・結果を確かめる。
+モデルの版はロックと決定ごとに、コードの版はコマンドごとに進むので、再生側が対応を持つ。
+
+- `cargo test` は `specs/txn/traces/` の固定トレースを再生する。`specs/check.sh` は毎回
+  新しいランダムな実行(既定で各インスタンス 100 本 × 40 ステップ)と、嘘の調整役が
+  outline でトランザクションを割る実行(A がコミットし B がアボートする、`not(...)` を破る
+  実行として数秒で見つかる)を作って再生する。
+- 固定トレースは、次の `KvState` の変種をどれも `cargo test` だけで検出するように選んだ:
+  outline が名指さない部分もロックする、ロックしていない部分をコミットする、
+  `Standing::decides` が outline を見ない、別の outline で準備済みのプライマリが何も決めない、
+  決定済みのトランザクションの遅れた `Prepare` がロックする、二度伝えられた決定を新しく
+  決める、読みがロックを見ない、`confirm` がロックを見ない、読んだ版より後の書き込みを見ない。
+  ランダムな実行 200 本では「`Standing::decides` が outline を見ない」が見つからず、上の割る
+  実行を足して検出した。
+- 照合の外: BFT シャードの根拠(`grounded`)は、モデルでは行動を許すか止めるかだけで、
+  実装の `grounds::check`(証明と委員会の署名)は再生していない。調整役のコード
+  (`crates/client` の `across`・`resolve`)も再生側が代わりに演じる。期限・柵・回収はモデルにない。
 
 ### txn: 前提が空虚でないこと(到達性のシナリオ、`quint test`)
 
@@ -286,7 +316,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 ### トレースの再生(trace validation)
 
-`crates/bft/src/core/trace.rs` は、モデルの実行(ITF トレース)を 1 ステップずつ実装の
+`crates/bft/src/core/trace.rs` は、モデルの実行(ITF トレース。読むのは `specs/itf` の `oleaph-itf`)を 1 ステップずつ実装の
 `Core` に再生する。再生側がネットワークと故障レプリカを演じ、モデルの票・タイムアウト・
 提案をメンバーの鍵で署名して渡し、コマンドを切らさない。各ステップの後で、正しい
 レプリカごとにビュー・最後に投票したビュー・ロック・最後に提案したビュー・入ったときの
@@ -295,6 +325,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 - `cargo test` は `specs/bft/traces/` の固定トレースを再生する。`specs/check.sh` は毎回
   新しいランダムな実行(既定で各インスタンス 100 本 × 40 ステップ)を作って再生する。
+  夜間(`quint-verify.yml`)は 1000 本 × 80 ステップを再生する。
 - ランダムな実行がエポックを終えることはまれで、レプリカの時計が進むようになってからは
   数十万本に 1 本もない(探すと CI の 30 分を超えた)。そこで `check.sh` は、`not(endedEverywhere)`
   を破る実行(正しいレプリカ全員がエポックを終え、先に終えたものはその後も動く)として、
@@ -426,13 +457,15 @@ specs/check.sh
 `specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外(CI の `quint` ジョブ)、
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる。bft の深さ 3 は約 30 分)、
-省略すると両方。仕様ごとのディレクトリの
+`replay` はトレースの再生だけ(`quint-verify.yml` が夜間に、`traces/` を持つ仕様を
+`QUINT_TRACES=1000 QUINT_TRACE_STEPS=80` で走らせ、失敗したら再生した実行を成果物に残す)、
+省略するとすべて。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
 インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
 並べて走らせ、仕様の一覧は `specs/list.sh` が `*/check.sh` から作る。新しい仕様はディレクトリと
 `check.sh` を足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
-(`quint run`)、トレースの再生(Rust のツールチェーンも要る)、Apalache による有界モデル検査
+(`quint run`)、トレースの再生(`bft` と `txn`。Rust のツールチェーンも要る)、Apalache による有界モデル検査
 (`quint verify`)を走らせる。回数は環境変数で変えられる(`common.sh` 冒頭を参照)。固定トレースを作り直すには
 `specs/bft` で次を走らせる(`n4f0` も同様)。
 
