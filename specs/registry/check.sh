@@ -13,7 +13,8 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a chartered shard, a changed committee, a
-  # mix, a region's word, a node's address, and followers of each version.
+  # mix, a region's word, a node's address, a split, and followers of each
+  # version.
   step "scenarios of n4f1"
   quint test "${backend[@]}" --main n4f1 "$spec"
 
@@ -35,6 +36,11 @@ if runs run; then
     "requirements played again|s/q.serial > r.requirements.serial/q.serial >= r.requirements.serial/"
     "a shared data center allowed|s/Faults => count <= faults\(n\) or count == 1/Faults => true/"
     "a version s0 did not reach|s/v <= version,/v <= version + 1,/"
+    "a split without its committee|s/\n        and quorumOf\(r.committees.get\(d.shard\), signers\)//"
+    "a stale split|s/ and d.gen == r.gens.get\(d.shard\)//"
+    "a split past its span|s/ and d.at < endOf\(r, d.shard\)//"
+    "a split at its span's start|s/r.starts.get\(d.shard\) < d.at/r.starts.get(d.shard) <= d.at/"
+    "a split id handed out twice|s/if \(t > most\) t else most\) \+ 1/if (t > most) t else most)/"
   )
   check_mutants "$spec" n4f1
 

@@ -19,6 +19,8 @@
 //! registry/region/<principal> where an operator's region meta listens
 //! registry/requirements        what members must meet, once set
 //! registry/listen/<node>       where a node listens
+//! registry/span/<shard>        a shard's namespace, span, and the
+//!                              epoch its span is in, if it keeps one
 //! ```
 //!
 //! Versions, shards, nodes and namespaces in keys are big-endian, so that they sort
@@ -36,9 +38,10 @@ use oleaph_bft::{
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Principal, VerifyingKey};
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
+use super::division::DivisionCertificate;
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
 use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
@@ -70,6 +73,8 @@ const REGIONS: &[u8] = b"registry/region/";
 const LISTENINGS: &[u8] = b"registry/listen/";
 /// The key of what the registry requires of members, once set.
 const REQUIREMENTS: &[u8] = b"registry/requirements";
+/// Where the span of each shard that keeps a namespace is kept.
+const SPANS: &[u8] = b"registry/span/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -79,6 +84,11 @@ fn record_key(version: u64) -> Vec<u8> {
 /// The key of the standing of `shard`.
 pub(super) fn shard_key(shard: ShardId) -> Vec<u8> {
     [SHARDS, &shard.get().to_be_bytes()].concat()
+}
+
+/// The key of `shard`'s span.
+fn span_key(shard: ShardId) -> Vec<u8> {
+    [SPANS, &shard.get().to_be_bytes()].concat()
 }
 
 /// The key of `operator`'s key.
@@ -314,6 +324,14 @@ pub enum Refusal {
         /// The namespace.
         namespace: NamespaceId,
     },
+    /// A split of a shard that keeps no namespace: the meta shard, or one
+    /// chartered without one.
+    #[error("{0} keeps no span to split")]
+    Unspanned(ShardId),
+    /// A split at a key outside the shard's span, or not after its start,
+    /// or of a span in another epoch than the shard's is in.
+    #[error("the split does not fit {0}'s span")]
+    Astray(ShardId),
     /// A region or requirements no newer than those recorded: each word
     /// says more than the one before it.
     #[error("the serial is not past {held}")]
@@ -498,7 +516,10 @@ impl Registry {
             Mutation::Charter(certificate) => {
                 let (shard, standing) = self.charter(kv, certificate)?;
                 let batch = match certificate.charter().holding() {
-                    Some((namespace, holder)) => Self::hold(kv, namespace, holder)?,
+                    Some((namespace, holder)) => Self::hold(kv, namespace, holder)?.put(
+                        span_key(shard),
+                        spanned(&Shard::whole(namespace.id(), shard)),
+                    ),
                     None => WriteBatch::new(),
                 };
                 Ok(batch.put(shard_key(shard), standing.to_bytes()))
@@ -522,7 +543,80 @@ impl Registry {
             Mutation::Locate(certificate) => self.locate(kv, certificate),
             Mutation::Require(certificate) => self.require(kv, certificate),
             Mutation::Listen(certificate) => self.listen(kv, certificate),
+            Mutation::Split(certificate) => self.split(kv, certificate),
         }
+    }
+
+    /// The namespace, span and span's epoch of `shard`, if `kv` records
+    /// that it keeps one.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn span(kv: &KvState, shard: ShardId) -> Result<Option<Shard>, Refusal> {
+        kv.get(&span_key(shard))
+            .map(|bytes| whole(bytes, Shard::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What splitting the shard `certificate` names writes, if the
+    /// registry in `kv` allows it: both halves' spans, in the next epoch,
+    /// and the new shard, under one id past every id the registry
+    /// records, decided from its first epoch by the shard's committee of
+    /// today, taking the word of the namespaces the shard takes.
+    fn split(
+        &self,
+        kv: &KvState,
+        certificate: &DivisionCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let shard = certificate.shard();
+        let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
+        let kept = Self::span(kv, shard)?.ok_or(Refusal::Unspanned(shard))?;
+        certificate
+            .consented(today.vouchers())
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection,
+            })?;
+        let right = Self::fresh(kv)?;
+        let halves = certificate
+            .halves(&kept, right)
+            .ok_or(Refusal::Astray(shard))?;
+        let first = Change::new(
+            Epoch::FIRST,
+            today.vouchers().committee().clone(),
+            today.peers().clone(),
+        )
+        .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
+        let standing = Standing::new(
+            Epoch::FIRST,
+            Vouchers::first(right, &first),
+            first.peers().clone(),
+        );
+        let batch = Self::leaves(kv, shard)?.into_iter().fold(
+            WriteBatch::new()
+                .put(span_key(shard), spanned(halves.left()))
+                .put(span_key(right), spanned(halves.right()))
+                .put(shard_key(right), standing.to_bytes()),
+            |batch, namespace| batch.put(leave_key(right, namespace), Vec::new()),
+        );
+        Ok(batch)
+    }
+
+    /// One past the greatest id of a shard `kv` records: an id no shard
+    /// had, which no later one has either.
+    fn fresh(kv: &KvState) -> Result<ShardId, Refusal> {
+        let last = kv
+            .range(Bound::Included(SHARDS), Bound::Unbounded)
+            .take_while(|(key, _)| key.starts_with(SHARDS))
+            .last()
+            .map(|(key, bytes)| shard_of(key, bytes))
+            .transpose()?
+            .map_or(0, |(shard, _)| shard.get());
+        last.checked_add(1)
+            .map(ShardId::new)
+            .ok_or(Refusal::Exhausted)
     }
 
     /// The node to seat in `leaving`'s place in `committee`, a shard's
@@ -808,6 +902,16 @@ impl Registry {
             .put(record_key(version), command);
         Ok(Command::Kv(batch))
     }
+}
+
+/// The bytes the registry keeps of `shard`'s span, as [`Shard::encode`]
+/// writes them.
+fn spanned(shard: &Shard) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // Writing to a vector does not fail, and a key the registry splits at
+    // is shorter than a `u32` counts.
+    let _written = shard.encode(&mut bytes);
+    bytes
 }
 
 /// The version a registry's version key holds.

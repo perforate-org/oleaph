@@ -20,6 +20,9 @@
 //! the namespace's operator. An operator says where its region meta
 //! listens, so that a client finds its namespaces' placement there, and
 //! where each of its nodes listens, so that a committee can seat one.
+//! A shard's committee splits its span at a key with a quorum of its
+//! own, and the registry hands the keys from it on to a new shard, which
+//! the same committee decides from its first epoch.
 //! A client finds where a namespace lives from its name, key by key
 //! ([`Finding`]).
 //!
@@ -31,6 +34,7 @@
 //! `bft` feature: a Raft-only build does not depend on the BFT crate.
 
 mod declaration;
+mod division;
 mod enrolment;
 mod finding;
 mod lapse;
@@ -43,6 +47,7 @@ mod requirement;
 mod standby;
 
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
+pub use self::division::{Division, DivisionCertificate};
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};

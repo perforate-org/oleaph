@@ -20,13 +20,14 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Finding, Found,
-    Holder, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate, Listings,
-    MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Place, Refusal,
-    Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share, Shortfall,
-    Side, Standby, Standing, Step,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Division,
+    DivisionCertificate, Finding, Found, Holder, Lapses, Leave, LeaveCertificate, Listening,
+    ListeningCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
+    OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Requirements,
+    RequirementsCertificate, Share, Shortfall, Side, Standby, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
+use oleaph_storage::{End, Span};
 use oleaph_storage::{KvState, Outcome, Version};
 use proptest::prelude::*;
 
@@ -311,6 +312,14 @@ fn leaving(
         signed(by_committee, &leave.statement(domain)),
         operator.sign(&leave.statement(meta().domain())),
     ))
+}
+
+/// The split of `shard`, whose span is in `epoch`, at `at`, signed by
+/// `signers` in `domain`.
+fn splitting(shard: u64, epoch: u64, at: &str, domain: Domain, signers: &[u64]) -> Mutation {
+    let division = Division::new(ShardId::new(shard), oleaph_shard::Epoch::new(epoch), at);
+    let signatures = signed(signers, &division.statement(domain));
+    Mutation::Split(DivisionCertificate::new(division, signatures))
 }
 
 /// The `serial`th requirements: members of at least `cores` cores,
@@ -624,8 +633,8 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![9]),
-        refused(&Refusal::Garbled(DecodeError::Tag(9)))
+        meta.submit(vec![10]),
+        refused(&Refusal::Garbled(DecodeError::Tag(10)))
     );
     assert_eq!(
         meta.submit(Vec::new()),
@@ -1644,6 +1653,152 @@ fn a_charter_keeps_its_namespace_by_its_name() {
         )),
         refused(&Refusal::Unclaimed(NamespaceId::new(3))),
         "no leave for a BFT namespace"
+    );
+}
+
+/// The meta shard, with s7 chartered by nodes 11 to 14 to keep the
+/// namespace `ledger` and take namespace 5's word, and s9 chartered to
+/// keep none; and s7's domain.
+fn ledger_to_split() -> (Meta, Domain) {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    let ledger = Charter::new(ShardId::new(7), change(0, &members))
+        .unwrap()
+        .keeping(named(3, "ledger"));
+    let by_meta = signed(&[1, 2, 3], &ledger.statement(self::meta().domain()));
+    let own = signed(&[11, 12, 13], &ledger.statement(ledger.vouchers().domain()));
+    let chartered = Mutation::Charter(CharterCertificate::new(ledger, by_meta, own));
+    assert_eq!(meta.make(&chartered), meta.applied(1), "chartered");
+    let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
+    assert_eq!(
+        Registry::span(meta.ledger.kv(), shard).unwrap(),
+        Some(Shard::whole(namespace, shard)),
+        "the whole namespace, as chartered"
+    );
+    let alice = operator(5);
+    let domain = domain_of(7, &members);
+    for (mutation, version) in [
+        (claiming(5, &alice, &alice), 2),
+        (leaving(7, domain, 5, &[11, 12, 13], &alice), 3),
+        (charter(9, &[21, 22, 23, 24], &[1, 2, 3], &[21, 22, 23]), 4),
+    ] {
+        assert_eq!(meta.make(&mutation), meta.applied(version), "recorded");
+    }
+    (meta, domain)
+}
+
+#[test]
+fn a_split_needs_its_committee_and_a_key_inside_its_span() {
+    let (mut meta, domain) = ledger_to_split();
+    let shard = ShardId::new(7);
+    for (mutation, refusal, why) in [
+        (
+            splitting(8, 0, "m", domain, &[11, 12, 13]),
+            Refusal::Unknown(ShardId::new(8)),
+            "no such shard",
+        ),
+        (
+            splitting(9, 0, "m", domain_of(9, &[21, 22, 23, 24]), &[21, 22, 23]),
+            Refusal::Unspanned(ShardId::new(9)),
+            "a shard that keeps no namespace",
+        ),
+        (
+            splitting(0, 0, "m", self::meta().domain(), &[1, 2, 3]),
+            Refusal::Unspanned(ShardId::META),
+            "the meta shard",
+        ),
+        (
+            splitting(7, 0, "m", domain, &[11, 12]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Short { have: 2, need: 3 },
+            },
+            "short of a quorum",
+        ),
+        (
+            splitting(7, 1, "m", domain, &[11, 12, 13]),
+            Refusal::Astray(shard),
+            "a span in another epoch",
+        ),
+        (
+            {
+                let consented = Division::new(shard, oleaph_shard::Epoch::ZERO, "n");
+                Mutation::Split(DivisionCertificate::new(
+                    Division::new(shard, oleaph_shard::Epoch::ZERO, "m"),
+                    signed(&[11, 12, 13], &consented.statement(domain)),
+                ))
+            },
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Forged(NodeId::new(11)),
+            },
+            "signed for another key",
+        ),
+        (
+            splitting(7, 0, "", domain, &[11, 12, 13]),
+            Refusal::Astray(shard),
+            "at the span's start",
+        ),
+    ] {
+        assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
+    }
+}
+
+#[test]
+fn a_committee_splits_its_shard_s_span_into_a_new_shard() {
+    let (mut meta, domain) = ledger_to_split();
+    let (shard, namespace, members) = (ShardId::new(7), NamespaceId::new(3), [11, 12, 13, 14]);
+    let split = splitting(7, 0, "m", domain, &[11, 12, 13]);
+    assert_eq!(
+        Mutation::decode(&split.encode().unwrap()),
+        Ok(split.clone()),
+        "round trip"
+    );
+    let version = meta.version();
+    assert_eq!(meta.make(&split), meta.applied(version + 1));
+    let kv = meta.ledger.kv();
+    let next = oleaph_shard::Epoch::new(1);
+    let right = ShardId::new(10);
+    assert_eq!(
+        Registry::span(kv, shard).unwrap(),
+        Some(Shard::new(
+            namespace,
+            shard,
+            Span::new("", End::Before(b"m".to_vec())).unwrap(),
+            next
+        )),
+        "the keys before the split"
+    );
+    assert_eq!(
+        Registry::span(kv, right).unwrap(),
+        Some(Shard::new(
+            namespace,
+            right,
+            Span::new("m", End::Unbounded).unwrap(),
+            next
+        )),
+        "the rest, under one id past every id recorded"
+    );
+    let first = meta.standing(10).unwrap();
+    assert_eq!(
+        (first.epoch(), first.peers()),
+        (Epoch::FIRST, &change(0, &members).peers().clone()),
+        "from its first epoch, where the members are"
+    );
+    assert_eq!(
+        first.vouchers(),
+        &Vouchers::new(committee(&members), domain_of(10, &members)),
+        "the same committee, in the new shard's domain"
+    );
+    assert_eq!(
+        Registry::leaves(kv, right).unwrap(),
+        BTreeSet::from([NamespaceId::new(5)]),
+        "taking the word the shard takes"
+    );
+    assert_eq!(
+        meta.make(&split),
+        refused(&Refusal::Astray(shard)),
+        "once: the span moved on"
     );
 }
 

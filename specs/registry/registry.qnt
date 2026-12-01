@@ -42,6 +42,13 @@
 ///   same rule, so that a committee that seats a node in a member's place
 ///   can name it. Where they listen is left out: the serial is what the
 ///   checks read.
+/// - A shard's committee splits the span of the namespace its shard
+///   keeps (`Split`), with a quorum of its own, at a key strictly inside
+///   the span, naming the span's epoch so that no consent splits it
+///   twice. The keys from the split on go to a new shard under one id
+///   past every id the registry records, decided by the same committee
+///   from epoch 0 and taking the word of the same namespaces. Keys are
+///   small numbers here; the spans of a namespace tile it (`tiled`).
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -56,7 +63,9 @@
 /// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
 /// out. A `Mix` is `Mutation::Leave`, a `Locate` is
 /// `Mutation::Locate`, kept under `registry/region/`, and a `Listen` is
-/// `Mutation::Listen`, kept under `registry/listen/`. `Datacenter` and
+/// `Mutation::Listen`, kept under `registry/listen/`, and a `Split` is
+/// `Mutation::Split`, whose spans are kept under `registry/span/` and
+/// checked by `Shard::split`. `Datacenter` and
 /// `Cores` are what operators declare of their nodes (`Declaration`), and
 /// a `Require` is `Mutation::Require`, kept under `registry/requirements`
 /// and checked by `Requirements::met`.
@@ -77,7 +86,8 @@ module registry {
   /// declares.
   const Datacenter: str -> str
   const Cores: str -> int
-  /// The most shards chartered besides s0, and the highest epoch.
+  /// The most shards chartered besides s0, and the highest epoch; splits
+  /// may hand out two ids past them.
   const MaxShards: int
   const MaxEpoch: int
 
@@ -106,6 +116,11 @@ module registry {
   /// What members must meet, as s0's committee's `serial`th set.
   type Requirements = { serial: int, least: int, share: Share }
 
+  /// The keys a split may fall at, and the bound past every key: a
+  /// namespace's keys are 0 to `End` - 1, as `Shard::split` sees them.
+  pure val Keys: Set[int] = 1.to(2)
+  pure val End: int = 3
+
   /// A change to the registry: `Charter` charters shard `shard`, decided
   /// by `members` from epoch 0, keeping the namespace `name`; `Change`
   /// hands a shard on to `members`
@@ -113,7 +128,8 @@ module registry {
   /// namespace; `Locate` is an operator's `serial`th word on where its
   /// region meta listens; `Listen` is the `serial`th word of a node's
   /// operator on where the node listens; `Require` sets what members
-  /// must meet.
+  /// must meet; `Split` hands the keys of shard `shard`'s span from `at`
+  /// on to a new shard, as the `gen`th change of its span.
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
@@ -121,6 +137,7 @@ module registry {
     | Locate({ operator: str, serial: int })
     | Listen({ node: str, serial: int })
     | Require(Requirements)
+    | Split({ shard: int, gen: int, at: int })
 
   /// What a version of the registry says.
   type Registry = {
@@ -138,6 +155,11 @@ module registry {
     listens: str -> int,
     // What members must meet.
     requirements: Requirements,
+    // Each shard that keeps a namespace: the namespace's name, the first
+    // key of its span, and how often its span changed (`registry/span`).
+    spaces: int -> str,
+    starts: int -> int,
+    gens: int -> int,
   }
 
   /// A recorded mutation: what it did, and the committee whose quorum
@@ -195,6 +217,17 @@ module registry {
   pure def quorumOf(committee: Set[str], signers: Set[str]): bool =
     committee.intersect(signers).size() >= quorum(committee.size())
 
+  /// The bound of shard `s`'s span in `r`: the next start in its
+  /// namespace, or `End`.
+  pure def endOf(r: Registry, s: int): int =
+    r.spaces.keys()
+      .filter(t => r.spaces.get(t) == r.spaces.get(s) and r.starts.get(t) > r.starts.get(s))
+      .fold(End, (bound, t) => if (r.starts.get(t) < bound) r.starts.get(t) else bound)
+
+  /// The id a split hands out on `r`: one past every id it records.
+  pure def fresh(r: Registry): int =
+    r.committees.keys().fold(0, (most, t) => if (t > most) t else most) + 1
+
   /// Whether `m` may be recorded on `r`, the registry now, signed by
   /// `signers`: the checks of the registry's state machine.
   pure def admits(r: Registry, m: Mutation, signers: Set[str]): bool = match m {
@@ -221,6 +254,11 @@ module registry {
     | Require(q) =>
       q.serial > r.requirements.serial
         and quorumOf(r.committees.get(0), signers)
+    | Split(d) =>
+      r.spaces.keys().contains(d.shard) and d.gen == r.gens.get(d.shard)
+        and r.starts.get(d.shard) < d.at and d.at < endOf(r, d.shard)
+        and fresh(r) <= MaxShards + 2
+        and quorumOf(r.committees.get(d.shard), signers)
   }
 
   /// `r` with `m` made.
@@ -232,6 +270,9 @@ module registry {
         epochs: r.epochs.put(c.shard, 0),
         mixed: r.mixed.put(c.shard, Set()),
         names: r.names.union(Set(c.name)),
+        spaces: r.spaces.put(c.shard, c.name),
+        starts: r.starts.put(c.shard, 0),
+        gens: r.gens.put(c.shard, 0),
       }
     | Change(c) =>
       { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
@@ -240,6 +281,17 @@ module registry {
     | Locate(l) => { ...r, regions: r.regions.set(l.operator, l.serial) }
     | Listen(l) => { ...r, listens: r.listens.set(l.node, l.serial) }
     | Require(q) => { ...r, requirements: q }
+    | Split(d) =>
+      val right = fresh(r)
+      {
+        ...r,
+        committees: r.committees.put(right, r.committees.get(d.shard)),
+        epochs: r.epochs.put(right, 0),
+        mixed: r.mixed.put(right, r.mixed.get(d.shard)),
+        spaces: r.spaces.put(right, r.spaces.get(d.shard)),
+        starts: r.starts.put(right, d.at),
+        gens: r.gens.set(d.shard, d.gen + 1).put(right, d.gen + 1),
+      }
   }
 
   /// The shard a mutation is about, and the committee it rests on.
@@ -251,6 +303,7 @@ module registry {
     | Locate(_) => (0, Set())
     | Listen(_) => (0, Set())
     | Require(_) => (0, r.committees.get(0))
+    | Split(d) => (d.shard, r.committees.get(d.shard))
   }
 
   /// The serials an operator's word or a set of requirements may have,
@@ -269,6 +322,9 @@ module registry {
     regions: Operators.mapBy(_ => 0),
     listens: Nodes.mapBy(_ => 0),
     requirements: { serial: 0, least: 0, share: Any },
+    spaces: Map(),
+    starts: Map(),
+    gens: Map(),
   }
 
   /// The names a charter may give its namespace: a new one, and one a
@@ -284,6 +340,7 @@ module registry {
       .union(tuples(Operators, Serials).map(t => Locate({ operator: t._1, serial: t._2 })))
       .union(tuples(Nodes, Serials).map(t => Listen({ node: t._1, serial: t._2 })))
       .union(tuples(Serials, Leasts, Shares).map(t => Require({ serial: t._1, least: t._2, share: t._3 })))
+      .union(tuples(Shards, 0.to(1), Keys).map(t => Split({ shard: t._1, gen: t._2, at: t._3 })))
 
   // ------------------------------------------------------------------
   // Actions
@@ -370,6 +427,7 @@ module registry {
     | Locate(_) => false
     | Listen(_) => false
     | Require(_) => false
+    | Split(_) => false
   }
 
   /// The name a charter gives its namespace, or none.
@@ -380,6 +438,7 @@ module registry {
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
+    | Split(_) => Set()
   }
 
   /// No id or name is handed out twice: each charter names a shard no
@@ -393,6 +452,8 @@ module registry {
           log.get(j).shard != log.get(i).shard,
           not(nameOf(log.get(j).mutation).contains(c.name)),
         })
+    | Split(_) =>
+      history.get(i).committees.keys().size() == history.get(i - 1).committees.keys().size() + 1
     | Change(_) => true
     | Mix(_) => true
     | Locate(_) => true
@@ -408,6 +469,7 @@ module registry {
     | Mix(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
+    | Split(_) => Set()
   }
 
   /// The serial of `node`'s operator's word on where it listens that `m`
@@ -419,6 +481,7 @@ module registry {
     | Mix(_) => Set()
     | Locate(_) => Set()
     | Require(_) => Set()
+    | Split(_) => Set()
   }
 
   /// The serial of the requirements `m` sets, or none.
@@ -429,6 +492,7 @@ module registry {
     | Mix(_) => Set()
     | Locate(_) => Set()
     | Listen(_) => Set()
+    | Split(_) => Set()
   }
 
   /// No word of an operator's, and no set of requirements, is played
@@ -444,6 +508,7 @@ module registry {
     | Charter(_) => true
     | Change(_) => true
     | Mix(_) => true
+    | Split(_) => true
   })
 
   /// The committee a record seats, or none.
@@ -454,6 +519,7 @@ module registry {
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
+    | Split(_) => Set()
   }
 
   /// Every committee seated meets what the registry required when it
@@ -483,16 +549,27 @@ module registry {
       | Charter(_) => byCommittee
       | Change(_) => byCommittee
       | Require(_) => byCommittee
+      | Split(_) => byCommittee
       | Locate(l) => faulty(l.operator) or consented.contains((l.operator, r.mutation))
       | Listen(l) => faulty(Owner.get(l.node)) or consented.contains((Owner.get(l.node), r.mutation))
     })
+
+  /// The spans of each namespace start apart, one of them at its first
+  /// key, and each before `End`: they tile the namespace.
+  val tiled: bool = now.spaces.keys().forall(s => and {
+    0 <= now.starts.get(s),
+    now.starts.get(s) < End,
+    now.spaces.keys().exists(t => now.spaces.get(t) == now.spaces.get(s) and now.starts.get(t) == 0),
+    now.spaces.keys().forall(t =>
+      (t != s and now.spaces.get(t) == now.spaces.get(s)) implies now.starts.get(t) != now.starts.get(s)),
+  })
 
   /// A shard believes the registry as it stood at a version s0 reached.
   val followers: bool = Shards.forall(s =>
     followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
 
   val safety: bool =
-    versioned and freshIds and advancing and chained and required and consentedTo and followers
+    versioned and freshIds and advancing and chained and required and consentedTo and followers and tiled
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -659,6 +736,58 @@ module n4f1 {
     init
       .then(consent(Set("a1", "b1", "c1", "b", "c"), first))
       .then(record(first, Set("a1", "b1", "c1", "d1", "b", "c", "d")))
+      .fail()
+
+  /// A quorum of a shard's committee splits its span, and the registry
+  /// hands the keys from the split on to a new shard, which the same
+  /// committee decides from epoch 0.
+  run splitTest =
+    val split = Split({ shard: 1, gen: 0, at: 1 })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), split))
+      .then(record(split, Set("a1", "b1", "c1")))
+      .then(all {
+        assert(now.committees.get(2) == ledger),
+        assert(now.epochs.get(2) == 0),
+        assert(now.spaces.get(2) == "ledger"),
+        assert(now.starts.get(2) == 1),
+        assert(now.gens.get(1) == 1 and now.gens.get(2) == 1),
+        assert(safety),
+        follow(1, 2),
+      })
+
+  /// The faulty operator's node alone does not split it.
+  run forgedSplitTest =
+    val split = Split({ shard: 1, gen: 0, at: 1 })
+    charterTest
+      .then(record(split, Set("d1", "d")))
+      .fail()
+
+  /// A consent given before a split does not split the span again.
+  run staleSplitTest =
+    val first = Split({ shard: 1, gen: 0, at: 2 })
+    val stale = Split({ shard: 1, gen: 0, at: 1 })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), first))
+      .then(consent(Set("a1", "b1", "c1"), stale))
+      .then(record(first, Set("a1", "b1", "c1")))
+      .then(record(stale, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// Nor does a split fall past the span's end ...
+  run pastSplitTest =
+    val past = Split({ shard: 1, gen: 0, at: 3 })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), past))
+      .then(record(past, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// ... or at its start, which would leave the shard nothing.
+  run emptySplitTest =
+    val empty = Split({ shard: 1, gen: 0, at: 0 })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), empty))
+      .then(record(empty, Set("a1", "b1", "c1")))
       .fail()
 
   /// No epoch is skipped.
