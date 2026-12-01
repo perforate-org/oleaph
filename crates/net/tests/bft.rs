@@ -6,22 +6,24 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Config, Core, Domain, Endorsement, Epoch, Ingress,
-    Journal, LIFETIME, Ledger, Nonce, Order, SignedIngress, Time,
+    Change, ChangeCertificate, Committee, Config, Core, Directory, Disallowed, Domain, Endorsement,
+    Epoch, Ingress, Journal, LIFETIME, Ledger, Listing, Nonce, Order, Peers, Setting,
+    SignedIngress, Terms, Time,
 };
 use oleaph_client::{Call, Reach as _, Reply, Request, Status};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::Principal;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
-use oleaph_net::{BftReplica, Endpoint, Quic, Server, Store, Wiring};
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Command, KvState, Outcome, WriteBatch};
+use oleaph_net::{BftReplica, Birth, Endpoint, Quic, Replicas, Server, Store, Taken, Wiring};
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState, Split};
+use oleaph_storage::{Command, KvState, Outcome, Span, WriteBatch};
 use tempfile::TempDir;
+use tokio::sync::mpsc;
 
 const LOOPBACK: &str = "127.0.0.1:0";
 
@@ -39,9 +41,40 @@ fn secret(id: u64) -> NodeSecret {
 /// server.
 struct Node {
     replica: Arc<BftReplica>,
+    /// The replicas it serves.
+    replicas: Replicas,
+    /// Where it hears of the shards its replica's splits make.
+    born: mpsc::UnboundedReceiver<Birth>,
     _server: Server,
     _store: Store,
 }
+
+/// The shard as its own registry: at a version as many as its keys are,
+/// it lists itself and a split of its span in epoch 0 at `m` to shard 41,
+/// decided by the same committee.
+#[derive(Debug)]
+struct Itself;
+
+impl Directory for Itself {
+    fn spans(&self, _here: ShardId) -> Vec<Span> {
+        vec![Span::FULL]
+    }
+
+    fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
+        let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
+        let committee = committee_of(&FIRST);
+        let vouchers =
+            |shard| oleaph_bft::Vouchers::new(committee.clone(), Domain::of(shard, &committee));
+        let peers = Peers::none()
+            .with(here, vouchers(here))
+            .with(SPLIT, vouchers(SPLIT));
+        let split = Split::new("m", SPLIT, oleaph_shard::Epoch::ZERO);
+        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split))
+    }
+}
+
+/// The shard a split of [`SHARD`] makes.
+const SPLIT: ShardId = ShardId::new(41);
 
 /// Nodes 1 to `last`, bound to the loopback interface, and where each
 /// listens.
@@ -101,14 +134,25 @@ async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<Node
     );
     let key = secret(id).signing_key(KeyPurpose::Consensus);
     let config = Config::new(node, key, committee, domain);
+    // The shard follows itself as its registry, so that it splits as
+    // its own keys say.
+    let terms = Terms::first()
+        .with(Setting::Peer(SHARD, config.vouchers()))
+        .with(Setting::Follow(SHARD));
     let ledger = Ledger::new(state)
+        .on(terms)
+        .listed(Arc::new(Itself))
         .replay(&recovered, config.vouchers())
         .unwrap();
     let core = Core::recover(config, recovered);
     let caller = secret(id).signing_key(KeyPurpose::Caller);
-    let replica = Wiring::new(endpoint.transport(), SHARD, caller)
+    let (births, born) = mpsc::unbounded_channel();
+    let replica = Wiring::new(endpoint.transport(), SHARD, caller, births)
         .unwrap()
         .start(core, journal, ledger, charter);
+    let replicas = Replicas::default();
+    let taken = replicas.insert(SHARD, Arc::clone(&replica));
+    assert_eq!(taken, Taken::New, "a replica of a shard it served none of");
     let member = oleaph_raft::Member::new(node, secret(id));
     let raft = Arc::new(oleaph_raft::openraft::Config::default().validate().unwrap());
     let store = Store::open(member, &home, raft, endpoint.transport())
@@ -117,11 +161,13 @@ async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<Node
     let client = secret(CLIENT).public_key(KeyPurpose::Transport);
     let server = endpoint
         .with_clients(vec![client])
-        .with_bft(BTreeMap::from([(SHARD, Arc::clone(&replica))]))
+        .with_bft(replicas.clone())
         .serve(store.inbox())
         .unwrap();
     Node {
         replica,
+        replicas,
+        born,
         _server: server,
         _store: store,
     }
@@ -338,4 +384,40 @@ async fn joins() {
     everywhere(&nodes, "a").await;
     put(&client, &nodes, 5, "c").await;
     everywhere(&nodes, "c").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_member_hears_of_the_shard_a_split_made() {
+    tokio::time::timeout(TEST_TIMEOUT, splits())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn splits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut nodes = committee(&dir).await;
+    let client = client();
+    put(&client, &nodes, 1, "z").await;
+    everywhere(&nodes, "z").await;
+    let listed = loop {
+        if let Some(listed) = nodes[&1].replica.listed(&[Span::FULL]) {
+            break listed;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let version = nodes[&1].replica.list(&listed).await.unwrap();
+    assert_eq!(version, 1, "one key");
+    for (id, node) in &mut nodes {
+        let taken = node.replicas.insert(SHARD, Arc::clone(&node.replica));
+        assert_eq!(taken, Taken::Held, "member {id} serves one already");
+        assert_eq!(
+            node.replicas.all().keys().collect::<Vec<_>>(),
+            [&SHARD],
+            "member {id}"
+        );
+        let birth = node.born.recv().await.unwrap();
+        assert_eq!(birth.from(), SHARD, "member {id}");
+        assert_eq!(birth.parted().shard(), SPLIT, "member {id}");
+        assert!(birth.parted().vouchers().is_some(), "member {id}");
+    }
 }

@@ -14,6 +14,7 @@ pub mod args;
 pub mod charter;
 pub mod chores;
 pub mod console;
+pub mod lineage;
 pub mod metrics;
 pub mod namespace;
 pub mod proposal;
@@ -28,16 +29,17 @@ use std::sync::Arc;
 
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::Chartered;
-use oleaph_net::{BftReplica, Endpoint, NetError, Quic, Server, Store};
+use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::mpsc;
 
 use crate::args::{Settings, Start};
-use crate::charter::Committees;
-use crate::charter::{Charter, CharterError};
+use crate::charter::{Charter, CharterError, Kin};
 use crate::chores::{follow, replace, report, split, sweep};
 use crate::console::{Reply, execute};
+use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
 
 /// Why a node stopped.
@@ -76,6 +78,12 @@ pub enum NodeError {
     /// A BFT replica's journal failed.
     #[error(transparent)]
     Journal(#[from] oleaph_wal::Error),
+    /// A split made a shard whose committee the registry did not list.
+    #[error("the registry lists no committee of {0}, which a split made")]
+    Unlisted(ShardId),
+    /// A split made a shard of one this node runs no replica of.
+    #[error("{0} split from {1}, which this node runs no replica of")]
+    Orphan(ShardId, ShardId),
 }
 
 /// The public key for `purpose` of the node whose secret is in `dir`,
@@ -111,7 +119,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         store,
         quic,
         server: _server,
-        committees,
+        replicas,
+        mut lineage,
+        mut born,
         mut unrecorded,
     } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
@@ -154,8 +164,17 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(split::grow(&store, &quic, settings.ceiling()).await);
                 continue;
             }
+            Some(birth) = born.recv() => {
+                // A replica left unstarted starts as the node starts again.
+                if let Err(error) = lineage.bear(&birth, &replicas) {
+                    let told = format!("oleaph: a shard a split made did not start: {error}\n");
+                    tokio::io::stderr().write_all(told.as_bytes()).await?;
+                }
+                continue;
+            }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
+                let committees = replicas.all();
                 for shard in committees.keys() {
                     drop(follow::follow(&store, &committees, &quic, *shard).await);
                 }
@@ -163,6 +182,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = replaces.tick() => {
                 // A member left unreplaced is looked at on the next round.
+                let committees = replicas.all();
                 for shard in committees.keys() {
                     drop(replace::replace(&store, &committees, &quic, *shard).await);
                     // A registry records the changes it misses on the next round.
@@ -178,7 +198,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         let Some(line) = line else {
             break;
         };
-        match execute(&store, &committees, &quic, &line).await {
+        match execute(&store, &replicas.all(), &quic, &line).await {
             Reply::Show(text) => {
                 out.write_all(text.as_bytes()).await?;
                 out.write_all(b"\n").await?;
@@ -221,7 +241,11 @@ struct Opened {
     quic: Quic,
     server: Server,
     /// Its replicas of BFT shards.
-    committees: Committees,
+    replicas: Replicas,
+    /// What starts the replicas of the shards their splits make.
+    lineage: Lineage,
+    /// Where the node hears of those shards.
+    born: mpsc::UnboundedReceiver<Birth>,
     /// The namespaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
@@ -236,15 +260,26 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         .collect();
     let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap)?
         .with_clients(settings.clients().to_vec());
-    let mut bft = Committees::new();
+    let replicas = Replicas::default();
+    let (births, born) = mpsc::unbounded_channel();
+    let mut kin = BTreeMap::new();
     let mut chartered = Vec::new();
     for path in settings.charters() {
-        let (shard, replica, namespace) =
-            self::bft(path, settings, member.secret(), endpoint.transport())?;
-        drop(bft.insert(shard, replica));
+        let started = bft(
+            path,
+            settings,
+            member.secret(),
+            endpoint.transport(),
+            &births,
+        )?;
+        let (shard, replica, family, namespace) = started;
+        let _taken = replicas.insert(shard, replica);
+        drop(kin.insert(shard, family));
         chartered.extend(namespace);
     }
-    let endpoint = endpoint.with_bft(bft.clone());
+    let mut lineage = Lineage::new(settings.dir().join("bft"), kin);
+    lineage.restart(&replicas)?;
+    let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
     let config = Arc::new(oleaph_raft::openraft::Config::default().validate()?);
     if let Start::Restore(from) = settings.start() {
@@ -272,20 +307,25 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
         store,
         quic,
         server,
-        committees: bft,
+        replicas,
+        lineage,
+        born,
         unrecorded: chartered,
     })
 }
 
 /// Starts this node's replica of the BFT shard the charter at `path`
-/// names, reaching the committee through `quic`. Returns the shard, the
-/// replica, and the namespace the charter makes, if it makes one.
+/// names, reaching the committee through `quic`, and handing on to
+/// `births` the shards its splits make. Returns the shard, the replica,
+/// what the replicas of the shards its splits make start like, and the
+/// namespace the charter makes, if it makes one.
 fn bft(
     path: &Path,
     settings: &Settings,
     secret: &NodeSecret,
     quic: Quic,
-) -> Result<(ShardId, Arc<BftReplica>, Option<Chartered>), NodeError> {
+    births: &Births,
+) -> Result<(ShardId, Arc<oleaph_net::BftReplica>, Kin, Option<Chartered>), NodeError> {
     let charter = |error| NodeError::Charter {
         path: path.to_owned(),
         error,
@@ -295,7 +335,8 @@ fn bft(
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();
     let seat = parsed.seat(settings.id(), secret).map_err(charter)?;
-    Ok((shard, seat.start(&dir, quic)?, chartered))
+    let (replica, kin) = seat.start(&dir, quic, births.clone())?;
+    Ok((shard, replica, kin, chartered))
 }
 
 /// Plants the backup in `from` in the node directory `dir`, with `node`,

@@ -1,6 +1,6 @@
 //! Four replicas on an in-memory network that delivers every message.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -11,14 +11,17 @@ use futures_util::task::noop_waker_ref;
 use oleaph_codec::Reader;
 use oleaph_consensus::{Duty, NodeId, Peer, Reads, Replicated, Route, Transaction as _};
 use oleaph_crypto::SigningKey;
-use oleaph_shard::ShardState;
-use oleaph_storage::{Command, End, KvState, NamespaceId, Outcome, Span, WriteBatch};
+use oleaph_shard::{Shard, ShardId, ShardState, Split};
+use oleaph_storage::{Command, End, KvState, NamespaceId, Outcome, Span, Version, WriteBatch};
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
 use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
-use super::{Certified, Claim, Host, Journal, Ledger, Listed, Replica, Settled, Unlisted};
+use super::{
+    Certified, Claim, Directory, Disallowed, Host, Journal, Ledger, Listed, Listing, Parted, Peers,
+    Replica, Settled, Unlisted,
+};
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::Vouchers;
@@ -40,6 +43,8 @@ struct Loopback {
     wakes: Arc<Mutex<Vec<(View, Duration)>>>,
     /// The members it learned of, and where they are.
     met: Arc<Mutex<BTreeMap<NodeId, Peer>>>,
+    /// The shards its splits made.
+    parted: Arc<Mutex<Vec<Parted>>>,
     caller: SigningKey,
 }
 
@@ -59,6 +64,10 @@ impl Host for Loopback {
     fn caller(&self) -> &SigningKey {
         &self.caller
     }
+
+    fn part(&self, parted: &Parted) {
+        self.parted.lock().push(parted.clone());
+    }
 }
 
 struct Cluster {
@@ -68,21 +77,27 @@ struct Cluster {
 }
 
 fn open(dir: &TempDir, wire: &Wire, node: NodeId) -> Replica<Loopback> {
-    open_on(dir, wire, node, ShardState::default(), Interval::DEFAULT)
+    open_on(
+        dir,
+        wire,
+        node,
+        Ledger::new(ShardState::default()),
+        Interval::DEFAULT,
+    )
 }
 
-/// Opens node `node`'s replica, starting from `state`, with a checkpoint
+/// Opens node `node`'s replica, starting from `ledger`, with a checkpoint
 /// at every `interval`.
 fn open_on(
     dir: &TempDir,
     wire: &Wire,
     node: NodeId,
-    state: ShardState,
+    ledger: Ledger,
     interval: Interval,
 ) -> Replica<Loopback> {
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
-    let ledger = Ledger::new(state)
+    let ledger = ledger
         .replay(&recovered, vouchers())
         .unwrap()
         .every(interval);
@@ -93,6 +108,7 @@ fn open_on(
         wire: Arc::clone(wire),
         wakes: Arc::default(),
         met: Arc::default(),
+        parted: Arc::default(),
         caller: fixture::caller(),
     };
     Replica::start(core, journal, ledger, BTreeMap::new(), host)
@@ -106,11 +122,17 @@ impl Cluster {
     /// Four replicas, each starting from the state `state` gives its node,
     /// with a checkpoint at every `interval`.
     fn starting(state: impl Fn(NodeId) -> ShardState, interval: Interval) -> Self {
+        Self::of(|node| Ledger::new(state(node)), interval)
+    }
+
+    /// Four replicas, each starting from the ledger `ledger` gives its
+    /// node, with a checkpoint at every `interval`.
+    fn of(ledger: impl Fn(NodeId) -> Ledger, interval: Interval) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let wire = Wire::default();
         let replicas = (1..=4)
             .map(NodeId::new)
-            .map(|node| (node, open_on(&dir, &wire, node, state(node), interval)))
+            .map(|node| (node, open_on(&dir, &wire, node, ledger(node), interval)))
             .collect();
         Self {
             dir,
@@ -186,6 +208,7 @@ fn a_host_tells_the_time_by_the_system_clock() {
         wire: Wire::default(),
         wakes: Arc::default(),
         met: Arc::default(),
+        parted: Arc::default(),
         caller: fixture::caller(),
     };
     let before = Time::of(SystemTime::now());
@@ -465,6 +488,81 @@ fn a_member_proves_spans_of_one_state_for_a_follower() {
     );
 }
 
+/// A registry that lists, at a version as many as its keys are, a split
+/// of the span in epoch 0 at `m` to shard 8, and the committee of shard 8.
+#[derive(Debug)]
+struct Splitting;
+
+impl Directory for Splitting {
+    fn spans(&self, _here: ShardId) -> Vec<Span> {
+        vec![Span::FULL]
+    }
+
+    fn list(&self, _here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
+        let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
+        let split = Split::new("m", ShardId::new(8), oleaph_shard::Epoch::ZERO);
+        let peers = Peers::none().with(ShardId::new(8), vouchers());
+        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split))
+    }
+}
+
+#[test]
+fn every_member_tells_its_node_of_the_shard_a_split_made() {
+    let registry = Cluster::starting(|_| ShardState::default(), every_block());
+    let _put = registry
+        .run(registry.replica(1).propose(put("x", "1")))
+        .unwrap();
+    registry.pump(2000);
+    let listed = registry.replica(1).listed(&[Span::FULL]).expect("listed");
+    let at = fixture::shard().id();
+    let terms = Terms::first()
+        .with(Setting::Peer(at, vouchers()))
+        .with(Setting::Follow(at));
+    let mut kv = KvState::default();
+    let _applied = kv.apply(Version::new(1), put("z", "2"));
+    let state = ShardState::new(Shard::whole(NamespaceId::DEFAULT, ShardId::new(7)), kv);
+    let follower = Cluster::of(
+        |_| {
+            Ledger::new(state.clone())
+                .on(terms.clone())
+                .listed(Arc::new(Splitting))
+        },
+        Interval::DEFAULT,
+    );
+    assert_eq!(follower.run(follower.replica(1).list(&listed)).unwrap(), 1);
+    follower.until(|cluster| {
+        cluster
+            .replicas
+            .values()
+            .all(|replica| !replica.host.parted.lock().is_empty())
+    });
+    for replica in follower.replicas.values() {
+        let parted = replica.host.parted.lock().clone();
+        let [right] = parted.as_slice() else {
+            panic!("one new shard: {parted:?}");
+        };
+        assert_eq!(right.shard(), ShardId::new(8), "{}", replica.node());
+        assert_eq!(right.vouchers(), Some(&vouchers()), "as listed");
+        let right = Ledger::born(right.clone());
+        assert_eq!(right.kv().get(b"z"), Some(b"2".as_slice()), "its keys");
+    }
+    // A node that stopped before it started the new shard's replica
+    // learns of it again as its journal replays.
+    let mut follower = follower;
+    let node = NodeId::new(1);
+    drop(follower.replicas.remove(&node));
+    let path = follower.dir.path().join(node.to_string());
+    let (_journal, recovered) = Journal::open(path, Options::default()).unwrap();
+    let mut again = Vec::new();
+    let replayed = Ledger::new(state)
+        .on(terms)
+        .listed(Arc::new(Splitting))
+        .replay_parting(&recovered, vouchers(), |parted| again.push(parted.shard()))
+        .unwrap();
+    assert_eq!(again, [ShardId::new(8)], "replayed");
+    assert_eq!(replayed.kv().get(b"z"), None, "split again");
+}
+
 #[test]
 fn a_replica_whose_state_differs_stops() {
     let odd = NodeId::new(4);
@@ -472,7 +570,7 @@ fn a_replica_whose_state_differs_stops() {
         |node| {
             let mut state = ShardState::default();
             if node == odd {
-                let _applied = state.apply(oleaph_storage::Version::new(1), put("x", "y"));
+                let _applied = state.apply(Version::new(1), put("x", "y"));
             }
             state
         },
@@ -526,7 +624,7 @@ fn a_replica_restarts_from_its_certified_state() {
         &cluster.dir,
         &cluster.wire,
         node,
-        ShardState::default(),
+        Ledger::new(ShardState::default()),
         every_block(),
     );
     let after = cluster.run(again.read(Clone::clone)).unwrap();
@@ -600,7 +698,7 @@ fn a_replica_far_behind_takes_the_certified_state_from_the_others() {
         &cluster.dir,
         &cluster.wire,
         node,
-        ShardState::default(),
+        Ledger::new(ShardState::default()),
         every_block(),
     );
     let after = cluster.run(again.read(Clone::clone)).unwrap();
@@ -810,7 +908,7 @@ fn a_newcomer_takes_the_newest_state_and_joins() {
         &cluster.dir,
         &cluster.wire,
         newcomer,
-        ShardState::default(),
+        Ledger::new(ShardState::default()),
         every_block(),
     );
     assert_eq!(joining.epoch(), Epoch::FIRST, "the charter's epoch");
