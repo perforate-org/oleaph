@@ -664,6 +664,8 @@ fn members_that_second_a_change_through_the_blocks_hand_the_shard_on() {
             .unwrap();
     }
     assert_eq!(cluster.replica(1).epoch(), Epoch::FIRST, "two second it");
+    cluster.until(|cluster| (1..=2).all(|node| cluster.replica(node).seconded(&change)));
+    assert!(!cluster.replica(3).seconded(&change), "not 3 yet");
     cluster
         .run(cluster.replica(3).second(change.clone()))
         .unwrap();

@@ -46,7 +46,7 @@ pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouc
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Settled, Writers};
-pub use self::listing::{Directory, Listed, Listing, Unlisted};
+pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
 pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
@@ -731,6 +731,14 @@ impl<H: Host> Replica<H> {
     /// As [`Core::endorse`].
     pub fn endorse(&self, change: &Change) -> Result<Endorsement, Rejection> {
         self.inner.lock().core.endorse(change)
+    }
+
+    /// Whether the blocks this replica decided in its epoch hold its own
+    /// endorsement of `change`, through [`Replica::second`], as its
+    /// latest.
+    #[must_use]
+    pub fn seconded(&self, change: &Change) -> bool {
+        self.inner.lock().core.seconded(change)
     }
 
     /// Endorses `change` through the shard's blocks, and waits until a

@@ -515,6 +515,13 @@ impl Core {
         self.annals.tracks().clone()
     }
 
+    /// Whether the blocks it decided in its epoch hold its own
+    /// endorsement of `change` as its latest.
+    #[must_use]
+    pub fn seconded(&self, change: &Change) -> bool {
+        self.annals.endorses(self.node(), change)
+    }
+
     /// The change it decided, which ends its epoch, if it did.
     #[cfg(test)]
     pub(crate) const fn ending(&self) -> Option<&ChangeCertificate> {

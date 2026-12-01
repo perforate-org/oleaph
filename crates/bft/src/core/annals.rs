@@ -84,6 +84,14 @@ impl Annals {
         })
     }
 
+    /// Whether `member`'s latest endorsement on record is of `change`.
+    #[must_use]
+    pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
+        self.endorsed
+            .get(&member)
+            .is_some_and(|(endorsed, _)| endorsed == change)
+    }
+
     /// Writes the turns on record, then the count of endorsements, `u32`,
     /// and each change and its endorsement, in signer order.
     ///
@@ -197,6 +205,9 @@ mod tests {
             None,
             "node 1 changed its mind"
         );
+        assert!(annals.endorses(NodeId::new(1), &other), "its latest");
+        assert!(!annals.endorses(NodeId::new(1), &ends), "not its first");
+        assert!(!annals.endorses(NodeId::new(4), &ends), "none of its own");
     }
 
     #[test]

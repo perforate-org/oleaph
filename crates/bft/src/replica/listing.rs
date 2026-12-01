@@ -31,6 +31,9 @@ use crate::committee::Vouchers;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, read_count};
 
+/// Keys of a shard and their values, in key order.
+pub type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// The most proofs one [`Listed`] order holds.
 const MAX_PROOFS: usize = 16;
 
@@ -184,7 +187,24 @@ impl Listed {
         vouchers: &Vouchers,
         directory: &dyn Directory,
     ) -> Result<Listing, Unlisted> {
-        let spans = directory.spans(here);
+        let entries = self.entries(registry, vouchers, &directory.spans(here))?;
+        directory.list(here, &entries).map_err(Unlisted::Disallowed)
+    }
+
+    /// The keys of the registry `registry`, whose committee and domain
+    /// are `vouchers`, in each of `spans`, in order, as the proofs show
+    /// them, all of one state.
+    ///
+    /// # Errors
+    ///
+    /// When the proofs are not of `spans` of one state of the registry,
+    /// or its committee did not certify them.
+    pub fn entries(
+        &self,
+        registry: ShardId,
+        vouchers: &Vouchers,
+        spans: &[Span],
+    ) -> Result<Entries, Unlisted> {
         if spans.len() != self.proofs.len() {
             return Err(Unlisted::Partial);
         }
@@ -204,7 +224,7 @@ impl Listed {
                 Keys::Unreadable(_) | Keys::Misrouted(_) => return Err(Unlisted::Partial),
             }
         }
-        directory.list(here, &entries).map_err(Unlisted::Disallowed)
+        Ok(entries)
     }
 }
 

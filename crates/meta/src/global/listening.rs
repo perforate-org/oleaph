@@ -8,7 +8,7 @@
 
 use std::io::{self, Write};
 
-use oleaph_bft::Domain;
+use oleaph_bft::{Committee, Domain};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, VerifyingKey};
@@ -120,5 +120,35 @@ impl ListeningCertificate {
         let listening = Listening::decode(reader)?;
         let by_operator = Signature::decode(reader)?;
         Ok(Self::new(listening, by_operator))
+    }
+}
+
+/// The node to seat in a member's place, and the committee with it
+/// seated there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Successor {
+    committee: Committee,
+    listening: Listening,
+}
+
+impl Successor {
+    /// `committee`, with the node `listening` places seated in it.
+    pub(super) const fn new(committee: Committee, listening: Listening) -> Self {
+        Self {
+            committee,
+            listening,
+        }
+    }
+
+    /// The committee with the node seated.
+    #[must_use]
+    pub const fn committee(&self) -> &Committee {
+        &self.committee
+    }
+
+    /// Where the node listens, as its operator says.
+    #[must_use]
+    pub const fn listening(&self) -> &Listening {
+        &self.listening
     }
 }
