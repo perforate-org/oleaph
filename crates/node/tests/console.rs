@@ -777,6 +777,31 @@ fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     );
 }
 
+/// Finds the namespace `logs`, which the operator of the node `console`
+/// runs, keeping its keys in `dir`, claimed, as a client that starts from
+/// the charter `registry` does: before and after the operator says where
+/// its region meta listens, through the registration `file`.
+fn find_logs(console: &mut Console, dir: &Path, file: &str, transport: &str, registry: &str) {
+    let caller = caller_of(dir, "--caller");
+    let find = format!("find {registry} logs");
+    assert_eq!(
+        console.ask(&find, 1),
+        format!("logs is ns5, run by {caller}, who has not said where its region meta listens"),
+        "before its operator said"
+    );
+    locate(console, dir, file, transport);
+    assert_eq!(
+        console.ask(&find, 1),
+        format!("logs is ns5, run by {caller} with region meta 1@127.0.0.1:1"),
+        "once its operator said"
+    );
+    assert_eq!(
+        console.ask(&format!("find {registry} nowhere"), 1),
+        "no namespace is named nowhere",
+        "no name"
+    );
+}
+
 /// Amends the terms of s40, which the node `console` runs with its
 /// files in `dir`, to `amendment`, the terms of `serial`.
 fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
@@ -831,20 +856,20 @@ fn follow(console: &mut Console, dir: &Path) {
 fn the_registry_records_the_shards_its_committee_vouches_for() {
     let dir = tempfile::tempdir().unwrap();
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
-    let member = format!("member 1 127.0.0.1:1 {transport} {consensus} alice\n");
+    // Where the node listens, as the charters say, so that a client
+    // that starts from the registry's charter reaches it.
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
     std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
     std::fs::write(&ledger, format!("shard 40\n{member}")).unwrap();
     let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
     let args = [
-        "--id",
-        "1",
-        "--listen",
-        "127.0.0.1:0",
-        "--bft",
-        registry,
-        "--bft",
-        ledger,
+        "--id", "1", "--listen", &listen, "--bft", registry, "--bft", ledger,
     ];
     let mut console = Console::start(&args, dir.path());
     assert_eq!(console.ask("registry 90", 1), "none recorded", "empty");
@@ -881,7 +906,8 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     let recorded = console.ask("registry 90", 1);
     assert!(
-        recorded.starts_with("s40 epoch 0 domain ") && recorded.ends_with(" members 1@127.0.0.1:1"),
+        recorded.starts_with("s40 epoch 0 domain ")
+            && recorded.ends_with(&format!(" members 1@{listen}")),
         "{recorded}"
     );
     assert_eq!(
@@ -918,7 +944,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
-    locate(&mut console, dir.path(), file, &transport);
+    find_logs(&mut console, dir.path(), file, &transport, registry);
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),

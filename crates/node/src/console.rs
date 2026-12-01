@@ -49,13 +49,14 @@
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::chores::split::EVERY).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_bft::Settled;
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
-use oleaph_meta::global::Registry;
+use oleaph_meta::global::{Found, Registry};
 use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::Applied;
@@ -65,6 +66,7 @@ use oleaph_storage::WriteBatch;
 
 use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
+use crate::charter::Charter;
 use crate::chores::{follow, report};
 use crate::namespace;
 use crate::proposal::Proposal;
@@ -158,6 +160,9 @@ pub enum Command {
     Register(PathBuf),
     /// Shows every shard a registry records.
     Registry(ShardId),
+    /// Finds where the namespace of a name lives, in the registry a
+    /// charter file charters, as a client does.
+    Find(PathBuf, NamespaceName),
     /// Forgets old decisions on transactions across shards.
     Collect,
     /// Backs up every shard the node holds to a new directory.
@@ -182,6 +187,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | remove <id> | committees | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
+                    | find <charter> <name> \
                     | collect | backup <dir> | quit";
 
 impl Command {
@@ -219,6 +225,7 @@ impl Command {
             ["vouch", file] => Self::Vouch(PathBuf::from(file)),
             ["register", file] => Self::Register(PathBuf::from(file)),
             ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
+            ["find", file, name] => Self::Find(PathBuf::from(file), name.parse().ok()?),
             ["collect"] => Self::Collect,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["quit"] => Self::Quit,
@@ -308,6 +315,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
         Command::Vouch(file) => vouch(committees, &file),
         Command::Register(file) => register(committees, &file).await,
         Command::Registry(shard) => registry(committees, shard).await,
+        Command::Find(file, name) => find(store, ask, &file, &name).await,
         Command::Collect => match crate::chores::sweep::collect(store, ask).await {
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
@@ -481,22 +489,71 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
         Ok(Ok(shards)) => shards
             .iter()
             .map(|(id, standing)| {
-                let members: Vec<String> = standing
-                    .peers()
-                    .iter()
-                    .map(|(node, peer)| format!("{}@{}", node.get(), peer.addr()))
-                    .collect();
                 format!(
                     "{id} {} domain {} members {}",
                     standing.epoch(),
                     standing.vouchers().domain(),
-                    members.join(" ")
+                    listening(standing.peers())
                 )
             })
             .collect::<Vec<_>>()
             .join("\n"),
         Ok(Err(refusal)) => format!("error: {refusal}"),
         Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Each of `peers` as its node and where it listens, such as
+/// `1@127.0.0.1:7001`.
+fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
+    peers
+        .iter()
+        .map(|(node, peer)| format!("{}@{}", node.get(), peer.addr()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Where the namespace `name` lives, as a client that starts from the
+/// registry the charter in `file` charters finds it, asking through
+/// `quic` the nodes `store` knows of and the registry's members.
+async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> String {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) => return format!("error: {}: {error}", file.display()),
+    };
+    let charter = match Charter::parse(&text) {
+        Ok(charter) => charter,
+        Err(error) => return format!("error: {}: {error}", file.display()),
+    };
+    let client = charter.finding(follow::client(store, quic));
+    match client.find(name).await {
+        None => format!("error: no member of {} answered", charter.shard()),
+        Some(Found::Unnamed) => format!("no namespace is named {name}"),
+        Some(Found::Shard {
+            namespace,
+            shard,
+            standing,
+        }) => format!(
+            "{name} is {namespace}, kept by {shard} in {} with members {}",
+            standing.epoch(),
+            listening(standing.peers())
+        ),
+        Some(Found::Region {
+            namespace,
+            operator,
+            region: Some(region),
+        }) => format!(
+            "{name} is {namespace}, run by {operator} with region meta {}",
+            listening(region.entries())
+        ),
+        Some(Found::Region {
+            namespace,
+            operator,
+            region: None,
+        }) => format!(
+            "{name} is {namespace}, run by {operator}, who has not said where its region meta listens"
+        ),
+        Some(_) => format!("error: {name} lives where this node does not know"),
     }
 }
 
@@ -788,6 +845,15 @@ mod tests {
             ),
             ("mix default", None),
             ("mix default Payments", None),
+            (
+                "find registry logs",
+                Some(Command::Find(
+                    std::path::PathBuf::from("registry"),
+                    "logs".parse().unwrap(),
+                )),
+            ),
+            ("find registry Logs", None),
+            ("find logs", None),
             ("split m 2", None),
             ("  get   k ", Some(Command::Get(default("k")))),
             ("status", Some(Command::Status)),

@@ -31,7 +31,7 @@ use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::Listed;
 #[cfg(feature = "bft")]
-use oleaph_meta::global::{Finding, Step};
+use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_storage::Span;
 
@@ -103,10 +103,37 @@ struct Known {
     /// The map of each namespace whose shards this client knows.
     maps: BTreeMap<NamespaceId, ShardMap>,
     peers: BTreeMap<NodeId, Peer>,
+    /// Where the members of Byzantine fault tolerant shards found by
+    /// name listen.
+    members: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
     /// The committee of each Byzantine fault tolerant shard.
     committees: BTreeMap<ShardId, BTreeSet<NodeId>>,
+}
+
+impl Known {
+    /// Routes the Byzantine fault tolerant namespace `namespace`, named
+    /// `name`, to `shard`, which keeps all of it and stands as `standing`
+    /// says; `None` when no map holds the one shard.
+    #[cfg(feature = "bft")]
+    fn keep(
+        &mut self,
+        name: &NamespaceName,
+        namespace: NamespaceId,
+        shard: ShardId,
+        standing: &Standing,
+    ) -> Option<()> {
+        let map = ShardMap::from_shards(namespace, [Shard::whole(namespace, shard)])?;
+        let _named = self
+            .namespaces
+            .insert(name.clone(), Namespace::new(namespace, Assurance::Bft));
+        let _mapped = self.maps.insert(namespace, map);
+        let committee = standing.vouchers().committee().members().collect();
+        let _seated = self.committees.insert(shard, committee);
+        self.members.extend(standing.peers().clone());
+        Some(())
+    }
 }
 
 impl<R: Reach, T: Time> Client<R, T> {
@@ -128,6 +155,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())]),
                 peers: entry,
+                members: BTreeMap::new(),
                 leaders: BTreeMap::new(),
                 committees: BTreeMap::new(),
             }),
@@ -187,13 +215,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Asks one node after another where the shards are and which
     /// namespaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
-        let peers: Vec<(NodeId, Peer)> = self
-            .known
-            .lock()
-            .peers
-            .iter()
-            .map(|(id, peer)| (*id, peer.clone()))
-            .collect();
+        let peers = self.known.lock().peers.clone();
+        self.learn_from(peers).await
+    }
+
+    /// Asks one of `peers` after another where the shards are and which
+    /// namespaces there are, until one answers; whether one did.
+    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> bool {
         for (id, peer) in peers {
             let answer = self
                 .time
@@ -228,7 +256,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// from its charter on, through each succession the committee before
     /// signed.
     #[cfg(feature = "bft")]
-    pub async fn find(&self, name: &NamespaceName) -> Option<oleaph_meta::global::Found> {
+    pub async fn find(&self, name: &NamespaceName) -> Option<Found> {
         let global = self.follow().await?;
         let (shard, committee) = global.vouch(&mut self.provers.lock());
         let Reply::Begun { at, .. } = self.read(&committee, Call::Begin, shard).await? else {
@@ -248,6 +276,41 @@ impl<R: Reach, T: Time> Client<R, T> {
                 Step::Found(found) => return Some(found),
                 _ => return None,
             }
+        }
+    }
+
+    /// Finds the namespace named `name` in the global meta shard, as
+    /// [`Client::find`] does, and routes it from now on: to the shard and
+    /// committee that keep a Byzantine fault tolerant namespace, or as the
+    /// region meta of a crash fault tolerant namespace's operator maps it.
+    /// Its id, or `None` when nothing found leads to it: no namespace goes
+    /// by the name, its operator has not said where its region meta
+    /// listens, or no node of it answers with the namespace.
+    #[cfg(feature = "bft")]
+    pub async fn learn_named(&self, name: &NamespaceName) -> Option<NamespaceId> {
+        match self.find(name).await? {
+            Found::Shard {
+                namespace,
+                shard,
+                standing,
+            } => {
+                self.provers
+                    .lock()
+                    .learn(shard, standing.vouchers().clone());
+                self.known.lock().keep(name, namespace, shard, &standing)?;
+                Some(namespace)
+            }
+            Found::Region {
+                namespace,
+                region: Some(region),
+                ..
+            } => {
+                if !self.learn_from(region.entries().clone()).await {
+                    return None;
+                }
+                (self.namespace(name)? == namespace).then_some(namespace)
+            }
+            Found::Region { .. } | Found::Unnamed | _ => None,
         }
     }
 
@@ -294,18 +357,20 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// every key of the namespace, and reaches the nodes at `peers`.
     fn adopt(&self, registry: &Registry, peers: BTreeMap<NodeId, Peer>) {
         let mut known = self.known.lock();
-        known.namespaces = registry
-            .namespaces()
-            .map(|(name, namespace)| (name.clone(), *namespace))
-            .collect();
+        known.namespaces.extend(
+            registry
+                .namespaces()
+                .map(|(name, namespace)| (name.clone(), *namespace)),
+        );
         known.mixes = registry.mixed().copied().collect();
-        known.committees = registry
+        let committees: Vec<_> = registry
             .namespaces()
             .filter(|(_, namespace)| namespace.assurance() == Assurance::Bft)
             .filter_map(|(_, namespace)| registry.map(namespace.id()))
             .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
             .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
             .collect();
+        known.committees.extend(committees);
         for (_, namespace) in registry.namespaces() {
             if let Some(map) = registry.map(namespace.id()) {
                 drop(known.maps.insert(namespace.id(), map));
@@ -332,8 +397,11 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// `id` and its peer, if this client knows it.
     fn reached(&self, id: NodeId) -> Option<(NodeId, Peer)> {
-        if let Some(peer) = self.known.lock().peers.get(&id) {
-            return Some((id, peer.clone()));
+        {
+            let known = self.known.lock();
+            if let Some(peer) = known.peers.get(&id).or_else(|| known.members.get(&id)) {
+                return Some((id, peer.clone()));
+            }
         }
         #[cfg(feature = "bft")]
         if let Some(global) = self.global.lock().as_ref() {
@@ -674,7 +742,7 @@ mod tests {
         Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
     }
 
-    fn node(id: u8) -> NodeId {
+    pub(super) fn node(id: u8) -> NodeId {
         NodeId::new(u64::from(id))
     }
 
@@ -726,7 +794,7 @@ mod tests {
 
     /// A registry that places each of `shards` on `nodes`, as [`named`]
     /// does.
-    fn placed(
+    pub(super) fn placed(
         shards: &[Shard],
         nodes: &[u8],
         namespaces: &[(NamespaceName, Namespace)],
