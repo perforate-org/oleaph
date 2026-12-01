@@ -18,7 +18,8 @@
 //! operator claims its crash fault tolerant namespaces, and a shard takes
 //! a namespace's word with a quorum of its committee and the consent of
 //! the namespace's operator. An operator says where its region meta
-//! listens, so that a client finds its namespaces' placement there.
+//! listens, so that a client finds its namespaces' placement there, and
+//! where each of its nodes listens, so that a committee can seat one.
 //! A client finds where a namespace lives from its name, key by key
 //! ([`Finding`]).
 //!
@@ -33,6 +34,7 @@ mod declaration;
 mod enrolment;
 mod finding;
 mod lapse;
+mod listening;
 mod mutation;
 mod namespace;
 mod region;
@@ -43,6 +45,7 @@ pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
+pub use self::listening::{Listening, ListeningCertificate};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};

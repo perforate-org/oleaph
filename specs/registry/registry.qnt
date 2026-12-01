@@ -38,8 +38,10 @@
 /// - An operator says where its region meta listens (`Locate`), alone,
 ///   since it alone bears the risk of a wrong word; each word has a
 ///   greater serial than the one before it, so that none is played again.
-///   Where the members listen is left out: the serial is what the checks
-///   read.
+///   An operator says where each of its nodes listens (`Listen`) by the
+///   same rule, so that a committee that seats a node in a member's place
+///   can name it. Where they listen is left out: the serial is what the
+///   checks read.
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -52,8 +54,9 @@
 /// namespaces say: an admitted operator claims each of its own
 /// (`Mutation::Claim`), here before anything else. A namespace's name is
 /// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
-/// out. A `Mix` is `Mutation::Leave`, and a `Locate` is
-/// `Mutation::Locate`, kept under `registry/region/`. `Datacenter` and
+/// out. A `Mix` is `Mutation::Leave`, a `Locate` is
+/// `Mutation::Locate`, kept under `registry/region/`, and a `Listen` is
+/// `Mutation::Listen`, kept under `registry/listen/`. `Datacenter` and
 /// `Cores` are what operators declare of their nodes (`Declaration`), and
 /// a `Require` is `Mutation::Require`, kept under `registry/requirements`
 /// and checked by `Requirements::met`.
@@ -108,12 +111,15 @@ module registry {
   /// hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
   /// namespace; `Locate` is an operator's `serial`th word on where its
-  /// region meta listens; `Require` sets what members must meet.
+  /// region meta listens; `Listen` is the `serial`th word of a node's
+  /// operator on where the node listens; `Require` sets what members
+  /// must meet.
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
     | Locate({ operator: str, serial: int })
+    | Listen({ node: str, serial: int })
     | Require(Requirements)
 
   /// What a version of the registry says.
@@ -127,6 +133,9 @@ module registry {
     names: Set[str],
     // Each operator's last word on its region meta, 0 before the first.
     regions: str -> int,
+    // Each node's operator's last word on where it listens, 0 before the
+    // first.
+    listens: str -> int,
     // What members must meet.
     requirements: Requirements,
   }
@@ -206,6 +215,9 @@ module registry {
     | Locate(l) =>
       l.serial > r.regions.get(l.operator)
         and signers.contains(l.operator)
+    | Listen(l) =>
+      l.serial > r.listens.get(l.node)
+        and signers.contains(Owner.get(l.node))
     | Require(q) =>
       q.serial > r.requirements.serial
         and quorumOf(r.committees.get(0), signers)
@@ -226,6 +238,7 @@ module registry {
     | Mix(x) =>
       { ...r, mixed: r.mixed.setBy(x.shard, ns => ns.union(Set(x.namespace))) }
     | Locate(l) => { ...r, regions: r.regions.set(l.operator, l.serial) }
+    | Listen(l) => { ...r, listens: r.listens.set(l.node, l.serial) }
     | Require(q) => { ...r, requirements: q }
   }
 
@@ -236,6 +249,7 @@ module registry {
     | Mix(x) => (x.shard, r.committees.get(x.shard))
     // s0 records it on the operator's word alone.
     | Locate(_) => (0, Set())
+    | Listen(_) => (0, Set())
     | Require(_) => (0, r.committees.get(0))
   }
 
@@ -253,6 +267,7 @@ module registry {
     mixed: Map(0 -> Set()),
     names: Namespaces.keys(),
     regions: Operators.mapBy(_ => 0),
+    listens: Nodes.mapBy(_ => 0),
     requirements: { serial: 0, least: 0, share: Any },
   }
 
@@ -267,6 +282,7 @@ module registry {
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
       .union(tuples(Operators, Serials).map(t => Locate({ operator: t._1, serial: t._2 })))
+      .union(tuples(Nodes, Serials).map(t => Listen({ node: t._1, serial: t._2 })))
       .union(tuples(Serials, Leasts, Shares).map(t => Require({ serial: t._1, least: t._2, share: t._3 })))
 
   // ------------------------------------------------------------------
@@ -352,6 +368,7 @@ module registry {
     | Charter(_) => false
     | Mix(_) => false
     | Locate(_) => false
+    | Listen(_) => false
     | Require(_) => false
   }
 
@@ -361,6 +378,7 @@ module registry {
     | Change(_) => Set()
     | Mix(_) => Set()
     | Locate(_) => Set()
+    | Listen(_) => Set()
     | Require(_) => Set()
   }
 
@@ -378,6 +396,7 @@ module registry {
     | Change(_) => true
     | Mix(_) => true
     | Locate(_) => true
+    | Listen(_) => true
     | Require(_) => true
   })
 
@@ -387,6 +406,18 @@ module registry {
     | Charter(_) => Set()
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Listen(_) => Set()
+    | Require(_) => Set()
+  }
+
+  /// The serial of `node`'s operator's word on where it listens that `m`
+  /// is, or none.
+  pure def listenOf(m: Mutation, node: str): Set[int] = match m {
+    | Listen(l) => if (l.node == node) Set(l.serial) else Set()
+    | Charter(_) => Set()
+    | Change(_) => Set()
+    | Mix(_) => Set()
+    | Locate(_) => Set()
     | Require(_) => Set()
   }
 
@@ -397,6 +428,7 @@ module registry {
     | Change(_) => Set()
     | Mix(_) => Set()
     | Locate(_) => Set()
+    | Listen(_) => Set()
   }
 
   /// No word of an operator's, and no set of requirements, is played
@@ -405,6 +437,8 @@ module registry {
   val advancing: bool = log.keys().forall(i => match log.get(i).mutation {
     | Locate(l) =>
       log.keys().forall(j => j < i implies serialOf(log.get(j).mutation, l.operator).forall(n => n < l.serial))
+    | Listen(l) =>
+      log.keys().forall(j => j < i implies listenOf(log.get(j).mutation, l.node).forall(n => n < l.serial))
     | Require(q) =>
       log.keys().forall(j => j < i implies setOf(log.get(j).mutation).forall(n => n < q.serial))
     | Charter(_) => true
@@ -418,6 +452,7 @@ module registry {
     | Change(c) => Set(c.members)
     | Mix(_) => Set()
     | Locate(_) => Set()
+    | Listen(_) => Set()
     | Require(_) => Set()
   }
 
@@ -449,6 +484,7 @@ module registry {
       | Change(_) => byCommittee
       | Require(_) => byCommittee
       | Locate(l) => faulty(l.operator) or consented.contains((l.operator, r.mutation))
+      | Listen(l) => faulty(Owner.get(l.node)) or consented.contains((Owner.get(l.node), r.mutation))
     })
 
   /// A shard believes the registry as it stood at a version s0 reached.
@@ -593,6 +629,36 @@ module n4f1 {
     init
       .then(consent(Set("a1", "b1", "c1"), first))
       .then(record(first, Set("a1", "b1", "c1", "d1", "d")))
+      .fail()
+
+  /// An operator says where its node listens on its own word, and then
+  /// says it anew.
+  run listenTest =
+    val first = Listen({ node: "a2", serial: 1 })
+    val second = Listen({ node: "a2", serial: 2 })
+    init
+      .then(consent(Set("a"), first))
+      .then(record(first, Set("a")))
+      .then(consent(Set("a"), second))
+      .then(record(second, Set("a")))
+      .then(all { assert(now.listens.get("a2") == 2), assert(safety), follow(1, 2) })
+
+  /// No word on where a node listens is played again.
+  run replayedListenTest =
+    val first = Listen({ node: "a2", serial: 1 })
+    init
+      .then(consent(Set("a"), first))
+      .then(record(first, Set("a")))
+      .then(record(first, Set("a")))
+      .fail()
+
+  /// Nor does anyone but the node's operator say it, not even another
+  /// operator or s0's committee.
+  run listenNeedsOwnerTest =
+    val first = Listen({ node: "a2", serial: 1 })
+    init
+      .then(consent(Set("a1", "b1", "c1", "b", "c"), first))
+      .then(record(first, Set("a1", "b1", "c1", "d1", "b", "c", "d")))
       .fail()
 
   /// No epoch is skipped.
