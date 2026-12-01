@@ -137,6 +137,9 @@ pub enum Command {
     Remove(NodeId),
     /// Shows the epoch and committee of each BFT shard.
     Committees,
+    /// Shows, for each member of each BFT shard, how many of its own last
+    /// turns to lead it missed, of how many it had.
+    Turns,
     /// Endorses the committee change a proposal file names.
     Endorse(PathBuf),
     /// Submits the committee change a proposal file names, with its
@@ -184,7 +187,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | status | members | add <id> <addr> <key> | promote <id> \
-                    | remove <id> | committees | endorse <proposal> | change <proposal> \
+                    | remove <id> | committees | turns | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
@@ -215,6 +218,7 @@ impl Command {
             ["promote", id] => Self::Promote(node_id(id)?),
             ["remove", id] => Self::Remove(node_id(id)?),
             ["committees"] => Self::Committees,
+            ["turns"] => Self::Turns,
             ["endorse", file] => Self::Endorse(PathBuf::from(file)),
             ["change", file] => Self::Change(PathBuf::from(file)),
             ["terms"] => Self::Terms,
@@ -297,6 +301,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             })
             .collect::<Vec<_>>()
             .join("\n"),
+        Command::Turns => turns(committees),
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
         Command::Terms => committees
@@ -501,6 +506,25 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
         Ok(Err(refusal)) => format!("error: {refusal}"),
         Err(error) => format!("error: {error}"),
     }
+}
+
+/// For each member of each of `committees`, how many of its own last
+/// turns it missed, of how many it had, such as `s40 1 missed 0 of 12`.
+fn turns(committees: &Committees) -> String {
+    committees
+        .iter()
+        .flat_map(|(shard, replica)| {
+            replica.tracks().into_iter().map(move |(member, track)| {
+                format!(
+                    "{shard} {} missed {} of {}",
+                    member.get(),
+                    track.missed(),
+                    track.turns()
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Each of `peers` as its node and where it listens, such as
@@ -839,6 +863,7 @@ mod tests {
                 "mix default payments",
                 Some(Command::Mix(NamespaceName::default_name(), payments)),
             ),
+            ("turns", Some(Command::Turns)),
             ("mix default", None),
             ("mix default Payments", None),
             (

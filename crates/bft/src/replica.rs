@@ -34,7 +34,7 @@ use crate::checkpoint::{
 };
 use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
 use crate::core::{Act, Record, Timer, To};
-use crate::core::{Core, Event, Following, Schedule};
+use crate::core::{Core, Event, Following, Schedule, Track};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
@@ -656,6 +656,14 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn vouchers(&self) -> Vouchers {
         self.inner.lock().core.vouchers()
+    }
+
+    /// Each member's own last turns in the epoch it decides in, by
+    /// member: how many it had and how many it missed, as the decided
+    /// blocks record them.
+    #[must_use]
+    pub fn tracks(&self) -> BTreeMap<NodeId, Track> {
+        self.inner.lock().core.tracks()
     }
 
     /// How each epoch after `epoch` succeeded the one before, as far as
