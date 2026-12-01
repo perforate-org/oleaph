@@ -386,15 +386,9 @@ impl Core {
             return Ok(None);
         };
         // Every one checked before any is taken on.
-        let mut committee = self.config.committee.clone();
-        let mut domain = self.config.domain;
-        let mut at = epoch;
-        for succession in &new {
-            succession.verify(&committee, domain, at)?;
-            committee = succession.change().committee().clone();
-            domain = succession.domain();
-            at = succession.epoch();
-        }
+        let today = Vouchers::new(self.config.committee.clone(), self.config.domain);
+        let (_, after) = Succession::chain(&today, epoch, new.iter().copied())?;
+        let (committee, domain) = (after.committee(), after.domain());
         for succession in before {
             self.begin((*succession).clone());
         }
@@ -402,7 +396,7 @@ impl Core {
         // Once the last committee certified a checkpoint of its own, the
         // state at the end may be gone: the replica takes the newer one.
         let newer = newest.filter(|certificate| {
-            certificate.verify(&committee, domain).is_ok() && certificate.supersedes(last.end())
+            certificate.verify(committee, domain).is_ok() && certificate.supersedes(last.end())
         });
         Ok(Some(newer.map_or_else(
             || Following::End(last.end().clone()),
@@ -494,6 +488,15 @@ impl Core {
     #[must_use]
     pub const fn committed(&self) -> BlockId {
         self.committed.0
+    }
+
+    /// How each epoch after `epoch` succeeded the one before, in order.
+    pub(crate) fn successions(&self, epoch: Epoch) -> Vec<Succession> {
+        self.eras
+            .iter()
+            .filter(|succession| succession.epoch() > epoch)
+            .cloned()
+            .collect()
     }
 
     /// The epoch it decides in.

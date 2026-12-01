@@ -19,9 +19,9 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Holder, Leave, LeaveCertificate,
-    Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Refusal,
-    Region, RegionCertificate, Registry, Side, Standing,
+    Charter, CharterCertificate, Claim, ClaimCertificate, Finding, Found, Holder, Leave,
+    LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
+    OperatorCertificate, Refusal, Region, RegionCertificate, Registry, Side, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -1033,6 +1033,118 @@ fn a_region_lists_one_to_sixteen_members_in_order() {
     ]
     .concat();
     assert_eq!(Mutation::decode(&swapped), Err(DecodeError::Invalid));
+}
+
+/// Where the namespace named `name` lives, as a client finds it in
+/// `kv`, key by key.
+fn found(kv: &KvState, name: &str) -> Result<Found, DecodeError> {
+    let name = name.parse().map_err(|_| DecodeError::Invalid)?;
+    let mut finding = Finding::new(name);
+    loop {
+        match finding.clone().read(kv.get(&finding.key()))? {
+            Step::Read(next) => finding = next,
+            Step::Found(found) => return Ok(found),
+            _ => return Err(DecodeError::Invalid),
+        }
+    }
+}
+
+#[test]
+fn a_client_finds_a_namespace_by_its_name() {
+    let mut meta = Meta::new();
+    let members = [11, 12, 13, 14];
+    let charter = Charter::new(ShardId::new(7), change(0, &members))
+        .unwrap()
+        .keeping(named(3, "ledger"));
+    let by_meta = signed(&[1, 2, 3], &charter.statement(self::meta().domain()));
+    let own = signed(
+        &[11, 12, 13],
+        &charter.statement(charter.vouchers().domain()),
+    );
+    let chartered = Mutation::Charter(CharterCertificate::new(charter, by_meta, own));
+    assert_eq!(meta.make(&chartered), meta.applied(1));
+    let alice = operator(5);
+    assert_eq!(meta.make(&claiming(4, &alice, &alice)), meta.applied(2));
+    let alice_is = Principal::of(&alice.verifying_key());
+
+    assert_eq!(
+        found(meta.ledger.kv(), "ledger"),
+        Ok(Found::Shard {
+            namespace: NamespaceId::new(3),
+            shard: ShardId::new(7),
+            standing: meta.standing(7).unwrap(),
+        }),
+        "a BFT namespace, in its shard"
+    );
+    assert_eq!(
+        meta.standing(7).unwrap().peers(),
+        change(0, &members).peers(),
+        "where its members listen"
+    );
+    assert_eq!(
+        found(meta.ledger.kv(), "ns4"),
+        Ok(Found::Region {
+            namespace: NamespaceId::new(4),
+            operator: alice_is,
+            region: None,
+        }),
+        "a crash fault tolerant namespace whose operator has not said where"
+    );
+    assert_eq!(
+        meta.make(&locating(&alice, 1, &[41], &alice)),
+        meta.applied(3)
+    );
+    assert_eq!(
+        found(meta.ledger.kv(), "ns4"),
+        Ok(Found::Region {
+            namespace: NamespaceId::new(4),
+            operator: alice_is,
+            region: Registry::region(meta.ledger.kv(), alice_is).unwrap(),
+        }),
+        "and once it has"
+    );
+    assert_eq!(
+        found(meta.ledger.kv(), "nowhere"),
+        Ok(Found::Unnamed),
+        "no such name"
+    );
+}
+
+#[test]
+fn a_finding_reads_only_what_the_registry_holds() {
+    let finding = Finding::new("ledger".parse().unwrap());
+    let Ok(Step::Read(holder)) = finding.clone().read(Some(&3_u32.to_le_bytes())) else {
+        panic!("the holder next")
+    };
+    assert_ne!(holder.key(), finding.key(), "another key");
+    assert_eq!(
+        holder.clone().read(None),
+        Err(DecodeError::Invalid),
+        "a named namespace no one holds"
+    );
+    assert!(finding.read(Some(&[3])).is_err(), "an id cut short");
+    // The shard a holder names, which stands nowhere.
+    let mut shard = vec![1];
+    shard.extend_from_slice(&7_u64.to_le_bytes());
+    let Ok(Step::Read(standing)) = holder.clone().read(Some(&shard)) else {
+        panic!("the standing next")
+    };
+    assert_eq!(
+        standing.read(None),
+        Err(DecodeError::Invalid),
+        "no standing"
+    );
+    // An operator's region that does not read.
+    let mut runs = vec![0];
+    oleaph_codec::put_bytes(
+        &mut runs,
+        Principal::of(&operator(5).verifying_key()).as_bytes(),
+    )
+    .unwrap();
+    let Ok(Step::Read(region)) = holder.read(Some(&runs)) else {
+        panic!("the region next")
+    };
+    assert!(region.read(Some(&[1])).is_err(), "not a region");
 }
 
 #[test]

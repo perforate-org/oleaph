@@ -658,6 +658,14 @@ impl<H: Host> Replica<H> {
         self.inner.lock().core.vouchers()
     }
 
+    /// How each epoch after `epoch` succeeded the one before, as far as
+    /// the replica knows: for a client that believes the committee of
+    /// `epoch` to learn who decides now.
+    #[must_use]
+    pub fn successions(&self, epoch: Epoch) -> Vec<Succession> {
+        self.inner.lock().core.successions(epoch)
+    }
+
     /// A proof of `claim` and the committee's certificate of the state it
     /// shows, if more than `f` members attested the state the replica is
     /// at.

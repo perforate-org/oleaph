@@ -68,7 +68,7 @@ fn record_key(version: u64) -> Vec<u8> {
 }
 
 /// The key of the standing of `shard`.
-fn shard_key(shard: ShardId) -> Vec<u8> {
+pub(super) fn shard_key(shard: ShardId) -> Vec<u8> {
     [SHARDS, &shard.get().to_be_bytes()].concat()
 }
 
@@ -78,7 +78,7 @@ fn operator_key(operator: Principal) -> Vec<u8> {
 }
 
 /// The key of `operator`'s region meta.
-fn region_key(operator: Principal) -> Vec<u8> {
+pub(super) fn region_key(operator: Principal) -> Vec<u8> {
     [REGIONS, operator.as_bytes()].concat()
 }
 
@@ -88,12 +88,12 @@ fn node_key(node: NodeId) -> Vec<u8> {
 }
 
 /// The key of the namespace named `name`.
-fn name_key(name: &NamespaceName) -> Vec<u8> {
+pub(super) fn name_key(name: &NamespaceName) -> Vec<u8> {
     [NAMES, name.as_str().as_bytes()].concat()
 }
 
 /// The key of who holds `namespace`.
-fn namespace_key(namespace: NamespaceId) -> Vec<u8> {
+pub(super) fn namespace_key(namespace: NamespaceId) -> Vec<u8> {
     [NAMESPACES, &namespace.get().to_be_bytes()].concat()
 }
 
@@ -174,7 +174,7 @@ impl Standing {
 
     /// Reads what [`Standing::to_bytes`] wrote: a peer for each member
     /// of the committee.
-    fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
+    pub(super) fn from_bytes(bytes: &[u8]) -> Result<Self, DecodeError> {
         whole(bytes, |reader| {
             let epoch = Epoch::new(reader.read()?);
             let vouchers = Vouchers::decode(reader)?;
@@ -431,7 +431,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn named(kv: &KvState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
         kv.get(&name_key(name))
-            .map(|bytes| whole(bytes, |reader| Ok(NamespaceId::new(reader.read()?))))
+            .map(|bytes| whole(bytes, read_id))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -695,7 +695,7 @@ fn under(prefix: &[u8]) -> Option<Span> {
 }
 
 /// What `decode` reads of all of `bytes`.
-fn whole<T>(
+pub(super) fn whole<T>(
     bytes: &[u8],
     decode: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
 ) -> Result<T, DecodeError> {
@@ -703,6 +703,11 @@ fn whole<T>(
     let value = decode(&mut reader)?;
     reader.finish()?;
     Ok(value)
+}
+
+/// Reads a namespace's id, as a name's key holds it.
+pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<NamespaceId, DecodeError> {
+    Ok(NamespaceId::new(reader.read()?))
 }
 
 /// Checks that `committee` seats only nodes recorded under the keys

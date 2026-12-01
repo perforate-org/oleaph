@@ -17,6 +17,8 @@
 //! a namespace's word with a quorum of its committee and the consent of
 //! the namespace's operator. An operator says where its region meta
 //! listens, so that a client finds its namespaces' placement there.
+//! A client finds where a namespace lives from its name, key by key
+//! ([`Finding`]).
 //!
 //! Every replica of the meta shard checks each mutation alike, against
 //! the registry as it stands, and records it one version further; the
@@ -26,12 +28,14 @@
 //! `bft` feature: a Raft-only build does not depend on the BFT crate.
 
 mod enrolment;
+mod finding;
 mod mutation;
 mod namespace;
 mod region;
 mod registry;
 
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
+pub use self::finding::{Finding, Found, Step};
 pub use self::mutation::{Charter, CharterCertificate, Mutation};
 pub use self::namespace::{Claim, ClaimCertificate, Holder, Leave, LeaveCertificate, Named};
 pub use self::region::{MAX_ENTRIES, Region, RegionCertificate};

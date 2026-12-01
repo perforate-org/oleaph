@@ -20,7 +20,7 @@ use tempfile::TempDir;
 use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
 use super::{Certified, Claim, Host, Journal, Ledger, Listed, Replica, Settled, Unlisted};
 use crate::block::Order;
-use crate::checkpoint::{Height, Interval};
+use crate::checkpoint::{Height, Interval, Succession};
 use crate::committee::Vouchers;
 use crate::core::{Config, Core};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
@@ -682,6 +682,20 @@ fn a_committee_hands_the_shard_on_to_the_next() {
         let members = cluster.replica(node).members();
         assert!(!members.votes(NodeId::new(4)), "{node} decides without 4");
     }
+    // A client that believes the charter's committee learns who decides
+    // now from any member.
+    let successions = cluster.replica(2).successions(Epoch::FIRST);
+    assert_eq!(
+        Succession::chain(&vouchers(), Epoch::FIRST, &successions)
+            .unwrap()
+            .0,
+        Epoch::new(1),
+        "how the epoch succeeded"
+    );
+    assert!(
+        cluster.replica(2).successions(Epoch::new(1)).is_empty(),
+        "nothing after the epoch it is in"
+    );
     // A member restarted with the charter goes on in the epoch it
     // reached.
     let node = NodeId::new(1);

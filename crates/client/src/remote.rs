@@ -59,6 +59,7 @@ const VOUCHERS: u8 = 8;
 const TXN: u8 = 9;
 const GROUNDED: u8 = 10;
 const LIST: u8 = 11;
+const SUCCEED: u8 = 12;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -76,10 +77,16 @@ const CERTIFIED: u8 = 13;
 const UNCERTIFIED: u8 = 14;
 const VOUCHED: u8 = 15;
 const LISTED: u8 = 16;
+const SUCCEEDED: u8 = 17;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
 const MAX_SPANS: usize = 16;
+
+/// The most successions one [`Reply::Successions`] holds: a client that
+/// gets as many asks again, from the last.
+#[cfg(feature = "bft")]
+pub(crate) const MAX_SUCCESSIONS: usize = 64;
 
 const SETTLED_APPLIED: u8 = 0;
 const SETTLED_MISROUTED: u8 = 1;
@@ -157,6 +164,11 @@ pub enum Call {
     /// gives the shards that follow it: a [`Reply::Listed`]. At most 16
     /// spans.
     Listed(Vec<Span>),
+    /// How each epoch after the one named succeeded the one before, as a
+    /// member of a Byzantine fault tolerant shard knows: a
+    /// [`Reply::Successions`]. A client that believes the committee of
+    /// that epoch checks each against the one before.
+    Successions(u64),
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -235,6 +247,9 @@ pub enum Reply {
     Vouchers(Vec<u8>),
     /// The answer to [`Call::Listed`]: the proofs, as a listing's bytes.
     Listed(Vec<u8>),
+    /// The answer to [`Call::Successions`]: their count, `u32`, then each
+    /// succession's bytes.
+    Successions(Vec<u8>),
 }
 
 impl Request {
@@ -323,6 +338,10 @@ impl Call {
                 put_count(out, spans.len())?;
                 spans.iter().try_for_each(|span| span.encode(out))?;
             }
+            Self::Successions(epoch) => {
+                out.push(SUCCEED);
+                out.extend_from_slice(&epoch.to_le_bytes());
+            }
         }
         Ok(())
     }
@@ -387,6 +406,7 @@ impl Call {
                 }
                 Ok(Self::Listed(spans))
             }
+            SUCCEED => Ok(Self::Successions(reader.read()?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -414,7 +434,8 @@ impl Reply {
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
-            | Self::Listed(_) => None,
+            | Self::Listed(_)
+            | Self::Successions(_) => None,
         }
     }
 
@@ -494,6 +515,10 @@ impl Reply {
                 out.push(LISTED);
                 put_bytes(&mut out, listed)?;
             }
+            Self::Successions(successions) => {
+                out.push(SUCCEEDED);
+                put_bytes(&mut out, successions)?;
+            }
         }
         Ok(out)
     }
@@ -540,6 +565,7 @@ impl Reply {
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
+            SUCCEEDED => Self::Successions(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -595,7 +621,7 @@ fn read_peers(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, Peer>, DecodeE
     Ok(peers)
 }
 
-fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
+pub(crate) fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
     let count = u32::try_from(len).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
     Ok(())
@@ -672,7 +698,11 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Submit(_) | Call::Status { .. } => {
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
-        Call::Certified(_) | Call::Vouchers | Call::Txn(_) | Call::Listed(_) => {
+        Call::Certified(_)
+        | Call::Vouchers
+        | Call::Txn(_)
+        | Call::Listed(_)
+        | Call::Successions(_) => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
         }
     }
@@ -993,6 +1023,7 @@ mod tests {
             (any::<[u8; 32]>(), any::<u64>())
                 .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
             (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
+            any::<u64>().prop_map(Call::Successions),
         ]
     }
 
@@ -1022,6 +1053,7 @@ mod tests {
             Just(Reply::Uncertified),
             bytes().prop_map(Reply::Vouchers),
             bytes().prop_map(Reply::Listed),
+            bytes().prop_map(Reply::Successions),
         ]
     }
 
