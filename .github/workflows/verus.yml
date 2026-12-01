@@ -47,9 +47,10 @@ jobs:
           bin="$(dirname "$(find "$RUNNER_TEMP/verus" -name cargo-verus -type f | head -n 1)")"
           test -x "$bin/verus" && test -x "$bin/cargo-verus" && test -x "$bin/z3"
           echo "$bin" >> "$GITHUB_PATH"
-          # The Rust toolchain this release of Verus is built against.
+          # The Rust toolchain this release of Verus is built against, which
+          # `verus` itself refuses to run without: the release names it.
           rustup toolchain install --profile minimal \
-            "$("$bin/verus" --version --output-json | jq -er .verus.toolchain)"
+            "$(jq -er .verus.toolchain "$bin/version.json")"
       - uses: Swatinem/rust-cache@v2
         with:
           key: verus
