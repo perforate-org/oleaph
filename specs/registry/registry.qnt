@@ -49,6 +49,12 @@
 ///   past every id the registry records, decided by the same committee
 ///   from epoch 0 and taking the word of the same namespaces. Keys are
 ///   small numbers here; the spans of a namespace tile it (`tiled`).
+///   The registry keeps each split by the shard and the epoch of the
+///   span it split (`registry/split`), and a shard that follows it makes
+///   every split of its span it has not made yet, earliest first, even
+///   when it skips versions: its span is then the registry's
+///   (`inStep`). Each split hands its keys on to the new shard's
+///   replica, which starts from them (`Ledger::parted`).
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -160,7 +166,14 @@ module registry {
     spaces: int -> str,
     starts: int -> int,
     gens: int -> int,
+    // Each split, by the shard and the epoch of the span it split: its
+    // key and the new shard (`registry/split`).
+    splits: (int, int) -> (int, int),
   }
+
+  /// The span a shard's replica holds: its first key, its bound, and its
+  /// epoch (`ShardState`).
+  type Held = { start: int, end: int, gen: int }
 
   /// A recorded mutation: what it did, and the committee whose quorum
   /// it rested on.
@@ -180,8 +193,15 @@ module registry {
   /// registry there.
   var followed: int -> int
   var believed: int -> Registry
+  /// The span each shard's replica holds, once it has one.
+  var held: int -> Held
 
   pure val Shards: Set[int] = 1.to(MaxShards)
+  /// The shards that follow: those a charter names, and those splits
+  /// hand out.
+  pure val Followers: Set[int] = 1.to(MaxShards + 2)
+  /// The epochs a span may be split in: a bound for the model checker.
+  pure val Gens: List[int] = range(0, 2)
   /// The most mutations a run records: a bound for the model checker.
   pure val Bound: int = 8
   pure val Versions: Set[int] = 0.to(Bound)
@@ -291,6 +311,7 @@ module registry {
         spaces: r.spaces.put(right, r.spaces.get(d.shard)),
         starts: r.starts.put(right, d.at),
         gens: r.gens.set(d.shard, d.gen + 1).put(right, d.gen + 1),
+        splits: r.splits.put((d.shard, d.gen), (d.at, right)),
       }
   }
 
@@ -325,6 +346,7 @@ module registry {
     spaces: Map(),
     starts: Map(),
     gens: Map(),
+    splits: Map(),
   }
 
   /// The names a charter may give its namespace: a new one, and one a
@@ -350,8 +372,9 @@ module registry {
     log' = Map(),
     history' = Map(0 -> Genesis),
     consented' = Set(),
-    followed' = Shards.mapBy(_ => 0),
-    believed' = Shards.mapBy(_ => Genesis),
+    followed' = Followers.mapBy(_ => 0),
+    believed' = Followers.mapBy(_ => Genesis),
+    held' = Map(),
   }
 
   /// The correct principals `ps` consent to `m`.
@@ -359,6 +382,7 @@ module registry {
     ps.forall(p => not(faulty(p))),
     consented' = consented.union(ps.map(p => (p, m))),
     log' = log, history' = history, followed' = followed, believed' = believed,
+    held' = held,
   }
 
   /// Someone submits `m` signed by `signers`, and s0 records it if its
@@ -374,6 +398,7 @@ module registry {
       history' = history.put(version + 1, apply(now, m)),
     },
     consented' = consented, followed' = followed, believed' = believed,
+    held' = held,
   }
 
   /// Shard `s` follows version `v`, which an s0 certificate proves: in
@@ -382,13 +407,39 @@ module registry {
   /// only of a version later than the one its terms hold. Its members
   /// fetch the proofs from s0's members now and then (`chores::follow`,
   /// `Call::Listed`), so the action may come at any step.
+  ///
+  /// A shard that keeps a namespace has a replica once chartered, holding
+  /// the whole namespace, or once the shard it split from made the split
+  /// (`Ledger::parted`); until then, nothing follows for it. As it
+  /// follows, it makes each split the registry records of its span from
+  /// the epoch it holds on (`Ledger::list`), and the new shard's replica
+  /// starts from what each hands on.
   action follow(s: int, v: int): bool = all {
     v <= version,
     v > followed.get(s),
+    val r = history.get(v)
+    val kept = r.spaces.keys().contains(s)
+    val whole = { start: 0, end: End, gen: 0 }
+    all {
+      not(kept) or held.keys().contains(s) or r.starts.get(s) == 0,
+      held' = if (kept) parted(r, s, if (held.keys().contains(s)) held else held.put(s, whole)) else held,
+    },
     followed' = followed.set(s, v),
     believed' = believed.set(s, history.get(v)),
     log' = log, history' = history, consented' = consented,
   }
+
+  /// What the replicas hold once shard `s`'s makes each split `r` records
+  /// of its span, earliest first, from the epoch it holds: its span ends
+  /// at the split, and the new shard's replica holds the rest.
+  pure def parted(r: Registry, s: int, spans: int -> Held): int -> Held =
+    Gens.foldl(spans, (acc, g) =>
+      val mine = acc.get(s)
+      if (mine.gen == g and r.splits.keys().contains((s, g)))
+        val split = r.splits.get((s, g))
+        acc.set(s, { ...mine, end: split._1, gen: g + 1 })
+          .put(split._2, { start: split._1, end: mine.end, gen: g + 1 })
+      else acc)
 
   pure val Correct: Set[str] = Principals.filter(p => not(faulty(p)))
 
@@ -403,7 +454,7 @@ module registry {
     // every size would cost the simulation most of its speed.
     val signers = Principals.filter(p => faulty(p) or consented.contains((p, m)))
     record(m, signers),
-    nondet s = Shards.oneOf()
+    nondet s = Followers.oneOf()
     nondet v = Versions.oneOf()
     follow(s, v),
   }
@@ -565,11 +616,19 @@ module registry {
   })
 
   /// A shard believes the registry as it stood at a version s0 reached.
-  val followers: bool = Shards.forall(s =>
+  val followers: bool = Followers.forall(s =>
     followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
+
+  /// A replica that followed holds the span the registry records of its
+  /// shard at the version it follows, whatever versions it skipped.
+  val inStep: bool = held.keys().forall(s =>
+    val r = believed.get(s)
+    (followed.get(s) > 0 and r.spaces.keys().contains(s)) implies
+      held.get(s) == { start: r.starts.get(s), end: endOf(r, s), gen: r.gens.get(s) })
 
   val safety: bool =
     versioned and freshIds and advancing and chained and required and consentedTo and followers and tiled
+      and inStep
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -755,6 +814,29 @@ module n4f1 {
         assert(safety),
         follow(1, 2),
       })
+
+  /// A shard that skips the versions of two splits makes both as it
+  /// follows, earliest first, and each new shard's replica starts from
+  /// the keys its split handed on.
+  run followSplitsTest =
+    val first = Split({ shard: 1, gen: 0, at: 2 })
+    val second = Split({ shard: 1, gen: 1, at: 1 })
+    val committee = Set("a1", "b1", "c1")
+    charterTest
+      .then(consent(committee, first))
+      .then(record(first, committee))
+      .then(consent(committee, second))
+      .then(record(second, committee))
+      .then(follow(1, 3))
+      .then(all {
+        assert(held.get(1) == { start: 0, end: 1, gen: 2 }),
+        assert(held.get(2) == { start: 2, end: End, gen: 1 }),
+        assert(held.get(3) == { start: 1, end: 2, gen: 2 }),
+        assert(safety),
+        follow(3, 3),
+      })
+      .then(all { assert(safety), follow(2, 3) })
+      .then(all { assert(safety), consent(committee, first) })
 
   /// The faulty operator's node alone does not split it.
   run forgedSplitTest =

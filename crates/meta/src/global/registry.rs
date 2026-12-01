@@ -38,7 +38,7 @@ use oleaph_bft::{
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Principal, VerifyingKey};
-use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::division::DivisionCertificate;
@@ -75,6 +75,9 @@ const LISTENINGS: &[u8] = b"registry/listen/";
 const REQUIREMENTS: &[u8] = b"registry/requirements";
 /// Where the span of each shard that keeps a namespace is kept.
 const SPANS: &[u8] = b"registry/span/";
+/// Where each split of each shard is kept, by the epoch of the span it
+/// split.
+const SPLITS: &[u8] = b"registry/split/";
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -89,6 +92,16 @@ pub(super) fn shard_key(shard: ShardId) -> Vec<u8> {
 /// The key of `shard`'s span.
 fn span_key(shard: ShardId) -> Vec<u8> {
     [SPANS, &shard.get().to_be_bytes()].concat()
+}
+
+/// The prefix of `shard`'s splits.
+fn splits_key(shard: ShardId) -> Vec<u8> {
+    [SPLITS, &shard.get().to_be_bytes()].concat()
+}
+
+/// The key of `shard`'s split of its span in `epoch`.
+fn split_key(shard: ShardId, epoch: oleaph_shard::Epoch) -> Vec<u8> {
+    [splits_key(shard).as_slice(), &epoch.get().to_be_bytes()].concat()
 }
 
 /// The key of `operator`'s key.
@@ -518,7 +531,7 @@ impl Registry {
                 let batch = match certificate.charter().holding() {
                     Some((namespace, holder)) => Self::hold(kv, namespace, holder)?.put(
                         span_key(shard),
-                        spanned(&Shard::whole(namespace.id(), shard)),
+                        encoded(|out| Shard::whole(namespace.id(), shard).encode(out)),
                     ),
                     None => WriteBatch::new(),
                 };
@@ -594,10 +607,15 @@ impl Registry {
             Vouchers::first(right, &first),
             first.peers().clone(),
         );
+        let split = Split::new(halves.right().span().start(), right, kept.epoch());
         let batch = Self::leaves(kv, shard)?.into_iter().fold(
             WriteBatch::new()
-                .put(span_key(shard), spanned(halves.left()))
-                .put(span_key(right), spanned(halves.right()))
+                .put(
+                    split_key(shard, kept.epoch()),
+                    encoded(|out| split.encode(out)),
+                )
+                .put(span_key(shard), encoded(|out| halves.left().encode(out)))
+                .put(span_key(right), encoded(|out| halves.right().encode(out)))
                 .put(shard_key(right), standing.to_bytes()),
             |batch, namespace| batch.put(leave_key(right, namespace), Vec::new()),
         );
@@ -904,13 +922,13 @@ impl Registry {
     }
 }
 
-/// The bytes the registry keeps of `shard`'s span, as [`Shard::encode`]
-/// writes them.
-fn spanned(shard: &Shard) -> Vec<u8> {
+/// What `encode` writes to a vector: a shard or a split, as the registry
+/// keeps it.
+fn encoded(encode: impl FnOnce(&mut Vec<u8>) -> std::io::Result<()>) -> Vec<u8> {
     let mut bytes = Vec::new();
     // Writing to a vector does not fail, and a key the registry splits at
     // is shorter than a `u32` counts.
-    let _written = shard.encode(&mut bytes);
+    let _written = encode(&mut bytes);
     bytes
 }
 
@@ -1016,7 +1034,8 @@ fn endorsed(
 }
 
 /// How a shard follows the registry: by the proofs of its version, every
-/// shard's standing and the shard's own leaves.
+/// shard's standing, and the shard's own leaves and splits, which it
+/// makes as it follows.
 ///
 /// The meta shard's own committee is listed once anything is recorded;
 /// until then, a follower goes on believing the first, which it believed
@@ -1038,10 +1057,15 @@ impl Directory for Listings {
         // The version is one key, which no other key starts with but a
         // longer one, which the registry never writes.
         let version = Span::new(VERSION, End::Before([VERSION, &[0]].concat()));
-        [version, under(SHARDS), under(&leaves_key(here))]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            version,
+            under(SHARDS),
+            under(&leaves_key(here)),
+            under(&splits_key(here)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
@@ -1049,12 +1073,15 @@ impl Directory for Listings {
         let mut version = 0;
         let mut shards = BTreeMap::new();
         let mut mixed = BTreeSet::new();
+        let mut splits = Vec::new();
         for (key, bytes) in entries {
             if key.as_slice() == VERSION {
                 version = version_of(bytes).map_err(Disallowed::new)?;
             } else if key.starts_with(SHARDS) {
                 let (shard, standing) = shard_of(key, bytes).map_err(Disallowed::new)?;
                 drop(shards.insert(shard, standing.vouchers().clone()));
+            } else if key.starts_with(SPLITS) {
+                splits.push(whole(bytes, Split::decode).map_err(Disallowed::new)?);
             } else {
                 let _new = mixed.insert(left_of(&leaves, key).map_err(Disallowed::new)?);
             }
@@ -1064,7 +1091,10 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
-        Ok(Listing::new(version, peers, mixed))
+        // The splits' keys run in the order of their epochs.
+        Ok(splits
+            .into_iter()
+            .fold(Listing::new(version, peers, mixed), Listing::splitting))
     }
 }
 

@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::io;
+use std::mem;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
-use oleaph_shard::{Applied, Shard, ShardState};
+use oleaph_shard::{Applied, Shard, ShardState, Split, Unsplit};
 use oleaph_storage::{Command, KvState, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
@@ -146,6 +147,9 @@ pub struct Ledger {
     terms: Terms,
     commands: Commands,
     directing: Directing,
+    /// The keys each split handed on to a new shard, earliest first,
+    /// since the replica last took them.
+    parted: Vec<ShardState>,
 }
 
 impl Ledger {
@@ -165,6 +169,7 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
+            parted: Vec::new(),
         }
     }
 
@@ -426,10 +431,26 @@ impl Ledger {
     }
 
     /// Takes what `listed` proves the registry the terms follow lists for
-    /// the shard, and returns the registry's version.
+    /// the shard, splitting the shard as it records, and returns the
+    /// registry's version.
     fn list(&mut self, listed: &Listed) -> Result<u64, Unlisted> {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
-        listing::take(&mut self.terms, self.state.shard().id(), listed, directory)
+        let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
+        let Self {
+            state,
+            tree,
+            terms,
+            parted,
+            ..
+        } = self;
+        listing.follow(terms, |split| part(state, tree, parted, split))
+    }
+
+    /// The keys each split handed on to a new shard, as of that split,
+    /// earliest first, once: a later call returns none until the shard
+    /// splits again.
+    pub fn parted(&mut self) -> Vec<ShardState> {
+        mem::take(&mut self.parted)
     }
 
     /// What becomes of `command`, in a block made at `time` by the
@@ -541,6 +562,28 @@ impl Ledger {
     #[must_use]
     pub const fn kv(&self) -> &KvState {
         self.state.kv()
+    }
+}
+
+/// Splits `state` as `split` says, if its span is in the split's epoch,
+/// with `tree` kept to match, and keeps the keys it hands on in `parted`;
+/// a split made already, or not of this shard, changes nothing.
+fn part(
+    state: &mut ShardState,
+    tree: &mut StateTree,
+    parted: &mut Vec<ShardState>,
+    split: &Split,
+) -> Result<(), Unlisted> {
+    match state.split(split) {
+        Ok((_halves, right)) => {
+            for (key, _) in right.kv().all_versions() {
+                tree.key(state.kv(), key);
+            }
+            parted.push(right);
+            Ok(())
+        }
+        Err(Unsplit::Locked) => Err(Unlisted::Locked),
+        Err(Unsplit::Misfit(_) | _) => Ok(()),
     }
 }
 
