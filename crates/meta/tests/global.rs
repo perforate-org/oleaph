@@ -11,14 +11,13 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Attestation, Block, Certified, Change, ChangeCertificate, Committee, Directory as _,
-    Disallowed, Division, Domain, Endorsement, Epoch, Ingress, Justify, Ledger, Listed, Nonce,
-    Order, Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time,
-    Track, View, Vouchers,
+    Block, Change, ChangeCertificate, Committee, Disallowed, Division, Domain, Endorsement, Epoch,
+    Justify, Ledger, Listed, Rejection, Setting, Settled, Signatures, Terms, Time, Track, View,
+    Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Algorithm, Principal, SigningKey};
+use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{
     Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Finding, Found, Holder, Lapses, Leave, LeaveCertificate, Listening,
@@ -31,44 +30,10 @@ use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
-/// The key of `node`, seeded by its id.
-fn key(node: u64) -> SigningKey {
-    SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
-}
+use self::fixture::{change, committee, key, settle, signed};
 
-/// A committee of `members`.
-fn committee(members: &[u64]) -> Committee {
-    let keys = members
-        .iter()
-        .map(|node| (NodeId::new(*node), key(*node).verifying_key()))
-        .collect();
-    Committee::new(keys).unwrap()
-}
-
-/// `members` in `epoch`, each on its own port of the loopback address.
-fn change(epoch: u64, members: &[u64]) -> Change {
-    let peers: BTreeMap<_, _> = members
-        .iter()
-        .map(|node| {
-            let port = u16::try_from(*node).unwrap().checked_add(7000).unwrap();
-            let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            (
-                NodeId::new(*node),
-                Peer::new(addr, key(*node).verifying_key()),
-            )
-        })
-        .collect();
-    Change::new(Epoch::new(epoch), committee(members), peers).unwrap()
-}
-
-/// The signatures of `signers` on `statement`.
-fn signed(signers: &[u64], statement: &[u8]) -> Signatures {
-    Signatures::new(
-        signers
-            .iter()
-            .map(|node| (NodeId::new(*node), key(*node).sign(statement))),
-    )
-}
+#[path = "global/fixture.rs"]
+mod fixture;
 
 /// The meta shard, which holds every key.
 const fn meta_shard() -> Shard {
@@ -164,21 +129,7 @@ impl Meta {
     /// How `command`, signed by a client, settles in a block of its own.
     fn submit(&mut self, command: Vec<u8>) -> Settled {
         self.view = self.view.checked_add(1).unwrap();
-        let client = key(99);
-        let nonce = Nonce::new(self.view.to_le_bytes().repeat(2).try_into().unwrap());
-        let sender = Principal::of(&client.verifying_key());
-        let ingress = Ingress::new(Time::new(5), nonce, sender, command);
-        let shard = meta_shard();
-        let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
-        let block = Block::new(
-            View::new(self.view),
-            Justify::Genesis,
-            Time::ZERO,
-            vec![order],
-        );
-        let mut settled = self.ledger.apply(&block, &meta());
-        assert_eq!(settled.len(), 1, "one command");
-        settled.pop().unwrap()
+        settle(&mut self.ledger, self.view, command, &meta())
     }
 
     /// How `mutation` settles.
@@ -1878,24 +1829,12 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
 /// Proofs of what the registry in `meta` lists for shard `here`, which
 /// nodes 1 and 2 attest in the meta shard's domain.
 fn listed(meta: &Meta, here: u64) -> Listed {
-    let ledger = &meta.ledger;
-    let attested = (ledger.height(), ledger.attested());
-    let attestations = [1, 2].map(|node| {
-        Attestation::sign(
-            &key(node),
-            self::meta().domain(),
-            NodeId::new(node),
-            attested,
-            Time::new(1),
-        )
-    });
-    let certificate = StateCertificate::of(attestations).unwrap();
-    let proofs = Listings::new()
-        .spans(ShardId::new(here))
-        .iter()
-        .map(|span| Certified::new(ledger.prove_keys(span), certificate.clone()))
-        .collect();
-    Listed::new(proofs).unwrap()
+    fixture::listed(
+        &meta.ledger,
+        ShardId::new(here),
+        &[1, 2],
+        self::meta().domain(),
+    )
 }
 
 #[test]
