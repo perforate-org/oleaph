@@ -34,7 +34,7 @@
 //!                          from this node's replica of the registry
 //! vouch <registration>     sign the registration the file names, as a member or an operator; prints the lines to add to it
 //! register <registration>  submit the registration to the registry, with the signatures the file holds
-//! registry <id>            every shard the registry that shard <id> keeps records, with its epoch and committee
+//! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
 //! collect                  forget the decisions on transactions across shards long past their deadline
 //! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
 //! quit
@@ -481,16 +481,15 @@ async fn registry(committees: &Committees, shard: ShardId) -> String {
         Ok(Ok(shards)) => shards
             .iter()
             .map(|(id, standing)| {
-                let vouchers = standing.vouchers();
-                let members: Vec<String> = vouchers
-                    .committee()
-                    .members()
-                    .map(|node| node.get().to_string())
+                let members: Vec<String> = standing
+                    .peers()
+                    .iter()
+                    .map(|(node, peer)| format!("{}@{}", node.get(), peer.addr()))
                     .collect();
                 format!(
                     "{id} {} domain {} members {}",
                     standing.epoch(),
-                    vouchers.domain(),
+                    standing.vouchers().domain(),
                     members.join(" ")
                 )
             })

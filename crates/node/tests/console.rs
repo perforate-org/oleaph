@@ -746,6 +746,37 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     );
 }
 
+/// Has the operator of the node `console` runs, keeping its keys in
+/// `dir`, say in the registry s90 where its region meta listens, its
+/// node alone, through the registration `file`.
+fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
+    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
+    let theirs = format!("registry 90\nregion {stranger} 1\nentry 1 127.0.0.1:1 {transport}\n");
+    std::fs::write(file, theirs).unwrap();
+    assert_eq!(
+        console.ask(&format!("vouch {file}"), 1),
+        "error: this node signs none of it",
+        "another operator's region"
+    );
+    let caller = caller_of(dir, "--caller");
+    let region = format!("registry 90\nregion {caller} 1\nentry 1 127.0.0.1:1 {transport}\n");
+    std::fs::write(file, &region).unwrap();
+    let signature = console.ask(&format!("vouch {file}"), 1);
+    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    std::fs::write(file, format!("{region}{signature}\n")).unwrap();
+    let register = format!("register {file}");
+    let located = console.ask(&register, 1);
+    assert!(
+        located.starts_with("ok: the registry is at version "),
+        "{located}"
+    );
+    assert_eq!(
+        console.ask(&register, 1),
+        "error: the region's serial is not past 1",
+        "once"
+    );
+}
+
 /// Amends the terms of s40, which the node `console` runs with its
 /// files in `dir`, to `amendment`, the terms of `serial`.
 fn amend(console: &mut Console, dir: &Path, serial: u64, amendment: &str) {
@@ -850,7 +881,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     let recorded = console.ask("registry 90", 1);
     assert!(
-        recorded.starts_with("s40 epoch 0 domain ") && recorded.ends_with(" members 1"),
+        recorded.starts_with("s40 epoch 0 domain ") && recorded.ends_with(" members 1@127.0.0.1:1"),
         "{recorded}"
     );
     assert_eq!(
@@ -887,6 +918,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     );
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
+    locate(&mut console, dir.path(), file, &transport);
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),

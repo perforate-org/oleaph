@@ -581,7 +581,7 @@ impl ChangeCertificate {
     }
 
     /// Where each member of that committee is.
-    pub(crate) fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
+    pub fn peers(&self) -> impl Iterator<Item = (NodeId, Peer)> + '_ {
         self.change
             .peers
             .iter()
