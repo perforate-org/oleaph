@@ -848,7 +848,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
     use oleaph_shard::NamespaceId;
 
-    use super::{Command, Key, members};
+    use super::{Command, Key, members, replacing};
 
     /// `key` of the default namespace.
     fn default(key: &str) -> Key {
@@ -858,6 +858,28 @@ mod tests {
     fn peer(id: u8) -> Peer {
         let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Transport);
         Peer::new(format!("127.0.0.1:700{id}").parse().unwrap(), key)
+    }
+
+    #[test]
+    fn a_member_that_stopped_is_shown_with_its_replacement() {
+        let keys = (1..=4)
+            .map(|id| {
+                let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Consensus);
+                (NodeId::new(u64::from(id)), key)
+            })
+            .collect();
+        let committee = oleaph_bft::Committee::new(keys).unwrap();
+        let kept = oleaph_bft::Track::new(20, 0).unwrap();
+        let mut tracks: BTreeMap<NodeId, oleaph_bft::Track> =
+            (1..=3).map(|id| (NodeId::new(id), kept)).collect();
+        let kv = oleaph_storage::KvState::default();
+        assert_eq!(replacing(&kv, &tracks, &committee), Ok(Vec::new()), "none");
+        let _stopped = tracks.insert(NodeId::new(4), oleaph_bft::Track::new(5, 0b111).unwrap());
+        assert_eq!(
+            replacing(&kv, &tracks, &committee),
+            Ok(vec!["4 stopped: no standby node fits".to_owned()]),
+            "a registry that records no node"
+        );
     }
 
     #[test]

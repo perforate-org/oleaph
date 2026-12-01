@@ -282,7 +282,7 @@ mod tests {
             (1, track(20, 0)),
             (2, track(20, 0b11 << 4)),
             (3, track(20, 0b1111 << 4)),
-            (4, track(20, 0b11_1111_1111_1110)),
+            (4, track(20, 0b111_1111_1111_1110)),
         ]);
         assert!(
             lapses.assess(&at_the_margin).lapsed().is_empty(),
