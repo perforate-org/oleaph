@@ -17,8 +17,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Config, Core, Domain, Host, Ingress, Journal, LIFETIME, Ledger, Message, Nonce, Settled,
-    SignedIngress, Time, View,
+    Config, Core, Domain, Host, Ingress, Journal, LIFETIME, Ledger, Message, Nonce, Parted,
+    Settled, SignedIngress, Time, View,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
@@ -498,6 +498,9 @@ impl Host for Wire {
     fn caller(&self) -> &SigningKey {
         &self.caller
     }
+
+    /// The simulation splits no shard.
+    fn part(&self, _parted: &Parted) {}
 
     fn now(&self) -> Time {
         replica_now()

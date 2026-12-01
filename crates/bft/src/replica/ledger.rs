@@ -1,14 +1,13 @@
 //! The shard state the decided blocks make.
 
 use std::collections::BTreeSet;
-use std::io;
-use std::mem;
+use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
-use oleaph_shard::{Applied, Shard, ShardState, Split, Unsplit};
+use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{Command, KvState, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
@@ -57,8 +56,10 @@ pub enum Settled {
     /// serial. It takes no version.
     Amended(u64),
     /// Proofs of what the registry the terms follow lists, which made
-    /// the terms follow this version of it. It takes no version.
-    Listed(u64),
+    /// the terms follow this version of it, with the shards the splits it
+    /// records of the shard's span made, earliest first. It takes no
+    /// version.
+    Listed(u64, Vec<Parted>),
     /// Proofs of a registry the ledger did not take, for the reason
     /// given: they change nothing.
     Unlisted(Unlisted),
@@ -83,6 +84,17 @@ pub enum Settled {
     /// A command that the shard's [`Rules`] do not allow, for the reason
     /// given: it changes nothing.
     Disallowed(Disallowed),
+}
+
+impl Settled {
+    /// The shards the splits it records made, if any, earliest first.
+    pub(crate) fn parted(&self) -> &[Parted] {
+        if let Self::Listed(_, parted) = self {
+            parted
+        } else {
+            &[]
+        }
+    }
 }
 
 /// Who may write to a shard: the principals whose signed ingress apply.
@@ -147,9 +159,6 @@ pub struct Ledger {
     terms: Terms,
     commands: Commands,
     directing: Directing,
-    /// The keys each split handed on to a new shard, earliest first,
-    /// since the replica last took them.
-    parted: Vec<ShardState>,
 }
 
 impl Ledger {
@@ -169,8 +178,15 @@ impl Ledger {
             terms: Terms::first(),
             commands: Commands::KeyValue,
             directing: Directing::Unread,
-            parted: Vec::new(),
         }
+    }
+
+    /// A ledger of the new shard `parted` names, before any block is
+    /// decided, holding the keys a split handed on, on the terms it
+    /// starts with. The rest is as for [`Ledger::new`].
+    #[must_use]
+    pub fn born(parted: Parted) -> Self {
+        Self::new(parted.state).on(parted.terms)
     }
 
     /// The same ledger, in which only `writers` write. Every replica of
@@ -240,6 +256,22 @@ impl Ledger {
     ///
     /// When the kept state does not decode.
     pub fn replay(self, recovered: &Recovered, charter: Vouchers) -> io::Result<Self> {
+        self.replay_parting(recovered, charter, drop)
+    }
+
+    /// As [`Ledger::replay`], handing `part` each shard a split the
+    /// replayed blocks make, earliest first: a node that stopped before it
+    /// started a replica of one starts it now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::replay`].
+    pub fn replay_parting(
+        self,
+        recovered: &Recovered,
+        charter: Vouchers,
+        mut part: impl FnMut(Parted),
+    ) -> io::Result<Self> {
         let mut ledger = match recovered.start() {
             Some((encoded, height, last)) => {
                 let (state, receipts, terms, _schedule) = decode(encoded).map_err(undecodable)?;
@@ -257,7 +289,12 @@ impl Ledger {
         };
         let vouchers = recovered.vouchers(charter);
         for block in recovered.decided() {
-            let _settled = ledger.apply(block, &vouchers);
+            let settled = ledger.apply(block, &vouchers);
+            settled
+                .iter()
+                .flat_map(Settled::parted)
+                .cloned()
+                .for_each(&mut part);
         }
         Ok(ledger)
     }
@@ -432,25 +469,23 @@ impl Ledger {
 
     /// Takes what `listed` proves the registry the terms follow lists for
     /// the shard, splitting the shard as it records, and returns the
-    /// registry's version.
-    fn list(&mut self, listed: &Listed) -> Result<u64, Unlisted> {
+    /// registry's version and the shards the splits made.
+    fn list(&mut self, listed: &Listed) -> Result<(u64, Vec<Parted>), Unlisted> {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
         let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
         let Self {
-            state,
-            tree,
-            terms,
-            parted,
-            ..
+            state, tree, terms, ..
         } = self;
-        listing.follow(terms, |split| part(state, tree, parted, split))
-    }
-
-    /// The keys each split handed on to a new shard, as of that split,
-    /// earliest first, once: a later call returns none until the shard
-    /// splits again.
-    pub fn parted(&mut self) -> Vec<ShardState> {
-        mem::take(&mut self.parted)
+        let mut handed = Vec::new();
+        // A split waits only for a prepared transaction, which waits the
+        // first as much as the rest: none is made, or all are.
+        let version = listing.follow(terms, |split| part(state, tree, &mut handed, split))?;
+        // Each new shard starts on the terms that list its committee.
+        let parted = handed
+            .into_iter()
+            .map(|right| Parted::new(right, terms.clone()))
+            .collect();
+        Ok((version, parted))
     }
 
     /// What becomes of `command`, in a block made at `time` by the
@@ -483,7 +518,9 @@ impl Ledger {
                 };
                 return self
                     .list(&listed)
-                    .map_or_else(Settled::Unlisted, Settled::Listed);
+                    .map_or_else(Settled::Unlisted, |(version, parted)| {
+                        Settled::Listed(version, parted)
+                    });
             }
             Err(_) => return Settled::Garbled,
         };
@@ -562,6 +599,66 @@ impl Ledger {
     #[must_use]
     pub const fn kv(&self) -> &KvState {
         self.state.kv()
+    }
+}
+
+/// The start of a shard a split made.
+///
+/// The ledger of the shard it split from hands it on: the keys from the
+/// split on, and the terms the shard it split from held once it followed
+/// the listing that recorded the split.
+///
+/// Every member of the committee makes the same split at the same block,
+/// so every member hands on the same: the new shard's replicas start
+/// alike, and their first state needs no certificate of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parted {
+    state: ShardState,
+    terms: Terms,
+}
+
+impl Parted {
+    /// The new shard holding `state`, on `terms`, as a split hands it on.
+    #[must_use]
+    pub const fn new(state: ShardState, terms: Terms) -> Self {
+        Self { state, terms }
+    }
+
+    /// The new shard's id.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.state.shard().id()
+    }
+
+    /// Who vouches for the new shard from its first epoch, as the
+    /// registry listed it, if it did.
+    #[must_use]
+    pub fn vouchers(&self) -> Option<&Vouchers> {
+        self.terms.believes(self.shard())
+    }
+
+    /// Writes it as `state | terms`, as [`ShardState::encode`] and the
+    /// terms write them.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a key or value is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.state.encode(out)?;
+        self.terms.encode(out)
+    }
+
+    /// Reads what [`Parted::encode`] wrote, all of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` hold anything else.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let state = ShardState::decode(&mut reader)?;
+        let terms = Terms::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(Self::new(state, terms))
     }
 }
 

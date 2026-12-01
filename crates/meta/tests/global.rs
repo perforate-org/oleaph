@@ -1928,7 +1928,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
     );
     assert_eq!(
         follower.apply(&block, &self::meta()),
-        vec![Settled::Listed(version)]
+        vec![Settled::Listed(version, Vec::new())]
     );
     assert_eq!(
         follower.terms().to_string(),
@@ -1977,17 +1977,24 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         vec![listed(&meta, 7).order().unwrap().encode()],
     );
     let recorded = Registry::version(meta.ledger.kv()).unwrap();
-    assert_eq!(
-        follower.apply(&block, &self::meta()),
-        vec![Settled::Listed(recorded)]
-    );
-    let span = |id| Registry::span(meta.ledger.kv(), id).unwrap();
-    assert_eq!(Some(follower.shard()), span(shard).as_ref(), "as recorded");
-    assert_eq!(follower.kv().get(b"z"), None, "handed on");
-    let parted = follower.parted();
+    let settled = follower.apply(&block, &self::meta());
+    let [Settled::Listed(taken, parted)] = settled.as_slice() else {
+        panic!("not listed: {settled:?}");
+    };
     let [right] = parted.as_slice() else {
         panic!("one new shard: {parted:?}");
     };
+    assert_eq!(*taken, recorded);
+    let span = |id| Registry::span(meta.ledger.kv(), id).unwrap();
+    assert_eq!(Some(follower.shard()), span(shard).as_ref(), "as recorded");
+    assert_eq!(follower.kv().get(b"z"), None, "handed on");
+    let vouchers = meta.standing(10).unwrap().vouchers().clone();
+    assert_eq!(
+        right.vouchers(),
+        Some(&vouchers),
+        "as the registry lists it"
+    );
+    let right = Ledger::born(right.clone());
     assert_eq!(Some(right.shard()), span(ShardId::new(10)).as_ref());
     assert_eq!(right.kv().get(b"z"), Some(b"2".as_slice()), "with its keys");
 }

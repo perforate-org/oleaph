@@ -327,6 +327,7 @@ mod tests {
     use crate::block::{Block, Order};
     use crate::committee::Domain;
     use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
+    use crate::replica::Parted;
     use crate::replica::certified::Certified;
     use crate::replica::rules::Disallowed;
     use crate::replica::terms::{Peers, Setting, Terms};
@@ -455,7 +456,7 @@ mod tests {
         let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
         assert_eq!(ledger.terms().following(), Some((ShardId::new(1), 0)));
         let first = listed(&registry(&["dir/mix/3"]), [1, 2], DOMAIN);
-        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
             "0: on word, peer s1, mix ns3, follow s1 at 1",
@@ -467,7 +468,7 @@ mod tests {
             "once"
         );
         let later = listed(&registry(&["dir/mix/4", "dir/mix/5"]), [3, 4], DOMAIN);
-        assert_eq!(take(&mut ledger, &later), Settled::Listed(2));
+        assert_eq!(take(&mut ledger, &later), Settled::Listed(2, Vec::new()));
         assert_eq!(
             ledger.terms().to_string(),
             "0: on word, peer s1, mix ns4, mix ns5, follow s1 at 2",
@@ -493,32 +494,37 @@ mod tests {
             .listed(Arc::new(Toy))
     }
 
-    /// The keys `state` holds, and its shard.
-    fn told(state: &ShardState) -> (Vec<&[u8]>, String) {
-        let keys = state.kv().all_versions().map(|(key, _)| key).collect();
-        (keys, state.shard().to_string())
+    /// The keys `ledger` holds, and its shard.
+    fn told(ledger: &Ledger) -> (Vec<&[u8]>, String) {
+        let keys = ledger.kv().all_versions().map(|(key, _)| key).collect();
+        (keys, ledger.shard().to_string())
     }
 
     #[test]
     fn a_follower_splits_its_span_as_the_registry_records() {
         let mut ledger = holding(&["a", "g", "m", "z"], 0);
         let twice = registry(&["dir/split/0/m", "dir/split/1/g"]);
+        let Settled::Listed(2, parted) = take(&mut ledger, &listed(&twice, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
         assert_eq!(
-            take(&mut ledger, &listed(&twice, [1, 2], DOMAIN)),
-            Settled::Listed(2)
-        );
-        assert_eq!(
-            told(&ShardState::new(
-                ledger.shard().clone(),
-                ledger.kv().clone()
-            )),
+            told(&ledger),
             (vec![b"a".as_slice()], ledger.shard().to_string()),
             "the keys before both splits stay"
         );
         assert_eq!(ledger.shard().span().end(), &End::Before(b"g".to_vec()));
         assert_eq!(ledger.shard().epoch(), Epoch::new(2), "split twice");
         assert_eq!(ledger.attested(), ledger.afresh(), "the tree follows");
-        let parted = ledger.parted();
+        for each in &parted {
+            let mut bytes = Vec::new();
+            each.encode(&mut bytes).unwrap();
+            assert_eq!(Parted::decode(&bytes), Ok(each.clone()), "round trip");
+        }
+        assert_eq!(
+            parted.iter().map(Parted::shard).collect::<Vec<_>>(),
+            [ShardId::new(8), ShardId::new(9)]
+        );
+        let parted: Vec<_> = parted.into_iter().map(Ledger::born).collect();
         let told: Vec<_> = parted.iter().map(told).collect();
         assert_eq!(
             told,
@@ -531,15 +537,13 @@ mod tests {
             ],
             "each new shard's keys, earliest first"
         );
-        assert!(ledger.parted().is_empty(), "taken once");
         let later = registry(&["dir/split/0/m", "dir/split/1/g", "dir/split/2/c"]);
+        let Settled::Listed(3, again) = take(&mut ledger, &listed(&later, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
         assert_eq!(
-            take(&mut ledger, &listed(&later, [1, 2], DOMAIN)),
-            Settled::Listed(3)
-        );
-        assert_eq!(
-            ledger.parted().len(),
-            1,
+            again.iter().map(Parted::shard).collect::<Vec<_>>(),
+            [ShardId::new(10)],
             "only the split of the span in its epoch now"
         );
         assert_eq!(ledger.shard().epoch(), Epoch::new(3));
@@ -584,7 +588,7 @@ mod tests {
             Some((ShardId::new(1), 0)),
             "unchanged by a look"
         );
-        assert_eq!(take(&mut ledger, &first), Settled::Listed(1));
+        assert_eq!(take(&mut ledger, &first), Settled::Listed(1, Vec::new()));
         assert_eq!(
             ledger.listing(&first),
             Err(Unlisted::Stale(1)),
@@ -668,7 +672,7 @@ mod tests {
                 &mut ledger,
                 &listed(&registry(&["dir/peer"]), [1, 2], DOMAIN)
             ),
-            Settled::Listed(1),
+            Settled::Listed(1, Vec::new()),
         );
         assert_eq!(
             ledger.terms().to_string(),

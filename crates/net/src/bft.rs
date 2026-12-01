@@ -9,6 +9,9 @@
 //! its wire of each member a later committee brings, as the change that
 //! starts it names them.
 //!
+//! A replica tells its wire of each shard a split of its own made, and the
+//! wire hands it on to the node as a [`Birth`], to start a replica of.
+//!
 //! The server hands what a committee's member sends to the shard's
 //! replica, and answers once the replica took it in. Taking a message in
 //! writes the replica's journal, so it runs on a blocking thread, as a
@@ -19,13 +22,13 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::{Core, Host, Journal, Ledger, Message, View};
+use oleaph_bft::{Core, Host, Journal, Ledger, Message, Parted, View};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::ShardId;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -42,28 +45,63 @@ const QUEUE: usize = 1024;
 /// How long one message may take to reach a peer and be taken in.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A shard a split of another made, as a replica of the other hands it
+/// on: for the node to start a replica of, and to keep, so that it starts
+/// it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Birth {
+    from: ShardId,
+    parted: Parted,
+}
+
+impl Birth {
+    /// `parted`, which a split of shard `from` made.
+    #[must_use]
+    pub const fn new(from: ShardId, parted: Parted) -> Self {
+        Self { from, parted }
+    }
+
+    /// The shard the split was of.
+    #[must_use]
+    pub const fn from(&self) -> ShardId {
+        self.from
+    }
+
+    /// The new shard, as the split made it.
+    #[must_use]
+    pub const fn parted(&self) -> &Parted {
+        &self.parted
+    }
+}
+
+/// Where the replicas a node runs hand on the shards their splits made.
+pub type Births = mpsc::UnboundedSender<Birth>;
+
 /// Starts BFT replicas that reach their peers through one [`Quic`].
 #[derive(Debug)]
 pub struct Wiring {
     quic: Quic,
     shard: ShardId,
     caller: SigningKey,
+    births: Births,
     runtime: Handle,
 }
 
 impl Wiring {
     /// Wires the replica of `shard` to `quic`, on the Tokio runtime this
-    /// is called on, signing what it proposes with `caller`.
+    /// is called on, signing what it proposes with `caller`, and handing
+    /// on the shards its splits make to `births`.
     ///
     /// # Errors
     ///
     /// When it is not called on a Tokio runtime.
-    pub fn new(quic: Quic, shard: ShardId, caller: SigningKey) -> io::Result<Self> {
+    pub fn new(quic: Quic, shard: ShardId, caller: SigningKey, births: Births) -> io::Result<Self> {
         let runtime = Handle::try_current().map_err(io::Error::other)?;
         Ok(Self {
             quic,
             shard,
             caller,
+            births,
             runtime,
         })
     }
@@ -88,6 +126,7 @@ impl Wiring {
                 timer: Mutex::new(None),
                 replica: Weak::clone(replica),
                 caller: self.caller,
+                births: self.births,
                 runtime: self.runtime,
             };
             for (node, peer) in &peers {
@@ -122,6 +161,7 @@ pub struct Wire {
     replica: Weak<BftReplica>,
     /// The key it signs the ingress it proposes with.
     caller: SigningKey,
+    births: Births,
     runtime: Handle,
 }
 
@@ -166,6 +206,12 @@ impl Host for Wire {
     fn caller(&self) -> &SigningKey {
         &self.caller
     }
+
+    fn part(&self, parted: &Parted) {
+        // A node that stopped listening starts no replica of it now, and
+        // learns of it again as the journal replays.
+        let _sent = self.births.send(Birth::new(self.shard, parted.clone()));
+    }
 }
 
 /// `message` for the replica of `shard`: the shard's id, then the message.
@@ -182,15 +228,35 @@ fn unframe(frame: &[u8]) -> Option<(ShardId, Message)> {
     Some((ShardId::new(u64::from_le_bytes(*shard)), message))
 }
 
-/// The BFT replicas a node serves, by shard.
+/// The BFT replicas a node serves, by shard: shared by every clone, and
+/// growing as the node starts replicas of the shards splits make.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Committees {
-    replicas: BTreeMap<ShardId, Arc<BftReplica>>,
+pub struct Replicas {
+    replicas: Arc<RwLock<BTreeMap<ShardId, Arc<BftReplica>>>>,
 }
 
-impl Committees {
-    pub(crate) const fn new(replicas: BTreeMap<ShardId, Arc<BftReplica>>) -> Self {
-        Self { replicas }
+impl Replicas {
+    /// Serves `replica` as the replica of `shard`, unless it serves one
+    /// already: returns whether it took it.
+    pub fn insert(&self, shard: ShardId, replica: Arc<BftReplica>) -> Taken {
+        let mut replicas = self.replicas.write();
+        if replicas.contains_key(&shard) {
+            return Taken::Held;
+        }
+        drop(replicas.insert(shard, replica));
+        Taken::New
+    }
+
+    /// The replica of `shard`, if it serves one.
+    #[must_use]
+    pub fn get(&self, shard: ShardId) -> Option<Arc<BftReplica>> {
+        self.replicas.read().get(&shard).cloned()
+    }
+
+    /// Every replica it serves now, by shard.
+    #[must_use]
+    pub fn all(&self) -> BTreeMap<ShardId, Arc<BftReplica>> {
+        self.replicas.read().clone()
     }
 
     /// Hands the message `frame` holds to its shard's replica, when
@@ -203,31 +269,40 @@ impl Committees {
         // A member of any committee it knows, which may be behind or
         // ahead of this one's.
         let Some(replica) = self
-            .replicas
-            .get(&shard)
+            .get(shard)
             .filter(|replica| replica.members().peer(sender).is_some())
         else {
             return;
         };
-        let replica = Arc::clone(replica);
         // A replica that panicked takes nothing more in.
         let _received = tokio::task::spawn_blocking(move || replica.receive(sender, message)).await;
     }
 
     /// Answers `call` from the replica of `shard`, if this node holds one.
     pub(crate) async fn answer(&self, shard: ShardId, call: Call) -> Result<Reply, Call> {
-        let Some(replica) = self.replicas.get(&shard) else {
+        let Some(replica) = self.get(shard) else {
             return Err(call);
         };
-        Ok(oleaph_client::answer_bft(replica, call).await)
+        Ok(oleaph_client::answer_bft(&replica, call).await)
     }
 }
 
-impl Members for Committees {
+/// Whether [`Replicas::insert`] took a replica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Taken {
+    /// It serves it from now on.
+    New,
+    /// It served one of the shard already, and goes on serving that.
+    Held,
+}
+
+impl Members for Replicas {
     /// The transport key of every member of every committee each replica
     /// knows.
     fn keys(&self) -> BTreeMap<NodeId, VerifyingKey> {
         self.replicas
+            .read()
             .values()
             .flat_map(|replica| {
                 replica
