@@ -19,9 +19,15 @@ use crate::snapshot::{Snapshot, SnapshotBytes, SnapshotDir};
 use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
 
 /// The state machine of one replica. Clones share the same state.
+///
+/// The state and its stored snapshot have a lock each. Taking a snapshot
+/// holds the state only while it encodes it, and writes and syncs the file
+/// under the snapshot's lock, so entries go on applying meanwhile. Where
+/// both are held, the snapshot's is taken first.
 #[derive(Debug, Clone)]
 pub struct StateMachine {
     machine: Arc<Mutex<Machine>>,
+    stored: Arc<Mutex<Stored>>,
 }
 
 #[derive(Debug)]
@@ -29,11 +35,32 @@ struct Machine {
     state: ShardState,
     applied: Option<LogId>,
     membership: StoredMembership,
-    snapshots: SnapshotDir,
-    /// The stored snapshot, if there is one.
-    current: Option<(SnapshotMeta, SnapshotBytes)>,
     /// Where the replica lives, and where its splits sow.
     home: Home,
+}
+
+/// The replica's snapshot on disk.
+#[derive(Debug)]
+struct Stored {
+    dir: SnapshotDir,
+    /// The stored snapshot, if there is one.
+    current: Option<(SnapshotMeta, SnapshotBytes)>,
+}
+
+impl Stored {
+    /// Stores `bytes`, unless the stored snapshot is as new: a snapshot
+    /// installed while this one was encoded is newer, and stays.
+    fn keep(&mut self, meta: &SnapshotMeta, bytes: &SnapshotBytes) -> Result<()> {
+        let newer = self
+            .current
+            .as_ref()
+            .is_some_and(|(held, _)| held.last_log_id >= meta.last_log_id);
+        if !newer {
+            self.dir.store(bytes)?;
+            self.current = Some((meta.clone(), bytes.clone()));
+        }
+        Ok(())
+    }
 }
 
 impl StateMachine {
@@ -56,29 +83,35 @@ impl StateMachine {
                     .map_err(|damage| snapshots.damaged(damage))
             })
             .transpose()?;
-        let machine = match current {
-            Some((meta, state, bytes)) => Machine {
-                state,
-                applied: meta.last_log_id,
-                membership: meta.last_membership.clone(),
-                snapshots,
-                current: Some((meta, bytes)),
-                home,
-            },
-            None => Machine {
-                state: ShardState::new(
-                    Shard::whole(NamespaceId::DEFAULT, shard),
-                    KvState::default(),
-                ),
-                applied: None,
-                membership: StoredMembership::default(),
-                snapshots,
-                current: None,
-                home,
-            },
+        let (machine, current) = match current {
+            Some((meta, state, bytes)) => (
+                Machine {
+                    state,
+                    applied: meta.last_log_id,
+                    membership: meta.last_membership.clone(),
+                    home,
+                },
+                Some((meta, bytes)),
+            ),
+            None => (
+                Machine {
+                    state: ShardState::new(
+                        Shard::whole(NamespaceId::DEFAULT, shard),
+                        KvState::default(),
+                    ),
+                    applied: None,
+                    membership: StoredMembership::default(),
+                    home,
+                },
+                None,
+            ),
         };
         Ok(Self {
             machine: Arc::new(Mutex::new(machine)),
+            stored: Arc::new(Mutex::new(Stored {
+                dir: snapshots,
+                current,
+            })),
         })
     }
 
@@ -97,8 +130,7 @@ impl StateMachine {
     /// snapshot it received, or entries it applied. A replica that a
     /// message created holds none until the leader sends it a snapshot.
     pub(crate) fn is_initialized(&self) -> bool {
-        let machine = self.machine.lock();
-        machine.applied.is_some() || machine.current.is_some()
+        self.stored.lock().current.is_some() || self.machine.lock().applied.is_some()
     }
 }
 
@@ -150,30 +182,21 @@ impl Machine {
         Ok(Applied::Split(halves))
     }
 
-    fn snapshot(&mut self) -> Result<(SnapshotMeta, SnapshotBytes)> {
+    /// The state as of the last applied entry, encoded.
+    fn snapshot(&self) -> Result<(SnapshotMeta, SnapshotBytes)> {
         let meta = SnapshotMeta {
             last_log_id: self.applied,
             last_membership: self.membership.clone(),
         };
         let bytes = SnapshotBytes::encode(&meta, &self.state)?;
-        self.snapshots.store(&bytes)?;
-        self.current = Some((meta.clone(), bytes.clone()));
         Ok((meta, bytes))
     }
 
-    fn install(&mut self, meta: &SnapshotMeta, bytes: SnapshotBytes) -> Result<()> {
-        let (stored, state) = bytes
-            .decode()
-            .map_err(|damage| self.snapshots.damaged(damage))?;
-        if &stored != meta {
-            return Err(self.snapshots.damaged(SnapshotDamage::MetaMismatch));
-        }
-        self.snapshots.store(&bytes)?;
+    /// Takes `state` as of `meta` in place of the applied one.
+    fn install(&mut self, meta: &SnapshotMeta, state: ShardState) {
         self.state = state;
-        self.applied = stored.last_log_id;
-        self.membership = stored.last_membership.clone();
-        self.current = Some((stored, bytes));
-        Ok(())
+        self.applied = meta.last_log_id;
+        self.membership = meta.last_membership.clone();
     }
 }
 
@@ -189,7 +212,12 @@ impl<C: Config> RaftSnapshotBuilder<C> for StateMachine {
     type SnapshotData = SnapshotBytes;
 
     async fn build_snapshot(&mut self) -> io::Result<Snapshot> {
-        let (meta, snapshot) = self.machine.lock().snapshot().map_err(Error::into_io)?;
+        let encoded = self.machine.lock().snapshot();
+        let (meta, snapshot) = encoded.map_err(Error::into_io)?;
+        self.stored
+            .lock()
+            .keep(&meta, &snapshot)
+            .map_err(Error::into_io)?;
         Ok(Snapshot { meta, snapshot })
     }
 }
@@ -225,15 +253,22 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
         meta: &SnapshotMeta,
         snapshot: SnapshotBytes,
     ) -> io::Result<()> {
-        self.machine
-            .lock()
-            .install(meta, snapshot)
-            .map_err(Error::into_io)
+        let mut stored = self.stored.lock();
+        let (held, state) = snapshot
+            .decode()
+            .map_err(|damage| stored.dir.damaged(damage).into_io())?;
+        if &held != meta {
+            return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch).into_io());
+        }
+        stored.dir.store(&snapshot).map_err(Error::into_io)?;
+        self.machine.lock().install(&held, state);
+        stored.current = Some((held, snapshot));
+        Ok(())
     }
 
     async fn get_current_snapshot(&mut self) -> io::Result<Option<Snapshot>> {
         Ok(self
-            .machine
+            .stored
             .lock()
             .current
             .clone()
