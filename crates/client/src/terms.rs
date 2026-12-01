@@ -21,7 +21,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Submit(_)
         | Call::Certified(_)
         | Call::Vouchers
-        | Call::Listed(_) => return None,
+        | Call::Listed(_)
+        | Call::Successions(_) => return None,
     })
 }
 

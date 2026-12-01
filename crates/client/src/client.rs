@@ -16,6 +16,8 @@ use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
+#[cfg(feature = "bft")]
+use self::find::{Following, Global};
 use crate::across::Mixed;
 use crate::agree::Tally;
 #[cfg(feature = "bft")]
@@ -29,7 +31,12 @@ use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::Listed;
 #[cfg(feature = "bft")]
+use oleaph_meta::global::{Finding, Step};
+#[cfg(feature = "bft")]
 use oleaph_storage::Span;
+
+#[cfg(feature = "bft")]
+mod find;
 
 /// How long a client waits for a call on a shard, retries included.
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -81,6 +88,9 @@ pub struct Client<R, T> {
     /// What this client keeps to believe one member's proofs.
     #[cfg(feature = "bft")]
     provers: Mutex<Provers>,
+    /// The global meta shard it finds namespaces in, if any.
+    #[cfg(feature = "bft")]
+    global: Mutex<Option<Global>>,
 }
 
 /// What a client knows of the cluster.
@@ -127,6 +137,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             signer: None,
             #[cfg(feature = "bft")]
             provers: Mutex::new(Provers::default()),
+            #[cfg(feature = "bft")]
+            global: Mutex::new(None),
         }
     }
 
@@ -199,6 +211,60 @@ impl<R: Reach, T: Time> Client<R, T> {
         false
     }
 
+    /// The client, finding namespaces by name in `shard`, the global meta
+    /// shard, whose charter names `first`, its first committee and where
+    /// they listen; see [`Client::find`].
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn finding(self, shard: ShardId, first: &oleaph_bft::Change) -> Self {
+        *self.global.lock() = Some(Global::chartered(shard, first));
+        self
+    }
+
+    /// Where the namespace named `name` lives, as the global meta shard's
+    /// committee proves, or as enough of its members say alike: `None`
+    /// when the client finds in no global meta shard, or its members do
+    /// not answer. The client follows the global meta shard's committee
+    /// from its charter on, through each succession the committee before
+    /// signed.
+    #[cfg(feature = "bft")]
+    pub async fn find(&self, name: &NamespaceName) -> Option<oleaph_meta::global::Found> {
+        let global = self.follow().await?;
+        let (shard, committee) = global.vouch(&mut self.provers.lock());
+        let Reply::Begun { at, .. } = self.read(&committee, Call::Begin, shard).await? else {
+            return None;
+        };
+        let mut finding = Finding::new(name.clone());
+        loop {
+            let call = Call::Get {
+                at,
+                key: finding.key(),
+            };
+            let Reply::Value(value) = self.read(&committee, call, shard).await? else {
+                return None;
+            };
+            match finding.read(value.as_deref()).ok()? {
+                Step::Read(next) => finding = next,
+                Step::Found(found) => return Some(found),
+                _ => return None,
+            }
+        }
+    }
+
+    /// The global meta shard this client finds in, followed on to the
+    /// newest epoch its members tell of.
+    #[cfg(feature = "bft")]
+    async fn follow(&self) -> Option<Global> {
+        let mut following = Following::from(self.global.lock().clone()?);
+        while let Some((id, peer, request)) = following.next() {
+            let reply = self.ask_member(id, peer, &request).await;
+            following.take(id, reply);
+        }
+        let global = following.into_global();
+        *self.global.lock() = Some(global.clone());
+        Some(global)
+    }
+
     /// Proofs of `registry`'s keys in each of `spans`, all of one state,
     /// which a shard that follows the registry `takes`: from one member
     /// of `members` after another, until one gives such proofs. A member
@@ -266,7 +332,14 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// `id` and its peer, if this client knows it.
     fn reached(&self, id: NodeId) -> Option<(NodeId, Peer)> {
-        Some((id, self.known.lock().peers.get(&id)?.clone()))
+        if let Some(peer) = self.known.lock().peers.get(&id) {
+            return Some((id, peer.clone()));
+        }
+        #[cfg(feature = "bft")]
+        if let Some(global) = self.global.lock().as_ref() {
+            return Some((id, global.peer(id)?.clone()));
+        }
+        None
     }
 
     /// Makes `request` on `shard`'s leader, following the leaders that
@@ -440,7 +513,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Certified(_)
             | Call::Vouchers
             | Call::Txn(_)
-            | Call::Listed(_) => return None,
+            | Call::Listed(_)
+            | Call::Successions(_) => return None,
         };
         let target = self
             .known

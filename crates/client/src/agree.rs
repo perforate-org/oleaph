@@ -59,6 +59,7 @@ impl Tally {
             | Reply::NoReplica
             | Reply::Certified(_)
             | Reply::Listed(_)
+            | Reply::Successions(_)
             | Reply::Uncertified => None,
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)

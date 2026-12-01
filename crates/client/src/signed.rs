@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_bft::{
-    DRIFT, Grounds, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica, SignedIngress, Time,
+    DRIFT, Epoch, Grounds, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica,
+    SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{Command, Deadline, Span};
 
-use crate::remote::{Call, Reply, Status, answer};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -191,12 +192,30 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             }
         }
         Call::Listed(spans) => listed(replica, &spans),
+        Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
         other @ (Call::Begin | Call::Get { .. } | Call::Scan { .. } | Call::Propose(_)) => {
             answer(replica, other).await
         }
+    }
+}
+
+/// How each epoch after `epoch` succeeded the one before, as `replica`
+/// knows: the first [`MAX_SUCCESSIONS`] of them.
+fn successions<H: Host>(replica: &Replica<H>, epoch: Epoch) -> Reply {
+    let mut bytes = Vec::new();
+    let mut known = replica.successions(epoch);
+    known.truncate(MAX_SUCCESSIONS);
+    let written = put_count(&mut bytes, known.len()).and_then(|()| {
+        known
+            .iter()
+            .try_for_each(|succession| succession.encode(&mut bytes))
+    });
+    match written {
+        Ok(()) => Reply::Successions(bytes),
+        Err(error) => Reply::Failed(error.to_string()),
     }
 }
 

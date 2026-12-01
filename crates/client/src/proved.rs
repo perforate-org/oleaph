@@ -17,13 +17,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use oleaph_bft::{Certified, IngressId, Keys, Lookup, Time, Vouched, Vouchers};
+use oleaph_bft::{Certified, IngressId, Keys, Lookup, Succession, Time, Vouched, Vouchers};
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Abort, Outcome, Unreadable, Version};
 
-use crate::remote::{Call, Reply, Status};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -67,7 +67,8 @@ pub(crate) fn answer(
         | Call::Submit(_)
         | Call::Certified(_)
         | Call::Vouchers
-        | Call::Listed(_) => None,
+        | Call::Listed(_)
+        | Call::Successions(_) => None,
     }
 }
 
@@ -98,6 +99,21 @@ pub(crate) fn vouchers(bytes: &[u8]) -> Option<Vouchers> {
     let vouchers = Vouchers::decode(&mut reader).ok()?;
     reader.finish().ok()?;
     Some(vouchers)
+}
+
+/// What `bytes`, a [`Reply::Successions`], hold: no more than
+/// [`MAX_SUCCESSIONS`].
+pub(crate) fn successions(bytes: &[u8]) -> Option<Vec<Succession>> {
+    let mut reader = Reader::new(bytes);
+    let count = usize::try_from(reader.read::<u32>().ok()?).ok()?;
+    if count > MAX_SUCCESSIONS {
+        return None;
+    }
+    let successions = (0..count)
+        .map(|_| Succession::decode(&mut reader).ok())
+        .collect::<Option<Vec<_>>>()?;
+    reader.finish().ok()?;
+    Some(successions)
 }
 
 /// What a client keeps to believe proofs: whom each shard's proofs are

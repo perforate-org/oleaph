@@ -295,6 +295,12 @@ impl Share {
         self.signer
     }
 
+    /// The signer's signature on it.
+    #[must_use]
+    pub const fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
     /// Checks that a member of `committee` signed it in `domain`.
     ///
     /// # Errors
@@ -510,12 +516,47 @@ impl Succession {
         Ok(())
     }
 
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Who decides after `successions`, and the epoch they decide, from
+    /// `vouchers`, who decide `epoch`: each succession past `epoch`
+    /// checked, in order, against the committee before it. Those not past
+    /// `epoch` are passed over.
+    ///
+    /// # Errors
+    ///
+    /// When one does not follow from the committee before it.
+    pub fn chain<'a>(
+        vouchers: &Vouchers,
+        epoch: Epoch,
+        successions: impl IntoIterator<Item = &'a Self>,
+    ) -> Result<(Epoch, Vouchers), Rejection> {
+        let (mut at, mut deciding) = (epoch, vouchers.clone());
+        for succession in successions {
+            if succession.epoch() <= at {
+                continue;
+            }
+            succession.verify(deciding.committee(), deciding.domain(), at)?;
+            (at, deciding) = (succession.epoch(), succession.vouchers());
+        }
+        Ok((at, deciding))
+    }
+
+    /// Writes the change, then the checkpoint that ends the epoch before.
+    ///
+    /// # Errors
+    ///
+    /// When a part is too long for its prefix, or `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.change.encode(out)?;
         self.end.encode(out)
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Succession::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or do not parse, or the checkpoint ends
+    /// no epoch.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let change = ChangeCertificate::decode(reader)?;
         let end = CheckpointCertificate::decode(reader)?;
         Self::new(change, end).ok_or(DecodeError::Invalid)
@@ -779,9 +820,11 @@ mod tests {
         Boundary, CHUNK, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Own, Share,
         StateRoot, Succession, Tally, Verdict, span,
     };
-    use crate::committee::Domain;
+    use crate::committee::{Domain, Vouchers};
     use crate::core::Effects;
-    use crate::fixture::{DOMAIN, certify, change_to, committee, key};
+    use crate::fixture::{
+        DOMAIN, certify, change_to, committee, key, succession_in, succession_to, vouchers,
+    };
     use crate::rejection::Rejection;
     use crate::view::{Epoch, View};
     use crate::vote::BlockId;
@@ -898,6 +941,40 @@ mod tests {
             Succession::decode(&mut reader).unwrap(),
             succession,
             "round trip"
+        );
+    }
+
+    #[test]
+    fn a_chain_of_successions_leads_from_a_committee_to_who_decides_now() {
+        let block = BlockId::new([7; 32]);
+        let first = succession_to(1, &[1, 2, 3], block);
+        let second = succession_in(first.domain(), 2, &[1, 2, 3, 4], block);
+        let now = (Epoch::new(2), second.vouchers());
+        assert_eq!(
+            Succession::chain(&vouchers(), Epoch::FIRST, [&first, &second]),
+            Ok(now.clone()),
+            "each from the one before"
+        );
+        assert_eq!(
+            Succession::chain(&first.vouchers(), Epoch::new(1), [&first, &second]),
+            Ok(now),
+            "those it knows are passed over"
+        );
+        assert_eq!(
+            Succession::chain(&vouchers(), Epoch::FIRST, []),
+            Ok((Epoch::FIRST, vouchers())),
+            "none"
+        );
+        assert_eq!(
+            Succession::chain(&vouchers(), Epoch::FIRST, [&second]),
+            Err(Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST)),
+            "one missed"
+        );
+        let stranger = Vouchers::new(committee(), Domain::new([2; 32]));
+        assert_eq!(
+            Succession::chain(&stranger, Epoch::FIRST, [&first]),
+            Err(Rejection::Forged(NodeId::new(1))),
+            "another committee's"
         );
     }
 

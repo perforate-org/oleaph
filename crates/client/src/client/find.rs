@@ -1,0 +1,431 @@
+//! How a client finds where a namespace lives by its name, in the global
+//! meta shard s0, believing only what s0's committee proves.
+//!
+//! The client trusts s0's charter alone: its first committee, the domain
+//! it signs in, and where its members listen. From there it follows how
+//! each of s0's epochs succeeded the one before, each succession signed
+//! by the committee before it, so a member can withhold successions but
+//! not forge one. It then reads the registry key by key ([`Finding`]),
+//! all at one version, each read proved by one member or agreed on by
+//! enough.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_bft::{Change, Epoch, Succession, Vouchers};
+use oleaph_consensus::{NodeId, Peer};
+use oleaph_shard::ShardId;
+
+use crate::proved::{self, Provers};
+use crate::remote::{Call, MAX_SUCCESSIONS, Reply, Request};
+
+/// The global meta shard a client finds namespaces in, as far as it
+/// followed its epochs.
+#[derive(Debug, Clone)]
+pub(super) struct Global {
+    shard: ShardId,
+    epoch: Epoch,
+    vouchers: Vouchers,
+    /// Where the members of each committee it followed listen.
+    peers: BTreeMap<NodeId, Peer>,
+}
+
+impl Global {
+    /// Shard `shard`, from the first committee its charter names,
+    /// `first`.
+    pub(super) fn chartered(shard: ShardId, first: &Change) -> Self {
+        Self {
+            shard,
+            epoch: first.epoch(),
+            vouchers: Vouchers::first(shard, first),
+            peers: first.peers().clone(),
+        }
+    }
+
+    /// Teaches `provers` who vouches for the shard in the epoch it
+    /// followed to; the shard, and the members of that committee.
+    pub(super) fn vouch(&self, provers: &mut Provers) -> (ShardId, BTreeSet<NodeId>) {
+        provers.learn(self.shard, self.vouchers.clone());
+        (self.shard, self.vouchers.committee().members().collect())
+    }
+
+    /// How many members of the committee it followed to are enough that
+    /// one of them is honest: `f + 1`.
+    fn enough(&self) -> usize {
+        let committee = self.vouchers.committee();
+        committee
+            .members()
+            .count()
+            .saturating_sub(committee.quorum())
+            .saturating_add(1)
+    }
+
+    /// The first member of the committee it followed to that `asked`
+    /// does not hold.
+    fn unasked(&self, asked: &BTreeSet<NodeId>) -> Option<NodeId> {
+        self.vouchers
+            .committee()
+            .members()
+            .find(|id| !asked.contains(id))
+    }
+
+    /// What to ask a member for the successions after the epoch it
+    /// followed to.
+    const fn successions(&self) -> Request {
+        Request::Shard(self.shard, Call::Successions(self.epoch.get()))
+    }
+
+    /// Where `id`, a member it followed, listens.
+    pub(super) fn peer(&self, id: NodeId) -> Option<&Peer> {
+        self.peers.get(&id)
+    }
+
+    /// The same, after `successions`, if each follows from the committee
+    /// before it; and whether there may be more after them.
+    fn after(&self, successions: &[Succession]) -> Option<(Self, bool)> {
+        let (epoch, vouchers) = Succession::chain(&self.vouchers, self.epoch, successions).ok()?;
+        let mut peers = self.peers.clone();
+        for succession in successions {
+            peers.extend(succession.change().peers());
+        }
+        let followed = Self {
+            shard: self.shard,
+            epoch,
+            vouchers,
+            peers,
+        };
+        Some((followed, successions.len() >= MAX_SUCCESSIONS))
+    }
+}
+
+/// Following the global meta shard through the successions its members
+/// give: from one member after another, each new committee's once the
+/// one before handed on, until more than `f` members of the newest
+/// committee told of nothing newer, so that one of them is honest. A
+/// member that does not answer, or whose successions do not follow, is
+/// passed over.
+#[derive(Debug)]
+pub(super) struct Following {
+    global: Global,
+    /// The members asked since the last new epoch.
+    asked: BTreeSet<NodeId>,
+    /// How many of them told of nothing newer.
+    told: usize,
+}
+
+impl Following {
+    /// Following on from `global`.
+    pub(super) const fn from(global: Global) -> Self {
+        Self {
+            global,
+            asked: BTreeSet::new(),
+            told: 0,
+        }
+    }
+
+    /// The member to ask next, where it listens, and what to ask it; or
+    /// none once enough told of nothing newer, or every member was asked.
+    pub(super) fn next(&mut self) -> Option<(NodeId, Peer, Request)> {
+        if self.told >= self.global.enough() {
+            return None;
+        }
+        let id = self.global.unasked(&self.asked)?;
+        let _first = self.asked.insert(id);
+        Some((id, self.global.peer(id)?.clone(), self.global.successions()))
+    }
+
+    /// Takes the `reply` of `id`, the member asked last, if it answered.
+    pub(super) fn take(&mut self, id: NodeId, reply: Option<Reply>) {
+        let Some(Reply::Successions(bytes)) = reply else {
+            return;
+        };
+        let Some((followed, more)) =
+            proved::successions(&bytes).and_then(|successions| self.global.after(&successions))
+        else {
+            return;
+        };
+        if followed.epoch == self.global.epoch {
+            self.told = self.told.saturating_add(1);
+            return;
+        }
+        (self.global, self.told) = (followed, 0);
+        if more {
+            let _again = self.asked.remove(&id);
+        }
+    }
+
+    /// Where it led.
+    pub(super) fn into_global(self) -> Global {
+        self.global
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::future::Future;
+    use std::io;
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use futures_util::FutureExt as _;
+    use oleaph_bft::{
+        BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee, Domain,
+        Endorsement, Epoch, Height, Share, StateRoot, Succession, View, Vouchers,
+    };
+    use oleaph_codec::put_bytes;
+    use oleaph_consensus::{NodeId, Peer};
+    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_meta::NamespaceName;
+    use oleaph_meta::global::{Finding, Found, Step};
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, Version};
+    use parking_lot::Mutex;
+
+    use crate::remote::{Call, MAX_SUCCESSIONS, Reach, Reply, Request, put_count};
+    use crate::{Client, Time};
+
+    /// The global meta shard of the tests.
+    const GLOBAL: ShardId = ShardId::new(0);
+
+    fn key(node: u64) -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+    }
+
+    /// `members` in `epoch`, each on its own port of the loopback address.
+    fn change(epoch: u64, members: &[u64]) -> Change {
+        let keys = members
+            .iter()
+            .map(|node| (NodeId::new(*node), key(*node).verifying_key()))
+            .collect();
+        let peers = members
+            .iter()
+            .map(|node| {
+                let port = u16::try_from(*node).unwrap().checked_add(7000).unwrap();
+                let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                (
+                    NodeId::new(*node),
+                    Peer::new(addr, key(*node).verifying_key()),
+                )
+            })
+            .collect();
+        Change::new(Epoch::new(epoch), Committee::new(keys).unwrap(), peers).unwrap()
+    }
+
+    /// How `to` succeeds the epoch before, which `signers` decide in
+    /// `domain`.
+    fn succession(domain: Domain, to: Change, signers: &[u64]) -> Succession {
+        let endorsements: Vec<_> = signers
+            .iter()
+            .map(|node| Endorsement::sign(&key(*node), domain, NodeId::new(*node), &to))
+            .collect();
+        let certificate = ChangeCertificate::new(to, endorsements);
+        let end = Checkpoint::new(
+            Height::new(1),
+            BlockId::new([7; 32]),
+            View::new(1),
+            StateRoot::new([6; 32]),
+        )
+        .ending(domain.next(&certificate));
+        let signatures = signers
+            .iter()
+            .map(|node| {
+                let share = Share::sign(&key(*node), domain, NodeId::new(*node), end);
+                (NodeId::new(*node), share.signature().clone())
+            })
+            .collect();
+        Succession::new(certificate, CheckpointCertificate::new(end, signatures)).unwrap()
+    }
+
+    /// The members of the global meta shard: each answers from one
+    /// registry, without proofs, and tells the successions it knows.
+    #[derive(Debug, Default)]
+    struct Members {
+        registry: BTreeMap<Vec<u8>, Vec<u8>>,
+        successions: BTreeMap<NodeId, Vec<Succession>>,
+        down: BTreeSet<NodeId>,
+        asked: Mutex<Vec<NodeId>>,
+    }
+
+    impl Reach for Members {
+        async fn reach(&self, node: NodeId, _peer: &Peer, request: &Request) -> io::Result<Reply> {
+            self.asked.lock().push(node);
+            if self.down.contains(&node) {
+                return Err(io::Error::other("down"));
+            }
+            let Request::Shard(GLOBAL, call) = request else {
+                return Ok(Reply::NoReplica);
+            };
+            Ok(match call {
+                Call::Begin => Reply::Begun {
+                    shard: Shard::first(),
+                    at: Version::new(4),
+                },
+                Call::Get { key, .. } => Reply::Value(self.registry.get(key).cloned()),
+                Call::Successions(epoch) => self.successions(node, *epoch)?,
+                Call::Scan { .. }
+                | Call::Propose(_)
+                | Call::Submit(_)
+                | Call::Status { .. }
+                | Call::Certified(_)
+                | Call::Vouchers
+                | Call::Txn(_)
+                | Call::Grounded(..)
+                | Call::Listed(_) => Reply::Uncertified,
+            })
+        }
+    }
+
+    impl Members {
+        /// What `node` tells of the successions after `epoch`.
+        fn successions(&self, node: NodeId, epoch: u64) -> io::Result<Reply> {
+            let known: Vec<_> = self
+                .successions
+                .get(&node)
+                .into_iter()
+                .flatten()
+                .filter(|succession| succession.epoch().get() > epoch)
+                .take(MAX_SUCCESSIONS)
+                .collect();
+            let mut bytes = Vec::new();
+            put_count(&mut bytes, known.len())?;
+            for succession in known {
+                succession.encode(&mut bytes)?;
+            }
+            Ok(Reply::Successions(bytes))
+        }
+    }
+
+    /// A clock that never waits.
+    #[derive(Debug)]
+    struct Now;
+
+    impl Time for Now {
+        fn now(&self) -> Deadline {
+            Deadline::new(10)
+        }
+
+        async fn pause(&self, _length: Duration) {}
+
+        async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
+        where
+            F: Future + Send,
+            F::Output: Send,
+        {
+            Some(future.await)
+        }
+    }
+
+    /// A registry in which the crash fault tolerant namespace `logs`, 4,
+    /// is `operator`'s, whose region meta is nowhere yet.
+    fn registry(operator: Principal) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let finding = Finding::new(name("logs"));
+        let id = 4_u32.to_le_bytes().to_vec();
+        let Ok(Step::Read(holder)) = finding.clone().read(Some(&id)) else {
+            panic!("the holder next")
+        };
+        let mut runs = vec![0];
+        put_bytes(&mut runs, operator.as_bytes()).unwrap();
+        BTreeMap::from([(finding.key(), id), (holder.key(), runs)])
+    }
+
+    fn name(text: &str) -> NamespaceName {
+        text.parse().unwrap()
+    }
+
+    fn client(members: Members) -> Client<Members, Now> {
+        Client::new(members, Now, BTreeMap::new(), 7).finding(GLOBAL, &change(0, &[1, 2, 3, 4]))
+    }
+
+    /// What `client` finds of `text`.
+    fn found(client: &Client<Members, Now>, text: &str) -> Found {
+        match client.find(&name(text)).now_or_never() {
+            Some(Some(found)) => found,
+            other => panic!("found nothing: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_client_finds_by_name_after_following_the_committee_on() {
+        let operator = Principal::of(&key(9).verifying_key());
+        let first = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
+        let next = succession(first.domain(), change(1, &[1, 2, 3, 5]), &[1, 2, 3]);
+        let forged = succession(first.domain(), change(1, &[6, 7, 8, 9]), &[6, 7, 8]);
+        let members = Members {
+            registry: registry(operator),
+            successions: BTreeMap::from([
+                (NodeId::new(1), vec![forged]),
+                (NodeId::new(3), vec![next.clone()]),
+            ]),
+            down: BTreeSet::from([NodeId::new(2)]),
+            ..Members::default()
+        };
+        let client = client(members);
+        assert_eq!(
+            found(&client, "logs"),
+            Found::Region {
+                namespace: NamespaceId::new(4),
+                operator,
+                region: None,
+            },
+            "a crash fault tolerant namespace"
+        );
+        let global = client.global.lock().clone().unwrap();
+        assert_eq!(
+            (global.epoch, global.vouchers.clone()),
+            (Epoch::new(1), next.vouchers()),
+            "the committee a forger, one down and an honest member led to"
+        );
+        assert!(
+            global.peer(NodeId::new(5)).is_some(),
+            "where the new member listens"
+        );
+        assert_eq!(found(&client, "nowhere"), Found::Unnamed, "no name");
+    }
+
+    #[test]
+    fn one_member_telling_of_nothing_newer_is_not_enough() {
+        let first = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4]));
+        let next = succession(first.domain(), change(1, &[1, 2, 3, 4]), &[1, 2, 3]);
+        let members = Members {
+            registry: registry(Principal::of(&key(9).verifying_key())),
+            successions: BTreeMap::from([(NodeId::new(2), vec![next])]),
+            ..Members::default()
+        };
+        let client = client(members);
+        assert_ne!(found(&client, "logs"), Found::Unnamed, "found");
+        assert_eq!(
+            client.global.lock().clone().unwrap().epoch,
+            Epoch::new(1),
+            "past a member that withholds what the next one tells"
+        );
+    }
+
+    #[test]
+    fn a_member_that_knows_more_than_one_reply_holds_is_asked_again() {
+        let mut domain = Vouchers::first(GLOBAL, &change(0, &[1, 2, 3, 4])).domain();
+        let mut chain = Vec::new();
+        for epoch in 1..=65 {
+            let next = succession(domain, change(epoch, &[1, 2, 3, 4]), &[1, 2, 3]);
+            domain = next.domain();
+            chain.push(next);
+        }
+        let members = Members {
+            registry: registry(Principal::of(&key(9).verifying_key())),
+            successions: BTreeMap::from([(NodeId::new(1), chain)]),
+            ..Members::default()
+        };
+        let client = client(members);
+        assert_ne!(found(&client, "logs"), Found::Unnamed, "found");
+        assert_eq!(
+            client.global.lock().clone().unwrap().epoch,
+            Epoch::new(65),
+            "past the first reply's 64"
+        );
+    }
+
+    #[test]
+    fn a_client_that_finds_in_no_global_meta_shard_finds_nothing() {
+        let client = Client::new(Members::default(), Now, BTreeMap::new(), 7);
+        assert_eq!(client.find(&name("logs")).now_or_never().unwrap(), None);
+    }
+}
