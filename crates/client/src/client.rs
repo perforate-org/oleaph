@@ -470,7 +470,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
         shard: ShardId,
     ) -> Option<Reply> {
-        let mut tally = Tally::new(committee.len());
+        let mut tally = Tally::new(committee.len())?;
         let wanted = tally.wanted(&call);
         let request = Request::Shard(shard, call);
         let mut members = committee.iter().filter_map(|id| self.reached(*id));

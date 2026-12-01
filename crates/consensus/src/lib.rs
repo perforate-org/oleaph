@@ -17,13 +17,21 @@
 //!   [`Reads`] says and fail with an [`Error`] that names the leader to
 //!   ask instead.
 //!
+//! How many members of a Byzantine fault tolerant committee must agree is
+//! the [`Tolerance`] of its size, proved with Verus for every size.
+//!
 //! Wiring a node, its transport and its tests to one protocol stays with
 //! that protocol's crate.
 
 mod error;
 mod node;
 mod replicated;
+mod tolerance;
 
 pub use error::{BoxedError, Error, Result};
 pub use node::{NodeId, Peer};
 pub use replicated::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
+pub use tolerance::Tolerance;
+// Under Verus only: what other crates' proofs say `f` is.
+#[cfg(verus_keep_ghost)]
+pub use tolerance::faulty;
