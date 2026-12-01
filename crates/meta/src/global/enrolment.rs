@@ -4,12 +4,16 @@
 //! A committee seats one node of each operator, so that its members fail
 //! apart: the registry seats only nodes it knows the operator of.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 
-use oleaph_bft::{Domain, Rejection, Signatures, Vouchers};
+use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
+
+use super::declaration::Declaration;
+use super::requirement::{Requirements, Shortfall};
 
 /// What a signature on an operator's admission is over, after the domain.
 const OPERATOR: &[u8] = b"oleaph-registry operator";
@@ -24,6 +28,42 @@ pub(super) enum Dissent {
     Committee(Rejection),
     /// The operator itself.
     Operator,
+}
+
+/// Why a committee may not seat its members.
+#[derive(Debug)]
+pub(super) enum Unseat {
+    /// A member votes with a key other than the one it is recorded with.
+    Key(NodeId),
+    /// Two members are of one operator, which may fail them together.
+    Crowded(Principal),
+    /// The members fall short of what the registry requires.
+    Unfit(Shortfall),
+}
+
+/// Checks that `committee` seats `members`, the nodes recorded under its
+/// members' ids, under the keys they are recorded with, one of each
+/// operator, and that they meet `requirements`.
+pub(super) fn seat(
+    committee: &Committee,
+    members: &[Node],
+    requirements: &Requirements,
+) -> Result<(), Unseat> {
+    let mut operators = BTreeSet::new();
+    for node in members {
+        if committee.key(node.id) != Some(&node.key) {
+            return Err(Unseat::Key(node.id));
+        }
+        if !operators.insert(node.operator) {
+            return Err(Unseat::Crowded(node.operator));
+        }
+    }
+    requirements
+        .met(
+            committee,
+            members.iter().map(|node| (node.id, &node.declared)),
+        )
+        .map_err(Unseat::Unfit)
 }
 
 /// An operator's admission: its key, with the consent of a quorum of the
@@ -96,31 +136,44 @@ impl OperatorCertificate {
     }
 }
 
-/// A node an operator runs: its id and the key it signs consensus with.
+/// A node an operator runs: its id, the key it signs consensus with, and
+/// what its operator declares of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     id: NodeId,
     key: VerifyingKey,
     operator: Principal,
+    declared: Declaration,
 }
 
 impl Node {
-    /// Node `id`, signing with `key`, run by `operator`.
+    /// Node `id`, signing with `key`, run by `operator`, which declares
+    /// `declared` of it.
     #[must_use]
-    pub const fn new(id: NodeId, key: VerifyingKey, operator: Principal) -> Self {
-        Self { id, key, operator }
+    pub const fn new(
+        id: NodeId,
+        key: VerifyingKey,
+        operator: Principal,
+        declared: Declaration,
+    ) -> Self {
+        Self {
+            id,
+            key,
+            operator,
+            declared,
+        }
+    }
+
+    /// What its operator declares of it.
+    #[must_use]
+    pub const fn declared(&self) -> &Declaration {
+        &self.declared
     }
 
     /// Its id.
     #[must_use]
     pub const fn id(&self) -> NodeId {
         self.id
-    }
-
-    /// The key it signs consensus with.
-    #[must_use]
-    pub const fn key(&self) -> &VerifyingKey {
-        &self.key
     }
 
     /// Who runs it.
@@ -138,11 +191,13 @@ impl Node {
         bytes
     }
 
-    /// Writes the id, `u64`, the key, then the operator with its length.
+    /// Writes the id, `u64`, the key, the operator with its length, then
+    /// the declaration.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.id.get().to_le_bytes())?;
         self.key.encode(out)?;
-        put_bytes(out, self.operator.as_bytes())
+        put_bytes(out, self.operator.as_bytes())?;
+        self.declared.encode(out)
     }
 
     /// Reads what [`Node::encode`] wrote.
@@ -150,7 +205,8 @@ impl Node {
         let id = NodeId::new(reader.read()?);
         let key = VerifyingKey::decode(reader)?;
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
-        Ok(Self::new(id, key, operator))
+        let declared = Declaration::decode(reader)?;
+        Ok(Self::new(id, key, operator, declared))
     }
 }
 

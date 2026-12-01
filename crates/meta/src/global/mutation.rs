@@ -10,6 +10,7 @@ use oleaph_shard::ShardId;
 use super::enrolment::{NodeCertificate, OperatorCertificate};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::RegionCertificate;
+use super::requirement::RequirementsCertificate;
 
 /// What a signature on a charter is over, after the domain.
 const CHARTER: &[u8] = b"oleaph-registry charter";
@@ -28,6 +29,8 @@ const CLAIM_TAG: u8 = 4;
 const LEAVE_TAG: u8 = 5;
 /// The tag of where an operator's region meta listens.
 const LOCATE_TAG: u8 = 6;
+/// The tag of the requirements the meta shard's committee sets.
+const REQUIRE_TAG: u8 = 7;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -218,6 +221,9 @@ pub enum Mutation {
     /// Records where an operator's region meta listens, as the operator
     /// says.
     Locate(RegionCertificate),
+    /// Sets what the registry requires of a committee's members, with
+    /// the consent of a quorum of the meta shard's committee of today.
+    Require(RequirementsCertificate),
 }
 
 impl Mutation {
@@ -258,6 +264,10 @@ impl Mutation {
                 out.push(LOCATE_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Require(certificate) => {
+                out.push(REQUIRE_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -281,6 +291,7 @@ impl Mutation {
             CLAIM_TAG => Self::Claim(ClaimCertificate::decode(&mut reader)?),
             LEAVE_TAG => Self::Leave(LeaveCertificate::decode(&mut reader)?),
             LOCATE_TAG => Self::Locate(RegionCertificate::decode(&mut reader)?),
+            REQUIRE_TAG => Self::Require(RequirementsCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

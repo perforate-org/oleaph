@@ -5,8 +5,11 @@
 //! ```text
 //! # a comment
 //! registry <id>
-//! shard <id> | operator <key> | node <id> <consensus key> <operator>
+//! shard <id> | operator <key>
+//!   | node <id> <consensus key> <operator> <region> <data center> <cores> <memory GiB> <Mbit/s>
 //!   | namespace <id> <name> <operator> | region <operator> <serial>
+//!   | requirements <serial> <cores> <memory GiB> <Mbit/s> <region share>
+//!     <data center share> <margin %> <least turns> <stop turns>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
 //! entry <id> <addr> <transport key>
@@ -18,17 +21,19 @@
 //! ```
 //!
 //! `registry` names the shard that keeps the registry, one whose charter
-//! has a `registry` line. A registration records one of six things.
+//! has a `registry` line. A registration records one of seven things.
 //!
 //! - **An operator**, `operator <key>`: the key of a node's caller, as
 //!   `oleaph key <dir> --caller-key` prints it, which names the operator
 //!   from then on. It needs a quorum of the registry's committee of
 //!   today, whose `vouch` lines sign it, and the operator's own
 //!   `signature`, which its node signs.
-//! - **A node**, `node <id> <consensus key> <operator>`: the operator, as
-//!   `oleaph key <dir> --caller` prints its principal, vouches for the
-//!   node as its own with a `signature`. A committee seats only recorded
-//!   nodes, under the keys they are recorded with, one of each operator.
+//! - **A node**, `node <id> <consensus key> <operator>` followed by
+//!   `<region> <datacenter> <cores> <memory GiB> <Mbit/s>`: the operator,
+//!   as `oleaph key <dir> --caller` prints its principal, vouches for the
+//!   node as its own with a `signature`, and declares where it stands and
+//!   what it runs on. A committee seats only recorded nodes, under the
+//!   keys they are recorded with, one of each operator.
 //! - **A shard**, `shard <id>` with the `member` lines of its committee,
 //!   as its [charter](crate::charter) or a [proposal](crate::proposal)
 //!   names them. Without an `epoch` line, or with `epoch 0`, it charters
@@ -55,6 +60,17 @@
 //!   fault tolerant namespaces are placed. The operator says it with a
 //!   `signature`; each says more than the one before it, by a greater
 //!   serial, and stands in its place.
+//! - **Requirements**, `requirements <serial> ...`: what the registry
+//!   requires of the members of committees seated from then on. A member
+//!   runs on at least the cores, memory and bandwidth; a region and a
+//!   data center each hold as many members as its share lets, `any`,
+//!   `faults` (as many as the committee tolerates faults of) or a count;
+//!   and a member is a candidate for replacement once its missed turns
+//!   as leader, over at least `least turns` of them, run past the
+//!   committee's 75th percentile by more than `margin %`, and has
+//!   plainly stopped after `stop turns` missed in a row. It needs a
+//!   quorum of the registry's committee of today, whose `vouch` lines
+//!   sign it, and each set has a greater serial than the one before it.
 //!
 //! Each member or operator checks the file and signs it with `vouch
 //! <file>` on its node's console, which prints the lines that node signs,
@@ -67,8 +83,9 @@ use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Signa
 use oleaph_consensus::Peer;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Leave, LeaveCertificate, MAX_ENTRIES,
-    Mutation, Named, Node, NodeCertificate, OperatorCertificate, Region, RegionCertificate,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Lapses, Leave,
+    LeaveCertificate, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate,
+    Place, Region, RegionCertificate, Requirements, RequirementsCertificate,
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
@@ -123,6 +140,11 @@ enum Entry {
         region: Region,
         signature: Option<Signature>,
     },
+    /// What members must meet, which the registry's committee sets.
+    Requirements {
+        requirements: Requirements,
+        vouches: BTreeMap<NodeId, Signature>,
+    },
 }
 
 /// What is wrong with a registration.
@@ -142,19 +164,23 @@ pub enum RegistrationError {
     NoRegistry,
     /// No line names what it records.
     #[error(
-        "no `shard <id>`, `operator <key>`, `node <id> <key> <operator>`, \
-         `namespace <id> <name> <operator>` or `region <operator> <serial>` line"
+        "no `shard <id>`, `operator <key>`, `node <id> <key> <operator> ...`, \
+         `namespace <id> <name> <operator>`, `region <operator> <serial>` \
+         or `requirements <serial> ...` line"
     )]
     NoSubject,
     /// Lines that name more than one thing to record.
-    #[error("a registration records one shard, operator, node, namespace or region")]
+    #[error(
+        "a registration records one shard, operator, node, namespace, region or set of \
+         requirements"
+    )]
     Subjects,
     /// A region without an `entry` line, or with more than
     /// [`MAX_ENTRIES`].
     #[error("a region lists one to {MAX_ENTRIES} `entry` lines")]
     Entries,
     /// `vouch` lines on what the registry's committee need not vouch for.
-    #[error("only a charter or an operator takes `vouch` lines")]
+    #[error("only a charter, an operator or requirements take `vouch` lines")]
     Vouched,
     /// A `leave` line without a `shard` line, or with `member` or `epoch`
     /// lines; a `namespace <id> <name>` line on anything but a charter;
@@ -186,6 +212,7 @@ struct Draft {
     keeps: Option<Named>,
     leave: Option<(NamespaceId, Principal)>,
     region: Option<(Principal, u64)>,
+    requirements: Option<Requirements>,
     entries: BTreeMap<NodeId, Peer>,
     epoch: Option<Epoch>,
     seats: Seats,
@@ -204,13 +231,25 @@ impl Draft {
                 let operator = key(text).ok_or(Problem::Unreadable)?;
                 once(&mut self.operator, operator)
             }
-            ["node", id, text, operator] => {
+            [
+                "node",
+                id,
+                text,
+                operator,
+                region,
+                datacenter,
+                cores,
+                memory,
+                bandwidth,
+            ] => {
                 let (Some(id), Some(key), Ok(operator)) =
                     (node_id(id), key(text), operator.parse::<Principal>())
                 else {
                     return Err(Problem::Unreadable);
                 };
-                once(&mut self.node, Node::new(id, key, operator))
+                let declared = declaration(region, datacenter, [cores, memory, bandwidth])
+                    .ok_or(Problem::Unreadable)?;
+                once(&mut self.node, Node::new(id, key, operator, declared))
             }
             ["namespace", id, name, operator] => {
                 let (namespace, operator) = namespace_of(id, operator)?;
@@ -229,6 +268,13 @@ impl Draft {
                     return Err(Problem::Unreadable);
                 };
                 once(&mut self.region, (operator, serial))
+            }
+            ["requirements", serial, rest @ ..] => {
+                let serial = serial.parse().map_err(|_| Problem::Unreadable)?;
+                once(
+                    &mut self.requirements,
+                    requirements(serial, rest).ok_or(Problem::Unreadable)?,
+                )
             }
             ["entry", id, at, transport] => {
                 let (Some(node), Some(at), Some(transport)) =
@@ -272,6 +318,7 @@ impl Draft {
             keeps,
             leave,
             region,
+            requirements,
             entries,
             epoch,
             seats,
@@ -283,8 +330,8 @@ impl Draft {
         if region.is_none() && !entries.is_empty() {
             return Err(RegistrationError::Stray);
         }
-        let entry = match (shard, operator, node, claim, region) {
-            (Some(shard), None, None, None, None) => match leave {
+        let entry = match (shard, operator, node, claim, region, requirements) {
+            (Some(shard), None, None, None, None, None) => match leave {
                 Some(leave) if seats.is_empty() && epoch.is_none() && vouches.is_empty() => {
                     Entry::Leave {
                         leave: Leave::new(shard, leave.0),
@@ -296,25 +343,29 @@ impl Draft {
                 None => committee_entry(shard, epoch, seats, vouches, keeps)?,
             },
             _ if leave.is_some() || keeps.is_some() => return Err(RegistrationError::Stray),
-            (None, Some(key), None, None, None) => Entry::Operator {
+            (None, Some(key), None, None, None, None) => Entry::Operator {
                 key,
                 vouches,
                 signature,
             },
-            (None, None, Some(_), None, None)
-            | (None, None, None, Some(_), None)
-            | (None, None, None, None, Some(_))
+            (None, None, None, None, None, Some(requirements)) => Entry::Requirements {
+                requirements,
+                vouches,
+            },
+            (None, None, Some(_), None, None, None)
+            | (None, None, None, Some(_), None, None)
+            | (None, None, None, None, Some(_), None)
                 if !vouches.is_empty() =>
             {
                 return Err(RegistrationError::Vouched);
             }
-            (None, None, Some(node), None, None) => Entry::Node { node, signature },
-            (None, None, None, Some(claim), None) => Entry::Claim { claim, signature },
-            (None, None, None, None, Some((operator, serial))) => Entry::Region {
+            (None, None, Some(node), None, None, None) => Entry::Node { node, signature },
+            (None, None, None, Some(claim), None, None) => Entry::Claim { claim, signature },
+            (None, None, None, None, Some((operator, serial)), None) => Entry::Region {
                 region: Region::new(operator, serial, entries).ok_or(RegistrationError::Entries)?,
                 signature,
             },
-            (None, None, None, None, None) => return Err(RegistrationError::NoSubject),
+            (None, None, None, None, None, None) => return Err(RegistrationError::NoSubject),
             _ => return Err(RegistrationError::Subjects),
         };
         Ok(Registration {
@@ -396,7 +447,8 @@ impl Registration {
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
-            | Entry::Region { .. } => None,
+            | Entry::Region { .. }
+            | Entry::Requirements { .. } => None,
         }
     }
 
@@ -428,13 +480,14 @@ impl Registration {
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
-            | Entry::Region { .. } => None,
+            | Entry::Region { .. }
+            | Entry::Requirements { .. } => None,
         }
     }
 
     /// The `vouch` line of `replica`, a replica of the registry: its
-    /// consent as a member of the registry's committee, which a charter
-    /// and an operator need, and nothing else does.
+    /// consent as a member of the registry's committee, which a charter,
+    /// an operator and requirements need, and nothing else does.
     ///
     /// # Errors
     ///
@@ -447,6 +500,9 @@ impl Registration {
             }
             Entry::Operator { key, .. } => {
                 replica.countersign(|domain| OperatorCertificate::statement(key, domain))
+            }
+            Entry::Requirements { requirements, .. } => {
+                replica.countersign(|domain| requirements.statement(domain))
             }
             Entry::Change { .. }
             | Entry::Node { .. }
@@ -486,7 +542,8 @@ impl Registration {
             | Entry::Claim { .. }
             | Entry::Leave { .. }
             | Entry::Charter { .. }
-            | Entry::Change { .. } => return None,
+            | Entry::Change { .. }
+            | Entry::Requirements { .. } => return None,
         };
         Some(format!("signature {}", replica.sign_as_caller(&statement)))
     }
@@ -543,6 +600,13 @@ impl Registration {
                 region,
                 signature.ok_or(RegistrationError::Unsigned)?,
             )),
+            Entry::Requirements {
+                requirements,
+                vouches,
+            } => Mutation::Require(RequirementsCertificate::new(
+                requirements,
+                Signatures::new(vouches),
+            )),
         })
     }
 }
@@ -550,6 +614,56 @@ impl Registration {
 /// The line that adds `signer`'s vouch `signature` to a registration.
 fn vouch(signer: NodeId, signature: &Signature) -> String {
     format!("vouch {} {signature}", signer.get())
+}
+
+/// What an operator declares of a node: its `region` and `datacenter`,
+/// and its cores, memory in GiB and bandwidth in Mbit/s, as `numbers`.
+fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Declaration> {
+    let [cores, memory, bandwidth] = numbers;
+    let place = Place::new(region.parse().ok()?, datacenter.parse().ok()?);
+    let capacity = Capacity::new(
+        cores.parse().ok()?,
+        memory.parse().ok()?,
+        bandwidth.parse().ok()?,
+    );
+    Some(Declaration::new(place, capacity))
+}
+
+/// The `serial`th requirements, from the words after the serial: the
+/// least cores, memory in GiB and bandwidth in Mbit/s, the shares of a
+/// region and a data center, and the lapses' margin, least turns and
+/// stop.
+fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
+    let [
+        cores,
+        memory,
+        bandwidth,
+        region,
+        datacenter,
+        margin,
+        least,
+        stop,
+    ] = words
+    else {
+        return None;
+    };
+    let least_capacity = Capacity::new(
+        cores.parse().ok()?,
+        memory.parse().ok()?,
+        bandwidth.parse().ok()?,
+    );
+    let lapses = Lapses::new(
+        margin.parse().ok()?,
+        least.parse().ok()?,
+        stop.parse().ok()?,
+    )?;
+    Some(Requirements::new(
+        serial,
+        least_capacity,
+        region.parse().ok()?,
+        datacenter.parse().ok()?,
+        lapses,
+    ))
 }
 
 #[cfg(test)]
@@ -715,6 +829,104 @@ mod tests {
     }
 
     #[test]
+    fn a_registration_sets_requirements_the_registry_vouches_for() {
+        let text = format!(
+            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3\n{}\n",
+            signed("vouch", 1)
+        );
+        let registration = Registration::parse(&text).unwrap();
+        assert_eq!(registration.shard(), None, "no shard");
+        let Mutation::Require(certificate) = registration.mutation().unwrap() else {
+            panic!("requirements")
+        };
+        let set = certificate.requirements();
+        assert_eq!(
+            (
+                set.serial(),
+                set.least().to_string(),
+                set.region().to_string(),
+                set.datacenter().to_string(),
+            ),
+            (
+                2,
+                "16 cores, 32 GiB, 1000 Mbit/s".to_owned(),
+                "faults".to_owned(),
+                "1".to_owned()
+            ),
+            "what it requires"
+        );
+        let lapses = set.lapses();
+        assert_eq!(
+            (lapses.margin(), lapses.least(), lapses.stop()),
+            (50, 8, 3),
+            "when a member lapses"
+        );
+        for unreadable in [
+            "requirements 2 16 32 1000 faults 1 50 8",
+            "requirements 2 16 32 1000 faults 1 50 8 3 4",
+            "requirements two 16 32 1000 faults 1 50 8 3",
+            "requirements 2 16 32 1000 some 1 50 8 3",
+            "requirements 2 16 32 1000 faults 0 50 8 3",
+            "requirements 2 16 32 1000 faults 1 101 8 3",
+            "requirements 2 16 32 1000 faults 1 50 8 0",
+            "requirements 2 -16 32 1000 faults 1 50 8 3",
+        ] {
+            assert_eq!(
+                Registration::parse(&format!("registry 90\n{unreadable}\n")),
+                Err(RegistrationError::Line {
+                    line: 2,
+                    problem: Problem::Unreadable,
+                }),
+                "{unreadable}"
+            );
+        }
+        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        for (extra, error) in [
+            (
+                format!("node 4 {consensus} {principal} tokyo tokyo-1 8 32 1000"),
+                RegistrationError::Subjects,
+            ),
+            (format!("leave 5 {principal}"), RegistrationError::Stray),
+            (
+                "requirements 3 16 32 1000 faults 1 50 8 3".to_owned(),
+                RegistrationError::Line {
+                    line: 4,
+                    problem: Problem::SecondSubject,
+                },
+            ),
+        ] {
+            assert_eq!(
+                Registration::parse(&format!("{text}{extra}\n")),
+                Err(error),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_node_s_declaration_must_read() {
+        let consensus = secret(4).public_key(KeyPurpose::Consensus);
+        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        for undeclared in [
+            "Tokyo tokyo-1 8 32 1000",
+            "tokyo tokyo- 8 32 1000",
+            "tokyo tokyo-1 eight 32 1000",
+            "tokyo tokyo-1 8 32 -1",
+            "tokyo tokyo-1 8 32",
+        ] {
+            let text = format!("registry 90\nnode 4 {consensus} {principal} {undeclared}\n");
+            assert!(
+                matches!(
+                    Registration::parse(&text),
+                    Err(RegistrationError::Line { line: 2, .. })
+                ),
+                "{undeclared}"
+            );
+        }
+    }
+
+    #[test]
     fn a_registration_admits_an_operator_or_records_a_node() {
         let operator = secret(9).public_key(KeyPurpose::Caller);
         let principal = oleaph_crypto::Principal::of(&operator);
@@ -738,7 +950,9 @@ mod tests {
         );
 
         let consensus = secret(4).public_key(KeyPurpose::Consensus);
-        let node = format!("registry 90\nnode 4 {consensus} {principal}\nsignature {signature}\n");
+        let node = format!(
+            "registry 90\nnode 4 {consensus} {principal} tokyo tokyo-1 8 32 1000\nsignature {signature}\n"
+        );
         let Mutation::Node(certificate) = Registration::parse(&node).unwrap().mutation().unwrap()
         else {
             panic!("a node")
@@ -748,6 +962,11 @@ mod tests {
             (oleaph_raft::NodeId::new(4), principal),
             "its id and operator"
         );
+        assert_eq!(
+            certificate.node().declared().to_string(),
+            "tokyo/tokyo-1, 8 cores, 32 GiB, 1000 Mbit/s",
+            "what its operator declares"
+        );
         for (text, error) in [
             (
                 format!("{node}{}\n", signed("vouch", 1)),
@@ -755,7 +974,7 @@ mod tests {
             ),
             (format!("{node}shard 40\n"), RegistrationError::Subjects),
             (
-                format!("{admission}node 4 {consensus} {principal}\n"),
+                format!("{admission}node 4 {consensus} {principal} tokyo tokyo-1 8 32 1000\n"),
                 RegistrationError::Subjects,
             ),
             (
@@ -773,7 +992,7 @@ mod tests {
                 },
             ),
             (
-                "registry 90\nnode 4 nokey someone\n".to_owned(),
+                "registry 90\nnode 4 nokey someone tokyo tokyo-1 8 32 1000\n".to_owned(),
                 RegistrationError::Line {
                     line: 2,
                     problem: Problem::Unreadable,

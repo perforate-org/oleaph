@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use oleaph_bft::{
@@ -19,9 +20,10 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Claim, ClaimCertificate, Finding, Found, Holder, Leave,
-    LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
-    OperatorCertificate, Refusal, Region, RegionCertificate, Registry, Side, Standing, Step,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Finding, Found,
+    Holder, Lapses, Leave, LeaveCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node,
+    NodeCertificate, OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry,
+    Requirements, RequirementsCertificate, Share, Shortfall, Side, Standing, Step,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{KvState, Outcome, Version};
@@ -214,12 +216,30 @@ fn admission(operator: &SigningKey, by_meta: &[u64]) -> Mutation {
     ))
 }
 
-/// Node `node`, which `operator` runs and vouches for.
+/// Data center `datacenter` of region `region`.
+fn place(region: &str, datacenter: &str) -> Place {
+    Place::new(region.parse().unwrap(), datacenter.parse().unwrap())
+}
+
+/// A node in `tokyo/tokyo-1` with `cores` cores, 32 GiB and 1000 Mbit/s.
+fn declared(cores: u16) -> Declaration {
+    Declaration::new(place("tokyo", "tokyo-1"), Capacity::new(cores, 32, 1000))
+}
+
+/// Node `node`, which `operator` runs and vouches for, in
+/// `tokyo/tokyo-1` with 8 cores.
 fn recording(node: u64, operator: &SigningKey) -> Mutation {
+    recording_as(node, operator, declared(8))
+}
+
+/// Node `node`, which `operator` runs and vouches for, declared as
+/// `declared`.
+fn recording_as(node: u64, operator: &SigningKey, declared: Declaration) -> Mutation {
     let recorded = Node::new(
         NodeId::new(node),
         key(node).verifying_key(),
         Principal::of(&operator.verifying_key()),
+        declared,
     );
     let signature = operator.sign(&recorded.statement(meta().domain()));
     Mutation::Node(NodeCertificate::new(recorded, signature))
@@ -275,6 +295,29 @@ fn leaving(
         leave,
         signed(by_committee, &leave.statement(domain)),
         operator.sign(&leave.statement(meta().domain())),
+    ))
+}
+
+/// The `serial`th requirements: members of at least `cores` cores,
+/// 32 GiB and 1000 Mbit/s, sharing places as `region` and `datacenter`
+/// let them, signed by `by_meta`.
+fn requiring(
+    serial: u64,
+    cores: u16,
+    [region, datacenter]: [Share; 2],
+    by_meta: &[u64],
+) -> Mutation {
+    let requirements = Requirements::new(
+        serial,
+        Capacity::new(cores, 32, 1000),
+        region,
+        datacenter,
+        Lapses::default(),
+    );
+    let statement = requirements.statement(meta().domain());
+    Mutation::Require(RequirementsCertificate::new(
+        requirements,
+        signed(by_meta, &statement),
     ))
 }
 
@@ -566,8 +609,8 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![7]),
-        refused(&Refusal::Garbled(DecodeError::Tag(7)))
+        meta.submit(vec![8]),
+        refused(&Refusal::Garbled(DecodeError::Tag(8)))
     );
     assert_eq!(
         meta.submit(Vec::new()),
@@ -607,6 +650,8 @@ fn mutations_round_trip() {
         claiming(3, &key(201), &key(201)),
         leaving(7, meta().domain(), 3, &[11, 12, 13], &key(201)),
         locating(&key(201), 1, &[41, 42, 43], &key(201)),
+        requiring(1, 8, [Share::Faults, Share::Any], &[1, 2, 3]),
+        requiring(2, 8, [Share::Any, Share::Most(NonZeroU16::MIN)], &[1, 2, 3]),
     ] {
         let bytes = mutation.encode().unwrap();
         assert_eq!(Mutation::decode(&bytes), Ok(mutation));
@@ -698,7 +743,12 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         meta.applied(1)
     );
     let forged = {
-        let node = Node::new(NodeId::new(41), key(41).verifying_key(), alice_is);
+        let node = Node::new(
+            NodeId::new(41),
+            key(41).verifying_key(),
+            alice_is,
+            declared(8),
+        );
         let signature = bob.sign(&node.statement(self::meta().domain()));
         Mutation::Node(NodeCertificate::new(node, signature))
     };
@@ -712,8 +762,13 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        (recorded.id(), recorded.key(), recorded.operator()),
-        (NodeId::new(41), &key(41).verifying_key(), alice_is),
+        recorded,
+        Node::new(
+            NodeId::new(41),
+            key(41).verifying_key(),
+            alice_is,
+            declared(8)
+        ),
         "recorded"
     );
     assert_eq!(
@@ -754,6 +809,125 @@ fn a_committee_seats_recorded_nodes_of_operators_apart() {
         meta.make(&handover(7, domain, 1, &[11, 12, 41], &[11, 12, 13])),
         refused(&Refusal::Crowded(shared_is)),
         "a change seats them apart too"
+    );
+}
+
+#[test]
+fn the_meta_shard_s_committee_sets_what_members_require() {
+    let mut meta = Meta::new();
+    assert_eq!(
+        Registry::requirements(meta.ledger.kv()),
+        Ok(Requirements::none()),
+        "nothing until it sets any"
+    );
+    let faults = [Share::Faults, Share::Faults];
+    assert_eq!(
+        meta.make(&requiring(1, 8, faults, &[1, 2])),
+        refused(&Refusal::Unendorsed {
+            side: Side::Meta,
+            rejection: Rejection::Short { have: 2, need: 3 },
+        }),
+        "short of a quorum"
+    );
+    assert_eq!(
+        meta.make(&requiring(2, 8, faults, &[1, 2, 3])),
+        meta.applied(1)
+    );
+    let set = Registry::requirements(meta.ledger.kv()).unwrap();
+    assert_eq!(
+        (set.serial(), set.least(), set.region(), set.datacenter()),
+        (2, Capacity::new(8, 32, 1000), Share::Faults, Share::Faults),
+        "recorded"
+    );
+    assert_eq!(set.lapses(), Lapses::default(), "its lapses");
+    let (domain, elsewhere) = (self::meta().domain(), domain_of(40, &[11, 12, 13, 14]));
+    let required = set.statement(domain);
+    let later = Requirements::new(3, set.least(), set.region(), set.datacenter(), set.lapses());
+    assert_ne!(required, later.statement(domain), "another set");
+    assert_ne!(required, set.statement(elsewhere), "another domain");
+    for serial in [1, 2] {
+        assert_eq!(
+            meta.make(&requiring(serial, 16, faults, &[1, 2, 3])),
+            refused(&Refusal::Outdated { held: 2 }),
+            "serial {serial} is not past 2"
+        );
+    }
+    assert_eq!(
+        meta.make(&requiring(3, 16, faults, &[1, 2, 3])),
+        meta.applied(2)
+    );
+    assert_eq!(
+        Registry::requirements(meta.ledger.kv()).map(|newer| newer.least().cores()),
+        Ok(16),
+        "the newer set stands"
+    );
+}
+
+#[test]
+fn a_committee_meets_what_the_registry_requires() {
+    let mut meta = Meta::new();
+    // Every seated node stands in tokyo/tokyo-1 with 8 cores.
+    let (any, faults) = (Share::Any, Share::Faults);
+    assert_eq!(
+        meta.make(&requiring(1, 16, [any, any], &[1, 2, 3])),
+        meta.applied(1)
+    );
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Unfit(Shortfall::Underpowered(NodeId::new(11)))),
+        "less than the least"
+    );
+    assert_eq!(
+        meta.make(&requiring(2, 8, [any, faults], &[1, 2, 3])),
+        meta.applied(2)
+    );
+    assert_eq!(
+        meta.make(&charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13])),
+        refused(&Refusal::Unfit(Shortfall::Datacenter(place(
+            "tokyo", "tokyo-1"
+        )))),
+        "more of a data center than the faults a committee of 4 tolerates"
+    );
+    let mut version = 2;
+    for (node, (region, datacenter)) in [
+        (41, ("tokyo", "tokyo-2")),
+        (42, ("osaka", "osaka-1")),
+        (43, ("osaka", "osaka-2")),
+    ] {
+        let declaration = Declaration::new(place(region, datacenter), Capacity::new(8, 32, 1000));
+        for mutation in [
+            admission(&operator(node), &[1, 2, 3]),
+            recording_as(node, &operator(node), declaration.clone()),
+        ] {
+            version += 1;
+            assert_eq!(meta.make(&mutation), meta.applied(version));
+        }
+    }
+    assert_eq!(
+        meta.make(&charter(7, &[11, 41, 42, 43], &[1, 2, 3], &[11, 41, 42])),
+        meta.applied(version + 1),
+        "one in each data center"
+    );
+    assert_eq!(
+        meta.make(&requiring(3, 8, [faults, faults], &[1, 2, 3])),
+        meta.applied(version + 2)
+    );
+    let domain = domain_of(7, &[11, 41, 42, 43]);
+    let handing = |members: &[u64]| handover(7, domain, 1, members, &[11, 41, 42]);
+    assert_eq!(
+        meta.make(&handing(&[11, 41, 42, 43])),
+        refused(&Refusal::Unfit(Shortfall::Region("tokyo".parse().unwrap()))),
+        "two in a region, where a committee of 4 tolerates one fault"
+    );
+    let two = Share::Most(NonZeroU16::new(2).unwrap());
+    assert_eq!(
+        meta.make(&requiring(4, 8, [two, faults], &[1, 2, 3])),
+        meta.applied(version + 3)
+    );
+    assert_eq!(
+        meta.make(&handing(&[11, 41, 42, 43])),
+        meta.applied(version + 4),
+        "two a region"
     );
 }
 
@@ -822,10 +996,22 @@ fn what_is_signed_names_whom_it_admits_and_where() {
             NodeId::new(id),
             key(id).verifying_key(),
             Principal::of(&alice),
+            declared(8),
         )
     };
     let recording = node(41).statement(domain);
     assert_ne!(recording, node(42).statement(domain), "another node");
+    let elsewhere_declared = Node::new(
+        NodeId::new(41),
+        key(41).verifying_key(),
+        Principal::of(&alice),
+        declared(16),
+    );
+    assert_ne!(
+        recording,
+        elsewhere_declared.statement(domain),
+        "another declaration"
+    );
     assert_ne!(recording, node(41).statement(elsewhere), "another domain");
     assert_ne!(recording, admission, "an admission");
     let claim = |id: u32, name: &str| Claim::new(named(id, name), Principal::of(&alice));

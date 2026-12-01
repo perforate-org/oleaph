@@ -659,7 +659,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "{countersigned}"
     );
     let stranger_node = format!(
-        "registry 90\nnode 2 {consensus} {}\n",
+        "registry 90\nnode 2 {consensus} {} tokyo tokyo-1 8 32 1000\n",
         caller_of(stranger.path(), "--caller")
     );
     std::fs::write(file, &stranger_node).unwrap();
@@ -690,7 +690,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         "admitted"
     );
     let caller = caller_of(dir, "--caller");
-    let node = format!("registry 90\nnode 1 {consensus} {caller}\n");
+    let node = format!("registry 90\nnode 1 {consensus} {caller} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
     assert!(signature.starts_with("signature ed25519:"), "{signature}");
@@ -699,6 +699,23 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
         console.ask(&format!("register {file}"), 1),
         "ok: the registry is at version 2",
         "recorded"
+    );
+}
+
+/// Has the registry's committee, the node `console` runs alone, set
+/// what members must meet through the registration `file`, once.
+fn require(console: &mut Console, file: &str) {
+    let requirements = "registry 90\nrequirements 1 16 32 1000 any faults 50 8 3\n";
+    std::fs::write(file, requirements).unwrap();
+    let vouch = console.ask(&format!("vouch {file}"), 1);
+    assert!(vouch.starts_with("vouch 1 ed25519:"), "{vouch}");
+    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
+    let set = console.ask(&format!("register {file}"), 1);
+    assert!(set.starts_with("ok: the registry is at version "), "{set}");
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "error: the serial is not past 1",
+        "once"
     );
 }
 
@@ -772,7 +789,7 @@ fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     );
     assert_eq!(
         console.ask(&register, 1),
-        "error: the region's serial is not past 1",
+        "error: the serial is not past 1",
         "once"
     );
 }
@@ -945,6 +962,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     take_word(&mut console, dir.path(), file);
     follow(&mut console, dir.path());
     find_logs(&mut console, dir.path(), file, &transport, registry);
+    require(&mut console, file);
     std::fs::write(file, format!("registry 91\nshard 41\n{member}")).unwrap();
     assert_eq!(
         console.ask(&format!("vouch {file}"), 1),

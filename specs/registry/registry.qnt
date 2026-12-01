@@ -24,7 +24,13 @@
 ///   new shard is chartered with a quorum of s0's committee and of its own
 ///   first one; a shard takes a namespace's word with a quorum of its
 ///   committee and the namespace's operator.
-/// - A committee seats one node of each operator (`fit`).
+/// - A committee seats one node of each operator (`fit`), each of which
+///   meets what s0's committee requires of members (`Require`): the
+///   least a member runs on, and how many members may share a data
+///   center. A quorum of s0's committee sets the requirements, each set
+///   with a greater serial than the one before it; a set binds the
+///   committees seated after it. Regions follow the rule data centers
+///   do, so the model leaves them out.
 /// - A charter names its shard's id, which the registry hands out once,
 ///   and the name of the namespace the shard keeps, which the registry
 ///   hands out once among every namespace's, crash fault tolerant ones
@@ -47,7 +53,10 @@
 /// (`Mutation::Claim`), here before anything else. A namespace's name is
 /// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
 /// out. A `Mix` is `Mutation::Leave`, and a `Locate` is
-/// `Mutation::Locate`, kept under `registry/region/`.
+/// `Mutation::Locate`, kept under `registry/region/`. `Datacenter` and
+/// `Cores` are what operators declare of their nodes (`Declaration`), and
+/// a `Require` is `Mutation::Require`, kept under `registry/requirements`
+/// and checked by `Requirements::met`.
 module registry {
   // ------------------------------------------------------------------
   // Parameters
@@ -61,6 +70,10 @@ module registry {
   const First: Set[str]
   /// The crash fault tolerant namespaces, each with its operator.
   const Namespaces: str -> str
+  /// Where each node stands, and the cores it runs on, as its operator
+  /// declares.
+  const Datacenter: str -> str
+  const Cores: str -> int
   /// The most shards chartered besides s0, and the highest epoch.
   const MaxShards: int
   const MaxEpoch: int
@@ -82,17 +95,26 @@ module registry {
   // Types
   // ------------------------------------------------------------------
 
+  /// How many members of a committee may share a data center: any, as
+  /// many as it tolerates faults of (one where it tolerates none), or at
+  /// most so many.
+  type Share = Any | Faults | Most(int)
+
+  /// What members must meet, as s0's committee's `serial`th set.
+  type Requirements = { serial: int, least: int, share: Share }
+
   /// A change to the registry: `Charter` charters shard `shard`, decided
   /// by `members` from epoch 0, keeping the namespace `name`; `Change`
   /// hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
   /// namespace; `Locate` is an operator's `serial`th word on where its
-  /// region meta listens.
+  /// region meta listens; `Require` sets what members must meet.
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
     | Locate({ operator: str, serial: int })
+    | Require(Requirements)
 
   /// What a version of the registry says.
   type Registry = {
@@ -105,6 +127,8 @@ module registry {
     names: Set[str],
     // Each operator's last word on its region meta, 0 before the first.
     regions: str -> int,
+    // What members must meet.
+    requirements: Requirements,
   }
 
   /// A recorded mutation: what it did, and the committee whose quorum
@@ -142,6 +166,22 @@ module registry {
   pure def fit(members: Set[str]): bool =
     members != Set() and members.map(n => Owner.get(n)).size() == members.size()
 
+  /// Whether `count` members of a committee of `n` may share a data
+  /// center, as `share::allows`.
+  pure def allows(share: Share, count: int, n: int): bool = match share {
+    | Any => true
+    | Faults => count <= faults(n) or count == 1
+    | Most(most) => count <= most
+  }
+
+  /// Whether `members` meet `req`: each runs on the least, and no data
+  /// center holds more of them than may share one.
+  pure def meets(req: Requirements, members: Set[str]): bool = and {
+    members.forall(n => Cores.get(n) >= req.least),
+    members.forall(n =>
+      allows(req.share, members.filter(m => Datacenter.get(m) == Datacenter.get(n)).size(), members.size())),
+  }
+
   /// Whether `signers` hold a quorum of `committee`.
   pure def quorumOf(committee: Set[str], signers: Set[str]): bool =
     committee.intersect(signers).size() >= quorum(committee.size())
@@ -152,11 +192,11 @@ module registry {
     | Charter(c) =>
       Shards.contains(c.shard) and not(r.committees.keys().contains(c.shard))
         and not(r.names.contains(c.name))
-        and fit(c.members)
+        and fit(c.members) and meets(r.requirements, c.members)
         and quorumOf(r.committees.get(0), signers) and quorumOf(c.members, signers)
     | Change(c) =>
       r.committees.keys().contains(c.shard) and c.epoch == r.epochs.get(c.shard) + 1
-        and c.epoch <= MaxEpoch and fit(c.members)
+        and c.epoch <= MaxEpoch and fit(c.members) and meets(r.requirements, c.members)
         and quorumOf(r.committees.get(c.shard), signers)
     | Mix(x) =>
       r.committees.keys().contains(x.shard) and x.shard != 0
@@ -166,6 +206,9 @@ module registry {
     | Locate(l) =>
       l.serial > r.regions.get(l.operator)
         and signers.contains(l.operator)
+    | Require(q) =>
+      q.serial > r.requirements.serial
+        and quorumOf(r.committees.get(0), signers)
   }
 
   /// `r` with `m` made.
@@ -183,6 +226,7 @@ module registry {
     | Mix(x) =>
       { ...r, mixed: r.mixed.setBy(x.shard, ns => ns.union(Set(x.namespace))) }
     | Locate(l) => { ...r, regions: r.regions.set(l.operator, l.serial) }
+    | Require(q) => { ...r, requirements: q }
   }
 
   /// The shard a mutation is about, and the committee it rests on.
@@ -192,11 +236,15 @@ module registry {
     | Mix(x) => (x.shard, r.committees.get(x.shard))
     // s0 records it on the operator's word alone.
     | Locate(_) => (0, Set())
+    | Require(_) => (0, r.committees.get(0))
   }
 
-  /// The serials an operator's word may have: a bound for the model
+  /// The serials an operator's word or a set of requirements may have,
+  /// the least cores a set may ask, and its shares: bounds for the model
   /// checker.
   pure val Serials: Set[int] = 1.to(2)
+  pure val Leasts: Set[int] = Set(0, 8)
+  pure val Shares: Set[Share] = Set(Any, Faults, Most(1))
 
   /// The registry before any mutation.
   pure val Genesis: Registry = {
@@ -205,6 +253,7 @@ module registry {
     mixed: Map(0 -> Set()),
     names: Namespaces.keys(),
     regions: Operators.mapBy(_ => 0),
+    requirements: { serial: 0, least: 0, share: Any },
   }
 
   /// The names a charter may give its namespace: a new one, and one a
@@ -218,6 +267,7 @@ module registry {
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
       .union(tuples(Operators, Serials).map(t => Locate({ operator: t._1, serial: t._2 })))
+      .union(tuples(Serials, Leasts, Shares).map(t => Require({ serial: t._1, least: t._2, share: t._3 })))
 
   // ------------------------------------------------------------------
   // Actions
@@ -302,6 +352,7 @@ module registry {
     | Charter(_) => false
     | Mix(_) => false
     | Locate(_) => false
+    | Require(_) => false
   }
 
   /// The name a charter gives its namespace, or none.
@@ -310,6 +361,7 @@ module registry {
     | Change(_) => Set()
     | Mix(_) => Set()
     | Locate(_) => Set()
+    | Require(_) => Set()
   }
 
   /// No id or name is handed out twice: each charter names a shard no
@@ -326,6 +378,7 @@ module registry {
     | Change(_) => true
     | Mix(_) => true
     | Locate(_) => true
+    | Require(_) => true
   })
 
   /// The serial of `operator`'s word that `m` is, or none.
@@ -334,17 +387,44 @@ module registry {
     | Charter(_) => Set()
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Require(_) => Set()
   }
 
-  /// No word of an operator's is played again: each has a greater
-  /// serial than every one of the operator's recorded before it.
+  /// The serial of the requirements `m` sets, or none.
+  pure def setOf(m: Mutation): Set[int] = match m {
+    | Require(q) => Set(q.serial)
+    | Charter(_) => Set()
+    | Change(_) => Set()
+    | Mix(_) => Set()
+    | Locate(_) => Set()
+  }
+
+  /// No word of an operator's, and no set of requirements, is played
+  /// again: each has a greater serial than every one of its kind
+  /// recorded before it.
   val advancing: bool = log.keys().forall(i => match log.get(i).mutation {
     | Locate(l) =>
       log.keys().forall(j => j < i implies serialOf(log.get(j).mutation, l.operator).forall(n => n < l.serial))
+    | Require(q) =>
+      log.keys().forall(j => j < i implies setOf(log.get(j).mutation).forall(n => n < q.serial))
     | Charter(_) => true
     | Change(_) => true
     | Mix(_) => true
   })
+
+  /// The committee a record seats, or none.
+  pure def seatsOf(m: Mutation): Set[Set[str]] = match m {
+    | Charter(c) => Set(c.members)
+    | Change(c) => Set(c.members)
+    | Mix(_) => Set()
+    | Locate(_) => Set()
+    | Require(_) => Set()
+  }
+
+  /// Every committee seated meets what the registry required when it
+  /// was seated.
+  val required: bool = log.keys().forall(i =>
+    seatsOf(log.get(i).mutation).forall(members => meets(history.get(i - 1).requirements, members)))
 
   /// Every committee seats one node of each operator, and each shard's
   /// epochs run on one at a time from 0.
@@ -367,6 +447,7 @@ module registry {
         byCommittee and (faulty(owner) or consented.contains((owner, r.mutation)))
       | Charter(_) => byCommittee
       | Change(_) => byCommittee
+      | Require(_) => byCommittee
       | Locate(l) => faulty(l.operator) or consented.contains((l.operator, r.mutation))
     })
 
@@ -374,7 +455,8 @@ module registry {
   val followers: bool = Shards.forall(s =>
     followed.get(s) <= version and believed.get(s) == history.get(followed.get(s)))
 
-  val safety: bool = versioned and freshIds and advancing and chained and consentedTo and followers
+  val safety: bool =
+    versioned and freshIds and advancing and chained and required and consentedTo and followers
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -385,6 +467,9 @@ module n4f1 {
     Faulty = Set("d"),
     First = Set("a1", "b1", "c1", "d1"),
     Namespaces = Map("logs" -> "b", "sink" -> "d"),
+    // a1 and d1 share a data center; b1 runs on fewer cores.
+    Datacenter = Map("a1" -> "tokyo-1", "a2" -> "osaka-2", "b1" -> "tokyo-2", "c1" -> "osaka-1", "d1" -> "tokyo-1"),
+    Cores = Map("a1" -> 8, "a2" -> 8, "b1" -> 4, "c1" -> 8, "d1" -> 8),
     MaxShards = 1,
     MaxEpoch = 2,
   ).*
@@ -516,6 +601,61 @@ module n4f1 {
     charterTest
       .then(consent(Set("a1", "b1", "c1"), skipped))
       .then(record(skipped, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// A quorum of s0's committee sets what members must meet, and a
+  /// committee seated after falls short of it.
+  run requireTest =
+    val strict = Require({ serial: 1, least: 8, share: Any })
+    val handed = Change({ shard: 1, epoch: 1, members: ledger })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1"), strict))
+      .then(record(strict, Set("a1", "b1", "c1")))
+      .then(all { assert(now.requirements == { serial: 1, least: 8, share: Any }), assert(safety), consent(Set("a1", "b1", "c1"), handed) })
+      .then(record(handed, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// Nor is a shard chartered with a committee short of it.
+  run requiredCharterTest =
+    val strict = Require({ serial: 1, least: 8, share: Any })
+    init
+      .then(consent(Set("a1", "b1", "c1"), strict))
+      .then(record(strict, Set("a1", "b1", "c1")))
+      .then(consent(Set("a1", "b1", "c1"), charter))
+      .then(record(charter, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// Short of a quorum of s0's committee, nothing is set.
+  run shortRequireTest =
+    val strict = Require({ serial: 1, least: 8, share: Any })
+    init
+      .then(consent(Set("a1"), strict))
+      .then(record(strict, Set("a1", "d1", "d")))
+      .fail()
+
+  /// No set is played again.
+  run replayedRequireTest =
+    val loose = Require({ serial: 1, least: 0, share: Faults })
+    init
+      .then(consent(Set("a1", "b1", "c1"), loose))
+      .then(record(loose, Set("a1", "b1", "c1")))
+      .then(record(loose, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// Two members in one data center are more than a committee of 4
+  /// tolerates faults of; s0's first committee, seated before, keeps its
+  /// seats until it changes.
+  run sharedDatacenterTest =
+    val apart = Require({ serial: 1, least: 0, share: Faults })
+    val spread = Change({ shard: 0, epoch: 1, members: Set("a2", "b1", "c1", "d1") })
+    val together = Change({ shard: 0, epoch: 2, members: First })
+    init
+      .then(consent(Set("a1", "b1", "c1"), apart))
+      .then(record(apart, Set("a1", "b1", "c1")))
+      .then(consent(Set("a1", "b1", "c1"), spread))
+      .then(record(spread, Set("a1", "b1", "c1")))
+      .then(all { assert(safety), consent(Set("a2", "b1", "c1"), together) })
+      .then(record(together, Set("a2", "b1", "c1", "d1", "d")))
       .fail()
 
   /// No shard follows a version s0 did not reach.
