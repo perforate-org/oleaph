@@ -278,8 +278,7 @@ fn bft(
         path: path.to_owned(),
         error,
     };
-    let text = std::fs::read_to_string(path)?;
-    let parsed = Charter::parse(&text).map_err(charter)?;
+    let parsed = Charter::read(path)?;
     let shard = parsed.shard();
     let dir = settings.dir().join("bft").join(shard.get().to_string());
     let chartered = parsed.chartered();

@@ -517,13 +517,9 @@ fn listening(peers: &BTreeMap<NodeId, Peer>) -> String {
 /// registry the charter in `file` charters finds it, asking through
 /// `quic` the nodes `store` knows of and the registry's members.
 async fn find(store: &Store, quic: &Quic, file: &Path, name: &NamespaceName) -> String {
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) => return format!("error: {}: {error}", file.display()),
-    };
-    let charter = match Charter::parse(&text) {
+    let charter = match Charter::read(file) {
         Ok(charter) => charter,
-        Err(error) => return format!("error: {}: {error}", file.display()),
+        Err(error) => return format!("error: {error}"),
     };
     let client = charter.finding(follow::client(store, quic));
     match client.find(name).await {

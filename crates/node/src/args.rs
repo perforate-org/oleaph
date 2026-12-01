@@ -3,7 +3,7 @@
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--metrics <addr>] [--found | --restore <backup>]
-//! oleaph client --dir <dir> --peer <n>=<addr>,<key> [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
+//! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -11,6 +11,11 @@
 //! `--namespace`, or else of `default`. Namespaces of different
 //! assurances mix only where the meta shard gives them leave (the
 //! console's `mix`).
+//!
+//! With `--registry`, a client also finds a namespace that no `--peer`
+//! maps by its name, in the global registry the charter names, believing
+//! only the charter: a BFT namespace at its shard's committee, a CFT one
+//! at its operator's region meta. Then it needs no `--peer`.
 //!
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given.
@@ -60,6 +65,7 @@ pub enum Invocation {
 pub struct Session {
     dir: PathBuf,
     peers: Vec<(NodeId, Peer)>,
+    registry: Option<PathBuf>,
     namespace: NamespaceName,
     ops: Vec<(Op, Option<NamespaceName>)>,
 }
@@ -75,6 +81,13 @@ impl Session {
     #[must_use]
     pub fn peers(&self) -> &[(NodeId, Peer)] {
         &self.peers
+    }
+
+    /// The charter of the global registry it finds namespaces in by
+    /// name, if any.
+    #[must_use]
+    pub const fn registry(&self) -> Option<&PathBuf> {
+        self.registry.as_ref()
     }
 
     /// The namespace whose keys the operations name, unless one names
@@ -288,6 +301,7 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
     let mut args = args.peekable();
     let mut dir = None;
     let mut peers = Vec::new();
+    let mut registry = None;
     let mut namespace = NamespaceName::default_name();
     let mut ops = Vec::new();
     let name = |option, text: &str| read(option, text, |name| name.parse().ok());
@@ -306,6 +320,10 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
                 namespace = name("--namespace", &value("--namespace")?)?;
                 continue;
             }
+            "--registry" => {
+                registry = Some(PathBuf::from(value("--registry")?));
+                continue;
+            }
             "get" => Op::Get(value("get")?.into_bytes()),
             "put" => {
                 let key = value("put")?.into_bytes();
@@ -320,7 +338,7 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
         };
         ops.push((op, within));
     }
-    if peers.is_empty() {
+    if peers.is_empty() && registry.is_none() {
         return Err(UsageError::Missing("--peer"));
     }
     if ops.is_empty() {
@@ -329,6 +347,7 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
     Ok(Session {
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
         peers,
+        registry,
         namespace,
         ops,
     })
@@ -459,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn a_client_that_finds_in_a_registry_needs_no_peer() {
+        let Ok(Invocation::Client(found)) = parse(args("client --dir c --registry r get a")) else {
+            panic!("parses");
+        };
+        assert_eq!(
+            (
+                found.peers().len(),
+                found.registry().and_then(|r| r.to_str())
+            ),
+            (0, Some("r")),
+            "a registry and no peer"
+        );
+    }
+
+    #[test]
     fn a_client_line_parses() {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let line = format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} get a put b 1 del c");
@@ -535,6 +569,10 @@ mod tests {
             (
                 format!("client --dir c {peer} get a in"),
                 UsageError::Missing("in"),
+            ),
+            (
+                "client --dir c get a --registry".to_owned(),
+                UsageError::Missing("--registry"),
             ),
             (
                 format!("client --dir c {peer} get a in Ledger"),

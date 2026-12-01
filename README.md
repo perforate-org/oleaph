@@ -213,9 +213,10 @@ $K client --dir client --peer $P1 get apple get melon
 
 ## BFT シャードを動かす(試作)
 
-BFT シャードは静的な委員会ファイル(charter)で決める。全メンバーに同じファイルを配り、
-`--bft <file>` で起動する(複数可)。委員会の変更はまだできないので、変えるときは
-全メンバーで同時に差し替える。合意鍵は `oleaph key <dir> --consensus` で表示する。
+BFT シャードは委員会ファイル(charter)で始める。全メンバーに同じファイルを配り、
+`--bft <file>` で起動する(複数可)。charter は最初の委員会だけを決め、以後は変えない。
+委員会の変更は下の「委員会を変える」の手順で委員会自身が決める。合意鍵は
+`oleaph key <dir> --consensus` で表示する。
 
 ```text
 shard 40
@@ -236,6 +237,72 @@ member 4 127.0.0.1:7004 <通信鍵> <合意鍵> dave
 ID を払い出す(使用中の ID より大きい値を選ぶ)。断られた理由は標準エラーに出る。
 `namespace` 行がなければ、シャードは `default` の中の、クライアントが振り分けられない
 シャードになる(クライアント経路でシャード ID を指定すれば読み書きできる)。
+
+### 委員会を変える
+
+変更は提案ファイル(proposal)で出す。`epoch` は今の次(`committees` で分かる)、
+`member` 行は新しい委員会の全員を書く(書かれなかったメンバーは抜ける)。
+
+```text
+shard 40
+epoch 1
+member 1 127.0.0.1:7001 <通信鍵> <合意鍵> alice
+...
+```
+
+今の委員の各ノードで `endorse <file>` を打ち、出た `endorsement` 行をファイルに足す。
+定足数がそろったら、誰か 1 人が `change <file>` で出す。新しいメンバーは同じ charter で
+起動すれば、他のメンバーから追いつく。
+
+### 全体の登録簿(s0)とクライアントの振り分け
+
+BFT を使う構成では、全体の登録簿を持つ BFT シャード(全体 s0)を 1 つ立てる。登録簿には
+運営者、ノード、BFT シャードの委員会と宛先、名前空間の名前、Mix の許可、運営者ごとの
+領域メタの宛先が、版つきで記録される。charter に `registry` 行を足すと、そのシャードが
+登録簿になる。
+
+```text
+shard 90
+registry
+member 1 127.0.0.1:7001 <通信鍵> <合意鍵> alice
+...
+```
+
+登録簿への記録は登録ファイル(registration)で行う。どれも同じ流れで、ファイルを
+書き、署名する人が各自のノードで `vouch <file>` を打って出た行を足し、登録簿の
+メンバーの誰かが `register <file>` で出す。
+
+1. **運営者の参加**: `registry 90` と `operator <鍵>`(`oleaph key <dir> --caller-key`)。
+   登録簿の委員会の定足数(`vouch` 行)と運営者本人(`signature` 行)が署名する。
+2. **ノードの登録**: `node <id> <合意鍵> <運営者>`(運営者は `oleaph key <dir> --caller`)。
+   運営者が署名する。委員会に座れるのは登録されたノードだけで、1 運営者 1 席。
+3. **BFT 名前空間の憲章**: そのシャードの charter の中身(`shard`・`namespace`・`member`)を
+   `registry 90` の下に書く。シャードの最初の委員会(`endorsement`)と登録簿の委員会
+   (`vouch`)の定足数が要る。以後の委員会の変更も、提案ファイルの中身と `endorsement` 行を
+   そのまま登録する。
+4. **CFT 名前空間の名乗り**: `namespace <id> <名前> <運営者>`。運営者が署名する。名前と id は
+   BFT と CFT で共有し、二重には払い出されない。
+5. **領域メタの宛先**: `region <運営者> <通し番号>` と、`entry <id> <addr> <通信鍵>` を
+   1〜16 行。運営者が署名し、通し番号が前より大きいものだけが置き換わる。
+
+`registry 90` は登録簿にあるシャードの委員会と宛先を表示し、`find <charter> <名前>` は
+クライアントと同じ道筋で名前空間の場所を引く。
+
+```text
+find registry ledger   # ledger is ns7, kept by s40 in epoch 0 with members 1@127.0.0.1:7001
+find registry logs     # logs is ns5, run by <運営者> with region meta 1@127.0.0.1:7101
+```
+
+クライアントは `--registry <登録簿の charter>` を付けると、`--peer` の地図にない名前空間を
+登録簿で名前から引く(`--peer` は省ける)。信じるのは charter の最初の委員会だけで、
+登録簿の委員会の変更は、前の委員会の署名をたどって確かめる。読んだ記録は、委員 1 台の
+証明か f+1 台の一致で確かめる。BFT 名前空間ならそのシャードの委員へ、CFT 名前空間なら
+運営者の領域メタの地図に従って送る。
+
+```sh
+$K client --dir client --registry registry --namespace ledger put a 1
+$K client --dir client --registry registry get a in ledger
+```
 
 開発の決まりと品質ゲートは [CLAUDE.md](CLAUDE.md) を参照。
 

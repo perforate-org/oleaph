@@ -960,6 +960,82 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
 }
 
 #[test]
+fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
+    let client_key = key_of(client_dir.path());
+    // Where the node listens, as the charters say: a client that starts
+    // from the registry's charter reaches it there.
+    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string();
+    let member = format!("member 1 {listen} {transport} {consensus} alice\n");
+    let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
+    std::fs::write(&registry, format!("shard 90\nregistry\n{member}")).unwrap();
+    let charter = format!("shard 40\nnamespace 7 ledger\n{member}");
+    std::fs::write(&ledger, &charter).unwrap();
+    let (registry, ledger) = (registry.to_str().unwrap(), ledger.to_str().unwrap());
+    let node = [
+        "--id",
+        "1",
+        "--listen",
+        &listen,
+        "--client",
+        &client_key,
+        "--bft",
+        registry,
+        "--bft",
+        ledger,
+    ];
+    let mut console = Console::start(&node, dir.path());
+    let client_dir = client_dir.path().to_str().unwrap();
+    let in_ledger = |args: &[&str]| {
+        let common = [
+            "--dir",
+            client_dir,
+            "--registry",
+            registry,
+            "--namespace",
+            "ledger",
+        ];
+        client(&[common.as_slice(), args].concat())
+    };
+    let (unnamed, why) = in_ledger(&["get", "a"]);
+    assert!(!unnamed, "not recorded yet: {why}");
+    assert!(why.contains("no namespace ledger"), "{why}");
+
+    let file = dir.path().join("registration");
+    let file = file.to_str().unwrap();
+    enrol(&mut console, dir.path(), file, &consensus);
+    let registration = format!("registry 90\n{charter}");
+    std::fs::write(file, &registration).unwrap();
+    let vouched = console.ask(&format!("vouch {file}"), 2);
+    std::fs::write(file, format!("{registration}{vouched}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("register {file}"), 1),
+        "ok: the registry is at version 3",
+        "the ledger chartered, with its name"
+    );
+
+    let started = Instant::now();
+    let mut wrote = in_ledger(&["put", "a", "found"]);
+    while !wrote.1.starts_with("committed at") {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "no commit: {wrote:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        wrote = in_ledger(&["put", "a", "found"]);
+    }
+    let (read, shown) = in_ledger(&["get", "a"]);
+    assert!(read, "reads: {shown}");
+    assert_eq!(shown.lines().next(), Some("a = found"), "{shown}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
