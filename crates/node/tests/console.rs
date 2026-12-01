@@ -1032,6 +1032,11 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
     let (read, shown) = in_ledger(&["get", "a"]);
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = found"), "{shown}");
+    let turns = console.ask("turns", 2);
+    assert!(
+        turns.lines().all(|line| line.contains(" 1 missed 0 of ")),
+        "the one member keeps its turns: {turns}"
+    );
     assert!(console.quit().is_empty(), "nothing more");
 }
 

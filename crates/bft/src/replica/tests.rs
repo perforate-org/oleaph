@@ -255,6 +255,12 @@ fn every_replica_takes_writes_and_reads_what_it_decided() {
         );
         assert_eq!(replica.route(), Route::Here, "takes writes");
         assert!((1..=4).contains(&replica.node().get()), "its node");
+        let tracks = replica.tracks();
+        assert!(!tracks.is_empty(), "{}: turns on record", replica.node());
+        for (member, track) in tracks {
+            assert!((1..=4).contains(&member.get()), "a member's own: {member}");
+            assert!(track.turns() > 0, "{member} had turns");
+        }
     }
     assert_eq!(
         <Replica<Loopback> as Replicated>::READS,

@@ -13,7 +13,7 @@ use oleaph_crypto::{Signature, SigningKey};
 use crate::block::{Block, Order, Proposal, prune};
 use oleaph_crypto::merkle::Digest;
 
-pub use self::schedule::{LAG, Schedule, TURNS};
+pub use self::schedule::{LAG, OWN_TURNS, Schedule, TURNS, Track};
 pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
 use crate::attest::{Attestation, Attestations};
@@ -503,6 +503,13 @@ impl Core {
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         self.eras.last().map_or(Epoch::FIRST, Succession::epoch)
+    }
+
+    /// Each member's own last turns, by member, as the blocks it decided
+    /// in its epoch record them.
+    #[must_use]
+    pub fn tracks(&self) -> BTreeMap<NodeId, Track> {
+        self.schedule.tracks().clone()
     }
 
     /// The change it decided, which ends its epoch, if it did.

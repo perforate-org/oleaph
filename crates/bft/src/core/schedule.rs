@@ -39,6 +39,66 @@ pub const LAG: u64 = 8;
 /// once this many turns of others came after.
 pub const TURNS: usize = 32;
 
+/// How many of its own last turns the record keeps for each member, to
+/// tell how often it fails: those it kept and those it missed.
+pub const OWN_TURNS: u32 = 64;
+
+/// A member's own last turns on record, up to [`OWN_TURNS`].
+///
+/// It holds how many, and which it missed. Only a member's own turns
+/// count, so that a member that missed and is drawn no more still shows
+/// each turn it had.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Track {
+    turns: u32,
+    /// One bit for each turn, the last the lowest: set where missed.
+    missed: u64,
+}
+
+impl Track {
+    /// How many of its turns are on record.
+    #[must_use]
+    pub const fn turns(self) -> u32 {
+        self.turns
+    }
+
+    /// How many of them it missed.
+    #[must_use]
+    pub const fn missed(self) -> u32 {
+        self.missed.count_ones()
+    }
+
+    /// Whether it missed each of its last `count` turns, and had as many.
+    #[must_use]
+    pub const fn missed_last(self, count: u32) -> bool {
+        if count > self.turns || count == 0 {
+            return false;
+        }
+        let last = u64::MAX.wrapping_shr(u64::BITS.wrapping_sub(count));
+        self.missed & last == last
+    }
+
+    /// The same, after one more turn.
+    const fn after(self, kept: Kept) -> Self {
+        let missed = matches!(kept, Kept::Missed);
+        // The lowest bit is free after the shift, for the turn taken.
+        let shifted = self.missed.wrapping_shl(1);
+        let turns = if self.turns < OWN_TURNS {
+            self.turns.saturating_add(1)
+        } else {
+            OWN_TURNS
+        };
+        Self {
+            turns,
+            missed: if missed {
+                shifted.saturating_add(1)
+            } else {
+                shifted
+            },
+        }
+    }
+}
+
 /// Whether a leader kept its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
@@ -93,6 +153,8 @@ pub struct Schedule {
     tip: Option<Tip>,
     /// Oldest first, [`TURNS`] at most.
     turns: VecDeque<Turn>,
+    /// Each member's own last turns, since the committee began.
+    tracks: BTreeMap<NodeId, Track>,
 }
 
 impl Schedule {
@@ -118,6 +180,13 @@ impl Schedule {
             .members()
             .filter(|member| missed.iter().all(|turn| turn.leader != *member));
         draw(view, candidates)
+    }
+
+    /// Each member's own last turns on record, by member: the members that
+    /// had none have none.
+    #[must_use]
+    pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {
+        &self.tracks
     }
 
     /// Records the turns that `block`, decided right after the last block
@@ -162,6 +231,8 @@ impl Schedule {
             return;
         };
         self.turns.push_back(Turn { view, leader, kept });
+        let track = self.tracks.entry(leader).or_default();
+        *track = track.after(kept);
         let excess = self.turns.len().saturating_sub(TURNS);
         let _oldest = self.turns.drain(..excess);
     }
@@ -196,6 +267,12 @@ impl Schedule {
                 Kept::Missed => 0,
                 Kept::Kept => 1,
             }])?;
+        }
+        put_count(out, self.tracks.len())?;
+        for (member, track) in &self.tracks {
+            put_node(out, *member)?;
+            out.write_all(&track.turns.to_le_bytes())?;
+            out.write_all(&track.missed.to_le_bytes())?;
         }
         Ok(())
     }
@@ -240,7 +317,23 @@ impl Schedule {
             };
             turns.push_back(Turn { view, leader, kept });
         }
-        Ok(Self { tip, turns })
+        let members = read_count(reader)?;
+        let mut tracks = BTreeMap::new();
+        for _ in 0..members {
+            let member = read_node(reader)?;
+            let had: u32 = reader.read()?;
+            let missed: u64 = reader.read()?;
+            // Only turns on record are set, and each member once, in order.
+            let beyond = u64::MAX.checked_shl(had).unwrap_or(0);
+            let after_last = tracks
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < member);
+            if had > OWN_TURNS || missed & beyond != 0 || !after_last {
+                return Err(DecodeError::Invalid);
+            }
+            let _first = tracks.insert(member, Track { turns: had, missed });
+        }
+        Ok(Self { tip, turns, tracks })
     }
 }
 
@@ -251,7 +344,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
 
-    use super::{Kept, LAG, Schedule, TURNS};
+    use super::{Kept, LAG, OWN_TURNS, Schedule, TURNS, Track};
     use crate::block::Block;
     use crate::fixture::committee;
     use crate::view::View;
@@ -343,6 +436,57 @@ mod tests {
     }
 
     #[test]
+    fn each_member_s_own_turns_are_on_its_track() {
+        let start = two_leaders();
+        let silent = committee().leader(View::new(start + 1)).unwrap();
+        let schedule = recorded(&[start, start + 2]);
+        let missing = schedule.tracks()[&silent];
+        assert_eq!(
+            (missing.turns(), missing.missed()),
+            (1, 1),
+            "the turn it missed"
+        );
+        assert!(missing.missed_last(1), "its last");
+        assert!(!missing.missed_last(2), "it had no more");
+        assert!(!missing.missed_last(0), "nothing to miss");
+        let kept: u32 = schedule
+            .tracks()
+            .iter()
+            .filter(|(member, _)| **member != silent)
+            .map(|(_, track)| {
+                assert_eq!(track.missed(), 0, "kept");
+                track.turns()
+            })
+            .sum();
+        assert_eq!(kept, 2, "the others kept theirs");
+    }
+
+    #[test]
+    fn a_track_keeps_its_last_turns() {
+        let mut track = Track::default();
+        for _ in 0..OWN_TURNS {
+            track = track.after(Kept::Missed);
+        }
+        assert_eq!(
+            (track.turns(), track.missed()),
+            (OWN_TURNS, OWN_TURNS),
+            "full"
+        );
+        assert!(track.missed_last(OWN_TURNS), "all of them");
+        assert!(!track.missed_last(OWN_TURNS + 1), "no more on record");
+        track = track.after(Kept::Kept);
+        assert_eq!(
+            (track.turns(), track.missed()),
+            (OWN_TURNS, OWN_TURNS - 1),
+            "the oldest drops off"
+        );
+        assert!(!track.missed_last(1), "kept its last");
+        track = track.after(Kept::Missed).after(Kept::Missed);
+        assert!(track.missed_last(2), "missed its last two");
+        assert!(!track.missed_last(3), "kept the one before");
+    }
+
+    #[test]
     fn no_more_than_f_are_left_out_the_last_to_miss_first() {
         let leader = |view| committee().leader(View::new(view)).unwrap();
         let start = two_leaders();
@@ -426,11 +570,13 @@ mod tests {
         idle.record(&committee(), &block(2, 1, 0));
         let mut bytes = Vec::new();
         idle.encode(&mut bytes).unwrap();
-        assert_eq!(decode(&bytes), Ok(idle), "an idle tip");
+        assert_eq!(decode(&bytes), Ok(idle.clone()), "an idle tip");
         // The tip's tag, its after and shows, and a turn's kept.
         let tip_at = 0;
         let after_at = 1 + 8;
-        let kept_at = bytes.len() - 1;
+        // The last turn's kept, before the tracks: a count, then each
+        // member, its turns and its misses.
+        let kept_at = bytes.len() - 1 - (4 + 20 * idle.tracks().len());
         for at in [tip_at, after_at, after_at + 1, kept_at] {
             let mut damaged = bytes.clone();
             if let Some(byte) = damaged.get_mut(at) {
@@ -441,5 +587,35 @@ mod tests {
         let mut many = vec![0];
         crate::wire::put_count(&mut many, TURNS + 1).unwrap();
         assert_eq!(decode(&many), Err(DecodeError::Invalid), "too many turns");
+        // A track: more turns than kept, a miss beyond its turns, and
+        // members out of order.
+        let track = |member: u64, turns: u32, missed: u64| {
+            let mut entry = Vec::new();
+            crate::wire::put_node(&mut entry, NodeId::new(member)).unwrap();
+            entry.extend_from_slice(&turns.to_le_bytes());
+            entry.extend_from_slice(&missed.to_le_bytes());
+            entry
+        };
+        let tracks = |entries: &[Vec<u8>]| {
+            let mut encoded = vec![0];
+            crate::wire::put_count(&mut encoded, 0).unwrap();
+            crate::wire::put_count(&mut encoded, entries.len()).unwrap();
+            for entry in entries {
+                encoded.extend_from_slice(entry);
+            }
+            decode(&encoded)
+        };
+        assert!(
+            tracks(&[track(1, 2, 0b10), track(2, OWN_TURNS, u64::MAX)]).is_ok(),
+            "fit"
+        );
+        for (bad, why) in [
+            (vec![track(1, OWN_TURNS + 1, 0)], "too many turns"),
+            (vec![track(1, 2, 0b100)], "a miss beyond its turns"),
+            (vec![track(2, 1, 0), track(1, 1, 0)], "out of order"),
+            (vec![track(1, 1, 0), track(1, 1, 0)], "twice"),
+        ] {
+            assert_eq!(tracks(&bad), Err(DecodeError::Invalid), "{why}");
+        }
     }
 }
