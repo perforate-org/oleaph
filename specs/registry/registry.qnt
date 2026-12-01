@@ -43,7 +43,8 @@
 ///   can name it. Where they listen is left out: the serial is what the
 ///   checks read.
 /// - A shard's committee splits the span of the namespace its shard
-///   keeps (`Split`), with a quorum of its own, at a key strictly inside
+///   keeps (`Split`), with a quorum of its own (gathered through the
+///   shard's blocks, `Order::Divide`), at a key strictly inside
 ///   the span, naming the span's epoch so that no consent splits it
 ///   twice. The keys from the split on go to a new shard under one id
 ///   past every id the registry records, decided by the same committee
@@ -54,7 +55,7 @@
 ///   every split of its span it has not made yet, earliest first, even
 ///   when it skips versions: its span is then the registry's
 ///   (`inStep`). Each split hands its keys on to the new shard's
-///   replica, which starts from them (`Ledger::parted`).
+///   replica, which starts from them (`Parted`).
 ///
 /// The code is `oleaph_meta::global` (`crates/meta/src/global.rs`):
 /// `Registry` is the state machine (`admits` and `apply`), `Mutation`
@@ -410,7 +411,7 @@ module registry {
   ///
   /// A shard that keeps a namespace has a replica once chartered, holding
   /// the whole namespace, or once the shard it split from made the split
-  /// (`Ledger::parted`); until then, nothing follows for it. As it
+  /// (`Parted`); until then, nothing follows for it. As it
   /// follows, it makes each split the registry records of its span from
   /// the epoch it holds on (`Ledger::list`), and the new shard's replica
   /// starts from what each hands on.

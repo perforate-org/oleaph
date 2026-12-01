@@ -499,7 +499,7 @@ impl Ledger {
                 (signed, Grounds::decode(&grounds).unwrap_or_default())
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
-            Ok(Order::Endorse(..)) => return Settled::Endorsed,
+            Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)

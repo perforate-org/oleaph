@@ -12,15 +12,15 @@ use std::sync::Arc;
 
 use oleaph_bft::{
     Attestation, Block, Certified, Change, ChangeCertificate, Committee, Directory as _,
-    Disallowed, Domain, Endorsement, Epoch, Ingress, Justify, Ledger, Listed, Nonce, Order,
-    Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time, Track,
-    View, Vouchers,
+    Disallowed, Division, Domain, Endorsement, Epoch, Ingress, Justify, Ledger, Listed, Nonce,
+    Order, Rejection, Setting, Settled, Signatures, SignedIngress, StateCertificate, Terms, Time,
+    Track, View, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
 use oleaph_meta::global::{
-    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Division,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Finding, Found, Holder, Lapses, Leave, LeaveCertificate, Listening,
     ListeningCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
     OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Requirements,

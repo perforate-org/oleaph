@@ -32,7 +32,9 @@ use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
-use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
+use crate::committee::{
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
+};
 use crate::core::{Act, Record, Timer, To};
 use crate::core::{Annals, Core, Event, Following, Track};
 use crate::message::Message;
@@ -764,7 +766,44 @@ impl<H: Host> Replica<H> {
         let endorsed = self.endorse(&change);
         let endorsement =
             endorsed.map_err(|rejection| Error::Failed(rejection.to_string().into()))?;
-        match self.submit(Order::Endorse(change, endorsement)).await? {
+        self.endorsed(Order::Endorse(change, endorsement)).await
+    }
+
+    /// Whether the blocks this replica decided in its epoch hold its own
+    /// endorsement of `division`, through [`Replica::divide`], as its
+    /// latest of a split.
+    #[must_use]
+    pub fn divides(&self, division: &Division) -> bool {
+        self.inner.lock().core.divides(division)
+    }
+
+    /// The split a quorum of the committee endorsed through
+    /// [`Replica::divide`], in the blocks this replica decided in its
+    /// epoch, with their signatures: what the registry takes to record
+    /// it.
+    #[must_use]
+    pub fn divided(&self) -> Option<(Division, Signatures)> {
+        self.inner.lock().core.divided()
+    }
+
+    /// Endorses `division` through the shard's blocks, and waits until a
+    /// decided block holds the endorsement: once a quorum of the
+    /// committee endorsed one split so, [`Replica::divided`] has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::divide`], or [`Replicated::propose`].
+    pub async fn divide(&self, division: Division) -> Result<()> {
+        let endorsed = self.inner.lock().core.divide(&division);
+        let endorsement =
+            endorsed.map_err(|rejection| Error::Failed(rejection.to_string().into()))?;
+        self.endorsed(Order::Divide(division, endorsement)).await
+    }
+
+    /// Submits `endorsement`, an order that endorses, and waits until a
+    /// decided block holds it.
+    async fn endorsed(&self, endorsement: Order) -> Result<()> {
+        match self.submit(endorsement).await? {
             Settled::Endorsed => Ok(()),
             other @ (Settled::Applied(_)
             | Settled::Garbled

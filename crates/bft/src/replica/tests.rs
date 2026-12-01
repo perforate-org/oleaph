@@ -24,7 +24,7 @@ use super::{
 };
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval, Succession};
-use crate::committee::Vouchers;
+use crate::committee::{Division, Vouchers};
 use crate::core::{Config, Core};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
 use crate::message::Message;
@@ -770,6 +770,41 @@ fn members_that_second_a_change_through_the_blocks_hand_the_shard_on() {
     cluster.until(|cluster| (1..=3).all(|node| cluster.replica(node).epoch() == Epoch::new(1)));
     let late = cluster.run(cluster.replica(4).second(change));
     assert!(late.is_err(), "the epoch ended");
+}
+
+#[test]
+fn members_that_endorse_a_split_through_the_blocks_sign_it_for_the_registry() {
+    let cluster = Cluster::new();
+    let division = Division::new(fixture::shard().id(), oleaph_shard::Epoch::ZERO, "m");
+    for node in 1..=2 {
+        cluster
+            .run(cluster.replica(node).divide(division.clone()))
+            .unwrap();
+    }
+    cluster.until(|cluster| (1..=2).all(|node| cluster.replica(node).divides(&division)));
+    assert!(!cluster.replica(3).divides(&division), "not 3 yet");
+    assert_eq!(cluster.replica(1).divided(), None, "two endorse it");
+    cluster
+        .run(cluster.replica(3).divide(division.clone()))
+        .unwrap();
+    cluster.until(|cluster| {
+        cluster
+            .replicas
+            .values()
+            .all(|replica| replica.divided().is_some())
+    });
+    let (divided, signatures) = cluster.replica(4).divided().unwrap();
+    assert_eq!(divided, division, "the split");
+    assert_eq!(
+        signatures.verify(&committee(), &division.statement(DOMAIN)),
+        Ok(()),
+        "a quorum's"
+    );
+    assert_eq!(
+        cluster.replica(1).epoch(),
+        Epoch::FIRST,
+        "the committee stays"
+    );
 }
 
 #[test]

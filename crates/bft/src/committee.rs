@@ -521,6 +521,102 @@ impl Endorsement {
     }
 }
 
+/// What a signature on a split is over, after the domain.
+const DIVISION: &[u8] = b"oleaph-registry split";
+
+/// A split of `shard`'s span, in the epoch its span is in, at a key: what
+/// a quorum of the shard's committee consents to before the registry
+/// records it.
+///
+/// It names the span by its epoch, so that a consent given before an
+/// earlier split never splits the shard again. Members endorse it through
+/// the shard's blocks, with an [`Order::Divide`](crate::Order::Divide),
+/// as they endorse a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Division {
+    shard: ShardId,
+    epoch: oleaph_shard::Epoch,
+    at: Vec<u8>,
+}
+
+impl Division {
+    /// `shard`, whose span is in `epoch`, split at `at`.
+    #[must_use]
+    pub fn new(shard: ShardId, epoch: oleaph_shard::Epoch, at: impl Into<Vec<u8>>) -> Self {
+        Self {
+            shard,
+            epoch,
+            at: at.into(),
+        }
+    }
+
+    /// The shard it splits.
+    #[must_use]
+    pub const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// The split of the shard's span it is, with the keys from the split
+    /// on under `right`.
+    #[must_use]
+    pub fn split(&self, right: ShardId) -> oleaph_shard::Split {
+        oleaph_shard::Split::new(self.at.clone(), right, self.epoch)
+    }
+
+    /// What a member of the shard's committee, which signs in `domain`,
+    /// signs to consent to it.
+    #[must_use]
+    pub fn statement(&self, domain: Domain) -> Vec<u8> {
+        let mut bytes = [domain.as_bytes().as_slice(), DIVISION].concat();
+        // Writing to a vector does not fail, and a key is shorter than a
+        // `u32` counts.
+        let _written = self.encode(&mut bytes);
+        bytes
+    }
+
+    /// Checks that the signer of `endorsement`, a member of `committee`,
+    /// consents to it in `domain`.
+    ///
+    /// # Errors
+    ///
+    /// When the signer is not a member, or the signature is not its.
+    pub fn endorsed(
+        &self,
+        endorsement: &Endorsement,
+        committee: &Committee,
+        domain: Domain,
+    ) -> Result<(), Rejection> {
+        committee.check(
+            endorsement.signer(),
+            &self.statement(domain),
+            endorsement.signature(),
+        )
+    }
+
+    /// Writes the shard, `u64`, the epoch, `u64`, then the key with its
+    /// length.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or the key is too long for its prefix.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.shard.get().to_le_bytes())?;
+        out.write_all(&self.epoch.get().to_le_bytes())?;
+        oleaph_codec::put_bytes(out, &self.at)
+    }
+
+    /// Reads what [`Division::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let shard = ShardId::new(reader.read()?);
+        let epoch = oleaph_shard::Epoch::new(reader.read()?);
+        Ok(Self::new(shard, epoch, reader.bytes()?))
+    }
+}
+
 /// Members' signatures on one statement, at most one each: a quorum of
 /// them is what it takes for a committee to say something.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

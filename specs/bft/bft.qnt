@@ -29,7 +29,11 @@
 ///   their signatures as a command, and a block that holds it is in
 ///   `Changes` like any other. Which blocks hold one is up to the leaders,
 ///   so the model leaves the gathering out. What follows, the next committee in its own domain,
-///   starts afresh, so it is this epoch again with other members.
+///   starts afresh, so it is this epoch again with other members. A
+///   split that members endorse the same way (`Order::Divide`, gathered
+///   in `core::annals` too) changes nothing the committee decides: a
+///   member hands the quorum's signatures to the registry, which the
+///   registry spec models (`Split`), so it is a command like any other.
 /// - Time is counted in steps of the drift (`core::DRIFT`). Each correct
 ///   replica's clock runs on its own (`Core::tick`), never back, a crash
 ///   included; a correct leader dates its block by it, and a correct
