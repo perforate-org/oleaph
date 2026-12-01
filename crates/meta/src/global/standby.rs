@@ -12,14 +12,14 @@ use std::ops::Bound;
 
 use oleaph_bft::{Change, Entries, Epoch, Track};
 use oleaph_consensus::NodeId;
-use oleaph_shard::ShardId;
+use oleaph_shard::{Ceiling, ShardId};
 use oleaph_storage::{Command, KvState, Span, Version, WriteBatch};
 
 use super::registry::{Refusal, Registry, shard_key, standby_spans};
 
 /// The registry's keys that say whom to seat in a member's place: every
 /// shard's standing, every node, where each listens, and the
-/// requirements.
+/// requirements, which also say when a shard splits.
 #[derive(Debug, Clone)]
 pub struct Standby {
     kv: KvState,
@@ -59,6 +59,16 @@ impl Standby {
             })
             .collect();
         Self::new(entries)
+    }
+
+    /// How large the registry lets a shard grow before its committee
+    /// splits it, as its requirements say.
+    ///
+    /// # Errors
+    ///
+    /// When the requirements do not read.
+    pub fn ceiling(&self) -> Result<Ceiling, Refusal> {
+        Ok(Registry::requirements(&self.kv)?.ceiling())
     }
 
     /// Whether the keys record `shard`: false for a shard that keeps no
@@ -112,5 +122,19 @@ impl Standby {
             );
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::Ceiling;
+    use oleaph_storage::KvState;
+
+    use super::Standby;
+
+    #[test]
+    fn a_registry_that_requires_nothing_yet_splits_bft_shards_above_the_default() {
+        let standby = Standby::kept(&KvState::default());
+        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "64 MiB");
     }
 }

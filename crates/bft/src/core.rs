@@ -21,7 +21,9 @@ use crate::attest::{Attestation, Attestations};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
 };
-use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
+use crate::committee::{
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
+};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::timeout::{Timeout, TimeoutCertificate};
@@ -520,6 +522,41 @@ impl Core {
     #[must_use]
     pub fn seconded(&self, change: &Change) -> bool {
         self.annals.endorses(self.node(), change)
+    }
+
+    /// Whether the blocks it decided in its epoch hold its own
+    /// endorsement of `division` as its latest of a split.
+    #[must_use]
+    pub fn divides(&self, division: &Division) -> bool {
+        self.annals.divides(self.node(), division)
+    }
+
+    /// The split of `shard`, as it is, that a quorum of the committee
+    /// endorsed in the blocks it decided in its epoch, with their
+    /// signatures, if one did.
+    #[must_use]
+    pub fn divided(&self, shard: &oleaph_shard::Shard) -> Option<(Division, Signatures)> {
+        self.annals.divided(&self.config.committee, shard)
+    }
+
+    /// The split of `shard`, as it is, that the most members endorse in
+    /// the blocks it decided in its epoch, as [`Annals::division`] picks
+    /// it.
+    #[must_use]
+    pub fn division(&self, shard: &oleaph_shard::Shard) -> Option<Division> {
+        self.annals.division(shard)
+    }
+
+    /// This replica's consent to `division`, in the domain of the epoch
+    /// it decides in.
+    ///
+    /// # Errors
+    ///
+    /// [`Rejection::Stranger`] when this replica is not a member of the
+    /// committee.
+    pub fn divide(&self, division: &Division) -> Result<Endorsement, Rejection> {
+        let (signer, signature) = self.countersign(|domain| division.statement(domain))?;
+        Ok(Endorsement::new(signer, signature))
     }
 
     /// The change it decided, which ends its epoch, if it did.

@@ -42,7 +42,7 @@ mod map;
 mod shard;
 mod state;
 
-pub use ceiling::Ceiling;
+pub use ceiling::{BadCeiling, Ceiling};
 pub use id::{Epoch, NamespaceId, ShardId};
 pub use map::{ShardMap, Stale};
 pub use shard::{Halves, Shard, Split};

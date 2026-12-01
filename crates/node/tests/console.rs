@@ -1130,7 +1130,54 @@ fn a_client_finds_a_bft_namespace_by_name_in_the_registry() {
         turns.lines().all(|line| line.contains(" 1 missed 0 of ")),
         "the one member keeps its turns: {turns}"
     );
+    let tail = in_ledger(&["put", "z", "too"]);
+    assert!(tail.1.starts_with("committed at"), "{tail:?}");
+    split_ledger(&mut console, dir.path(), file);
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Has s40, which the node `console` runs alone with its files in `dir`,
+/// follow the registry s90, whose committee sets a ceiling of one byte
+/// through the registration `file`, so that s40 splits.
+fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
+    assert_eq!(
+        console.ask("divide 40", 1),
+        "error: s40 follows no registry",
+        "not yet"
+    );
+    let vouchers = console.ask("vouchers", 4);
+    let peer = vouchers
+        .lines()
+        .skip_while(|line| !line.starts_with("peer 90 "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    amend(console, dir, 0, &peer);
+    amend(console, dir, 1, "follow 90");
+    let followed = awaited(console, "terms", 2, |terms| terms.contains("follow s90"));
+    assert!(followed.contains("follow s90"), "{followed}");
+    assert_eq!(console.ask("divide 40", 1), "none to split", "64 MiB");
+    let requirements = "registry 90\nrequirements 1 0 0 0 any any 50 8 3 1B\n";
+    std::fs::write(file, requirements).unwrap();
+    let vouch = console.ask(&format!("vouch {file}"), 1);
+    std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
+    let set = console.ask(&format!("register {file}"), 1);
+    assert!(set.starts_with("ok: the registry is at version "), "{set}");
+    assert_eq!(
+        console.ask("divide 40", 1),
+        "ok: endorsed splitting s40 at z",
+        "at the key that halves it"
+    );
+    assert_eq!(
+        console.ask("divide 40", 1),
+        "none to split",
+        "endorsed already"
+    );
+    // The node, a member of the registry's committee, records the split
+    // on its own, and starts the new shard's replica once s40 follows.
+    let born = awaited(console, "divide 91", 1, |shown| shown == "none to split");
+    assert_eq!(born, "none to split", "s91 runs here, with one key");
+    let recorded = console.ask("registry 90", 3);
+    assert!(recorded.contains("\ns91 epoch 0 "), "{recorded}");
 }
 
 #[test]

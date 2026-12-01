@@ -545,6 +545,7 @@ mod tests {
                 | Call::Status { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
+                | Call::Divided
                 | Call::Vouchers
                 | Call::Listed(_)) => Reply::Failed(format!("{other:?}")),
             })
@@ -784,6 +785,7 @@ mod tests {
                 | Call::Status { .. }
                 | Call::Certified(_)
                 | Call::Successions(_)
+                | Call::Divided
                 | Call::Vouchers
                 | Call::Listed(_)) => Reply::Failed(format!("{other:?}")),
             })

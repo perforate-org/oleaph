@@ -1,7 +1,8 @@
 //! What the registry requires of a committee's members, beyond one of
 //! each operator: the least a member runs on, how many members may share
 //! a region or a data center, and when a member lapses so far that it is
-//! to be replaced.
+//! to be replaced; and of the shards they keep, how large one grows
+//! before its committee splits it.
 //!
 //! The meta shard's committee sets the requirements, a quorum of it
 //! signing each set, whose serial says more than the one before it, so
@@ -12,12 +13,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::str::FromStr;
 
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_shard::Ceiling;
 
 use super::declaration::{Capacity, Declaration, Label, Place};
 use super::lapse::Lapses;
@@ -132,12 +134,14 @@ pub struct Requirements {
     region: Share,
     datacenter: Share,
     lapses: Lapses,
+    ceiling: Ceiling,
 }
 
 impl Requirements {
     /// The `serial`th set: members that run on at least `least`, as many
     /// in a region as `region` lets share one and in a data center as
-    /// `datacenter` does, replaced once they lapse as `lapses` tells.
+    /// `datacenter` does, replaced once they lapse as `lapses` tells; and
+    /// shards split above [`Ceiling::BFT`].
     #[must_use]
     pub const fn new(
         serial: u64,
@@ -152,7 +156,14 @@ impl Requirements {
             region,
             datacenter,
             lapses,
+            ceiling: Ceiling::BFT,
         }
+    }
+
+    /// The same, but shards split above `ceiling`.
+    #[must_use]
+    pub const fn splitting_above(self, ceiling: Ceiling) -> Self {
+        Self { ceiling, ..self }
     }
 
     /// What the registry requires before the meta shard's committee sets
@@ -196,6 +207,12 @@ impl Requirements {
     #[must_use]
     pub const fn lapses(&self) -> Lapses {
         self.lapses
+    }
+
+    /// How large a shard grows before its committee splits it.
+    #[must_use]
+    pub const fn ceiling(&self) -> Ceiling {
+        self.ceiling
     }
 
     /// What a quorum of the meta shard's committee signs to set it, in
@@ -243,24 +260,27 @@ impl Requirements {
     /// Writes the serial, `u64`, the least capacity, the shares of a
     /// region and of a data center, each a tag and, for
     /// [`Share::Most`], a `u16`, then the lapses' margin, least and stop,
-    /// each a `u8`.
+    /// each a `u8`, and the ceiling's bytes, `u64`.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.serial.to_le_bytes())?;
         self.least.encode(out)?;
         self.region.encode(out)?;
         self.datacenter.encode(out)?;
-        self.lapses.encode(out)
+        self.lapses.encode(out)?;
+        out.write_all(&self.ceiling.bytes().get().to_le_bytes())
     }
 
     /// Reads what [`Requirements::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(
+        let requirements = Self::new(
             reader.read()?,
             Capacity::decode(reader)?,
             Share::decode(reader)?,
             Share::decode(reader)?,
             Lapses::decode(reader)?,
-        ))
+        );
+        let ceiling = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
+        Ok(requirements.splitting_above(Ceiling::new(ceiling)))
     }
 }
 
@@ -323,12 +343,13 @@ impl RequirementsCertificate {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::num::NonZeroU16;
+    use std::num::{NonZeroU16, NonZeroU64};
 
     use oleaph_bft::Committee;
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_shard::Ceiling;
 
     use super::{BadShare, Requirements, Share, Shortfall};
     use crate::global::Lapses;
@@ -438,7 +459,11 @@ mod tests {
     #[test]
     fn requirements_round_trip_and_refuse_what_is_not_one() {
         let most = Share::Most(NonZeroU16::new(300).unwrap());
-        for requirements in [Requirements::none(), requiring(8, Share::Faults, most)] {
+        let small = Ceiling::new(NonZeroU64::new(1 << 20).unwrap());
+        let splitting = requiring(8, Share::Faults, most).splitting_above(small);
+        assert_eq!(splitting.ceiling(), small, "its own");
+        assert_eq!(Requirements::none().ceiling(), Ceiling::BFT, "the default");
+        for requirements in [Requirements::none(), splitting] {
             let mut bytes = Vec::new();
             requirements.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -464,6 +489,13 @@ mod tests {
             Requirements::decode(&mut Reader::new(&none)),
             Err(DecodeError::Invalid),
             "at most none"
+        );
+        let ceiling_at = bytes.len().checked_sub(8).unwrap();
+        let unbounded = [&bytes[..ceiling_at], &[0; 8]].concat();
+        assert_eq!(
+            Requirements::decode(&mut Reader::new(&unbounded)),
+            Err(DecodeError::Invalid),
+            "no ceiling of nothing"
         );
     }
 

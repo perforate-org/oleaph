@@ -10,7 +10,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
+use crate::committee::{Change, ChangeCertificate, Committee, Division, Domain, Endorsement};
 use crate::rejection::Rejection;
 use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
@@ -157,6 +157,10 @@ pub enum Order {
     /// once a quorum endorse one change, offers the change, with their
     /// signatures, as a [`Order::Change`].
     Endorse(Change, Endorsement),
+    /// One member's endorsement of a split of the shard's span. The core
+    /// gathers them as it gathers endorsements of a change, each member's
+    /// latest, for whoever records the split in the registry.
+    Divide(Division, Endorsement),
 }
 
 const COMMAND: u8 = 0;
@@ -165,6 +169,7 @@ const GROUNDED: u8 = 2;
 const AMEND: u8 = 3;
 const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
+const DIVIDE: u8 = 6;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -203,6 +208,14 @@ impl Order {
                 let _endorsement = endorsement.encode(&mut out);
                 out
             }
+            Self::Divide(division, endorsement) => {
+                let mut out = vec![DIVIDE];
+                // Writing to a vector does not fail, and a key is shorter
+                // than a `u32` counts.
+                let _division = division.encode(&mut out);
+                let _endorsement = endorsement.encode(&mut out);
+                out
+            }
         }
     }
 
@@ -231,6 +244,12 @@ impl Order {
                 let endorsement = Endorsement::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Endorse(change, endorsement))
+            }
+            DIVIDE => {
+                let division = Division::decode(&mut reader)?;
+                let endorsement = Endorsement::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Divide(division, endorsement))
             }
             other => Err(DecodeError::Tag(other)),
         }

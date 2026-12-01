@@ -68,8 +68,8 @@ pub use checkpoint::{
     Succession,
 };
 pub use committee::{
-    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, Signatures, Unfit,
-    Vouchers,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Signatures,
+    Unfit, Vouchers,
 };
 pub use core::{
     Act, Annals, Config, Core, DRIFT, Effects, Event, LAG, OWN_TURNS, Recovered, Safety, Schedule,

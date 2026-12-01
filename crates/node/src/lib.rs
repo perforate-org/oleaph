@@ -37,7 +37,7 @@ use tokio::sync::mpsc;
 
 use crate::args::{Settings, Start};
 use crate::charter::{Charter, CharterError, Kin};
-use crate::chores::{follow, replace, report, split, sweep};
+use crate::chores::{endorse, follow, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -138,7 +138,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
     let mut follows = tokio::time::interval(follow::EVERY);
-    let mut replaces = tokio::time::interval(replace::EVERY);
+    let mut replaces = tokio::time::interval(endorse::EVERY);
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
@@ -184,9 +184,13 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 // A member left unreplaced is looked at on the next round.
                 let committees = replicas.all();
                 for shard in committees.keys() {
-                    drop(replace::replace(&store, &committees, &quic, *shard).await);
+                    drop(endorse::replace(&store, &committees, &quic, *shard).await);
+                    // A shard left too large is looked at on the next round.
+                    drop(endorse::divide(&store, &committees, &quic, *shard).await);
                     // A registry records the changes it misses on the next round.
                     drop(chores::record::record(&store, &committees, &quic, *shard).await);
+                    // And the splits its shards' committees endorsed.
+                    drop(chores::record::divide(&store, &committees, &quic, *shard).await);
                 }
                 continue;
             }

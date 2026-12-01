@@ -2,9 +2,9 @@
 //! asks: each chore runs on its own interval, and one that fails runs
 //! again on the next.
 
+pub mod endorse;
 pub mod follow;
 pub mod record;
-pub mod replace;
 pub mod report;
 pub mod split;
 pub mod sweep;

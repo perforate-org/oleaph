@@ -379,6 +379,30 @@ impl<R: Reach, T: Time> Client<R, T> {
         Vec::new()
     }
 
+    /// The split of `shard`, which `standing` says where it stands, that a
+    /// quorum of its committee there endorsed, with their signatures, as
+    /// one of its members tells: it asks one member after another until
+    /// one tells a split their signatures check for, and returns `None`
+    /// when none does.
+    #[cfg(feature = "bft")]
+    pub async fn divided(
+        &self,
+        shard: ShardId,
+        standing: &Standing,
+    ) -> Option<(oleaph_bft::Division, oleaph_bft::Signatures)> {
+        let request = Request::Shard(shard, Call::Divided);
+        for (id, peer) in standing.peers() {
+            let Some(Reply::Divided(bytes)) = self.ask_member(*id, peer.clone(), &request).await
+            else {
+                continue;
+            };
+            if let Some(divided) = proved::divided(&bytes, shard, standing.vouchers()) {
+                return Some(divided);
+            }
+        }
+        None
+    }
+
     /// Routes each namespace by `registry` from now on, once it holds
     /// every key of the namespace, and reaches the nodes at `peers`.
     fn adopt(&self, registry: &Registry, peers: BTreeMap<NodeId, Peer>) {
@@ -608,7 +632,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Vouchers
             | Call::Txn(_)
             | Call::Listed(_)
-            | Call::Successions(_) => return None,
+            | Call::Successions(_)
+            | Call::Divided => return None,
         };
         let target = self
             .known

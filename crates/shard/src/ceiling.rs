@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::num::NonZeroU64;
+use std::str::FromStr;
 
 use oleaph_storage::{Footprint, KvState};
 
@@ -21,6 +22,15 @@ impl Ceiling {
     /// encoded whole for each snapshot, so it stays below what disk-based
     /// stores split at (`TiKV` 256 MiB, `CockroachDB` 512 MiB).
     pub const DEFAULT: Self = match NonZeroU64::new(128 << 20) {
+        Some(bytes) => Self(bytes),
+        None => Self(NonZeroU64::MIN),
+    };
+
+    /// 64 MiB, for a BFT shard: each member checks a state it receives
+    /// against its committee's certificate before it takes it, and every
+    /// member, not one leader, hashes the whole state at each checkpoint,
+    /// so its shards stay half the size of a CFT shard's.
+    pub const BFT: Self = match NonZeroU64::new(64 << 20) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };
@@ -54,6 +64,41 @@ impl Default for Ceiling {
     }
 }
 
+/// A ceiling as one word: a count and its unit, `B`, `KiB`, `MiB` or
+/// `GiB`, as `64MiB`.
+impl FromStr for Ceiling {
+    type Err = BadCeiling;
+
+    fn from_str(word: &str) -> Result<Self, Self::Err> {
+        let digits = word
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(word.len());
+        let (count, unit) = word.split_at(digits);
+        let shift = match unit {
+            "B" => 0,
+            "KiB" => 10,
+            "MiB" => 20,
+            "GiB" => 30,
+            _ => return Err(BadCeiling::Unit),
+        };
+        let count: u64 = count.parse().map_err(|_| BadCeiling::Count)?;
+        let bytes = count.checked_mul(1 << shift).ok_or(BadCeiling::Count)?;
+        NonZeroU64::new(bytes).map(Self).ok_or(BadCeiling::Count)
+    }
+}
+
+/// Why a word is no [`Ceiling`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BadCeiling {
+    /// The count is none, not a number, or too large.
+    #[error("a ceiling counts at least one byte, and at most what a u64 counts")]
+    Count,
+    /// The unit is none of `B`, `KiB`, `MiB` and `GiB`.
+    #[error("a ceiling's unit is B, KiB, MiB or GiB")]
+    Unit,
+}
+
 /// The bytes, as `67108864 B`.
 impl fmt::Display for Ceiling {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,7 +112,7 @@ mod tests {
 
     use oleaph_storage::{Command, KvState, Version, WriteBatch};
 
-    use super::Ceiling;
+    use super::{BadCeiling, Ceiling};
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())
@@ -97,5 +142,29 @@ mod tests {
         assert_eq!(Ceiling::default(), Ceiling::DEFAULT, "default");
         assert_eq!(Ceiling::DEFAULT.bytes().get(), 128 << 20, "128 MiB");
         assert_eq!(ceiling(12).to_string(), "12 B", "display");
+    }
+
+    #[test]
+    fn a_ceiling_reads_as_a_count_and_a_unit() {
+        for (word, bytes) in [
+            ("1B", 1),
+            ("3KiB", 3 << 10),
+            ("64MiB", 64 << 20),
+            ("2GiB", 2 << 30),
+        ] {
+            assert_eq!(word.parse(), Ok(ceiling(bytes)), "{word}");
+        }
+        assert_eq!("64MiB".parse(), Ok(Ceiling::BFT), "the BFT default");
+        for (word, error) in [
+            ("0MiB", BadCeiling::Count),
+            ("MiB", BadCeiling::Count),
+            ("17179869184GiB", BadCeiling::Count),
+            ("64", BadCeiling::Unit),
+            ("64mib", BadCeiling::Unit),
+            ("64 MiB", BadCeiling::Unit),
+            ("-1MiB", BadCeiling::Unit),
+        ] {
+            assert_eq!(word.parse::<Ceiling>(), Err(error), "{word}");
+        }
     }
 }

@@ -73,7 +73,10 @@
 //!   and a member is a candidate for replacement once its missed turns
 //!   as leader, over at least `least turns` of them, run past the
 //!   committee's 75th percentile by more than `margin %`, and has
-//!   plainly stopped after `stop turns` missed in a row. It needs a
+//!   plainly stopped after `stop turns` missed in a row. A last word, if
+//!   any, is how large a shard grows before its committee splits it, a
+//!   count and a unit such as `64MiB`, which it is unless given. It
+//!   needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.
 //!
@@ -681,9 +684,13 @@ fn declaration(region: &str, datacenter: &str, numbers: [&str; 3]) -> Option<Dec
 
 /// The `serial`th requirements, from the words after the serial: the
 /// least cores, memory in GiB and bandwidth in Mbit/s, the shares of a
-/// region and a data center, and the lapses' margin, least turns and
-/// stop.
+/// region and a data center, the lapses' margin, least turns and stop,
+/// and, if given, the ceiling a shard splits above.
 fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
+    let (words, ceiling) = match words {
+        [words @ .., ceiling] if words.len() == 8 => (words, Some(ceiling.parse().ok()?)),
+        words => (words, None),
+    };
     let [
         cores,
         memory,
@@ -707,13 +714,17 @@ fn requirements(serial: u64, words: &[&str]) -> Option<Requirements> {
         least.parse().ok()?,
         stop.parse().ok()?,
     )?;
-    Some(Requirements::new(
+    let requirements = Requirements::new(
         serial,
         least_capacity,
         region.parse().ok()?,
         datacenter.parse().ok()?,
         lapses,
-    ))
+    );
+    Some(match ceiling {
+        Some(ceiling) => requirements.splitting_above(ceiling),
+        None => requirements,
+    })
 }
 
 #[cfg(test)]
@@ -911,9 +922,29 @@ mod tests {
             (50, 8, 3),
             "when a member lapses"
         );
+        assert_eq!(
+            set.ceiling(),
+            oleaph_shard::Ceiling::BFT,
+            "the default ceiling"
+        );
+        let splitting = format!(
+            "registry 90\nrequirements 2 16 32 1000 faults 1 50 8 3 16MiB\n{}\n",
+            signed("vouch", 1)
+        );
+        let Mutation::Require(split) = Registration::parse(&splitting).unwrap().mutation().unwrap()
+        else {
+            panic!("requirements")
+        };
+        assert_eq!(
+            split.requirements().ceiling().bytes().get(),
+            16 << 20,
+            "16 MiB"
+        );
         for unreadable in [
             "requirements 2 16 32 1000 faults 1 50 8",
-            "requirements 2 16 32 1000 faults 1 50 8 3 4",
+            "requirements 2 16 32 1000 faults 1 50 8 3 0MiB",
+            "requirements 2 16 32 1000 faults 1 50 8 3 16",
+            "requirements 2 16 32 1000 faults 1 50 8 3 4 5",
             "requirements two 16 32 1000 faults 1 50 8 3",
             "requirements 2 16 32 1000 some 1 50 8 3",
             "requirements 2 16 32 1000 faults 0 50 8 3",

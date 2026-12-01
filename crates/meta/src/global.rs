@@ -47,7 +47,7 @@ mod requirement;
 mod standby;
 
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
-pub use self::division::{Division, DivisionCertificate};
+pub use self::division::DivisionCertificate;
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};

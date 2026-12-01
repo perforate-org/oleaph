@@ -90,7 +90,8 @@ impl Error {
             | Reply::Uncertified
             | Reply::Vouchers(_)
             | Reply::Listed(_)
-            | Reply::Successions(_)) => Self::Failed(format!("unexpected reply {other:?}")),
+            | Reply::Successions(_)
+            | Reply::Divided(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }
     }
 }
