@@ -17,7 +17,7 @@ use oleaph_meta::{
 };
 use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
 use oleaph_raft::{
-    Error, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
+    Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{Deadline, KvOp, KvState, TxnId, WriteBatch};
@@ -709,6 +709,26 @@ impl Cluster {
     #[must_use]
     pub fn echoes(&self) -> u64 {
         self.network.echoes()
+    }
+
+    /// Makes every replica that is up, of every shard but the meta shard,
+    /// sync its log as `flush` says. A replica opened later starts as its
+    /// log last said, or syncing each append if it is new: call this
+    /// again after steps that open replicas.
+    ///
+    /// # Errors
+    ///
+    /// When a log fails.
+    pub fn set_flush(&self, flush: Flush) -> Result<(), SimError> {
+        for (id, store) in &self.up {
+            let replicas = store.replicas().into_iter();
+            for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {
+                replica
+                    .set_flush(flush)
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+        }
+        Ok(())
     }
 
     /// Where each replica of the first shard that is up stands.

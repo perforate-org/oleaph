@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
@@ -19,7 +20,7 @@ use crate::error::{Error, Result};
 use crate::layout::Layout;
 use crate::network::rpc::{Message, Refusal, Response};
 use crate::network::{Network, Transport};
-use crate::replica::{Member, Replica, Stop};
+use crate::replica::{Diverged, Member, Replica, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::state_machine::SEED_LEADER;
 use crate::types::{LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership};
@@ -353,6 +354,25 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
         Ok(())
     }
 
+    /// Stops `replica` of `shard`, which diverged from its leader, and
+    /// opens it again, empty: its leader then sends it the shard as a
+    /// snapshot. It keeps its vote, and withholds it until it caught up,
+    /// as it dropped entries it acknowledged. Nothing happens when the
+    /// store no longer holds `replica`: a message before started it over.
+    async fn start_over(&self, shard: ShardId, replica: &Arc<Replica<C>>) -> Result<()> {
+        let _opening = self.opening.lock().await;
+        let held = self.replicas.lock().get(&shard).cloned();
+        if !held.is_some_and(|held| Arc::ptr_eq(&held, replica)) {
+            return Ok(());
+        }
+        drop(self.replicas.lock().remove(&shard));
+        replica.shutdown(Stop::AsACrash).await?;
+        let key = self.member.secret().signing_key(KeyPurpose::WalSigning);
+        replica.start_over(&self.layout.home(shard), key)?;
+        let _replica: Arc<Replica<C>> = self.open(shard).await?;
+        Ok(())
+    }
+
     /// The replica `message` is for, opened empty if the node does not
     /// hold it yet.
     async fn recipient(&self, message: &Message<C>) -> Result<Arc<Replica<C>>> {
@@ -389,9 +409,16 @@ impl<C: Config, T> Clone for Inbox<C, T> {
 impl<C: Config, T: Transport<C>> Inbox<C, T> {
     /// Handles `message` from another node.
     pub async fn handle(&self, message: Message<C>) -> Response<C> {
-        match self.shared.recipient(&message).await {
-            Ok(replica) => replica.handle(message.into_request()).await,
-            Err(_) => Response::Refused(Refusal::Stopped),
+        let shard = message.shard();
+        let Ok(replica) = self.shared.recipient(&message).await else {
+            return Response::Refused(Refusal::Stopped);
+        };
+        match replica.handle(message.into_request()).await {
+            Ok(response) => response,
+            // The leader sends again, to the replica started over.
+            Err(Diverged) => match self.shared.start_over(shard, &replica).await {
+                Ok(()) | Err(_) => Response::Refused(Refusal::Stopped),
+            },
         }
     }
 
@@ -712,6 +739,65 @@ mod tests {
             assert!(status.term() > 2, "{status:?}");
             drop(replica);
             store.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_replica_told_of_another_entry_where_it_holds_one_committed_starts_over() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = open(root.path()).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let replica = leading(&store, &shard).await;
+            let written = replica
+                .write(WriteBatch::new().put("lost", "v"))
+                .await
+                .unwrap();
+            let held = replica.status().term();
+            // A leader that agrees where this replica holds entries
+            // committed is followed.
+            let agrees = send(&store, shard.id(), append(5, written, 0)).await;
+            assert!(matches!(agrees, Response::AppendEntries(_)), "{agrees:?}");
+            let same = store.replica(shard.id()).await.unwrap().unwrap();
+            assert!(Arc::ptr_eq(&same, &replica), "kept");
+            drop(same);
+            // A leader of a quorum that lost the write wrote another entry
+            // in its place, and names it as of an older leader: openraft
+            // would take it as matching.
+            let lost = LogId::new(
+                LeaderId {
+                    term: 0,
+                    node_id: NodeId::new(2),
+                },
+                written.index,
+            );
+            let diverged = send(&store, shard.id(), append(6, lost, 0)).await;
+            assert!(
+                matches!(diverged, Response::Refused(Refusal::Stopped)),
+                "{diverged:?}"
+            );
+            let started = store.replica(shard.id()).await.unwrap().unwrap();
+            assert!(!Arc::ptr_eq(&started, &replica), "started over");
+            assert!(!started.is_initialized(), "empty");
+            assert_eq!(started.recall(), Recall::Forgetful, "it dropped entries");
+            let step = Duration::from_millis(10);
+            let kept = || started.status().term() >= held;
+            assert!(waited(10, step, kept).await, "it keeps its vote");
+            assert_eq!(started.status().last_log(), None, "no entry");
+            // Once more, as a message on its way when it started over.
+            let late = store.shared.start_over(shard.id(), &replica).await;
+            assert!(late.is_ok(), "{late:?}");
+            let still = store.replica(shard.id()).await.unwrap().unwrap();
+            assert!(Arc::ptr_eq(&still, &started), "only once");
+            drop((replica, started, still));
+            store.shutdown().await.unwrap();
+
+            let reopened = open(root.path()).await;
+            let back = reopened.replica(shard.id()).await.unwrap().unwrap();
+            assert!(!back.is_initialized(), "still empty");
+            assert_eq!(back.recall(), Recall::Forgetful, "until it catches up");
+            drop(back);
+            reopened.shutdown().await.unwrap();
         });
     }
 

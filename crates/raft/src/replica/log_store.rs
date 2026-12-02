@@ -191,6 +191,35 @@ impl LogStore {
         self.log.lock().state().1
     }
 
+    /// The id of the entry at `index`, if the log holds it or purged
+    /// through it.
+    pub(crate) fn log_id(&self, index: u64) -> Option<LogId> {
+        let log = self.log.lock();
+        log.entries
+            .get(&index)
+            .map(|stored| stored.entry.log_id)
+            .or_else(|| log.purged.filter(|purged| purged.index == index))
+    }
+
+    /// Starts a log in `dir`, signed with `key`, that holds this one's
+    /// vote and flush and nothing else, and has forgotten: the replica it
+    /// belongs to dropped entries it acknowledged.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub(crate) fn forgotten(&self, dir: &Path, key: SigningKey) -> Result<()> {
+        let (vote, flush) = {
+            let log = self.log.lock();
+            (log.vote, log.flush)
+        };
+        let mut records: Vec<Record> = vote.map(Record::Vote).into_iter().collect();
+        records.extend([Record::Flush(flush), Record::Forgot]);
+        let fresh = Self::open(dir, key)?;
+        let mut log = fresh.log.lock();
+        log.write(&records, Sync::Now).map(drop)
+    }
+
     /// A handle that syncs this log while the log is open, for a timer.
     #[must_use]
     pub fn flusher(&self) -> Flusher {
@@ -517,5 +546,71 @@ impl<C: Config> RaftLogStorage<C> for LogStore {
 
     async fn purge(&mut self, log_id: LogId) -> io::Result<()> {
         self.log.lock().purge(log_id).map_err(Error::into_io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::{Algorithm, SigningKey};
+    use openraft::storage::{IOFlushed, RaftLogStorage};
+    use openraft::{AsyncRuntime as _, EntryPayload};
+    use openraft_rt_sim::SimRuntime;
+
+    use super::LogStore;
+    use crate::config::Entry;
+    use crate::types::{Flush, LeaderId, LogId, NodeId, Recall, Vote};
+
+    crate::declare_config!(Test, SimRuntime);
+
+    fn key() -> SigningKey {
+        SigningKey::from_seed(Algorithm::Ed25519, [7; 32])
+    }
+
+    fn log_id(term: u64, index: u64) -> LogId {
+        LogId::new(
+            LeaderId {
+                term,
+                node_id: NodeId::new(1),
+            },
+            index,
+        )
+    }
+
+    #[test]
+    fn an_entry_is_named_while_held_or_last_purged_and_a_log_forgotten_keeps_the_vote() {
+        SimRuntime::with_seed(0).block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut store = LogStore::open(&dir.path().join("log"), key()).unwrap();
+            let entries: Vec<Entry> = (0..5)
+                .map(|index| Entry {
+                    log_id: log_id(1, index),
+                    payload: EntryPayload::Blank,
+                })
+                .collect();
+            RaftLogStorage::<Test>::append(&mut store, entries, IOFlushed::noop())
+                .await
+                .unwrap();
+            RaftLogStorage::<Test>::purge(&mut store, log_id(1, 2))
+                .await
+                .unwrap();
+            assert_eq!(store.log_id(1), None, "purged before");
+            assert_eq!(store.log_id(2), Some(log_id(1, 2)), "last purged");
+            assert_eq!(store.log_id(3), Some(log_id(1, 3)), "held");
+            assert_eq!(store.log_id(5), None, "not yet");
+
+            let vote = Vote::new(3, NodeId::new(2));
+            RaftLogStorage::<Test>::save_vote(&mut store, &vote)
+                .await
+                .unwrap();
+            let period = std::time::Duration::from_millis(20);
+            store.set_flush(Flush::Every(period)).unwrap();
+            let fresh = dir.path().join("fresh");
+            store.forgotten(&fresh, key()).unwrap();
+            let forgotten = LogStore::open(&fresh, key()).unwrap();
+            assert_eq!(forgotten.vote(), Some(vote), "the vote");
+            assert_eq!(forgotten.flush(), Flush::Every(period), "the flush");
+            assert_eq!(forgotten.recall(), Recall::Forgetful, "forgot");
+            assert_eq!(forgotten.last(), None, "no entry");
+        });
     }
 }
