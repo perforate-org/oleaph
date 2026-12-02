@@ -675,6 +675,10 @@ mod tests {
                 node_id: NodeId::new(1),
             };
             let last = LogId::new(led, replica.status().last_log().unwrap());
+            let Response::Vote(withheld) = send(&store, shard.id(), candidate(8)).await else {
+                panic!("not a vote");
+            };
+            assert_eq!(withheld.last_log_id, Some(last), "it shows its log");
 
             let same_term = send(&store, shard.id(), append(1, last, 1)).await;
             assert!(
