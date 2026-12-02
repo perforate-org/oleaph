@@ -63,7 +63,15 @@ pub struct Listing {
     version: u64,
     peers: Peers,
     mixed: BTreeSet<NamespaceId>,
-    splits: Vec<Split>,
+    splits: Vec<Parting>,
+}
+
+/// A split a listing records, and the namespaces whose word the new
+/// shard it hands on takes, at the listing's version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Parting {
+    split: Split,
+    mixed: BTreeSet<NamespaceId>,
 }
 
 impl Listing {
@@ -83,10 +91,13 @@ impl Listing {
 
     /// The same listing, which also records `split` of the shard's span,
     /// after the splits it records already: the shard splits so, if its
-    /// span is in the split's epoch by then.
+    /// span is in the split's epoch by then. The new shard takes the word
+    /// of `mixed`, what the registry lists for it at the same version,
+    /// which need not be what it lists for this shard: the new shard's
+    /// leaves may change before this shard follows the split.
     #[must_use]
-    pub fn splitting(mut self, split: Split) -> Self {
-        self.splits.push(split);
+    pub fn splitting(mut self, split: Split, mixed: BTreeSet<NamespaceId>) -> Self {
+        self.splits.push(Parting { split, mixed });
         self
     }
 
@@ -99,10 +110,14 @@ impl Listing {
     /// Has `terms` follow it, once `split` made each split of the shard's
     /// span it records, earliest first, and returns the registry's
     /// version; the terms stay as they were if a split cannot be made.
+    ///
+    /// `split` gets the terms the new shard starts on: `terms` following
+    /// the same version, with the peers it lists and the namespaces it
+    /// lists for the new shard.
     pub(crate) fn follow(
         self,
         terms: &mut Terms,
-        mut split: impl FnMut(&Split) -> Result<(), Unlisted>,
+        mut split: impl FnMut(&Split, Terms) -> Result<(), Unlisted>,
     ) -> Result<u64, Unlisted> {
         let Self {
             version,
@@ -110,7 +125,15 @@ impl Listing {
             mixed,
             splits,
         } = self;
-        splits.iter().try_for_each(&mut split)?;
+        for Parting {
+            split: made,
+            mixed: theirs,
+        } in splits
+        {
+            let mut born = terms.clone();
+            born.follow(version, peers.clone(), theirs);
+            split(&made, born)?;
+        }
         terms.follow(version, peers, mixed);
         Ok(version)
     }
@@ -141,7 +164,13 @@ pub(crate) fn splits(
     listed: &Listed,
     directory: &dyn Directory,
 ) -> Result<Vec<Split>, Unlisted> {
-    recorded(terms, here, listed, directory).map(|listing| listing.splits)
+    recorded(terms, here, listed, directory).map(|listing| {
+        listing
+            .splits
+            .into_iter()
+            .map(|parting| parting.split)
+            .collect()
+    })
 }
 
 /// What `listed` proves the registry `terms` follow lists for `here`, as
@@ -361,7 +390,8 @@ mod tests {
     /// A registry whose keys under `dir/` list, at a version as many as
     /// they are, the namespaces `dir/mix/<n>` name, with `dir/peer`,
     /// shard 2 as a peer, and the splits `dir/split/<e>/<at>` name: of
-    /// the span in epoch `e`, at `at`, to shard `8 + e`.
+    /// the span in epoch `e`, at `at`, to shard `8 + e`, which takes the
+    /// word of the namespaces `dir/born/<n>` name.
     #[derive(Debug)]
     struct Toy;
 
@@ -377,6 +407,20 @@ mod tests {
         ) -> Result<Listing, Disallowed> {
             let peer = |(key, _): &&(Vec<u8>, Vec<u8>)| key.as_slice() == b"dir/peer";
             let split = |(key, _): &&(Vec<u8>, Vec<u8>)| key.starts_with(b"dir/split/");
+            let known = [
+                b"dir/peer".as_slice(),
+                b"dir/split/",
+                b"dir/mix/",
+                b"dir/born/",
+            ];
+            if entries
+                .iter()
+                .any(|(key, _)| !known.iter().any(|prefix| key.starts_with(prefix)))
+            {
+                return Err(Disallowed::new("unknown key"));
+            }
+            let mixed = namespaces(entries, b"dir/mix/")?;
+            let born = namespaces(entries, b"dir/born/")?;
             let peers = if entries.iter().any(|entry| peer(&entry)) {
                 Peers::none().with(ShardId::new(2), vouchers())
             } else {
@@ -393,20 +437,31 @@ mod tests {
                     Epoch::new(epoch),
                 )
             });
-            let mixed = entries
-                .iter()
-                .filter(|entry| !peer(entry) && !split(entry))
-                .map(|(key, _)| {
-                    key.strip_prefix(b"dir/mix/")
-                        .and_then(|n| std::str::from_utf8(n).ok())
-                        .and_then(|n| n.parse().ok())
-                        .map(NamespaceId::new)
-                        .ok_or_else(|| Disallowed::new("unknown key"))
-                })
-                .collect::<Result<BTreeSet<_>, _>>()?;
             let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
-            Ok(splits.fold(Listing::new(version, peers, mixed), Listing::splitting))
+            Ok(
+                splits.fold(Listing::new(version, peers, mixed), |listing, made| {
+                    listing.splitting(made, born.clone())
+                }),
+            )
         }
+    }
+
+    /// The namespaces `<prefix><n>` among `entries` name.
+    fn namespaces(
+        entries: &[(Vec<u8>, Vec<u8>)],
+        prefix: &[u8],
+    ) -> Result<BTreeSet<NamespaceId>, Disallowed> {
+        entries
+            .iter()
+            .filter_map(|(key, _)| key.strip_prefix(prefix))
+            .map(|n| {
+                std::str::from_utf8(n)
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .map(NamespaceId::new)
+                    .ok_or_else(|| Disallowed::new("unknown key"))
+            })
+            .collect()
     }
 
     /// The registry, shard 1, holding `keys`.
@@ -521,6 +576,29 @@ mod tests {
     fn told(ledger: &Ledger) -> (Vec<&[u8]>, String) {
         let keys = ledger.kv().all_versions().map(|(key, _)| key).collect();
         (keys, ledger.shard().to_string())
+    }
+
+    #[test]
+    fn a_new_shard_takes_the_word_the_registry_lists_for_it() {
+        let mut ledger = holding(&["a", "m"], 0);
+        // The new shard was mixed after the split, the shard it split
+        // from never was.
+        let mixed = registry(&["dir/born/5", "dir/mix/3", "dir/split/0/m"]);
+        let Settled::Listed(3, parted) = take(&mut ledger, &listed(&mixed, [1, 2], DOMAIN)) else {
+            panic!("not listed");
+        };
+        assert_eq!(
+            ledger.terms().to_string(),
+            "0: on word, peer s1, mix ns3, follow s1 at 3"
+        );
+        let [right] = parted.as_slice() else {
+            panic!("one new shard: {parted:?}");
+        };
+        assert_eq!(
+            Ledger::born(right.clone()).terms().to_string(),
+            "0: on word, peer s1, mix ns5, follow s1 at 3",
+            "its own leaves, at the same version"
+        );
     }
 
     #[test]

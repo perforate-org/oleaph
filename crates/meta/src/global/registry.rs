@@ -957,6 +957,17 @@ fn left_of(prefix: &[u8], key: &[u8]) -> Result<NamespaceId, Refusal> {
         .ok_or(Refusal::Unreadable(DecodeError::Invalid))
 }
 
+/// The shard whose leave is kept at `key`, and the namespace whose word
+/// it takes.
+fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
+    let (id, _) = key
+        .strip_prefix(LEAVES)
+        .and_then(|rest| rest.split_first_chunk::<8>())
+        .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
+    let shard = ShardId::new(u64::from_be_bytes(*id));
+    Ok((shard, left_of(&leaves_key(shard), key)?))
+}
+
 /// The spans of the registry's keys that say whom to seat in a member's
 /// place, as [`Registry::replacement`] reads them: every shard's
 /// standing, every node, where each listens, and the requirements.
@@ -1034,8 +1045,13 @@ fn endorsed(
 }
 
 /// How a shard follows the registry: by the proofs of its version, every
-/// shard's standing, and the shard's own leaves and splits, which it
+/// shard's standing and leaves, and the shard's own splits, which it
 /// makes as it follows.
+///
+/// A new shard a split hands on starts with the leaves the registry
+/// lists for it at the version that hands it on, which it may have
+/// gained since the split, so every shard's leaves are proved, not the
+/// shard's alone.
 ///
 /// The meta shard's own committee is listed once anything is recorded;
 /// until then, a follower goes on believing the first, which it believed
@@ -1060,7 +1076,7 @@ impl Directory for Listings {
         [
             version,
             under(SHARDS),
-            under(&leaves_key(here)),
+            under(LEAVES),
             under(&splits_key(here)),
         ]
         .into_iter()
@@ -1069,10 +1085,9 @@ impl Directory for Listings {
     }
 
     fn list(&self, here: ShardId, entries: &[(Vec<u8>, Vec<u8>)]) -> Result<Listing, Disallowed> {
-        let leaves = leaves_key(here);
         let mut version = 0;
         let mut shards = BTreeMap::new();
-        let mut mixed = BTreeSet::new();
+        let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
         let mut splits = Vec::new();
         for (key, bytes) in entries {
             if key.as_slice() == VERSION {
@@ -1083,7 +1098,8 @@ impl Directory for Listings {
             } else if key.starts_with(SPLITS) {
                 splits.push(whole(bytes, Split::decode).map_err(Disallowed::new)?);
             } else {
-                let _new = mixed.insert(left_of(&leaves, key).map_err(Disallowed::new)?);
+                let (shard, namespace) = leave_of(key).map_err(Disallowed::new)?;
+                let _new = leaves.entry(shard).or_default().insert(namespace);
             }
         }
         let peers = shards
@@ -1091,10 +1107,14 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
+        let mixed = leaves.get(&here).cloned().unwrap_or_default();
         // The splits' keys run in the order of their epochs.
         Ok(splits
             .into_iter()
-            .fold(Listing::new(version, peers, mixed), Listing::splitting))
+            .fold(Listing::new(version, peers, mixed), |listing, split| {
+                let theirs = leaves.get(&split.right()).cloned().unwrap_or_default();
+                listing.splitting(split, theirs)
+            }))
     }
 }
 

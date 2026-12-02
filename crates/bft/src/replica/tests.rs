@@ -502,7 +502,7 @@ impl Directory for Splitting {
         let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
         let split = Split::new("m", ShardId::new(8), oleaph_shard::Epoch::ZERO);
         let peers = Peers::none().with(ShardId::new(8), vouchers());
-        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split))
+        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split, BTreeSet::new()))
     }
 }
 

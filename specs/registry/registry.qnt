@@ -850,6 +850,27 @@ module n4f1 {
       .then(record(second, committee))
       .then(follow(1, 3))
 
+  /// A new shard mixed after its split, before the shard it split from
+  /// follows the split, takes the word of what the registry lists for it
+  /// at the version that hands it on, not of what it lists for the shard
+  /// it split from (`Listing::splitting`).
+  run bornMixTest =
+    val split = Split({ shard: 1, gen: 0, at: 1 })
+    val mix = Mix({ shard: 2, namespace: "logs" })
+    val committee = Set("a1", "b1", "c1")
+    charterTest
+      .then(consent(committee, split))
+      .then(record(split, committee))
+      .then(consent(committee.union(Set("b")), mix))
+      .then(record(mix, committee.union(Set("b"))))
+      .then(follow(1, 3))
+      .then(all {
+        assert(believed.get(1).mixed.get(1) == Set()),
+        assert(believed.get(2).mixed.get(2) == Set("logs")),
+        assert(safety),
+        consent(Set("b"), mix),
+      })
+
   /// A new shard's replica follows no version its split came with.
   run bornStaleTest = partedTest.then(follow(3, 3)).fail()
 

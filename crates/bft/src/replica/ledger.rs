@@ -546,15 +546,14 @@ impl Ledger {
         let Self {
             state, tree, terms, ..
         } = self;
-        let mut handed = Vec::new();
+        let mut parted = Vec::new();
         // A split waits only for a prepared transaction, which waits the
-        // first as much as the rest: none is made, or all are.
-        let version = listing.follow(terms, |split| part(state, tree, &mut handed, split))?;
-        // Each new shard starts on the terms that list its committee.
-        let parted = handed
-            .into_iter()
-            .map(|right| Parted::new(right, terms.clone()))
-            .collect();
+        // first as much as the rest: none is made, or all are. Each new
+        // shard starts on the terms that list its committee and leaves.
+        let version = listing.follow(terms, |split, born| {
+            part(state, tree, split)
+                .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
+        })?;
         Ok((version, parted))
     }
 
@@ -733,24 +732,22 @@ impl Parted {
 }
 
 /// Splits `state` as `split` says, if its span is in the split's epoch,
-/// with `tree` kept to match, and keeps the keys it hands on in `parted`;
-/// a split made already, or not of this shard, changes nothing.
+/// with `tree` kept to match, and returns the keys it hands on; a split
+/// made already, or not of this shard, changes nothing.
 fn part(
     state: &mut ShardState,
     tree: &mut StateTree,
-    parted: &mut Vec<ShardState>,
     split: &Split,
-) -> Result<(), Unlisted> {
+) -> Result<Option<ShardState>, Unlisted> {
     match state.split(split) {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions() {
                 tree.key(state.kv(), key);
             }
-            parted.push(right);
-            Ok(())
+            Ok(Some(right))
         }
         Err(Unsplit::Locked) => Err(Unlisted::Locked),
-        Err(Unsplit::Misfit(_) | _) => Ok(()),
+        Err(Unsplit::Misfit(_) | _) => Ok(None),
     }
 }
 
