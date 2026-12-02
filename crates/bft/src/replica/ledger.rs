@@ -794,12 +794,7 @@ mod tests {
     use crate::replica::certified::StateTree;
 
     fn encoded(state: &ShardState, receipts: &Receipts, terms: &Terms) -> Vec<u8> {
-        let mut out = Vec::new();
-        Annals::default().encode(&mut out).unwrap();
-        state.encode(&mut out).unwrap();
-        receipts.encode(&mut out).unwrap();
-        terms.encode(&mut out).unwrap();
-        out
+        super::super::states::encode((state, receipts, terms, &Annals::default())).unwrap()
     }
 
     fn put(key: &str, value: &str) -> Vec<u8> {
@@ -1230,7 +1225,9 @@ mod tests {
         assert_eq!(checkpoint.block(), second.id(), "after the second");
         assert_eq!(
             checkpoint.root(),
-            Manifest::over(&encoded(&ledger.state, &ledger.receipts, &ledger.terms)).root(),
+            Manifest::of_framed(&encoded(&ledger.state, &ledger.receipts, &ledger.terms))
+                .unwrap()
+                .root(),
             "of the state"
         );
     }

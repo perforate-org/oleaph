@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use crate::checkpoint::{CheckpointCertificate, Height, Manifest, Part};
+use crate::checkpoint::{CheckpointCertificate, Framed, Height, Manifest, Part};
 use crate::message::Message;
 
 /// How many chunks it asks for at once.
@@ -119,8 +119,11 @@ impl Catchup {
         if !complete {
             return Err(Box::new(self));
         }
-        let encoded = self.chunks.into_values().flatten().collect();
-        Ok((self.certificate, encoded))
+        let chunks: Vec<Vec<u8>> = self.chunks.into_values().collect();
+        // A manifest counts its chunks in a u32, so they always frame.
+        Framed::frame(&chunks)
+            .map(|encoded| (self.certificate.clone(), encoded))
+            .map_err(|_| Box::new(Self::new(self.certificate)))
     }
 }
 
@@ -131,18 +134,20 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Catchup, WINDOW};
-    use crate::checkpoint::{CHUNK, Checkpoint, CheckpointCertificate, Height, Manifest, Part};
+    use crate::checkpoint::{Checkpoint, CheckpointCertificate, Framed, Height, Manifest, Part};
     use crate::message::Message;
     use crate::view::View;
     use crate::vote::BlockId;
 
-    /// A state of a dozen chunks and a half, and its certificate.
-    fn state() -> (Vec<u8>, CheckpointCertificate) {
-        let length = CHUNK * 12 + 1000;
-        let bytes: Vec<u8> = (0..length)
-            .map(|at| u8::try_from(at % 251).unwrap())
-            .collect();
-        let root = Manifest::over(&bytes).root();
+    /// The manifest of `chunks`.
+    fn manifest(chunks: &[Vec<u8>]) -> Manifest {
+        Manifest::over(chunks.iter().map(Vec::as_slice))
+    }
+
+    /// A state of thirteen chunks, and its certificate.
+    fn state() -> (Vec<Vec<u8>>, CheckpointCertificate) {
+        let bytes: Vec<Vec<u8>> = (0_u8..13).map(|chunk| vec![chunk; 100]).collect();
+        let root = manifest(&bytes).root();
         let checkpoint = Checkpoint::new(Height::new(9), BlockId::new([9; 32]), View::new(4), root);
         (
             bytes,
@@ -166,8 +171,8 @@ mod tests {
 
     #[test]
     fn it_takes_the_manifest_then_the_chunks_and_checks_both() {
-        let (bytes, certificate) = state();
-        let manifest = Manifest::over(&bytes);
+        let (chunks, certificate) = state();
+        let manifest = manifest(&chunks);
         let members = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
         let mut catchup = Catchup::new(certificate);
         assert_eq!(catchup.height(), Height::new(9), "its height");
@@ -181,7 +186,7 @@ mod tests {
             "again"
         );
 
-        let other = Manifest::over(b"another state");
+        let other = Manifest::over([b"another state".as_slice()]);
         assert!(!catchup.manifest(Height::new(9), other), "another root");
         assert!(
             !catchup.manifest(Height::new(8), manifest.clone()),
@@ -203,18 +208,17 @@ mod tests {
         );
         assert!(catchup.asks(&members).is_empty(), "the window is full");
 
-        let chunks: Vec<&[u8]> = bytes.chunks(CHUNK).collect();
         assert!(
             !catchup.chunk(Height::new(9), 0, b"garbage".to_vec()),
             "checked"
         );
         assert!(
-            !catchup.chunk(Height::new(8), 0, chunks[0].to_vec()),
+            !catchup.chunk(Height::new(8), 0, chunks[0].clone()),
             "another height"
         );
         for (index, chunk) in (0_u32..).zip(&chunks) {
             assert!(
-                catchup.chunk(Height::new(9), index, chunk.to_vec()),
+                catchup.chunk(Height::new(9), index, chunk.clone()),
                 "{index}"
             );
             let more = catchup.asks(&members);
@@ -227,24 +231,18 @@ mod tests {
         }
         let (certified, encoded) = catchup.finish().unwrap();
         assert_eq!(certified.height(), Height::new(9), "the certificate");
-        assert_eq!(encoded, bytes, "the state");
+        assert_eq!(encoded, Framed::frame(&chunks).unwrap(), "the state");
     }
 
     #[test]
     fn it_finishes_only_with_every_chunk() {
-        let (bytes, certificate) = state();
+        let (chunks, certificate) = state();
         let catchup = Catchup::new(certificate);
         let Err(mut catchup) = catchup.finish() else {
             panic!("no manifest yet");
         };
-        assert!(
-            catchup.manifest(Height::new(9), Manifest::over(&bytes)),
-            "taken"
-        );
-        assert!(
-            catchup.chunk(Height::new(9), 0, bytes[..CHUNK].to_vec()),
-            "one"
-        );
+        assert!(catchup.manifest(Height::new(9), manifest(&chunks)), "taken");
+        assert!(catchup.chunk(Height::new(9), 0, chunks[0].clone()), "one");
         assert!(catchup.finish().is_err(), "one chunk is not all");
     }
 }

@@ -1,12 +1,13 @@
 //! The states a replica held at its checkpoints, one file each, so that it
 //! can forget the blocks that made them.
 //!
-//! File `<height as 20 digits>.state` holds the record of the leaders'
-//! last turns, then the state as [`ShardState::encode`] writes it, then
-//! the receipts of its recent ingress, then the shard's terms, and
-//! nothing else:
-//! the root of a certified checkpoint names its bytes, so loading checks
-//! them against the certificate. A state is written to a temporary file, synced,
+//! File `<height as 20 digits>.state` holds the state in chunks, framed as
+//! [`Framed`] frames them, and nothing else. The head, chunk 0, holds the
+//! record of the leaders' last turns, then the shard's state as
+//! [`ShardState::encode_head`] writes it, then the receipts of its recent
+//! ingress, then the shard's terms; the other chunks hold the shard's
+//! keys. The root of a certified checkpoint names the chunks, so loading
+//! checks them against the certificate. A state is written to a temporary file, synced,
 //! renamed into place and the directory synced, and leftover temporary
 //! files are removed on open.
 
@@ -20,7 +21,7 @@ use oleaph_wal::{disk, sync_dir};
 
 use super::receipts::Receipts;
 use super::terms::Terms;
-use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, span};
+use crate::checkpoint::{Checkpoint, CheckpointCertificate, Framed, Height, Manifest, cut};
 use crate::core::Annals;
 use crate::view::View;
 use crate::vote::BlockId;
@@ -61,12 +62,9 @@ impl Snapshot {
         (block, view): (BlockId, View),
         (state, receipts, terms, annals): Parts<'_>,
     ) -> io::Result<Self> {
-        let mut encoded = Vec::new();
-        annals.encode(&mut encoded)?;
-        state.encode(&mut encoded)?;
-        receipts.encode(&mut encoded)?;
-        terms.encode(&mut encoded)?;
-        let root = Manifest::over(&encoded).root();
+        let chunks = chunks((state, receipts, terms, annals))?;
+        let root = Manifest::over(chunks.iter().map(Vec::as_slice)).root();
+        let encoded = Framed::frame(&chunks)?;
         Ok(Self {
             checkpoint: Checkpoint::new(height, block, view, root),
             encoded,
@@ -79,29 +77,62 @@ impl Snapshot {
     }
 }
 
+/// The chunks of `parts`: the head, then the shard's keys.
+fn chunks((state, receipts, terms, annals): Parts<'_>) -> io::Result<Vec<Vec<u8>>> {
+    let mut head = Vec::new();
+    annals.encode(&mut head)?;
+    state.encode_head(&mut head)?;
+    receipts.encode(&mut head)?;
+    terms.encode(&mut head)?;
+    let mut chunks = vec![head];
+    cut(state, &mut chunks)?;
+    Ok(chunks)
+}
+
+/// `parts` framed, as [`Snapshot::take`] encodes them.
+///
+/// # Errors
+///
+/// When a part does not encode.
+#[cfg(test)]
+pub(crate) fn encode(parts: Parts<'_>) -> io::Result<Vec<u8>> {
+    Framed::frame(&chunks(parts)?)
+}
+
 /// What `encoded` holds, all of it, as [`Snapshot::take`] encodes it.
 ///
 /// # Errors
 ///
 /// When it holds none.
 pub(crate) fn decode(encoded: &[u8]) -> Result<Kept, DecodeError> {
-    let mut reader = Reader::new(encoded);
-    let annals = Annals::decode(&mut reader)?;
-    let state = ShardState::decode(&mut reader)?;
-    let receipts = Receipts::decode(&mut reader)?;
-    let terms = Terms::decode(&mut reader)?;
-    reader.finish()?;
+    let mut chunks = Framed::read(encoded)?.chunks();
+    let mut head = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
+    let annals = Annals::decode(&mut head)?;
+    let state = ShardState::assemble(&mut head, chunks.map(Reader::new))?;
+    let receipts = Receipts::decode(&mut head)?;
+    let terms = Terms::decode(&mut head)?;
+    head.finish()?;
     Ok((state, receipts, terms, annals))
 }
 
 /// The annals that `encoded` holds, as [`Snapshot::take`] encodes it:
-/// it comes first, so the state need not decode.
+/// they come first in the head, so the state need not decode.
 ///
 /// # Errors
 ///
 /// When it holds none.
 pub(crate) fn annals(encoded: &[u8]) -> Result<Annals, DecodeError> {
-    Annals::decode(&mut Reader::new(encoded))
+    let head = Framed::read(encoded)?
+        .chunks()
+        .next()
+        .ok_or(DecodeError::Truncated)?;
+    Annals::decode(&mut Reader::new(head))
+}
+
+/// The manifest of the framed state `encoded`, as an I/O error when it is
+/// not one.
+fn manifest(encoded: &[u8]) -> io::Result<Manifest> {
+    Manifest::of_framed(encoded).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// The directory of a replica's states.
@@ -146,7 +177,7 @@ impl States {
     pub(crate) fn load(&self, certificate: &CheckpointCertificate) -> io::Result<Vec<u8>> {
         let path = self.path(certificate.height());
         let encoded = fs::read(&path)?;
-        if Manifest::over(&encoded).root() != certificate.root() {
+        if manifest(&encoded)?.root() != certificate.root() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{}: not the state the committee certified", path.display()),
@@ -161,7 +192,7 @@ impl States {
     ///
     /// When none was kept.
     pub(crate) fn manifest(&self, height: Height) -> io::Result<Manifest> {
-        Ok(Manifest::over(&fs::read(self.path(height))?))
+        manifest(&fs::read(self.path(height))?)
     }
 
     /// Chunk `index` of the state kept at `height`, if it has one of that
@@ -172,7 +203,14 @@ impl States {
     /// When none was kept.
     pub(crate) fn chunk(&self, height: Height, index: u32) -> io::Result<Option<Vec<u8>>> {
         let mut file = fs::File::open(self.path(height))?;
-        let Some(span) = span(file.metadata()?.len(), index) else {
+        let mut count = [0; 4];
+        file.read_exact(&mut count)?;
+        let width =
+            usize::try_from(Framed::width(u32::from_le_bytes(count))).map_err(io::Error::other)?;
+        let mut head = count.to_vec();
+        head.resize(width, 0);
+        file.read_exact(head.get_mut(4..).unwrap_or_default())?;
+        let Some(span) = Framed::locate(&head, index) else {
             return Ok(None);
         };
         let _at = file.seek(SeekFrom::Start(span.start))?;
@@ -219,7 +257,7 @@ mod tests {
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::super::receipts::Receipts;
-    use super::{Height, Snapshot, States, parse};
+    use super::{Height, Snapshot, States, cut, parse};
     use crate::core::Annals;
     use crate::replica::terms::Terms;
     use crate::view::View;
@@ -249,17 +287,22 @@ mod tests {
         let checkpoint = states.keep(&snapshot).unwrap();
         let manifest = states.manifest(height).unwrap();
         assert_eq!(manifest.root(), checkpoint.root(), "its manifest");
-        let mut encoded = Vec::new();
-        Annals::default().encode(&mut encoded).unwrap();
-        state.encode(&mut encoded).unwrap();
-        Receipts::default().encode(&mut encoded).unwrap();
-        Terms::first().encode(&mut encoded).unwrap();
-        assert_eq!(
-            states.chunk(height, 0).unwrap(),
-            Some(encoded),
-            "its one chunk"
-        );
-        assert_eq!(states.chunk(height, 1).unwrap(), None, "no more");
+        let mut head = Vec::new();
+        Annals::default().encode(&mut head).unwrap();
+        state.encode_head(&mut head).unwrap();
+        Receipts::default().encode(&mut head).unwrap();
+        Terms::first().encode(&mut head).unwrap();
+        let mut keys = vec![head];
+        cut(&state, &mut keys).unwrap();
+        assert_eq!(keys.len(), 2, "one chunk of keys");
+        for (index, chunk) in (0..).zip(keys) {
+            assert_eq!(
+                states.chunk(height, index).unwrap(),
+                Some(chunk),
+                "chunk {index}"
+            );
+        }
+        assert_eq!(states.chunk(height, 2).unwrap(), None, "no more");
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
     }
 
