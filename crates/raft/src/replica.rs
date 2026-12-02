@@ -586,11 +586,13 @@ fn flush_every_so_often<C: Config>(log: &LogStore) {
     };
     let flusher = log.flusher();
     drop(C::spawn(async move {
-        let mut wait = first;
+        // Never a busy loop, whatever the period.
+        let least = Duration::from_millis(1);
+        let mut wait = first.max(least);
         loop {
             C::sleep(wait).await;
             match flusher.flush() {
-                Ok(Some(next)) => wait = next,
+                Ok(Some(next)) => wait = next.max(least),
                 Ok(None) | Err(_) => break,
             }
         }

@@ -257,8 +257,8 @@ mod flush {
         store.set_flush(Flush::Every(Duration::ZERO)).unwrap();
         assert_eq!(
             flusher.flush().unwrap(),
-            Some(Duration::from_millis(1)),
-            "never a busy loop"
+            Some(Duration::ZERO),
+            "the timer waits at least a millisecond itself"
         );
         drop(store);
         assert_eq!(flusher.flush().unwrap(), None, "closed");

@@ -218,7 +218,7 @@ impl Flusher {
         log.sync()?;
         Ok(match log.flush {
             Flush::EachAppend => None,
-            Flush::Every(period) => Some(period.max(std::time::Duration::from_millis(1))),
+            Flush::Every(period) => Some(period),
         })
     }
 }
