@@ -24,10 +24,12 @@ use vstd::prelude::*;
 #[cfg(feature = "verify")]
 use vstd::view::View as _;
 
+pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
 pub use self::standing::{Stage, Standing};
 
+mod chunks;
 mod footprint;
 mod locks;
 mod standing;
@@ -516,8 +518,7 @@ impl KvState {
         let keys = u64::try_from(self.keys.len()).map_err(io::Error::other)?;
         out.write_all(&keys.to_le_bytes())?;
         for (key, history) in &self.keys {
-            put_bytes(out, key)?;
-            history.encode(out)?;
+            put_record(out, key, history)?;
         }
         self.locks.encode(out)
     }
@@ -535,22 +536,106 @@ impl KvState {
         let retention = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let version = Version::new(reader.read()?);
         let count = reader.read::<u64>()?;
-        let mut keys = BTreeMap::new();
+        let mut state = Self::new(Retention::new(retention));
+        state.version = version;
         for _ in 0..count {
-            let key = reader.bytes()?.to_vec();
-            let history = Versions::decode(reader, version)?;
-            if keys.last_key_value().is_some_and(|(last, _)| *last >= key) {
+            let (key, history) = read_record(reader, version)?;
+            state.append(key, history)?;
+        }
+        state.locks = Locks::decode(reader, version)?;
+        Ok(state)
+    }
+
+    /// The state's keys cut into chunks by `cut`, in key order. A state
+    /// without keys has none.
+    #[must_use]
+    pub fn chunks(&self, cut: Cut) -> Chunks<'_> {
+        Chunks::new(self, cut)
+    }
+
+    /// Writes all of the state but its keys: `retention u64 | version u64
+    /// | locks`.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or a lock is too long for its prefix.
+    pub fn encode_head(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(&self.retention.get().get().to_le_bytes())?;
+        out.write_all(&self.version.get().to_le_bytes())?;
+        self.locks.encode(out)
+    }
+
+    /// Puts a state back together from its head, as
+    /// [`KvState::encode_head`] wrote it, and its chunks in order, as
+    /// [`Chunk::encode`] wrote them. Each chunk must be read whole.
+    ///
+    /// It does not check where the chunks were cut: a manifest that names
+    /// each chunk by its hash does.
+    ///
+    /// # Errors
+    ///
+    /// As [`KvState::decode`], and [`DecodeError::Invalid`] when a chunk
+    /// is empty or its keys do not come after the last chunk's.
+    pub fn assemble<'r>(
+        head: &mut Reader<'_>,
+        chunks: impl IntoIterator<Item = Reader<'r>>,
+    ) -> Result<Self, DecodeError> {
+        let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
+        let version = Version::new(head.read()?);
+        let locks = Locks::decode(head, version)?;
+        let mut state = Self {
+            locks,
+            ..Self::new(Retention::new(retention))
+        };
+        state.version = version;
+        for mut chunk in chunks {
+            let count = chunk.read::<u64>()?;
+            if count == 0 {
                 return Err(DecodeError::Invalid);
             }
-            drop(keys.insert(key, history));
+            for _ in 0..count {
+                let (key, history) = read_record(&mut chunk, version)?;
+                state.append(key, history)?;
+            }
+            chunk.finish()?;
         }
-        Ok(Self {
-            keys,
-            version,
-            retention: Retention::new(retention),
-            locks: Locks::decode(reader, version)?,
-        })
+        Ok(state)
     }
+
+    /// Adds `key` with `history` past every key the state holds, as a
+    /// state being read back does.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when `key` is not past the last key.
+    fn append(&mut self, key: Vec<u8>, history: Versions) -> Result<(), DecodeError> {
+        if self
+            .keys
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= key)
+        {
+            return Err(DecodeError::Invalid);
+        }
+        drop(self.keys.insert(key, history));
+        Ok(())
+    }
+}
+
+/// Writes one key's record as [`KvState::encode`] writes it: the length
+/// prefixed key, then its versions.
+fn put_record(out: &mut (impl Write + ?Sized), key: &[u8], history: &Versions) -> io::Result<()> {
+    put_bytes(out, key)?;
+    history.encode(out)
+}
+
+/// Reads one record [`put_record`] wrote, none of its versions newer than
+/// `newest`.
+fn read_record(
+    reader: &mut Reader<'_>,
+    newest: Version,
+) -> Result<(Vec<u8>, Versions), DecodeError> {
+    let key = reader.bytes()?.to_vec();
+    Ok((key, Versions::decode(reader, newest)?))
 }
 
 /// The state as it was at one version.
