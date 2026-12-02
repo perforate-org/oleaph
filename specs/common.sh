@@ -136,10 +136,18 @@ record_traces() {
   side_by_side record_one "$@"
 }
 
+# A hundred runs to a `quint run` at most: it holds the runs it writes in
+# memory, and a thousand of txn's 80 steps exhaust node's heap.
 record_one() {
-  quint run "${backend[@]}" --main "$1" --invariant safety --mbt \
-    --max-samples "$traces" --n-traces "$traces" --max-steps "$trace_steps" \
-    --out-itf "$replayed/$1-{seq}.itf.json" "$recorded_spec" > /dev/null
+  local left="$traces" batch=0 n
+  while [ "$left" -gt 0 ]; do
+    n=$((left < 100 ? left : 100))
+    quint run "${backend[@]}" --main "$1" --invariant safety --mbt \
+      --max-samples "$n" --n-traces "$n" --max-steps "$trace_steps" \
+      --out-itf "$replayed/$1-$batch-{seq}.itf.json" "$recorded_spec" > /dev/null
+    left=$((left - n))
+    batch=$((batch + 1))
+  done
 }
 
 simulate_one() {
