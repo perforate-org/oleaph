@@ -9,7 +9,6 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -24,35 +23,25 @@ use openraft::raft::{
 use crate::config::Config;
 use crate::snapshot::{Snapshot, SnapshotBytes};
 use crate::types::{NodeId, Peer, Vote};
-use chunk::{SnapshotChunk, chunks};
+use chunk::Outgoing;
 use oleaph_shard::ShardId;
 use rpc::{Message, Refusal, Request, Response};
 
 pub(crate) mod chunk;
 pub(crate) mod rpc;
 
-/// The size of a snapshot chunk when `OpenRaft` names none: its own
-/// default.
-const CHUNK: NonZeroUsize = match NonZeroUsize::new(3 << 20) {
-    Some(size) => size,
-    None => NonZeroUsize::MIN,
-};
-
 /// How fast a replica is taken to install a snapshot it has received:
-/// check, decode, write and sync it, in bytes a second. The last chunk's
-/// deadline grows by the time the whole snapshot takes at this pace, so
-/// that a large shard is not refused for the work after its transfer.
+/// check, decode, write and sync it, in bytes a second. The deadline of a
+/// request that may end in the install grows by the time the whole
+/// snapshot takes at this pace, so that a large shard is not refused for
+/// the work after its transfer.
 const INSTALL_PACE: u64 = 32 << 20;
 
-/// How long to wait for the answer to `chunk` when a request may take
-/// `deadline`: the last chunk also waits for the install.
-fn chunk_deadline(chunk: &SnapshotChunk, deadline: Duration) -> Duration {
-    if chunk.is_last() {
-        let install = chunk.total().saturating_mul(1000).div_ceil(INSTALL_PACE);
-        deadline.saturating_add(Duration::from_millis(install))
-    } else {
-        deadline
-    }
+/// How long to wait for an answer that may install a snapshot of `total`
+/// bytes when a request may take `deadline`.
+const fn install_deadline(total: u64, deadline: Duration) -> Duration {
+    let install = total.saturating_mul(1000).div_ceil(INSTALL_PACE);
+    deadline.saturating_add(Duration::from_millis(install))
 }
 
 /// Why a request got no answer.
@@ -186,19 +175,19 @@ impl<K> Link<K> {
             | Response::Vote(_)
             | Response::PreVote(_)
             | Response::InstallSnapshot(_)
-            | Response::Received) => expect(answer)
+            | Response::Received
+            | Response::Lacks(_)) => expect(answer)
                 .ok_or_else(|| RPCError::Network(NetworkError::new(&Mismatched { target }))),
         }
     }
 
-    /// Sends `snapshot`'s chunks of `size` bytes in order, waiting at
-    /// most `deadline` for each answer, and returns the answer to the last
-    /// one, or the first that names a higher vote.
-    async fn send_chunks<C>(
+    /// Sends `snapshot`'s manifest, then each chunk the receiver lacks in
+    /// order, waiting at most `deadline` for each answer, and returns the
+    /// answer that installed it, or the first that names a higher vote.
+    async fn send_snapshot<C>(
         &mut self,
         vote: Vote,
         snapshot: &Snapshot,
-        size: NonZeroUsize,
         deadline: Duration,
     ) -> Result<SnapshotResponse<C>, RPCError<C>>
     where
@@ -206,26 +195,34 @@ impl<K> Link<K> {
         K: Connection<C>,
     {
         let target = self.target;
-        for chunk in chunks(snapshot, size) {
-            let wait = chunk_deadline(&chunk, deadline);
+        let mismatched = || RPCError::Network(NetworkError::new(&Mismatched { target }));
+        let outgoing =
+            Outgoing::of(snapshot).map_err(|error| RPCError::Network(NetworkError::new(&error)))?;
+        let installing = install_deadline(outgoing.manifest().total(), deadline);
+        let manifest = Request::Manifest {
+            vote,
+            manifest: outgoing.manifest().clone(),
+        };
+        let lacks = match self.exchange(manifest, installing, Answer::of).await? {
+            Answer::Done(installed) => return Ok(installed),
+            Answer::Lacks(lacks) => lacks,
+            Answer::Kept => return Err(mismatched()),
+        };
+        let mut left = lacks.len();
+        for index in lacks {
+            left = left.saturating_sub(1);
+            let chunk = outgoing.chunk(index).ok_or_else(mismatched)?;
+            let wait = if left == 0 { installing } else { deadline };
             let request = Request::InstallSnapshot { vote, chunk };
-            let answer = self
-                .exchange(request, wait, |response| match response {
-                    Response::InstallSnapshot(installed) => Some(Answer::Done(installed)),
-                    // A last chunk only received ends the loop below
-                    // with no answer, as a mismatch.
-                    Response::Received => Some(Answer::Kept),
-                    Response::Refused(_)
-                    | Response::AppendEntries(_)
-                    | Response::Vote(_)
-                    | Response::PreVote(_) => None,
-                })
-                .await?;
-            if let Answer::Done(installed) = answer {
-                return Ok(installed);
+            match self.exchange(request, wait, Answer::of).await? {
+                Answer::Done(installed) => return Ok(installed),
+                // A last chunk only received ends the loop below with no
+                // answer, as a mismatch.
+                Answer::Kept => {}
+                Answer::Lacks(_) => return Err(mismatched()),
             }
         }
-        Err(RPCError::Network(NetworkError::new(&Mismatched { target })))
+        Err(mismatched())
     }
 }
 
@@ -277,8 +274,8 @@ impl<C: Config, K: Connection<C>> RaftNetworkV2<C> for Link<K> {
         .await
     }
 
-    /// Sends `snapshot` in chunks of the size `option` names, each
-    /// within `option`'s deadline, and stops when `cancel` resolves.
+    /// Sends `snapshot` by its chunks, each request within `option`'s
+    /// deadline, and stops when `cancel` resolves.
     async fn full_snapshot(
         &mut self,
         vote: Vote,
@@ -286,11 +283,7 @@ impl<C: Config, K: Connection<C>> RaftNetworkV2<C> for Link<K> {
         cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
         option: RPCOption,
     ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
-        let size = option
-            .snapshot_chunk_size()
-            .and_then(NonZeroUsize::new)
-            .unwrap_or(CHUNK);
-        let sending = pin!(self.send_chunks(vote, &snapshot, size, option.hard_ttl()));
+        let sending = pin!(self.send_snapshot(vote, &snapshot, option.hard_ttl()));
         match select(pin!(cancel), sending).await {
             Either::Left((closed, _)) => Err(StreamingError::Closed(closed)),
             Either::Right((sent, _)) => sent.map_err(|error| match error {
@@ -304,12 +297,29 @@ impl<C: Config, K: Connection<C>> RaftNetworkV2<C> for Link<K> {
     }
 }
 
-/// What the receiver said to a chunk.
+/// What the receiver said to a manifest or a chunk.
 enum Answer<C: openraft::RaftTypeConfig> {
+    /// It lacks these chunks: send them.
+    Lacks(Vec<u32>),
     /// It kept the chunk: send the next.
     Kept,
     /// It installed the snapshot, or holds a higher vote: stop.
     Done(SnapshotResponse<C>),
+}
+
+impl<C: Config> Answer<C> {
+    /// The answer `response` gives to a manifest or a chunk, if it is one.
+    fn of(response: Response<C>) -> Option<Self> {
+        match response {
+            Response::InstallSnapshot(installed) => Some(Self::Done(installed)),
+            Response::Received => Some(Self::Kept),
+            Response::Lacks(lacks) => Some(Self::Lacks(lacks)),
+            Response::Refused(_)
+            | Response::AppendEntries(_)
+            | Response::Vote(_)
+            | Response::PreVote(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +341,9 @@ mod tests {
 
     use openraft::error::{ReplicationClosed, StreamingError};
     use parking_lot::Mutex;
+
+    use oleaph_shard::ShardState;
+    use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::chunk::SnapshotChunk;
     use super::rpc::{Message, Refusal, Request, Response};
@@ -403,12 +416,20 @@ mod tests {
         });
     }
 
-    /// Takes snapshot chunks, noting each one's deadline and whether it
-    /// was the last, and answers as `answer` says for the nth chunk.
+    /// What the receiver of a snapshot was sent: its manifest, or the
+    /// chunk of an index.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Sent {
+        Manifest,
+        Chunk(u32),
+    }
+
+    /// Takes a snapshot's manifest and chunks, noting each one with its
+    /// deadline, and answers as `answer` says for the nth request.
     #[derive(Clone)]
     struct Taker {
-        seen: Arc<Mutex<Vec<(bool, Duration)>>>,
-        answer: fn(usize, &SnapshotChunk) -> Response<Test>,
+        seen: Arc<Mutex<Vec<(Sent, Duration)>>>,
+        answer: fn(usize, Sent) -> Response<Test>,
     }
 
     impl Transport<Test> for Taker {
@@ -425,51 +446,76 @@ mod tests {
             message: Message<Test>,
             deadline: Duration,
         ) -> Result<Response<Test>, Failure> {
-            let Request::InstallSnapshot { chunk, .. } = message.into_request() else {
-                return Ok(Response::Refused(Refusal::Malformed));
+            let sent = match message.into_request() {
+                Request::Manifest { .. } => Sent::Manifest,
+                Request::InstallSnapshot { chunk, .. } => Sent::Chunk(index(&chunk)),
+                Request::AppendEntries(_) | Request::Vote(_) | Request::PreVote(_) => {
+                    return Ok(Response::Refused(Refusal::Malformed));
+                }
             };
             let mut seen = self.seen.lock();
-            seen.push((chunk.is_last(), deadline));
-            Ok((self.answer)(seen.len(), &chunk))
+            seen.push((sent, deadline));
+            Ok((self.answer)(seen.len(), sent))
         }
     }
 
-    fn installed(_nth: usize, chunk: &SnapshotChunk) -> Response<Test> {
-        if chunk.is_last() {
-            Response::InstallSnapshot(SnapshotResponse::new(leader()))
-        } else {
-            Response::Received
+    /// The index `chunk` carries, read back from its encoding.
+    fn index(chunk: &SnapshotChunk) -> u32 {
+        let mut encoded = Vec::new();
+        chunk.put(&mut encoded).unwrap();
+        let mut reader = oleaph_codec::Reader::new(&encoded);
+        let _meta = crate::codec::meta(&mut reader).unwrap();
+        reader.read().unwrap()
+    }
+
+    /// The chunks the snapshot [`send`] sends lack, but the head's.
+    const KEPT: u32 = 1;
+
+    /// Lacks every chunk but [`KEPT`], keeps all but the last and installs
+    /// the snapshot at the last.
+    fn installed(_nth: usize, sent: Sent) -> Response<Test> {
+        match sent {
+            Sent::Manifest => {
+                Response::Lacks((0..chunks()).filter(|&index| index != KEPT).collect())
+            }
+            Sent::Chunk(index) if index.saturating_add(1) == chunks() => {
+                Response::InstallSnapshot(SnapshotResponse::new(leader()))
+            }
+            Sent::Chunk(_) => Response::Received,
         }
     }
 
-    fn deposed(_nth: usize, _chunk: &SnapshotChunk) -> Response<Test> {
+    fn deposed(_nth: usize, _sent: Sent) -> Response<Test> {
         Response::InstallSnapshot(SnapshotResponse::new(Vote::new_committed(
             9,
             NodeId::new(3),
         )))
     }
 
-    fn lost(nth: usize, chunk: &SnapshotChunk) -> Response<Test> {
+    fn lost(nth: usize, sent: Sent) -> Response<Test> {
         if nth == 2 {
             Response::Refused(Refusal::OutOfOrder)
         } else {
-            installed(nth, chunk)
+            installed(nth, sent)
         }
     }
 
-    fn never_installed(_nth: usize, _chunk: &SnapshotChunk) -> Response<Test> {
-        Response::Received
+    fn never_installed(nth: usize, sent: Sent) -> Response<Test> {
+        match sent {
+            Sent::Manifest => installed(nth, sent),
+            Sent::Chunk(_) => Response::Received,
+        }
     }
 
-    fn early(_nth: usize, _chunk: &SnapshotChunk) -> Response<Test> {
-        Response::InstallSnapshot(SnapshotResponse::new(leader()))
+    fn lacks_past_the_end(_nth: usize, _sent: Sent) -> Response<Test> {
+        Response::Lacks(vec![chunks()])
     }
 
     /// What came of sending a snapshot, and what the receiver saw of each
-    /// chunk: whether it was the last, and its deadline.
-    type Sent = (
+    /// request, with its deadline.
+    type Outcome = (
         Result<SnapshotResponse<Test>, StreamingError<Test>>,
-        Vec<(bool, Duration)>,
+        Vec<(Sent, Duration)>,
     );
 
     /// When the replication that sends a snapshot is closed.
@@ -483,13 +529,28 @@ mod tests {
         Vote::new_committed(2, NodeId::new(1))
     }
 
-    /// Sends a snapshot of `len` bytes to a [`Taker`] answering with
-    /// `answer`, and returns the outcome and what the taker saw.
-    fn send(
-        len: usize,
-        answer: fn(usize, &SnapshotChunk) -> Response<Test>,
-        cancel: Cancel,
-    ) -> Sent {
+    /// The snapshot [`send`] sends: 8000 keys of a KiB, in a few chunks.
+    fn snapshot() -> Snapshot {
+        let mut state = ShardState::default();
+        let mut batch = WriteBatch::new();
+        for key in 0_u32..8000 {
+            batch = batch.put(key.to_be_bytes(), [7; 1024]);
+        }
+        let _committed = state.apply(Version::new(1), Command::Kv(batch));
+        let meta = SnapshotMeta::default();
+        let snapshot = SnapshotBytes::encode(&meta, &state).unwrap();
+        Snapshot { meta, snapshot }
+    }
+
+    /// How many chunks [`snapshot`] has.
+    fn chunks() -> u32 {
+        let snapshot = snapshot();
+        u32::try_from(snapshot.snapshot.chunks().unwrap().1.len()).unwrap()
+    }
+
+    /// Sends [`snapshot`] to a [`Taker`] answering with `answer`, and
+    /// returns the outcome and what the taker saw.
+    fn send(answer: fn(usize, Sent) -> Response<Test>, cancel: Cancel) -> Outcome {
         SimRuntime::with_seed(0).block_on(async move {
             let taker = Taker {
                 seen: Arc::default(),
@@ -497,10 +558,6 @@ mod tests {
             };
             let mut network = Network::new(taker.clone(), ShardId::FIRST);
             let mut link = network.new_client(NodeId::new(2), &peer(2)).await;
-            let snapshot = Snapshot {
-                meta: SnapshotMeta::default(),
-                snapshot: SnapshotBytes::from_vec(vec![7; len]),
-            };
             let option = RPCOption::new(Duration::from_millis(200));
             let wait: Pin<Box<dyn Future<Output = ()> + Send>> = match cancel {
                 Cancel::Never => Box::pin(std::future::pending()),
@@ -511,7 +568,7 @@ mod tests {
                 ReplicationClosed::new("cancelled")
             };
             let outcome = link
-                .full_snapshot(leader(), snapshot, closing, option)
+                .full_snapshot(leader(), snapshot(), closing, option)
                 .await;
             let seen = taker.seen.lock().clone();
             (outcome, seen)
@@ -519,32 +576,44 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_goes_in_chunks_and_the_last_waits_for_the_install() {
-        let (outcome, seen) = send((7 << 20) + 1, installed, Cancel::Never);
+    fn a_snapshot_goes_by_the_chunks_lacked_and_the_last_waits_for_the_install() {
+        let (outcome, seen) = send(installed, Cancel::Never);
         assert_eq!(outcome.unwrap().vote, leader(), "installed");
+        let count = chunks();
+        assert!(count > 3, "{count} chunks");
         let ttl = Duration::from_millis(200);
-        // 7 MiB at 32 MiB a second: 219 ms more for the install.
-        assert_eq!(
-            seen,
-            [
-                (false, ttl),
-                (false, ttl),
-                (true, ttl + Duration::from_millis(219))
-            ],
-            "three chunks of at most 3 MiB"
-        );
+        let total: u64 = snapshot()
+            .snapshot
+            .chunks()
+            .unwrap()
+            .1
+            .iter()
+            .map(|chunk| u64::try_from(chunk.len()).unwrap())
+            .sum();
+        let installing = super::install_deadline(total, ttl);
+        assert!(installing > ttl, "the install takes longer");
+        let mut expected = vec![(Sent::Manifest, installing)];
+        for index in (0..count).filter(|&index| index != KEPT) {
+            let wait = if index.saturating_add(1) == count {
+                installing
+            } else {
+                ttl
+            };
+            expected.push((Sent::Chunk(index), wait));
+        }
+        assert_eq!(seen, expected, "the manifest, then each chunk lacked");
     }
 
     #[test]
     fn sending_stops_at_a_higher_vote() {
-        let (outcome, seen) = send(7 << 20, deposed, Cancel::Never);
+        let (outcome, seen) = send(deposed, Cancel::Never);
         assert_eq!(outcome.unwrap().vote.leader_id.term, 9, "higher vote");
-        assert_eq!(seen.len(), 1, "stopped after the first chunk");
+        assert_eq!(seen.len(), 1, "stopped at the manifest");
     }
 
     #[test]
     fn sending_stops_at_a_refusal() {
-        let (outcome, seen) = send(7 << 20, lost, Cancel::Never);
+        let (outcome, seen) = send(lost, Cancel::Never);
         assert!(
             matches!(outcome, Err(StreamingError::Unreachable(_))),
             "{outcome:?}"
@@ -554,17 +623,31 @@ mod tests {
 
     #[test]
     fn a_last_chunk_received_but_not_installed_is_a_mismatch() {
-        let (outcome, seen) = send(7 << 20, never_installed, Cancel::Never);
+        let (outcome, seen) = send(never_installed, Cancel::Never);
         assert!(
             matches!(outcome, Err(StreamingError::Network(_))),
             "{outcome:?}"
         );
-        assert_eq!(seen.len(), 3, "every chunk sent");
+        assert_eq!(
+            seen.len(),
+            usize::try_from(chunks()).unwrap(),
+            "every chunk lacked"
+        );
+    }
+
+    #[test]
+    fn a_chunk_the_snapshot_does_not_have_is_a_mismatch() {
+        let (outcome, seen) = send(lacks_past_the_end, Cancel::Never);
+        assert!(
+            matches!(outcome, Err(StreamingError::Network(_))),
+            "{outcome:?}"
+        );
+        assert_eq!(seen.len(), 1, "the manifest alone");
     }
 
     #[test]
     fn sending_stops_when_cancelled() {
-        let (outcome, seen) = send(7 << 20, installed, Cancel::AtOnce);
+        let (outcome, seen) = send(installed, Cancel::AtOnce);
         assert!(
             matches!(outcome, Err(StreamingError::Closed(_))),
             "{outcome:?}"
@@ -573,19 +656,38 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_last_chunk_answers_another_request() {
-        let (outcome, seen) = send(1, |_, _| Response::Received, Cancel::Never);
-        assert!(
-            matches!(outcome, Err(StreamingError::Network(_))),
-            "{outcome:?}"
-        );
-        assert_eq!(seen, [(true, Duration::from_millis(201))], "one chunk");
+    fn a_snapshot_whose_chunks_are_all_held_installs_at_its_manifest() {
+        let (outcome, seen) = send(deposed_at_none, Cancel::Never);
+        assert_eq!(outcome.unwrap().vote, leader(), "installed");
+        assert_eq!(seen.len(), 1, "the manifest alone");
+    }
+
+    fn deposed_at_none(_nth: usize, _sent: Sent) -> Response<Test> {
+        Response::InstallSnapshot(SnapshotResponse::new(leader()))
     }
 
     #[test]
-    fn an_empty_snapshot_is_one_chunk() {
-        let (outcome, seen) = send(0, early, Cancel::Never);
-        assert_eq!(outcome.unwrap().vote, leader(), "answered");
-        assert_eq!(seen.len(), 1, "one chunk");
+    fn a_snapshot_that_does_not_decode_is_not_sent() {
+        SimRuntime::with_seed(0).block_on(async {
+            let taker = Taker {
+                seen: Arc::default(),
+                answer: installed,
+            };
+            let mut network = Network::new(taker.clone(), ShardId::FIRST);
+            let mut link = network.new_client(NodeId::new(2), &peer(2)).await;
+            let garbage = Snapshot {
+                meta: SnapshotMeta::default(),
+                snapshot: SnapshotBytes::from_vec(vec![7; 10]),
+            };
+            let option = RPCOption::new(Duration::from_millis(200));
+            let outcome = link
+                .full_snapshot(leader(), garbage, std::future::pending(), option)
+                .await;
+            assert!(
+                matches!(outcome, Err(StreamingError::Network(_))),
+                "{outcome:?}"
+            );
+            assert!(taker.seen.lock().is_empty(), "nothing sent");
+        });
     }
 }

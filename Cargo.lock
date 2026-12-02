@@ -1132,6 +1132,7 @@ dependencies = [
 name = "oleaph-raft"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "futures-util",
  "oleaph-codec",
  "oleaph-consensus",

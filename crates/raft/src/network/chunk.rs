@@ -1,21 +1,23 @@
-//! A snapshot cut into chunks, so that sending it takes many short
-//! requests, each within the deadline of one, instead of one request that
-//! grows with the shard.
+//! A snapshot sent by its chunks, so that a replica fetches only the
+//! chunks it lacks, each in a request of its own.
 //!
 //! ```text
-//! chunk = meta | offset u64 | total u64 | bytes(part)
+//! manifest = meta | chunks u32 | (hash [32] | length u64)*
+//! chunk    = meta | index u32 | bytes(part)
 //! ```
 //!
-//! The leader sends a snapshot's chunks in order, each carrying the
-//! snapshot's metadata, where its part starts and how long the whole
-//! snapshot is. The receiver appends each part to the snapshot it is
-//! assembling and hands the snapshot over once the last part is in. A
-//! chunk at offset 0 starts a new snapshot; a chunk that does not continue
-//! the one being assembled is [stray](Received::Stray), and the leader
-//! starts over.
+//! A snapshot holds its state in chunks, as `ShardState::chunks` cuts it:
+//! a key range that did not change keeps its chunk from one snapshot to the
+//! next. The leader first sends the snapshot's manifest, the hash and
+//! length of each chunk. The receiver takes what it can from the snapshot
+//! it holds, a chunk for each hash it already has, and answers with the
+//! chunks it lacks; the leader sends those, in order, and the receiver
+//! hands the snapshot over once the last is in. A manifest starts a new
+//! snapshot; a chunk that the manifest being assembled did not ask for, or
+//! whose hash is not the one named, is [stray](Received::Stray) or
+//! [damaged](Received::Damaged), and the leader starts over.
 
-use std::io;
-use std::num::NonZeroUsize;
+use std::collections::HashMap;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -23,166 +25,261 @@ use crate::codec::{meta, put_meta};
 use crate::snapshot::{Snapshot, SnapshotBytes};
 use crate::types::{SnapshotMeta, Vote};
 
-/// One part of a snapshot, as the leader sends it.
+/// Derives the hash of a snapshot chunk: its bytes name it, so a replica
+/// that holds the bytes need not fetch them.
+const CHUNK_CONTEXT: &str = "oleaph 2026-12 raft snapshot chunk";
+
+/// The hash of a chunk.
+type Hash = [u8; 32];
+
+fn hash(chunk: &[u8]) -> Hash {
+    *blake3::Hasher::new_derive_key(CHUNK_CONTEXT)
+        .update(chunk)
+        .finalize()
+        .as_bytes()
+}
+
+/// What a snapshot is made of: the hash and length of each of its chunks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotManifest {
+    meta: SnapshotMeta,
+    chunks: Vec<(Hash, u64)>,
+}
+
+impl SnapshotManifest {
+    /// How long the whole snapshot's chunks are.
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        self.chunks
+            .iter()
+            .fold(0, |total, (_, length)| total.saturating_add(*length))
+    }
+
+    /// Appends the manifest as it goes over the wire.
+    pub(crate) fn put(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        put_meta(out, &self.meta);
+        let count = u32::try_from(self.chunks.len()).map_err(std::io::Error::other)?;
+        out.extend_from_slice(&count.to_le_bytes());
+        for (hash, length) in &self.chunks {
+            out.extend_from_slice(hash);
+            out.extend_from_slice(&length.to_le_bytes());
+        }
+        Ok(())
+    }
+
+    /// Reads a manifest written by [`SnapshotManifest::put`].
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let meta = meta(reader)?;
+        let count = reader.read::<u32>()?;
+        let chunks = (0..count)
+            .map(|_| Ok((reader.read()?, reader.read()?)))
+            .collect::<Result<_, DecodeError>>()?;
+        Ok(Self { meta, chunks })
+    }
+}
+
+/// One chunk of a snapshot, as the leader sends it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotChunk {
     meta: SnapshotMeta,
-    offset: u64,
-    total: u64,
+    index: u32,
     part: Vec<u8>,
 }
 
 impl SnapshotChunk {
-    /// `part` of a `total`-byte snapshot, starting at `offset`. `None`
-    /// when the part runs past the end.
-    fn new(meta: SnapshotMeta, offset: u64, total: u64, part: Vec<u8>) -> Option<Self> {
-        let end = offset.checked_add(len(&part))?;
-        (end <= total).then_some(Self {
-            meta,
-            offset,
-            total,
-            part,
-        })
-    }
-
-    /// Whether its part ends the snapshot.
-    #[must_use]
-    pub fn is_last(&self) -> bool {
-        self.offset.saturating_add(len(&self.part)) == self.total
-    }
-
-    /// The length of the whole snapshot.
-    #[must_use]
-    pub const fn total(&self) -> u64 {
-        self.total
-    }
-
     /// Appends the chunk as it goes over the wire.
-    pub(crate) fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(crate) fn put(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_meta(out, &self.meta);
-        out.extend_from_slice(&self.offset.to_le_bytes());
-        out.extend_from_slice(&self.total.to_le_bytes());
+        out.extend_from_slice(&self.index.to_le_bytes());
         put_bytes(out, &self.part)
     }
 
     /// Reads a chunk written by [`SnapshotChunk::put`].
     pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let meta = meta(reader)?;
-        let offset = reader.read()?;
-        let total = reader.read()?;
-        let part = reader.bytes()?.to_vec();
-        Self::new(meta, offset, total, part).ok_or(DecodeError::Invalid)
+        Ok(Self {
+            meta: meta(reader)?,
+            index: reader.read()?,
+            part: reader.bytes()?.to_vec(),
+        })
     }
 }
 
-/// `snapshot` cut into chunks of at most `size` bytes, in order. An empty
-/// snapshot is one empty chunk, so there is always a last chunk.
-pub(crate) fn chunks(
-    snapshot: &Snapshot,
-    size: NonZeroUsize,
-) -> impl Iterator<Item = SnapshotChunk> + '_ {
-    let bytes = snapshot.snapshot.as_slice();
-    let total = len(bytes);
-    bytes
-        .chunks(size.get())
-        .chain(bytes.is_empty().then_some(bytes))
-        .scan(0, move |offset: &mut u64, part| {
-            let start = *offset;
-            *offset = start.saturating_add(len(part));
-            SnapshotChunk::new(snapshot.meta.clone(), start, total, part.to_vec())
-        })
+/// A snapshot as the leader sends it: its manifest, and its chunks to
+/// send by index.
+#[derive(Debug)]
+pub(crate) struct Outgoing<'a> {
+    manifest: SnapshotManifest,
+    chunks: Vec<&'a [u8]>,
 }
 
-/// What a chunk did to the snapshot being assembled.
+impl<'a> Outgoing<'a> {
+    /// `snapshot`, cut into its chunks.
+    ///
+    /// # Errors
+    ///
+    /// When the snapshot does not decode, or holds more chunks than a
+    /// manifest counts.
+    pub(crate) fn of(snapshot: &'a Snapshot) -> Result<Self, DecodeError> {
+        let (meta, chunks) = snapshot.snapshot.chunks()?;
+        if meta != snapshot.meta || u32::try_from(chunks.len()).is_err() {
+            return Err(DecodeError::Invalid);
+        }
+        let named = chunks
+            .iter()
+            .map(|chunk| (hash(chunk), u64::try_from(chunk.len()).unwrap_or(u64::MAX)))
+            .collect();
+        Ok(Self {
+            manifest: SnapshotManifest {
+                meta,
+                chunks: named,
+            },
+            chunks,
+        })
+    }
+
+    /// The manifest.
+    pub(crate) const fn manifest(&self) -> &SnapshotManifest {
+        &self.manifest
+    }
+
+    /// Chunk `index`, if the snapshot has one.
+    pub(crate) fn chunk(&self, index: u32) -> Option<SnapshotChunk> {
+        let part = self.chunks.get(usize::try_from(index).ok()?)?;
+        Some(SnapshotChunk {
+            meta: self.manifest.meta.clone(),
+            index,
+            part: part.to_vec(),
+        })
+    }
+}
+
+/// What a manifest or a chunk did to the snapshot being assembled.
 #[derive(Debug)]
 #[must_use]
 pub(crate) enum Received {
-    /// It continues no snapshot being assembled: dropped.
+    /// A chunk that continues no snapshot being assembled: dropped.
     Stray,
-    /// It was the last part, but the snapshot does not decode as the one
-    /// its metadata names: dropped, with everything before it.
+    /// A chunk whose bytes are not the ones its manifest names, or chunks
+    /// that do not encode as one snapshot: dropped, with everything
+    /// before it.
     Damaged,
-    /// It was kept; more parts are to come.
+    /// The chunks of a new manifest that are still to come, by index, in
+    /// order.
+    Lacks(Vec<u32>),
+    /// A chunk was kept; more are to come.
     Part,
-    /// It was the last part: the whole snapshot.
+    /// The last chunk is in: the whole snapshot.
     Whole(Snapshot),
 }
 
-/// The snapshot a replica is receiving, part by part.
+/// The snapshot a replica is receiving, chunk by chunk.
 #[derive(Debug, Default)]
 pub(crate) struct Assembly {
     partial: Option<Partial>,
 }
 
-/// A snapshot whose first parts are in.
+/// A snapshot whose manifest is in.
 #[derive(Debug)]
 struct Partial {
     vote: Vote,
-    meta: SnapshotMeta,
-    total: u64,
-    bytes: Vec<u8>,
+    manifest: SnapshotManifest,
+    /// Each chunk, once it is in.
+    parts: Vec<Option<Vec<u8>>>,
 }
 
 impl Partial {
-    /// Whether `chunk`, from the leader of `vote`, carries the next part.
-    fn continues(&self, vote: &Vote, chunk: &SnapshotChunk) -> bool {
-        self.vote == *vote
-            && self.meta == chunk.meta
-            && self.total == chunk.total
-            && len(&self.bytes) == chunk.offset
+    /// The chunks still to come, by index.
+    fn lacks(&self) -> Vec<u32> {
+        (0..)
+            .zip(&self.parts)
+            .filter_map(|(index, part)| part.is_none().then_some(index))
+            .collect()
+    }
+
+    /// The whole snapshot, if every chunk is in.
+    fn whole(self) -> Received {
+        let Some(parts) = self.parts.into_iter().collect::<Option<Vec<_>>>() else {
+            return Received::Damaged;
+        };
+        let meta = self.manifest.meta;
+        SnapshotBytes::of_chunks(&meta, &parts).map_or(Received::Damaged, |snapshot| {
+            Received::Whole(Snapshot { meta, snapshot })
+        })
     }
 }
 
 impl Assembly {
-    /// Adds `chunk`, from the leader of `vote`. A chunk at offset 0 drops
-    /// whatever was being assembled and starts anew.
-    pub(crate) fn add(&mut self, vote: Vote, chunk: SnapshotChunk) -> Received {
-        if chunk.offset == 0 {
-            self.partial = Some(Partial {
-                vote,
-                meta: chunk.meta.clone(),
-                total: chunk.total,
-                bytes: Vec::new(),
-            });
+    /// Starts assembling the snapshot `manifest` names, from the leader of
+    /// `vote`, with each chunk of `held` that it names: whatever was being
+    /// assembled is dropped.
+    pub(crate) fn begin<'h>(
+        &mut self,
+        vote: Vote,
+        manifest: SnapshotManifest,
+        held: impl IntoIterator<Item = &'h [u8]>,
+    ) -> Received {
+        let held: HashMap<Hash, &[u8]> =
+            held.into_iter().map(|chunk| (hash(chunk), chunk)).collect();
+        let parts = manifest
+            .chunks
+            .iter()
+            .map(|(hash, _)| held.get(hash).map(|chunk| chunk.to_vec()))
+            .collect();
+        let partial = Partial {
+            vote,
+            manifest,
+            parts,
+        };
+        let lacks = partial.lacks();
+        if lacks.is_empty() {
+            self.partial = None;
+            return partial.whole();
         }
+        self.partial = Some(partial);
+        Received::Lacks(lacks)
+    }
+
+    /// Adds `chunk`, from the leader of `vote`.
+    pub(crate) fn add(&mut self, vote: Vote, chunk: SnapshotChunk) -> Received {
         let Some(partial) = self
             .partial
             .as_mut()
-            .filter(|partial| partial.continues(&vote, &chunk))
+            .filter(|partial| partial.vote == vote && partial.manifest.meta == chunk.meta)
         else {
             return Received::Stray;
         };
-        let last = chunk.is_last();
-        partial.bytes.extend(chunk.part);
-        if !last {
-            return Received::Part;
-        }
-        let Some(Partial { meta, bytes, .. }) = self.partial.take() else {
+        let Ok(index) = usize::try_from(chunk.index) else {
             return Received::Stray;
         };
-        let snapshot = SnapshotBytes::from_vec(bytes);
-        if snapshot.names(&meta) {
-            Received::Whole(Snapshot { meta, snapshot })
-        } else {
-            Received::Damaged
+        let (Some(slot), Some((named, _))) = (
+            partial.parts.get_mut(index),
+            partial.manifest.chunks.get(index),
+        ) else {
+            return Received::Stray;
+        };
+        if slot.is_some() {
+            return Received::Stray;
         }
+        if hash(&chunk.part) != *named {
+            self.partial = None;
+            return Received::Damaged;
+        }
+        *slot = Some(chunk.part);
+        if partial.parts.iter().any(Option::is_none) {
+            return Received::Part;
+        }
+        self.partial.take().map_or(Received::Stray, Partial::whole)
     }
-}
-
-fn len(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
-
-    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_codec::Reader;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
     use proptest::prelude::*;
 
-    use super::{Assembly, Received, SnapshotChunk, chunks};
+    use super::{Assembly, Outgoing, Received, SnapshotChunk, SnapshotManifest};
     use crate::snapshot::{Snapshot, SnapshotBytes};
     use crate::types::testing::membership;
     use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership, Vote};
@@ -201,13 +298,19 @@ mod tests {
         }
     }
 
-    fn snapshot(keys: usize, index: u64) -> Snapshot {
+    /// A snapshot at `index` of `keys` keys of 1 KiB each, then `rewrites`
+    /// of the first keys.
+    fn snapshot(keys: u32, rewrites: u32, index: u64) -> Snapshot {
         let mut state = ShardState::default();
         let mut batch = WriteBatch::new();
         for key in 0..keys {
-            batch = batch.put(key.to_le_bytes(), [7; 5]);
+            batch = batch.put(key.to_be_bytes(), [7; 1024]);
         }
         let _committed = state.apply(Version::new(1), Command::Kv(batch));
+        for key in 0..rewrites {
+            let rewrite = WriteBatch::new().put(key.to_be_bytes(), [9; 1024]);
+            let _rewritten = state.apply(Version::new(2 + u64::from(key)), Command::Kv(rewrite));
+        }
         let meta = meta(index);
         let snapshot = SnapshotBytes::encode(&meta, &state).unwrap();
         Snapshot { meta, snapshot }
@@ -217,187 +320,132 @@ mod tests {
         Vote::new_committed(2, NodeId::new(1))
     }
 
-    fn size(bytes: usize) -> NonZeroUsize {
-        NonZeroUsize::new(bytes).unwrap()
-    }
-
-    /// What `received` says, as a word, with the whole snapshot's parts.
-    fn seen(received: &Received) -> (&'static str, Option<(SnapshotMeta, SnapshotBytes)>) {
+    /// What `received` says, as a word.
+    const fn word(received: &Received) -> &'static str {
         match received {
-            Received::Stray => ("stray", None),
-            Received::Damaged => ("damaged", None),
-            Received::Part => ("part", None),
-            Received::Whole(whole) => ("whole", Some((whole.meta.clone(), whole.snapshot.clone()))),
+            Received::Stray => "stray",
+            Received::Damaged => "damaged",
+            Received::Lacks(_) => "lacks",
+            Received::Part => "part",
+            Received::Whole(_) => "whole",
         }
     }
 
-    fn whole(snapshot: &Snapshot) -> (&'static str, Option<(SnapshotMeta, SnapshotBytes)>) {
-        (
-            "whole",
-            Some((snapshot.meta.clone(), snapshot.snapshot.clone())),
-        )
+    /// Sends `snapshot` to `assembly`, which holds `held`, and returns the
+    /// chunks it lacked and what the last step did.
+    fn send(assembly: &mut Assembly, snapshot: &Snapshot, held: &Snapshot) -> (Vec<u32>, Received) {
+        let outgoing = Outgoing::of(snapshot).unwrap();
+        let (_, chunks) = held.snapshot.chunks().unwrap();
+        let begun = assembly.begin(vote(), outgoing.manifest().clone(), chunks);
+        let Received::Lacks(lacks) = begun else {
+            return (Vec::new(), begun);
+        };
+        let mut last = Received::Stray;
+        for &index in &lacks {
+            last = assembly.add(vote(), outgoing.chunk(index).unwrap());
+        }
+        (lacks, last)
     }
 
-    /// Feeds every chunk of `snapshot` and returns what the last one did.
-    fn assemble(assembly: &mut Assembly, snapshot: &Snapshot, at: usize) -> Received {
-        let mut received = Received::Stray;
-        for chunk in chunks(snapshot, size(at)) {
-            received = assembly.add(vote(), chunk);
-        }
-        received
+    fn is_whole(received: &Received, snapshot: &Snapshot) -> bool {
+        matches!(received, Received::Whole(whole) if whole.meta == snapshot.meta && whole.snapshot == snapshot.snapshot)
+    }
+
+    #[test]
+    fn a_replica_fetches_only_the_chunks_it_lacks() {
+        let old = snapshot(8000, 0, 5);
+        let new = snapshot(8000, 3, 9);
+        let count = Outgoing::of(&new).unwrap().manifest().chunks.len();
+        assert!(count > 3, "{count} chunks");
+        let mut assembly = Assembly::default();
+        let (lacks, last) = send(&mut assembly, &new, &old);
+        assert!(is_whole(&last, &new), "whole: {}", word(&last));
+        assert!(lacks.contains(&0), "the head changed");
+        assert!(
+            lacks.len() <= 3,
+            "the head and the chunk rewritten: {lacks:?}"
+        );
+        let empty = Snapshot {
+            meta: meta(1),
+            snapshot: SnapshotBytes::encode(&meta(1), &ShardState::default()).unwrap(),
+        };
+        let (all, whole) = send(&mut assembly, &new, &empty);
+        assert_eq!(all.len(), count, "a replica that holds nothing lacks all");
+        assert!(is_whole(&whole, &new), "whole again");
+        let (none, same) = send(&mut assembly, &new, &new);
+        assert!(none.is_empty(), "a replica that holds it lacks none");
+        assert!(is_whole(&same, &new), "whole at once");
+    }
+
+    #[test]
+    fn chunks_that_continue_nothing_are_stray_and_wrong_ones_damaged() {
+        let old = snapshot(2000, 0, 5);
+        let new = snapshot(2000, 1, 9);
+        let outgoing = Outgoing::of(&new).unwrap();
+        let mut assembly = Assembly::default();
+        let first = outgoing.chunk(0).unwrap();
+        assert_eq!(
+            word(&assembly.add(vote(), first.clone())),
+            "stray",
+            "no manifest"
+        );
+        let (_, held) = old.snapshot.chunks().unwrap();
+        let begun = assembly.begin(vote(), outgoing.manifest().clone(), held.clone());
+        let Received::Lacks(lacks) = begun else {
+            panic!("lacks some: {}", word(&begun));
+        };
+        assert!(lacks.len() >= 2, "{lacks:?}");
+        let other = Vote::new_committed(3, NodeId::new(2));
+        assert_eq!(
+            word(&assembly.add(other, first.clone())),
+            "stray",
+            "other leader"
+        );
+        let mut later = first.clone();
+        later.meta = meta(10);
+        assert_eq!(
+            word(&assembly.add(vote(), later)),
+            "stray",
+            "other snapshot"
+        );
+        let mut past = first.clone();
+        past.index = u32::MAX;
+        assert_eq!(word(&assembly.add(vote(), past)), "stray", "past the end");
+        assert_eq!(word(&assembly.add(vote(), first.clone())), "part", "kept");
+        assert_eq!(word(&assembly.add(vote(), first)), "stray", "again");
+        let mut flipped = outgoing.chunk(lacks[1]).unwrap();
+        flipped.part[0] ^= 1;
+        assert_eq!(word(&assembly.add(vote(), flipped)), "damaged", "flipped");
+        assert_eq!(
+            word(&assembly.add(vote(), outgoing.chunk(lacks[1]).unwrap())),
+            "stray",
+            "dropped with it"
+        );
     }
 
     proptest! {
         #[test]
-        fn chunks_reassemble_into_the_snapshot(keys in 0_usize..40, at in 1_usize..300) {
-            let snapshot = snapshot(keys, 9);
-            let parts: Vec<_> = chunks(&snapshot, size(at)).collect();
-            prop_assert!(parts.iter().all(|chunk| chunk.part.len() <= at), "bounded");
-            prop_assert_eq!(parts.iter().filter(|chunk| chunk.is_last()).count(), 1, "one last");
-            prop_assert!(parts.last().is_some_and(SnapshotChunk::is_last), "last at the end");
-            let mut assembly = Assembly::default();
-            let mut received = Vec::new();
-            for chunk in parts {
-                received.push(assembly.add(vote(), chunk));
-            }
-            let whole = received.pop();
-            prop_assert!(received.iter().all(|step| matches!(step, Received::Part)), "{received:?}");
-            prop_assert_eq!(whole.as_ref().map(seen), Some(self::whole(&snapshot)));
+        fn manifests_and_chunks_roundtrip_and_every_cut_is_rejected(
+            keys in 0_u32..300,
+            cut in any::<prop::sample::Index>(),
+        ) {
+            let snapshot = snapshot(keys, 0, 4);
+            let outgoing = Outgoing::of(&snapshot).unwrap();
+            let mut encoded = Vec::new();
+            outgoing.manifest().put(&mut encoded).unwrap();
+            let mut reader = Reader::new(&encoded);
+            prop_assert_eq!(&SnapshotManifest::read(&mut reader).unwrap(), outgoing.manifest());
+            prop_assert_eq!(reader.finish(), Ok(()));
+            let len = cut.index(encoded.len());
+            prop_assert!(SnapshotManifest::read(&mut Reader::new(&encoded[..len])).is_err());
+            let chunk = outgoing.chunk(0).unwrap();
+            let mut put = Vec::new();
+            chunk.put(&mut put).unwrap();
+            let mut read = Reader::new(&put);
+            prop_assert_eq!(SnapshotChunk::read(&mut read).unwrap(), chunk);
+            prop_assert_eq!(read.finish(), Ok(()));
+            let short = cut.index(put.len());
+            prop_assert!(SnapshotChunk::read(&mut Reader::new(&put[..short])).is_err());
         }
-
-        #[test]
-        fn chunks_roundtrip_and_every_cut_is_rejected(at in 1_usize..64, cut in any::<prop::sample::Index>()) {
-            for chunk in chunks(&snapshot(3, 4), size(at)) {
-                let mut encoded = Vec::new();
-                chunk.put(&mut encoded).unwrap();
-                let mut reader = Reader::new(&encoded);
-                prop_assert_eq!(SnapshotChunk::read(&mut reader), Ok(chunk.clone()));
-                prop_assert_eq!(reader.finish(), Ok(()));
-                let len = cut.index(encoded.len());
-                prop_assert!(SnapshotChunk::read(&mut Reader::new(&encoded[..len])).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn an_empty_snapshot_is_one_last_chunk() {
-        let empty = Snapshot {
-            meta: meta(1),
-            snapshot: SnapshotBytes::from_vec(Vec::new()),
-        };
-        let parts: Vec<_> = chunks(&empty, size(4)).collect();
-        assert_eq!(parts.len(), 1, "one chunk");
-        assert!(parts.iter().all(SnapshotChunk::is_last), "last");
-        assert_eq!(
-            parts.iter().map(SnapshotChunk::total).sum::<u64>(),
-            0,
-            "empty"
-        );
-        assert_eq!(
-            seen(&Assembly::default().add(vote(), parts.into_iter().next().unwrap())).0,
-            "damaged",
-            "no format"
-        );
-    }
-
-    #[test]
-    fn a_part_past_the_end_does_not_decode() {
-        let chunk = chunks(&snapshot(1, 1), size(1 << 20)).next().unwrap();
-        let mut encoded = Vec::new();
-        chunk.put(&mut encoded).unwrap();
-        // The total sits just before the part's u32 length.
-        let total_at = encoded.len() - chunk.part.len() - 4 - 8;
-        encoded[total_at..total_at + 8].copy_from_slice(&1_u64.to_le_bytes());
-        assert_eq!(
-            SnapshotChunk::read(&mut Reader::new(&encoded)),
-            Err(DecodeError::Invalid),
-            "past the end"
-        );
-        assert_eq!(
-            SnapshotChunk::new(meta(1), u64::MAX, u64::MAX, vec![1]),
-            None,
-            "overflow"
-        );
-    }
-
-    #[test]
-    fn chunks_that_continue_nothing_are_stray() {
-        let first = snapshot(30, 5);
-        let parts: Vec<_> = chunks(&first, size(64)).collect();
-        assert!(parts.len() > 3, "several parts");
-        let mut assembly = Assembly::default();
-        assert_eq!(
-            seen(&assembly.add(vote(), parts[1].clone())).0,
-            "stray",
-            "no start"
-        );
-        assert_eq!(
-            seen(&assembly.add(vote(), parts[0].clone())).0,
-            "part",
-            "start"
-        );
-        assert_eq!(
-            seen(&assembly.add(vote(), parts[2].clone())).0,
-            "stray",
-            "gap"
-        );
-        assert_eq!(
-            seen(&assembly.add(vote(), parts[0].clone())).0,
-            "part",
-            "restart"
-        );
-        let other = Vote::new_committed(3, NodeId::new(2));
-        assert_eq!(
-            seen(&assembly.add(other, parts[1].clone())).0,
-            "stray",
-            "other leader"
-        );
-        let later = snapshot(30, 6);
-        let later_part = chunks(&later, size(64)).nth(1).unwrap();
-        assert_eq!(
-            seen(&assembly.add(vote(), later_part)).0,
-            "stray",
-            "other snapshot"
-        );
-        let shorter = chunks(&snapshot(29, 5), size(64)).nth(1).unwrap();
-        assert_eq!(
-            seen(&assembly.add(vote(), shorter)).0,
-            "stray",
-            "other length"
-        );
-        for chunk in parts.into_iter().skip(1) {
-            let _received = assembly.add(vote(), chunk);
-        }
-        assert_eq!(
-            assembly.partial.as_ref().map(|partial| partial.total),
-            None,
-            "handed over"
-        );
-        assert_eq!(
-            seen(&assemble(&mut assembly, &first, 64)),
-            whole(&first),
-            "again"
-        );
-    }
-
-    #[test]
-    fn a_damaged_snapshot_is_not_handed_over() {
-        let mut whole = snapshot(10, 3);
-        let mut bytes = whole.snapshot.as_slice().to_vec();
-        bytes[12] ^= 1;
-        whole.snapshot = SnapshotBytes::from_vec(bytes);
-        let mut assembly = Assembly::default();
-        assert_eq!(
-            seen(&assemble(&mut assembly, &whole, 50)).0,
-            "damaged",
-            "flipped"
-        );
-        let mut mislabelled = snapshot(10, 3);
-        mislabelled.meta = meta(4);
-        assert_eq!(
-            seen(&assemble(&mut assembly, &mislabelled, 50)).0,
-            "damaged",
-            "other meta"
-        );
     }
 }

@@ -121,6 +121,12 @@ impl StateMachine {
         read(&self.machine.lock().state)
     }
 
+    /// The snapshot this replica holds, if it holds one.
+    pub(crate) fn snapshot(&self) -> Option<SnapshotBytes> {
+        let stored = self.stored.lock();
+        stored.current.as_ref().map(|(_, bytes)| bytes.clone())
+    }
+
     /// The last entry applied to the state.
     #[must_use]
     pub fn applied(&self) -> Option<LogId> {
