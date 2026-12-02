@@ -152,3 +152,130 @@ fn the_committed_position_is_durable_after_the_next_write() {
         );
     });
 }
+
+/// What a log syncing only every so often keeps through a crash, and
+/// whether it opens remembering everything it acknowledged.
+mod flush {
+    use std::time::Duration;
+
+    use oleaph_raft::openraft::AsyncRuntime as _;
+    use oleaph_raft::{Flush, LogStore, Recall};
+    use oleaph_wal::disk::power_loss;
+    use openraft_rt_sim::SimRuntime;
+
+    use super::{append, blank, key, log_id, seen};
+
+    const EVERY: Flush = Flush::Every(Duration::from_millis(50));
+
+    /// Opens the log in `dir` after its power was lost.
+    fn crashed(dir: &std::path::Path) -> LogStore {
+        power_loss::lose(dir).unwrap();
+        LogStore::open(dir, key()).unwrap()
+    }
+
+    #[test]
+    fn appends_wait_for_the_next_sync_and_a_crash_before_it_forgets_them() {
+        SimRuntime::with_seed(0).block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            power_loss::watch(dir.path()).unwrap();
+            let mut store = LogStore::open(dir.path(), key()).unwrap();
+            store.set_flush(EVERY).unwrap();
+            append(&mut store, vec![blank(1, 1), blank(1, 2)]).await;
+            store.sync().unwrap();
+            append(&mut store, vec![blank(1, 3)]).await;
+            drop(store);
+
+            let mut back = crashed(dir.path());
+            assert_eq!(seen(&mut back).await.last, Some(log_id(1, 2)), "synced");
+            assert_eq!(back.recall(), Recall::Forgetful, "it acknowledged 3");
+            assert_eq!(back.flush(), EVERY, "the flush is kept");
+        });
+    }
+
+    #[test]
+    fn a_log_syncing_each_append_keeps_it_through_a_crash() {
+        SimRuntime::with_seed(0).block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            power_loss::watch(dir.path()).unwrap();
+            let mut store = LogStore::open(dir.path(), key()).unwrap();
+            store.set_flush(EVERY).unwrap();
+            store.set_flush(Flush::EachAppend).unwrap();
+            append(&mut store, vec![blank(1, 1)]).await;
+            drop(store);
+
+            let mut back = crashed(dir.path());
+            assert_eq!(seen(&mut back).await.last, Some(log_id(1, 1)), "kept");
+            assert_eq!(back.recall(), Recall::Whole, "nothing forgotten");
+        });
+    }
+
+    #[test]
+    fn forgetting_lasts_through_clean_stops_until_the_replica_catches_up() {
+        SimRuntime::with_seed(0).block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            power_loss::watch(dir.path()).unwrap();
+            let mut store = LogStore::open(dir.path(), key()).unwrap();
+            store.set_flush(EVERY).unwrap();
+            append(&mut store, vec![blank(1, 1)]).await;
+            store.stop().unwrap();
+            drop(store);
+            let stopped = crashed(dir.path());
+            assert_eq!(stopped.recall(), Recall::Whole, "a clean stop syncs all");
+
+            // Opened again under `Every`: a crash now is not a clean stop.
+            drop(stopped);
+            let forgetful = crashed(dir.path());
+            assert_eq!(
+                forgetful.recall(),
+                Recall::Forgetful,
+                "crashed after opening"
+            );
+            forgetful.stop().unwrap();
+            drop(forgetful);
+            let behind = crashed(dir.path());
+            assert_eq!(behind.recall(), Recall::Forgetful, "not caught up yet");
+            behind.recalled().unwrap();
+            behind.stop().unwrap();
+            drop(behind);
+            let caught_up = crashed(dir.path());
+            assert_eq!(caught_up.recall(), Recall::Whole, "caught up");
+        });
+    }
+
+    #[test]
+    fn the_flusher_syncs_until_the_log_closes_or_syncs_each_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LogStore::open(dir.path(), key()).unwrap();
+        let flusher = store.flusher();
+        assert_eq!(flusher.flush().unwrap(), None, "each append is synced");
+        store.set_flush(EVERY).unwrap();
+        assert_eq!(
+            flusher.flush().unwrap(),
+            Some(Duration::from_millis(50)),
+            "its period"
+        );
+        store.set_flush(Flush::Every(Duration::ZERO)).unwrap();
+        assert_eq!(
+            flusher.flush().unwrap(),
+            Some(Duration::from_millis(1)),
+            "never a busy loop"
+        );
+        drop(store);
+        assert_eq!(flusher.flush().unwrap(), None, "closed");
+    }
+
+    #[test]
+    fn the_flusher_syncs_what_was_appended() {
+        SimRuntime::with_seed(0).block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            power_loss::watch(dir.path()).unwrap();
+            let mut store = LogStore::open(dir.path(), key()).unwrap();
+            store.set_flush(EVERY).unwrap();
+            append(&mut store, vec![blank(1, 1)]).await;
+            let _wait = store.flusher().flush().unwrap();
+            drop(store);
+            let mut back = crashed(dir.path());
+            assert_eq!(seen(&mut back).await.last, Some(log_id(1, 1)), "synced");
+        });
+    }
+}

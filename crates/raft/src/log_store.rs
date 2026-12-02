@@ -1,17 +1,23 @@
 //! The Raft log, kept in memory and made durable in a signed WAL.
 //!
-//! Every change is one record appended to the WAL with one `fdatasync`:
-//! entries, truncations, purges, votes and the committed position. The WAL
-//! stays append-only; truncations and purges are records too, and opening
-//! the store replays them in order. A whole WAL segment is deleted once no
-//! record in it is needed any more.
+//! Every change is one record appended to the WAL: entries, truncations,
+//! purges, votes and the committed position. Each is synced with one
+//! `fdatasync` before it returns, except appended entries under
+//! [`Flush::Every`], which a timer syncs. The WAL stays append-only;
+//! truncations and purges are records too, and opening the store replays
+//! them in order. A whole WAL segment is deleted once no record in it is
+//! needed any more.
+//!
+//! A replica that crashed under [`Flush::Every`] may have lost entries it
+//! acknowledged, so it opens [`Recall::Forgetful`] and stays so, across
+//! restarts, until it is told it caught up.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::io;
 use std::ops::RangeBounds;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use oleaph_crypto::SigningKey;
 use oleaph_metrics::Histogram;
@@ -23,7 +29,7 @@ use parking_lot::Mutex;
 use crate::codec::Record;
 use crate::config::{Config, Entry};
 use crate::error::{Error, Result};
-use crate::types::{LogId, Vote};
+use crate::types::{Flush, LogId, Recall, Vote};
 
 /// The log store of one replica. Clones share the same log.
 #[derive(Debug, Clone)]
@@ -45,6 +51,19 @@ struct Log {
     purged: Option<LogId>,
     vote: Option<Vote>,
     committed: Committed,
+    flush: Flush,
+    recall: Recall,
+    /// The position after the last record a sync covered.
+    synced: Lsn,
+}
+
+/// Whether a write returns before its sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sync {
+    /// It is synced before the write returns.
+    Now,
+    /// It waits for the next sync, if the log syncs only so often.
+    AsFlushed,
 }
 
 /// The newest entry known to be committed, and the newest one written down.
@@ -73,13 +92,17 @@ impl LogStore {
             replayed.apply(lsn, record);
             Ok::<(), Error>(())
         })?;
+        let recall = replayed.recall();
         let Replayed {
             entries,
             purged,
             vote,
             committed,
+            flush,
+            ..
         } = replayed;
-        let log = Log {
+        let synced = wal.next_lsn();
+        let mut log = Log {
             wal,
             entries,
             purged,
@@ -88,10 +111,68 @@ impl LogStore {
                 known: committed,
                 logged: committed,
             },
+            flush,
+            recall,
+            synced,
         };
+        log.open()?;
         Ok(Self {
             log: Arc::new(Mutex::new(log)),
         })
+    }
+
+    /// When the log syncs appended entries.
+    #[must_use]
+    pub fn flush(&self) -> Flush {
+        self.log.lock().flush
+    }
+
+    /// Syncs appended entries as `flush` says from now on. What was
+    /// appended before is synced first.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub fn set_flush(&self, flush: Flush) -> Result<()> {
+        self.log.lock().set_flush(flush)
+    }
+
+    /// Whether the log holds every entry this replica acknowledged.
+    #[must_use]
+    pub fn recall(&self) -> Recall {
+        self.log.lock().recall
+    }
+
+    /// Records that this replica caught up with a leader: it holds every
+    /// entry it acknowledges again.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub fn recalled(&self) -> Result<()> {
+        self.log.lock().recalled()
+    }
+
+    /// Syncs the entries appended since the last sync, if any.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub fn sync(&self) -> Result<()> {
+        self.log.lock().sync()
+    }
+
+    /// Syncs everything and records that the replica stopped cleanly, so
+    /// that it opens again [`Recall::Whole`] unless it was forgetful.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub fn stop(&self) -> Result<()> {
+        self.log
+            .lock()
+            .write(&[Record::Stopped], Sync::Now)
+            .map(drop)
     }
 
     /// How long each `fdatasync` of the log took, since it opened.
@@ -99,19 +180,77 @@ impl LogStore {
     pub fn syncs(&self) -> Arc<Histogram> {
         self.log.lock().wal.syncs()
     }
+
+    /// A handle that syncs this log while the log is open, for a timer.
+    #[must_use]
+    pub fn flusher(&self) -> Flusher {
+        Flusher(Arc::downgrade(&self.log))
+    }
+}
+
+/// Syncs a log every so often, as its [`Flush`] says, while it is open.
+#[derive(Debug, Clone)]
+pub struct Flusher(Weak<Mutex<Log>>);
+
+impl Flusher {
+    /// Syncs the log's appended entries, and returns how long to wait
+    /// before the next call. `None` once the log is closed or syncs every
+    /// append itself.
+    ///
+    /// # Errors
+    ///
+    /// When the WAL fails.
+    pub fn flush(&self) -> Result<Option<std::time::Duration>> {
+        let Some(log) = self.0.upgrade() else {
+            return Ok(None);
+        };
+        let mut log = log.lock();
+        log.sync()?;
+        Ok(match log.flush {
+            Flush::EachAppend => None,
+            Flush::Every(period) => Some(period.max(std::time::Duration::from_millis(1))),
+        })
+    }
 }
 
 /// The log as replaying its records rebuilds it.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Replayed {
     entries: BTreeMap<u64, Stored>,
     purged: Option<LogId>,
     vote: Option<Vote>,
     committed: Option<LogId>,
+    flush: Flush,
+    /// Whether a forgetful replica has not caught up since.
+    forgot: Recall,
+    /// Whether the last record says the replica stopped cleanly.
+    ending: Ending,
+}
+
+/// How the log's last session ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Stopped,
+    Crashed,
+}
+
+impl Default for Replayed {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            purged: None,
+            vote: None,
+            committed: None,
+            flush: Flush::EachAppend,
+            forgot: Recall::Whole,
+            ending: Ending::Stopped,
+        }
+    }
 }
 
 impl Replayed {
     fn apply(&mut self, lsn: Lsn, record: Record) {
+        self.ending = Ending::Crashed;
         match record {
             Record::Entry(entry) => {
                 drop(
@@ -126,6 +265,20 @@ impl Replayed {
             }
             Record::Vote(vote) => self.vote = Some(vote),
             Record::Committed(committed) => self.committed = committed,
+            Record::Flush(flush) => self.flush = flush,
+            Record::Stopped => self.ending = Ending::Stopped,
+            Record::Forgot => self.forgot = Recall::Forgetful,
+            Record::Recalled => self.forgot = Recall::Whole,
+        }
+    }
+
+    /// Whether the replayed log holds every entry the replica
+    /// acknowledged: not when it was forgetful and has not caught up, nor
+    /// when it crashed while syncing only every so often.
+    const fn recall(&self) -> Recall {
+        match (self.forgot, self.flush, self.ending) {
+            (Recall::Forgetful, _, _) | (_, Flush::Every(_), Ending::Crashed) => Recall::Forgetful,
+            _ => Recall::Whole,
         }
     }
 }
@@ -142,18 +295,65 @@ fn purge_through(entries: &mut BTreeMap<u64, Stored>, log_id: &LogId) {
 }
 
 impl Log {
-    /// Appends `records` with one sync and returns the position of the
-    /// first. The committed position goes after them when it moved.
-    fn write(&mut self, records: &[Record]) -> Result<Lsn> {
+    /// Makes a forgetful replica's forgetting durable, and an open under
+    /// [`Flush::Every`] the end of the log, so that a crash before the
+    /// next stop is not taken for a clean one.
+    fn open(&mut self) -> Result<()> {
+        let mut records = Vec::new();
+        if self.recall == Recall::Forgetful {
+            records.push(Record::Forgot);
+        }
+        if matches!(self.flush, Flush::Every(_)) {
+            records.push(Record::Flush(self.flush));
+        }
+        if !records.is_empty() {
+            let _: Lsn = self.write(&records, Sync::Now)?;
+        }
+        Ok(())
+    }
+
+    /// Appends `records`, synced as `sync` and the flush say, and returns
+    /// the position of the first. The committed position goes after them
+    /// when it moved.
+    fn write(&mut self, records: &[Record], sync: Sync) -> Result<Lsn> {
         let first = self.wal.next_lsn();
         let mut payloads: Vec<Vec<u8>> = records.iter().map(Record::encode).collect();
         let committed = self.committed;
         if committed.known != committed.logged {
             payloads.push(Record::Committed(committed.known).encode());
         }
-        let _: Option<_> = self.wal.append_batch(&payloads)?;
+        let _: Option<_> = self.wal.write_batch(&payloads)?;
         self.committed.logged = committed.known;
+        if sync == Sync::Now || self.flush == Flush::EachAppend {
+            self.sync()?;
+        }
         Ok(first)
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        let next = self.wal.next_lsn();
+        if self.synced != next {
+            self.wal.sync()?;
+            self.synced = next;
+        }
+        Ok(())
+    }
+
+    fn set_flush(&mut self, flush: Flush) -> Result<()> {
+        if flush != self.flush {
+            self.sync()?;
+            self.flush = flush;
+            let _: Lsn = self.write(&[Record::Flush(flush)], Sync::Now)?;
+        }
+        Ok(())
+    }
+
+    fn recalled(&mut self) -> Result<()> {
+        if self.recall == Recall::Forgetful {
+            let _: Lsn = self.write(&[Record::Recalled], Sync::Now)?;
+            self.recall = Recall::Whole;
+        }
+        Ok(())
     }
 
     fn append(&mut self, entries: Vec<Entry>) -> Result<()> {
@@ -161,7 +361,7 @@ impl Log {
             .into_iter()
             .map(|entry| Record::Entry(Box::new(entry)))
             .collect();
-        let first = self.write(&records)?;
+        let first = self.write(&records, Sync::AsFlushed)?;
         let mut lsn = first;
         for record in records {
             if let Record::Entry(entry) = record {
@@ -176,13 +376,13 @@ impl Log {
     }
 
     fn truncate_after(&mut self, last: Option<LogId>) -> Result<()> {
-        let _: Lsn = self.write(&[Record::TruncateAfter(last)])?;
+        let _: Lsn = self.write(&[Record::TruncateAfter(last)], Sync::Now)?;
         truncate_after(&mut self.entries, last.as_ref());
         Ok(())
     }
 
     fn save_vote(&mut self, vote: Vote) -> Result<()> {
-        let _: Lsn = self.write(&[Record::Vote(vote)])?;
+        let _: Lsn = self.write(&[Record::Vote(vote)], Sync::Now)?;
         self.vote = Some(vote);
         Ok(())
     }
@@ -202,7 +402,7 @@ impl Log {
         let mut records = vec![Record::PurgeThrough(log_id)];
         records.extend(self.vote.map(Record::Vote));
         self.committed.logged = None;
-        let first = self.write(&records)?;
+        let first = self.write(&records, Sync::Now)?;
         self.purged = Some(log_id);
         let keep_from = self
             .entries
@@ -280,8 +480,10 @@ impl<C: Config> RaftLogStorage<C> for LogStore {
         I: IntoIterator<Item = Entry> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        // The append is synced before it returns, so the entries are durable
-        // when the leader counts this replica towards a quorum.
+        // Under `Flush::EachAppend` the append is synced before it returns,
+        // so the entries are durable when the leader counts this replica
+        // towards a quorum. Under `Flush::Every` they may not be: that is
+        // what `Recall::Forgetful` answers for after a crash.
         let appended = self.log.lock().append(entries.into_iter().collect());
         match appended {
             Ok(()) => {

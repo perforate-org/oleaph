@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::layout::Layout;
 use crate::network::rpc::{Message, Refusal, Response};
 use crate::network::{Network, Transport};
-use crate::replica::{Member, Replica};
+use crate::replica::{Member, Replica, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::state_machine::SEED_LEADER;
 use crate::types::{LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership};
@@ -260,13 +260,27 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
         }
     }
 
-    /// Stops every replica. Everything they acknowledged is already
-    /// durable, so stopping and crashing leave the same files behind.
+    /// Stops every replica, and marks each log as stopped cleanly.
+    ///
+    /// # Errors
+    ///
+    /// When a Raft core panicked, or a log fails.
+    pub async fn shutdown(self) -> Result<()> {
+        self.stop(Stop::Cleanly).await
+    }
+
+    /// Stops every replica as a crash would: no log is marked as stopped
+    /// cleanly, so a replica that synced its log only every so often
+    /// opens again forgetful. For simulations.
     ///
     /// # Errors
     ///
     /// When a Raft core panicked.
-    pub async fn shutdown(self) -> Result<()> {
+    pub async fn crash(self) -> Result<()> {
+        self.stop(Stop::AsACrash).await
+    }
+
+    async fn stop(self, stop: Stop) -> Result<()> {
         let replicas: Vec<Arc<Replica<C>>> = {
             let _opening = self.shared.opening.lock().await;
             std::mem::take(&mut *self.shared.replicas.lock())
@@ -274,7 +288,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
                 .collect()
         };
         for replica in replicas {
-            replica.shutdown().await?;
+            replica.shutdown(stop).await?;
         }
         Ok(())
     }
@@ -328,7 +342,7 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
                 return self.layout.discard(shard);
             }
             drop(self.replicas.lock().remove(&shard));
-            replica.shutdown().await?;
+            replica.shutdown(Stop::Cleanly).await?;
         }
         let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
         if snapshots.load()?.is_none() {
@@ -449,8 +463,11 @@ mod tests {
     use crate::replica::Member;
     use crate::snapshot::{Snapshot, SnapshotBytes};
     use crate::types::testing::membership;
-    use crate::types::{LeaderId, LogId, NodeId, Peer, SnapshotMeta, StoredMembership, Vote};
+    use crate::types::{
+        Flush, LeaderId, LogId, NodeId, Peer, Recall, SnapshotMeta, StoredMembership, Vote,
+    };
     use oleaph_crypto::NodeSecret;
+    use oleaph_storage::WriteBatch;
 
     crate::declare_config!(Test, SimRuntime);
 
@@ -504,6 +521,94 @@ mod tests {
     fn vote(shard: ShardId) -> Message<Test> {
         let request = Request::Vote(VoteRequest::new(Vote::new(1, NodeId::new(2)), None));
         Message::new(shard, request)
+    }
+
+    /// Founds a namespace shard of one voter, this node, and returns it
+    /// once it leads.
+    async fn leading(store: &Store<Test, Nowhere>, shard: &Shard) -> Arc<crate::Replica<Test>> {
+        let voters: Vec<(NodeId, Peer)> = membership(&[1], &[])
+            .nodes()
+            .map(|(id, peer)| (*id, peer.clone()))
+            .collect();
+        store.found_shard(shard.clone(), voters).await.unwrap();
+        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        while replica.status().role() != oleaph_consensus::Role::Leader {
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        replica
+    }
+
+    /// Opens the store in `root` again, and its replica of `shard`.
+    async fn reopened(
+        root: &std::path::Path,
+        shard: &Shard,
+    ) -> (Store<Test, Nowhere>, Arc<crate::Replica<Test>>) {
+        let store = open(root).await;
+        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        (store, replica)
+    }
+
+    #[test]
+    fn a_log_synced_every_so_often_is_synced_by_a_timer_and_forgets_after_a_crash() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            oleaph_wal::disk::power_loss::watch(root.path()).unwrap();
+            let store = open(root.path()).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let replica = leading(&store, &shard).await;
+            assert_eq!(replica.recall(), Recall::Whole, "a new log");
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            let _written = replica
+                .write(WriteBatch::new().put("k", "v"))
+                .await
+                .unwrap();
+            SimRuntime::sleep(Duration::from_millis(100)).await;
+            drop(replica);
+            store.crash().await.unwrap();
+            oleaph_wal::disk::power_loss::lose(root.path()).unwrap();
+
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "it crashed");
+            // It applies its log again once it leads.
+            while back.status().role() != oleaph_consensus::Role::Leader {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+            let _after = back
+                .write(WriteBatch::new().put("after", "v"))
+                .await
+                .unwrap();
+            assert!(
+                back.read_local(|state| state.kv().get(b"k").is_some()),
+                "the timer synced the write"
+            );
+            drop(back);
+            restarted.shutdown().await.unwrap();
+            let (again, forgetful) = reopened(root.path(), &shard).await;
+            assert_eq!(forgetful.recall(), Recall::Forgetful, "until it catches up");
+            drop(forgetful);
+            again.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_log_stopped_cleanly_recalls_everything() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = open(root.path()).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let replica = leading(&store, &shard).await;
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            drop(replica);
+            store.shutdown().await.unwrap();
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Whole, "stopped cleanly");
+            drop(back);
+            restarted.crash().await.unwrap();
+        });
     }
 
     #[test]

@@ -264,7 +264,7 @@ impl Cluster {
         self.network.disconnect(id);
         if let Some(store) = self.up.remove(&id) {
             store
-                .shutdown()
+                .crash()
                 .await
                 .map_err(|source| SimError::Replica { node: id, source })?;
         }

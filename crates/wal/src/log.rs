@@ -439,6 +439,23 @@ impl Wal {
         I: IntoIterator,
         I::Item: AsRef<[u8]>,
     {
+        let written = self.write_batch(payloads)?;
+        self.sync()?;
+        Ok(written)
+    }
+
+    /// Appends `payloads` as [`Wal::append_batch`] does, but leaves them to
+    /// the next [`Wal::sync`]: a crash before it may lose them, a whole
+    /// batch at a time from the end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::append_batch`].
+    pub fn write_batch<I>(&mut self, payloads: I) -> Result<Option<LsnRange>>
+    where
+        I: IntoIterator,
+        I::Item: AsRef<[u8]>,
+    {
         if matches!(self.health, Health::Poisoned) {
             return Err(Error::Poisoned);
         }
@@ -528,6 +545,9 @@ impl Wal {
 
     fn write_buffer(&mut self) -> std::io::Result<()> {
         if self.active_len >= self.segment_size {
+            // Only the newest segment may lose its end in a crash: what was
+            // written to this one but not synced yet is synced now.
+            self.active.sync_data()?;
             // The new segment's anchor is the head before this batch.
             let format = self.chain.format();
             let (segment, file) = Segment::create(&self.dir, self.next, format)?;
@@ -535,11 +555,26 @@ impl Wal {
             self.active = file;
             self.active_len = len_u64(format.header_len());
         }
-        self.active.write_all(&self.buffer)?;
+        self.active.write_all(&self.buffer)
+    }
+
+    /// Makes every record written so far durable with one `fdatasync`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the sync fails, after which every call returns
+    /// [`Error::Poisoned`].
+    pub fn sync(&mut self) -> Result<()> {
+        if matches!(self.health, Health::Poisoned) {
+            return Err(Error::Poisoned);
+        }
         let started = Instant::now();
         let synced = self.active.sync_data();
         self.syncs.record(started.elapsed());
-        synced
+        if synced.is_err() {
+            self.health = Health::Poisoned;
+        }
+        Ok(synced?)
     }
 }
 

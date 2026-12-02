@@ -60,7 +60,7 @@ mod types;
 pub use backup::Backup;
 pub use config::{Config, Entry, MembershipEdit, Payload};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
-pub use log_store::LogStore;
+pub use log_store::{Flusher, LogStore};
 pub use network::chunk::SnapshotChunk;
 pub use network::rpc::{Message, Refusal, Request, Response};
 pub use network::{Connection, Failure, Link, Transport};
@@ -73,5 +73,6 @@ pub use snapshot::{Snapshot, SnapshotBytes};
 pub use state_machine::StateMachine;
 pub use store::{Inbox, Memberships, Store};
 pub use types::{
-    LeaderId, LogId, Membership, NodeId, Peer, Progress, SnapshotMeta, StoredMembership, Vote,
+    Flush, LeaderId, LogId, Membership, NodeId, Peer, Progress, Recall, SnapshotMeta,
+    StoredMembership, Vote,
 };

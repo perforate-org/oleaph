@@ -26,6 +26,8 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# A power loss in the log's directory, for the tests of `Flush::Every`.
+oleaph-wal = { workspace = true, features = ["power-loss"] }
 openraft-rt-sim.workspace = true
 proptest.workspace = true
 

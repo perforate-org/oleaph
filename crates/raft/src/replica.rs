@@ -13,6 +13,7 @@ use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Versi
 use openraft::error::{ClientWriteError, Fatal, InitializeError, LinearizableReadError, RaftError};
 use openraft::network::NetSnapshot;
 use openraft::raft::ClientWriteResponse;
+use openraft::type_config::TypeConfigExt as _;
 use openraft::type_config::async_runtime::WatchReceiver as _;
 use openraft::{Raft, RaftNetworkFactory, ReadPolicy, ServerState};
 
@@ -25,7 +26,7 @@ use crate::network::rpc::{Refusal, Request, Response};
 use crate::proposal::Proposal;
 use crate::snapshot::SnapshotBytes;
 use crate::state_machine::StateMachine;
-use crate::types::{LogId, Membership, NodeId, Peer, Progress, Vote};
+use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vote};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 
 /// Who a replica is: its id in the cluster and the secret its keys come
@@ -66,17 +67,21 @@ impl Member {
 /// [`StateMachine`], in the shard's directory of a
 /// [`Store`](crate::Store).
 ///
-/// A write returns once a quorum holds it durably: every replica syncs its
-/// log before it acknowledges entries, and the leader syncs its own before
-/// it counts itself.
+/// A write returns once a quorum holds it durably: under
+/// [`Flush::EachAppend`], every replica syncs its log before it
+/// acknowledges entries, and the leader syncs its own before it counts
+/// itself. Under [`Flush::Every`] a quorum only holds it in memory until
+/// the next sync, and a replica that crashes meanwhile comes back
+/// [`Recall::Forgetful`].
 #[derive(Debug)]
 pub struct Replica<C: Config> {
     id: NodeId,
     shard: ShardId,
     raft: Raft<C, StateMachine>,
     state: StateMachine,
-    /// How long each `fdatasync` of the log took.
-    syncs: Arc<Histogram>,
+    /// The log, which openraft holds too: for its syncs, its flush and
+    /// what it recalls.
+    log: LogStore,
     /// How long each proposal took from this replica, as the leader, to
     /// being committed and applied. Proposals that failed are not counted.
     commits: Histogram,
@@ -159,17 +164,17 @@ impl<C: Config> Replica<C> {
             &home.log(),
             member.secret.signing_key(KeyPurpose::WalSigning),
         )?;
-        let syncs = log.syncs();
         let state = StateMachine::open(home, shard)?;
-        let raft = Raft::new(member.id, config, network, log, state.clone())
+        let raft = Raft::new(member.id, config, network, log.clone(), state.clone())
             .await
             .map_err(stopped)?;
+        flush_every_so_often::<C>(&log);
         Ok(Self {
             id: member.id,
             shard,
             raft,
             state,
-            syncs,
+            log,
             commits: Histogram::default(),
             incoming: parking_lot::Mutex::default(),
         })
@@ -390,7 +395,7 @@ impl<C: Config> Replica<C> {
         });
         out.value(&FOOTPRINT, &shard, footprint);
         out.value(&KEYS, &shard, u64::try_from(keys).unwrap_or(u64::MAX));
-        out.histogram(&SYNCS, &shard, &self.syncs);
+        out.histogram(&SYNCS, &shard, &self.log.syncs());
         out.histogram(&COMMITS, &shard, &self.commits);
     }
 
@@ -423,13 +428,36 @@ impl<C: Config> Replica<C> {
         self.id
     }
 
-    /// Stops the replica. Everything it acknowledged is already durable, so
-    /// stopping and crashing leave the same files behind.
-    pub(crate) async fn shutdown(&self) -> Result<()> {
+    /// Stops the replica as `stop` says.
+    pub(crate) async fn shutdown(&self, stop: Stop) -> Result<()> {
         self.raft
             .shutdown()
             .await
-            .map_err(|error| Error::Stopped(error.to_string().into()))
+            .map_err(|error| Error::Stopped(error.to_string().into()))?;
+        match stop {
+            Stop::Cleanly => self.log.stop(),
+            Stop::AsACrash => Ok(()),
+        }
+    }
+
+    /// Syncs the entries this replica appends as `flush` says from now on.
+    ///
+    /// # Errors
+    ///
+    /// When the log fails.
+    pub fn set_flush(&self, flush: Flush) -> Result<()> {
+        let before = self.log.flush();
+        self.log.set_flush(flush)?;
+        if before == Flush::EachAppend {
+            flush_every_so_often::<C>(&self.log);
+        }
+        Ok(())
+    }
+
+    /// Whether this replica's log holds every entry it acknowledged.
+    #[must_use]
+    pub fn recall(&self) -> Recall {
+        self.log.recall()
     }
 
     /// Handles `request` from another replica of the shard.
@@ -502,6 +530,36 @@ impl<C: Config> Replica<C> {
                 ),
         }
     }
+}
+
+/// How a replica stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// Its log is synced and marked as stopped cleanly.
+    Cleanly,
+    /// As a crash would: its log is left as it is.
+    AsACrash,
+}
+
+/// Syncs `log` as its flush says, on a timer of the runtime of `C`, while
+/// the log is open and syncs only every so often. A timer that finds its
+/// log syncing each append again ends, and [`Replica::set_flush`] starts
+/// another when it goes back to syncing every so often.
+fn flush_every_so_often<C: Config>(log: &LogStore) {
+    let Flush::Every(first) = log.flush() else {
+        return;
+    };
+    let flusher = log.flusher();
+    drop(C::spawn(async move {
+        let mut wait = first;
+        loop {
+            C::sleep(wait).await;
+            match flusher.flush() {
+                Ok(Some(next)) => wait = next,
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }));
 }
 
 /// A transaction on a replicated state: it reads one version from its
