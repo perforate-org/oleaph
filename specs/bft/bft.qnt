@@ -85,6 +85,10 @@ module bft {
   pure val F: int = (Replicas.size() - 1) / 3
   /// `n - f`, as `committee::quorum`.
   pure val Quorum: int = Replicas.size() - F
+  /// Every quorum: a set of replicas is one if it holds one of these. A
+  /// count over the state is far harder for Apalache's solver than a
+  /// choice among these constant sets.
+  pure val Quorums: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Quorum)
   pure val Views: Set[int] = 1.to(MaxView)
   /// How far past its clock a correct replica takes a block's date.
   pure val Drift: int = 1
@@ -193,7 +197,7 @@ module bft {
   /// Whether a quorum voted for `q.block` in `q.view`.
   def certified(q: QC): bool =
     q == GenesisQC
-      or Replicas.filter(r => votes.contains({ voter: r, view: q.view, block: q.block })).size() >= Quorum
+      or Quorums.exists(quorum => quorum.forall(r => votes.contains({ voter: r, view: q.view, block: q.block })))
 
   /// Every certificate that the votes so far make.
   def qcs: Set[QC] =
@@ -204,8 +208,9 @@ module bft {
   /// with the others that knew no newer one they are a quorum.
   def timeoutCertified(tc: TC): bool = and {
     timeouts.exists(t => t.view == tc.view and t.high == tc.high),
-    Replicas.filter(r => timeouts.exists(t => t.voter == r and t.view == tc.view and t.high.view <= tc.high.view))
-            .size() >= Quorum,
+    Quorums.exists(quorum => quorum.forall(r =>
+      timeouts.exists(t => t.voter == r and t.view == tc.view and t.high.view <= tc.high.view)
+    )),
   }
 
   /// Every timeout certificate that the timeouts so far make.
@@ -1168,11 +1173,11 @@ module n4f1c0 {
     }
   )))
 
-  /// The replicas that voted for `c`, or can still: faulty ones, and
-  /// correct ones that have not voted or given up in its view yet.
-  def mayCertify(c: BlockId): Set[str] = Replicas.filter(r =>
+  /// Whether a quorum voted for `c`, or can still: faulty replicas can,
+  /// and correct ones that have not voted or given up in its view yet.
+  def mayCertify(c: BlockId): bool = Quorums.exists(quorum => quorum.forall(r =>
     Faulty.contains(r) or votedFor(r, c) or replicas.get(r).voted < viewOf(c)
-  )
+  ))
 
   /// The lock: once a block `c` that directly follows its parent's
   /// certificate is certified, or can still be, every certificate from
@@ -1181,7 +1186,7 @@ module n4f1c0 {
   /// and that one voted for `c` and later extended a certificate no older
   /// than `c`'s.
   val locked: bool = Ids.forall(c =>
-    (direct(c) and mayCertify(c).size() >= Quorum) implies
+    (direct(c) and mayCertify(c)) implies
       AllQCs.forall(q =>
         (q.view >= blocks.get(c).justify and certified(q)) implies extends(q.block, blocks.get(c).parent)
       )
