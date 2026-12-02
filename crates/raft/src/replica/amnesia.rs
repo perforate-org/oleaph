@@ -209,13 +209,12 @@ impl<C: Config> Watch<C> {
                 self.raft.runtime_config().elect(true);
                 State::Recovering { term }
             }
-            State::Recovering { term } => {
-                let (leader, vote) = {
-                    let metrics = self.raft.metrics();
-                    let metrics = metrics.borrow_watched();
-                    (metrics.current_leader, metrics.vote)
-                };
-                if leader == Some(self.id) && vote.committed && vote.leader_id.term > term {
+            State::Recovering { .. } => {
+                // It can lead only by winning an election since it opened,
+                // and every election is for a term after the vote it
+                // opened with.
+                let leader = self.raft.metrics().borrow_watched().current_leader;
+                if leader == Some(self.id) {
                     recall(&shared, &self.log, &self.raft)?;
                     return Ok(State::Remembers);
                 }
