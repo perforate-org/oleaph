@@ -575,6 +575,7 @@ fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
         for (id, state) in &states {
             assert_eq!(state, first, "{id} ends like the others");
             assert!(state.get(b"after").is_some(), "{id} holds the later write");
+            assert!(state.get(b"lost").is_none(), "{id} lost what the quorum lost");
         }
         cluster.shutdown().await.unwrap();
     });
