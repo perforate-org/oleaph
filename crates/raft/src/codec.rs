@@ -199,11 +199,13 @@ pub(crate) fn put_state(out: &mut (impl Write + ?Sized), chunks: &[Vec<u8>]) -> 
 
 /// Decodes what [`put_state`] wrote.
 pub(crate) fn state(reader: &mut Reader<'_>) -> Result<ShardState, DecodeError> {
+    ShardState::assemble(state_chunks(reader)?)
+}
+
+/// The chunks [`put_state`] wrote, each as it was cut.
+pub(crate) fn state_chunks<'a>(reader: &mut Reader<'a>) -> Result<Vec<&'a [u8]>, DecodeError> {
     let count = reader.read::<u32>()?;
-    let chunks = (0..count)
-        .map(|_| reader.bytes())
-        .collect::<Result<Vec<_>, _>>()?;
-    ShardState::assemble(chunks)
+    (0..count).map(|_| reader.bytes()).collect()
 }
 
 pub(crate) fn put_option(out: &mut Vec<u8>, log_id: Option<&LogId>) {

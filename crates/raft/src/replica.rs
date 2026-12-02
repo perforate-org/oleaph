@@ -20,7 +20,7 @@ use crate::config::{Config, MembershipEdit};
 use crate::error::{Error, Result};
 use crate::layout::Home;
 use crate::log_store::LogStore;
-use crate::network::chunk::{Assembly, Received, SnapshotChunk};
+use crate::network::chunk::{Assembly, Received, SnapshotChunk, SnapshotManifest};
 use crate::network::rpc::{Refusal, Request, Response};
 use crate::proposal::Proposal;
 use crate::snapshot::SnapshotBytes;
@@ -443,23 +443,54 @@ impl<C: Config> Replica<C> {
             Request::Vote(request) => self.raft.vote(request).await.map(Response::Vote),
             Request::PreVote(request) => self.raft.pre_vote(request).await.map(Response::PreVote),
             Request::InstallSnapshot { vote, chunk } => return self.receive(vote, chunk).await,
+            Request::Manifest { vote, manifest } => return self.manifest(vote, manifest).await,
         };
         response.unwrap_or(Response::Refused(Refusal::Stopped))
     }
 
+    /// Starts taking the snapshot `manifest` names, from the leader of
+    /// `vote`, with the chunks of this replica's own snapshot that it
+    /// names, and answers with the chunks still to come, or installs the
+    /// snapshot when none are.
+    async fn manifest(&self, vote: Vote, manifest: SnapshotManifest) -> Response<C> {
+        if let Some(higher) = self.higher_vote(vote) {
+            return higher;
+        }
+        let held = self.state.snapshot();
+        let chunks = held
+            .as_ref()
+            .and_then(|held| held.chunks().ok())
+            .map(|(_, chunks)| chunks)
+            .unwrap_or_default();
+        let received = self.incoming.lock().begin(vote, manifest, chunks);
+        self.take(vote, received).await
+    }
+
     /// Takes `chunk` of the snapshot the leader of `vote` sends, and
-    /// installs the snapshot once its last chunk is in. A chunk from a
-    /// leader of a lower vote than this replica holds is answered with
-    /// that vote, so the sender stops.
+    /// installs the snapshot once its last chunk is in.
     async fn receive(&self, vote: Vote, chunk: SnapshotChunk) -> Response<C> {
-        let held = self.raft.metrics().borrow_watched().vote;
-        if held > vote {
-            return Response::InstallSnapshot(openraft::raft::SnapshotResponse::new(held));
+        if let Some(higher) = self.higher_vote(vote) {
+            return higher;
         }
         let received = self.incoming.lock().add(vote, chunk);
+        self.take(vote, received).await
+    }
+
+    /// The answer to a leader of a lower vote than this replica holds:
+    /// that vote, so the sender stops.
+    fn higher_vote(&self, vote: Vote) -> Option<Response<C>> {
+        let held = self.raft.metrics().borrow_watched().vote;
+        (held > vote)
+            .then(|| Response::InstallSnapshot(openraft::raft::SnapshotResponse::new(held)))
+    }
+
+    /// Answers what a manifest or a chunk from the leader of `vote` did,
+    /// installing the snapshot once it is whole.
+    async fn take(&self, vote: Vote, received: Received) -> Response<C> {
         match received {
             Received::Stray => Response::Refused(Refusal::OutOfOrder),
             Received::Damaged => Response::Refused(Refusal::Malformed),
+            Received::Lacks(lacks) => Response::Lacks(lacks),
             Received::Part => Response::Received,
             Received::Whole(snapshot) => self
                 .raft

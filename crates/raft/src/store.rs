@@ -441,11 +441,9 @@ mod tests {
     use openraft::raft::VoteRequest;
     use openraft_rt_sim::SimRuntime;
 
-    use std::num::NonZeroUsize;
-
     use super::Store;
     use crate::error::Error;
-    use crate::network::chunk::{SnapshotChunk, chunks};
+    use crate::network::chunk::Outgoing;
     use crate::network::rpc::{Message, Refusal, Request, Response};
     use crate::network::{Connection, Failure, Transport};
     use crate::replica::Member;
@@ -637,22 +635,17 @@ mod tests {
         });
     }
 
-    /// Sends `chunk` of a snapshot of `shard` from the leader of `vote`.
+    /// Sends `request` to the replica of `shard`.
     async fn send(
         store: &Store<Test, Nowhere>,
         shard: ShardId,
-        vote: Vote,
-        chunk: &SnapshotChunk,
+        request: Request<Test>,
     ) -> Response<Test> {
-        let request = Request::InstallSnapshot {
-            vote,
-            chunk: chunk.clone(),
-        };
         store.inbox().handle(Message::new(shard, request)).await
     }
 
     #[test]
-    fn a_snapshot_sent_in_chunks_is_installed_once_whole() {
+    fn a_snapshot_sent_by_its_chunks_is_installed_once_whole() {
         SimRuntime::with_seed(3).block_on(async {
             let root = tempfile::tempdir().unwrap();
             let store = open(root.path()).await;
@@ -663,23 +656,33 @@ mod tests {
                 meta,
                 snapshot: bytes,
             };
-            let parts: Vec<_> = chunks(&snapshot, NonZeroUsize::new(16).unwrap()).collect();
-            let (last, before) = parts.split_last().unwrap();
-            assert!(before.len() > 2, "several chunks");
+            let outgoing = Outgoing::of(&snapshot).unwrap();
             let leader = Vote::new_committed(2, NodeId::new(2));
+            let chunk = |index| Request::InstallSnapshot {
+                vote: leader,
+                chunk: outgoing.chunk(index).unwrap(),
+            };
 
-            let stray = send(&store, shard, leader, &before[1]).await;
+            let stray = send(&store, shard, chunk(0)).await;
             assert!(
                 matches!(stray, Response::Refused(Refusal::OutOfOrder)),
-                "{stray:?}"
+                "no manifest: {stray:?}"
             );
-            for part in before {
-                let kept = send(&store, shard, leader, part).await;
+            let manifest = Request::Manifest {
+                vote: leader,
+                manifest: outgoing.manifest().clone(),
+            };
+            let Response::Lacks(lacks) = send(&store, shard, manifest).await else {
+                panic!("a replica that holds nothing lacks chunks");
+            };
+            let (last, before) = lacks.split_last().unwrap();
+            for &index in before {
+                let kept = send(&store, shard, chunk(index)).await;
                 assert!(matches!(kept, Response::Received), "{kept:?}");
             }
             let replica = store.replica(shard).await.unwrap().unwrap();
             assert!(!replica.is_initialized(), "not before the last chunk");
-            let installed = send(&store, shard, leader, last).await;
+            let installed = send(&store, shard, chunk(*last)).await;
             assert!(
                 matches!(&installed, Response::InstallSnapshot(answer) if answer.vote == leader),
                 "{installed:?}"
@@ -687,11 +690,41 @@ mod tests {
             assert!(replica.is_initialized(), "installed");
             assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
 
+            let again = Request::Manifest {
+                vote: leader,
+                manifest: outgoing.manifest().clone(),
+            };
+            let held = send(&store, shard, again).await;
+            assert!(
+                matches!(&held, Response::InstallSnapshot(answer) if answer.vote == leader),
+                "a replica that holds every chunk installs at the manifest: {held:?}"
+            );
             let deposed = Vote::new_committed(1, NodeId::new(2));
-            let refused = send(&store, shard, deposed, &before[0]).await;
+            let refused = send(
+                &store,
+                shard,
+                Request::Manifest {
+                    vote: deposed,
+                    manifest: outgoing.manifest().clone(),
+                },
+            )
+            .await;
             assert!(
                 matches!(&refused, Response::InstallSnapshot(answer) if answer.vote == leader),
                 "a lower vote is answered with the held one: {refused:?}"
+            );
+            let stale = send(
+                &store,
+                shard,
+                Request::InstallSnapshot {
+                    vote: deposed,
+                    chunk: outgoing.chunk(0).unwrap(),
+                },
+            )
+            .await;
+            assert!(
+                matches!(&stale, Response::InstallSnapshot(answer) if answer.vote == leader),
+                "a chunk of a lower vote is answered with the held one: {stale:?}"
             );
             store.shutdown().await.unwrap();
         });

@@ -8,15 +8,16 @@
 //!
 //! ```text
 //! message   = shard u64 | request
-//! request   = 1 append | 2 vote | 3 pre-vote | 4 snapshot
+//! request   = 1 append | 2 vote | 3 pre-vote | 4 snapshot | 5 manifest
 //! append    = vote | option(log id) prev | option(log id) commit
 //!             | count u32 bytes(entry)*
 //! vote      = vote | option(log id) last | option(vote) transfer from
 //! pre-vote  = as vote
 //! snapshot  = vote | chunk
+//! manifest  = vote | manifest
 //!
 //! response  = 0 refusal | 1 appended | 2 voted | 3 pre-voted | 4 installed
-//!           | 5 received
+//!           | 5 received | 6 lacks
 //! refusal   = 1 stopped | 2 forged | 3 malformed | 4 out of order
 //! appended  = 0 option(log id) accepted
 //!           | 1 log id conflict | option(count u32 log id*) hint
@@ -24,10 +25,12 @@
 //! voted     = vote | flag granted | option(log id) last
 //! installed = vote
 //! received  = (nothing)
+//! lacks     = count u32 index u32*
 //! ```
 //!
 //! `vote`, `log id`, `option`, `flag`, `entry` and `meta` are as in the
-//! Raft log (see `crate::codec`), `chunk` as in [`SnapshotChunk`]; `bytes(x)` is `x` behind a `u32` length,
+//! Raft log (see `crate::codec`), `chunk` and `manifest` as in
+//! [`SnapshotChunk`] and [`SnapshotManifest`]; `bytes(x)` is `x` behind a `u32` length,
 //! as `oleaph_codec::put_bytes` writes it.
 
 use std::fmt;
@@ -38,7 +41,7 @@ use openraft::raft::{
     VoteResponse,
 };
 
-use super::chunk::SnapshotChunk;
+use super::chunk::{SnapshotChunk, SnapshotManifest};
 use crate::codec::{
     entry, flag, log_id, option, put_entry, put_len, put_log_id, put_option, put_vote, vote,
 };
@@ -52,6 +55,8 @@ const VOTE: u8 = 2;
 const PRE_VOTE: u8 = 3;
 const SNAPSHOT: u8 = 4;
 const RECEIVED: u8 = 5;
+const MANIFEST: u8 = 5;
+const LACKS: u8 = 6;
 
 const ACCEPTED: u8 = 0;
 const CONFLICT: u8 = 1;
@@ -70,9 +75,17 @@ pub enum Request<C: Config> {
     Vote(VoteRequest<C>),
     /// A would-be candidate asks whether it would get a vote.
     PreVote(VoteRequest<C>),
-    /// The leader sends a chunk of its snapshot to a replica that is too
-    /// far behind for its log. The replica installs the snapshot when the
-    /// last chunk is in.
+    /// The leader names the chunks of its snapshot to a replica that is
+    /// too far behind for its log. The replica answers with the chunks it
+    /// lacks, or installs the snapshot when it lacks none.
+    Manifest {
+        /// The leader's vote.
+        vote: Vote,
+        /// The snapshot's chunks.
+        manifest: SnapshotManifest,
+    },
+    /// The leader sends a chunk the replica lacks. The replica installs
+    /// the snapshot when the last chunk is in.
     InstallSnapshot {
         /// The leader's vote.
         vote: Vote,
@@ -94,11 +107,15 @@ pub enum Response<C: Config> {
     /// The answer to [`Request::PreVote`].
     PreVote(VoteResponse<C>),
     /// The answer to the last chunk of a snapshot in
-    /// [`Request::InstallSnapshot`], or to any chunk when the receiver
-    /// holds a higher vote than the sender's.
+    /// [`Request::InstallSnapshot`], to a manifest whose chunks the
+    /// receiver holds, or to either when the receiver holds a higher vote
+    /// than the sender's.
     InstallSnapshot(SnapshotResponse<C>),
     /// The answer to a chunk of a snapshot before the last: it was kept.
     Received,
+    /// The answer to a [`Request::Manifest`]: the chunks the receiver
+    /// lacks, by index, in order.
+    Lacks(Vec<u32>),
 }
 
 /// Why a replica did not handle a request.
@@ -135,7 +152,7 @@ impl<C: Config> Request<C> {
         let vote = match self {
             Self::AppendEntries(request) => &request.vote,
             Self::Vote(request) | Self::PreVote(request) => &request.vote,
-            Self::InstallSnapshot { vote, .. } => vote,
+            Self::InstallSnapshot { vote, .. } | Self::Manifest { vote, .. } => vote,
         };
         vote.leader_id.node_id
     }
@@ -169,6 +186,11 @@ impl<C: Config> Request<C> {
                 put_vote(out, vote);
                 chunk.put(out)?;
             }
+            Self::Manifest { vote, manifest } => {
+                out.push(MANIFEST);
+                put_vote(out, vote);
+                manifest.put(out)?;
+            }
         }
         Ok(())
     }
@@ -198,6 +220,10 @@ impl<C: Config> Request<C> {
             SNAPSHOT => Self::InstallSnapshot {
                 vote: vote(reader)?,
                 chunk: SnapshotChunk::read(reader)?,
+            },
+            MANIFEST => Self::Manifest {
+                vote: vote(reader)?,
+                manifest: SnapshotManifest::read(reader)?,
             },
             other => return Err(DecodeError::Tag(other)),
         };
@@ -294,6 +320,13 @@ impl<C: Config> Response<C> {
                 put_vote(&mut out, &response.vote);
             }
             Self::Received => out.push(RECEIVED),
+            Self::Lacks(lacks) => {
+                out.push(LACKS);
+                put_len(&mut out, lacks.len());
+                for index in lacks {
+                    out.extend_from_slice(&index.to_le_bytes());
+                }
+            }
         }
         out
     }
@@ -318,6 +351,14 @@ impl<C: Config> Response<C> {
             PRE_VOTE => Self::PreVote(vote_response(&mut reader)?),
             SNAPSHOT => Self::InstallSnapshot(SnapshotResponse::new(vote(&mut reader)?)),
             RECEIVED => Self::Received,
+            LACKS => {
+                let count = reader.read::<u32>()?;
+                Self::Lacks(
+                    (0..count)
+                        .map(|_| reader.read())
+                        .collect::<Result<_, _>>()?,
+                )
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -434,9 +475,8 @@ mod tests {
     use super::{Message, Refusal, Request, Response};
     use crate::config::Entry;
     use crate::proposal::Proposal;
-    use std::num::NonZeroUsize;
 
-    use crate::network::chunk::{SnapshotChunk, chunks};
+    use crate::network::chunk::{Outgoing, SnapshotChunk, SnapshotManifest};
     use crate::snapshot::{Snapshot, SnapshotBytes};
     use crate::types::testing::membership;
     use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership, Vote};
@@ -510,13 +550,16 @@ mod tests {
     }
 
     fn chunk() -> impl Strategy<Value = SnapshotChunk> {
-        (snapshot(), 1_usize..64, any::<prop::sample::Index>()).prop_map(
-            |(snapshot, size, pick)| {
-                let size = NonZeroUsize::new(size).unwrap();
-                let parts: Vec<_> = chunks(&snapshot, size).collect();
-                parts[pick.index(parts.len())].clone()
-            },
-        )
+        (snapshot(), any::<bool>()).prop_map(|(snapshot, head)| {
+            Outgoing::of(&snapshot)
+                .unwrap()
+                .chunk(u32::from(!head))
+                .unwrap()
+        })
+    }
+
+    fn manifest() -> impl Strategy<Value = SnapshotManifest> {
+        snapshot().prop_map(|snapshot| Outgoing::of(&snapshot).unwrap().manifest().clone())
     }
 
     fn snapshot() -> impl Strategy<Value = Snapshot> {
@@ -554,6 +597,7 @@ mod tests {
             vote_request().prop_map(Request::Vote),
             vote_request().prop_map(Request::PreVote),
             (vote(), chunk()).prop_map(|(vote, chunk)| Request::InstallSnapshot { vote, chunk }),
+            (vote(), manifest()).prop_map(|(vote, manifest)| Request::Manifest { vote, manifest }),
         ]
     }
 
@@ -583,6 +627,7 @@ mod tests {
             vote_response().prop_map(Response::PreVote),
             vote().prop_map(|vote| Response::InstallSnapshot(SnapshotResponse::new(vote))),
             Just(()).prop_map(|()| Response::Received),
+            proptest::collection::vec(any::<u32>(), 0..8).prop_map(Response::Lacks),
         ]
     }
 

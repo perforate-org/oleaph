@@ -21,7 +21,7 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::ShardState;
 use oleaph_wal::disk;
 
-use crate::codec::{meta, put_meta, put_state, state};
+use crate::codec::{meta, put_meta, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::types::{LeaderId, Membership, SnapshotMeta};
 
@@ -77,18 +77,19 @@ impl SnapshotBytes {
         Ok(Self::from_vec(framed))
     }
 
-    /// Whether it passes its checksum and holds `expected`, without
-    /// decoding the state.
-    pub(crate) fn names(&self, expected: &SnapshotMeta) -> bool {
-        FORMAT
-            .read(&self.0)
-            .and_then(|mut reader| meta(&mut reader))
-            .is_ok_and(|held| held == *expected)
-    }
-
     /// The metadata and the state.
     pub(crate) fn decode(&self) -> Result<(SnapshotMeta, ShardState), SnapshotDamage> {
         decode(&self.0).map_err(SnapshotDamage::Format)
+    }
+
+    /// The metadata and the state's chunks, as [`ShardState::chunks`] cut
+    /// them, without putting the state together.
+    pub(crate) fn chunks(&self) -> Result<(SnapshotMeta, Vec<&[u8]>), DecodeError> {
+        let mut reader = FORMAT.read(&self.0)?;
+        let meta = meta(&mut reader)?;
+        let chunks = state_chunks(&mut reader)?;
+        reader.finish()?;
+        Ok((meta, chunks))
     }
 }
 
