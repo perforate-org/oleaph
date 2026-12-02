@@ -251,6 +251,9 @@ outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`
    一致することを確かめる。
 3. `inductive` が `safety` を含意する。
 
+CI(PR #107)での時間は、1 が 1 分、3 が 2 分、ステップは 8〜31 分で、`proposalStep` だけ
+1 時間 47 分。
+
 1 と 2 で、到達可能な全状態が `inductive` を満たす(何ステップ先でも)ことになり、3 で `safety`
 も満たす。有界検査(3 ステップ)が見られない、決定に 10 ステップ以上かかる攻撃も含む。
 
@@ -550,7 +553,8 @@ specs/check.sh
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる。bft の深さ 3 は約 30 分)、
 `replay` はトレースの再生だけ(`quint-verify.yml` が夜間に、`traces/` を持つ仕様を
 `QUINT_TRACES=1000 QUINT_TRACE_STEPS=80` で走らせ、失敗したら再生した実行を成果物に残す)、
-省略するとすべて。仕様ごとのディレクトリの
+`inductive` は bft の帰納的不変条件の検査(2 つ目の引数で 1 つを選べる。`quint-verify.yml` が
+1 つずつ別のジョブで走らせる)、省略すると `inductive` 以外のすべて。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
 インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで

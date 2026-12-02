@@ -93,7 +93,7 @@ jobs:
 
   # The inductive invariant of bft's n4f1v3, which shows `safety` in every
   # reachable state of it, at any depth: one check to a job, side by side,
-  # since each takes Apalache some half an hour (specs/bft/check.sh).
+  # since each takes Apalache 10 minutes to 2 hours (specs/bft/check.sh).
   inductive-checks:
     name: list the checks of the inductive invariant
     needs: quint-specs

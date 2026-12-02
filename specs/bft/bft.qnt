@@ -955,8 +955,8 @@ module n4f1c0 {
 ///    `inductive`, which `assumed` picks, keeps it;
 /// 3. `inductive` implies `safety`.
 ///
-/// Three views are what Apalache checks within a CI job: each kind of
-/// step takes it some half an hour. The lemmas hold for any committee
+/// Three views are what Apalache checks within CI jobs: each kind of
+/// step takes it 10 to 30 minutes, `proposalStep` nearly two hours. The lemmas hold for any committee
 /// that draws one schedule and changes in no block; with `Lagging` or
 /// `Changes`, the proposer and decision lemmas need more.
 module n4f1v3 {
