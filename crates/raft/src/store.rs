@@ -740,6 +740,53 @@ mod tests {
     }
 
     #[test]
+    fn a_recovering_replica_recalls_only_by_leading_or_matching_a_later_leader() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let store = open(root.path()).await;
+            // Node 2 never answers, so this replica never leads.
+            let voters: Vec<(NodeId, Peer)> = membership(&[1, 2], &[])
+                .nodes()
+                .map(|(id, peer)| (*id, peer.clone()))
+                .collect();
+            store.found_shard(shard.clone(), voters).await.unwrap();
+            let replica = store.replica(shard.id()).await.unwrap().unwrap();
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            drop(replica);
+            store.crash().await.unwrap();
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "it crashed");
+
+            // No leader for a whole wait: it campaigns, in vain.
+            let timeout = openraft::Config::default().election_timeout_max;
+            SimRuntime::sleep(Duration::from_millis(timeout * 5)).await;
+            let campaigned = back.status().term();
+            assert!(campaigned > 0, "it campaigns: {:?}", back.status());
+            // A later leader that holds none of its own term's entries
+            // here yet leads it: it follows, but does not recall.
+            let heartbeat = Request::AppendEntries(openraft::raft::AppendEntriesRequest {
+                vote: Vote::new_committed(campaigned + 5, NodeId::new(2)),
+                prev_log_id: None,
+                entries: Vec::new(),
+                leader_commit: None,
+            });
+            let followed = send(&restarted, shard.id(), heartbeat).await;
+            assert!(
+                matches!(followed, Response::AppendEntries(_)),
+                "{followed:?}"
+            );
+            SimRuntime::sleep(Duration::from_millis(timeout * 7)).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "{:?}", back.status());
+            assert_ne!(back.status().role(), oleaph_consensus::Role::Leader);
+            drop(back);
+            restarted.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
     fn a_log_stopped_cleanly_recalls_everything() {
         SimRuntime::with_seed(3).block_on(async {
             let root = tempfile::tempdir().unwrap();
