@@ -185,14 +185,13 @@ pub(crate) fn meta(reader: &mut Reader<'_>) -> Result<SnapshotMeta, DecodeError>
     })
 }
 
-/// Encodes a shard's state in its chunks.
+/// Encodes a shard's state in its chunks, as [`ShardState::chunks`] cuts
+/// it.
 ///
 /// # Errors
 ///
-/// When the state does not cut into chunks, as [`ShardState::chunks`], or
-/// a chunk is longer than `u32::MAX`.
-pub(crate) fn put_state(out: &mut (impl Write + ?Sized), state: &ShardState) -> io::Result<()> {
-    let chunks = state.chunks()?;
+/// When `out` fails or a chunk is longer than `u32::MAX`.
+pub(crate) fn put_state(out: &mut (impl Write + ?Sized), chunks: &[Vec<u8>]) -> io::Result<()> {
     let count = u32::try_from(chunks.len()).map_err(io::Error::other)?;
     out.write_all(&count.to_le_bytes())?;
     chunks.iter().try_for_each(|chunk| put_bytes(out, chunk))
