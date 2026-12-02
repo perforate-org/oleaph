@@ -713,6 +713,19 @@ mod tests {
                 matches!(&refused, Response::InstallSnapshot(answer) if answer.vote == leader),
                 "a lower vote is answered with the held one: {refused:?}"
             );
+            let stale = send(
+                &store,
+                shard,
+                Request::InstallSnapshot {
+                    vote: deposed,
+                    chunk: outgoing.chunk(0).unwrap(),
+                },
+            )
+            .await;
+            assert!(
+                matches!(&stale, Response::InstallSnapshot(answer) if answer.vote == leader),
+                "a chunk of a lower vote is answered with the held one: {stale:?}"
+            );
             store.shutdown().await.unwrap();
         });
     }

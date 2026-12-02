@@ -352,6 +352,17 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_whose_meta_differs_from_its_bytes_is_not_sent() {
+        let held = snapshot(10, 0, 5);
+        let relabelled = Snapshot {
+            meta: meta(9),
+            snapshot: held.snapshot.clone(),
+        };
+        assert!(Outgoing::of(&held).is_ok());
+        assert!(Outgoing::of(&relabelled).is_err());
+    }
+
+    #[test]
     fn a_replica_fetches_only_the_chunks_it_lacks() {
         let old = snapshot(8000, 0, 5);
         let new = snapshot(8000, 3, 9);
