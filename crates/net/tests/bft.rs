@@ -69,7 +69,7 @@ impl Directory for Itself {
             .with(here, vouchers(here))
             .with(SPLIT, vouchers(SPLIT));
         let split = Split::new("m", SPLIT, oleaph_shard::Epoch::ZERO);
-        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split))
+        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split, BTreeSet::new()))
     }
 }
 
