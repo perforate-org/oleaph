@@ -78,18 +78,21 @@ if runs inductive; then
   # The kinds of step, and the actions of the protocol each one takes. A
   # step of the protocol is one of these, so each action that
   # `correctStep` and `faultyStep` call must be one some kind calls.
-  # `proposalStep` takes a correct replica: one check for each, the
-  # replicas of n4f1v3 but its faulty ones.
+  # `proposalStep` takes a correct replica and a view: one check for each
+  # pair, the replicas of n4f1v3 but its faulty ones and its views.
   instance="$(sed -n '/^module n4f1v3 {/,/^  ).\*/p' "$spec")"
   members() { echo "$instance" | sed -n "s/^    $1 = Set(\(.*\)),\$/\1/p" | tr -d ' "' | tr ',' '\n' | sort; }
   correct="$(comm -23 <(members Replicas) <(members Faulty))"
-  if [ -z "$correct" ]; then
-    echo "found no correct replicas of n4f1v3" >&2
+  views="$(echo "$instance" | sed -n 's/^    MaxView = \([0-9]*\),$/\1/p')"
+  if [ -z "$correct" ] || [ -z "$views" ]; then
+    echo "found no correct replicas or no MaxView in n4f1v3" >&2
     exit 1
   fi
   kinds=()
   while IFS= read -r r; do
-    kinds+=("proposalStep(\"$r\")")
+    for v in $(seq 1 "$views"); do
+      kinds+=("proposalStep(\"$r\", $v)")
+    done
   done <<< "$correct"
   kinds+=(
     certificateStep timeoutStep collectStep skipStep tickStep crashStep handOffStep
@@ -130,9 +133,18 @@ if runs inductive; then
         ;;
     esac
   }
+  # The checks that take Apalache about ten minutes or less in CI, which
+  # a pull request runs; the rest run after the merge and each night
+  # (.github/workflows/quint-verify.yml).
+  quick=(init safety handOffStep faultyVoteStep faultyTimeoutStep faultyProposeStep relayStep)
   if [ "${2:-}" = list ]; then
-    # The checks, as a JSON array, for CI to run one to a job.
-    printf '%s\n' init safety "${kinds[@]}" | jq -R . | jq -sc .
+    # The checks, as a JSON array, for CI to run one to a job: all of
+    # them, or with `quick`, the quick ones.
+    if [ "${3:-}" = quick ]; then
+      printf '%s\n' "${quick[@]}"
+    else
+      printf '%s\n' init safety "${kinds[@]}"
+    fi | jq -R . | jq -sc .
   elif [ $# -gt 1 ]; then
     inductive "$2"
   else

@@ -3,9 +3,10 @@ name: quint model checking
 # Apalache's bounded model checking reads only the specs, and one of them
 # takes over half an hour at depth 3, so it runs when the specs change,
 # once a night, and on demand, as do Apalache's checks of bft's inductive
-# invariant. The rest of the Quint checks, trace validation against
-# the code among them, run in ci.yml on every change; each night, trace
-# validation runs again here with many more and longer runs.
+# invariant (a pull request runs only the quick ones). The rest of the
+# Quint checks, trace validation against the code among them, run in
+# ci.yml on every change; each night, trace validation runs again here
+# with many more and longer runs.
 on:
   pull_request:
     paths:
@@ -93,7 +94,10 @@ jobs:
 
   # The inductive invariant of bft's n4f1v3, which shows `safety` in every
   # reachable state of it, at any depth: one check to a job, side by side,
-  # since each takes Apalache 10 minutes to 2 hours (specs/bft/check.sh).
+  # since each takes Apalache 1 minute to an hour (specs/bft/check.sh). A
+  # pull request runs the quick ones, which take some ten minutes; a push
+  # to main, the nightly run and a run on demand run them all, so a step
+  # that breaks the invariant turns up within the hour after the merge.
   inductive-checks:
     name: list the checks of the inductive invariant
     needs: quint-specs
@@ -107,7 +111,9 @@ jobs:
         with:
           persist-credentials: false
       - id: list
-        run: echo "checks=$(specs/bft/check.sh inductive list)" >> "$GITHUB_OUTPUT"
+        run: echo "checks=$(specs/bft/check.sh inductive list "$WHICH")" >> "$GITHUB_OUTPUT"
+        env:
+          WHICH: ${{ github.event_name == 'pull_request' && 'quick' || 'all' }}
 
   inductive:
     name: quint inductive invariant (bft, ${{ matrix.check }})

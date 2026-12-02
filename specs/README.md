@@ -247,13 +247,17 @@ outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`
 2. `inductive` を満たす任意の状態から、どの種類のステップでも `inductive` が保たれる。
    任意の状態は `assumed` が作る: 各変数に型の範囲(`typed`)の任意の値を選び、`lemmas` が
    成り立つものだけを残す。ステップは 12 種類(`proposalStep`〜`relayStep`)に分けて 1 つずつ
-   検査する。いちばん重い `proposalStep` は受け取る正しいレプリカ(n1〜n3)ごとに分ける。
+   検査する。いちばん重い `proposalStep` は、受け取る正しいレプリカ(n1〜n3)と提案のブロックの
+   ビュー(1〜3)の組ごとに分ける。
    `check.sh` は、種類が呼ぶアクションが `correctStep`・`faultyStep` の呼ぶものと
    一致することを確かめる。
 3. `inductive` が `safety` を含意する。
 
-CI(PR #107)での時間は、1 が 1 分、3 が 2 分、ステップは 8〜31 分。`proposalStep` は
-まとめて検査すると 1 時間 47 分かかったので、レプリカごとの 3 ジョブに分けて並べて走らせる。
+CI(PR #107)での時間は、1 が 1 分、3 が 2 分、ステップは 6〜45 分。`proposalStep` は
+まとめると 1 時間 47 分、レプリカごとでも 49 分〜1 時間を超えたので、さらにビューでも分けた。
+プルリクエストでは 10 分ほどで終わる 7 つ(1、3 と `handOffStep`・`faultyVoteStep`・
+`faultyTimeoutStep`・`faultyProposeStep`・`relayStep`)だけを走らせ、残りは main への push、
+毎晩、手動実行で走らせる(有界検査の深さ 2 と 3 の分け方と同じ)。
 
 1 と 2 で、到達可能な全状態が `inductive` を満たす(何ステップ先でも)ことになり、3 で `safety`
 も満たす。有界検査(3 ステップ)が見られない、決定に 10 ステップ以上かかる攻撃も含む。
