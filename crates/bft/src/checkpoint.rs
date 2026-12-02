@@ -785,12 +785,12 @@ impl<'a> Framed<'a> {
     /// is `head`: measured from the start of the frame. `None` when it has
     /// no chunk of that index.
     pub(crate) fn locate(head: &[u8], index: u32) -> Option<Range<u64>> {
-        let (count, lengths, _) = Self::split(head).ok()?;
+        let (_, lengths, _) = Self::split(head).ok()?;
         let width = u64::try_from(lengths.len()).ok()?.checked_add(4)?;
         let span = Self::spans(lengths)
             .nth(usize::try_from(index).ok()?)?
             .ok()?;
-        (index < count).then(|| span.start.saturating_add(width)..span.end.saturating_add(width))
+        Some(span.start.saturating_add(width)..span.end.saturating_add(width))
     }
 
     /// How many bytes the count and lengths of a frame of `count` chunks
