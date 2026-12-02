@@ -181,6 +181,16 @@ impl LogStore {
         self.log.lock().wal.syncs()
     }
 
+    /// The vote the log holds.
+    pub(crate) fn vote(&self) -> Option<Vote> {
+        self.log.lock().vote
+    }
+
+    /// The last entry the log holds, or the last it purged.
+    pub(crate) fn last(&self) -> Option<LogId> {
+        self.log.lock().state().1
+    }
+
     /// A handle that syncs this log while the log is open, for a timer.
     #[must_use]
     pub fn flusher(&self) -> Flusher {

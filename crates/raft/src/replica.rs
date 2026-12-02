@@ -1,10 +1,13 @@
 //! A replica: one Raft node with its log store and state machine.
 
+mod amnesia;
+pub(crate) mod log_store;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::ops::Bound;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 use oleaph_metrics::{Exposition, Histogram, Histograms, Label, Values};
@@ -20,13 +23,15 @@ use openraft::{Raft, RaftNetworkFactory, ReadPolicy, ServerState};
 use crate::config::{Config, MembershipEdit};
 use crate::error::{Error, Result};
 use crate::layout::Home;
-use crate::log_store::LogStore;
 use crate::network::chunk::{Assembly, Received, SnapshotChunk, SnapshotManifest};
 use crate::network::rpc::{Refusal, Request, Response};
 use crate::proposal::Proposal;
 use crate::snapshot::SnapshotBytes;
 use crate::state_machine::StateMachine;
 use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vote};
+
+use self::amnesia::{Amnesia, Ballot};
+use self::log_store::LogStore;
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 
 /// Who a replica is: its id in the cluster and the secret its keys come
@@ -82,6 +87,9 @@ pub struct Replica<C: Config> {
     /// The log, which openraft holds too: for its syncs, its flush and
     /// what it recalls.
     log: LogStore,
+    /// Whether it may have forgotten entries it acknowledged, and so
+    /// withholds its vote.
+    amnesia: Amnesia,
     /// How long each proposal took from this replica, as the leader, to
     /// being committed and applied. Proposals that failed are not counted.
     commits: Histogram,
@@ -165,16 +173,22 @@ impl<C: Config> Replica<C> {
             member.secret.signing_key(KeyPurpose::WalSigning),
         )?;
         let state = StateMachine::open(home, shard)?;
+        // A forgetful replica waits this many longest election timeouts
+        // for a leader before it takes part in elections again.
+        let wait = Duration::from_millis(config.election_timeout_max.saturating_mul(3));
+        let config = Amnesia::config(log.recall(), config);
         let raft = Raft::new(member.id, config, network, log.clone(), state.clone())
             .await
             .map_err(stopped)?;
         flush_every_so_often::<C>(&log);
+        let amnesia = Amnesia::open(member.id, &log, &raft, wait);
         Ok(Self {
             id: member.id,
             shard,
             raft,
             state,
             log,
+            amnesia,
             commits: Histogram::default(),
             incoming: parking_lot::Mutex::default(),
         })
@@ -463,17 +477,38 @@ impl<C: Config> Replica<C> {
     /// Handles `request` from another replica of the shard.
     pub(crate) async fn handle(&self, request: Request<C>) -> Response<C> {
         let response = match request {
-            Request::AppendEntries(request) => self
-                .raft
-                .append_entries(request)
-                .await
-                .map(Response::AppendEntries),
-            Request::Vote(request) => self.raft.vote(request).await.map(Response::Vote),
-            Request::PreVote(request) => self.raft.pre_vote(request).await.map(Response::PreVote),
+            Request::AppendEntries(request) => {
+                let leader = request.vote;
+                let appended = self.raft.append_entries(request).await;
+                if let Ok(Ok(Some(matched))) = &appended
+                    && self
+                        .amnesia
+                        .heard(&self.log, &self.raft, leader, *matched)
+                        .is_err()
+                {
+                    return Response::Refused(Refusal::Stopped);
+                }
+                appended.map(Response::AppendEntries)
+            }
+            Request::Vote(request) => match self.amnesia.ballot() {
+                Ballot::Cast => self.raft.vote(request).await.map(Response::Vote),
+                Ballot::Withheld => return Response::Vote(self.withheld()),
+            },
+            Request::PreVote(request) => match self.amnesia.ballot() {
+                Ballot::Cast => self.raft.pre_vote(request).await.map(Response::PreVote),
+                Ballot::Withheld => return Response::PreVote(self.withheld()),
+            },
             Request::InstallSnapshot { vote, chunk } => return self.receive(vote, chunk).await,
             Request::Manifest { vote, manifest } => return self.manifest(vote, manifest).await,
         };
         response.unwrap_or(Response::Refused(Refusal::Stopped))
+    }
+
+    /// The answer to a candidate while this replica withholds its vote:
+    /// not granted, with the vote and the log it holds.
+    fn withheld(&self) -> openraft::raft::VoteResponse<C> {
+        let vote = self.raft.metrics().borrow_watched().vote;
+        openraft::raft::VoteResponse::new(vote, self.log.last(), false)
     }
 
     /// Starts taking the snapshot `manifest` names, from the leader of
