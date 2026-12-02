@@ -1,6 +1,8 @@
 //! What checking a shard's size costs: the walk over every key that
 //! [`KvState::footprint`] and [`KvState::middle`] make, by key count. The
-//! leader of a shard makes it on every check, holding the state.
+//! leader of a shard makes it on every check, holding the state. Beside
+//! it, what encoding the state whole costs against cutting it into
+//! [`oleaph_storage::Cut`] chunks and encoding those.
 #![expect(
     clippy::unwrap_used,
     reason = "benchmark setup: a failure should panic"
@@ -10,7 +12,7 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_crypto as _;
-use oleaph_storage::{Command, KvState, Version, WriteBatch};
+use oleaph_storage::{Command, Cut, KvState, Version, WriteBatch};
 use proptest as _;
 use tempfile as _;
 
@@ -28,6 +30,18 @@ fn state(keys: u64) -> KvState {
     state
 }
 
+/// The bytes of every chunk of `held`, each encoded on its own.
+fn chunked(held: &KvState) -> usize {
+    let mut out = Vec::new();
+    held.chunks(Cut::DEFAULT)
+        .map(|chunk| {
+            out.clear();
+            chunk.encode(&mut out).unwrap();
+            out.len()
+        })
+        .sum()
+}
+
 fn walks(c: &mut Criterion) {
     let mut group = c.benchmark_group("size_check");
     for keys in [10_000_u64, 100_000, 1_000_000] {
@@ -40,6 +54,18 @@ fn walks(c: &mut Criterion) {
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("middle", keys), &held, |bench, held| {
                 bench.iter(|| black_box(held.middle().unwrap().len()));
+            });
+        let _: &mut _ =
+            group.bench_with_input(BenchmarkId::new("encode", keys), &held, |bench, held| {
+                bench.iter(|| {
+                    let mut out = Vec::new();
+                    held.encode(&mut out).unwrap();
+                    black_box(out.len())
+                });
+            });
+        let _: &mut _ =
+            group.bench_with_input(BenchmarkId::new("chunks", keys), &held, |bench, held| {
+                bench.iter(|| black_box(chunked(held)));
             });
     }
     group.finish();
