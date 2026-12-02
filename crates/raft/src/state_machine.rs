@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt as _};
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState, Split};
+use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState, Split, Uncut};
 use oleaph_storage::{KvState, Outcome, Version};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
@@ -21,9 +21,10 @@ use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
 /// The state machine of one replica. Clones share the same state.
 ///
 /// The state and its stored snapshot have a lock each. Taking a snapshot
-/// holds the state only while it encodes it, and writes and syncs the file
-/// under the snapshot's lock, so entries go on applying meanwhile. Where
-/// both are held, the snapshot's is taken first.
+/// holds the state's version and cuts it a chunk at a time, taking the
+/// state's lock for each chunk alone, then writes and syncs the file under
+/// the snapshot's lock, so entries go on applying meanwhile. Where both
+/// are held, the snapshot's is taken first.
 #[derive(Debug, Clone)]
 pub struct StateMachine {
     machine: Arc<Mutex<Machine>>,
@@ -132,6 +133,31 @@ impl StateMachine {
     pub(crate) fn is_initialized(&self) -> bool {
         self.stored.lock().current.is_some() || self.machine.lock().applied.is_some()
     }
+
+    /// The state as of the last applied entry, encoded. It is held and cut
+    /// a chunk at a time, each under the state's lock alone, so entries
+    /// apply between chunks; when the shard splits or a snapshot is
+    /// installed meanwhile, it is held and cut again.
+    fn cut(&self) -> io::Result<(SnapshotMeta, SnapshotBytes)> {
+        'held: loop {
+            let (meta, mut cursor) = {
+                let mut machine = self.machine.lock();
+                (machine.meta(), machine.state.hold()?)
+            };
+            let mut chunks = Vec::new();
+            loop {
+                let next = cursor.next_chunk(&mut self.machine.lock().state);
+                match next {
+                    Ok(Some(chunk)) => chunks.push(chunk),
+                    Ok(None) => break,
+                    Err(Uncut::Moved) => continue 'held,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let bytes = SnapshotBytes::of_chunks(&meta, &chunks)?;
+            return Ok((meta, bytes));
+        }
+    }
 }
 
 impl Machine {
@@ -182,14 +208,13 @@ impl Machine {
         Ok(Applied::Split(halves))
     }
 
-    /// The state as of the last applied entry, encoded.
-    fn snapshot(&self) -> Result<(SnapshotMeta, SnapshotBytes)> {
-        let meta = SnapshotMeta {
+    /// What a snapshot of the state as of the last applied entry says of
+    /// it.
+    fn meta(&self) -> SnapshotMeta {
+        SnapshotMeta {
             last_log_id: self.applied,
             last_membership: self.membership.clone(),
-        };
-        let bytes = SnapshotBytes::encode(&meta, &self.state)?;
-        Ok((meta, bytes))
+        }
     }
 
     /// Takes `state` as of `meta` in place of the applied one.
@@ -212,8 +237,7 @@ impl<C: Config> RaftSnapshotBuilder<C> for StateMachine {
     type SnapshotData = SnapshotBytes;
 
     async fn build_snapshot(&mut self) -> io::Result<Snapshot> {
-        let encoded = self.machine.lock().snapshot();
-        let (meta, snapshot) = encoded.map_err(Error::into_io)?;
+        let (meta, snapshot) = self.cut()?;
         self.stored
             .lock()
             .keep(&meta, &snapshot)

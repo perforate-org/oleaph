@@ -3,7 +3,7 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Cut, KvState, Noted, Outcome, Version};
+use oleaph_storage::{Command, Cut, Held, KvState, Noted, Outcome, Uncut, Version};
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -137,16 +137,39 @@ impl ShardState {
     ///
     /// When a key, a value or a lock is too long for its prefix.
     pub fn chunks(&self) -> io::Result<Vec<Vec<u8>>> {
-        let mut head = Vec::new();
-        self.shard.encode(&mut head)?;
-        self.kv.encode_head(&mut head)?;
-        let mut chunks = vec![head];
+        let mut chunks = vec![self.head()?];
         for chunk in self.kv.chunks(Cut::DEFAULT) {
             let mut bytes = Vec::new();
             chunk.encode(&mut bytes)?;
             chunks.push(bytes);
         }
         Ok(chunks)
+    }
+
+    /// Holds the state as it is now, to be cut a chunk at a time by
+    /// [`Cursor::next_chunk`] while entries go on applying: the same chunks
+    /// [`ShardState::chunks`] cuts now. The state keeps what a read of
+    /// this version sees until the last chunk is cut, the shard splits or
+    /// the state is held again.
+    ///
+    /// # Errors
+    ///
+    /// When a lock is too long for its prefix.
+    pub fn hold(&mut self) -> io::Result<Cursor> {
+        let head = self.head()?;
+        Ok(Cursor {
+            shard: self.shard.clone(),
+            head: Some(head),
+            held: self.kv.hold(),
+        })
+    }
+
+    /// The head chunk: `shard | kv head`.
+    fn head(&self) -> io::Result<Vec<u8>> {
+        let mut head = Vec::new();
+        self.shard.encode(&mut head)?;
+        self.kv.encode_head(&mut head)?;
+        Ok(head)
     }
 
     /// Puts a state back together from its chunks in order, as
@@ -170,6 +193,35 @@ impl ShardState {
     }
 }
 
+/// Where cutting a held state a chunk at a time goes on: see
+/// [`ShardState::hold`].
+#[derive(Debug)]
+pub struct Cursor {
+    shard: Shard,
+    /// The head, encoded when the state was held, until it is cut.
+    head: Option<Vec<u8>>,
+    held: Held,
+}
+
+impl Cursor {
+    /// The next chunk of the held state, or `None` past the last.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncut::Moved`] when the shard split, or its state was replaced or
+    /// held again, since: hold it again. [`Uncut::Io`] when a key or value
+    /// is too long for its prefix.
+    pub fn next_chunk(&mut self, state: &mut ShardState) -> Result<Option<Vec<u8>>, Uncut> {
+        if state.shard != self.shard {
+            return Err(Uncut::Moved);
+        }
+        if let Some(head) = self.head.take() {
+            return Ok(Some(head));
+        }
+        self.held.next_chunk(&mut state.kv, Cut::DEFAULT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
@@ -178,7 +230,7 @@ mod tests {
         Span, TxnId, Version, WriteBatch,
     };
 
-    use super::{Applied, ShardState, Unsplit};
+    use super::{Applied, Cursor, ShardState, Uncut, Unsplit};
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
 
@@ -190,6 +242,78 @@ mod tests {
     fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
         let chunks = state.chunks().map_err(|_| DecodeError::Truncated)?;
         ShardState::assemble(chunks.iter().map(Vec::as_slice))
+    }
+
+    /// The chunks of the state `cursor` holds, cut one at a time.
+    fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>, Uncut> {
+        let mut chunks = Vec::new();
+        while let Some(chunk) = cursor.next_chunk(state)? {
+            chunks.push(chunk);
+        }
+        Ok(chunks)
+    }
+
+    #[test]
+    fn a_held_state_cuts_as_it_was_while_entries_apply() {
+        let mut state = ShardState::default();
+        for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
+            let _applied = state.apply(Version::new(version), put(key));
+        }
+        let then = state.clone();
+        let mut cursor = state.hold().unwrap();
+        let mut chunks = then.chunks().unwrap().into_iter();
+        assert_eq!(
+            cursor.next_chunk(&mut state).unwrap(),
+            chunks.next(),
+            "the head as it was"
+        );
+        for (version, key) in (4..).zip(["apple", "date"]) {
+            let _applied = state.apply(Version::new(version), put(key));
+        }
+        assert_eq!(
+            cut_held(&mut state, &mut cursor).unwrap(),
+            chunks.collect::<Vec<_>>(),
+            "the keys as they were"
+        );
+        assert_eq!(cursor.next_chunk(&mut state).unwrap(), None, "done");
+    }
+
+    #[test]
+    fn a_state_held_again_moves_the_first_hold_on() {
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), put("apple"));
+        let mut first = state.hold().unwrap();
+        assert!(first.next_chunk(&mut state).unwrap().is_some(), "its head");
+        let _later = state.apply(Version::new(2), put("banana"));
+        let mut second = state.hold().unwrap();
+        assert!(
+            matches!(first.next_chunk(&mut state), Err(Uncut::Moved)),
+            "the first"
+        );
+        assert_eq!(
+            cut_held(&mut state, &mut second).unwrap(),
+            state.chunks().unwrap(),
+            "the second cuts"
+        );
+    }
+
+    #[test]
+    fn a_split_or_a_new_state_moves_a_held_state_on() {
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), put("apple"));
+        let mut cursor = state.hold().unwrap();
+        assert!(cursor.next_chunk(&mut state).unwrap().is_some(), "its head");
+        let mut replaced = ShardState::default();
+        assert!(
+            matches!(cursor.next_chunk(&mut replaced), Err(Uncut::Moved)),
+            "replaced"
+        );
+        let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
+        let (_halves, _right) = state.split(&split).unwrap();
+        assert!(
+            matches!(cursor.next_chunk(&mut state), Err(Uncut::Moved)),
+            "split"
+        );
     }
 
     /// The key `change` noted.

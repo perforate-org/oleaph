@@ -18,12 +18,13 @@
 //! Records are written as [`KvState::encode`] writes them, so the chunks
 //! together take about the state's [`Footprint`].
 
+use std::borrow::Cow;
 use std::collections::btree_map;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::{Bound, RangeInclusive};
 
-use super::{Footprint, KvState, Versions, put_record};
+use super::{Footprint, Histories, Version, Versions, put_record};
 
 /// Where a state's chunks end: about every `target` bytes of records, and
 /// at the latest once a chunk holds `most`.
@@ -103,11 +104,13 @@ impl Default for Cut {
     }
 }
 
-/// One chunk of a state: its keys from the first to the last, both kept.
+/// One chunk of a state: its keys from the first to the last, both kept,
+/// as they were at a version.
 #[derive(Debug, Clone)]
 pub struct Chunk<'a> {
-    state: &'a KvState,
+    histories: &'a Histories,
     keys: RangeInclusive<&'a [u8]>,
+    at: Version,
     count: u64,
 }
 
@@ -125,7 +128,7 @@ impl<'a> Chunk<'a> {
     }
 
     /// Writes the chunk as `keys u64 | (key | versions)*`, each record as
-    /// [`KvState::encode`] writes it.
+    /// [`super::KvState::encode`] writes it.
     ///
     /// # Errors
     ///
@@ -134,8 +137,10 @@ impl<'a> Chunk<'a> {
         out.write_all(&self.count.to_le_bytes())?;
         let (first, last) = (*self.keys.start(), *self.keys.end());
         let keys = (Bound::Included(first), Bound::Included(last));
-        for (key, history) in self.state.keys.range::<[u8], _>(keys) {
-            put_record(out, key, history)?;
+        for (key, history) in self.histories.range::<[u8], _>(keys) {
+            if let Some(history) = history.as_of(self.at) {
+                put_record(out, key, &history)?;
+            }
         }
         Ok(())
     }
@@ -144,19 +149,40 @@ impl<'a> Chunk<'a> {
 /// The chunks of a state, in key order.
 #[derive(Debug)]
 pub struct Chunks<'a> {
-    state: &'a KvState,
-    keys: btree_map::Iter<'a, Vec<u8>, Versions>,
+    histories: &'a Histories,
+    keys: btree_map::Range<'a, Vec<u8>, Versions>,
+    at: Version,
     cut: Cut,
 }
 
 impl<'a> Chunks<'a> {
-    /// The chunks of `state` cut by `cut`.
-    pub(super) fn new(state: &'a KvState, cut: Cut) -> Self {
+    /// The chunks of the keys of `histories` after `after` cut by `cut`, as
+    /// they were at `at`.
+    pub(super) fn new(
+        histories: &'a Histories,
+        cut: Cut,
+        at: Version,
+        after: Bound<&'a [u8]>,
+    ) -> Self {
+        let after = match after {
+            Bound::Included(key) | Bound::Excluded(key) => Bound::Excluded(key),
+            Bound::Unbounded => Bound::Unbounded,
+        };
         Self {
-            state,
-            keys: state.keys.iter(),
+            histories,
+            keys: histories.range::<[u8], _>((after, Bound::Unbounded)),
+            at,
             cut,
         }
+    }
+
+    /// The next key with a version at or before the chunks' version, and
+    /// its versions then.
+    fn next_record(&mut self) -> Option<(&'a [u8], Cow<'a, Versions>)> {
+        let at = self.at;
+        self.keys
+            .by_ref()
+            .find_map(|(key, history)| Some((key.as_slice(), history.as_of(at)?)))
     }
 }
 
@@ -164,22 +190,24 @@ impl<'a> Iterator for Chunks<'a> {
     type Item = Chunk<'a>;
 
     fn next(&mut self) -> Option<Chunk<'a>> {
-        let (first, _) = self.keys.clone().next()?;
-        let mut held = 0_u64;
-        let mut count = 0_u64;
-        let mut last = first.as_slice();
-        for (key, history) in self.keys.by_ref() {
-            let record = Footprint::of(key, history);
+        let (first, history) = self.next_record()?;
+        let mut record = Footprint::of(first, &history);
+        let mut held = record.bytes();
+        let mut count = 1_u64;
+        let mut last = first;
+        while !self.cut.ends_after(last, record, held) {
+            let Some((key, versions)) = self.next_record() else {
+                break;
+            };
+            record = Footprint::of(key, &versions);
             held = held.saturating_add(record.bytes());
             count = count.saturating_add(1);
             last = key;
-            if self.cut.ends_after(key, record, held) {
-                break;
-            }
         }
         Some(Chunk {
-            state: self.state,
-            keys: first.as_slice()..=last,
+            histories: self.histories,
+            keys: first..=last,
+            at: self.at,
             count,
         })
     }
@@ -189,20 +217,21 @@ impl<'a> Iterator for Chunks<'a> {
 mod tests {
     use std::collections::BTreeSet;
     use std::num::NonZeroU64;
+    use std::ops::Bound;
 
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Chunk, Cut, draw};
+    use super::{Chunk, Chunks, Cut, draw};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::batch::WriteBatch;
     use crate::command::Command;
     use crate::draft::Draft;
     use crate::outcome::Outcome;
     use crate::span::NamespaceId;
-    use crate::state::KvState;
+    use crate::state::{KvState, Uncut};
     use crate::two_phase::Prepare;
-    use crate::version::Version;
+    use crate::version::{Retention, Version};
 
     fn cut(target: u64, most: u64) -> Cut {
         Cut::new(
@@ -372,6 +401,101 @@ mod tests {
         );
     }
 
+    /// The chunks of `state` at `at`, cut one at a time, each resumed after
+    /// the last key of the one before.
+    fn resumed(state: &KvState, cut: Cut, at: Version) -> Vec<Vec<u8>> {
+        let mut chunks = Vec::new();
+        let mut after = Vec::new();
+        loop {
+            let bound = if chunks.is_empty() {
+                Bound::Unbounded
+            } else {
+                Bound::Excluded(after.as_slice())
+            };
+            let Some(chunk) = Chunks::new(&state.keys, cut, at, bound).next() else {
+                return chunks;
+            };
+            chunks.push(encoded(&chunk));
+            after = chunk.last().to_vec();
+        }
+    }
+
+    /// What `state` reads at each version from `from` to `to`.
+    fn reads(state: &KvState, from: Version, to: Version) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
+        (from.get()..=to.get())
+            .map(|at| {
+                let view = state.view(Version::new(at)).unwrap();
+                view.range(Bound::Unbounded, Bound::Unbounded)
+                    .map(|(key, value)| (key.to_vec(), value.to_vec()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_held_version_is_not_part_of_the_state() {
+        let mut state = state(&BTreeSet::from([vec![1]]), &[]);
+        let unheld = state.clone();
+        let _held = state.hold();
+        assert_eq!(state.held, Some(Version::new(1)), "held");
+        assert_eq!(state, unheld, "equal all the same");
+    }
+
+    #[test]
+    fn states_differ_by_each_thing_they_hold() {
+        let one = state(&BTreeSet::from([vec![1]]), &[]);
+        let other = state(&BTreeSet::from([vec![2]]), &[]);
+        assert_ne!(one, other, "keys");
+        let mut later = one.clone();
+        let _empty = later.apply(Version::new(2), Command::Kv(WriteBatch::new()));
+        assert_eq!(later.version(), Version::new(2), "an empty batch moves on");
+        assert_ne!(one, later, "version");
+        let kept = |versions| KvState::new(Retention::new(NonZeroU64::new(versions).unwrap()));
+        assert_ne!(kept(1), kept(2), "retention");
+        let mut locked = one;
+        let mut draft = Draft::new(locked.version());
+        draft.put([3], [3]);
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, [3]),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let _prepared = locked.apply(Version::new(2), Command::Prepare(prepare.unwrap()));
+        assert_eq!(locked.keys, later.keys, "the same keys");
+        assert_ne!(locked, later, "locks");
+    }
+
+    #[test]
+    fn a_held_version_is_let_go_once_cut_or_split() {
+        let keys: BTreeSet<Vec<u8>> = (0_u8..4).map(|key| vec![key]).collect();
+        let mut state = state(&keys, &[]);
+        let mut held = state.hold();
+        let mut chunks = Vec::new();
+        while let Some(chunk) = held.next_chunk(&mut state, cut(1, u64::MAX)).unwrap() {
+            chunks.push(chunk);
+        }
+        assert_eq!(chunks.len(), 4, "a chunk a key");
+        assert_eq!(state.held, None, "let go once cut");
+        assert!(
+            held.next_chunk(&mut state, Cut::DEFAULT).unwrap().is_none(),
+            "done"
+        );
+        let mut split = state.hold();
+        let _right = state.split_off(&[2]);
+        let _later = state.apply(
+            Version::new(2),
+            Command::Kv(WriteBatch::new().put([0], [1])),
+        );
+        assert!(
+            matches!(
+                split.next_chunk(&mut state, Cut::DEFAULT),
+                Err(Uncut::Moved)
+            ),
+            "let go once split"
+        );
+    }
+
     fn key_sets() -> impl Strategy<Value = BTreeSet<Vec<u8>>> {
         proptest::collection::btree_set(proptest::collection::vec(any::<u8>(), 1..4), 0..60)
     }
@@ -415,6 +539,57 @@ mod tests {
             let old: BTreeSet<_> = old.into_iter().collect();
             let fresh = new.iter().filter(|chunk| !old.contains(*chunk)).count();
             prop_assert!(fresh <= 2, "{} chunks changed", fresh);
+        }
+
+        /// A held version cuts, a chunk at a time while writes go on, into
+        /// chunks that read at every version the held one could as the
+        /// state did then, and as a cut without writes, resumed or not.
+        #[test]
+        fn a_held_version_cuts_as_it_was(
+            keys in key_sets(),
+            writes in proptest::collection::vec(
+                (proptest::collection::vec(any::<u8>(), 1..4), any::<bool>()),
+                0..40,
+            ),
+            target in 1..200_u64,
+            kept in 1..6_u64,
+        ) {
+            let retention = Retention::new(NonZeroU64::new(kept).unwrap());
+            let mut state = KvState::new(retention);
+            let first = keys.iter().fold(WriteBatch::new(), |batch, key| {
+                batch.put(key.clone(), [7; 3])
+            });
+            let _first = state.apply(Version::new(1), Command::Kv(first));
+            let (early, late) = writes.split_at(writes.len().div_ceil(2));
+            let write = |held: &mut KvState, version: u64, (key, put): &(Vec<u8>, bool)| {
+                let batch = if *put {
+                    WriteBatch::new().put(key.clone(), [9; 5])
+                } else {
+                    WriteBatch::new().delete(key.clone())
+                };
+                let _written = held.apply(Version::new(version), Command::Kv(batch));
+            };
+            for (version, written) in (2..).zip(early) {
+                write(&mut state, version, written);
+            }
+            let then = state.clone();
+            let mut held = state.hold();
+            let at = then.version();
+            let by = cut(target, u64::MAX);
+            let whole: Vec<_> = then.chunks(by).map(|chunk| encoded(&chunk)).collect();
+            prop_assert_eq!(&resumed(&then, by, at), &whole, "resumed without writes");
+            for (version, written) in (at.get().saturating_add(1)..).zip(late) {
+                write(&mut state, version, written);
+            }
+            let mut head = Vec::new();
+            then.encode_head(&mut head).unwrap();
+            let mut cut_held = Vec::new();
+            while let Some(chunk) = held.next_chunk(&mut state, by).unwrap() {
+                cut_held.push(chunk);
+            }
+            let back = assembled(&head, &cut_held).unwrap();
+            let horizon = then.horizon();
+            prop_assert_eq!(reads(&back, horizon, at), reads(&then, horizon, at), "reads");
         }
 
         #[test]

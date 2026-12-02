@@ -1,6 +1,7 @@
 //! The in-memory state: every key with the versions of its value that are
 //! still readable.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
@@ -58,13 +59,32 @@ pub enum Noted<'key> {
 ///
 /// Reads look at one version through a [`View`]: [`KvState::latest`] for
 /// the newest, [`KvState::view`] for an older one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct KvState {
-    keys: BTreeMap<Vec<u8>, Versions>,
+    keys: Histories,
     version: Version,
     retention: Retention,
     locks: Locks,
+    /// The version a reader holds readable past the retention, if one
+    /// does: see [`KvState::hold`]. It is not part of the state, and is
+    /// not encoded.
+    held: Option<Version>,
 }
+
+/// Each key's versions, in key order.
+type Histories = BTreeMap<Vec<u8>, Versions>;
+
+/// States are equal by what they hold; a held version is not part of it.
+impl PartialEq for KvState {
+    fn eq(&self, other: &Self) -> bool {
+        self.keys == other.keys
+            && self.version == other.version
+            && self.retention == other.retention
+            && self.locks == other.locks
+    }
+}
+
+impl Eq for KvState {}
 
 impl Default for KvState {
     fn default() -> Self {
@@ -81,6 +101,7 @@ impl KvState {
             version: Version::ZERO,
             retention,
             locks: Locks::EMPTY,
+            held: None,
         }
     }
 
@@ -213,7 +234,7 @@ impl KvState {
     ) -> Outcome {
         let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
-        let horizon = self.horizon();
+        let horizon = self.forgetting();
         for op in writes.into_ops() {
             let (key, value) = match op {
                 KvOp::Put { key, value } => (key, Some(value)),
@@ -237,12 +258,35 @@ impl KvState {
     /// for its keys.
     #[must_use]
     pub fn split_off(&mut self, at: &[u8]) -> Self {
+        // The held version's keys are no longer all here.
+        self.held = None;
         Self {
             keys: self.keys.split_off(at),
             version: self.version,
             retention: self.retention,
             locks: self.locks.split_off(at),
+            held: None,
         }
+    }
+
+    /// Holds the current version readable, with every key's versions as
+    /// they are, to be cut a chunk at a time by [`Held::next_chunk`] while
+    /// writes go on: they forget nothing a read at the held version sees
+    /// until the last chunk is cut, the state splits or it is held again.
+    pub const fn hold(&mut self) -> Held {
+        self.held = Some(self.version);
+        Held {
+            at: self.version,
+            after: Some(Bound::Unbounded),
+        }
+    }
+
+    /// The horizon writes forget behind: the retention's, or the held
+    /// version's when that is older.
+    fn forgetting(&self) -> Version {
+        let horizon = self.horizon();
+        self.held
+            .map_or(horizon, |held| horizon.min(self.retention.horizon(held)))
     }
 
     /// Whether a transaction across shards is prepared here and not decided
@@ -550,7 +594,7 @@ impl KvState {
     /// without keys has none.
     #[must_use]
     pub fn chunks(&self, cut: Cut) -> Chunks<'_> {
-        Chunks::new(self, cut)
+        Chunks::new(&self.keys, cut, self.version, Bound::Unbounded)
     }
 
     /// Writes all of the state but its keys: `retention u64 | version u64
@@ -636,6 +680,71 @@ fn read_record(
 ) -> Result<(Vec<u8>, Versions), DecodeError> {
     let key = reader.bytes()?.to_vec();
     Ok((key, Versions::decode(reader, newest)?))
+}
+
+/// A version of a [`KvState`] held to be cut a chunk at a time: see
+/// [`KvState::hold`].
+#[derive(Debug)]
+pub struct Held {
+    at: Version,
+    /// The keys the next chunk starts after; `None` once every chunk is
+    /// cut.
+    after: Option<Bound<Vec<u8>>>,
+}
+
+impl Held {
+    /// The next chunk of the held version, cut by `cut` and encoded as
+    /// [`Chunk::encode`] writes it, or `None` past the last, when the
+    /// state lets the version go. Resuming after the last chunk's keys
+    /// cuts as [`KvState::chunks`] would have at the held version.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncut::Moved`] when `state` no longer holds the version: it split,
+    /// was held again or is another state. [`Uncut::Io`] when a key or
+    /// value is too long for its prefix.
+    pub fn next_chunk(&mut self, state: &mut KvState, cut: Cut) -> Result<Option<Vec<u8>>, Uncut> {
+        let Some(after) = &self.after else {
+            return Ok(None);
+        };
+        if state.version != self.at && state.held != Some(self.at) {
+            return Err(Uncut::Moved);
+        }
+        let after = after.as_ref().map(Vec::as_slice);
+        let Some(chunk) = Chunks::new(&state.keys, cut, self.at, after).next() else {
+            self.after = None;
+            if state.held == Some(self.at) {
+                state.held = None;
+            }
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        chunk.encode(&mut bytes)?;
+        self.after = Some(Bound::Excluded(chunk.last().to_vec()));
+        Ok(Some(bytes))
+    }
+}
+
+/// Why a held version was not cut into chunks.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Uncut {
+    /// The state no longer holds the version: it split, was held again or
+    /// was replaced since.
+    #[error("the state moved on since it was held")]
+    Moved,
+    /// A key, value or lock is too long for its prefix.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+impl From<Uncut> for io::Error {
+    fn from(uncut: Uncut) -> Self {
+        match uncut {
+            Uncut::Io(error) => error,
+            other @ Uncut::Moved => Self::other(other),
+        }
+    }
 }
 
 /// The state as it was at one version.
@@ -801,6 +910,20 @@ impl Versions {
             Some(last) => last.0,
             None => Version::new(0),
         }
+    }
+
+    /// The versions as they were at `at`: those written at or before it,
+    /// borrowed when that is all of them. `None` when all were written
+    /// later.
+    #[verifier::external]
+    #[must_use]
+    pub fn as_of(&self, at: Version) -> Option<Cow<'_, Self>> {
+        if self.newest() <= at {
+            return Some(Cow::Borrowed(self));
+        }
+        let written = self.0.iter().take_while(|(version, _)| *version <= at);
+        let kept: Vec<_> = written.cloned().collect();
+        (!kept.is_empty()).then_some(Cow::Owned(Self(kept)))
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a

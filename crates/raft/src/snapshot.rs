@@ -62,11 +62,17 @@ impl SnapshotBytes {
 
     /// Encodes `state` with `meta`.
     pub(crate) fn encode(meta: &SnapshotMeta, state: &ShardState) -> io::Result<Self> {
+        Self::of_chunks(meta, &state.chunks()?)
+    }
+
+    /// Encodes the state in `chunks`, as [`ShardState::chunks`] cuts it,
+    /// with `meta`.
+    pub(crate) fn of_chunks(meta: &SnapshotMeta, chunks: &[Vec<u8>]) -> io::Result<Self> {
         let mut head = Vec::new();
         put_meta(&mut head, meta);
         let framed = FORMAT.write(Vec::new(), |out| {
             out.write_all(&head)?;
-            put_state(out, state)
+            put_state(out, chunks)
         })?;
         Ok(Self::from_vec(framed))
     }
