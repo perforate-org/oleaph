@@ -31,7 +31,6 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
-use oleaph_storage::Cut;
 
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
@@ -821,19 +820,15 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// The manifest of `state` alone: its head, then its keys cut by
-    /// [`Cut::DEFAULT`].
+    /// The manifest of `state` alone, in its chunks as
+    /// [`ShardState::chunks`] cuts them.
     ///
     /// # Errors
     ///
     /// When a key or value is too long for its length prefix, which a
     /// state that took it in never holds.
     pub fn of(state: &ShardState) -> io::Result<Self> {
-        let mut head = Vec::new();
-        state.encode_head(&mut head)?;
-        let mut chunks = vec![head];
-        cut(state, &mut chunks)?;
-        Ok(Self::over(chunks.iter().map(Vec::as_slice)))
+        Ok(Self::over(state.chunks()?.iter().map(Vec::as_slice)))
     }
 
     /// The manifest of `chunks`, in order.
@@ -897,17 +892,6 @@ impl Manifest {
         }
         StateRoot::new(*hasher.finalize().as_bytes())
     }
-}
-
-/// Appends the chunks of `state`'s keys to `chunks`, cut by
-/// [`Cut::DEFAULT`].
-pub(crate) fn cut(state: &ShardState, chunks: &mut Vec<Vec<u8>>) -> io::Result<()> {
-    for chunk in state.kv().chunks(Cut::DEFAULT) {
-        let mut bytes = Vec::new();
-        chunk.encode(&mut bytes)?;
-        chunks.push(bytes);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

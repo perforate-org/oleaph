@@ -23,11 +23,17 @@
 //! meta      = option(log id) | option(log id) | membership
 //!             a snapshot's last entry, its membership's entry, and the
 //!             membership
+//! state     = chunks u32 (length u32 chunk)*
+//!             a shard's state as `oleaph_shard::ShardState::chunks` cuts
+//!             it
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_codec::{DecodeError, Reader};
+use std::io::{self, Write};
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_shard::ShardState;
 use openraft::EntryPayload;
 
 use crate::config::Entry;
@@ -177,6 +183,28 @@ pub(crate) fn meta(reader: &mut Reader<'_>) -> Result<SnapshotMeta, DecodeError>
         last_log_id,
         last_membership: StoredMembership::new(membership_log_id, membership),
     })
+}
+
+/// Encodes a shard's state in its chunks.
+///
+/// # Errors
+///
+/// When the state does not cut into chunks, as [`ShardState::chunks`], or
+/// a chunk is longer than `u32::MAX`.
+pub(crate) fn put_state(out: &mut (impl Write + ?Sized), state: &ShardState) -> io::Result<()> {
+    let chunks = state.chunks()?;
+    let count = u32::try_from(chunks.len()).map_err(io::Error::other)?;
+    out.write_all(&count.to_le_bytes())?;
+    chunks.iter().try_for_each(|chunk| put_bytes(out, chunk))
+}
+
+/// Decodes what [`put_state`] wrote.
+pub(crate) fn state(reader: &mut Reader<'_>) -> Result<ShardState, DecodeError> {
+    let count = reader.read::<u32>()?;
+    let chunks = (0..count)
+        .map(|_| reader.bytes())
+        .collect::<Result<Vec<_>, _>>()?;
+    ShardState::assemble(chunks)
 }
 
 pub(crate) fn put_option(out: &mut Vec<u8>, log_id: Option<&LogId>) {

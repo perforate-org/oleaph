@@ -4,7 +4,8 @@
 //! ```text
 //! <backup>/<id>    oleaph_codec::Format "OLBK", version 1, around
 //!                  applied u64: the index of the last entry the replica
-//!                  applied, then oleaph_shard::ShardState::encode
+//!                  applied, then the state in its chunks, as in
+//!                  crate::codec
 //! ```
 //!
 //! A backup is written to a temporary directory beside its target and
@@ -38,6 +39,7 @@ use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Decide, Decided, Decision, TxnId, Version};
 use oleaph_wal::sync_dir;
 
+use crate::codec::{put_state, state};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
 use crate::snapshot::SnapshotBytes;
@@ -105,7 +107,7 @@ impl Backup {
         for (id, held) in &self.shards {
             let framed = FORMAT.write(Vec::new(), |out| {
                 out.write_all(&held.applied.to_le_bytes())?;
-                held.state.encode(out)
+                put_state(out, &held.state)
             })?;
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
             file.write_all(&framed)?;
@@ -228,7 +230,7 @@ impl Backup {
 fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
     let mut reader = FORMAT.read(framed)?;
     let applied = reader.read()?;
-    let state = ShardState::decode(&mut reader)?;
+    let state = state(&mut reader)?;
     reader.finish()?;
     Ok(Held { state, applied })
 }

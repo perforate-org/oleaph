@@ -5,8 +5,7 @@
 //! oleaph_codec::Format "OLRS", version 4, around:
 //! meta             as in crate::codec: the last entry, the membership's
 //!                  entry and the membership with every peer
-//! state            oleaph_shard::ShardState::encode: the shard, then its
-//!                  keys
+//! state            as in crate::codec: the shard's state in its chunks
 //! ```
 //!
 //! A snapshot is written to a temporary file, synced, renamed into place
@@ -22,7 +21,7 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::ShardState;
 use oleaph_wal::disk;
 
-use crate::codec::{meta, put_meta};
+use crate::codec::{meta, put_meta, put_state, state};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::types::{LeaderId, Membership, SnapshotMeta};
 
@@ -67,7 +66,7 @@ impl SnapshotBytes {
         put_meta(&mut head, meta);
         let framed = FORMAT.write(Vec::new(), |out| {
             out.write_all(&head)?;
-            state.encode(out)
+            put_state(out, state)
         })?;
         Ok(Self::from_vec(framed))
     }
@@ -90,7 +89,7 @@ impl SnapshotBytes {
 fn decode(framed: &[u8]) -> Result<(SnapshotMeta, ShardState), DecodeError> {
     let mut reader = FORMAT.read(framed)?;
     let meta = meta(&mut reader)?;
-    let state = ShardState::decode(&mut reader)?;
+    let state = state(&mut reader)?;
     reader.finish()?;
     Ok((meta, state))
 }

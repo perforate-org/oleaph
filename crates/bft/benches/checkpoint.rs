@@ -1,5 +1,5 @@
-//! What a checkpoint costs a replica: encoding its whole state and hashing
-//! it into a manifest, by key count. Every replica does it once an
+//! What a checkpoint costs a replica: cutting its whole state into chunks
+//! and hashing them into a manifest, by key count. Every replica does it once an
 //! interval of blocks, holding the state.
 #![expect(
     clippy::unwrap_used,
@@ -36,9 +36,8 @@ fn manifests(c: &mut Criterion) {
     let mut group = c.benchmark_group("checkpoint");
     for keys in [10_000_u64, 100_000, 1_000_000] {
         let held = state(keys);
-        let mut encoded = Vec::new();
-        held.encode(&mut encoded).unwrap();
-        let bytes = u64::try_from(encoded.len()).unwrap();
+        let length: usize = held.chunks().unwrap().iter().map(Vec::len).sum();
+        let bytes = u64::try_from(length).unwrap();
         let _: &mut _ = group.throughput(Throughput::Bytes(bytes));
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("manifest", keys), &held, |bench, held| {
