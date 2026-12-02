@@ -452,7 +452,7 @@ mod tests {
         assert_ne!(one, later, "version");
         let kept = |versions| KvState::new(Retention::new(NonZeroU64::new(versions).unwrap()));
         assert_ne!(kept(1), kept(2), "retention");
-        let mut locked = one.clone();
+        let mut locked = one;
         let mut draft = Draft::new(locked.version());
         draft.put([3], [3]);
         let prepare = Prepare::alone(
