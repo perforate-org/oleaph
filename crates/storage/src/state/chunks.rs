@@ -442,6 +442,31 @@ mod tests {
     }
 
     #[test]
+    fn states_differ_by_each_thing_they_hold() {
+        let one = state(&BTreeSet::from([vec![1]]), &[]);
+        let other = state(&BTreeSet::from([vec![2]]), &[]);
+        assert_ne!(one, other, "keys");
+        let mut later = one.clone();
+        let _empty = later.apply(Version::new(2), Command::Kv(WriteBatch::new()));
+        assert_eq!(later.version(), Version::new(2), "an empty batch moves on");
+        assert_ne!(one, later, "version");
+        let kept = |versions| KvState::new(Retention::new(NonZeroU64::new(versions).unwrap()));
+        assert_ne!(kept(1), kept(2), "retention");
+        let mut locked = one.clone();
+        let mut draft = Draft::new(locked.version());
+        draft.put([3], [3]);
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, [3]),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let _prepared = locked.apply(Version::new(2), Command::Prepare(prepare.unwrap()));
+        assert_eq!(locked.keys, later.keys, "the same keys");
+        assert_ne!(locked, later, "locks");
+    }
+
+    #[test]
     fn a_held_version_is_let_go_once_cut_or_split() {
         let keys: BTreeSet<Vec<u8>> = (0_u8..4).map(|key| vec![key]).collect();
         let mut state = state(&keys, &[]);
