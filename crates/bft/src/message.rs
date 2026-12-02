@@ -392,9 +392,14 @@ mod tests {
                     chunk.map_or(Part::Manifest, Part::Chunk),
                 )
             }),
-            (any::<u64>(), proptest::collection::vec(any::<u8>(), 0..64)).prop_map(
-                |(height, state)| Message::Manifest(Height::new(height), Manifest::over(&state))
-            ),
+            (
+                any::<u64>(),
+                proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..16), 1..4)
+            )
+                .prop_map(|(height, chunks)| Message::Manifest(
+                    Height::new(height),
+                    Manifest::over(chunks.iter().map(Vec::as_slice))
+                )),
             (
                 any::<u64>(),
                 any::<u32>(),
@@ -465,15 +470,14 @@ mod tests {
             Err(DecodeError::Tag(2)),
             "part tag"
         );
-        // A manifest of one byte takes one chunk, not none.
+        // A manifest names at least its head chunk.
         let mut manifest = vec![super::MANIFEST];
         manifest.extend_from_slice(&[0; 8]);
-        manifest.extend_from_slice(&1_u64.to_le_bytes());
         manifest.extend_from_slice(&0_u32.to_le_bytes());
         assert_eq!(
             Message::decode(&framed(&manifest)),
             Err(DecodeError::Invalid),
-            "chunks its length takes"
+            "no head"
         );
         let mut vote = vec![super::VOTE];
         vote.extend_from_slice(&[0; 8 + 32 + 8]);

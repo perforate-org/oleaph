@@ -13,12 +13,13 @@
 //! for the state after it. Checkpoints speak for the state, apart from the
 //! votes, every so often.
 //!
-//! A root names the state as [`ShardState::encode`] writes it, which every
-//! replica holding the same state writes byte for byte alike, cut into
-//! chunks of [`CHUNK`] bytes. Each chunk is named by its hash, and the
-//! state by the root over its length and its chunks' hashes, its
-//! [`Manifest`], so that a replica catching up can take each chunk from
-//! anyone and check it.
+//! A root names the state in chunks: a head, all that is not a key, then
+//! the shard's keys as [`oleaph_storage::KvState::chunks`] cuts them, by
+//! what the keys are, so that a write changes the chunk that holds it and
+//! no other far from it. Every replica holding the same state cuts it
+//! byte for byte alike. Each chunk is named by its hash, and the state by
+//! the root over its chunks' hashes, its [`Manifest`], so that a replica
+//! catching up can take each chunk from anyone and check it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -687,22 +688,11 @@ impl Tally {
     }
 }
 
-/// How large a chunk is, the last one aside.
-pub(crate) const CHUNK: usize = 1 << 20;
-
-/// Where chunk `index` lies in a state `length` bytes long, if it has one
-/// of that index.
-pub(crate) fn span(length: u64, index: u32) -> Option<Range<u64>> {
-    let chunk = u64::try_from(CHUNK).ok()?;
-    let start = u64::from(index).checked_mul(chunk)?;
-    (start < length).then(|| start..start.saturating_add(chunk).min(length))
-}
-
 /// The key derivation context of chunk hashes. Fixed forever.
-const CHUNK_CONTEXT: &str = "oleaph 2026-11 bft state chunk";
+const CHUNK_CONTEXT: &str = "oleaph 2026-12 bft state chunk";
 
 /// The key derivation context of state roots. Fixed forever.
-const ROOT_CONTEXT: &str = "oleaph 2026-11 bft state root";
+const ROOT_CONTEXT: &str = "oleaph 2026-12 bft state root";
 
 /// A part of the state at a checkpoint, as a replica catching up asks for
 /// it.
@@ -715,7 +705,7 @@ pub enum Part {
     Chunk(u32),
 }
 
-/// The hash of one chunk of an encoded state.
+/// The hash of one chunk of a state.
 fn chunk_hash(chunk: &[u8]) -> [u8; 32] {
     *blake3::Hasher::new_derive_key(CHUNK_CONTEXT)
         .update(chunk)
@@ -723,33 +713,134 @@ fn chunk_hash(chunk: &[u8]) -> [u8; 32] {
         .as_bytes()
 }
 
-/// The hash of each chunk of a shard's encoded state.
+/// A state at a checkpoint in chunks, framed as one run of bytes:
+///
+/// ```text
+/// chunks u32 | (length u64)* | chunk*
+/// ```
+///
+/// Chunk 0 is the head, all that is not a key; the others are the shard's
+/// keys as [`oleaph_storage::KvState::chunks`] cuts them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Framed<'a> {
+    lengths: &'a [u8],
+    body: &'a [u8],
+}
+
+impl<'a> Framed<'a> {
+    /// Frames `chunks`.
+    pub(crate) fn frame(chunks: &[Vec<u8>]) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        put_count(&mut out, chunks.len())?;
+        for chunk in chunks {
+            let length = u64::try_from(chunk.len()).map_err(io::Error::other)?;
+            out.write_all(&length.to_le_bytes())?;
+        }
+        chunks.iter().try_for_each(|chunk| out.write_all(chunk))?;
+        Ok(out)
+    }
+
+    /// Reads the frame around `framed`, which must hold its chunks and no
+    /// more.
+    pub(crate) fn read(framed: &'a [u8]) -> Result<Self, DecodeError> {
+        let (count, lengths, body) = Self::split(framed)?;
+        let total = Self::spans(lengths)
+            .try_fold(0_u64, |total, span| span.map(|span| total.max(span.end)))?;
+        if count == 0 || u64::try_from(body.len()).ok() != Some(total) {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(Self { lengths, body })
+    }
+
+    /// The count, the lengths and what follows them.
+    fn split(framed: &[u8]) -> Result<(u32, &[u8], &[u8]), DecodeError> {
+        let mut reader = Reader::new(framed);
+        let count = read_count(&mut reader)?;
+        let width = usize::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_mul(8))
+            .and_then(|width| width.checked_add(4))
+            .ok_or(DecodeError::Truncated)?;
+        let lengths = framed.get(4..width).ok_or(DecodeError::Truncated)?;
+        let body = framed.get(width..).ok_or(DecodeError::Truncated)?;
+        Ok((count, lengths, body))
+    }
+
+    /// Where each chunk lies in the body, from the lengths.
+    fn spans(lengths: &[u8]) -> impl Iterator<Item = Result<Range<u64>, DecodeError>> + '_ {
+        let mut start = 0_u64;
+        lengths.chunks_exact(8).map(move |length| {
+            let mut bytes = [0; 8];
+            bytes.copy_from_slice(length);
+            let end = start
+                .checked_add(u64::from_le_bytes(bytes))
+                .ok_or(DecodeError::Invalid)?;
+            let span = start..end;
+            start = end;
+            Ok(span)
+        })
+    }
+
+    /// Where chunk `index` lies in a frame whose head, count and lengths,
+    /// is `head`: measured from the start of the frame. `None` when it has
+    /// no chunk of that index.
+    pub(crate) fn locate(head: &[u8], index: u32) -> Option<Range<u64>> {
+        let (_, lengths, _) = Self::split(head).ok()?;
+        let width = u64::try_from(lengths.len()).ok()?.checked_add(4)?;
+        let span = Self::spans(lengths)
+            .nth(usize::try_from(index).ok()?)?
+            .ok()?;
+        Some(span.start.saturating_add(width)..span.end.saturating_add(width))
+    }
+
+    /// How many bytes the count and lengths of a frame of `count` chunks
+    /// take.
+    pub(crate) fn width(count: u32) -> u64 {
+        u64::from(count).saturating_mul(8).saturating_add(4)
+    }
+
+    /// The chunks, in order.
+    pub(crate) fn chunks(self) -> impl Iterator<Item = &'a [u8]> {
+        Self::spans(self.lengths).map(move |span| {
+            span.ok()
+                .and_then(|span| {
+                    let start = usize::try_from(span.start).ok()?;
+                    let end = usize::try_from(span.end).ok()?;
+                    self.body.get(start..end)
+                })
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// The hash of each chunk of a shard's state at a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    length: u64,
     chunks: Vec<[u8; 32]>,
 }
 
 impl Manifest {
-    /// The manifest of `state`.
+    /// The manifest of `state` alone, in its chunks as
+    /// [`ShardState::chunks`] cuts them.
     ///
     /// # Errors
     ///
     /// When a key or value is too long for its length prefix, which a
     /// state that took it in never holds.
     pub fn of(state: &ShardState) -> io::Result<Self> {
-        let mut encoded = Vec::new();
-        state.encode(&mut encoded)?;
-        Ok(Self::over(&encoded))
+        Ok(Self::over(state.chunks()?.iter().map(Vec::as_slice)))
     }
 
-    /// The manifest of the encoded state `bytes`.
-    pub(crate) fn over(bytes: &[u8]) -> Self {
-        let chunks = bytes.chunks(CHUNK).map(chunk_hash).collect();
+    /// The manifest of `chunks`, in order.
+    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Self {
         Self {
-            length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            chunks,
+            chunks: chunks.into_iter().map(chunk_hash).collect(),
         }
+    }
+
+    /// The manifest of the framed state `framed`.
+    pub(crate) fn of_framed(framed: &[u8]) -> Result<Self, DecodeError> {
+        Ok(Self::over(Framed::read(framed)?.chunks()))
     }
 
     /// The hash of each chunk, in order.
@@ -774,31 +865,28 @@ impl Manifest {
     }
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        out.write_all(&self.length.to_le_bytes())?;
         put_count(out, self.chunks.len())?;
         self.chunks.iter().try_for_each(|hash| out.write_all(hash))
     }
 
-    /// Reads a manifest, which must have as many chunks as its length
-    /// takes.
+    /// Reads a manifest, which names at least the head.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let length: u64 = reader.read()?;
         let count = read_count(reader)?;
-        let chunk = u64::try_from(CHUNK).map_err(|_| DecodeError::Invalid)?;
-        if u64::from(count) != length.div_ceil(chunk) {
+        if count == 0 {
             return Err(DecodeError::Invalid);
         }
         let chunks = (0..count)
             .map(|_| reader.read::<[u8; 32]>())
             .collect::<Result<_, _>>()?;
-        Ok(Self { length, chunks })
+        Ok(Self { chunks })
     }
 
     /// The root that names the state.
     #[must_use]
     pub fn root(&self) -> StateRoot {
         let mut hasher = blake3::Hasher::new_derive_key(ROOT_CONTEXT);
-        let _length = hasher.update(&self.length.to_le_bytes());
+        let count = u64::try_from(self.chunks.len()).unwrap_or(u64::MAX);
+        let _count = hasher.update(&count.to_le_bytes());
         for chunk in &self.chunks {
             let _chunk = hasher.update(chunk);
         }
@@ -810,15 +898,15 @@ impl Manifest {
 mod tests {
     use std::num::NonZeroU64;
 
-    use oleaph_codec::Reader;
+    use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
 
     use oleaph_shard::ShardState;
     use oleaph_storage::{Version, WriteBatch};
 
     use super::{
-        Boundary, CHUNK, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Own, Share,
-        StateRoot, Succession, Tally, Verdict, span,
+        Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Own,
+        Share, StateRoot, Succession, Tally, Verdict,
     };
     use crate::committee::{Domain, Vouchers};
     use crate::core::Effects;
@@ -1128,47 +1216,107 @@ mod tests {
             Manifest::of(&ShardState::default()).unwrap(),
             "fixed"
         );
-        assert_eq!(empty.chunks().len(), 1, "one short chunk");
+        assert_eq!(empty.chunks().len(), 1, "the head alone");
         let mut state = ShardState::default();
         let _applied = state.apply(
             Version::new(1),
             oleaph_storage::Command::Kv(WriteBatch::new().put("a", "1")),
         );
         let written = Manifest::of(&state).unwrap();
+        assert_eq!(written.count(), 2, "the head and a chunk of keys");
         assert_ne!(written.root(), empty.root(), "another state");
     }
 
     #[test]
-    fn large_states_take_many_chunks() {
-        let bytes = vec![7_u8; CHUNK.saturating_mul(2).saturating_add(1)];
-        let manifest = Manifest::over(&bytes);
-        assert_eq!(manifest.chunks().len(), 3, "two whole and one byte");
-        assert_eq!(manifest.chunks()[0], manifest.chunks()[1], "same bytes");
-        assert_ne!(manifest.chunks()[1], manifest.chunks()[2], "one byte");
-        let shorter = Manifest::over(&bytes[..CHUNK.saturating_mul(2)]);
-        assert_ne!(shorter.root(), manifest.root(), "the length counts");
-        let reordered = Manifest {
-            length: manifest.length,
-            chunks: manifest.chunks.iter().rev().copied().collect(),
-        };
+    fn the_root_names_each_chunk_in_order() {
+        let chunks: [&[u8]; 3] = [b"head", b"keys", b"keys"];
+        let manifest = Manifest::over(chunks);
+        assert_eq!(manifest.count(), 3, "three");
+        assert_eq!(manifest.chunks()[1], manifest.chunks()[2], "same bytes");
+        assert_ne!(manifest.chunks()[0], manifest.chunks()[1], "other bytes");
+        assert!(manifest.holds(0, b"head"), "holds the head");
+        assert!(!manifest.holds(0, b"keys"), "not at that index");
+        assert!(!manifest.holds(3, b"keys"), "past the end");
+        let shorter = Manifest::over(chunks.into_iter().take(2));
+        assert_ne!(shorter.root(), manifest.root(), "the count counts");
+        let reordered = Manifest::over(chunks.into_iter().rev());
         assert_ne!(reordered.root(), manifest.root(), "the order counts");
     }
 
     #[test]
-    fn chunks_span_the_state_and_no_more() {
-        let chunk = u64::try_from(CHUNK).unwrap();
-        assert_eq!(span(chunk + 5, 0), Some(0..chunk), "a whole chunk");
+    fn a_manifest_names_its_head_at_least() {
+        let manifest = Manifest::over([b"head".as_slice(), b"keys"]);
+        let mut encoded = Vec::new();
+        manifest.encode(&mut encoded).unwrap();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(Manifest::decode(&mut reader), Ok(manifest), "roundtrip");
+        let none = 0_u32.to_le_bytes();
         assert_eq!(
-            span(chunk + 5, 1),
-            Some(chunk..chunk + 5),
-            "the last, short"
+            Manifest::decode(&mut Reader::new(&none)),
+            Err(DecodeError::Invalid),
+            "no head"
+        );
+    }
+
+    #[test]
+    fn a_frame_holds_its_chunks_and_no_more() {
+        let chunks = vec![b"head".to_vec(), Vec::new(), b"keys".to_vec()];
+        let framed = Framed::frame(&chunks).unwrap();
+        let read: Vec<&[u8]> = Framed::read(&framed).unwrap().chunks().collect();
+        assert_eq!(read, [b"head".as_slice(), b"", b"keys"], "the chunks");
+        assert_eq!(
+            Manifest::of_framed(&framed),
+            Ok(Manifest::over(chunks.iter().map(Vec::as_slice))),
+            "its manifest"
+        );
+        let width = Framed::width(3);
+        assert_eq!(width, 4 + 3 * 8, "the count and lengths");
+        let head = &framed[..usize::try_from(width).unwrap()];
+        assert_eq!(Framed::locate(head, 0), Some(width..width + 4), "first");
+        assert_eq!(Framed::locate(head, 1), Some(width + 4..width + 4), "empty");
+        assert_eq!(Framed::locate(head, 2), Some(width + 4..width + 8), "last");
+        assert_eq!(Framed::locate(head, 3), None, "past the end");
+        let mut long = framed.clone();
+        long.push(0);
+        assert_eq!(
+            Framed::read(&long).err(),
+            Some(DecodeError::Invalid),
+            "trailing"
+        );
+        let short = &framed[..framed.len() - 1];
+        assert_eq!(
+            Framed::read(short).err(),
+            Some(DecodeError::Invalid),
+            "short"
+        );
+        let empty = Framed::frame(&[]).unwrap();
+        assert_eq!(
+            Framed::read(&empty).err(),
+            Some(DecodeError::Invalid),
+            "no head"
+        );
+        let mut huge = 2_u32.to_le_bytes().to_vec();
+        huge.extend_from_slice(&u64::MAX.to_le_bytes());
+        huge.extend_from_slice(&1_u64.to_le_bytes());
+        assert_eq!(
+            Framed::read(&huge).err(),
+            Some(DecodeError::Invalid),
+            "overflow"
         );
         assert_eq!(
-            span(chunk * 2, 1),
-            Some(chunk..chunk * 2),
-            "the last, whole"
+            Framed::read(&huge[..6]).err(),
+            Some(DecodeError::Truncated),
+            "cut in its lengths"
         );
-        assert_eq!(span(chunk * 2, 2), None, "past the end");
-        assert_eq!(span(0, 0), None, "an empty state has none");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn reading_arbitrary_frames_never_panics(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64), index in 0_u32..8) {
+            if let Ok(framed) = Framed::read(&bytes) {
+                proptest::prop_assert!(framed.chunks().count() >= 1, "a head");
+            }
+            let _located = Framed::locate(&bytes, index);
+        }
     }
 }

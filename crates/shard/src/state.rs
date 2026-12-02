@@ -1,9 +1,9 @@
 //! The state of one shard: its keys, and what it is.
 
-use std::io::{self, Write};
+use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, KvState, Noted, Outcome, Version};
+use oleaph_storage::{Command, Cut, KvState, Noted, Outcome, Version};
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -127,60 +127,42 @@ impl ShardState {
         Ok((halves, right))
     }
 
-    /// Writes the state as `shard | kv`, as [`Shard::encode`] and
-    /// [`KvState::encode`] write them.
+    /// The state in chunks: first its head, `shard | kv head` as
+    /// [`Shard::encode`] and [`KvState::encode_head`] write them, then its
+    /// keys as [`KvState::chunks`] cuts them by [`Cut::DEFAULT`]. A key
+    /// range that does not change keeps its chunk, so a replica that holds
+    /// an older state fetches only the chunks it lacks.
     ///
     /// # Errors
     ///
-    /// When `out` fails or a key or value is too long for its prefix.
-    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        self.shard.encode(out)?;
-        self.kv.encode(out)
-    }
-
-    /// Reads a state written by [`ShardState::encode`] off the front of
-    /// `reader`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Shard::decode`] and [`KvState::decode`], and
-    /// [`DecodeError::Invalid`] when a key, or a prepared transaction's
-    /// part, lies outside the span.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let shard = Shard::decode(reader)?;
-        let kv = KvState::decode(reader)?;
-        if !kv.fits(shard.span()) {
-            return Err(DecodeError::Invalid);
+    /// When a key, a value or a lock is too long for its prefix.
+    pub fn chunks(&self) -> io::Result<Vec<Vec<u8>>> {
+        let mut head = Vec::new();
+        self.shard.encode(&mut head)?;
+        self.kv.encode_head(&mut head)?;
+        let mut chunks = vec![head];
+        for chunk in self.kv.chunks(Cut::DEFAULT) {
+            let mut bytes = Vec::new();
+            chunk.encode(&mut bytes)?;
+            chunks.push(bytes);
         }
-        Ok(Self::new(shard, kv))
+        Ok(chunks)
     }
 
-    /// Writes all of the state but its keys: `shard | kv head`, as
-    /// [`Shard::encode`] and [`KvState::encode_head`] write them. The keys
-    /// go in [`KvState::chunks`] of [`ShardState::kv`].
+    /// Puts a state back together from its chunks in order, as
+    /// [`ShardState::chunks`] cut them. Each chunk must be read whole.
     ///
     /// # Errors
     ///
-    /// When `out` fails or a lock is too long for its prefix.
-    pub fn encode_head(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
-        self.shard.encode(out)?;
-        self.kv.encode_head(out)
-    }
-
-    /// Puts a state back together from its head, as
-    /// [`ShardState::encode_head`] wrote it, and its chunks in order, as
-    /// [`KvState::assemble`] takes them.
-    ///
-    /// # Errors
-    ///
-    /// As [`KvState::assemble`], and [`DecodeError::Invalid`] when a key,
-    /// or a prepared transaction's part, lies outside the span.
-    pub fn assemble<'r>(
-        head: &mut Reader<'_>,
-        chunks: impl IntoIterator<Item = Reader<'r>>,
-    ) -> Result<Self, DecodeError> {
-        let shard = Shard::decode(head)?;
-        let kv = KvState::assemble(head, chunks)?;
+    /// [`DecodeError::Truncated`] when there is no head, as
+    /// [`KvState::assemble`], and [`DecodeError::Invalid`] when a key, or a
+    /// prepared transaction's part, lies outside the span.
+    pub fn assemble<'c>(chunks: impl IntoIterator<Item = &'c [u8]>) -> Result<Self, DecodeError> {
+        let mut chunks = chunks.into_iter();
+        let mut head = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
+        let shard = Shard::decode(&mut head)?;
+        let kv = KvState::assemble(&mut head, chunks.map(Reader::new))?;
+        head.finish()?;
         if !kv.fits(shard.span()) {
             return Err(DecodeError::Invalid);
         }
@@ -190,10 +172,10 @@ impl ShardState {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_codec::DecodeError;
     use oleaph_storage::{
-        Command, Cut, Deadline, Decide, Decision, Draft, End, KvState, Noted, Outcome, Prepare,
-        Primary, Span, TxnId, Version, WriteBatch,
+        Command, Deadline, Decide, Decision, Draft, End, KvState, Noted, Outcome, Prepare, Primary,
+        Span, TxnId, Version, WriteBatch,
     };
 
     use super::{Applied, ShardState, Unsplit};
@@ -204,13 +186,10 @@ mod tests {
         Command::Kv(WriteBatch::new().put(key, "v"))
     }
 
-    fn roundtrip(state: &ShardState) -> Result<ShardState, DecodeError> {
-        let mut out = Vec::new();
-        state.encode(&mut out).map_err(|_| DecodeError::Truncated)?;
-        let mut reader = Reader::new(&out);
-        let decoded = ShardState::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(decoded)
+    /// `state` cut into chunks and put back together.
+    fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
+        let chunks = state.chunks().map_err(|_| DecodeError::Truncated)?;
+        ShardState::assemble(chunks.iter().map(Vec::as_slice))
     }
 
     /// The key `change` noted.
@@ -276,8 +255,8 @@ mod tests {
             "a key it gave away"
         );
         assert_eq!(state.kv().version(), Version::new(3), "nothing applied");
-        assert_eq!(roundtrip(&state), Ok(state.clone()), "left roundtrips");
-        assert_eq!(roundtrip(&right), Ok(right), "right roundtrips");
+        assert_eq!(reassembled(&state), Ok(state.clone()), "left roundtrips");
+        assert_eq!(reassembled(&right), Ok(right), "right roundtrips");
     }
 
     #[test]
@@ -326,26 +305,7 @@ mod tests {
             Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
             kv,
         );
-        assert_eq!(roundtrip(&state), Err(DecodeError::Invalid), "outside");
-        assert_eq!(reassembled(&state), Err(DecodeError::Invalid), "in chunks");
-    }
-
-    /// `state` written as its head and chunks and put back together.
-    fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
-        let mut head = Vec::new();
-        state
-            .encode_head(&mut head)
-            .map_err(|_| DecodeError::Truncated)?;
-        let mut chunks = Vec::new();
-        for chunk in state.kv().chunks(Cut::DEFAULT) {
-            let mut out = Vec::new();
-            chunk.encode(&mut out).map_err(|_| DecodeError::Truncated)?;
-            chunks.push(out);
-        }
-        let mut reader = Reader::new(&head);
-        let assembled = ShardState::assemble(&mut reader, chunks.iter().map(|c| Reader::new(c)))?;
-        reader.finish()?;
-        Ok(assembled)
+        assert_eq!(reassembled(&state), Err(DecodeError::Invalid), "outside");
     }
 
     #[test]
@@ -356,7 +316,6 @@ mod tests {
         for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
             let _applied = state.apply(Version::new(version), put(key));
         }
-        assert_eq!(reassembled(&state), Ok(state.clone()), "the same");
-        assert_eq!(roundtrip(&state), Ok(state), "as encoded whole");
+        assert_eq!(reassembled(&state), Ok(state), "the same");
     }
 }

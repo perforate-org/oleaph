@@ -22,7 +22,7 @@ use super::states::{Snapshot, decode};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId};
-use crate::checkpoint::{CheckpointCertificate, Height, Interval};
+use crate::checkpoint::{CheckpointCertificate, Framed, Height, Interval};
 use crate::committee::Vouchers;
 use crate::core::{Annals, Recovered};
 use crate::rejection::Rejection;
@@ -375,7 +375,7 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// When the state does not encode, as [`ShardState::encode`].
+    /// When the state does not encode, as [`ShardState::chunks`].
     pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Snapshot>> {
         let first = Height::ZERO.next() == Some(self.height);
         let falls = match self.origin {
@@ -706,15 +706,18 @@ impl Parted {
         self.terms.believes(self.shard())
     }
 
-    /// Writes it as `state | terms`, as [`ShardState::encode`] and the
-    /// terms write them.
+    /// Writes it framed: its terms as the first chunk, then the state in
+    /// its chunks, as [`ShardState::chunks`] cuts it.
     ///
     /// # Errors
     ///
     /// When `out` fails or a key or value is too long for its prefix.
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        self.state.encode(out)?;
-        self.terms.encode(out)
+        let mut terms = Vec::new();
+        self.terms.encode(&mut terms)?;
+        let mut chunks = vec![terms];
+        chunks.extend(self.state.chunks()?);
+        out.write_all(&Framed::frame(&chunks)?)
     }
 
     /// Reads what [`Parted::encode`] wrote, all of `bytes`.
@@ -723,10 +726,11 @@ impl Parted {
     ///
     /// When `bytes` hold anything else.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let state = ShardState::decode(&mut reader)?;
+        let mut chunks = Framed::read(bytes)?.chunks();
+        let mut reader = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
         let terms = Terms::decode(&mut reader)?;
         reader.finish()?;
+        let state = ShardState::assemble(chunks)?;
         Ok(Self::new(state, terms))
     }
 }
@@ -791,12 +795,7 @@ mod tests {
     use crate::replica::certified::StateTree;
 
     fn encoded(state: &ShardState, receipts: &Receipts, terms: &Terms) -> Vec<u8> {
-        let mut out = Vec::new();
-        Annals::default().encode(&mut out).unwrap();
-        state.encode(&mut out).unwrap();
-        receipts.encode(&mut out).unwrap();
-        terms.encode(&mut out).unwrap();
-        out
+        super::super::states::encode((state, receipts, terms, &Annals::default())).unwrap()
     }
 
     fn put(key: &str, value: &str) -> Vec<u8> {
@@ -1227,7 +1226,9 @@ mod tests {
         assert_eq!(checkpoint.block(), second.id(), "after the second");
         assert_eq!(
             checkpoint.root(),
-            Manifest::over(&encoded(&ledger.state, &ledger.receipts, &ledger.terms)).root(),
+            Manifest::of_framed(&encoded(&ledger.state, &ledger.receipts, &ledger.terms))
+                .unwrap()
+                .root(),
             "of the state"
         );
     }
