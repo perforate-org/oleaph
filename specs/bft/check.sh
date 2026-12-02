@@ -107,9 +107,13 @@ if runs inductive; then
         quint verify --main n4f1v3 --init assumed --invariant safety --max-steps 0 --verbosity 1 "$spec"
         ;;
       *)
+        # A kind that no state in `inductive` enables keeps it too:
+        # `handOffStep` takes a replica that ended the epoch, and no block
+        # of n4f1v3 ends it. Apalache would call that a deadlock.
+        echo '{"checker": {"no-deadlock": true}}' > "$scratch/no-deadlock.json"
         step "inductive invariant of n4f1v3: $1 keeps it"
         quint verify --main n4f1v3 --init assumed --step "$1" --invariant inductive --max-steps 1 \
-          --verbosity 1 "$spec"
+          --apalache-config "$scratch/no-deadlock.json" --verbosity 1 "$spec"
         ;;
     esac
   }
