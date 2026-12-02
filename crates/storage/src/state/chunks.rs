@@ -6,7 +6,7 @@
 //! chunk  keys u64 | (key | versions)*
 //! ```
 //!
-//! A chunk ends after a key when the key's hash says so, with a chance in
+//! A chunk ends after a key when the key's draw says so, with a chance in
 //! proportion to the bytes its record takes, so chunks hold about
 //! [`Cut::target`] bytes. Whether a chunk ends after a key depends on that
 //! key and its record alone, so writing a key changes the chunk that holds
@@ -71,14 +71,11 @@ impl Cut {
         held >= self.most.get() || self.draws(key, record)
     }
 
-    /// Whether `key`'s hash cuts after it: with a chance of `record` in
-    /// `target`, or always when the record alone is as large.
+    /// Whether `key`'s draw cuts after it: when the draw's remainder by
+    /// `target` falls below `record`, a chance of `record` in `target`,
+    /// and always when the record alone is as large.
     fn draws(self, key: &[u8], record: Footprint) -> bool {
-        let below = u64::MAX
-            .checked_div(self.target.get())
-            .unwrap_or(0)
-            .saturating_mul(record.bytes());
-        draw(key) < below
+        draw(key).checked_rem(self.target.get()).unwrap_or(0) < record.bytes()
     }
 }
 
@@ -197,9 +194,14 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Chunk, Cut, draw};
+    use crate::across::{Deadline, Primary, TxnId};
     use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::draft::Draft;
+    use crate::outcome::Outcome;
+    use crate::span::NamespaceId;
     use crate::state::KvState;
+    use crate::two_phase::Prepare;
     use crate::version::Version;
 
     fn cut(target: u64, most: u64) -> Cut {
@@ -253,6 +255,44 @@ mod tests {
         assert_eq!(draw(b""), 0xf52a_15e9_a9b5_e89b, "empty");
         assert_eq!(draw(b"a"), 0x02c0_bdbf_4814_20f8, "a");
         assert_eq!(draw(b"oleaph"), 0x6aee_c5c7_3030_674c, "oleaph");
+    }
+
+    /// A state of the empty key alone, whose footprint is that key's
+    /// record.
+    fn state_of_empty_key() -> KvState {
+        state(&BTreeSet::from([Vec::new()]), &[])
+    }
+
+    /// A key cuts when its draw's remainder by the target is below its
+    /// record's bytes, and not when it is equal.
+    #[test]
+    fn a_key_cuts_when_its_remainder_is_below_its_record() {
+        let keys: BTreeSet<Vec<u8>> = [Vec::new(), vec![1]].into_iter().collect();
+        let state = state(&keys, &[]);
+        let record = state_of_empty_key().footprint().bytes();
+        // The remainder by `draw - record` is `record`: no cut.
+        let equal = cut(draw(b"") - record, u64::MAX);
+        assert_eq!(state.chunks(equal).count(), 1, "equal does not cut");
+        // The remainder by `draw - record + 1` is `record - 1`: a cut.
+        let below = cut(draw(b"") - record + 1, u64::MAX);
+        assert_eq!(state.chunks(below).count(), 2, "below cuts");
+    }
+
+    #[test]
+    fn a_state_with_a_prepared_transaction_keeps_it_in_its_head() {
+        let mut state = state(&BTreeSet::from([vec![1]]), &[]);
+        let mut draft = Draft::new(state.version());
+        draft.put([2], [3]);
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, [2]),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let outcome = state.apply(Version::new(2), Command::Prepare(prepare.unwrap()));
+        assert_eq!(outcome, Outcome::Prepared(Version::new(2)), "prepared");
+        let (head, chunks) = parts(&state, Cut::DEFAULT);
+        assert_eq!(assembled(&head, &chunks), Ok(state), "with its lock");
     }
 
     #[test]
