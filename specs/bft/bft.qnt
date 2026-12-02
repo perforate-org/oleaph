@@ -930,17 +930,6 @@ module n4f1 {
 /// proposal. So the change adds nothing to the runs `quint verify`
 /// explores, and leaving it out lets Apalache unfold the epoch's rules,
 /// which range over `Changes`, to nothing.
-///
-/// Its leaders lead views 1 to `MaxView` and no further, so that every run
-/// stays in those views and the model has finitely many states. That lets
-/// `inductive` below, an inductive invariant, show `safety` in every
-/// reachable state, at any depth, which `quint verify` checks in three
-/// runs of at most one step (`specs/bft/check.sh`):
-///
-/// 1. `init` implies `inductive`;
-/// 2. a step from any state in `inductive` (`assumed`, which picks one)
-///    keeps it;
-/// 3. `inductive` implies `safety`.
 module n4f1c0 {
   import schedule.*
   import bft(
@@ -948,9 +937,38 @@ module n4f1c0 {
     Faulty = Set("n4"),
     MaxView = 5,
     Slots = 2,
-    LeaderOf = 1.to(5).mapBy(v => Leaders.get(v)),
+    LeaderOf = Leaders,
     Lagging = Set(),
-    LaggingLeaderOf = 1.to(5).mapBy(v => Leaders.get(v)),
+    LaggingLeaderOf = Leaders,
+    Changes = Set(),
+  ).*
+}
+
+/// Four replicas, one of them faulty: n4, which leads view 2, no change,
+/// one schedule, and leaders for views 1 to 3 and no further, so that
+/// every run stays in those views. `inductive` is an inductive invariant
+/// of it: it holds in every reachable state, at any depth, and with it
+/// `safety`. `quint verify` shows it in three parts (`specs/bft/check.sh`):
+///
+/// 1. `init` implies `inductive`;
+/// 2. each kind of step (`proposalStep` to `relayStep`) from any state in
+///    `inductive`, which `assumed` picks, keeps it;
+/// 3. `inductive` implies `safety`.
+///
+/// Three views are what Apalache checks within a CI job: each kind of
+/// step takes it some half an hour. The lemmas hold for any committee
+/// that draws one schedule and changes in no block; with `Lagging` or
+/// `Changes`, the proposer and decision lemmas need more.
+module n4f1v3 {
+  import schedule.*
+  import bft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n4"),
+    MaxView = 3,
+    Slots = 2,
+    LeaderOf = 1.to(3).mapBy(v => Leaders.get(v)),
+    Lagging = Set(),
+    LaggingLeaderOf = 1.to(3).mapBy(v => Leaders.get(v)),
     Changes = Set(),
   ).*
 
@@ -1006,6 +1024,8 @@ module n4f1c0 {
       and {
         block.view == viewOf(b),
         block.proposer == LeaderOf.get(block.view),
+        AllIds.contains(block.parent),
+        0.to(MaxView - 1).contains(block.justify),
         Times.contains(block.time),
         Heights.contains(block.height),
         block.ancestors.subseteq(AllIds),
@@ -1090,6 +1110,13 @@ module n4f1c0 {
 
   def has(b: BlockId): bool = blocks.keys().contains(b)
 
+  /// Whether `t` is no timeout certificate, or one that carries a genuine
+  /// certificate, which a replica that takes it learns.
+  def carriesCertified(t: MaybeTC): bool = match t {
+    | NoTC => true
+    | Entered(tc) => certified(tc.high)
+  }
+
   /// Whether `r` voted for `b`, in its view.
   def votedFor(r: str, b: BlockId): bool = votes.contains({ voter: r, view: viewOf(b), block: b })
 
@@ -1156,9 +1183,11 @@ module n4f1c0 {
   })
 
   /// Every message names blocks that exist, and every timeout carries a
-  /// genuine certificate.
+  /// genuine certificate, as does every timeout certificate that a
+  /// proposal carries or a correct replica entered its view with.
   val messagesKnown: bool = and {
-    proposals.forall(p => has(p.block)),
+    proposals.forall(p => has(p.block) and carriesCertified(p.timeout)),
+    Correct.forall(r => carriesCertified(replicas.get(r).entered)),
     votes.forall(v => has(v.block)),
     timeouts.forall(t => certified(t.high)),
   }
@@ -1243,10 +1272,74 @@ module n4f1c0 {
     safe,
   }
 
-  /// Whether no correct replica decided anything: some state `assumed`
-  /// picks breaks it, or `inductive` would hold in too few states to show
-  /// anything.
-  val nothingDecided: bool = not(decidedSomething)
+  // ------------------------------------------------------------------
+  // The kinds of step, as `correctStep` and `faultyStep` take them, one
+  // action each, so that each is checked on its own. `specs/bft/check.sh`
+  // checks that they call every action those two do.
+  // ------------------------------------------------------------------
+
+  action proposalStep: bool = {
+    nondet r = Correct.oneOf()
+    all { proposals != Set(), nondet p = proposals.oneOf() receiveProposal(r, p) }
+  }
+  action certificateStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet q = qcs.oneOf()
+    observeQC(r, q)
+  }
+  action timeoutStep: bool = {
+    nondet r = Correct.oneOf()
+    timeout(r)
+  }
+  action collectStep: bool = {
+    nondet r = Correct.oneOf()
+    all { tcs != Set(), nondet tc = tcs.oneOf() collectTimeouts(r, tc) }
+  }
+  action skipStep: bool = {
+    nondet r = Correct.oneOf()
+    all { tcs != Set(), nondet tc = tcs.oneOf() receiveSkip(r, tc) }
+  }
+  action tickStep: bool = {
+    nondet r = Correct.oneOf()
+    tick(r)
+  }
+  action crashStep: bool = {
+    nondet r = Correct.oneOf()
+    crash(r)
+  }
+  action handOffStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet from = Correct.oneOf()
+    handOff(r, from)
+  }
+  action faultyVoteStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet b = blocks.keys().oneOf()
+    faultyVote(f, b),
+  }
+  action faultyTimeoutStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet v = Views.oneOf()
+    nondet q = qcs.oneOf()
+    faultyTimeout(f, v, q),
+  }
+  action faultyProposeStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet v = Views.oneOf()
+    nondet q = qcs.oneOf()
+    nondet slot = 0.to(Slots - 1).oneOf()
+    nondet time = Times.oneOf()
+    faultyPropose(f, v, slot, q, time),
+  }
+  action relayStep: bool = all {
+    Faulty != Set(),
+    nondet b = blocks.keys().oneOf()
+    nondet t = tcs.map(tc => Entered(tc)).union(Set(NoTC)).oneOf()
+    relay(b, t),
+  }
 }
 
 /// Four replicas, one of them faulty: n2, which leads views 1, 3 and 5,

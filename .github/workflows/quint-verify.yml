@@ -2,7 +2,8 @@ name: quint model checking
 
 # Apalache's bounded model checking reads only the specs, and one of them
 # takes over half an hour at depth 3, so it runs when the specs change,
-# once a night, and on demand. The rest of the Quint checks, trace validation against
+# once a night, and on demand, as do Apalache's checks of bft's inductive
+# invariant. The rest of the Quint checks, trace validation against
 # the code among them, run in ci.yml on every change; each night, trace
 # validation runs again here with many more and longer runs.
 on:
@@ -89,6 +90,55 @@ jobs:
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
+
+  # The inductive invariant of bft's n4f1v3, which shows `safety` in every
+  # reachable state of it, at any depth: one check to a job, side by side,
+  # since each takes Apalache some half an hour (specs/bft/check.sh).
+  inductive-checks:
+    name: list the checks of the inductive invariant
+    needs: quint-specs
+    if: contains(fromJSON(needs.quint-specs.outputs.specs), 'bft')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.list.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: list
+        run: echo "checks=$(specs/bft/check.sh inductive list)" >> "$GITHUB_OUTPUT"
+
+  inductive:
+    name: quint inductive invariant (bft, ${{ matrix.check }})
+    needs: inductive-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.inductive-checks.outputs.checks) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install quint
+        run: npm install --global @informalsystems/quint@0.35.0
+      - uses: actions/cache@v4
+        with:
+          path: ~/.quint
+          key: quint-0.35.0-apalache-0.62.4
+      - run: specs/bft/check.sh inductive ${{ matrix.check }}
+        env:
+          # Apalache's default of 4 GiB runs out; the runner has 16.
+          JVM_ARGS: -Xmx12g
 
   # Trace validation runs on every change in ci.yml, with 100 runs of 40
   # steps of each instance. Each night, and on demand, it replays ten times

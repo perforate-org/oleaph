@@ -14,21 +14,23 @@
 
 # Which checks run, the first argument of specs/check.sh: `all` (the
 # default), `run` (the evaluator's: scenarios, mutants, simulations and
-# trace validation), `verify` (Apalache's bounded model checking) or
-# `replay` (trace validation alone). CI runs `run` and `verify` as two
-# jobs on every change, and `replay` with many more and longer runs each
-# night.
+# trace validation), `verify` (Apalache's bounded model checking),
+# `replay` (trace validation alone) or `inductive` (Apalache's checks of
+# an inductive invariant, which take hours, so `all` leaves them out). CI
+# runs `run` and `verify` as two jobs on every change, `replay` with many
+# more and longer runs each night, and `inductive` one check to a job.
 part="${1:-all}"
 case "$part" in
-  all | run | verify | replay) ;;
+  all | run | verify | replay | inductive) ;;
   *)
-    echo "usage: specs/check.sh [all | run | verify | replay]" >&2
+    echo "usage: specs/check.sh [all | run | verify | replay | inductive [CHECK]]" >&2
     exit 2
     ;;
 esac
 # Whether the checks of PART run: trace validation is part of `run`.
 runs() {
-  [ "$part" = all ] || [ "$part" = "$1" ] || { [ "$1" = replay ] && [ "$part" = run ]; }
+  { [ "$part" = all ] && [ "$1" != inductive ]; } || [ "$part" = "$1" ] \
+    || { [ "$1" = replay ] && [ "$part" = run ]; }
 }
 
 samples="${QUINT_SAMPLES:-2000}"
