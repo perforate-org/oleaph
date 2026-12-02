@@ -8,6 +8,11 @@
 //! purge     = 3 | log id                  entries up to it are gone
 //! vote      = 4 | vote
 //! committed = 5 | option(log id)          the newest entry known committed
+//! flush     = 6 | 0                       entries are synced as appended
+//!           | 6 | 1 millis u64            entries are synced this often
+//! stopped   = 7                           the replica stopped cleanly
+//! forgot    = 8                           acknowledged entries may be lost
+//! recalled  = 9                           caught up with a leader again
 //!
 //! vote      = term u64 | node u64 | committed flag
 //! log id    = term u64 | node u64 | index u64
@@ -31,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use std::io::{self, Write};
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardState;
@@ -39,7 +45,7 @@ use openraft::EntryPayload;
 use crate::config::Entry;
 use crate::proposal::{Body, Proposal};
 use crate::types::{
-    LeaderId, LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership, Vote,
+    Flush, LeaderId, LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership, Vote,
 };
 
 const ENTRY: u8 = 1;
@@ -47,6 +53,13 @@ const TRUNCATE: u8 = 2;
 const PURGE: u8 = 3;
 const VOTE: u8 = 4;
 const COMMITTED: u8 = 5;
+const FLUSH: u8 = 6;
+const STOPPED: u8 = 7;
+const FORGOT: u8 = 8;
+const RECALLED: u8 = 9;
+
+const EACH_APPEND: u8 = 0;
+const EVERY: u8 = 1;
 
 const BLANK: u8 = 0;
 const NORMAL: u8 = 1;
@@ -65,6 +78,10 @@ pub(crate) enum Record {
     PurgeThrough(LogId),
     Vote(Vote),
     Committed(Option<LogId>),
+    Flush(Flush),
+    Stopped,
+    Forgot,
+    Recalled,
 }
 
 impl Record {
@@ -91,6 +108,15 @@ impl Record {
                 out.push(COMMITTED);
                 put_option(&mut out, log_id.as_ref());
             }
+            Self::Flush(Flush::EachAppend) => out.extend([FLUSH, EACH_APPEND]),
+            Self::Flush(Flush::Every(period)) => {
+                out.extend([FLUSH, EVERY]);
+                let millis = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
+                out.extend(millis.to_le_bytes());
+            }
+            Self::Stopped => out.push(STOPPED),
+            Self::Forgot => out.push(FORGOT),
+            Self::Recalled => out.push(RECALLED),
         }
         out
     }
@@ -103,10 +129,22 @@ impl Record {
             PURGE => Self::PurgeThrough(log_id(&mut reader)?),
             VOTE => Self::Vote(vote(&mut reader)?),
             COMMITTED => Self::Committed(option(&mut reader)?),
+            FLUSH => Self::Flush(flush(&mut reader)?),
+            STOPPED => Self::Stopped,
+            FORGOT => Self::Forgot,
+            RECALLED => Self::Recalled,
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
         Ok(record)
+    }
+}
+
+fn flush(reader: &mut Reader<'_>) -> Result<Flush, DecodeError> {
+    match reader.read::<u8>()? {
+        EACH_APPEND => Ok(Flush::EachAppend),
+        EVERY => Ok(Flush::Every(Duration::from_millis(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 
@@ -380,6 +418,13 @@ mod tests {
                 Record::Vote(vote)
             }),
             proptest::option::of(id()).prop_map(Record::Committed),
+            Just(Record::Flush(crate::Flush::EachAppend)),
+            any::<u64>().prop_map(|millis| Record::Flush(crate::Flush::Every(
+                std::time::Duration::from_millis(millis)
+            ))),
+            Just(Record::Stopped),
+            Just(Record::Forgot),
+            Just(Record::Recalled),
         ]
     }
 
@@ -400,7 +445,8 @@ mod tests {
     #[test]
     fn unknown_tags_are_rejected() {
         for (bytes, tag) in [
-            (vec![9], 9),
+            (vec![10], 10),
+            (vec![6, 2], 2),
             (vec![2, 7], 7),
             (
                 vec![

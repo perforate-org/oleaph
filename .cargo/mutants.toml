@@ -16,8 +16,10 @@ exclude_re = [
     # broken file system.
     "match guard error.kind\\(\\) [!=]= io::ErrorKind::NotFound with (true|false)",
     # Dropping the last Raft handle stops the core as well; shutting down
-    # only waits for it, which no test can tell apart.
+    # only waits for it, which no test can tell apart. A crash leaves the
+    # logs unmarked, as dropping the store does.
     "replace (Replica<C>|Store<C, T>|Cluster)::shutdown -> Result<.*> with Ok\\(\\(\\)\\)",
+    "replace Store<C, T>::crash -> Result<.*> with Ok\\(\\(\\)\\)",
     # A stopped replica refuses messages too, so forgetting its inbox only
     # frees memory.
     "replace Network::disconnect with \\(\\)",

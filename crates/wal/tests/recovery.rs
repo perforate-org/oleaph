@@ -359,3 +359,54 @@ fn purging_tolerates_segments_that_are_already_gone() {
     assert_eq!(wal.purge_through(Lsn::new(2)).unwrap(), 2, "both counted");
     assert_eq!(segments(dir.path()).len(), 1, "active kept");
 }
+
+/// What a power loss keeps of records written but not synced yet.
+#[cfg(feature = "power-loss")]
+mod unsynced {
+    use oleaph_wal::disk::power_loss;
+
+    use super::{open, open_with, small_segments};
+
+    #[test]
+    fn a_power_loss_drops_what_was_written_after_the_last_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        power_loss::watch(dir.path()).unwrap();
+        let (mut wal, _, _) = open(dir.path(), 0).unwrap();
+        let _ = wal.append_batch([b"synced"]).unwrap();
+        let _ = wal.write_batch([b"written"]).unwrap();
+        wal.sync().unwrap();
+        let _ = wal.write_batch([b"lost".as_slice(), b"too"]).unwrap();
+        drop(wal);
+        power_loss::lose(dir.path()).unwrap();
+        let (wal, records, report) = open(dir.path(), 0).unwrap();
+        assert_eq!(
+            records,
+            [(1, b"synced".to_vec()), (2, b"written".to_vec())],
+            "up to the last sync"
+        );
+        assert_eq!(report.truncated_tail, None, "lost whole, not torn");
+        assert_eq!(wal.next_lsn().get(), 3, "continues after what was kept");
+    }
+
+    #[test]
+    fn a_new_segment_keeps_the_old_one_whole_through_a_power_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        power_loss::watch(dir.path()).unwrap();
+        let (mut wal, _, _) = open_with(dir.path(), small_segments(), 0).unwrap();
+        for record in 0..20_u8 {
+            let _ = wal.write_batch([[record; 16]]).unwrap();
+        }
+        let next = wal.next_lsn().get();
+        drop(wal);
+        power_loss::lose(dir.path()).unwrap();
+        let (wal, records, _) = open_with(dir.path(), small_segments(), 0).unwrap();
+        let kept: Vec<u64> = records.iter().map(|(lsn, _)| *lsn).collect();
+        let whole: Vec<u64> = (1..wal.next_lsn().get()).collect();
+        assert_eq!(kept, whole, "a prefix, with no gap");
+        assert!(kept.len() > 1, "the full segments are kept: {kept:?}");
+        assert!(
+            wal.next_lsn().get() < next,
+            "the newest segment's end is lost"
+        );
+    }
+}

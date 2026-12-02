@@ -3,7 +3,36 @@
 
 use openraft::impls::leader_id_adv;
 
+use std::time::Duration;
+
 pub use oleaph_consensus::{NodeId, Peer};
+
+/// When a replica's log syncs the entries it appends. Votes, truncations
+/// and purges are synced at once whatever it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Flush {
+    /// Before the append returns: an entry the replica acknowledged
+    /// survives a crash.
+    #[default]
+    EachAppend,
+    /// At most this long after the append returns: a crash loses the
+    /// entries since the last sync, and the replica comes back having
+    /// forgotten entries it acknowledged.
+    Every(Duration),
+}
+
+/// Whether a replica's log still holds every entry it acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Recall {
+    /// It does.
+    Whole,
+    /// It crashed while syncing only [`Flush::Every`] so often, and has
+    /// not caught up with a leader since: entries it acknowledged may be
+    /// gone.
+    Forgetful,
+}
 
 /// How far a learner is from joining the quorum, as the leader sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

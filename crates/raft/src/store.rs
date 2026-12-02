@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::layout::Layout;
 use crate::network::rpc::{Message, Refusal, Response};
 use crate::network::{Network, Transport};
-use crate::replica::{Member, Replica};
+use crate::replica::{Member, Replica, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::state_machine::SEED_LEADER;
 use crate::types::{LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership};
@@ -260,13 +260,27 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
         }
     }
 
-    /// Stops every replica. Everything they acknowledged is already
-    /// durable, so stopping and crashing leave the same files behind.
+    /// Stops every replica, and marks each log as stopped cleanly.
+    ///
+    /// # Errors
+    ///
+    /// When a Raft core panicked, or a log fails.
+    pub async fn shutdown(self) -> Result<()> {
+        self.stop(Stop::Cleanly).await
+    }
+
+    /// Stops every replica as a crash would: no log is marked as stopped
+    /// cleanly, so a replica that synced its log only every so often
+    /// opens again forgetful. For simulations.
     ///
     /// # Errors
     ///
     /// When a Raft core panicked.
-    pub async fn shutdown(self) -> Result<()> {
+    pub async fn crash(self) -> Result<()> {
+        self.stop(Stop::AsACrash).await
+    }
+
+    async fn stop(self, stop: Stop) -> Result<()> {
         let replicas: Vec<Arc<Replica<C>>> = {
             let _opening = self.shared.opening.lock().await;
             std::mem::take(&mut *self.shared.replicas.lock())
@@ -274,7 +288,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
                 .collect()
         };
         for replica in replicas {
-            replica.shutdown().await?;
+            replica.shutdown(stop).await?;
         }
         Ok(())
     }
@@ -328,7 +342,7 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
                 return self.layout.discard(shard);
             }
             drop(self.replicas.lock().remove(&shard));
-            replica.shutdown().await?;
+            replica.shutdown(Stop::Cleanly).await?;
         }
         let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
         if snapshots.load()?.is_none() {
@@ -449,8 +463,11 @@ mod tests {
     use crate::replica::Member;
     use crate::snapshot::{Snapshot, SnapshotBytes};
     use crate::types::testing::membership;
-    use crate::types::{LeaderId, LogId, NodeId, Peer, SnapshotMeta, StoredMembership, Vote};
+    use crate::types::{
+        Flush, LeaderId, LogId, NodeId, Peer, Recall, SnapshotMeta, StoredMembership, Vote,
+    };
     use oleaph_crypto::NodeSecret;
+    use oleaph_storage::WriteBatch;
 
     crate::declare_config!(Test, SimRuntime);
 
@@ -504,6 +521,288 @@ mod tests {
     fn vote(shard: ShardId) -> Message<Test> {
         let request = Request::Vote(VoteRequest::new(Vote::new(1, NodeId::new(2)), None));
         Message::new(shard, request)
+    }
+
+    /// Founds a namespace shard of one voter, this node, and returns it
+    /// once it leads.
+    async fn leading(store: &Store<Test, Nowhere>, shard: &Shard) -> Arc<crate::Replica<Test>> {
+        let voters: Vec<(NodeId, Peer)> = membership(&[1], &[])
+            .nodes()
+            .map(|(id, peer)| (*id, peer.clone()))
+            .collect();
+        store.found_shard(shard.clone(), voters).await.unwrap();
+        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        while replica.status().role() != oleaph_consensus::Role::Leader {
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        replica
+    }
+
+    /// Opens the store in `root` again, and its replica of `shard`.
+    async fn reopened(
+        root: &std::path::Path,
+        shard: &Shard,
+    ) -> (Store<Test, Nowhere>, Arc<crate::Replica<Test>>) {
+        let store = open(root).await;
+        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        (store, replica)
+    }
+
+    #[test]
+    fn a_log_synced_every_so_often_is_synced_by_a_timer_and_forgets_after_a_crash() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            oleaph_wal::disk::power_loss::watch(root.path()).unwrap();
+            let store = open(root.path()).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let replica = leading(&store, &shard).await;
+            assert_eq!(replica.recall(), Recall::Whole, "a new log");
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            let _written = replica
+                .write(WriteBatch::new().put("k", "v"))
+                .await
+                .unwrap();
+            SimRuntime::sleep(Duration::from_millis(100)).await;
+            drop(replica);
+            store.crash().await.unwrap();
+            oleaph_wal::disk::power_loss::lose(root.path()).unwrap();
+
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "it crashed");
+            // It applies its log again once it leads.
+            while back.status().role() != oleaph_consensus::Role::Leader {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+            let _after = back
+                .write(WriteBatch::new().put("after", "v"))
+                .await
+                .unwrap();
+            assert!(
+                back.read_local(|state| state.kv().get(b"k").is_some()),
+                "the timer synced the write"
+            );
+            drop(back);
+            restarted.shutdown().await.unwrap();
+            let (again, forgetful) = reopened(root.path(), &shard).await;
+            assert_eq!(forgetful.recall(), Recall::Forgetful, "until it catches up");
+            drop(forgetful);
+            again.shutdown().await.unwrap();
+        });
+    }
+
+    /// A replica of `shard` in `root` that crashed while syncing its log
+    /// only every so often, opened again: it led term 1 alone.
+    async fn forgetful(
+        root: &std::path::Path,
+        shard: &Shard,
+    ) -> (Store<Test, Nowhere>, Arc<crate::Replica<Test>>) {
+        let store = open(root).await;
+        let replica = leading(&store, shard).await;
+        replica
+            .set_flush(Flush::Every(Duration::from_millis(20)))
+            .unwrap();
+        drop(replica);
+        store.crash().await.unwrap();
+        let (restarted, back) = reopened(root, shard).await;
+        assert_eq!(back.recall(), Recall::Forgetful, "it crashed");
+        (restarted, back)
+    }
+
+    fn granted(response: &Response<Test>) -> bool {
+        let (Response::Vote(answer) | Response::PreVote(answer)) = response else {
+            panic!("not a vote: {response:?}");
+        };
+        answer.vote_granted
+    }
+
+    /// Waits up to `tries` steps of `step` for `done`, and says whether it
+    /// came.
+    async fn waited(tries: u32, step: Duration, done: impl Fn() -> bool) -> bool {
+        for _ in 0..tries {
+            if done() {
+                return true;
+            }
+            SimRuntime::sleep(step).await;
+        }
+        done()
+    }
+
+    /// An append from the leader of `term`, node 2, after `prev`, with a
+    /// blank entry of its term when `entries` is set.
+    fn append(term: u64, prev: LogId, entries: u64) -> Request<Test> {
+        let leader = LeaderId {
+            term,
+            node_id: NodeId::new(2),
+        };
+        let entries = (1..=entries)
+            .map(|offset| crate::Entry {
+                log_id: LogId::new(leader, prev.index.checked_add(offset).unwrap()),
+                payload: openraft::EntryPayload::Blank,
+            })
+            .collect();
+        Request::AppendEntries(openraft::raft::AppendEntriesRequest {
+            vote: Vote::new_committed(term, NodeId::new(2)),
+            prev_log_id: Some(prev),
+            entries,
+            leader_commit: Some(prev),
+        })
+    }
+
+    #[test]
+    fn a_forgetful_replica_withholds_its_vote_until_a_later_leader_leads_it() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let (store, replica) = forgetful(root.path(), &shard).await;
+            let timeout = Duration::from_millis(openraft::Config::default().election_timeout_max);
+            let candidate =
+                |term| Request::Vote(VoteRequest::new(Vote::new(term, NodeId::new(3)), None));
+            let pre = Request::PreVote(VoteRequest::new(Vote::new(7, NodeId::new(3)), None));
+            assert!(
+                !granted(&send(&store, shard.id(), pre).await),
+                "no pre-vote"
+            );
+            assert!(
+                !granted(&send(&store, shard.id(), candidate(7)).await),
+                "no vote"
+            );
+            // Its metrics show the log once the Raft core has read it.
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+            let led = LeaderId {
+                term: 1,
+                node_id: NodeId::new(1),
+            };
+            let last = LogId::new(led, replica.status().last_log().unwrap());
+            let Response::Vote(withheld) = send(&store, shard.id(), candidate(8)).await else {
+                panic!("not a vote");
+            };
+            assert_eq!(withheld.last_log_id, Some(last), "it shows its log");
+
+            let same_term = send(&store, shard.id(), append(1, last, 1)).await;
+            assert!(
+                matches!(same_term, Response::AppendEntries(_)),
+                "{same_term:?}"
+            );
+            assert_eq!(replica.recall(), Recall::Forgetful, "a leader of its term");
+            let old_entry = send(&store, shard.id(), append(2, last, 0)).await;
+            assert!(
+                matches!(old_entry, Response::AppendEntries(_)),
+                "{old_entry:?}"
+            );
+            assert_eq!(
+                replica.recall(),
+                Recall::Forgetful,
+                "no entry of term 2 yet"
+            );
+            let later = send(&store, shard.id(), append(2, last, 1)).await;
+            assert!(matches!(later, Response::AppendEntries(_)), "{later:?}");
+            assert_eq!(
+                replica.recall(),
+                Recall::Whole,
+                "it holds an entry of term 2"
+            );
+            // It campaigns again: alone in its membership, it leads once
+            // the leader of term 2 falls silent.
+            let leads = || replica.status().role() == oleaph_consensus::Role::Leader;
+            assert!(waited(20, timeout, leads).await, "it campaigns");
+            let status = replica.status();
+            assert_eq!(status.role(), oleaph_consensus::Role::Leader, "{status:?}");
+            assert!(status.term() > 2, "{status:?}");
+            drop(replica);
+            store.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_forgetful_replica_alone_waits_then_leads_and_recalls() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let (store, replica) = forgetful(root.path(), &shard).await;
+            let timeout = openraft::Config::default().election_timeout_max;
+            SimRuntime::sleep(Duration::from_millis(timeout * 2)).await;
+            assert_ne!(
+                replica.status().role(),
+                oleaph_consensus::Role::Leader,
+                "it waits for a leader first"
+            );
+            let recalls = || replica.recall() == Recall::Whole;
+            let step = Duration::from_millis(100);
+            assert!(waited(100, step, recalls).await, "it recalls once it leads");
+            let status = replica.status();
+            assert_eq!(status.role(), oleaph_consensus::Role::Leader, "{status:?}");
+            assert!(status.term() > 1, "a later term: {status:?}");
+            drop(replica);
+            store.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_recovering_replica_recalls_only_by_leading_or_matching_a_later_leader() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let store = open(root.path()).await;
+            // Node 2 never answers, so this replica never leads.
+            let voters: Vec<(NodeId, Peer)> = membership(&[1, 2], &[])
+                .nodes()
+                .map(|(id, peer)| (*id, peer.clone()))
+                .collect();
+            store.found_shard(shard.clone(), voters).await.unwrap();
+            let replica = store.replica(shard.id()).await.unwrap().unwrap();
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            drop(replica);
+            store.crash().await.unwrap();
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "it crashed");
+
+            // No leader for a whole wait: it campaigns, in vain.
+            let timeout = openraft::Config::default().election_timeout_max;
+            SimRuntime::sleep(Duration::from_millis(timeout * 5)).await;
+            let campaigned = back.status().term();
+            assert!(campaigned > 0, "it campaigns: {:?}", back.status());
+            // A later leader that holds none of its own term's entries
+            // here yet leads it: it follows, but does not recall.
+            let heartbeat = Request::AppendEntries(openraft::raft::AppendEntriesRequest {
+                vote: Vote::new_committed(campaigned + 5, NodeId::new(2)),
+                prev_log_id: None,
+                entries: Vec::new(),
+                leader_commit: None,
+            });
+            let followed = send(&restarted, shard.id(), heartbeat).await;
+            assert!(
+                matches!(followed, Response::AppendEntries(_)),
+                "{followed:?}"
+            );
+            SimRuntime::sleep(Duration::from_millis(timeout * 7)).await;
+            assert_eq!(back.recall(), Recall::Forgetful, "{:?}", back.status());
+            assert_ne!(back.status().role(), oleaph_consensus::Role::Leader);
+            drop(back);
+            restarted.shutdown().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_log_stopped_cleanly_recalls_everything() {
+        SimRuntime::with_seed(3).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = open(root.path()).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            let replica = leading(&store, &shard).await;
+            replica
+                .set_flush(Flush::Every(Duration::from_millis(20)))
+                .unwrap();
+            drop(replica);
+            store.shutdown().await.unwrap();
+            let (restarted, back) = reopened(root.path(), &shard).await;
+            assert_eq!(back.recall(), Recall::Whole, "stopped cleanly");
+            drop(back);
+            restarted.crash().await.unwrap();
+        });
     }
 
     #[test]
