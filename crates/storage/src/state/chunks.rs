@@ -196,7 +196,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use proptest::prelude::*;
 
-    use super::{Chunk, Cut};
+    use super::{Chunk, Cut, draw};
     use crate::batch::WriteBatch;
     use crate::command::Command;
     use crate::state::KvState;
@@ -244,6 +244,15 @@ mod tests {
         let state = KvState::assemble(&mut head, chunks.iter().map(|chunk| Reader::new(chunk)))?;
         head.finish()?;
         Ok(state)
+    }
+
+    /// Draws are fixed forever: these are the values every replica cuts
+    /// by.
+    #[test]
+    fn draws_never_change() {
+        assert_eq!(draw(b""), 0xf52a_15e9_a9b5_e89b, "empty");
+        assert_eq!(draw(b"a"), 0x02c0_bdbf_4814_20f8, "a");
+        assert_eq!(draw(b"oleaph"), 0x6aee_c5c7_3030_674c, "oleaph");
     }
 
     #[test]
