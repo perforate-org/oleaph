@@ -69,3 +69,87 @@ if runs verify; then
   step "model checking of n4f1c0: safety in every run of $depth steps"
   quint verify --main n4f1c0 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
 fi
+
+# The checks of the inductive invariant of n4f1v3 (see the module): `init`
+# implies it, each kind of step keeps it, and it implies `safety`. Each is
+# a CI job of its own; the second argument picks one, by its name here,
+# or is `list`, which lists them.
+if runs inductive; then
+  # The kinds of step, and the actions of the protocol each one takes. A
+  # step of the protocol is one of these, so each action that
+  # `correctStep` and `faultyStep` call must be one some kind calls.
+  # `proposalStep` takes a correct replica and a view: one check for each
+  # pair, the replicas of n4f1v3 but its faulty ones and its views.
+  instance="$(sed -n '/^module n4f1v3 {/,/^  ).\*/p' "$spec")"
+  members() { echo "$instance" | sed -n "s/^    $1 = Set(\(.*\)),\$/\1/p" | tr -d ' "' | tr ',' '\n' | sort; }
+  correct="$(comm -23 <(members Replicas) <(members Faulty))"
+  views="$(echo "$instance" | sed -n 's/^    MaxView = \([0-9]*\),$/\1/p')"
+  if [ -z "$correct" ] || [ -z "$views" ]; then
+    echo "found no correct replicas or no MaxView in n4f1v3" >&2
+    exit 1
+  fi
+  kinds=()
+  while IFS= read -r r; do
+    for v in $(seq 1 "$views"); do
+      kinds+=("proposalStep(\"$r\", $v)")
+    done
+  done <<< "$correct"
+  kinds+=(
+    certificateStep timeoutStep collectStep skipStep tickStep crashStep handOffStep
+    faultyVoteStep faultyTimeoutStep faultyProposeStep relayStep
+  )
+  # The actions a region of the spec calls, but on the lines that define
+  # them: names followed by `(` that name an action of the spec.
+  called() {
+    sed -n "/$1/,/$2/p" "$spec" | grep -v '^  action ' | grep -oE '[a-zA-Z]+\(' | tr -d '(' \
+      | grep -xFf <(grep -oE '^  action [a-zA-Z]+' "$spec" | awk '{print $2}') | sort -u
+  }
+  taken="$(called '^  action correctStep' '^  action step:')"
+  checked="$(called '^  action proposalStep' '^}')"
+  if [ "$taken" != "$checked" ]; then
+    echo "the kinds of step of n4f1v3 call other actions than correctStep and faultyStep:" >&2
+    diff <(echo "$taken") <(echo "$checked") >&2 || true
+    exit 1
+  fi
+
+  inductive() {
+    case "$1" in
+      init)
+        step "inductive invariant of n4f1v3: init implies it"
+        quint verify --main n4f1v3 --invariant inductive --max-steps 0 --verbosity 1 "$spec"
+        ;;
+      safety)
+        step "inductive invariant of n4f1v3: it implies safety"
+        quint verify --main n4f1v3 --init assumed --invariant safety --max-steps 0 --verbosity 1 "$spec"
+        ;;
+      *)
+        # A kind that no state in `inductive` enables keeps it too:
+        # `handOffStep` takes a replica that ended the epoch, and no block
+        # of n4f1v3 ends it. Apalache would call that a deadlock.
+        echo '{"checker": {"no-deadlock": true}}' > "$scratch/no-deadlock.json"
+        step "inductive invariant of n4f1v3: $1 keeps it"
+        quint verify --main n4f1v3 --init assumed --step "$1" --invariant inductive --max-steps 1 \
+          --apalache-config "$scratch/no-deadlock.json" --verbosity 1 "$spec"
+        ;;
+    esac
+  }
+  # The checks that take Apalache about ten minutes or less in CI, which
+  # a pull request runs; the rest run after the merge and each night
+  # (.github/workflows/quint-verify.yml).
+  quick=(init safety handOffStep faultyVoteStep faultyTimeoutStep faultyProposeStep relayStep)
+  if [ "${2:-}" = list ]; then
+    # The checks, as a JSON array, for CI to run one to a job: all of
+    # them, or with `quick`, the quick ones.
+    if [ "${3:-}" = quick ]; then
+      printf '%s\n' "${quick[@]}"
+    else
+      printf '%s\n' init safety "${kinds[@]}"
+    fi | jq -R . | jq -sc .
+  elif [ $# -gt 1 ]; then
+    inductive "$2"
+  else
+    for check in init safety "${kinds[@]}"; do
+      inductive "$check"
+    done
+  fi
+fi

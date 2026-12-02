@@ -85,6 +85,10 @@ module bft {
   pure val F: int = (Replicas.size() - 1) / 3
   /// `n - f`, as `committee::quorum`.
   pure val Quorum: int = Replicas.size() - F
+  /// Every quorum: a set of replicas is one if it holds one of these. A
+  /// count over the state is far harder for Apalache's solver than a
+  /// choice among these constant sets.
+  pure val Quorums: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Quorum)
   pure val Views: Set[int] = 1.to(MaxView)
   /// How far past its clock a correct replica takes a block's date.
   pure val Drift: int = 1
@@ -193,9 +197,7 @@ module bft {
   /// Whether a quorum voted for `q.block` in `q.view`.
   def certified(q: QC): bool =
     q == GenesisQC
-      or votes.filter(v => v.view == q.view and v.block == q.block)
-              .map(v => v.voter)
-              .size() >= Quorum
+      or Quorums.exists(quorum => quorum.forall(r => votes.contains({ voter: r, view: q.view, block: q.block })))
 
   /// Every certificate that the votes so far make.
   def qcs: Set[QC] =
@@ -206,9 +208,9 @@ module bft {
   /// with the others that knew no newer one they are a quorum.
   def timeoutCertified(tc: TC): bool = and {
     timeouts.exists(t => t.view == tc.view and t.high == tc.high),
-    timeouts.filter(t => t.view == tc.view and t.high.view <= tc.high.view)
-            .map(t => t.voter)
-            .size() >= Quorum,
+    Quorums.exists(quorum => quorum.forall(r =>
+      timeouts.exists(t => t.voter == r and t.view == tc.view and t.high.view <= tc.high.view)
+    )),
   }
 
   /// Every timeout certificate that the timeouts so far make.
@@ -940,6 +942,411 @@ module n4f1c0 {
     LaggingLeaderOf = Leaders,
     Changes = Set(),
   ).*
+}
+
+/// Four replicas, one of them faulty: n4, which leads view 2, no change,
+/// one schedule, and leaders for views 1 to 3 and no further, so that
+/// every run stays in those views. `inductive` is an inductive invariant
+/// of it: it holds in every reachable state, at any depth, and with it
+/// `safety`. `quint verify` shows it in three parts (`specs/bft/check.sh`):
+///
+/// 1. `init` implies `inductive`;
+/// 2. each kind of step (`proposalStep` to `relayStep`) from any state in
+///    `inductive`, which `assumed` picks, keeps it;
+/// 3. `inductive` implies `safety`.
+///
+/// Three views are what Apalache checks within CI jobs: each kind of
+/// step takes it 10 to 45 minutes, `proposalStep` longer, so it is
+/// checked one replica and one view to a job. The lemmas hold for any committee
+/// that draws one schedule and changes in no block; with `Lagging` or
+/// `Changes`, the proposer and decision lemmas need more.
+module n4f1v3 {
+  import schedule.*
+  import bft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n4"),
+    MaxView = 3,
+    Slots = 2,
+    LeaderOf = 1.to(3).mapBy(v => Leaders.get(v)),
+    Lagging = Set(),
+    LaggingLeaderOf = 1.to(3).mapBy(v => Leaders.get(v)),
+    Changes = Set(),
+  ).*
+
+  // ------------------------------------------------------------------
+  // The values the state can hold
+  // ------------------------------------------------------------------
+
+  /// The view of the block `b`, as `blockId` numbers it.
+  pure def viewOf(b: BlockId): View = b / Slots
+
+  /// The blocks a leader can propose: a correct one proposes once in its
+  /// view, in slot 0, and a faulty one in any slot of its views.
+  pure val Ids: Set[BlockId] =
+    tuples(Views, 0.to(Slots - 1))
+      .filter(((v, slot)) => slot == 0 or Faulty.contains(LeaderOf.get(v)))
+      .map(((v, slot)) => blockId(v, slot))
+  pure val AllIds: Set[BlockId] = Ids.union(Set(Genesis))
+  pure val AllQCs: Set[QC] = Ids.map(b => { view: viewOf(b), block: b }).union(Set(GenesisQC))
+  pure val AllVotes: Set[Vote] =
+    tuples(Replicas, Ids).map(((r, b)) => { voter: r, view: viewOf(b), block: b })
+  pure val AllTimeouts: Set[Timeout] =
+    tuples(Replicas, Views, AllQCs).map(((r, v, q)) => { voter: r, view: v, high: q })
+  pure val AllTCs: Set[TC] = tuples(Views, AllQCs).map(((v, q)) => { view: v, high: q })
+  pure val MaybeTCs: Set[MaybeTC] = AllTCs.map(tc => Entered(tc)).union(Set(NoTC))
+  pure val AllProposals: Set[Proposal] =
+    tuples(Ids, MaybeTCs).map(((b, t)) => { block: b, timeout: t })
+  /// The views a correct replica can be in: one past the last, once it
+  /// learns a certificate or a timeout certificate of the last.
+  pure val ReplicaViews: Set[View] = 1.to(MaxView + 1)
+  pure val VotedViews: Set[View] = 0.to(MaxView)
+  pure val Heights: Set[int] = 0.to(MaxView)
+
+  /// Every variable holds one of the values above.
+  val typed: bool = and {
+    replicas.keys() == Correct,
+    Correct.forall(r => {
+      val s = replicas.get(r)
+      and {
+        ReplicaViews.contains(s.view),
+        VotedViews.contains(s.voted),
+        isQC(s.lock),
+        VotedViews.contains(s.proposed),
+        isTC(s.entered),
+        s.decided.subseteq(Ids),
+        0.to(MaxTime).contains(s.clock),
+      }
+    }),
+    blocks.keys().subseteq(AllIds),
+    blocks.keys().contains(Genesis),
+    blocks.get(Genesis) == GenesisBlock,
+    Ids.forall(b => has(b) implies {
+      val block = blocks.get(b)
+      and {
+        block.view == viewOf(b),
+        block.proposer == LeaderOf.get(block.view),
+        AllIds.contains(block.parent),
+        0.to(MaxView - 1).contains(block.justify),
+        Times.contains(block.time),
+        Heights.contains(block.height),
+        block.ancestors.subseteq(AllIds),
+      }
+    }),
+    // Field by field: Apalache would compare each element with each
+    // element of the constant sets.
+    proposals.forall(p => Ids.contains(p.block) and isTC(p.timeout)),
+    votes.forall(v => Replicas.contains(v.voter) and Ids.contains(v.block) and v.view == viewOf(v.block)),
+    timeouts.forall(t => Replicas.contains(t.voter) and Views.contains(t.view) and isQC(t.high)),
+  }
+
+  /// Whether `q` is in `AllQCs`.
+  pure def isQC(q: QC): bool = q == GenesisQC or (Ids.contains(q.block) and q.view == viewOf(q.block))
+
+  /// Whether `t` is in `MaybeTCs`.
+  pure def isTC(t: MaybeTC): bool = match t {
+    | NoTC => true
+    | Entered(tc) => Views.contains(tc.view) and isQC(tc.high)
+  }
+
+  /// Any state that `inductive` holds in, for the second check: each
+  /// variable takes any value `typed` allows, and `inductive` keeps those
+  /// it holds in.
+  action assumed: bool = all {
+    nondet view = Correct.setOfMaps(ReplicaViews).oneOf()
+    nondet voted = Correct.setOfMaps(VotedViews).oneOf()
+    nondet lock = Correct.setOfMaps(AllQCs).oneOf()
+    nondet proposed = Correct.setOfMaps(VotedViews).oneOf()
+    nondet entered = Correct.setOfMaps(MaybeTCs).oneOf()
+    nondet decided = Correct.setOfMaps(Ids.powerset()).oneOf()
+    nondet clock = Correct.setOfMaps(0.to(MaxTime)).oneOf()
+    nondet made = Ids.powerset().oneOf()
+    nondet parent = Ids.setOfMaps(AllIds).oneOf()
+    nondet justify = Ids.setOfMaps(0.to(MaxView - 1)).oneOf()
+    nondet time = Ids.setOfMaps(Times).oneOf()
+    nondet height = Ids.setOfMaps(Heights).oneOf()
+    nondet ancestors = Ids.setOfMaps(AllIds.powerset()).oneOf()
+    nondet proposals0 = AllProposals.powerset().oneOf()
+    nondet votes0 = AllVotes.powerset().oneOf()
+    nondet timeouts0 = AllTimeouts.powerset().oneOf()
+    all {
+      replicas' = Correct.mapBy(r => {
+        view: view.get(r),
+        voted: voted.get(r),
+        lock: lock.get(r),
+        proposed: proposed.get(r),
+        entered: entered.get(r),
+        decided: decided.get(r),
+        clock: clock.get(r),
+      }),
+      blocks' = made.union(Set(Genesis)).mapBy(b =>
+        if (b == Genesis) GenesisBlock
+        else {
+          view: viewOf(b),
+          parent: parent.get(b),
+          justify: justify.get(b),
+          proposer: LeaderOf.get(viewOf(b)),
+          time: time.get(b),
+          height: height.get(b),
+          ancestors: ancestors.get(b),
+        }
+      ),
+      proposals' = proposals0,
+      votes' = votes0,
+      timeouts' = timeouts0,
+      equivocated' = false,
+    },
+    // Apalache reads the state variables here as the ones just assigned.
+    // They are `typed` by construction, which is slow for it to translate.
+    lemmas,
+  }
+
+  // ------------------------------------------------------------------
+  // The inductive invariant
+  //
+  // Apalache unfolds a quantifier over a set of constants into one formula
+  // per element, but a quantifier, a map or a count over a set the state
+  // holds into a far larger one: the lemmas below quantify over the
+  // values above and ask the state which of them it holds.
+  // ------------------------------------------------------------------
+
+  def has(b: BlockId): bool = blocks.keys().contains(b)
+
+  /// Whether `t` is no timeout certificate, or one that carries a genuine
+  /// certificate, which a replica that takes it learns.
+  def carriesCertified(t: MaybeTC): bool = match t {
+    | NoTC => true
+    | Entered(tc) => certified(tc.high)
+  }
+
+  /// Whether `r` voted for `b`, in its view.
+  def votedFor(r: str, b: BlockId): bool = votes.contains({ voter: r, view: viewOf(b), block: b })
+
+  /// Whether `b` is `a` or comes after it.
+  def extends(b: BlockId, a: BlockId): bool = b == a or blocks.get(b).ancestors.contains(a)
+
+  /// Whether `b` is a block whose certificate decides its parent: it was
+  /// proposed in the view right after the certificate it extends.
+  def direct(b: BlockId): bool = has(b) and blocks.get(b).view == blocks.get(b).justify + 1
+
+  /// Every block extends a certificate of its parent from its justify
+  /// view, one height up, and its ancestors are its parent's and the
+  /// parent.
+  val blocksChain: bool = Ids.forall(b => has(b) implies {
+    val block = blocks.get(b)
+    val parent = blocks.get(block.parent)
+    and {
+      has(block.parent),
+      block.justify < block.view,
+      parent.view == block.justify,
+      certified({ view: block.justify, block: block.parent }),
+      block.height == parent.height + 1,
+      block.height <= block.view,
+      block.ancestors == parent.ancestors.union(Set(block.parent)),
+    }
+  })
+
+  /// The ancestors of a block are blocks, lower than it, whose own
+  /// ancestors are among its, and they lie on one chain.
+  val ancestorsOnOneChain: bool = Ids.forall(b => has(b) implies {
+    val ancestors = blocks.get(b).ancestors
+    and {
+      AllIds.forall(a => ancestors.contains(a) implies and {
+        has(a),
+        blocks.get(a).height < blocks.get(b).height,
+        blocks.get(a).ancestors.subseteq(ancestors),
+      }),
+      AllIds.forall(x => AllIds.forall(y =>
+        (ancestors.contains(x) and ancestors.contains(y)) implies onOneChain(x, y)
+      )),
+    }
+  })
+
+  /// What a correct replica keeps agrees with what it sent.
+  val replicasKeep: bool = Correct.forall(r => {
+    val s = replicas.get(r)
+    and {
+      // It proposed only in views it says it proposed in, so it never
+      // proposes twice in one.
+      Ids.forall(b => (has(b) and blocks.get(b).proposer == r) implies blocks.get(b).view <= s.proposed),
+      // Its votes: in views it voted or gave up in, for blocks dated
+      // within the drift of its clock, whose certificates it knows of.
+      Ids.forall(b => votedFor(r, b) implies and {
+        viewOf(b) <= s.voted,
+        blocks.get(b).time <= s.clock + Drift,
+        blocks.get(b).justify <= s.lock.view,
+      }),
+      // Its lock is genuine, and its view past the lock's.
+      certified(s.lock),
+      s.view > s.lock.view,
+      // Its clock is within the drift of every other.
+      Correct.forall(o => s.clock <= replicas.get(o).clock + Drift),
+    }
+  })
+
+  /// Every message names blocks that exist, and every timeout carries a
+  /// genuine certificate, as does every timeout certificate that a
+  /// proposal carries or a correct replica entered its view with.
+  val messagesKnown: bool = and {
+    proposals.forall(p => has(p.block) and carriesCertified(p.timeout)),
+    Correct.forall(r => carriesCertified(replicas.get(r).entered)),
+    votes.forall(v => has(v.block)),
+    timeouts.forall(t => certified(t.high)),
+  }
+
+  /// A correct replica votes once in a view, and its later votes extend
+  /// certificates no older than its earlier ones did: it votes in a later
+  /// view only once it knows the certificate an earlier block extended.
+  val votesClimb: bool = Correct.forall(r => Ids.forall(a => Ids.forall(b =>
+    (votedFor(r, a) and votedFor(r, b)) implies and {
+      viewOf(a) == viewOf(b) implies a == b,
+      viewOf(a) < viewOf(b) implies blocks.get(a).justify <= blocks.get(b).justify,
+    }
+  )))
+
+  /// Whether a quorum voted for `c`, or can still: faulty replicas can,
+  /// and correct ones that have not voted or given up in its view yet.
+  def mayCertify(c: BlockId): bool = Quorums.exists(quorum => quorum.forall(r =>
+    Faulty.contains(r) or votedFor(r, c) or replicas.get(r).voted < viewOf(c)
+  ))
+
+  /// The lock: once a block `c` that directly follows its parent's
+  /// certificate is certified, or can still be, every certificate from
+  /// the parent's view on extends the parent. Such a certificate's quorum
+  /// shares a correct replica with those that voted or can vote for `c`,
+  /// and that one voted for `c` and later extended a certificate no older
+  /// than `c`'s.
+  val locked: bool = Ids.forall(c =>
+    (direct(c) and mayCertify(c)) implies
+      AllQCs.forall(q =>
+        (q.view >= blocks.get(c).justify and certified(q)) implies extends(q.block, blocks.get(c).parent)
+      )
+  )
+
+  /// Every block a correct replica decided is, or comes before, the
+  /// parent of a certified block that directly follows its certificate.
+  val decidedCommitted: bool = Correct.forall(r => Ids.forall(d =>
+    replicas.get(r).decided.contains(d) implies and {
+      has(d),
+      Ids.exists(c => and {
+        direct(c),
+        certified({ view: viewOf(c), block: c }),
+        extends(blocks.get(c).parent, d),
+      }),
+    }
+  ))
+
+  /// Whether some correct replica decided `b`.
+  def decidedSomewhere(b: BlockId): bool = Correct.exists(r => replicas.get(r).decided.contains(b))
+
+  /// The conjuncts of `safety`, over the values above. That `inductive`
+  /// implies `safety` itself is the third check.
+  val safe: bool = and {
+    Ids.forall(a => Ids.forall(b => (decidedSomewhere(a) and decidedSomewhere(b)) implies and {
+      onOneChain(a, b),
+      blocks.get(a).height == blocks.get(b).height implies a == b,
+    })),
+    Ids.forall(a => Ids.forall(b =>
+      (viewOf(a) == viewOf(b) and certified({ view: viewOf(a), block: a }) and certified({ view: viewOf(b), block: b }))
+        implies a == b
+    )),
+    Ids.forall(b => certified({ view: viewOf(b), block: b }) implies
+      Correct.exists(r => blocks.get(b).time <= replicas.get(r).clock + Drift)
+    ),
+    Ids.forall(b => (has(b) and Correct.contains(blocks.get(b).proposer)) implies
+      Correct.forall(r => blocks.get(b).time <= replicas.get(r).clock + Drift)
+    ),
+    not(equivocated),
+  }
+
+  /// `safety`, with what makes it hold after every step.
+  val inductive: bool = typed and lemmas
+
+  /// `inductive` but `typed`.
+  val lemmas: bool = and {
+    blocksChain,
+    ancestorsOnOneChain,
+    replicasKeep,
+    messagesKnown,
+    votesClimb,
+    locked,
+    decidedCommitted,
+    safe,
+  }
+
+  // ------------------------------------------------------------------
+  // The kinds of step, as `correctStep` and `faultyStep` take them, one
+  // action each, so that each is checked on its own. `specs/bft/check.sh`
+  // checks that they call every action those two do.
+  // ------------------------------------------------------------------
+
+  /// The costliest kind, so it is checked a piece at a time, side by
+  /// side: for one correct replica `r`, a proposal of a block of view `v`
+  /// (`check.sh` takes each pair in turn). The proposal is picked from the
+  /// constant `AllProposals` and looked up in `proposals`, which Apalache
+  /// solves faster than a pick from the variable.
+  action proposalStep(r: str, v: View): bool = all {
+    Correct.contains(r),
+    nondet p = AllProposals.filter(p => viewOf(p.block) == v).oneOf()
+    all { proposals.contains(p), receiveProposal(r, p) },
+  }
+  action certificateStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet q = qcs.oneOf()
+    observeQC(r, q)
+  }
+  action timeoutStep: bool = {
+    nondet r = Correct.oneOf()
+    timeout(r)
+  }
+  action collectStep: bool = {
+    nondet r = Correct.oneOf()
+    all { tcs != Set(), nondet tc = tcs.oneOf() collectTimeouts(r, tc) }
+  }
+  action skipStep: bool = {
+    nondet r = Correct.oneOf()
+    all { tcs != Set(), nondet tc = tcs.oneOf() receiveSkip(r, tc) }
+  }
+  action tickStep: bool = {
+    nondet r = Correct.oneOf()
+    tick(r)
+  }
+  action crashStep: bool = {
+    nondet r = Correct.oneOf()
+    crash(r)
+  }
+  action handOffStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet from = Correct.oneOf()
+    handOff(r, from)
+  }
+  action faultyVoteStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet b = blocks.keys().oneOf()
+    faultyVote(f, b),
+  }
+  action faultyTimeoutStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet v = Views.oneOf()
+    nondet q = qcs.oneOf()
+    faultyTimeout(f, v, q),
+  }
+  action faultyProposeStep: bool = all {
+    Faulty != Set(),
+    nondet f = Faulty.oneOf()
+    nondet v = Views.oneOf()
+    nondet q = qcs.oneOf()
+    nondet slot = 0.to(Slots - 1).oneOf()
+    nondet time = Times.oneOf()
+    faultyPropose(f, v, slot, q, time),
+  }
+  action relayStep: bool = all {
+    Faulty != Set(),
+    nondet b = blocks.keys().oneOf()
+    nondet t = tcs.map(tc => Entered(tc)).union(Set(NoTC)).oneOf()
+    relay(b, t),
+  }
 }
 
 /// Four replicas, one of them faulty: n2, which leads views 1, 3 and 5,
