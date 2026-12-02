@@ -78,14 +78,27 @@ if runs inductive; then
   # The kinds of step, and the actions of the protocol each one takes. A
   # step of the protocol is one of these, so each action that
   # `correctStep` and `faultyStep` call must be one some kind calls.
-  kinds=(
-    proposalStep certificateStep timeoutStep collectStep skipStep tickStep crashStep handOffStep
+  # `proposalStep` takes a correct replica: one check for each, the
+  # replicas of n4f1v3 but its faulty ones.
+  instance="$(sed -n '/^module n4f1v3 {/,/^  ).\*/p' "$spec")"
+  members() { echo "$instance" | sed -n "s/^    $1 = Set(\(.*\)),\$/\1/p" | tr -d ' "' | tr ',' '\n' | sort; }
+  correct="$(comm -23 <(members Replicas) <(members Faulty))"
+  if [ -z "$correct" ]; then
+    echo "found no correct replicas of n4f1v3" >&2
+    exit 1
+  fi
+  kinds=()
+  while IFS= read -r r; do
+    kinds+=("proposalStep(\"$r\")")
+  done <<< "$correct"
+  kinds+=(
+    certificateStep timeoutStep collectStep skipStep tickStep crashStep handOffStep
     faultyVoteStep faultyTimeoutStep faultyProposeStep relayStep
   )
-  # The actions a region of the spec calls: names followed by `(` that
-  # name an action of the protocol module.
+  # The actions a region of the spec calls, but on the lines that define
+  # them: names followed by `(` that name an action of the spec.
   called() {
-    sed -n "/$1/,/$2/p" "$spec" | grep -oE '[a-zA-Z]+\(' | tr -d '(' \
+    sed -n "/$1/,/$2/p" "$spec" | grep -v '^  action ' | grep -oE '[a-zA-Z]+\(' | tr -d '(' \
       | grep -xFf <(grep -oE '^  action [a-zA-Z]+' "$spec" | awk '{print $2}') | sort -u
   }
   taken="$(called '^  action correctStep' '^  action step:')"

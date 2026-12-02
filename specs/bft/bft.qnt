@@ -956,7 +956,8 @@ module n4f1c0 {
 /// 3. `inductive` implies `safety`.
 ///
 /// Three views are what Apalache checks within CI jobs: each kind of
-/// step takes it 10 to 30 minutes, `proposalStep` nearly two hours. The lemmas hold for any committee
+/// step takes it 10 to 30 minutes, `proposalStep` longer, so it is
+/// checked one replica to a job. The lemmas hold for any committee
 /// that draws one schedule and changes in no block; with `Lagging` or
 /// `Changes`, the proposer and decision lemmas need more.
 module n4f1v3 {
@@ -1278,9 +1279,13 @@ module n4f1v3 {
   // checks that they call every action those two do.
   // ------------------------------------------------------------------
 
-  action proposalStep: bool = {
-    nondet r = Correct.oneOf()
-    all { proposals != Set(), nondet p = proposals.oneOf() receiveProposal(r, p) }
+  /// The costliest kind, so it is checked for one correct replica `r` at
+  /// a time, side by side: `check.sh` takes each of `Correct` in turn.
+  action proposalStep(r: str): bool = all {
+    Correct.contains(r),
+    proposals != Set(),
+    nondet p = proposals.oneOf()
+    receiveProposal(r, p),
   }
   action certificateStep: bool = {
     nondet r = Correct.oneOf()

@@ -135,8 +135,9 @@ jobs:
         with:
           path: ~/.quint
           key: quint-0.35.0-apalache-0.62.4
-      - run: specs/bft/check.sh inductive ${{ matrix.check }}
+      - run: specs/bft/check.sh inductive "$CHECK"
         env:
+          CHECK: ${{ matrix.check }}
           # Apalache's default of 4 GiB runs out; the runner has 16.
           JVM_ARGS: -Xmx12g
 
