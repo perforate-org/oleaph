@@ -40,6 +40,7 @@ if runs run; then
     "a ready over what another ready writes|s/or joined.exists\(j => imports.get\(j\).touched.exists\(k => span.contains\(k\)\)\)/or false/"
     "a ready past a lock in its span|s/or span.exists\(k => locked.contains\(k\)\)/or false/"
     "an abort that writes|s/kv' = if \(commit\)\n/kv' = if (true)\n/"
+    "an unfeed that keeps the feed|s/feeds' = feeds.keys\(\).exclude\(Set\(s\)\).mapBy\(t => feeds.get\(t\)\),/feeds' = feeds,/"
     "an unfed opening|s/else if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    //"
     "a feed of part of the span|s/feeds.get\(s\).lo <= lo and hi <= feeds.get\(s\).hi/feeds.get(s).lo <= lo/"
     "an unfed ask|s/if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    else if \(not\(lo <= at/if (not(lo <= at/"

@@ -106,6 +106,13 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         split_ahead(&client, &committee, (occupied, empty.clone())).await;
         refused(&client, &committee, empty).await;
+        let _unfed = committee.unfeed(NamespaceId::DEFAULT).await.expect("unfed");
+        write(&cluster, &WRITTEN).await;
+        assert_eq!(
+            client.carry(&replace).await,
+            Err(Uncarried::Refused(Unimported::Unfed)),
+            "a feed taken away lets no import open"
+        );
         cluster.shutdown().await.expect("shutdown");
     });
 }

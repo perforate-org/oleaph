@@ -34,8 +34,8 @@ use std::fmt;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Feeds, Granted, Listing,
-    Peers, Rejection, Rules, Vouchers,
+    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Feeds, Grant, Granted,
+    Listing, Peers, Rejection, Rules, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
@@ -45,7 +45,7 @@ use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::division::DivisionCertificate;
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
-use super::feeding::{FeedingCertificate, feed_key, feed_of};
+use super::feeding::{FeedingCertificate, feed_of, recorded};
 use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
@@ -654,9 +654,9 @@ impl Registry {
         );
         // The new shard takes the imports the shard takes, as it takes
         // the word the shard takes.
-        Ok(feeds.iter().fold(batch, |batch, feed| {
-            batch.put(feed_key(FEEDS, right, &feed), spanned(feed.span()))
-        }))
+        Ok(feeds
+            .iter()
+            .fold(batch, |batch, feed| recorded(batch, FEEDS, right, &feed)))
     }
 
     /// One past the greatest id of a shard `kv` records: an id no shard
@@ -858,22 +858,26 @@ impl Registry {
 
     /// What recording the feed `certificate` names writes, if the
     /// registry in `kv` allows it: in place of the feed its operator had
-    /// from the namespace into the shard, if any.
+    /// from the namespace into the shard, if any. A feed that grants a
+    /// span is the namespace's operator's; one withdrawn may be anyone's,
+    /// as the namespace may have changed hands since it was granted.
     fn feed(&self, kv: &KvState, certificate: &FeedingCertificate) -> Result<WriteBatch, Refusal> {
         let (shard, feed) = (certificate.feeding().shard(), certificate.feeding().feed());
         if shard == self.meta {
             return Err(Refusal::Registry);
         }
         let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
-        let namespace = feed.source();
-        let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
-            return Err(Refusal::Unclaimed(namespace));
-        };
-        if operator != feed.operator() {
-            return Err(Refusal::Foreign {
-                operator: feed.operator(),
-                namespace,
-            });
+        if let Grant::Into(_) = feed.grant() {
+            let namespace = feed.source();
+            let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
+                return Err(Refusal::Unclaimed(namespace));
+            };
+            if operator != feed.operator() {
+                return Err(Refusal::Foreign {
+                    operator: feed.operator(),
+                    namespace,
+                });
+            }
         }
         certificate
             .consented(today.vouchers())
@@ -881,7 +885,7 @@ impl Registry {
                 side: Side::Committee,
                 rejection,
             })?;
-        Ok(WriteBatch::new().put(feed_key(FEEDS, shard, feed), spanned(feed.span())))
+        Ok(recorded(WriteBatch::new(), FEEDS, shard, feed))
     }
 
     /// The vouchers of the meta shard of today.
@@ -1031,11 +1035,6 @@ fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
         .ok_or(Refusal::Unreadable(DecodeError::Invalid))?;
     let shard = ShardId::new(u64::from_be_bytes(*id));
     Ok((shard, left_of(&leaves_key(shard), key)?))
-}
-
-/// The bytes of `span`, as a feed's key holds it.
-fn spanned(span: &Span) -> Vec<u8> {
-    encoded(|out| span.encode(out))
 }
 
 /// The spans of the registry's keys that say whom to seat in a member's

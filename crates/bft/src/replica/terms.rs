@@ -425,7 +425,7 @@ pub enum Setting {
     /// believe its committee already, as a peer.
     Follow(ShardId),
     /// Let this operator import keys from this namespace into this span,
-    /// in place of any span it fed from the namespace.
+    /// in place of any span it fed from the namespace, or no longer.
     Feed(Feed),
 }
 

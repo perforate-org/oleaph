@@ -27,6 +27,8 @@ if runs run; then
     "a feed of another operator's namespace|s/\n        and Namespaces.get\(f.namespace\) == f.operator//"
     "a feed for s0|s/r.committees.keys\(\).contains\(f.shard\) and f.shard != 0/r.committees.keys().contains(f.shard)/"
     "a feed beside the one before|s/fs.filter\(e => not\(e.namespace == f.namespace and e.operator == f.operator\)\)/fs/"
+    "an unfeed without its committee|s/(\| Unfeed\(f\) =>\n      r.committees.keys\(\).contains\(f.shard\) and f.shard != 0)\n        and quorumOf\(r.committees.get\(f.shard\), signers\)/\${1}/"
+    "an unfeed that keeps the feed|s/fs.filter\(e => not\(e.namespace == f.namespace and e.operator == f.operator\)\)\),/fs),/"
     "a split that drops the feeds|s/feeds: r.feeds.put\(right, r.feeds.get\(d.shard\)\)/feeds: r.feeds.put(right, Set())/"
     "a mix without its operator|s/\n        and signers.contains\(Namespaces.get\(x.namespace\)\)//"
     "two seats of one operator|s/members != Set\(\) and members.map\(n => Owner.get\(n\)\).size\(\) == members.size\(\)/members != Set()/"

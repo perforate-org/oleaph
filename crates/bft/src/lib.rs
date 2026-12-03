@@ -81,7 +81,9 @@ pub use replica::{
     Admit, Certified, Claim, Grounds, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof,
     Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
-pub use replica::{Amendment, AmendmentCertificate, Feed, Feeds, Granted, Peers, Setting, Terms};
+pub use replica::{
+    Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Peers, Setting, Terms,
+};
 pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };

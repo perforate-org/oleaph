@@ -6,15 +6,16 @@
 //! its committee of today consents, and no one else. The namespace's
 //! side is only read from, so its operator's consent is the import
 //! itself, which it signs. A later feed of the same operator from the
-//! same namespace into the same shard takes the place of the one before.
+//! same namespace into the same shard takes the place of the one before,
+//! and a withdrawn one takes it away.
 
 use std::io::{self, Write};
 
-use oleaph_bft::{Domain, Feed, Signatures, Vouchers};
+use oleaph_bft::{Domain, Feed, Grant, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::Span;
+use oleaph_storage::{Span, WriteBatch};
 
 use super::registry::whole;
 
@@ -115,10 +116,31 @@ impl FeedingCertificate {
     }
 }
 
+/// `batch`, and the record of `feed` for `shard` under `prefix`: the span
+/// it grants, in place of any before, or none, if it is withdrawn.
+pub(super) fn recorded(
+    batch: WriteBatch,
+    prefix: &[u8],
+    shard: ShardId,
+    feed: &Feed,
+) -> WriteBatch {
+    let key = feed_key(prefix, shard, feed);
+    match feed.grant() {
+        Grant::Into(span) => {
+            let mut bytes = Vec::new();
+            // Writing to a vector does not fail, and a span's start is
+            // shorter than a `u32` counts.
+            let _written = span.encode(&mut bytes);
+            batch.put(key, bytes)
+        }
+        Grant::Withdrawn | _ => batch.delete(key),
+    }
+}
+
 /// Where the registry keeps a shard's feeds: under the shard, `u64`, the
 /// namespace, `u32`, both big-endian, and the operator's bytes, so that a
 /// shard's feeds sort together, by namespace and operator.
-pub(super) fn feed_key(prefix: &[u8], shard: ShardId, feed: &Feed) -> Vec<u8> {
+fn feed_key(prefix: &[u8], shard: ShardId, feed: &Feed) -> Vec<u8> {
     [
         prefix,
         &shard.get().to_be_bytes(),
@@ -150,7 +172,9 @@ mod tests {
     use oleaph_shard::{NamespaceId, ShardId};
     use oleaph_storage::{End, Span};
 
-    use super::{feed_key, feed_of};
+    use oleaph_storage::{KvOp, WriteBatch};
+
+    use super::{feed_key, feed_of, recorded};
 
     #[test]
     fn a_feed_reads_back_from_where_the_registry_keeps_it() {
@@ -163,7 +187,7 @@ mod tests {
         span.encode(&mut bytes).unwrap();
         assert_eq!(
             feed_of(b"feed/", &key, &bytes),
-            Some((ShardId::new(9), feed)),
+            Some((ShardId::new(9), feed.clone())),
             "round trip"
         );
         assert_eq!(feed_of(b"other/", &key, &bytes), None, "another prefix");
@@ -175,5 +199,17 @@ mod tests {
             None,
             "too long an operator"
         );
+        let put = recorded(WriteBatch::new(), b"feed/", ShardId::new(9), &feed);
+        let withdrawn = Feed::withdrawn(operator, NamespaceId::new(3));
+        let gone = recorded(WriteBatch::new(), b"feed/", ShardId::new(9), &withdrawn);
+        assert_eq!(
+            put.ops(),
+            [KvOp::Put {
+                key: key.clone(),
+                value: bytes
+            }],
+            "a grant keeps its span"
+        );
+        assert_eq!(gone.ops(), [KvOp::Delete { key }], "a withdrawal none");
     }
 }

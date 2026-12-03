@@ -629,6 +629,24 @@ module imports {
     acts' = acts,
   }
 
+  /// An amendment, or the registry the terms follow, takes away the feed
+  /// of `s` (`Grant::Withdrawn`).
+  action unfeed(s: str): bool = all {
+    kv' = kv,
+    locked' = locked,
+    shardHi' = shardHi,
+    clock' = clock,
+    imports' = imports,
+    seals' = seals,
+    splitOpen' = splitOpen,
+    feeds' = feeds.keys().exclude(Set(s)).mapBy(t => feeds.get(t)),
+    unfedOpen' = unfedOpen,
+    asked' = asked,
+    badAsk' = badAsk,
+    outcome' = "unfed",
+    acts' = acts,
+  }
+
   action init: bool = all {
     kv' = Map(),
     locked' = Set(),
@@ -660,6 +678,7 @@ module imports {
       nondet lo = oneOf(Keys)
       nondet hi = oneOf(Keys)
       feed(s, lo, hi),
+      unfeed(s),
       seal(s, id),
       nondet primary = oneOf(Set(true, false))
       nondet by = oneOf(Times)
@@ -830,7 +849,8 @@ module s2k3 {
       .then(all { assert(outcome == "split"), assert(shardHi == 1), assert(safety), tick(0) })
 
   /// Only a sender a feed lets into the whole span opens an import; a
-  /// feed taken away later leaves an open import to seal.
+  /// feed moved or taken away later leaves an open import to seal, and
+  /// lets no other open.
   run onlyAFedSenderOpensTest =
     init
       .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 2))
@@ -843,7 +863,9 @@ module s2k3 {
       .then(all { assert(outcome == "unfed"), open("n1", 1, 1, 2, "fresh", List(Set(1)), 2) })
       .then(all { assert(outcome == "imported"), stage("n1", 1, 0) })
       .then(feed("n1", 3, 3))
-      .then(seal("n1", 1))
+      .then(unfeed("n1"))
+      .then(open("n1", 2, 3, 3, "fresh", List(Set(3)), 2))
+      .then(all { assert(outcome == "unfed"), seal("n1", 1) })
       .then(all { assert(outcome == "sealed"), assert(kv == Map(1 -> "n1")), assert(safety), tick(0) })
 
   /// A fed sender asks the shard split ahead of an import, only in an

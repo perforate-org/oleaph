@@ -281,6 +281,11 @@ enum Proposed {
         shard: u64,
         fed: Fed,
     },
+    Unfeed {
+        shard: u64,
+        namespace: String,
+        operator: String,
+    },
     Locate {
         operator: String,
         serial: u64,
@@ -319,6 +324,11 @@ impl Proposed {
             "Feed" => Self::Feed {
                 shard: nat(field("shard")),
                 fed: Fed::read(value),
+            },
+            "Unfeed" => Self::Unfeed {
+                shard: nat(field("shard")),
+                namespace: text(field("namespace")),
+                operator: text(field("operator")),
             },
             "Locate" => Self::Locate {
                 operator: text(field("operator")),
@@ -784,6 +794,17 @@ impl Replay {
         }
     }
 
+    /// The code's mutation that records `feed` for `shard`, signed by
+    /// `signers` of its committee.
+    fn feeding(&self, shard: u64, feed: Feed, signers: &BTreeSet<String>) -> Mutation {
+        let feeding = Feeding::new(ShardId::new(shard), feed);
+        let statement = feeding.statement(self.domain(shard));
+        Mutation::Feed(FeedingCertificate::new(
+            feeding,
+            self.signed_by(shard, signers, &statement),
+        ))
+    }
+
     /// The code's mutation for the model's `proposed`, signed by
     /// `signers`.
     fn mutation(&self, proposed: &Proposed, signers: &BTreeSet<String>) -> Mutation {
@@ -814,14 +835,16 @@ impl Replay {
                     Self::word(owner, signers).sign(&leave.statement(meta)),
                 ))
             }
-            Proposed::Feed { shard, fed } => {
-                let feeding = Feeding::new(ShardId::new(*shard), fed.feed());
-                let statement = feeding.statement(self.domain(*shard));
-                Mutation::Feed(FeedingCertificate::new(
-                    feeding,
-                    self.signed_by(*shard, signers, &statement),
-                ))
-            }
+            Proposed::Feed { shard, fed } => self.feeding(*shard, fed.feed(), signers),
+            Proposed::Unfeed {
+                shard,
+                namespace: source,
+                operator,
+            } => self.feeding(
+                *shard,
+                Feed::withdrawn(principal(operator), namespace(source)),
+                signers,
+            ),
             Proposed::Locate {
                 operator: name,
                 serial,
