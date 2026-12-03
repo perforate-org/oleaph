@@ -89,6 +89,14 @@ impl Draft {
         self.reads.add_key(key);
     }
 
+    /// Notes that the transaction scanned the keys between `start` and
+    /// `end` at its read version, from a state it does not hold: a client
+    /// scans a shard remotely. A prepared part locks every key there,
+    /// even one written after.
+    pub fn note_range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) {
+        self.reads.add_range(KeyRange::new(start, end));
+    }
+
     /// The entries between `start` and `end` in key order, with the
     /// transaction's own writes laid over the state at the read version.
     ///
@@ -186,13 +194,16 @@ fn batch(writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> WriteBatch {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Bound::{Excluded, Unbounded};
+    use std::ops::Bound::{Excluded, Included, Unbounded};
 
     use super::{Draft, Finished};
+    use crate::across::{Deadline, Primary, TxnId};
     use crate::batch::WriteBatch;
     use crate::command::Command;
-    use crate::outcome::Abort;
+    use crate::outcome::{Abort, Outcome};
+    use crate::span::NamespaceId;
     use crate::state::KvState;
+    use crate::two_phase::Prepare;
     use crate::version::Version;
 
     fn state() -> KvState {
@@ -246,6 +257,38 @@ mod tests {
             panic!("it writes");
         };
         assert_eq!(transaction.reads().keys().len(), 1, "the read noted");
+    }
+
+    #[test]
+    fn a_scan_made_elsewhere_locks_every_key_of_its_range() {
+        let mut state = state();
+        let mut draft = Draft::new(state.version());
+        draft.note_range(Included(b"b"), Excluded(b"d"));
+        draft.delete("b");
+        let part = draft.into_part(NamespaceId::DEFAULT);
+        let id = TxnId::new(1);
+        let primary = Primary::new(NamespaceId::DEFAULT, "b");
+        let prepare = Prepare::alone(id, primary, Deadline::new(100), part).unwrap();
+        assert_eq!(
+            state.apply(Version::new(2), Command::Prepare(prepare)),
+            Outcome::Prepared(Version::new(2)),
+            "prepared"
+        );
+        let Outcome::Aborted(Abort::Locked { key, .. }) = state.apply(
+            Version::new(3),
+            Command::Kv(WriteBatch::new().put("bb", "new")),
+        ) else {
+            panic!("a key no one held before is locked too");
+        };
+        assert_eq!(key, b"bb", "the new key");
+        assert_eq!(
+            state.apply(
+                Version::new(4),
+                Command::Kv(WriteBatch::new().put("d", "4"))
+            ),
+            Outcome::Committed(Version::new(4)),
+            "past the range"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
+| `move/move.qnt` | CFT シャードの範囲を BFT シャードへ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、取り込みが封じられたらコミット、でなければ中止する |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -514,6 +515,40 @@ Apalache が扱える形にするための工夫:
 上限を超えて置く、ロックを越えて封じる、期限切れで開く、期限で落とさない、feed なしで
 開く、feed の一部だけで開く、取り込み中に分割する)は、どれも `s2k3` のシナリオが
 捕まえる。
+
+## `move/move.qnt`
+
+### move: モデル
+
+- 移動 1 回と、二つのシャードの状態だけを見る。各シャードは命令を一つの順に適用する
+  (トランザクションは `txn/txn.qnt`、取り込みは `import/import.qnt`。ここでは取り込みは
+  一歩で全部入るか、入らない)。
+- 範囲はキー全部 `1..MaxKey`。取り込みは向こう側の範囲を置き換える。値は書いた者の名前。
+- 範囲を読んだ準備済みトランザクションは、範囲への書き込み(既にあるキーにも新しいキーにも)
+  を中止させ、読んだ後に範囲のキーが変わっていれば準備しない(`Locks::conflict`、
+  `KvState::check`)。
+- 書き手はいつでも範囲のキーを書き・消す。期限を過ぎたトランザクションは誰かが中止で解決する。
+
+### move: 保証すること(`safety`、不変条件)
+
+- `kept`: 書き込みは失われない。各キーの最後の値は元のシャードにあるか、移動が持ち去った
+  後なら移した先にある。
+- `nothingElse`: 元のシャードには書き手が残した値しかない。
+- `still`: ロックの間、範囲はクライアントが読んだときのまま。
+
+### move: 保証しないこと
+
+- **重複しないこと**: 封じた後、コミットの前にロックが解決されると、キーは両方に残る
+  (失われはしない)。
+- **活性**、**二度目の移動**: 移動は 1 回だけ。`replace` は移した先の範囲を置き換えるので、
+  二度目の移動は一度目に移したものを消しうる(運用者がそう頼んだことになる)。
+- **有限の範囲だけ**: 書き手 2、キー 2。実装との照合(トレースの再生)はまだない。
+
+### move: 感度分析
+
+`check.sh` の変異体 5 個(読んだ後の変更を見ずにロックする、ロックを越えて書く、
+ロックを越えて消す、封じる前にコミットする、解決済みのロックでコミットする)は、どれも
+`w2k2` のシナリオが捕まえる。
 
 ## `registry/registry.qnt`
 
