@@ -32,10 +32,15 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 oleaph-wal.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[[bench]]
+name = "durability"
+harness = false
 
 [[test]]
 name = "bft"

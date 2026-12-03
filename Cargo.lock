@@ -1088,6 +1088,7 @@ dependencies = [
 name = "oleaph-net"
 version = "0.0.1"
 dependencies = [
+ "criterion",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-consensus",
