@@ -33,17 +33,27 @@
 //!
 //! Keys are text, as `put` writes them; a span without an end runs to the
 //! last key.
+//!
+//! The meta shard records each move as ordered. A move into a namespace
+//! the node then carries out at once, as a client signing with its caller
+//! key: it locks the span, imports it into the namespace's shard, which
+//! takes it only where the shard's terms feed the operator from the
+//! namespace, and clears it where it came from once the import is
+//! sealed. It records in the meta shard how far the move got, moved or
+//! stopped; a move stopped is ordered again to try again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use oleaph_bft::Landing;
+use oleaph_client::{Carriage, Client, Signer};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_meta::{
-    Assurance, Chartered, Created, Creation, Destination, Durability, Meta, MetaError, Namespace,
-    NamespaceName, Operating, Ordered, Registry, Unhanded, Unordered,
+    Advance, Advanced, Assurance, Chartered, Created, Creation, Destination, Durability, Meta,
+    MetaError, Namespace, NamespaceName, Operating, Ordered, Registry, Stage, Unhanded, Unordered,
 };
-use oleaph_net::{Quic, Replica, Store};
+use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::Span;
@@ -270,11 +280,42 @@ impl Region {
     }
 
     /// Runs the command on `meta`, signing with `caller`, this node's
-    /// caller key, and says what came of it.
-    pub(crate) async fn run(self, meta: &Meta<'_, Replica, Quic>, caller: &SigningKey) -> String {
+    /// caller key, and says what came of it. A move into a namespace is
+    /// carried out at once, through the nodes `store` knows of, reached
+    /// through `quic`.
+    pub(crate) async fn run(
+        self,
+        meta: &Meta<'_, Replica, Quic>,
+        caller: &SigningKey,
+        (store, quic): (&Store, &Quic),
+    ) -> String {
         match self {
             Self::Operator(to) => operate(meta, caller, to).await,
-            Self::Move(asked) => order(meta, caller, asked).await,
+            Self::Move(asked) => {
+                let into = match &asked.to {
+                    Destination::Namespace(name) => Some(name.clone()),
+                    Destination::Medium(_) | _ => None,
+                };
+                let (namespace, span) = (asked.namespace.clone(), asked.span.clone());
+                let (shown, serial) = match order(meta, caller, asked).await {
+                    Ok(recorded) => recorded,
+                    Err(refused) => return refused,
+                };
+                let Some(into) = into else {
+                    return format!("ok: {shown}, recorded");
+                };
+                let stage = match crate::transacting(store, quic) {
+                    Ok(client) => {
+                        let client = client.signing(Signer::key(caller.clone()));
+                        carry(&client, (&namespace, &into), span).await
+                    }
+                    Err(error) => Carrying::Stopped(error.to_string()),
+                };
+                let advanced = meta
+                    .advance(Advance::new(serial, stage.clone().into()))
+                    .await;
+                said(&shown, &stage, advanced)
+            }
             Self::Moves => match meta.moves().await {
                 Ok(moves) => moves.to_string(),
                 Err(error) => format!("error: {error}"),
@@ -351,15 +392,20 @@ async fn operate(
 }
 
 /// Signs the move `asked` with `caller`, the operator's key, under the
-/// next serial, and records it.
-async fn order(meta: &Meta<'_, Replica, Quic>, caller: &SigningKey, asked: Asked) -> String {
+/// next serial, and records it: the move as shown, and its serial, or
+/// why it was not recorded.
+async fn order(
+    meta: &Meta<'_, Replica, Quic>,
+    caller: &SigningKey,
+    asked: Asked,
+) -> Result<(String, u64), String> {
     let given = match meta.moves().await {
         Ok(moves) => moves.order(asked.namespace, asked.span, asked.to, caller),
-        Err(error) => return format!("error: {error}"),
+        Err(error) => return Err(format!("error: {error}")),
     };
     let shown = given.to_string();
-    match meta.order(given).await {
-        Ok(Ordered::Recorded(_)) => format!("ok: {shown}, recorded"),
+    Err(match meta.order(given).await {
+        Ok(Ordered::Recorded(serial)) => return Ok((shown, serial)),
         Ok(Ordered::Unordered(Unordered::Unoperated)) => {
             "error: no operator has claimed the region: `operator` first".to_owned()
         }
@@ -378,6 +424,77 @@ async fn order(meta: &Meta<'_, Replica, Quic>, caller: &SigningKey, asked: Asked
         }
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
+    })
+}
+
+/// What came of carrying a span: the keys moved, landed and stayed too,
+/// or did not move, and why.
+#[derive(Debug, Clone)]
+enum Carrying {
+    /// They are where they went, and no longer where they were.
+    Moved { landed: u64, cleared: u64 },
+    /// They landed where they went, and are still where they were.
+    Landed(u64),
+    /// They did not move.
+    Stopped(String),
+}
+
+impl From<Carrying> for Stage {
+    fn from(carrying: Carrying) -> Self {
+        match carrying {
+            Carrying::Moved { landed, cleared } => Self::Moved { landed, cleared },
+            Carrying::Landed(at) => Self::Landed(at),
+            Carrying::Stopped(_) => Self::Stopped,
+        }
+    }
+}
+
+/// Carries the keys of `span` from the namespace `from` into the one
+/// `into` through `client`, which signs as the operator.
+async fn carry(
+    client: &Client<Quic, Wall>,
+    (from, into): (&NamespaceName, &NamespaceName),
+    span: Span,
+) -> Carrying {
+    if !client.learn().await {
+        return Carrying::Stopped("no node told where the shards are".to_owned());
+    }
+    let (Some(source), Some(target)) = (client.namespace(from), client.namespace(into)) else {
+        return Carrying::Stopped(format!("{from} or {into} is not known"));
+    };
+    match client
+        .carry(&Carriage::new(source, target, span, Landing::Fresh))
+        .await
+    {
+        Ok(carried) => {
+            let landed = carried.at().get();
+            carried
+                .cleared()
+                .map_or(Carrying::Landed(landed), |cleared| Carrying::Moved {
+                    landed,
+                    cleared: cleared.get(),
+                })
+        }
+        Err(uncarried) => Carrying::Stopped(uncarried.to_string()),
+    }
+}
+
+/// What the console says of the move `shown` that came to `carrying`,
+/// once the meta shard was told: `advanced`.
+fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>) -> String {
+    let unrecorded = match advanced {
+        Ok(Advanced::Recorded) => String::new(),
+        Ok(other) => format!(" (the meta shard kept {other:?})"),
+        Err(error) => format!(" (the meta shard was not told: {error})"),
+    };
+    match carrying {
+        Carrying::Stopped(why) => {
+            format!("error: {shown}, recorded, but stopped: {why}{unrecorded}")
+        }
+        Carrying::Moved { .. } | Carrying::Landed(_) => {
+            let stage = Stage::from(carrying.clone());
+            format!("ok: {shown}, recorded; {stage}{unrecorded}")
+        }
     }
 }
 

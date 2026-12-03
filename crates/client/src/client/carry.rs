@@ -121,32 +121,42 @@ impl Carried {
 
 /// Why a client did not carry a span. Whatever it imported is dropped:
 /// the shard it imports into writes nothing until the seal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Uncarried {
     /// The client does not sign its writes.
+    #[error("the client signs no writes")]
     Unsigned,
     /// The client knows no namespace of this id.
+    #[error("no namespace {0} is known")]
     Unknown(NamespaceId),
     /// The namespace carried into is not one whose committee the client
     /// knows.
+    #[error("{0} is not a bft namespace the client knows the committee of")]
     Unvouched(NamespaceId),
     /// The namespace carried from is Byzantine fault tolerant: its keys
     /// are not one operator's to move.
+    #[error("{0} is byzantine fault tolerant: its keys are its committee's")]
     Unmovable(NamespaceId),
     /// The shard carried from did not lock the span, for the reason given:
     /// a key of it changed since the client read it, or another
     /// transaction holds one.
+    #[error("the span did not lock: {0}")]
     Unfrozen(Abort),
     /// The span holds no key: there is nothing to carry.
+    #[error("the span holds no key")]
     Empty,
     /// The span holds more than one import stages.
+    #[error("the span holds more than one import takes")]
     Full,
     /// No shard answered in time, or not as one of its kind does.
+    #[error("no shard answered")]
     Unanswered,
     /// The shard imported into refused a step, for the reason given.
+    #[error("the shard refused the import: {0:?}")]
     Refused(Unimported),
     /// The shard imported into answered a step so.
+    #[error("the shard answered {0:?}")]
     Answered(Box<Reply>),
 }
 

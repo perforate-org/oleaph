@@ -417,10 +417,29 @@ pub(crate) async fn listed(
 #[must_use]
 pub(crate) fn client(store: &Store, quic: &Quic) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
     // It starts no transaction, so its ids need no origin.
+    starting(store, quic, 0)
+}
+
+/// A client like [`client`] that starts transactions, under ids no other
+/// client picks, but by chance.
+pub(crate) fn transacting(
+    store: &Store,
+    quic: &Quic,
+) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
+    Ok(starting(store, quic, session::origin()?))
+}
+
+/// A client that reaches the nodes `store` knows of through `quic`, and
+/// numbers its transactions from `origin`.
+fn starting(
+    store: &Store,
+    quic: &Quic,
+    origin: u64,
+) -> oleaph_client::Client<Quic, oleaph_net::Wall> {
     oleaph_client::Client::new(
         quic.clone(),
         oleaph_net::Wall::default(),
         store.inbox().memberships().nodes(),
-        0,
+        origin,
     )
 }

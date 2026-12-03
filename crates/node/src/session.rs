@@ -120,7 +120,7 @@ fn local(peer: Option<SocketAddr>) -> SocketAddr {
 }
 
 /// A number no other client of the cluster picks, but by chance.
-fn origin() -> Result<u64, NodeError> {
+pub(crate) fn origin() -> Result<u64, NodeError> {
     let mut bytes = [0_u8; 8];
     getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
     Ok(u64::from_le_bytes(bytes))

@@ -1373,18 +1373,70 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     );
     assert!(console.ask("operator", 1).starts_with("ok: "), "claimed");
     assert_eq!(
-        console.ask("move default k.. into ledger", 1),
-        "ok: move 0: default k.. to namespace ledger, recorded",
-        "into a bft namespace"
-    );
-    assert_eq!(
         console.ask("move ledger a.. to pages", 1),
         "error: ns7 bft is not crash fault tolerant: its committee keeps its keys",
         "not out of one"
     );
 
     mixing_needs_leave(&mut console, dir.path(), client_dir, &peer);
+    moves_into_ledger(&mut console, dir.path(), client_dir, &peer);
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The region's operator moves a span of the default namespace's keys
+/// into the BFT `ledger` from the console: it is recorded and stops while
+/// the ledger's terms do not feed the operator, and lands and leaves the
+/// default once they do.
+fn moves_into_ledger(console: &mut Console, dir: &Path, client_dir: &str, peer: &str) {
+    assert!(
+        console.ask("put m moved", 1).starts_with("ok at"),
+        "written"
+    );
+    assert_eq!(
+        console.ask("move default k..n into ledger", 1),
+        "error: move 0: default k..n to namespace ledger, recorded, \
+         but stopped: the shard refused the import: Unfed",
+        "not fed yet"
+    );
+    assert_eq!(console.ask("get m", 1), "moved", "left where it was");
+    let operator = principal_of(dir);
+    amend(console, dir, 1, &format!("feed {operator} 0 k..n"));
+    let carried = console.ask("move default k..n into ledger", 1);
+    assert!(
+        carried.starts_with(
+            "ok: move 1: default k..n to namespace ledger, recorded; moved, landed at "
+        ),
+        "{carried}"
+    );
+    let moves = console.ask("moves", 3);
+    let stages: Vec<&str> = moves.lines().skip(1).collect();
+    assert!(
+        stages
+            .first()
+            .is_some_and(|line| line.ends_with(": stopped")),
+        "{moves}"
+    );
+    assert!(
+        stages
+            .get(1)
+            .is_some_and(|line| line.contains(": moved, landed at ")),
+        "{moves}"
+    );
+    let (read, shown) = client(&[
+        "--dir",
+        client_dir,
+        "--peer",
+        peer,
+        "--namespace",
+        "ledger",
+        "get",
+        "m",
+    ]);
+    assert!(read, "reads: {shown}");
+    assert_eq!(shown.lines().next(), Some("m = moved"), "{shown}");
+    let (left, gone) = client(&["--dir", client_dir, "--peer", peer, "get", "m"]);
+    assert!(left, "reads: {gone}");
+    assert_eq!(gone.lines().next(), Some("m = (none)"), "{gone}");
 }
 
 /// One transaction across the default namespace and the BFT `ledger`
