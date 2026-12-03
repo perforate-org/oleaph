@@ -17,7 +17,19 @@
 //! abandon drop what is staged
 //! divide  ask the committee to split the shard at a key of an empty span
 //!         the sender feeds, before it imports there
+//! ready   as a seal, but prepared as this shard's part of a transaction
+//!         across shards rather than written: the import joins it
+//! settle  decide the transaction a ready import joined, as its sender
+//!         decided it where it is decided
 //! ```
+//!
+//! An import that lands in several shards at once lands in all or none:
+//! each shard readies its own, and the sender then settles each as the
+//! transaction came out where it is decided, which is commonly the crash
+//! fault tolerant shard the keys come from, whose part deletes them
+//! there. A ready import is the sender's to settle alone, on its word,
+//! as its whole import is: it holds its span locked until then, past its
+//! deadline, since nobody else may decide it.
 //!
 //! Each import is its sender's: nobody else stages, seals or abandons it.
 //! An import is dropped once the ledger's clock passes its deadline, as
@@ -33,7 +45,11 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
-use oleaph_storage::{Cut, End, Export, KvState, Parcel, ParcelDigest, Span, WriteBatch};
+use oleaph_shard::Shard;
+use oleaph_storage::{
+    Command, Cut, Deadline, Decide, Decision, Draft, End, Export, KvOp, KvState, Outcome, Parcel,
+    ParcelDigest, Prepare, Primary, Span, TxnId, WriteBatch,
+};
 
 use super::terms::Terms;
 use crate::view::Time;
@@ -172,6 +188,54 @@ impl Opening {
     }
 }
 
+/// What joins an import to a transaction across shards: the
+/// transaction, where it is decided, and the deadline its parts carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joining {
+    txn: TxnId,
+    primary: Primary,
+    deadline: Deadline,
+}
+
+impl Joining {
+    /// The import joins transaction `txn`, decided at `primary`, whose
+    /// coordinator means to decide it before `deadline`.
+    #[must_use]
+    pub const fn new(txn: TxnId, primary: Primary, deadline: Deadline) -> Self {
+        Self {
+            txn,
+            primary,
+            deadline,
+        }
+    }
+
+    /// The transaction.
+    #[must_use]
+    pub const fn txn(&self) -> TxnId {
+        self.txn
+    }
+
+    /// The decision on the transaction, as `decision` says.
+    fn decide(&self, decision: Decision) -> Decide {
+        Decide::new(self.txn, self.primary.clone(), self.deadline, decision)
+    }
+
+    /// Writes `txn u128 | primary | deadline u64`.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.txn.get().to_le_bytes());
+        self.primary.encode(out)?;
+        out.extend_from_slice(&self.deadline.millis().to_le_bytes());
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let txn = TxnId::new(reader.read()?);
+        let primary = Primary::decode(reader)?;
+        let deadline = Deadline::new(reader.read()?);
+        Ok(Self::new(txn, primary, deadline))
+    }
+}
+
 /// One step of an import, as its sender signs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,6 +253,11 @@ pub enum ImportStep {
     /// own import. The sender must feed the span, which must hold no key
     /// of the shard, and the key must be in it or at its end.
     Divide(Asking),
+    /// Prepare what a seal would write as this shard's part of a
+    /// transaction across shards, which the import joins.
+    Ready(ImportId, Joining),
+    /// Decide the transaction a ready import joined, and close it.
+    Settle(ImportId, Decision),
 }
 
 /// What [`ImportStep::Divide`] asks: a split of the shard at `at`, a key
@@ -237,10 +306,18 @@ const SEAL: u8 = 3;
 const ABANDON: u8 = 4;
 /// The tag of [`ImportStep::Divide`].
 const DIVIDE: u8 = 5;
+/// The tag of [`ImportStep::Ready`].
+const READY: u8 = 6;
+/// The tag of [`ImportStep::Settle`].
+const SETTLE: u8 = 7;
+/// The tags of the decisions an [`ImportStep::Settle`] carries.
+const COMMIT: u8 = 1;
+const ABORT: u8 = 2;
 
 impl ImportStep {
     /// The step's bytes: `1 opening | 2 id u128 parcel | 3 id u128 | 4 id
-    /// u128 | 5 asking`.
+    /// u128 | 5 asking | 6 id u128 joining | 7 id u128 decision u8`, a
+    /// commit 1 and an abort 2.
     ///
     /// # Errors
     ///
@@ -269,6 +346,19 @@ impl ImportStep {
                 out.push(DIVIDE);
                 asking.encode(&mut out)?;
             }
+            Self::Ready(id, joining) => {
+                out.push(READY);
+                out.extend_from_slice(&id.0.to_le_bytes());
+                joining.encode(&mut out)?;
+            }
+            Self::Settle(id, decision) => {
+                out.push(SETTLE);
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.push(match decision {
+                    Decision::Commit => COMMIT,
+                    Decision::Abort | _ => ABORT,
+                });
+            }
         }
         Ok(out)
     }
@@ -286,6 +376,16 @@ impl ImportStep {
             SEAL => Self::Seal(ImportId(reader.read()?)),
             ABANDON => Self::Abandon(ImportId(reader.read()?)),
             DIVIDE => Self::Divide(Asking::decode(&mut reader)?),
+            READY => Self::Ready(ImportId(reader.read()?), Joining::decode(&mut reader)?),
+            SETTLE => {
+                let id = ImportId(reader.read()?);
+                let decision = match reader.read::<u8>()? {
+                    COMMIT => Decision::Commit,
+                    ABORT => Decision::Abort,
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Self::Settle(id, decision)
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -322,6 +422,11 @@ pub enum Unimported {
     /// No feed of the shard's terms lets the sender import into all of
     /// the span.
     Unfed,
+    /// The import joined a transaction: it is settled, and takes no other
+    /// step.
+    Joined,
+    /// The import joined no transaction: there is nothing to settle.
+    Unjoined,
 }
 
 /// The tags of [`Unimported`]'s variants, in order.
@@ -336,6 +441,8 @@ const UNORDERED: u8 = 8;
 const OCCUPIED: u8 = 9;
 const RULED: u8 = 10;
 const UNFED: u8 = 11;
+const JOINED: u8 = 12;
+const UNJOINED: u8 = 13;
 
 impl Unimported {
     /// Writes its tag, and for [`Unimported::Missing`] the count, `u64`.
@@ -356,6 +463,8 @@ impl Unimported {
             Self::Occupied => OCCUPIED,
             Self::Ruled => RULED,
             Self::Unfed => UNFED,
+            Self::Joined => JOINED,
+            Self::Unjoined => UNJOINED,
         };
         out.push(tag);
     }
@@ -378,6 +487,8 @@ impl Unimported {
             OCCUPIED => Self::Occupied,
             RULED => Self::Ruled,
             UNFED => Self::Unfed,
+            JOINED => Self::Joined,
+            UNJOINED => Self::Unjoined,
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -389,11 +500,22 @@ pub(crate) enum Taken {
     /// Nothing more: the step opened, staged into or abandoned this
     /// import.
     Kept(ImportId),
-    /// It writes this, at one version, and closes this import once the
-    /// write commits.
-    Seal(ImportId, WriteBatch),
+    /// It applies this command, at one version, and then tells the
+    /// imports what came of it: [`Imports::wrote`].
+    Write(ImportId, Box<Command>, Then),
     /// The sender asks the committee to split the shard at this key.
     Asked(Vec<u8>),
+}
+
+/// What becomes of an import once the command a step made of it applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// It closes, once its write committed: a seal.
+    Close,
+    /// It joins the transaction, once its part prepared: a ready.
+    Join(Joining),
+    /// It closes, the transaction it joined decided: a settle.
+    Settled,
 }
 
 /// An open import: whose it is, what it lists and what it staged.
@@ -401,13 +523,17 @@ pub(crate) enum Taken {
 struct Pending {
     owner: Principal,
     opening: Opening,
-    /// The staged parcels, by their place in the manifest.
+    /// The staged parcels, by their place in the manifest: none once it
+    /// joined a transaction, which holds what it writes.
     staged: BTreeMap<u32, Parcel>,
+    /// The transaction it joined, once ready.
+    joined: Option<Joining>,
 }
 
 impl Pending {
-    /// Writes `owner | opening | staged u32 | place u32*`, the places of
-    /// its staged parcels in order; the parcels go apart.
+    /// Writes `owner | opening | staged u32 | place u32* | joined`, the
+    /// places of its staged parcels in order, and `joined` a flag, `u8`,
+    /// then the joining when there is one; the parcels go apart.
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         oleaph_codec::put_bytes(out, self.owner.as_bytes())?;
         self.opening.encode(out)?;
@@ -416,12 +542,21 @@ impl Pending {
         for place in self.staged.keys() {
             out.extend_from_slice(&place.to_le_bytes());
         }
+        match &self.joined {
+            None => out.push(0),
+            Some(joining) => {
+                out.push(1);
+                joining.encode(out)?;
+            }
+        }
         Ok(())
     }
 
-    /// Reads what [`Pending::encode`] wrote, and the places of the parcels
-    /// it staged.
-    fn decode(reader: &mut Reader<'_>) -> Result<(Principal, Opening, Vec<u32>), DecodeError> {
+    /// Reads what [`Pending::encode`] wrote: its owner, opening and
+    /// joining, and the places of the parcels it staged.
+    fn decode(
+        reader: &mut Reader<'_>,
+    ) -> Result<(Principal, Opening, Vec<u32>, Option<Joining>), DecodeError> {
         let owner = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         let opening = Opening::decode(reader)?;
         let count = reader.read::<u32>()?;
@@ -441,7 +576,12 @@ impl Pending {
             }
             places.push(place);
         }
-        Ok((owner, opening, places))
+        let joined = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Joining::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok((owner, opening, places, joined))
     }
 }
 
@@ -456,6 +596,32 @@ fn cut(kv: &KvState, span: &Span) -> BTreeMap<ParcelDigest, Parcel> {
         }
     }
     held
+}
+
+/// The part of the transaction `joining` names that `shard`, holding
+/// `kv`, prepares for an import of `span` that writes `batch`: it reads
+/// all of the span, so that nothing lands there while it is prepared.
+fn part(
+    shard: &Shard,
+    span: &Span,
+    kv: &KvState,
+    batch: &WriteBatch,
+    joining: &Joining,
+) -> Result<Prepare, Unimported> {
+    let mut draft = Draft::new(kv.version());
+    let (start, end) = span.clip(Bound::Unbounded, Bound::Unbounded);
+    draft.note_range(start, end);
+    for op in batch.ops() {
+        match op {
+            KvOp::Put { key, value } => draft.put(key.clone(), value.clone()),
+            KvOp::Delete { key } => draft.delete(key.clone()),
+            // A seal writes nothing else.
+            _ => return Err(Unimported::Unfit),
+        }
+    }
+    let part = draft.into_part(shard.namespace());
+    let (txn, primary) = (joining.txn, joining.primary.clone());
+    Prepare::alone(txn, primary, joining.deadline, part).map_err(|_| Unimported::Full)
 }
 
 /// Where `owner` asks a shard of `span` holding `kv` on `terms` split, by
@@ -492,9 +658,10 @@ impl Imports {
         &mut self,
         owner: Principal,
         step: ImportStep,
-        (span, kv, terms): (&Span, &KvState, &Terms),
+        (shard, kv, terms): (&Shard, &KvState, &Terms),
         now: Time,
     ) -> Result<Taken, Unimported> {
+        let span = shard.span();
         match step {
             ImportStep::Open(opening) => {
                 let id = opening.id;
@@ -507,13 +674,67 @@ impl Imports {
             ImportStep::Stage(id, parcel) => {
                 self.stage(owner, id, parcel).map(|()| Taken::Kept(id))
             }
-            ImportStep::Seal(id) => self.seal(owner, id, kv).map(|batch| Taken::Seal(id, batch)),
-            ImportStep::Abandon(id) => self.close(owner, id).map(|()| Taken::Kept(id)),
+            ImportStep::Seal(id) => {
+                let batch = self.landing(owner, id, kv)?;
+                Ok(Taken::Write(id, Box::new(Command::Kv(batch)), Then::Close))
+            }
+            ImportStep::Abandon(id) => {
+                let _pending: &mut Pending = self.unjoined(owner, id)?;
+                drop(self.pending.remove(&id));
+                Ok(Taken::Kept(id))
+            }
             ImportStep::Divide(asking) => {
                 let at = asked(owner, asking, (span, kv, terms))?;
                 self.asked = Some(at.clone());
                 Ok(Taken::Asked(at))
             }
+            ImportStep::Ready(id, joining) => {
+                let batch = self.landing(owner, id, kv)?;
+                let landed = self.owned(owner, id)?.opening.span.clone();
+                let prepare = part(shard, &landed, kv, &batch, &joining)?;
+                Ok(Taken::Write(
+                    id,
+                    Box::new(Command::Prepare(prepare)),
+                    Then::Join(joining),
+                ))
+            }
+            ImportStep::Settle(id, decision) => {
+                let pending = self.owned(owner, id)?;
+                let joining = pending.joined.as_ref().ok_or(Unimported::Unjoined)?;
+                let decide = joining.decide(decision);
+                Ok(Taken::Write(
+                    id,
+                    Box::new(Command::Decide(decide)),
+                    Then::Settled,
+                ))
+            }
+        }
+    }
+
+    /// What came of the command a step of `owner`'s import `id` made, to
+    /// do `then`: `outcome`, if it applied as data.
+    pub(crate) fn wrote(
+        &mut self,
+        owner: Principal,
+        id: ImportId,
+        then: Then,
+        outcome: Option<&Outcome>,
+    ) {
+        let Ok(pending) = self.owned(owner, id) else {
+            return;
+        };
+        match (then, outcome) {
+            // Whatever the decision came to, the transaction is decided.
+            (Then::Close, Some(Outcome::Committed(_))) | (Then::Settled, Some(_)) => {
+                drop(self.pending.remove(&id));
+            }
+            (Then::Join(joining), Some(Outcome::Prepared(_))) => {
+                pending.joined = Some(joining);
+                pending.staged.clear();
+            }
+            // A write a prepared transaction's locks stopped leaves the
+            // import open, to seal or ready again once that is decided.
+            _ => {}
         }
     }
 
@@ -537,6 +758,7 @@ impl Imports {
             owner,
             opening,
             staged: BTreeMap::new(),
+            joined: None,
         };
         drop(self.pending.insert(pending.opening.id, pending));
         Ok(())
@@ -546,7 +768,7 @@ impl Imports {
     /// parcel of the manifest with its digest.
     fn stage(&mut self, owner: Principal, id: ImportId, parcel: Parcel) -> Result<(), Unimported> {
         let staged = self.bytes();
-        let pending = self.owned(owner, id)?;
+        let pending = self.unjoined(owner, id)?;
         let digest = parcel.digest().map_err(|_| Unimported::Unlisted)?;
         let place = (0_u32..)
             .zip(&pending.opening.manifest)
@@ -567,16 +789,16 @@ impl Imports {
         Ok(())
     }
 
-    /// The write that seals `owner`'s import `id` into `kv`: every staged
+    /// The write that lands `owner`'s import `id` in `kv`: every staged
     /// value, and as it lands, the removal of the span's other keys. The
-    /// import stays open until [`Imports::close`].
-    fn seal(
+    /// import stays open until [`Imports::wrote`] hears it applied.
+    fn landing(
         &mut self,
         owner: Principal,
         id: ImportId,
         kv: &KvState,
     ) -> Result<WriteBatch, Unimported> {
-        let pending = self.owned(owner, id)?;
+        let pending = self.unjoined(owner, id)?;
         let opening = &pending.opening;
         let held = match opening.landing {
             Landing::Patch => cut(kv, &opening.span),
@@ -626,18 +848,12 @@ impl Imports {
         Ok(batch)
     }
 
-    /// Drops `owner`'s import `id`, sealed or abandoned.
-    pub(crate) fn close(&mut self, owner: Principal, id: ImportId) -> Result<(), Unimported> {
-        let _pending: &mut Pending = self.owned(owner, id)?;
-        drop(self.pending.remove(&id));
-        Ok(())
-    }
-
     /// Drops every import whose deadline is before `now`, telling
-    /// `dropped` of each.
+    /// `dropped` of each; but not one that joined a transaction, which
+    /// waits for its sender to settle it.
     pub(crate) fn advance(&mut self, now: Time, mut dropped: impl FnMut(ImportId)) {
         self.pending.retain(|id, pending| {
-            let keep = pending.opening.deadline >= now;
+            let keep = pending.joined.is_some() || pending.opening.deadline >= now;
             if !keep {
                 dropped(*id);
             }
@@ -708,7 +924,7 @@ impl Imports {
         let count = reader.read::<u32>()?;
         let mut imports = Self::default();
         for _ in 0..count {
-            let (owner, opening, places) = Pending::decode(reader)?;
+            let (owner, opening, places, joined) = Pending::decode(reader)?;
             let mut staged = BTreeMap::new();
             for place in places {
                 let mut bytes = Reader::new(parcels.next().ok_or(DecodeError::Truncated)?);
@@ -728,6 +944,7 @@ impl Imports {
                 owner,
                 opening,
                 staged,
+                joined,
             };
             if imports.pending.insert(id, pending).is_some() {
                 return Err(DecodeError::Invalid);
@@ -757,6 +974,15 @@ impl Imports {
             .filter(|pending| pending.owner == owner)
             .ok_or(Unimported::Unknown)
     }
+
+    /// `owner`'s import `id`, which joined no transaction yet.
+    fn unjoined(&mut self, owner: Principal, id: ImportId) -> Result<&mut Pending, Unimported> {
+        let pending = self.owned(owner, id)?;
+        match pending.joined {
+            None => Ok(pending),
+            Some(_) => Err(Unimported::Joined),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -772,7 +998,7 @@ pub(crate) mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Asking, ImportId, ImportStep, Imports, Landing, Opening, Unimported};
+    use super::{Asking, ImportId, ImportStep, Imports, Joining, Landing, Opening, Unimported};
     use crate::block::{Block, Ingress, Nonce, Order, SignedIngress};
     use crate::checkpoint::CheckpointCertificate;
     use crate::core::Annals;
@@ -1211,6 +1437,171 @@ pub(crate) mod tests {
         );
     }
 
+    /// Joining transaction `txn`, decided in the default namespace.
+    fn joining(txn: u128) -> Joining {
+        use oleaph_storage::{Deadline, NamespaceId, Primary, TxnId};
+        Joining::new(
+            TxnId::new(txn),
+            Primary::new(NamespaceId::DEFAULT, "a"),
+            Deadline::new(5_000),
+        )
+    }
+
+    /// `ledger` with import `id` of `parcels` of `a..m` opened in view
+    /// `view`, landing in place of what is there, staged, and readied to
+    /// join transaction `txn`: what came of the ready.
+    fn readied(
+        ledger: &mut Ledger,
+        (view, id, txn): (u64, u128, u128),
+        parcels: &[Parcel],
+    ) -> Settled {
+        let import = ImportId::new(id);
+        let mut taken = vec![ImportStep::Open(opening(
+            id,
+            span("a", "m"),
+            Landing::Replace,
+            parcels,
+        ))];
+        taken.extend(
+            parcels
+                .iter()
+                .map(|parcel| ImportStep::Stage(import, parcel.clone())),
+        );
+        taken.push(ImportStep::Ready(import, joining(txn)));
+        let settled = steps(ledger, view, 0, &taken);
+        settled.last().cloned().unwrap()
+    }
+
+    #[test]
+    fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
+        use oleaph_storage::{Decision, TxnId};
+
+        let parcels = parcels(&PAIRS[..2], 64);
+        let mut ledger = fed(put(&[("c", "old"), ("x", "kept")]));
+        let id = ImportId::new(1);
+        assert!(
+            matches!(
+                readied(&mut ledger, (1, 1, 5), &parcels),
+                Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            ),
+            "prepared"
+        );
+        assert_eq!(ledger.kv().get(b"a"), None, "held back");
+        assert!(ledger.kv().prepared(TxnId::new(5)).is_some());
+        assert_eq!(ledger.attested(), ledger.afresh(), "joined in the tree");
+        let others = [
+            ImportStep::Stage(id, parcels[0].clone()),
+            ImportStep::Seal(id),
+            ImportStep::Abandon(id),
+            ImportStep::Ready(id, joining(6)),
+        ];
+        assert_eq!(
+            steps(&mut ledger, 2, 0, &others),
+            vec![Settled::Unimported(Unimported::Joined); 4],
+            "settled, nothing else"
+        );
+        // Another import into the span waits for the lock.
+        let other = ImportId::new(2);
+        let mut landing = vec![ImportStep::Open(opening(
+            2,
+            span("a", "m"),
+            Landing::Replace,
+            &parcels,
+        ))];
+        landing.extend(
+            parcels
+                .iter()
+                .map(|parcel| ImportStep::Stage(other, parcel.clone())),
+        );
+        landing.push(ImportStep::Seal(other));
+        let locked = steps(&mut ledger, 3, 0, &landing);
+        assert!(
+            matches!(
+                locked.last(),
+                Some(Settled::Applied(Applied::Data(Outcome::Aborted(_))))
+            ),
+            "{locked:?}"
+        );
+        // Past its deadline, it waits still: only its sender settles it.
+        let late = DEADLINE.get() + 1;
+        let _dropped = steps(&mut ledger, 4, late, &[]);
+        let commit = ImportStep::Settle(id, Decision::Commit);
+        let shard = ledger.shard().clone();
+        let foreign = signed(&shard, 3, 200, &commit);
+        let block = Block::new(
+            View::new(5),
+            Justify::Genesis,
+            Time::new(late),
+            vec![foreign],
+        );
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            [Settled::Unimported(Unimported::Unknown)],
+            "another's"
+        );
+        let settled = steps(&mut ledger, 6, late, std::slice::from_ref(&commit));
+        assert!(
+            matches!(
+                settled[..],
+                [Settled::Applied(Applied::Data(Outcome::Committed(_)))]
+            ),
+            "{settled:?}"
+        );
+        assert_eq!(ledger.kv().get(b"a"), Some(b"1".as_slice()), "landed");
+        assert_eq!(ledger.kv().get(b"c"), None, "replaced");
+        assert_eq!(ledger.kv().get(b"x"), Some(b"kept".as_slice()));
+        assert_eq!(
+            steps(&mut ledger, 7, late, &[commit]),
+            [Settled::Unimported(Unimported::Unknown)],
+            "closed"
+        );
+        assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
+    }
+
+    #[test]
+    fn a_ready_import_settled_as_aborted_lands_nothing() {
+        use oleaph_storage::Decision;
+
+        let parcels = parcels(&PAIRS[..2], 64);
+        let mut ledger = fed(put(&[("c", "old")]));
+        let id = ImportId::new(1);
+        let unjoined = [
+            ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
+            ImportStep::Settle(id, Decision::Commit),
+            ImportStep::Abandon(id),
+        ];
+        assert_eq!(
+            steps(&mut ledger, 1, 0, &unjoined)[1],
+            Settled::Unimported(Unimported::Unjoined),
+            "nothing to settle"
+        );
+        let _readied = readied(&mut ledger, (2, 1, 5), &parcels);
+        let settled = steps(
+            &mut ledger,
+            3,
+            0,
+            &[ImportStep::Settle(id, Decision::Abort)],
+        );
+        assert!(
+            matches!(
+                settled[..],
+                [Settled::Applied(Applied::Data(Outcome::Aborted(_)))]
+            ),
+            "{settled:?}"
+        );
+        assert_eq!(ledger.kv().get(b"a"), None, "nothing landed");
+        assert_eq!(
+            ledger.kv().get(b"c"),
+            Some(b"old".as_slice()),
+            "nothing left"
+        );
+        assert_eq!(
+            steps(&mut ledger, 4, 0, &[ImportStep::Abandon(id)]),
+            [Settled::Unimported(Unimported::Unknown)],
+            "closed"
+        );
+    }
+
     #[test]
     fn staged_parcels_survive_a_checkpoint() {
         let parcels = parcels(&PAIRS, 1);
@@ -1282,14 +1673,14 @@ pub(crate) mod tests {
         assert_eq!(imports.bytes(), staged);
         let mut bytes = Vec::new();
         let chunks = imports.encode(&mut bytes).unwrap();
-        // The places close the record, before the flag of no key asked:
-        // stage the first place twice.
-        let places = bytes.len() - 13;
+        // The places close the record, before the flags of no joining and
+        // of no key asked: stage the first place twice.
+        let places = bytes.len() - 14;
         bytes.truncate(places);
         bytes.extend_from_slice(&2_u32.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
-        bytes.push(0);
+        bytes.extend_from_slice(&[0, 0]);
         let twice = [chunks[0].as_slice(), chunks[0].as_slice()];
         assert_eq!(
             Imports::decode(&mut Reader::new(&bytes), &mut twice.into_iter()),
@@ -1484,6 +1875,9 @@ pub(crate) mod tests {
             Just(Unimported::Unordered),
             Just(Unimported::Occupied),
             Just(Unimported::Ruled),
+            Just(Unimported::Unfed),
+            Just(Unimported::Joined),
+            Just(Unimported::Unjoined),
         ]
     }
 
@@ -1506,7 +1900,7 @@ pub(crate) mod tests {
             pairs in pairs(),
             target in 1_u64..64,
             id in any::<u128>(),
-            which in 0_u8..5,
+            which in 0_u8..8,
         ) {
             let parcels = cut(&pairs, target);
             let step = match which {
@@ -1514,6 +1908,9 @@ pub(crate) mod tests {
                 1 => ImportStep::Stage(ImportId::new(id), parcels[0].clone()),
                 2 => ImportStep::Seal(ImportId::new(id)),
                 3 => ImportStep::Abandon(ImportId::new(id)),
+                4 => ImportStep::Ready(ImportId::new(id), joining(id)),
+                5 => ImportStep::Settle(ImportId::new(id), oleaph_storage::Decision::Commit),
+                6 => ImportStep::Settle(ImportId::new(id), oleaph_storage::Decision::Abort),
                 _ => ImportStep::Divide(Asking::new(span("a", "m"), pairs[0].0.clone())),
             };
             prop_assert_eq!(ImportStep::decode(&step.encode().unwrap()), Ok(step));
@@ -1534,6 +1931,7 @@ pub(crate) mod tests {
             target in 1_u64..64,
             staged in 0_usize..12,
             asked in proptest::option::of("[a-f]{1,3}"),
+            joined in proptest::option::of(any::<u128>()),
         ) {
             let parcels = cut(&pairs, target);
             let mut imports = Imports::default();
@@ -1544,6 +1942,11 @@ pub(crate) mod tests {
                 imports.stage(owner, ImportId::new(1), parcel.clone()).unwrap();
             }
             imports.asked = asked.map(String::into_bytes);
+            if let Some(txn) = joined {
+                let pending = imports.pending.get_mut(&ImportId::new(1)).unwrap();
+                pending.joined = Some(joining(txn));
+                pending.staged.clear();
+            }
             let mut bytes = Vec::new();
             let chunks = imports.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);

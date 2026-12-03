@@ -8,7 +8,12 @@
 /// into the whole span opens one (`Feeds`,
 /// `crates/bft/src/replica/feeds.rs`). Before an import, a fed sender
 /// may ask the shard split at a key of an empty span it feeds
-/// (`ImportStep::Divide`), which changes nothing else.
+/// (`ImportStep::Divide`), which changes nothing else. An import that
+/// lands in several shards at once readies in each instead of sealing
+/// (`ImportStep::Ready`): what the seal would write is prepared as the
+/// shard's part of a transaction across shards, which holds its span
+/// locked, and the sender later settles it as the transaction came out
+/// (`ImportStep::Settle`), committing the write or dropping it.
 ///
 /// The model is at the level of one ledger, not of the committee or the
 /// bytes:
@@ -70,18 +75,6 @@ module imports {
   // Types
   // ------------------------------------------------------------------
 
-  /// An open import (`Pending`): its sender, span, how it lands, the
-  /// parcels it lists, the places of those it staged, and its deadline.
-  type Pending = {
-    owner: str,
-    lo: int,
-    hi: int,
-    landing: str,
-    manifest: List[Set[int]],
-    staged: Set[int],
-    deadline: int,
-  }
-
   /// A seal that wrote, as it found the span and what it wrote: the keys
   /// its parcels list, those that hold the sender's values after it, and
   /// those it removed.
@@ -92,6 +85,36 @@ module imports {
     written: Set[int],
     landed: Set[int],
     removed: Set[int],
+  }
+
+  /// An open import (`Pending`): its sender, span, how it lands, the
+  /// parcels it lists, the places of those it staged, and its deadline.
+  /// Once it joined a transaction (`Pending::joined`), also what its
+  /// write touches, the span as it found it, the keys it touches as they
+  /// are after the write, and the seal the write makes, once committed.
+  type Pending = {
+    owner: str,
+    lo: int,
+    hi: int,
+    landing: str,
+    manifest: List[Set[int]],
+    staged: Set[int],
+    deadline: int,
+    joined: bool,
+    touched: Set[int],
+    frozen: int -> str,
+    after: int -> str,
+    sealing: Seal,
+  }
+
+  /// What a seal or a ready of an import makes of the shard: why it does
+  /// not, or `""`; the keys it writes or removes; the shard after; and
+  /// the seal it makes.
+  type Landed = {
+    why: str,
+    touched: Set[int],
+    after: int -> str,
+    sealing: Seal,
   }
 
   /// A step the ledger took, by whom, of whose import.
@@ -171,6 +194,53 @@ module imports {
   def present(lo: int, hi: int): Set[int] =
     kv.keys().filter(k => within(k, lo, hi))
 
+  /// The imports that joined a transaction.
+  def joined: Set[int] = imports.keys().filter(id => imports.get(id).joined)
+
+  /// Whether a write of `k` waits for a transaction: one that locks it,
+  /// or one an import joined whose span holds it, which it read
+  /// (`Locks::conflict`).
+  def held(k: int): bool =
+    locked.contains(k) or joined.exists(id => within(k, imports.get(id).lo, imports.get(id).hi))
+
+  /// What `s`'s seal of import `p` makes of the shard (`Imports::landing`):
+  /// every parcel it staged, and as it lands, the removal of its span's
+  /// other keys. A patch takes a parcel it did not stage from the span,
+  /// where the shard holds it.
+  def landing(s: str, p: Pending): Landed = {
+    val held = if (p.landing == "patch")
+        p.manifest.indices().filter(i => not(p.staged.contains(i)) and holds(p.manifest[i], s))
+      else Set()
+    val written = listed(p)
+    val staged = p.staged.fold(Set(), (acc, i) => acc.union(p.manifest[i]))
+    val before = present(p.lo, p.hi)
+    val removed = if (p.landing == "fresh") Set() else before.exclude(written)
+    val after = kv.keys().exclude(removed).union(staged)
+      .mapBy(k => if (staged.contains(k)) s else kv.get(k))
+    val why =
+      if (p.staged.size() + held.size() < p.manifest.length()) "missing"
+      else if (not(ascending(p.manifest))) "unordered"
+      else if (p.landing == "fresh" and before != Set()) "occupied"
+      else ""
+    {
+      why: why,
+      touched: staged.union(removed),
+      after: after,
+      sealing: {
+        landing: p.landing, manifest: p.manifest, before: before,
+        written: written,
+        landed: written.filter(k => after.keys().contains(k) and after.get(k) == s),
+        removed: removed,
+      },
+    }
+  }
+
+  /// No seal: what an import holds before it joins a transaction.
+  pure val NoSeal: Seal = {
+    landing: "", manifest: List(), before: Set(), written: Set(), landed: Set(),
+    removed: Set(),
+  }
+
   /// Everything but `outcome` and `acts` as it was.
   action rest: bool = all {
     kv' = kv,
@@ -212,7 +282,8 @@ module imports {
       clock' = clock,
       imports' = imports.put(id, {
         owner: s, lo: lo, hi: hi, landing: landing, manifest: manifest,
-        staged: Set(), deadline: deadline,
+        staged: Set(), deadline: deadline, joined: false, touched: Set(),
+        frozen: Map(), after: Map(), sealing: NoSeal,
       }),
       seals' = seals,
       splitOpen' = splitOpen,
@@ -227,6 +298,7 @@ module imports {
   /// `s` stages the parcel at `place` of import `id`.
   action stage(s: str, id: int, place: int): bool =
     if (not(owns(s, id))) refuse("unknown")
+    else if (imports.get(id).joined) refuse("joined")
     else
       val p = imports.get(id)
       if (place < 0 or place >= p.manifest.length() or p.staged.contains(place))
@@ -249,44 +321,28 @@ module imports {
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
 
-  /// `s` seals import `id`: one write of every parcel it staged, and as
-  /// it lands, the removal of its span's other keys. A patch takes a
-  /// parcel it did not stage from the span, where the shard holds it.
+  /// `s` seals import `id`: one write of what `landing` makes of it.
   action seal(s: str, id: int): bool =
     if (not(owns(s, id))) refuse("unknown")
+    else if (imports.get(id).joined) refuse("joined")
     else
       val p = imports.get(id)
-      val held = if (p.landing == "patch")
-          p.manifest.indices().filter(i => not(p.staged.contains(i)) and holds(p.manifest[i], s))
-        else Set()
-      val written = listed(p)
-      val staged = p.staged.fold(Set(), (acc, i) => acc.union(p.manifest[i]))
-      val before = present(p.lo, p.hi)
-      val removed = if (p.landing == "fresh") Set() else before.exclude(written)
-      val after = kv.keys().exclude(removed).union(staged)
-        .mapBy(k => if (staged.contains(k)) s else kv.get(k))
-      if (p.staged.size() + held.size() < p.manifest.length()) refuse("missing")
-      else if (not(ascending(p.manifest))) refuse("unordered")
-      else if (p.landing == "fresh" and before != Set()) refuse("occupied")
+      val l = landing(s, p)
+      if (l.why != "") refuse(l.why)
       // A prepared transaction's lock stops the write: the import stays
       // open, to seal again once the transaction is decided.
-      else if (staged.union(removed).exists(k => locked.contains(k))) all {
+      else if (l.touched.exists(k => held(k))) all {
         rest,
         outcome' = "aborted",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
       else all {
-        kv' = after,
+        kv' = l.after,
         locked' = locked,
         shardHi' = shardHi,
         clock' = clock,
         imports' = imports.keys().exclude(Set(id)).mapBy(i => imports.get(i)),
-        seals' = seals.append({
-          landing: p.landing, manifest: p.manifest, before: before,
-          written: written,
-          landed: written.filter(k => after.keys().contains(k) and after.get(k) == s),
-          removed: removed,
-        }),
+        seals' = seals.append(l.sealing),
         splitOpen' = splitOpen,
         feeds' = feeds,
         unfedOpen' = unfedOpen,
@@ -296,9 +352,82 @@ module imports {
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
 
+  /// `s` readies import `id`: what a seal would write is prepared as the
+  /// shard's part of a transaction, which reads all of its span. It
+  /// waits for a transaction that holds a key it touches or a key of its
+  /// span (`Locks::conflict`).
+  action ready(s: str, id: int): bool =
+    if (not(owns(s, id))) refuse("unknown")
+    else if (imports.get(id).joined) refuse("joined")
+    else
+      val p = imports.get(id)
+      val l = landing(s, p)
+      val span = Keys.filter(k => within(k, p.lo, p.hi))
+      val waits = l.touched.exists(k => held(k))
+        or span.exists(k => locked.contains(k))
+        or joined.exists(j => imports.get(j).touched.exists(k => span.contains(k)))
+      if (l.why != "") refuse(l.why)
+      else if (waits) all {
+        rest,
+        outcome' = "aborted",
+        acts' = acts.union(Set({ sender: s, owner: p.owner })),
+      }
+      else all {
+        kv' = kv,
+        locked' = locked,
+        shardHi' = shardHi,
+        clock' = clock,
+        imports' = imports.set(id, {
+          ...p,
+          staged: Set(),
+          joined: true,
+          touched: l.touched,
+          frozen: present(p.lo, p.hi).mapBy(k => kv.get(k)),
+          after: l.after,
+          sealing: l.sealing,
+        }),
+        seals' = seals,
+        splitOpen' = splitOpen,
+        feeds' = feeds,
+        unfedOpen' = unfedOpen,
+        asked' = asked,
+        badAsk' = badAsk,
+        outcome' = "prepared",
+        acts' = acts.union(Set({ sender: s, owner: p.owner })),
+      }
+
+  /// `s` settles import `id`, which joined a transaction, as the
+  /// transaction came out where it is decided: a commit writes what it
+  /// prepared, an abort drops it. Either closes the import.
+  action settle(s: str, id: int, commit: bool): bool =
+    if (not(owns(s, id))) refuse("unknown")
+    else if (not(imports.get(id).joined)) refuse("unjoined")
+    else
+      val p = imports.get(id)
+      val kept = kv.keys().exclude(p.touched)
+      val written = p.after.keys().intersect(p.touched)
+      all {
+        kv' = if (commit)
+            kept.union(written).mapBy(k => if (written.contains(k)) p.after.get(k) else kv.get(k))
+          else kv,
+        locked' = locked,
+        shardHi' = shardHi,
+        clock' = clock,
+        imports' = imports.keys().exclude(Set(id)).mapBy(i => imports.get(i)),
+        seals' = if (commit) seals.append(p.sealing) else seals,
+        splitOpen' = splitOpen,
+        feeds' = feeds,
+        unfedOpen' = unfedOpen,
+        asked' = asked,
+        badAsk' = badAsk,
+        outcome' = if (commit) "settled" else "rolledBack",
+        acts' = acts.union(Set({ sender: s, owner: p.owner })),
+      }
+
   /// `s` abandons import `id`.
   action abandon(s: str, id: int): bool =
     if (not(owns(s, id))) refuse("unknown")
+    else if (imports.get(id).joined) refuse("joined")
     else all {
       kv' = kv,
       locked' = locked,
@@ -351,7 +480,8 @@ module imports {
   // ------------------------------------------------------------------
 
   /// A block dated `t`: the clock moves to it, if later, and every import
-  /// whose deadline it passed is dropped (`Imports::advance`).
+  /// whose deadline it passed is dropped (`Imports::advance`), but one
+  /// that joined a transaction, which waits for its sender.
   action tick(t: int): bool = {
     val now = if (t > clock) t else clock
     all {
@@ -359,7 +489,8 @@ module imports {
       locked' = locked,
       shardHi' = shardHi,
       clock' = now,
-      imports' = imports.keys().filter(id => imports.get(id).deadline >= now)
+      imports' = imports.keys()
+        .filter(id => imports.get(id).deadline >= now or imports.get(id).joined)
         .mapBy(id => imports.get(id)),
       seals' = seals,
       splitOpen' = splitOpen,
@@ -375,7 +506,7 @@ module imports {
   /// An ordinary write of `k`.
   action write(k: int): bool =
     if (k > shardHi) refuse("misrouted")
-    else if (locked.contains(k)) refuse("aborted")
+    else if (held(k)) refuse("aborted")
     else all {
       kv' = kv.put(k, "w"),
       locked' = locked,
@@ -485,6 +616,9 @@ module imports {
       nondet hi = oneOf(Keys)
       feed(s, lo, hi),
       seal(s, id),
+      ready(s, id),
+      nondet commit = oneOf(Set(true, false))
+      settle(s, id, commit),
       abandon(s, id),
       nondet lo = oneOf(Keys)
       nondet hi = oneOf(Keys)
@@ -522,8 +656,17 @@ module imports {
       val p = imports.get(id)
       p.hi <= shardHi and p.staged.forall(i => p.manifest[i].forall(k => within(k, p.lo, p.hi))))
 
-  /// No open import's deadline passed.
-  val inTime: bool = imports.keys().forall(id => imports.get(id).deadline >= clock)
+  /// No open import's deadline passed, but one that joined a
+  /// transaction.
+  val inTime: bool = imports.keys().forall(id =>
+    imports.get(id).joined or imports.get(id).deadline >= clock)
+
+  /// The span of an import that joined a transaction stays as it found
+  /// it until its sender settles it: the write it prepared still lands
+  /// as a seal would have.
+  val still: bool = joined.forall(id =>
+    val p = imports.get(id)
+    present(p.lo, p.hi).mapBy(k => kv.get(k)) == p.frozen)
 
   /// The shard never split while an import was open.
   val unsplit: bool = not(splitOpen)
@@ -536,7 +679,7 @@ module imports {
   val askedFairly: bool = not(badAsk)
 
   val safety: bool = whole and owned and bounded and inTime and unsplit and fedOnly
-    and askedFairly
+    and askedFairly and still
 }
 
 /// Two senders, three keys.
@@ -671,6 +814,83 @@ module s2k3 {
         divide("n1", 2, 2, 2),
       })
       .then(all { assert(asked == 2), assert(safety), tick(0) })
+
+  /// A ready import holds its span until its sender settles it, past its
+  /// deadline: a commit lands it as a seal would, an abort drops it.
+  run aReadyImportWaitsToBeSettledTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(write(3))
+      .then(open("n1", 1, 1, 3, "replace", List(Set(1)), 1))
+      .then(settle("n1", 1, true))
+      .then(all { assert(outcome == "unjoined"), stage("n1", 1, 0) })
+      .then(ready("n1", 1))
+      .then(all {
+        assert(outcome == "prepared"),
+        assert(kv == Map(3 -> "w")),
+        assert(safety),
+        write(3),
+      })
+      .then(all { assert(outcome == "aborted"), seal("n1", 1) })
+      .then(all { assert(outcome == "joined"), abandon("n1", 1) })
+      .then(all { assert(outcome == "joined"), tick(2) })
+      .then(all { assert(imports.keys() == Set(1)), settle("n2", 1, true) })
+      .then(all { assert(outcome == "unknown"), settle("n1", 1, true) })
+      .then(all {
+        assert(outcome == "settled"),
+        assert(kv == Map(1 -> "n1")),
+        assert(imports == Map()),
+        assert(safety),
+        open("n1", 2, 1, 3, "replace", List(Set(2)), 3),
+      })
+      .then(stage("n1", 2, 0))
+      .then(ready("n1", 2))
+      .then(settle("n1", 2, false))
+      .then(all {
+        assert(outcome == "rolledBack"),
+        assert(kv == Map(1 -> "n1")),
+        assert(imports == Map()),
+        assert(safety),
+        tick(0),
+      })
+
+  /// Two ready imports do not touch each other's spans.
+  run readyImportsKeepApartTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 3))
+      .then(stage("n1", 1, 0))
+      .then(ready("n1", 1))
+      .then(open("n1", 2, 2, 3, "fresh", List(Set(2)), 3))
+      .then(stage("n1", 2, 0))
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "aborted"), lock(3) })
+      .then(open("n1", 2, 3, 3, "fresh", List(Set(3)), 3))
+      .then(all { assert(outcome == "taken"), abandon("n1", 2) })
+      .then(open("n1", 2, 3, 3, "fresh", List(Set(3)), 3))
+      .then(stage("n1", 2, 0))
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "aborted"), lock(3) })
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "prepared"), assert(safety), tick(0) })
+
+  /// A ready import waits for a transaction that holds a key of its
+  /// span, even one it does not write.
+  run aReadyWaitsForWhatItsSpanHoldsTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(open("n1", 1, 2, 2, "fresh", List(Set(2)), 3))
+      .then(stage("n1", 1, 0))
+      .then(ready("n1", 1))
+      .then(open("n1", 2, 1, 3, "fresh", List(Set(1)), 3))
+      .then(stage("n1", 2, 0))
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "aborted"), settle("n1", 1, false) })
+      .then(lock(3))
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "aborted"), lock(3) })
+      .then(ready("n1", 2))
+      .then(all { assert(outcome == "prepared"), assert(safety), tick(0) })
 
   /// A patch stages only the parcels the shard does not hold, and lands
   /// as a replacement does.
