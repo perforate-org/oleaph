@@ -792,6 +792,50 @@ mod tests {
     }
 
     #[test]
+    fn the_meta_shard_reads_each_move_under_its_own_serial() {
+        use oleaph_storage::{Command, KvState, Version, WriteBatch};
+
+        let moving = |serial| {
+            Moving::new(
+                Order::sign(cold(serial), &signer(1)),
+                principal(1),
+                Stage::Ordered,
+            )
+        };
+        let state = |records: &[(u64, Moving)], next: u64| {
+            let mut kv = KvState::default();
+            let mut write =
+                WriteBatch::new().put(super::NEXT_MOVE.to_vec(), next.to_le_bytes().to_vec());
+            for (serial, moving) in records {
+                let key = [super::MOVES, &serial.to_be_bytes()].concat();
+                write = write.put(key, moving.record().unwrap());
+            }
+            let _outcome = kv.apply(Version::new(1), Command::Kv(write));
+            kv
+        };
+        assert_eq!(
+            moving(3).key(),
+            [b"move/".as_slice(), &3_u64.to_be_bytes()].concat(),
+            "keyed by serial"
+        );
+        let read = Moves::read(&state(&[(0, moving(0)), (3, moving(3))], 4)).unwrap();
+        assert_eq!(
+            read.given.keys().copied().collect::<Vec<_>>(),
+            [0, 3],
+            "both"
+        );
+        assert_eq!(read.next, 4, "the next serial");
+        assert!(
+            Moves::read(&state(&[(2, moving(3))], 4)).is_err(),
+            "under another serial"
+        );
+        assert!(
+            Moves::read(&state(&[(3, moving(3))], 3)).is_err(),
+            "not yet given"
+        );
+    }
+
+    #[test]
     fn moves_show_their_span_and_destination() {
         let moving = Moving::new(
             Order::sign(cold(3), &signer(1)),

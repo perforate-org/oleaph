@@ -321,6 +321,9 @@ mod tests {
                 prop_assert!(pair[0].last() < pair[1].first(), "in order");
             }
             for parcel in &parcels {
+                let keys: Vec<&[u8]> = parcel.entries().map(|(key, _)| key).collect();
+                prop_assert_eq!(Some(parcel.first()), keys.first().copied(), "its first key");
+                prop_assert_eq!(Some(parcel.last()), keys.last().copied(), "its last key");
                 prop_assert_eq!(decoded(&encoded(parcel)), Ok(parcel.clone()));
             }
         }
