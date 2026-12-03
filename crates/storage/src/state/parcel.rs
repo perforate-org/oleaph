@@ -464,18 +464,21 @@ mod proofs {
 
     /// Decoding a parcel never panics, and a decoded parcel encodes back to
     /// exactly the bytes it was read from. The bytes hold at most one entry,
-    /// for each entry takes eight bytes of prefixes past the count, so the
-    /// count's high bytes are zero: a count past the bytes is refused
-    /// before anything is read, and more entries decode alike, which
-    /// proptest covers.
+    /// for each entry takes eight bytes of prefixes past the count, and its
+    /// key and value are at most a byte long: their high prefix
+    /// bytes are zero, so that the proof finishes within the job. Longer
+    /// keys and values, and more entries, decode alike, which proptest
+    /// covers; [`Reader::bytes`] has proofs of its own.
     #[kani::proof]
     #[kani::unwind(4)]
     fn parcels_decode_totally_and_roundtrip() {
         let buf: [u8; 17] = kani::any();
-        let count = [
-            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
-        ];
-        kani::assume(u64::from_le_bytes(count) <= u64::from(u8::MAX));
+        let zero = |at: [usize; 3]| at.map(|at| buf[at]) == [0; 3];
+        // The count is a byte, the key's length at most one, and the value's
+        // high length bytes are zero wherever the key leaves them.
+        kani::assume(zero([1, 2, 3]) && zero([4, 5, 6]) && buf[7] == 0);
+        kani::assume(buf[8] <= 1 && zero([9, 10, 11]));
+        kani::assume(zero([13, 14, 15]) && buf[16] == 0);
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
         if let Ok(decoded) = Parcel::decode(&mut reader) {
