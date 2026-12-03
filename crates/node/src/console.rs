@@ -312,7 +312,7 @@ pub async fn execute(
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Region(region) => match meta(store) {
-            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller)).await,
+            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
         },
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),

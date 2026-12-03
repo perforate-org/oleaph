@@ -21,7 +21,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_storage::{KvState, Span};
 
-pub use self::run::{moves, operate, order};
+pub use self::run::{advance, moves, operate, order};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::operator::{Handover, OPERATOR};
 
@@ -432,20 +432,178 @@ fn put_namespace(out: &mut Vec<u8>, tag: u8, namespace: Namespace) -> io::Result
 /// How far a recorded move got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub(crate) enum Stage {
-    /// Recorded: no replica has started it yet.
+pub enum Stage {
+    /// Recorded: no one has carried it out yet.
     Ordered,
+    /// The keys landed where they went, at this version of the shard
+    /// there, and left where they were, at this version of the shard
+    /// there.
+    Moved {
+        /// The version of the shard they went to.
+        landed: u64,
+        /// The version of the shard they came from.
+        cleared: u64,
+    },
+    /// The keys landed where they went, at this version of the shard
+    /// there, and are still where they were too: the lock on them waits
+    /// for whoever resolves it.
+    Landed(u64),
+    /// The keys did not move: they are where they were.
+    Stopped,
 }
 
 /// The tag of [`Stage::Ordered`].
 const ORDERED: u8 = 0;
+/// The tag of [`Stage::Moved`].
+const MOVED: u8 = 1;
+/// The tag of [`Stage::Landed`].
+const LANDED: u8 = 2;
+/// The tag of [`Stage::Stopped`].
+const STOPPED: u8 = 3;
+
+impl Stage {
+    /// Writes its tag, then `landed u64 cleared u64` when moved, or `at
+    /// u64` when landed.
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Ordered => out.write_all(&[ORDERED]),
+            Self::Moved { landed, cleared } => {
+                out.write_all(&[MOVED])?;
+                out.write_all(&landed.to_le_bytes())?;
+                out.write_all(&cleared.to_le_bytes())
+            }
+            Self::Landed(at) => {
+                out.write_all(&[LANDED])?;
+                out.write_all(&at.to_le_bytes())
+            }
+            Self::Stopped => out.write_all(&[STOPPED]),
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            ORDERED => Self::Ordered,
+            MOVED => Self::Moved {
+                landed: reader.read()?,
+                cleared: reader.read()?,
+            },
+            LANDED => Self::Landed(reader.read()?),
+            STOPPED => Self::Stopped,
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
 
 impl fmt::Display for Stage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Ordered => "ordered",
-        })
+        match self {
+            Self::Ordered => f.write_str("ordered"),
+            Self::Moved { landed, cleared } => {
+                write!(f, "moved, landed at {landed} and cleared at {cleared}")
+            }
+            Self::Landed(at) => write!(f, "landed at {at}, and not cleared yet"),
+            Self::Stopped => f.write_str("stopped"),
+        }
     }
+}
+
+/// What [`advance`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Advanced {
+    /// The move is recorded at the stage it was given.
+    Recorded,
+    /// No move has this serial. Nothing changed.
+    Unknown(u64),
+    /// The move got past its order already, to this stage. Nothing
+    /// changed.
+    Settled(Stage),
+}
+
+/// The tag of [`Advanced::Recorded`].
+const ADVANCED: u8 = 1;
+/// The tag of [`Advanced::Unknown`].
+const NO_MOVE: u8 = 2;
+/// The tag of [`Advanced::Settled`].
+const SETTLED: u8 = 3;
+
+impl Advanced {
+    /// Writes `1` recorded, `2 serial u64` unknown, or `3 stage` settled.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Recorded => out.push(ADVANCED),
+            Self::Unknown(serial) => {
+                out.push(NO_MOVE);
+                out.extend_from_slice(&serial.to_le_bytes());
+            }
+            Self::Settled(stage) => {
+                out.push(SETTLED);
+                stage.encode(out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Advanced::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            ADVANCED => Ok(Self::Recorded),
+            NO_MOVE => Ok(Self::Unknown(reader.read()?)),
+            SETTLED => Stage::decode(reader).map(Self::Settled),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// A stage of the `serial`th move, to record: what [`advance`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Advance {
+    serial: u64,
+    stage: Stage,
+}
+
+impl Advance {
+    /// The `serial`th move, at `stage`.
+    #[must_use]
+    pub const fn new(serial: u64, stage: Stage) -> Self {
+        Self { serial, stage }
+    }
+
+    /// Writes `serial u64`, then the stage.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.serial.to_le_bytes());
+        self.stage.encode(out)
+    }
+
+    /// Reads what [`Advance::encode`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let serial = reader.read()?;
+        Ok(Self::new(serial, Stage::decode(reader)?))
+    }
+
+    /// `moving`, the move it names as the meta shard records it, at its
+    /// stage: `Err` with what came of it when it is past its order.
+    fn apply(self, moving: Moving) -> Result<Moving, Advanced> {
+        match moving.stage {
+            Stage::Ordered => Ok(Moving {
+                stage: self.stage,
+                ..moving
+            }),
+            settled @ (Stage::Moved { .. } | Stage::Landed(_) | Stage::Stopped) => {
+                Err(Advanced::Settled(settled))
+            }
+        }
+    }
+
+    /// The key of the record of the move it names.
+    fn key(self) -> Vec<u8> {
+        key_of(self.serial)
+    }
+}
+
+/// The key of the record of the `serial`th move.
+fn key_of(serial: u64) -> Vec<u8> {
+    [MOVES, &serial.to_be_bytes()].concat()
 }
 
 /// A move as the meta shard records it: the order, who gave it, and how
@@ -470,27 +628,20 @@ impl Moving {
 
     /// The key of its record.
     fn key(&self) -> Vec<u8> {
-        [MOVES, &self.serial().to_be_bytes()].concat()
+        key_of(self.serial())
     }
 
-    /// Writes the order, the operator with its length, then the stage's
-    /// tag.
+    /// Writes the order, the operator with its length, then the stage.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.order.encode(out)?;
         put_bytes(out, self.by.as_bytes())?;
-        out.write_all(&[match self.stage {
-            Stage::Ordered => ORDERED,
-        }])
+        self.stage.encode(out)
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let order = Order::decode(reader)?;
         let by = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
-        let stage = match reader.read::<u8>()? {
-            ORDERED => Stage::Ordered,
-            other => return Err(DecodeError::Tag(other)),
-        };
-        Ok(Self::new(order, by, stage))
+        Ok(Self::new(order, by, Stage::decode(reader)?))
     }
 
     /// Its record.
@@ -638,14 +789,16 @@ pub(crate) fn next_move(stored: Option<&[u8]>) -> Result<u64, DecodeError> {
 }
 
 #[cfg(test)]
-mod tests {
-
+pub(crate) mod tests {
     use std::convert::Infallible;
 
     use oleaph_storage::{End, Span};
     use proptest::prelude::*;
 
-    use super::{Destination, Medium, Move, Moves, Moving, Order, Ordered, Stage, Unordered};
+    use super::{
+        Advance, Advanced, Destination, Medium, Move, Moves, Moving, Order, Ordered, Stage,
+        Unordered,
+    };
     use crate::NamespaceName;
     use crate::namespace::{Assurance, Namespace};
     use crate::operator::Handover;
@@ -868,6 +1021,60 @@ mod tests {
         assert!("disk".parse::<Medium>().is_err(), "no other");
     }
 
+    #[test]
+    fn a_move_advances_once_past_its_order() {
+        let moving = Moving::new(
+            Order::sign(cold(3), &signer(1)),
+            principal(1),
+            Stage::Ordered,
+        );
+        let moved = Stage::Moved {
+            landed: 5,
+            cleared: 9,
+        };
+        let advance = Advance::new(3, moved);
+        assert_eq!(advance.key(), moving.key(), "the record of its move");
+        let advanced = advance.apply(moving.clone()).unwrap();
+        assert_eq!(
+            advanced,
+            Moving::new(moving.order.clone(), principal(1), moved),
+            "at its stage"
+        );
+        for stage in [moved, Stage::Landed(5), Stage::Stopped] {
+            let settled = Moving::new(moving.order.clone(), principal(1), stage);
+            assert_eq!(
+                Advance::new(3, Stage::Stopped).apply(settled),
+                Err(Advanced::Settled(stage)),
+                "not again: {stage}"
+            );
+        }
+        let shown: Vec<String> = [Stage::Ordered, moved, Stage::Landed(5), Stage::Stopped]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "ordered",
+                "moved, landed at 5 and cleared at 9",
+                "landed at 5, and not cleared yet",
+                "stopped"
+            ],
+            "shown"
+        );
+    }
+
+    /// Every stage, with versions drawn.
+    pub(crate) fn stages() -> impl Strategy<Value = Stage> {
+        prop_oneof![
+            Just(Stage::Ordered),
+            (any::<u64>(), any::<u64>())
+                .prop_map(|(landed, cleared)| Stage::Moved { landed, cleared }),
+            any::<u64>().prop_map(Stage::Landed),
+            Just(Stage::Stopped),
+        ]
+    }
+
     fn destinations() -> impl Strategy<Value = Destination> {
         prop_oneof![
             Just(Destination::Medium(Medium::Memory)),
@@ -883,19 +1090,16 @@ mod tests {
             proptest::option::of(proptest::collection::vec(any::<u8>(), 1..6)),
             destinations(),
             any::<u8>(),
+            stages(),
         )
-            .prop_filter_map("an empty span", |(serial, start, end, to, seed)| {
+            .prop_filter_map("an empty span", |(serial, start, end, to, seed, stage)| {
                 let end = end.map_or(End::Unbounded, |end| {
                     End::Before([start.as_slice(), &end].concat())
                 });
                 let span = Span::new(start, end)?;
                 let given = Move::new(serial, logs(), span, to);
                 let by = principal(seed);
-                Some(Moving::new(
-                    Order::sign(given, &signer(seed)),
-                    by,
-                    Stage::Ordered,
-                ))
+                Some(Moving::new(Order::sign(given, &signer(seed)), by, stage))
             })
     }
 

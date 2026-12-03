@@ -70,7 +70,8 @@ pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result};
 pub use mix::Mix;
 pub use moving::{
-    BadMedium, Destination, Medium, Moves, Order, Ordered, Unordered, moves, operate, order,
+    Advance, Advanced, BadMedium, Destination, Medium, Moves, Order, Ordered, Stage, Unordered,
+    advance, moves, operate, order,
 };
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
 pub use operator::{Handover, Operating, Unhanded};
