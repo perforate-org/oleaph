@@ -8,8 +8,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::KvState;
 
+use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::mix::{MIXES, MIXES_END, Mix};
-use crate::namespace::{Namespace, NamespaceName};
+use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::Placement;
 
 /// The key of the next id.
@@ -79,6 +80,29 @@ impl Namespaces {
         }
     }
 
+    /// `durability` for the namespace `id`, when it is here and may be
+    /// kept so: only a crash fault tolerant one may sync only so often.
+    /// [`Durability::Sync`] has no record, so it is not taken either.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Invalid`] when it may not.
+    fn keeps(
+        &self,
+        id: NamespaceId,
+        durability: Durability,
+    ) -> Result<(NamespaceId, Durability), DecodeError> {
+        let crash_tolerant = self
+            .0
+            .values()
+            .any(|namespace| namespace.id() == id && namespace.assurance() == Assurance::Cft);
+        if crash_tolerant && durability != Durability::Sync {
+            Ok((id, durability))
+        } else {
+            Err(DecodeError::Invalid)
+        }
+    }
+
     /// Every namespace a cluster makes, which every registry does not
     /// hold from the start: all but the default.
     fn made(&self) -> impl Iterator<Item = (&NamespaceName, &Namespace)> {
@@ -131,6 +155,8 @@ const fn first_free() -> ShardId {
 pub struct Registry {
     namespaces: Namespaces,
     mixes: BTreeSet<Mix>,
+    /// The durability of each namespace not kept [`Durability::Sync`].
+    durabilities: BTreeMap<NamespaceId, Durability>,
     placements: BTreeMap<ShardId, Placement>,
     next: ShardId,
 }
@@ -158,6 +184,16 @@ impl Registry {
         for (key, _) in kv.range(Bound::Included(MIXES), Bound::Excluded(MIXES_END)) {
             let _new: bool = mixes.insert(namespaces.mix(Mix::from_key(key)?)?);
         }
+        let mut durabilities = BTreeMap::new();
+        let kept = (
+            Bound::Included(DURABILITIES),
+            Bound::Excluded(DURABILITIES_END),
+        );
+        for (key, value) in kv.range(kept.0, kept.1) {
+            let durability = Durability::from_record(value)?;
+            let (id, durability) = namespaces.keeps(Durability::namespace(key)?, durability)?;
+            let _earlier: Option<Durability> = durabilities.insert(id, durability);
+        }
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
         for (key, value) in kv.range(start, end) {
@@ -174,6 +210,7 @@ impl Registry {
         Ok(Self {
             namespaces,
             mixes,
+            durabilities,
             placements,
             next: next_id(kv.get(NEXT))?,
         })
@@ -189,6 +226,13 @@ impl Registry {
     /// Every pair given leave to mix.
     pub fn mixed(&self) -> impl Iterator<Item = &Mix> {
         self.mixes.iter()
+    }
+
+    /// How durably the replicas of the namespace `id` keep its writes:
+    /// [`Durability::Sync`] unless the operator said otherwise.
+    #[must_use]
+    pub fn durability(&self, id: NamespaceId) -> Durability {
+        self.durabilities.get(&id).copied().unwrap_or_default()
     }
 
     /// The namespace called `name`, if there is one.
@@ -230,10 +274,12 @@ impl Registry {
 
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
     /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
-    /// high u32)*`, placements by id, namespaces by name and pairs given
-    /// leave to mix in order, each as [`Placement::encode`] and
-    /// [`Namespace::encode`] write it. The default namespace is left out,
-    /// since every registry holds it.
+    /// high u32)* | count u32 (namespace u32 durability)*`, placements by
+    /// id, namespaces by name, pairs given leave to mix and durabilities
+    /// by namespace in order, each as [`Placement::encode`],
+    /// [`Namespace::encode`] and a durability's record write it. The
+    /// default namespace is left out, since every registry holds it, and
+    /// so is every durability that is [`Durability::Sync`].
     ///
     /// # Errors
     ///
@@ -259,6 +305,12 @@ impl Registry {
         out.extend_from_slice(&mix_count.to_le_bytes());
         for mix in &self.mixes {
             mix.encode(out);
+        }
+        let kept_count = u32::try_from(self.durabilities.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&kept_count.to_le_bytes());
+        for (id, durability) in &self.durabilities {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            durability.encode(out);
         }
         Ok(())
     }
@@ -307,9 +359,23 @@ impl Registry {
             }
             let _new: bool = mixes.insert(mix);
         }
+        let mut durabilities = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let id = NamespaceId::new(reader.read()?);
+            let (id, durability) = namespaces.keeps(id, Durability::decode(reader)?)?;
+            // Above the last, so in order and once.
+            if durabilities
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= id)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _earlier: Option<Durability> = durabilities.insert(id, durability);
+        }
         Ok(Self {
             namespaces,
             mixes,
+            durabilities,
             placements,
             next,
         })
@@ -328,6 +394,7 @@ mod tests {
     use oleaph_codec::{Reader, put_bytes};
 
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
+    use crate::durability::{Durability, Period};
     use crate::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
@@ -458,17 +525,98 @@ mod tests {
             "a namespace there is not"
         );
         let mut twice = wire(&[("ledger", 3)]);
-        let at = twice.len().saturating_sub(4);
+        let at = twice.len().saturating_sub(8);
         twice.truncate(at);
         twice.extend_from_slice(&2_u32.to_le_bytes());
         for _ in 0..2 {
             mix.encode(&mut twice);
         }
+        twice.extend_from_slice(&0_u32.to_le_bytes());
         assert_eq!(
             Registry::decode(&mut Reader::new(&twice)),
             Err(DecodeError::Invalid),
             "a pair twice"
         );
+    }
+
+    #[test]
+    fn a_crash_fault_tolerant_namespace_syncs_as_its_record_says() {
+        let interval = Durability::Interval(Period::from_millis(100).unwrap());
+        let mut state = KvState::default();
+        let payments: NamespaceName = "payments".parse().unwrap();
+        record(&mut state, 1, namespace_key(&payments), namespace(2));
+        let kept = Durability::key(NamespaceId::new(2));
+        record(&mut state, 2, kept.clone(), interval.record().unwrap());
+        let default = Durability::key(NamespaceId::DEFAULT);
+        record(&mut state, 3, default, interval.record().unwrap());
+        let registry = Registry::read(&state).unwrap();
+        assert_eq!(registry.durability(NamespaceId::new(2)), interval, "kept");
+        assert_eq!(
+            registry.durability(NamespaceId::DEFAULT),
+            interval,
+            "the default"
+        );
+        assert_eq!(
+            registry.durability(NamespaceId::new(9)),
+            Durability::Sync,
+            "no record"
+        );
+        let mut out = Vec::new();
+        registry.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        assert_eq!(Registry::decode(&mut reader), Ok(registry), "roundtrip");
+
+        for (key, value, why) in [
+            (kept.clone(), vec![0], "sync has no record"),
+            (
+                Durability::key(NamespaceId::new(9)),
+                interval.record().unwrap(),
+                "no such namespace",
+            ),
+            (kept.clone(), vec![1, 0], "damaged"),
+            (
+                b"durability/\0\0\x02".to_vec(),
+                interval.record().unwrap(),
+                "a short key",
+            ),
+        ] {
+            let mut bad = state.clone();
+            record(&mut bad, 4, key, value);
+            assert!(Registry::read(&bad).is_err(), "{why}");
+        }
+        let mut ledger = KvState::default();
+        let name: NamespaceName = "ledger".parse().unwrap();
+        let mut bytes = Vec::new();
+        Namespace::new(NamespaceId::new(2), Assurance::Bft)
+            .encode(&mut bytes)
+            .unwrap();
+        record(&mut ledger, 1, namespace_key(&name), bytes);
+        record(&mut ledger, 2, kept, interval.record().unwrap());
+        assert_eq!(
+            Registry::read(&ledger),
+            Err(DecodeError::Invalid),
+            "a bft namespace syncs each write"
+        );
+
+        let kept_wire = |ids: &[u32]| {
+            let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
+            let at = listed.len().saturating_sub(4);
+            listed.truncate(at);
+            listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
+            for id in ids {
+                listed.extend_from_slice(&id.to_le_bytes());
+                interval.encode(&mut listed);
+            }
+            Registry::decode(&mut Reader::new(&listed))
+        };
+        assert!(kept_wire(&[1, 2]).is_ok(), "in order");
+        for (ids, why) in [
+            (&[2, 1][..], "out of order"),
+            (&[1, 1][..], "twice"),
+            (&[3][..], "no such namespace"),
+        ] {
+            assert_eq!(kept_wire(ids), Err(DecodeError::Invalid), "{why}");
+        }
     }
 
     /// A namespace's record.
@@ -490,8 +638,8 @@ mod tests {
             put_bytes(&mut out, name.as_bytes()).unwrap();
             put_bytes(&mut out, &namespace(*id)).unwrap();
         }
-        // No pairs mix.
-        out.extend_from_slice(&0_u32.to_le_bytes());
+        // No pairs mix, and every namespace syncs.
+        out.extend_from_slice(&[0_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat());
         out
     }
 

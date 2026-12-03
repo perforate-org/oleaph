@@ -108,6 +108,23 @@ impl Console {
     }
 }
 
+/// Asks `line` until it is answered `ok at`, for at most 20 seconds,
+/// failing with `never` after.
+fn until_ok(ask: &mut impl FnMut(&str, usize) -> String, line: &str, never: &str) {
+    let started = Instant::now();
+    loop {
+        let answer = ask(line, 1);
+        if answer.starts_with("ok at") {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{never}: {answer}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -118,17 +135,7 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
     let mut ask = |line: &str, lines: usize| console.ask(line, lines);
     assert!(ask("help", 1).starts_with("commands:"), "help");
     let started = Instant::now();
-    loop {
-        let answer = ask("put greeting hello", 1);
-        if answer.starts_with("ok at") {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "never became the leader: {answer}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until_ok(&mut ask, "put greeting hello", "never became the leader");
     assert_eq!(ask("get greeting", 1), "hello", "read back");
     assert_eq!(ask("get missing", 1), "(none)", "absent");
     // The meta shard elects its own leader.
@@ -156,18 +163,11 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "ok: s1 [, m) at e1 in ns0 | s2 [m, ..) at e1 in ns0",
         "split"
     );
-    let split = Instant::now();
-    loop {
-        let answer = ask("put melon green", 1);
-        if answer.starts_with("ok at") {
-            break;
-        }
-        assert!(
-            split.elapsed() < Duration::from_secs(20),
-            "the new shard never elected a leader: {answer}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until_ok(
+        &mut ask,
+        "put melon green",
+        "the new shard never elected a leader",
+    );
     assert_eq!(ask("get melon", 1), "green", "read from the new shard");
     assert_eq!(ask("get greeting", 1), "hello", "still in the first");
     assert_eq!(
@@ -185,18 +185,11 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "error: there is a namespace of that name already: ns1 cft",
         "a name once"
     );
-    let made = Instant::now();
-    loop {
-        let answer = ask("put melon red in payments", 1);
-        if answer.starts_with("ok at") {
-            break;
-        }
-        assert!(
-            made.elapsed() < Duration::from_secs(20),
-            "the namespace's shard never elected a leader: {answer}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until_ok(
+        &mut ask,
+        "put melon red in payments",
+        "the namespace's shard never elected a leader",
+    );
     assert_eq!(ask("get melon in payments", 1), "red", "its own value");
     assert_eq!(ask("get melon", 1), "green", "the default's, apart");
     assert_eq!(
@@ -205,8 +198,22 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "no such namespace"
     );
     assert_eq!(
+        ask("durability payments interval 50", 1),
+        "ok: ns1 cft keeps writes interval 50ms, on each node within 5s",
+        "synced every so often"
+    );
+    assert_eq!(
+        ask("durability ledger sync", 1),
+        "error: there is no namespace ledger",
+        "no such namespace"
+    );
+    assert!(
+        ask("durability payments never", 1).starts_with("commands:"),
+        "no such durability"
+    );
+    assert_eq!(
         ask("namespaces", 2),
-        "default ns0 cft\npayments ns1 cft",
+        "default ns0 cft sync\npayments ns1 cft interval 50ms",
         "both namespaces"
     );
     assert!(console.quit().is_empty(), "says nothing after quit");
@@ -501,7 +508,25 @@ fn a_node_serves_its_metrics() {
         .unwrap_or_else(|| panic!("an address: {announced}"))
         .to_owned();
     drop(ask_until(&mut console, "put apple red", 1, "ok at"));
-    let page = http_get(&addr, "/metrics");
+    drop(ask_until(
+        &mut console,
+        "durability default interval 40",
+        1,
+        "ok: ns0 cft keeps writes interval 40ms",
+    ));
+    // The node keeps its replicas as the record says on its next look.
+    let kept = "oleaph_raft_flush_millis{shard=\"1\"} 40\n";
+    let started = Instant::now();
+    let mut page = http_get(&addr, "/metrics");
+    while !page.contains(kept) && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(200));
+        page = http_get(&addr, "/metrics");
+    }
+    assert!(page.contains(kept), "{kept:?} in {page}");
+    assert!(
+        page.contains("oleaph_raft_flush_millis{shard=\"0\"} 0\n"),
+        "the meta shard syncs each write: {page}"
+    );
     assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
     for expected in [
         "content-type: text/plain; version=0.0.4\r\n",
@@ -1273,7 +1298,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
     assert_eq!(
         console.ask("namespaces", 2),
-        "default ns0 cft\nledger ns7 bft",
+        "default ns0 cft sync\nledger ns7 bft sync",
         "listed"
     );
 
@@ -1340,7 +1365,7 @@ fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer:
     );
     assert_eq!(
         console.ask("namespaces", 3),
-        "default ns0 cft\nledger ns7 bft\nmix ns0+ns7",
+        "default ns0 cft sync\nledger ns7 bft sync\nmix ns0+ns7",
         "and the pair"
     );
 }
