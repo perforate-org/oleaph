@@ -96,6 +96,8 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         let again = client.carry(&replace).await.expect("replaced");
         assert!(again.at() > carried.at(), "at a later version");
         one_at_a_time(&cluster, &committee, &client, &replace).await;
+        let large = Span::new("p", End::Before(b"q".to_vec())).expect("a span");
+        in_pieces((&cluster, &committee), &client, large).await;
         let empty = Span::new("m", End::Before(b"n".to_vec())).expect("a span");
         let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         split_ahead(&client, &committee, (occupied, empty.clone())).await;
@@ -136,6 +138,66 @@ async fn one_at_a_time(
     assert_eq!(locked, 1, "{first:?} {second:?}");
 }
 
+/// `client` carries a span too large for one piece in several, one after
+/// another: every key lands, and leaves where it came from.
+async fn in_pieces(
+    (cluster, committee): (&Cluster, &Committee),
+    client: &Client<Carrier<'_>, SimClock>,
+    span: Span,
+) {
+    // Values large enough that the keys come in a parcel each.
+    let large = vec![7_u8; 3 << 19];
+    let keys: [&[u8]; 3] = [b"p1", b"p2", b"p3"];
+    let entries: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (*key, large.as_slice())).collect();
+    write(cluster, &entries).await;
+    let carriage = Carriage::new(
+        NamespaceId::DEFAULT,
+        committee.namespace(),
+        span.clone(),
+        Landing::Fresh,
+    )
+    .in_pieces_of(1);
+    let carried = client.carry(&carriage).await;
+    assert!(
+        matches!(&carried, Ok(carried) if carried.pieces() > 1),
+        "{carried:?}"
+    );
+    let Ok(carried) = carried else {
+        return;
+    };
+    // Before the last piece, the client asked a split where it begins.
+    endorsed(committee, b"p3").await;
+    let expected = keys
+        .iter()
+        .map(|key| (key.to_vec(), large.clone()))
+        .collect();
+    let at = carried.at();
+    assert_eq!(
+        scan(client, committee.namespace(), (at, span.clone())).await,
+        Some(Reply::Entries(expected)),
+        "every piece landed"
+    );
+    assert!(carried.cleared().is_some(), "cleared");
+    if let Some(cleared) = carried.cleared() {
+        assert_eq!(
+            scan(client, NamespaceId::DEFAULT, (cleared, span)).await,
+            Some(Reply::Entries(Vec::new())),
+            "and left"
+        );
+    }
+}
+
+/// What `client` reads of `span` at `at` in the shard of `namespace` that
+/// holds its start.
+async fn scan(
+    client: &Client<Carrier<'_>, SimClock>,
+    namespace: NamespaceId,
+    (at, span): (oleaph_storage::Version, Span),
+) -> Option<Reply> {
+    let shard = client.locate(namespace, span.start())?;
+    client.call(shard, Call::Scan { at, span }).await
+}
+
 /// `client` asks `committee` to split its shard ahead of an import, only
 /// in a span that holds no key: not `landed`, where keys landed, but
 /// `empty`, which then splits at its end in every member's view.
@@ -158,13 +220,19 @@ async fn split_ahead(
         "not where keys landed"
     );
     assert_eq!(client.divide(&into(empty), b"n").await, Ok(()), "asked");
+    endorsed(committee, b"n").await;
+}
+
+/// Waits until every member of `committee` would endorse a split of its
+/// shard at `at`, for 30 seconds at most.
+async fn endorsed(committee: &Committee, at: &[u8]) {
     let asked = || {
         let divisions = committee.divisions();
         divisions.len() == committee.members().len()
             && divisions.iter().all(|division| {
                 division
                     .as_ref()
-                    .is_some_and(|division| division.at() == b"n")
+                    .is_some_and(|division| division.at() == at)
             })
     };
     for _ in 0..30 {

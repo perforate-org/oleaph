@@ -18,11 +18,19 @@
 //! deadline passed, which aborts it: the keys stay, and may be in both
 //! places.
 //!
-//! The span must lie within one shard on each side, or the shard that
-//! holds its start refuses it: a span across shards is carried a shard at
-//! a time. One import holds at most [`STAGED_BYTES`]: before a larger
-//! span is carried, the client asks the committee to split the empty span
-//! on the other side where its pieces will land, with [`divide`].
+//! The span must lie within one shard on the side it comes from, or the
+//! shard that holds its start refuses it: a span across shards is carried
+//! a shard at a time.
+//!
+//! One import holds at most [`STAGED_BYTES`]: a larger span is carried in
+//! pieces, one after another, each moved as above, whole or not at all,
+//! so that a client that stops halfway leaves the pieces before moved and
+//! the rest where it was. Before it carries a piece, the client asks the
+//! committee on the other side to split the shard where the rest begins,
+//! as [`divide`] does, so that each piece comes to hold a shard of its
+//! own rather than one shard taking every piece before it splits; a piece
+//! the shard refuses because a split cut its span is carried again into
+//! the shards the split made.
 //!
 //! `specs/move/move.qnt` models it.
 
@@ -34,8 +42,8 @@ use oleaph_bft::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, U
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, Outcome, Parcel, Prepare, Primary, Span,
-    TxnId, Version,
+    Abort, Command, Deadline, Decide, Decision, Draft, End, Outcome, Parcel, Prepare, Primary,
+    Span, TxnId, Version,
 };
 
 use super::{Client, Reach, Time};
@@ -53,19 +61,20 @@ const IMPORT_LIFETIME: Duration = Duration::from_secs(600);
 /// dropped first.
 const FREEZE_LIFETIME: Duration = Duration::from_secs(1200);
 
-/// The most parcels a client reads for one import: four times as many as
-/// [`STAGED_BYTES`] holds of parcels the size a cut aims at, so that a
-/// client never reads for ever.
+/// The most parcels a client carries in one import: four times as many
+/// as [`STAGED_BYTES`] holds of parcels the size a cut aims at.
 const MOST_PARCELS: usize = 256;
 
 /// What a client carries: a span of keys, from one namespace into
-/// another, and how it lands there.
+/// another, how it lands there, and how many bytes of keys and values it
+/// carries at most in one piece.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carriage {
     from: NamespaceId,
     into: NamespaceId,
     span: Span,
     landing: Landing,
+    piece: u64,
 }
 
 impl Carriage {
@@ -79,21 +88,50 @@ impl Carriage {
             into,
             span,
             landing,
+            piece: STAGED_BYTES,
+        }
+    }
+
+    /// The same carriage, in pieces of at most `bytes` of keys and values
+    /// each, or of [`STAGED_BYTES`], what one import holds, if that is
+    /// less. A piece holds one parcel at least, however large.
+    #[must_use]
+    pub const fn in_pieces_of(mut self, bytes: u64) -> Self {
+        self.piece = if bytes < STAGED_BYTES {
+            bytes
+        } else {
+            STAGED_BYTES
+        };
+        self
+    }
+
+    /// The same carriage of `span`.
+    fn of(&self, span: Span) -> Self {
+        Self {
+            span,
+            ..self.clone()
         }
     }
 }
 
-/// A span a client carried: the import that held it, sealed at a version
-/// of the shard it landed in.
+/// A span a client carried: how many pieces, and of the last, the import
+/// that held it, sealed at a version of the shard it landed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
     import: ImportId,
     at: Version,
     read_at: Version,
     cleared: Option<Version>,
+    pieces: u32,
 }
 
 impl Carried {
+    /// How many pieces the span was carried in, each its own import.
+    #[must_use]
+    pub const fn pieces(&self) -> u32 {
+        self.pieces
+    }
+
     /// The import.
     #[must_use]
     pub const fn import(&self) -> ImportId {
@@ -148,8 +186,8 @@ pub enum Uncarried {
     /// The span holds no key: there is nothing to carry.
     #[error("the span holds no key")]
     Empty,
-    /// The span holds more than one import stages.
-    #[error("the span holds more than one import takes")]
+    /// A step of the import is too large to sign.
+    #[error("a step of the import is too large to sign")]
     Full,
     /// No shard answered in time, or not as one of its kind does.
     #[error("no shard answered")]
@@ -162,11 +200,89 @@ pub enum Uncarried {
     Answered(Box<Reply>),
 }
 
-/// Carries `carriage` through `client`, as [`Client::carry`].
+/// Carries `carriage` through `client`, as [`Client::carry`]: a piece at
+/// a time, while any of the span is left.
 pub(super) async fn carry<R: Reach, T: Time>(
     client: &Client<R, T>,
     carriage: &Carriage,
 ) -> Result<Carried, Uncarried> {
+    let mut rest = Some(carriage.span.clone());
+    let mut last: Option<Carried> = None;
+    let mut routes = Routes::AsKnown;
+    while let Some(span) = rest.take() {
+        let outcome = carry_piece(client, &carriage.of(span.clone())).await;
+        match next(outcome, routes, last.as_ref()) {
+            Next::Carried(carried, after) => {
+                last = Some(carried);
+                routes = Routes::AsKnown;
+                rest = after;
+            }
+            Next::Relearn => {
+                if !client.learn().await {
+                    return Err(Uncarried::Refused(Unimported::Unfit));
+                }
+                routes = Routes::Relearnt;
+                rest = Some(span);
+            }
+            Next::Done => {}
+            Next::Stop(uncarried) => return Err(uncarried),
+        }
+    }
+    last.ok_or(Uncarried::Empty)
+}
+
+/// What a carriage does once a piece came to an outcome.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// It carried the span so far, and goes on with the rest, if any.
+    Carried(Carried, Option<Span>),
+    /// It learns where the shards are, and carries the piece again.
+    Relearn,
+    /// Nothing is left to carry.
+    Done,
+    /// It stops, for the reason given.
+    Stop(Uncarried),
+}
+
+/// Where a carriage takes the shards to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Routes {
+    /// As the client knew them when it carried the piece before.
+    AsKnown,
+    /// As it learnt them again since.
+    Relearnt,
+}
+
+/// What a carriage does once a piece came to `outcome`, on `routes`,
+/// and `before` what it carried so far.
+fn next(
+    outcome: Result<(Carried, Option<Span>), Uncarried>,
+    routes: Routes,
+    before: Option<&Carried>,
+) -> Next {
+    match (outcome, before) {
+        (Ok((carried, after)), _) => {
+            let pieces = before.map_or(0, |before| before.pieces);
+            let pieces = pieces.saturating_add(1);
+            Next::Carried(Carried { pieces, ..carried }, after)
+        }
+        // A split on the other side cut the piece's span since the client
+        // learnt where the shards are: learn again, once.
+        (Err(Uncarried::Refused(Unimported::Unfit)), _) if routes == Routes::AsKnown => {
+            Next::Relearn
+        }
+        // What is left once some pieces moved holds no key: done.
+        (Err(Uncarried::Empty), Some(_)) => Next::Done,
+        (Err(uncarried), _) => Next::Stop(uncarried),
+    }
+}
+
+/// Carries the first piece of `carriage` through `client`: what came of
+/// it, and the span after it, if the piece is not the whole span.
+async fn carry_piece<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    carriage: &Carriage,
+) -> Result<(Carried, Option<Span>), Uncarried> {
     let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
     let source = holder(client, carriage.from, &carriage.span)?;
     let target = holder(client, carriage.into, &carriage.span)?;
@@ -180,21 +296,33 @@ pub(super) async fn carry<R: Reach, T: Time>(
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };
-    let parcels = parcels(client, source.id(), &carriage.span, read_at).await?;
-    let frozen = freeze(client, &source, carriage, read_at, &parcels).await?;
-    let sealed = import(client, signer, (&target, &committee), carriage, parcels).await;
+    let (parcels, after) = parcels(client, source.id(), carriage, read_at).await?;
+    let piece = match &after {
+        Some(after) => {
+            // Where the rest begins, so that it lands in a shard of its
+            // own: a split refused leaves the rest to land where it may.
+            let _asked = divide(client, &carriage.of(after.clone()), after.start()).await;
+            let end = End::Before(after.start().to_vec());
+            carriage.of(Span::new(carriage.span.start(), end).ok_or(Uncarried::Empty)?)
+        }
+        None => carriage.clone(),
+    };
+    let frozen = freeze(client, &source, &piece, read_at, &parcels).await?;
+    let sealed = import(client, signer, (&target, &committee), &piece, parcels).await;
     let decision = match sealed {
         Ok(_) => Decision::Commit,
         Err(_) => Decision::Abort,
     };
     let cleared = frozen.decide(client, decision).await;
     let (import, at) = sealed?;
-    Ok(Carried {
+    let carried = Carried {
         import,
         at,
         read_at,
         cleared,
-    })
+        pieces: 1,
+    };
+    Ok((carried, after))
 }
 
 /// Asks, through `client`, the committee of the shard that holds
@@ -344,17 +472,19 @@ fn holder<R: Reach, T: Time>(
         .ok_or(Uncarried::Unknown(namespace))
 }
 
-/// Every parcel of `span` as the crash fault tolerant shard `shard`
-/// held it at `at`, in key order.
+/// The parcels of the first piece of `carriage`'s span, as the crash
+/// fault tolerant shard `shard` held them at `at`, in key order, and the
+/// span after the piece, if it is not the whole span: the keys from the
+/// first parcel that did not fit on.
 async fn parcels<R: Reach, T: Time>(
     client: &Client<R, T>,
     shard: ShardId,
-    span: &Span,
+    carriage: &Carriage,
     at: Version,
-) -> Result<Vec<Parcel>, Uncarried> {
-    let mut parcels = Vec::new();
+) -> Result<(Vec<Parcel>, Option<Span>), Uncarried> {
+    let mut parcels: Vec<Parcel> = Vec::new();
     let mut weight = 0_u64;
-    let mut rest = Some(span.clone());
+    let mut rest = Some(carriage.span.clone());
     while let Some(unread) = rest.take() {
         let call = Call::Parcel {
             at,
@@ -366,8 +496,10 @@ async fn parcels<R: Reach, T: Time>(
             _ => return Err(Uncarried::Unanswered),
         };
         weight = weight.saturating_add(parcel.weight());
-        if !fits(weight, parcels.len().saturating_add(1)) {
-            return Err(Uncarried::Full);
+        let count = parcels.len().saturating_add(1);
+        if !parcels.is_empty() && !fits(weight, count, carriage.piece) {
+            let after = Span::new(parcel.first(), carriage.span.end().clone());
+            return Ok((parcels, after));
         }
         // The keys after the parcel's last: the last key, then a zero.
         rest = Span::new([parcel.last(), &[0]].concat(), unread.end().clone());
@@ -376,7 +508,7 @@ async fn parcels<R: Reach, T: Time>(
     if parcels.is_empty() {
         return Err(Uncarried::Empty);
     }
-    Ok(parcels)
+    Ok((parcels, None))
 }
 
 /// Drops `import` from `target`, as well as the client may: the
@@ -392,9 +524,10 @@ async fn abandon<R: Reach, T: Time>(client: &Client<R, T>, target: &Shard, impor
     }
 }
 
-/// Whether `count` parcels of `weight` bytes in all fit one import.
-const fn fits(weight: u64, count: usize) -> bool {
-    weight <= STAGED_BYTES && count <= MOST_PARCELS
+/// Whether `count` parcels of `weight` bytes in all fit one piece of at
+/// most `piece` bytes, and one import.
+const fn fits(weight: u64, count: usize, piece: u64) -> bool {
+    weight <= piece && weight <= STAGED_BYTES && count <= MOST_PARCELS
 }
 
 /// What the shard's `reply` to `step` comes to: the version a seal wrote
@@ -419,14 +552,71 @@ mod tests {
     use oleaph_bft::{ImportId, ImportStep, STAGED_BYTES, Unimported};
     use oleaph_storage::{Abort, Outcome, TxnId, Version};
 
-    use super::{MOST_PARCELS, Uncarried, fits, took};
+    use oleaph_storage::{End, Span};
+
+    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, next, took};
     use crate::remote::{Reply, Status};
 
     #[test]
     fn an_import_holds_as_many_bytes_and_parcels_as_the_shard_stages() {
-        assert!(fits(STAGED_BYTES, MOST_PARCELS), "as many as there may be");
-        assert!(!fits(STAGED_BYTES + 1, 1), "a byte too many");
-        assert!(!fits(1, MOST_PARCELS + 1), "a parcel too many");
+        let piece = STAGED_BYTES;
+        assert!(
+            fits(STAGED_BYTES, MOST_PARCELS, piece),
+            "as many as there may be"
+        );
+        assert!(!fits(STAGED_BYTES + 1, 1, u64::MAX), "a byte too many");
+        assert!(!fits(1, MOST_PARCELS + 1, piece), "a parcel too many");
+        assert!(fits(5, 1, 5), "a piece's worth");
+        assert!(!fits(6, 1, 5), "a byte past the piece");
+    }
+
+    #[test]
+    fn a_carriage_counts_its_pieces_and_learns_again_once_a_split_cut_one() {
+        let piece = |at| Carried {
+            import: ImportId::new(1),
+            at: Version::new(at),
+            read_at: Version::new(1),
+            cleared: None,
+            pieces: 1,
+        };
+        let rest = Span::new("m", End::Unbounded);
+        let first = next(Ok((piece(5), rest.clone())), Routes::AsKnown, None);
+        assert_eq!(first, Next::Carried(piece(5), rest), "the first");
+        let second = next(Ok((piece(9), None)), Routes::Relearnt, Some(&piece(5)));
+        let two = Carried {
+            pieces: 2,
+            ..piece(9)
+        };
+        assert_eq!(second, Next::Carried(two, None), "and the second");
+        let three = next(Ok((piece(9), None)), Routes::AsKnown, Some(&two));
+        assert!(
+            matches!(three, Next::Carried(carried, None) if carried.pieces() == 3),
+            "counted on"
+        );
+        let unfit = || Err(Uncarried::Refused(Unimported::Unfit));
+        assert_eq!(
+            next(unfit(), Routes::AsKnown, None),
+            Next::Relearn,
+            "learns"
+        );
+        assert_eq!(
+            next(unfit(), Routes::Relearnt, None),
+            Next::Stop(Uncarried::Refused(Unimported::Unfit)),
+            "once"
+        );
+        assert_eq!(
+            next(Err(Uncarried::Empty), Routes::AsKnown, Some(&two)),
+            Next::Done
+        );
+        assert_eq!(
+            next(Err(Uncarried::Empty), Routes::AsKnown, None),
+            Next::Stop(Uncarried::Empty),
+            "nothing to carry at all"
+        );
+        assert_eq!(
+            next(Err(Uncarried::Unanswered), Routes::AsKnown, Some(&two)),
+            Next::Stop(Uncarried::Unanswered)
+        );
     }
 
     #[test]

@@ -183,11 +183,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Carries `carriage`, a span of a crash fault tolerant namespace's
     /// keys, into a Byzantine fault tolerant shard, signing each step of
     /// the import as this client's signer: the operator a feed of the
-    /// shard's terms names.
+    /// shard's terms names. A span larger than one import holds, or than
+    /// the carriage's pieces, is carried in pieces, one import each,
+    /// asking the committee ahead of each to split the shard where the
+    /// rest begins; what comes back is of the last piece.
     ///
     /// # Errors
     ///
-    /// [`Uncarried`] when the shard imported into did not seal it.
+    /// [`Uncarried`] when the shard imported into did not seal a piece:
+    /// the pieces before it moved, and it and the rest stay.
     #[cfg(feature = "bft")]
     pub async fn carry(&self, carriage: &Carriage) -> Result<Carried, Uncarried> {
         carry::carry(self, carriage).await
