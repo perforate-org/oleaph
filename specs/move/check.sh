@@ -13,7 +13,8 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a span moved, one a change stopped, one whose
-  # import failed, and one whose lock was resolved before the commit.
+  # import failed, one whose lock was resolved before the commit, and a
+# copy.
   step "scenarios of w2k2"
   quint test "${backend[@]}" --main w2k2 "$spec"
 
@@ -23,6 +24,7 @@ if runs run; then
     "a delete through the lock|s/action erase\(k: int\): bool =\n    if \(locked\) unchanged\(\"locked\"\)\n    else all/action erase(k: int): bool =\n    all/"
     "a commit before the seal|s/if \(stage != \"sealed\"\) unchanged/if (stage != \"sealed\" and stage != \"frozen\") unchanged/"
     "a commit through a resolved lock|s/else if \(not\(locked\)\) all/else if (false) all/"
+    "a copy that clears the source|s/(action copy: bool =\n.*\n    else all \{\n      source' = )source,/\${1}without(source, parcels.keys()),/"
   )
   check_mutants "$spec" w2k2
 

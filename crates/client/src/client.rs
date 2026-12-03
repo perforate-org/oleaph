@@ -691,7 +691,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Listed(_)
             | Call::Successions(_)
             | Call::Divided
-            | Call::Parcel { .. } => return None,
+            | Call::Parcel { .. }
+            | Call::Digests(_) => return None,
         };
         let target = self.target(shard)?;
         let calls =

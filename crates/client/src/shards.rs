@@ -82,6 +82,7 @@ impl Error {
             | Reply::Value(_)
             | Reply::Entries(_)
             | Reply::Parcel(_)
+            | Reply::Digests(_)
             | Reply::Applied(_)
             | Reply::NotLeader(_)
             | Reply::Discarded(_)

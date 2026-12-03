@@ -33,7 +33,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
-use oleaph_storage::{End, KvState, Parcel, ParcelDigest, Span, WriteBatch};
+use oleaph_storage::{Cut, End, Export, KvState, Parcel, ParcelDigest, Span, WriteBatch};
 
 use super::terms::Terms;
 use crate::view::Time;
@@ -71,18 +71,26 @@ pub enum Landing {
     /// In place of whatever the span holds: its keys that the import does
     /// not hold are removed, at the same version.
     Replace,
+    /// In place of whatever the span holds, as [`Landing::Replace`]; but a
+    /// parcel the span holds already, as the shard cuts it now, need not
+    /// be staged: an import that carries the span again stages only the
+    /// parcels that changed.
+    Patch,
 }
 
 /// The tag of [`Landing::Fresh`].
 const FRESH: u8 = 0;
 /// The tag of [`Landing::Replace`].
 const REPLACE: u8 = 1;
+/// The tag of [`Landing::Patch`].
+const PATCH: u8 = 2;
 
 impl Landing {
     const fn tag(self) -> u8 {
         match self {
             Self::Fresh => FRESH,
             Self::Replace => REPLACE,
+            Self::Patch => PATCH,
         }
     }
 
@@ -90,6 +98,7 @@ impl Landing {
         match tag {
             FRESH => Ok(Self::Fresh),
             REPLACE => Ok(Self::Replace),
+            PATCH => Ok(Self::Patch),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -434,13 +443,19 @@ impl Pending {
         }
         Ok((owner, opening, places))
     }
+}
 
-    /// How many of its parcels are not staged.
-    fn missing(&self) -> u64 {
-        let listed = u64::try_from(self.opening.manifest.len()).unwrap_or(u64::MAX);
-        let staged = u64::try_from(self.staged.len()).unwrap_or(u64::MAX);
-        listed.saturating_sub(staged)
+/// The parcels `kv` holds of `span` now, by their digests, cut as a
+/// crash fault tolerant shard cuts the span it exports.
+fn cut(kv: &KvState, span: &Span) -> BTreeMap<ParcelDigest, Parcel> {
+    let mut export = Export::new(span.clone(), kv.version(), Cut::DEFAULT);
+    let mut held = BTreeMap::new();
+    while let Ok(Some(parcel)) = export.next_parcel(kv) {
+        if let Ok(digest) = parcel.digest() {
+            drop(held.insert(digest, parcel));
+        }
     }
+    held
 }
 
 /// Where `owner` asks a shard of `span` holding `kv` on `terms` split, by
@@ -562,34 +577,47 @@ impl Imports {
         kv: &KvState,
     ) -> Result<WriteBatch, Unimported> {
         let pending = self.owned(owner, id)?;
-        match pending.missing() {
-            0 => {}
-            missing => return Err(Unimported::Missing(missing)),
+        let opening = &pending.opening;
+        let held = match opening.landing {
+            Landing::Patch => cut(kv, &opening.span),
+            Landing::Fresh | Landing::Replace => BTreeMap::new(),
+        };
+        // Each parcel the manifest lists, staged or held.
+        let mut parcels = Vec::new();
+        let mut missing = 0_u64;
+        for (place, digest) in (0_u32..).zip(&opening.manifest) {
+            match pending.staged.get(&place).or_else(|| held.get(digest)) {
+                Some(parcel) => parcels.push(parcel),
+                None => missing = missing.saturating_add(1),
+            }
         }
-        let mut batch = WriteBatch::new();
-        let mut held = BTreeSet::new();
+        if missing > 0 {
+            return Err(Unimported::Missing(missing));
+        }
+        let mut listed = BTreeSet::new();
         let mut last: Option<&[u8]> = None;
-        for parcel in pending.staged.values() {
+        for parcel in parcels {
             if last.is_some_and(|last| last >= parcel.first()) {
                 return Err(Unimported::Unordered);
             }
             last = Some(parcel.last());
-            for (key, value) in parcel.entries() {
-                let _new: bool = held.insert(key);
-                batch = batch.put(key, value);
-            }
+            listed.extend(parcel.entries().map(|(key, _)| key));
         }
-        let span = &pending.opening.span;
-        let (start, end) = span.clip(Bound::Unbounded, Bound::Unbounded);
+        // What the shard held is not written again.
+        let staged = pending.staged.values().flat_map(Parcel::entries);
+        let mut batch = staged.fold(WriteBatch::new(), |batch, (key, value)| {
+            batch.put(key, value)
+        });
+        let (start, end) = opening.span.clip(Bound::Unbounded, Bound::Unbounded);
         let mut present = kv.range(start, end);
-        match pending.opening.landing {
+        match opening.landing {
             Landing::Fresh => {
                 if present.next().is_some() {
                     return Err(Unimported::Occupied);
                 }
             }
-            Landing::Replace => {
-                let gone = present.filter(|(key, _)| !held.contains(key));
+            Landing::Replace | Landing::Patch => {
+                let gone = present.filter(|(key, _)| !listed.contains(key));
                 for (key, _) in gone {
                     batch = batch.delete(key);
                 }
@@ -1302,6 +1330,96 @@ pub(crate) mod tests {
         let cut = parcels(&[("ab", "cde"), ("f", "")], 64);
         let weights: u64 = cut.iter().map(Parcel::weight).sum();
         assert_eq!(weights, 6);
+    }
+
+    /// `pairs` cut as a crash fault tolerant shard exports them.
+    fn exported(pairs: &[(&str, &[u8])]) -> Vec<Parcel> {
+        let mut kv = KvState::default();
+        let batch = pairs.iter().fold(WriteBatch::new(), |batch, (key, value)| {
+            batch.put(*key, *value)
+        });
+        let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
+        let mut export = Export::new(Span::FULL, Version::new(1), Cut::DEFAULT);
+        std::iter::from_fn(|| export.next_parcel(&kv).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_patch_stages_only_the_parcels_the_shard_does_not_hold() {
+        // A value as large as a parcel aims at cuts a parcel of its own.
+        let large = |byte: u8| vec![byte; 1 << 20];
+        let (one, two, three) = (large(1), large(2), large(3));
+        let before = exported(&[("a", &one), ("b", &two), ("c", &three)]);
+        assert_eq!(before.len(), 3, "a parcel each");
+        let mut ledger = fed(put(&[("z", "outside")]));
+        let mut taken = vec![ImportStep::Open(opening(
+            1,
+            span("a", "m"),
+            Landing::Replace,
+            &before,
+        ))];
+        let replaced = ImportId::new(1);
+        taken.extend(
+            before
+                .iter()
+                .map(|parcel| ImportStep::Stage(replaced, parcel.clone())),
+        );
+        taken.push(ImportStep::Seal(replaced));
+        let settled = steps(&mut ledger, 1, 0, &taken);
+        assert!(
+            matches!(settled.last(), Some(Settled::Applied(_))),
+            "{settled:?}"
+        );
+        let changed = large(4);
+        let after = exported(&[("a", &one), ("b", &changed)]);
+        let id = ImportId::new(2);
+        let patch = ImportStep::Open(opening(2, span("a", "m"), Landing::Patch, &after));
+        assert_eq!(
+            steps(&mut ledger, 2, 0, &[patch, ImportStep::Seal(id)]),
+            [
+                Settled::Imported(id),
+                Settled::Unimported(Unimported::Missing(1))
+            ],
+            "the changed parcel is not held"
+        );
+        assert_eq!(
+            steps(
+                &mut ledger,
+                3,
+                0,
+                &[
+                    ImportStep::Stage(id, after[1].clone()),
+                    ImportStep::Seal(id)
+                ]
+            )
+            .last(),
+            Some(&Settled::Applied(Applied::Data(Outcome::Committed(
+                Version::new(3)
+            )))),
+            "staged, it seals"
+        );
+        assert_eq!(ledger.kv().get(b"a"), Some(one.as_slice()), "held");
+        assert_eq!(ledger.kv().get(b"b"), Some(changed.as_slice()), "staged");
+        assert_eq!(ledger.kv().get(b"c"), None, "no longer listed");
+        assert_eq!(ledger.kv().get(b"z"), Some(b"outside".as_slice()));
+        assert_eq!(
+            ledger
+                .kv()
+                .versions(b"a")
+                .map(oleaph_storage::Versions::newest),
+            Some(Version::new(2)),
+            "what it held is not written again"
+        );
+        let drifted = exported(&[("a", &two)]);
+        let drift = ImportId::new(3);
+        let reopen = ImportStep::Open(opening(3, span("a", "m"), Landing::Patch, &drifted));
+        assert_eq!(
+            steps(&mut ledger, 4, 0, &[reopen, ImportStep::Seal(drift)]),
+            [
+                Settled::Imported(drift),
+                Settled::Unimported(Unimported::Missing(1))
+            ],
+            "a parcel the span does not hold as listed"
+        );
     }
 
     #[test]

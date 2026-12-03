@@ -8,7 +8,7 @@
 //!         | 6 status id[32] u64(expiry) | 7 certified call | 8 vouchers
 //!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
 //!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
-//!         | 14 parcel version span
+//!         | 14 parcel version span | 15 digests span
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -18,6 +18,7 @@
 //!         | 13 certified bytes(certified) | 14 uncertified
 //!         | 15 vouchers bytes(vouchers) | 16 listed bytes | 17 successions bytes
 //!         | 18 divided bytes | 19 parcel option(parcel)
+//!         | 20 digests count u32 digest[32]*
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -46,8 +47,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Cut, End, Export, KeyValue, MAX_PARTS, Outcome, Parcel, Span, TxnId,
-    Unreadable, Version,
+    Abort, Command, Cut, End, Export, KeyValue, KvState, MAX_PARTS, Outcome, Parcel, ParcelDigest,
+    Span, TxnId, Unreadable, Version,
 };
 
 const MAP: u8 = 1;
@@ -67,6 +68,7 @@ const LIST: u8 = 11;
 const SUCCEED: u8 = 12;
 const DIVIDE: u8 = 13;
 const PARCEL: u8 = 14;
+const DIGESTS: u8 = 15;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -87,10 +89,15 @@ const LISTED: u8 = 16;
 const SUCCEEDED: u8 = 17;
 const DIVIDED: u8 = 18;
 const PARCELED: u8 = 19;
+const DIGESTED: u8 = 20;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
 const MAX_SPANS: usize = 16;
+
+/// The most digests a [`Reply::Digests`] lists: a shard that holds more
+/// parcels of a span lists the first.
+const MAX_DIGESTS: usize = 1024;
 
 /// The most successions one [`Reply::Successions`] holds: a client that
 /// gets as many asks again, from the last.
@@ -197,6 +204,11 @@ pub enum Call {
         /// The keys to carry.
         span: Span,
     },
+    /// The digests of the parcels a shard holds of a span now, in key
+    /// order, cut by [`Cut::DEFAULT`] as [`Call::Parcel`] cuts them: a
+    /// [`Reply::Digests`]. A client that imports the span again need not
+    /// stage what the shard holds already.
+    Digests(Span),
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -292,6 +304,9 @@ pub enum Reply {
     /// The answer to [`Call::Parcel`]: the first parcel, or none when the
     /// span holds no key at the version.
     Parcel(Option<Parcel>),
+    /// The answer to [`Call::Digests`]: their count, `u32`, then each
+    /// digest's 32 bytes; at most 1024, the first.
+    Digests(Vec<ParcelDigest>),
 }
 
 impl Request {
@@ -390,6 +405,10 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 span.encode(out)?;
             }
+            Self::Digests(span) => {
+                out.push(DIGESTS);
+                span.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -460,6 +479,7 @@ impl Call {
                 span: Span::decode(reader)?,
             }),
             DIVIDE => Ok(Self::Divided),
+            DIGESTS => Ok(Self::Digests(Span::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -480,6 +500,7 @@ impl Reply {
             | Self::Value(_)
             | Self::Entries(_)
             | Self::Parcel(_)
+            | Self::Digests(_)
             | Self::Applied(_)
             | Self::Misrouted(_)
             | Self::Refused(_)
@@ -588,6 +609,13 @@ impl Reply {
                     }
                 }
             }
+            Self::Digests(digests) => {
+                out.push(DIGESTED);
+                put_count(&mut out, digests.len())?;
+                for digest in digests {
+                    out.extend_from_slice(digest.as_bytes());
+                }
+            }
         }
         Ok(out)
     }
@@ -641,6 +669,7 @@ impl Reply {
                 SOME => Some(Parcel::decode(&mut reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            DIGESTED => Self::Digests(read_digests(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -693,6 +722,19 @@ impl Status {
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// Reads `count u32 digest[32]*`, at most [`MAX_DIGESTS`].
+fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<ParcelDigest>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MAX_DIGESTS) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut digests = Vec::new();
+    for _ in 0..count {
+        digests.push(ParcelDigest::new(reader.read()?));
+    }
+    Ok(digests)
 }
 
 /// Reads `count u32 (node u64 peer)*`, each node once.
@@ -751,7 +793,7 @@ pub trait Reach: Sync {
 /// shrinks, so a key still in it afterwards was in it while it was read.
 pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
     match call {
-        Call::Begin => match replica.read(oleaph_storage::KvState::version).await {
+        Call::Begin => match replica.read(KvState::version).await {
             Ok(at) => Reply::Begun {
                 shard: replica.shard(),
                 at,
@@ -783,6 +825,11 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             let mut export = Export::new(span.clone(), at, Cut::DEFAULT);
             let read = replica.read(|kv| export.next_parcel(kv)).await;
             held(replica, |held| held.holds(start, end), read, Reply::Parcel)
+        }
+        Call::Digests(span) => {
+            let (start, end) = bounds(&span);
+            let read = replica.read(|kv| digests(kv, span.clone())).await;
+            held(replica, |held| held.holds(start, end), read, Reply::Digests)
         }
         Call::Propose(command) => propose(replica, command).await,
         // A crash fault tolerant shard takes the coordinator's word.
@@ -831,6 +878,21 @@ fn held<T>(
     }
 }
 
+/// The digests of the parcels `kv` holds of `span` now, cut by
+/// [`Cut::DEFAULT`]: the first [`MAX_DIGESTS`].
+fn digests(kv: &KvState, span: Span) -> Result<Vec<ParcelDigest>, Unreadable> {
+    let mut export = Export::new(span, kv.version(), Cut::DEFAULT);
+    let mut digests = Vec::new();
+    let parcels = std::iter::from_fn(|| export.next_parcel(kv).transpose());
+    for parcel in parcels.take(MAX_DIGESTS) {
+        // A parcel too large to digest is one the client stages.
+        if let Ok(digest) = parcel?.digest() {
+            digests.push(digest);
+        }
+    }
+    Ok(digests)
+}
+
 /// The keys of `span` as range bounds.
 pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
     let end = match span.end() {
@@ -864,7 +926,8 @@ mod tests {
     use oleaph_meta::Registry;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Command, End, KeyValue, KvState, Outcome, Span, Unreadable, Version, WriteBatch,
+        Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Version,
+        WriteBatch,
     };
     use proptest::prelude::*;
     use std::sync::Mutex;
@@ -872,6 +935,7 @@ mod tests {
     #[cfg(feature = "bft")]
     use super::STATUSED;
     use super::{Call, Reply, Request, Status, answer};
+    use super::{DIGESTED, MAX_DIGESTS};
 
     /// A replica of the keys before `m`, led by node 1 or not.
     #[derive(Debug)]
@@ -1054,6 +1118,26 @@ mod tests {
             Reply::Parcel(None),
             "none after"
         );
+        let digests =
+            |start: &str| Call::Digests(Span::new(start, End::Before(b"b".to_vec())).unwrap());
+        let now = Call::Parcel {
+            at: Version::new(2),
+            span: Span::new("", End::Before(b"b".to_vec())).unwrap(),
+        };
+        let Reply::Parcel(Some(now)) = ask(&replica, now) else {
+            panic!("the parcel now");
+        };
+        assert_ne!(now.digest().unwrap(), first.digest().unwrap(), "it changed");
+        assert_eq!(
+            ask(&replica, digests("")),
+            Reply::Digests(vec![now.digest().unwrap()]),
+            "the parcel's digest as it is now"
+        );
+        assert_eq!(
+            ask(&replica, digests("a\0")),
+            Reply::Digests(Vec::new()),
+            "none after"
+        );
     }
 
     #[test]
@@ -1074,6 +1158,8 @@ mod tests {
             span: Span::FULL,
         };
         assert_eq!(ask(&replica, parcel), Reply::Misrouted(left()), "parcel");
+        let digests = Call::Digests(Span::FULL);
+        assert_eq!(ask(&replica, digests), Reply::Misrouted(left()), "digests");
         assert_eq!(
             ask(&replica, put("x", "1")),
             Reply::Misrouted(left()),
@@ -1143,6 +1229,7 @@ mod tests {
                 at: Version::new(at),
                 span: left().span().clone()
             }),
+            Just(Call::Digests(left().span().clone())),
         ]
     }
 
@@ -1190,6 +1277,9 @@ mod tests {
             bytes().prop_map(Reply::Divided),
             proptest::collection::vec((bytes(), bytes()), 0..3)
                 .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
+            proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
+                Reply::Digests(digests.into_iter().map(ParcelDigest::new).collect())
+            }),
         ]
     }
 
@@ -1230,6 +1320,22 @@ mod tests {
             Reply::decode(&[STATUSED, 9, 99]),
             Err(oleaph_codec::DecodeError::Tag(99)),
             "an unknown reason"
+        );
+    }
+
+    #[test]
+    fn a_reply_lists_at_most_so_many_digests() {
+        let digest = ParcelDigest::new([7; 32]);
+        let most = Reply::Digests(vec![digest; MAX_DIGESTS]);
+        let mut bytes = most.encode().unwrap();
+        assert_eq!(bytes.get(..5), Some(&[DIGESTED, 0, 4, 0, 0][..]), "a count");
+        assert_eq!(Reply::decode(&bytes), Ok(most), "as many as may be");
+        drop(bytes.splice(1..5, 1025_u32.to_le_bytes()));
+        bytes.extend([7; 32]);
+        assert_eq!(
+            Reply::decode(&bytes),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one too many"
         );
     }
 

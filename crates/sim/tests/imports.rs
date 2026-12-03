@@ -98,6 +98,8 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         one_at_a_time(&cluster, &committee, &client, &replace).await;
         let large = Span::new("p", End::Before(b"q".to_vec())).expect("a span");
         in_pieces((&cluster, &committee), &client, large).await;
+        let copied = Span::new("r", End::Before(b"s".to_vec())).expect("a span");
+        copies_and_patches((&cluster, &committee), &client, copied).await;
         let empty = Span::new("m", End::Before(b"n".to_vec())).expect("a span");
         let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         split_ahead(&client, &committee, (occupied, empty.clone())).await;
@@ -185,6 +187,56 @@ async fn in_pieces(
             "and left"
         );
     }
+}
+
+/// `client` copies a span, and later copies it again as a patch: the
+/// second stages only the parcel that changed, and the span stays where
+/// it came from.
+async fn copies_and_patches(
+    (cluster, committee): (&Cluster, &Committee),
+    client: &Client<Carrier<'_>, SimClock>,
+    span: Span,
+) {
+    // Values large enough that the keys come in a parcel each.
+    let (old, new) = (vec![1_u8; 3 << 19], vec![2_u8; 3 << 19]);
+    let keys: [&[u8]; 3] = [b"r1", b"r2", b"r3"];
+    let entries: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (*key, old.as_slice())).collect();
+    write(cluster, &entries).await;
+    let copy = Carriage::new(
+        NamespaceId::DEFAULT,
+        committee.namespace(),
+        span.clone(),
+        Landing::Patch,
+    )
+    .keeping();
+    let first = client.carry(&copy).await;
+    assert!(
+        matches!(&first, Ok(first) if first.staged() == 3 && first.cleared().is_none()),
+        "every parcel, the first time: {first:?}"
+    );
+    write(cluster, &[(b"r2", new.as_slice())]).await;
+    let second = client.carry(&copy).await;
+    assert!(
+        matches!(&second, Ok(second) if second.staged() == 1),
+        "only what changed: {second:?}"
+    );
+    let Ok(second) = second else {
+        return;
+    };
+    let expected: Vec<_> = [(b"r1", &old), (b"r2", &new), (b"r3", &old)]
+        .into_iter()
+        .map(|(key, value)| (key.to_vec(), value.clone()))
+        .collect();
+    assert_eq!(
+        scan(client, committee.namespace(), (second.at(), span.clone())).await,
+        Some(Reply::Entries(expected.clone())),
+        "the span as it is now"
+    );
+    assert_eq!(
+        scan(client, NamespaceId::DEFAULT, (second.read_at(), span)).await,
+        Some(Reply::Entries(expected)),
+        "and still where it came from"
+    );
 }
 
 /// What `client` reads of `span` at `at` in the shard of `namespace` that

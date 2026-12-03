@@ -20,13 +20,14 @@ if runs run; then
 
   mutants=(
     "another's step|s/imports.keys\(\).contains\(id\) and imports.get\(id\).owner == s/imports.keys().contains(id)/"
-    "a seal before every parcel|s/if \(p.staged.size\(\) < p.manifest.length\(\)\) refuse\(\"missing\"\)\n      else //"
+    "a seal before every parcel|s/if \(p.staged.size\(\) \+ held.size\(\) < p.manifest.length\(\)\) refuse\(\"missing\"\)\n      else //"
     "parcels out of order|s/else if \(not\(ascending\(p.manifest\)\)\) refuse\(\"unordered\"\)\n      //"
     "a fresh import over keys|s/p.landing == \"fresh\" and before != Set\(\)/false/"
-    "a replace that keeps the rest|s/if \(p.landing == \"replace\"\) before.exclude\(written\) else Set\(\)/Set()/"
+    "a replace that keeps the rest|s/if \(p.landing == \"fresh\"\) Set\(\) else before.exclude\(written\)/Set()/"
+    "a patch that takes a parcel it does not hold|s/q.forall\(k => kv.keys\(\).contains\(k\) and kv.get\(k\) == s\)/true/"
     "a stray key|s/else if \(not\(p.manifest\[place\].forall\(k => within\(k, p.lo, p.hi\)\)\)\) refuse\(\"stray\"\)\n      //"
     "past the bound|s/ > Most\) refuse/ > Most + 1) refuse/"
-    "a seal through a lock|s/written.union\(removed\).exists\(k => locked.contains\(k\)\)/false/"
+    "a seal through a lock|s/staged.union\(removed\).exists\(k => locked.contains\(k\)\)/false/"
     "an opening past its deadline|s/ or deadline <= clock\)/)/"
     "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now\)/filter(id => true)/"
     "an unfed opening|s/else if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    //"
