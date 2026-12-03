@@ -1079,6 +1079,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn staging_past_the_bound_is_refused() {
+        let half = "v".repeat(usize::try_from(super::STAGED_BYTES >> 1).unwrap());
+        let cut = parcels(&[("a", half.as_str()), ("b", half.as_str())], 1);
+        assert_eq!(cut.len(), 2, "a parcel each");
+        let owner = Principal::of(&caller().verifying_key());
+        let mut imports = Imports::default();
+        let opened = opening(1, Span::FULL, Landing::Fresh, &cut);
+        imports
+            .open(owner, opened, &Span::FULL, Time::ZERO)
+            .unwrap();
+        let id = ImportId::new(1);
+        assert_eq!(imports.stage(owner, id, cut[0].clone()), Ok(()));
+        assert_eq!(
+            imports.stage(owner, id, cut[1].clone()),
+            Err(Unimported::Full),
+            "two keys past the bound"
+        );
+    }
+
+    #[test]
     fn a_parcel_weighs_its_keys_and_values() {
         let cut = parcels(&[("ab", "cde"), ("f", "")], 64);
         let weights: u64 = cut.iter().map(super::weight).sum();
