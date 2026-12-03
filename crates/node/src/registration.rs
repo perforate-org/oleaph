@@ -14,6 +14,7 @@
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
 //! feed <operator> <namespace id> <start>..[<end>]
+//! unfeed <operator> <namespace id>
 //! entry <id> <addr> <transport key>
 //! epoch <n>
 //! member <id> <addr> <transport key> <consensus key> <operator>
@@ -62,7 +63,9 @@
 //!   span of the shard, in place of the span it fed from the namespace
 //!   before. The shard takes the keys on the operator's word, so a
 //!   quorum of its committee of today signs it with `endorsement` lines,
-//!   and no one else.
+//!   and no one else. `unfeed <operator> <namespace id>` in its place
+//!   takes the feed away, on the same signatures: imports it let open
+//!   before still seal or drop.
 //! - **A region**, `region <operator> <serial>` with one to sixteen
 //!   `entry` lines: the members of the operator's region meta, and where
 //!   each listens, so that a client finds where the operator's crash
@@ -294,11 +297,8 @@ impl Draft {
                 once(&mut self.keeps, Named::new(NamespaceId::new(id), name))
             }
             ["leave", id, operator] => once(&mut self.leave, namespace_of(id, operator)?),
-            ["feed", operator, id, keys] => {
-                let (namespace, operator) = namespace_of(id, operator)?;
-                let keys = span(keys).ok_or(Problem::Unreadable)?;
-                once(&mut self.feed, Feed::new(operator, namespace, keys))
-            }
+            ["feed", operator, id, keys] => once(&mut self.feed, fed(operator, id, Some(keys))?),
+            ["unfeed", operator, id] => once(&mut self.feed, fed(operator, id, None)?),
             ["region", operator, serial] => {
                 let (Ok(operator), Ok(serial)) = (operator.parse(), serial.parse()) else {
                     return Err(Problem::Unreadable);
@@ -469,6 +469,16 @@ fn namespace_of(id: &str, operator: &str) -> Result<(NamespaceId, Principal), Pr
         return Err(Problem::Unreadable);
     };
     Ok((NamespaceId::new(id), operator))
+}
+
+/// The feed of `operator` from namespace `id` into `keys`, or withdrawn
+/// if there are none.
+fn fed(operator: &str, id: &str, keys: Option<&str>) -> Result<Feed, Problem> {
+    let (namespace, operator) = namespace_of(id, operator)?;
+    Ok(match keys {
+        Some(keys) => Feed::new(operator, namespace, span(keys).ok_or(Problem::Unreadable)?),
+        None => Feed::withdrawn(operator, namespace),
+    })
 }
 
 /// Takes `value` into `slot`, which no line filled before.
@@ -1283,6 +1293,19 @@ mod tests {
                 &oleaph_bft::Feed::new(principal, oleaph_shard::NamespaceId::new(3), keys.unwrap())
             ),
             "its shard and feed"
+        );
+        let unfeed = format!(
+            "registry 90\nshard 40\nunfeed {principal} 3\n{}\n",
+            signed("endorsement", 1)
+        );
+        let Mutation::Feed(withdrawal) = Registration::parse(&unfeed).unwrap().mutation().unwrap()
+        else {
+            panic!("a feed")
+        };
+        assert_eq!(
+            withdrawal.feeding().feed(),
+            &oleaph_bft::Feed::withdrawn(principal, oleaph_shard::NamespaceId::new(3)),
+            "withdrawn"
         );
         let leave = format!("leave 3 {principal}\n");
         let line = signed("signature", 9);

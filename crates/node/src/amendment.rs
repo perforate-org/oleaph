@@ -8,6 +8,7 @@
 //! serial <n>
 //! prove | mix <namespace id> | peer <shard id> <domain> | follow <registry id>
 //!   | feed <operator> <namespace id> <start>..[<end>]
+//!   | unfeed <operator> <namespace id>
 //! voter <id> <consensus key>
 //! endorsement <id> <signature>
 //! ```
@@ -33,6 +34,8 @@
 //!   import the keys of that crash fault tolerant namespace into the span,
 //!   in place of any span it fed from the namespace. The shard takes the
 //!   keys on the operator's word.
+//! - `unfeed <operator> <namespace id>`: take that feed away. Imports it
+//!   let open before still seal or drop.
 //!
 //! Each member of the committee of today checks the amendment and
 //! consents to it with `consent <file>`, which prints an `endorsement`
@@ -142,6 +145,12 @@ impl Draft {
                     return Err(Problem::Unreadable);
                 };
                 self.set(Named::Feed(Feed::new(operator, NamespaceId::new(id), keys)))
+            }
+            ["unfeed", operator, id] => {
+                let (Ok(operator), Ok(id)) = (operator.parse::<Principal>(), id.parse()) else {
+                    return Err(Problem::Unreadable);
+                };
+                self.set(Named::Feed(Feed::withdrawn(operator, NamespaceId::new(id))))
             }
             ["voter", id, public] => {
                 let (Some(node), Some(public)) = (node_id(id), key(public)) else {
@@ -317,6 +326,13 @@ mod tests {
             parsed.unwrap().certificate(),
             AmendmentCertificate::new(Amendment::new(3, Setting::Feed(expected)), []),
             "feed"
+        );
+        let unfeed = AmendmentFile::parse(&format!("shard 40\nserial 4\nunfeed {operator} 5"));
+        let withdrawn = Feed::withdrawn(operator, NamespaceId::new(5));
+        assert_eq!(
+            unfeed.unwrap().certificate(),
+            AmendmentCertificate::new(Amendment::new(4, Setting::Feed(withdrawn)), []),
+            "unfeed"
         );
     }
 

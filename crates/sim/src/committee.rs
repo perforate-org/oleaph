@@ -221,11 +221,27 @@ impl Committee {
     ///
     /// When the committee does not take the amendment.
     pub async fn feed(&self, from: NamespaceId) -> Result<u64, SimError> {
+        let operator = Principal::of(&self.writer.verifying_key());
+        self.amend_feed(Feed::new(operator, from, Span::FULL)).await
+    }
+
+    /// Amends the committee's terms so that its clients import the keys
+    /// of the namespace `from` no more, as [`Committee::feed`] let them.
+    ///
+    /// # Errors
+    ///
+    /// When the committee does not take the amendment.
+    pub async fn unfeed(&self, from: NamespaceId) -> Result<u64, SimError> {
+        let operator = Principal::of(&self.writer.verifying_key());
+        self.amend_feed(Feed::withdrawn(operator, from)).await
+    }
+
+    /// Amends the committee's terms with `feed`: what the serial of the
+    /// terms it made is.
+    async fn amend_feed(&self, feed: Feed) -> Result<u64, SimError> {
         let Some(first) = self.members.values().next() else {
             return Err(SimError::Uncharted);
         };
-        let operator = Principal::of(&self.writer.verifying_key());
-        let feed = Feed::new(operator, from, Span::FULL);
         let amendment = Amendment::new(first.terms().serial(), Setting::Feed(feed));
         let signatures = self
             .members

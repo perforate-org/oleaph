@@ -1570,6 +1570,42 @@ fn listed(meta: &Meta, here: u64) -> Listed {
 }
 
 #[test]
+fn a_shard_s_committee_alone_withdraws_a_feed() {
+    let (mut meta, domain) = ledger_to_split();
+    let (shard, alice) = (ShardId::new(7), operator(5));
+    let withdrawal = |by_committee: &[u64]| {
+        let feed = Feed::withdrawn(Principal::of(&alice.verifying_key()), NamespaceId::new(5));
+        let feeding = Feeding::new(shard, feed);
+        let signatures = signed(by_committee, &feeding.statement(domain));
+        Mutation::Feed(FeedingCertificate::new(feeding, signatures))
+    };
+    assert_eq!(
+        meta.make(&withdrawal(&[11, 12])),
+        refused(&Refusal::Unendorsed {
+            side: Side::Committee,
+            rejection: Rejection::Short { have: 2, need: 3 },
+        }),
+        "short of a quorum"
+    );
+    assert_eq!(
+        Registry::feeds(meta.ledger.kv(), shard).unwrap(),
+        Feeds::none().with(fed(&alice, 5, "q")),
+        "still fed"
+    );
+    let version = meta.version();
+    assert_eq!(
+        meta.make(&withdrawal(&[11, 12, 13])),
+        meta.applied(version + 1),
+        "withdrawn, without the operator"
+    );
+    assert_eq!(
+        Registry::feeds(meta.ledger.kv(), shard).unwrap(),
+        Feeds::none(),
+        "fed no more"
+    );
+}
+
+#[test]
 fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_lists() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];

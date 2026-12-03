@@ -8,7 +8,9 @@
 //! by an amendment a quorum of the committee signs, or listed by the
 //! registry the terms follow. Each operator holds one span for each
 //! namespace it feeds from; a later feed takes the place of the one
-//! before.
+//! before, and one [`Grant::Withdrawn`] takes it away. A feed is checked
+//! when an import opens: one taken away leaves the imports it opened to
+//! seal or drop.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,13 +24,28 @@ use oleaph_storage::{NamespaceId, Span};
 use crate::wire::{put_count, read_count};
 
 /// Leave for an operator to import keys from a namespace it runs into a
-/// span of the shard.
+/// span of the shard, or the end of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feed {
     operator: Principal,
     source: NamespaceId,
-    span: Span,
+    grant: Grant,
 }
+
+/// What a feed grants its operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Grant {
+    /// Imports into this span, in place of any span granted before.
+    Into(Span),
+    /// No imports: it takes away the span granted before.
+    Withdrawn,
+}
+
+/// The tag of [`Grant::Withdrawn`].
+const WITHDRAWN: u8 = 0;
+/// The tag of [`Grant::Into`].
+const INTO: u8 = 1;
 
 impl Feed {
     /// Leave for `operator` to import keys of `source` into `span`.
@@ -37,7 +54,17 @@ impl Feed {
         Self {
             operator,
             source,
-            span,
+            grant: Grant::Into(span),
+        }
+    }
+
+    /// The end of `operator`'s leave to import keys of `source`.
+    #[must_use]
+    pub const fn withdrawn(operator: Principal, source: NamespaceId) -> Self {
+        Self {
+            operator,
+            source,
+            grant: Grant::Withdrawn,
         }
     }
 
@@ -53,14 +80,14 @@ impl Feed {
         self.source
     }
 
-    /// Where they may land.
+    /// What it grants.
     #[must_use]
-    pub const fn span(&self) -> &Span {
-        &self.span
+    pub const fn grant(&self) -> &Grant {
+        &self.grant
     }
 
     /// Writes the operator with its length, the namespace, `u32`, then
-    /// the span.
+    /// the grant: 1 and the span, or 0 for a withdrawal.
     ///
     /// # Errors
     ///
@@ -68,29 +95,41 @@ impl Feed {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_bytes(out, self.operator.as_bytes())?;
         out.write_all(&self.source.get().to_le_bytes())?;
-        self.span.encode(out)
+        match &self.grant {
+            Grant::Into(span) => {
+                out.write_all(&[INTO])?;
+                span.encode(out)
+            }
+            Grant::Withdrawn => out.write_all(&[WITHDRAWN]),
+        }
     }
 
     /// Reads what [`Feed::encode`] wrote off the front of `reader`.
     ///
     /// # Errors
     ///
-    /// When the bytes end early, or the operator or span does not parse.
+    /// When the bytes end early, or the operator, grant or span does not
+    /// parse.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         let source = NamespaceId::new(reader.read()?);
-        Ok(Self::new(operator, source, Span::decode(reader)?))
+        match reader.read::<u8>()? {
+            INTO => Ok(Self::new(operator, source, Span::decode(reader)?)),
+            WITHDRAWN => Ok(Self::withdrawn(operator, source)),
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 
-/// Shows `<operator> from <namespace> into <span>`.
+/// Shows `<operator> from <namespace> into <span>`, or `<operator> from
+/// <namespace> withdrawn`.
 impl fmt::Display for Feed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} from {} into {}",
-            self.operator, self.source, self.span
-        )
+        write!(f, "{} from {} ", self.operator, self.source)?;
+        match &self.grant {
+            Grant::Into(span) => write!(f, "into {span}"),
+            Grant::Withdrawn => f.write_str("withdrawn"),
+        }
     }
 }
 
@@ -110,7 +149,7 @@ impl Feeds {
     }
 
     /// The same feeds, and `feed` in place of the one its operator had
-    /// from its namespace.
+    /// from its namespace, or without that one if `feed` withdraws it.
     #[must_use]
     pub fn with(mut self, feed: Feed) -> Self {
         self.set(feed);
@@ -118,9 +157,13 @@ impl Feeds {
     }
 
     /// Takes `feed` in place of the one its operator had from its
-    /// namespace.
+    /// namespace, or takes that one away if `feed` withdraws it.
     pub(crate) fn set(&mut self, feed: Feed) {
-        drop(self.spans.insert((feed.operator, feed.source), feed.span));
+        let at = (feed.operator, feed.source);
+        drop(match feed.grant {
+            Grant::Into(span) => self.spans.insert(at, span),
+            Grant::Withdrawn => self.spans.remove(&at),
+        });
     }
 
     /// The namespace from which `operator` may import every key of
@@ -149,16 +192,19 @@ impl Feeds {
     }
 
     /// Reads what [`Feeds::encode`] wrote: the feeds must come in order,
-    /// each operator and namespace once.
+    /// each operator and namespace once, and grant a span.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut spans = BTreeMap::new();
         for _ in 0..read_count(reader)? {
             let feed = Feed::decode(reader)?;
             let at = (feed.operator, feed.source);
+            let Grant::Into(span) = feed.grant else {
+                return Err(DecodeError::Invalid);
+            };
             if spans.last_key_value().is_some_and(|(last, _)| *last >= at) {
                 return Err(DecodeError::Invalid);
             }
-            drop(spans.insert(at, feed.span));
+            drop(spans.insert(at, span));
         }
         Ok(Self { spans })
     }
@@ -234,6 +280,9 @@ mod tests {
             "in its place"
         );
         assert_eq!(feeds.iter().count(), 1, "one");
+        let gone = feeds.with(Feed::withdrawn(one, NamespaceId::new(3)));
+        assert_eq!(gone.source(one, &span("x", "y")), None, "withdrawn");
+        assert_eq!(gone, Feeds::none(), "none left");
     }
 
     #[test]
@@ -250,6 +299,15 @@ mod tests {
         first.encode(&mut twice).unwrap();
         first.encode(&mut twice).unwrap();
         assert_eq!(decoded(&twice), Err(DecodeError::Invalid), "twice");
+        let mut withdrawn = 1_u32.to_le_bytes().to_vec();
+        Feed::withdrawn(operator(1), NamespaceId::new(3))
+            .encode(&mut withdrawn)
+            .unwrap();
+        assert_eq!(
+            decoded(&withdrawn),
+            Err(DecodeError::Invalid),
+            "a withdrawal is no feed to keep"
+        );
         let mut stranger = 1_u32.to_le_bytes().to_vec();
         stranger.extend_from_slice(&30_u32.to_le_bytes());
         stranger.extend_from_slice(&[1; 30]);
@@ -266,6 +324,11 @@ mod tests {
         assert_eq!(
             feed.to_string(),
             format!("{} from ns3 into {}", operator(1), span("c", "f"))
+        );
+        let withdrawn = Feed::withdrawn(operator(1), NamespaceId::new(3));
+        assert_eq!(
+            withdrawn.to_string(),
+            format!("{} from ns3 withdrawn", operator(1))
         );
     }
 
@@ -285,6 +348,21 @@ mod tests {
                 })
                 .collect();
             prop_assert_eq!(decoded(&encoded(&feeds)), Ok(feeds));
+        }
+
+        #[test]
+        fn a_feed_round_trips(seed in 1_u64..4, source in any::<u32>(), into in any::<bool>()) {
+            let (operator, source) = (operator(seed), NamespaceId::new(source));
+            let feed = if into {
+                Feed::new(operator, source, span("c", "f"))
+            } else {
+                Feed::withdrawn(operator, source)
+            };
+            let mut bytes = Vec::new();
+            feed.encode(&mut bytes).unwrap();
+            let mut reader = Reader::new(&bytes);
+            prop_assert_eq!(Feed::decode(&mut reader), Ok(feed));
+            prop_assert_eq!(reader.finish(), Ok(()));
         }
 
         #[test]

@@ -45,7 +45,7 @@ use crate::vote::BlockId;
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
-pub use self::feeds::{Feed, Feeds};
+pub use self::feeds::{Feed, Feeds, Grant};
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
