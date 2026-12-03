@@ -12,26 +12,31 @@ if runs run; then
   quint typecheck "$spec"
 
   # The scenarios also show that the states which make `safety` worth
-  # checking are reachable: a span moved, one a change stopped, one whose
-  # import failed, one whose lock was resolved before the commit, and a
-# copy.
-  step "scenarios of w2k2"
-  quint test "${backend[@]}" --main w2k2 "$spec"
+  # checking are reachable: a span moved into two shards part by part,
+  # one a change stopped, one a refused part aborted, one whose lock was
+  # resolved before the commit, a span moved into one shard, and a copy.
+  for main in w2k2s2 w2k2s1; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --main "$main" "$spec"
+  done
 
   mutants=(
     "a lock that does not check what changed|s/else if \(Keys.exists\(k => changed.get\(k\) > readAt\)\) all/else if (false) all/"
     "a write through the lock|s/action write\(w: str, k: int\): bool =\n    if \(locked\) unchanged\(\"locked\"\)\n    else all/action write(w: str, k: int): bool =\n    all/"
     "a delete through the lock|s/action erase\(k: int\): bool =\n    if \(locked\) unchanged\(\"locked\"\)\n    else all/action erase(k: int): bool =\n    all/"
-    "a commit before the seal|s/if \(stage != \"sealed\"\) unchanged/if (stage != \"sealed\" and stage != \"frozen\") unchanged/"
+    "a commit before every part is ready|s/if \(stage != \"frozen\" or ready != Shards\) unchanged/if (stage != \"frozen\") unchanged/"
     "a commit through a resolved lock|s/else if \(not\(locked\)\) all/else if (false) all/"
+    "a settle that lands an aborted part|s/if \(decided == \"commit\"\) over/if (true) over/"
     "a copy that clears the source|s/(action copy: bool =\n.*\n    else all \{\n      source' = )source,/\${1}without(source, parcels.keys()),/"
   )
-  check_mutants "$spec" w2k2
+  check_mutants "$spec" w2k2s2 w2k2s1
 
-  simulate "$spec" w2k2
+  simulate "$spec" w2k2s2 w2k2s1
 fi
 
 if runs verify; then
-  step "model checking of w2k2: safety in every run of $depth steps"
-  quint verify --main w2k2 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  for main in w2k2s2 w2k2s1; do
+    step "model checking of $main: safety in every run of $depth steps"
+    quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  done
 fi

@@ -69,7 +69,7 @@ exclude_re = [
     # A client abandons an import the shard refused a step of only to
     # free what it staged before its deadline drops it; no test stages
     # near the bound, nor splits the shard while the import is open.
-    "replace abandon with \\(\\)",
+    "replace (Importer<.*>::)?abandon with \\(\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

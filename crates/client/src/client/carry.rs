@@ -42,32 +42,17 @@
 //!
 //! `specs/move/move.qnt` models it.
 
-use std::time::Duration;
+mod land;
 
-use std::collections::BTreeSet;
-
-use oleaph_bft::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
-use oleaph_consensus::NodeId;
+use oleaph_bft::{Asking, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, End, Outcome, Parcel, ParcelDigest, Prepare,
-    Primary, Span, TxnId, Version,
-};
+use oleaph_storage::{Abort, Decision, End, Parcel, Span, Version};
 
+use self::land::{Finish, Frozen, Importer, Target, freeze, took};
 use super::{Client, Reach, Time};
-use crate::remote::{Call, Reply, Status, bounds};
+use crate::remote::{Call, Reply, bounds};
 use crate::shards::Shards as _;
 use crate::signed::Signer;
-use crate::signed::moment;
-
-/// How long after it opens an import is dropped, if it was not sealed:
-/// long enough to stage every parcel there may be, one by one.
-const IMPORT_LIFETIME: Duration = Duration::from_secs(600);
-
-/// How long the span stays locked before anyone may resolve the
-/// transaction that locks it: long enough for the import to be sealed or
-/// dropped first.
-const FREEZE_LIFETIME: Duration = Duration::from_secs(1200);
 
 /// The most parcels a client carries in one import: four times as many
 /// as [`STAGED_BYTES`] holds of parcels the size a cut aims at.
@@ -326,18 +311,15 @@ async fn carry_piece<R: Reach, T: Time>(
 ) -> Result<(Carried, Option<Span>), Uncarried> {
     let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
     let source = holder(client, carriage.from, &carriage.span)?;
-    let target = holder(client, carriage.into, &carriage.span)?;
-    let committees = client.known.lock().committees.clone();
-    let vouched = committees.contains_key(&source.id());
-    let committee = committees.get(&target.id()).cloned();
+    let vouched = client.known.lock().committees.contains_key(&source.id());
     if vouched {
         return Err(Uncarried::Unmovable(carriage.from));
     }
-    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
+    let targets = targets(client, carriage)?;
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };
-    let (parcels, after) = parcels(client, source.id(), carriage, read_at).await?;
+    let (lots, after) = lots(client, (source.id(), read_at), carriage, targets).await?;
     let piece = match &after {
         Some(after) => {
             // Where the rest begins, so that it lands in a shard of its
@@ -348,35 +330,120 @@ async fn carry_piece<R: Reach, T: Time>(
         }
         None => carriage.clone(),
     };
-    let frozen = match piece.leaving {
-        Leaving::Cleared => Some(freeze(client, &source, &piece, read_at, &parcels).await?),
-        Leaving::Kept => None,
+    let parcels = lots.iter().flat_map(|lot| &lot.parcels);
+    // Nothing to clear and one shard to land in: the import alone is
+    // all or none. Else it lands as a part of the transaction that clears
+    // the span where it comes from, or of one that holds it still while
+    // several shards land their parts.
+    let landed = if let ([lot], Leaving::Kept) = (lots.as_slice(), piece.leaving) {
+        seal(client, signer, &piece, lot.clone()).await?
+    } else {
+        let frozen = freeze(client, (&source, read_at), &piece, parcels).await?;
+        across(client, signer, (&piece, &frozen), lots).await?
     };
-    let importer = Importer {
-        client,
-        signer,
-        target: &target,
-        committee: &committee,
-    };
-    let sealed = importer.import(&piece, parcels).await;
-    let decision = match sealed {
-        Ok(_) => Decision::Commit,
-        Err(_) => Decision::Abort,
-    };
-    let cleared = match frozen {
-        Some(frozen) => frozen.decide(client, decision).await,
-        None => None,
-    };
-    let Sealed { import, at, staged } = sealed?;
     let carried = Carried {
-        import,
-        at,
+        import: landed.import,
+        at: landed.at,
         read_at,
-        cleared,
+        cleared: landed.cleared,
         pieces: 1,
-        staged,
+        staged: landed.staged,
     };
     Ok((carried, after))
+}
+
+/// What a piece came to where it landed: the import that holds its
+/// start, the version that wrote it there, the version that deleted it
+/// where it came from, if it did, and how many parcels the client
+/// staged.
+struct Landed {
+    import: ImportId,
+    at: Version,
+    cleared: Option<Version>,
+    staged: u32,
+}
+
+/// Seals `lot` of `carriage` through `client`, which signs as `signer`.
+async fn seal<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    signer: &Signer,
+    carriage: &Carriage,
+    lot: Lot,
+) -> Result<Landed, Uncarried> {
+    let importer = Importer::new(client, signer, &lot.target);
+    let landing = (&lot.span, carriage.landing);
+    let sealed = importer.import(landing, lot.parcels, &Finish::Seal).await?;
+    Ok(Landed {
+        import: sealed.import(),
+        at: sealed.at(),
+        cleared: None,
+        staged: sealed.staged(),
+    })
+}
+
+/// Lands `lots` of `carriage`, one in each of several shards, through
+/// `client`, which signs as `signer`, all or none: each shard readies
+/// its import as a part of the transaction `frozen` on the shard the
+/// span comes from, which decides it, and is then settled as it came
+/// out. A client told nothing of the decision leaves each ready import
+/// to settle once it knows.
+async fn across<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    signer: &Signer,
+    (carriage, frozen): (&Carriage, &Frozen),
+    lots: Vec<Lot>,
+) -> Result<Landed, Uncarried> {
+    let finish = Finish::Ready(frozen.joining());
+    let mut readied = Vec::new();
+    let mut refused = None;
+    for lot in &lots {
+        let importer = Importer::new(client, signer, &lot.target);
+        let landing = (&lot.span, carriage.landing);
+        match importer.import(landing, lot.parcels.clone(), &finish).await {
+            Ok(sealed) => readied.push((importer, sealed)),
+            Err(uncarried) => {
+                refused = Some(uncarried);
+                break;
+            }
+        }
+    }
+    let decision = match refused {
+        None => Decision::Commit,
+        Some(_) => Decision::Abort,
+    };
+    let decided = frozen.decide(client, decision).await;
+    let committed = match (refused, decided) {
+        (Some(uncarried), _) => {
+            for (importer, sealed) in readied {
+                let _settled = importer.settle(sealed.import(), Decision::Abort).await;
+            }
+            return Err(uncarried);
+        }
+        // The commit may have been made: what is ready waits for the
+        // client to learn how it came out.
+        (None, None) => return Err(Uncarried::Unanswered),
+        (None, Some(at)) => at,
+    };
+    let cleared = match carriage.leaving {
+        Leaving::Cleared => Some(committed),
+        Leaving::Kept => None,
+    };
+    let mut settled = Vec::new();
+    for (importer, sealed) in readied {
+        let at = importer.settle(sealed.import(), Decision::Commit).await?;
+        settled.push((sealed, at.ok_or(Uncarried::Unanswered)?));
+    }
+    let staged = settled
+        .iter()
+        .map(|(sealed, _)| sealed.staged())
+        .fold(0, u32::saturating_add);
+    let (first, at) = settled.first().ok_or(Uncarried::Unanswered)?;
+    Ok(Landed {
+        import: first.import(),
+        at: *at,
+        cleared,
+        staged,
+    })
 }
 
 /// Asks, through `client`, the committee of the shard that holds
@@ -399,181 +466,6 @@ pub(super) async fn divide<R: Reach, T: Time>(
     took(&step, reply).map(|_taken| ())
 }
 
-/// An import sealed: which, at what version of the shard, and how many
-/// parcels the client staged for it.
-struct Sealed {
-    import: ImportId,
-    at: Version,
-    staged: u32,
-}
-
-/// What imports into a shard: a client that signs, the shard, and the
-/// committee that keeps it.
-struct Importer<'a, R, T> {
-    client: &'a Client<R, T>,
-    signer: &'a Signer,
-    target: &'a Shard,
-    committee: &'a BTreeSet<NodeId>,
-}
-
-impl<R: Reach, T: Time> Importer<'_, R, T> {
-    /// Imports `parcels`, the values of `carriage`'s span: the import, and
-    /// the version its seal wrote at. A patch stages only the parcels the
-    /// shard does not hold, unless the seal finds some missing.
-    async fn import(&self, carriage: &Carriage, parcels: Vec<Parcel>) -> Result<Sealed, Uncarried> {
-        let manifest = parcels
-            .iter()
-            .map(Parcel::digest)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| Uncarried::Full)?;
-        let import = ImportId::new(self.client.next_txn().get());
-        let deadline = moment(self.client.time.now()).after(IMPORT_LIFETIME);
-        let held = match carriage.landing {
-            Landing::Patch => self.held(&carriage.span).await,
-            Landing::Fresh | Landing::Replace | _ => BTreeSet::new(),
-        };
-        let mut staged = Vec::new();
-        let mut skipped = Vec::new();
-        for (digest, parcel) in manifest.iter().zip(parcels) {
-            let stage = ImportStep::Stage(import, parcel);
-            if held.contains(digest) {
-                skipped.push(stage);
-            } else {
-                staged.push(stage);
-            }
-        }
-        let opening = Opening::new(
-            import,
-            carriage.span.clone(),
-            carriage.landing,
-            manifest,
-            deadline,
-        );
-        let mut count = staged.len();
-        let steps = std::iter::once(ImportStep::Open(opening))
-            .chain(staged)
-            .chain(std::iter::once(ImportStep::Seal(import)));
-        let mut sealed = self.take(steps).await;
-        if let Err(Uncarried::Refused(Unimported::Missing(_))) = sealed {
-            count = count.saturating_add(skipped.len());
-            // The shard no longer holds some parcel it held: stage what
-            // was skipped.
-            let again = skipped
-                .into_iter()
-                .chain(std::iter::once(ImportStep::Seal(import)));
-            sealed = self.take(again).await;
-        }
-        match sealed {
-            Ok(Some(at)) => Ok(Sealed {
-                import,
-                at,
-                staged: u32::try_from(count).unwrap_or(u32::MAX),
-            }),
-            Ok(None) => Err(Uncarried::Unanswered),
-            Err(uncarried) => {
-                abandon(self.client, self.target, import).await;
-                Err(uncarried)
-            }
-        }
-    }
-
-    /// The digests of the parcels the shard holds of `span` now, as its
-    /// members agree on them: none, if they do not.
-    async fn held(&self, span: &Span) -> BTreeSet<ParcelDigest> {
-        let call = Call::Digests(span.clone());
-        match self.client.call(self.target.id(), call).await {
-            Some(Reply::Digests(digests)) => digests.into_iter().collect(),
-            _ => BTreeSet::new(),
-        }
-    }
-
-    /// Takes `steps` one by one, as far as the shard takes them: the
-    /// version a seal wrote at, if one did.
-    async fn take(
-        &self,
-        steps: impl IntoIterator<Item = ImportStep>,
-    ) -> Result<Option<Version>, Uncarried> {
-        for step in steps {
-            let calls = self
-                .signer
-                .sign_import(self.target, &step, self.client.time.now())
-                .ok_or(Uncarried::Full)?;
-            let reply = self
-                .client
-                .settle(self.committee, self.target.id(), calls)
-                .await;
-            if let Some(at) = took(&step, reply)? {
-                return Ok(Some(at));
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// The transaction that locks a span on the shard it comes from.
-#[derive(Debug)]
-struct Frozen {
-    source: ShardId,
-    id: TxnId,
-    primary: Primary,
-    deadline: Deadline,
-}
-
-impl Frozen {
-    /// Decides the transaction as `decision` says: the version that
-    /// deleted the span's keys, if it committed and the client was told.
-    async fn decide<R: Reach, T: Time>(
-        &self,
-        client: &Client<R, T>,
-        decision: Decision,
-    ) -> Option<Version> {
-        let decide = Decide::new(self.id, self.primary.clone(), self.deadline, decision);
-        let call = Call::Propose(Command::Decide(decide));
-        match client.call(self.source, call).await {
-            Some(Reply::Applied(Outcome::Committed(at))) => Some(at),
-            _ => None,
-        }
-    }
-}
-
-/// Locks `carriage`'s span on `source`, the shard it comes from, with a
-/// transaction prepared there that read all of it at `read_at`, and
-/// deletes every key `parcels` hold.
-async fn freeze<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    source: &Shard,
-    carriage: &Carriage,
-    read_at: Version,
-    parcels: &[Parcel],
-) -> Result<Frozen, Uncarried> {
-    let mut draft = Draft::new(read_at);
-    let (start, end) = bounds(&carriage.span);
-    draft.note_range(start, end);
-    for (key, _) in parcels.iter().flat_map(Parcel::entries) {
-        draft.delete(key);
-    }
-    let lifetime = u64::try_from(FREEZE_LIFETIME.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Deadline::new(client.time.now().millis().saturating_add(lifetime));
-    let primary = Primary::new(carriage.from, carriage.span.start());
-    let id = client.next_txn();
-    let part = draft.into_part(carriage.from);
-    let prepare =
-        Prepare::alone(id, primary.clone(), deadline, part).map_err(|_| Uncarried::Full)?;
-    let call = Call::Propose(Command::Prepare(prepare));
-    match client.call(source.id(), call).await {
-        Some(Reply::Applied(Outcome::Prepared(_))) => Ok(Frozen {
-            source: source.id(),
-            id,
-            primary,
-            deadline,
-        }),
-        Some(Reply::Applied(Outcome::Aborted(abort)) | Reply::Refused(abort)) => {
-            Err(Uncarried::Unfrozen(abort))
-        }
-        _ => Err(Uncarried::Unanswered),
-    }
-}
-
 /// The shard of `namespace` that holds the start of `span`, as the
 /// client knows it: the shard refuses a span it does not hold all of.
 fn holder<R: Reach, T: Time>(
@@ -590,56 +482,104 @@ fn holder<R: Reach, T: Time>(
         .ok_or(Uncarried::Unknown(namespace))
 }
 
-/// The parcels of the first piece of `carriage`'s span, as the crash
-/// fault tolerant shard `shard` held them at `at`, in key order, and the
-/// span after the piece, if it is not the whole span: the keys from the
-/// first parcel that did not fit on.
-async fn parcels<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    shard: ShardId,
-    carriage: &Carriage,
-    at: Version,
-) -> Result<(Vec<Parcel>, Option<Span>), Uncarried> {
-    let mut parcels: Vec<Parcel> = Vec::new();
-    let mut weight = 0_u64;
-    let mut rest = Some(carriage.span.clone());
-    while let Some(unread) = rest.take() {
-        let call = Call::Parcel {
-            at,
-            span: unread.clone(),
-        };
-        let parcel = match client.call(shard, call).await {
-            Some(Reply::Parcel(Some(parcel))) => parcel,
-            Some(Reply::Parcel(None)) => break,
-            _ => return Err(Uncarried::Unanswered),
-        };
-        weight = weight.saturating_add(parcel.weight());
-        let count = parcels.len().saturating_add(1);
-        if !parcels.is_empty() && !fits(weight, count, carriage.piece) {
-            let after = Span::new(parcel.first(), carriage.span.end().clone());
-            return Ok((parcels, after));
-        }
-        // The keys after the parcel's last: the last key, then a zero.
-        rest = Span::new([parcel.last(), &[0]].concat(), unread.end().clone());
-        parcels.push(parcel);
-    }
-    if parcels.is_empty() {
-        return Err(Uncarried::Empty);
-    }
-    Ok((parcels, None))
+/// What lands in one shard: the shard, the part of the span it holds,
+/// and the parcels of that part.
+#[derive(Debug, Clone)]
+struct Lot {
+    target: Target,
+    span: Span,
+    parcels: Vec<Parcel>,
 }
 
-/// Drops `import` from `target`, as well as the client may: the
-/// deadline drops it if this does not.
-async fn abandon<R: Reach, T: Time>(client: &Client<R, T>, target: &Shard, import: ImportId) {
-    let Some(signer) = client.signer.as_ref() else {
-        return;
+/// The shards of the namespace `carriage` goes into that hold some of
+/// its span, as the client knows them, each with the part it holds.
+fn targets<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    carriage: &Carriage,
+) -> Result<Vec<(Target, Span)>, Uncarried> {
+    let into = carriage.into;
+    let (start, end) = bounds(&carriage.span);
+    let known = client.known.lock();
+    let map = known.maps.get(&into).ok_or(Uncarried::Unknown(into))?;
+    let targets = map
+        .overlapping(start, end)
+        .filter_map(|shard| Some((shard, meet(&carriage.span, shard.span())?)))
+        .map(|(shard, span)| {
+            let committee = known.committees.get(&shard.id()).cloned();
+            let committee = committee.ok_or(Uncarried::Unvouched(into))?;
+            Ok((Target::new(shard.clone(), committee), span))
+        })
+        .collect();
+    drop(known);
+    targets
+}
+
+/// The keys `a` and `b` both hold, if any.
+fn meet(a: &Span, b: &Span) -> Option<Span> {
+    let start = a.start().max(b.start());
+    let end = match (a.end(), b.end()) {
+        (End::Before(x), End::Before(y)) => End::Before(x.min(y).clone()),
+        (End::Before(end), _) | (_, End::Before(end)) => End::Before(end.clone()),
+        (End::Unbounded | _, End::Unbounded | _) => End::Unbounded,
     };
-    let committee = client.known.lock().committees.get(&target.id()).cloned();
-    let calls = signer.sign_import(target, &ImportStep::Abandon(import), client.time.now());
-    if let (Some(committee), Some(calls)) = (committee, calls) {
-        let _abandoned: Option<Reply> = client.settle(&committee, target.id(), calls).await;
+    Span::new(start, end)
+}
+
+/// The lots of the first piece of `carriage`'s span, one for each of
+/// `targets` that holds some key of it, as the crash fault tolerant
+/// shard `source` held them at `at`, in key order, and the span after
+/// the piece, if it is not the whole span: the keys from the first
+/// parcel that did not fit on.
+async fn lots<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    (source, at): (ShardId, Version),
+    carriage: &Carriage,
+    targets: Vec<(Target, Span)>,
+) -> Result<(Vec<Lot>, Option<Span>), Uncarried> {
+    let mut lots: Vec<Lot> = Vec::new();
+    let mut weight = 0_u64;
+    let mut count = 0_usize;
+    for (target, span) in targets {
+        let mut lot = Lot {
+            target,
+            span: span.clone(),
+            parcels: Vec::new(),
+        };
+        let mut rest = Some(span);
+        while let Some(unread) = rest.take() {
+            let call = Call::Parcel {
+                at,
+                span: unread.clone(),
+            };
+            let parcel = match client.call(source, call).await {
+                Some(Reply::Parcel(Some(parcel))) => parcel,
+                Some(Reply::Parcel(None)) => break,
+                _ => return Err(Uncarried::Unanswered),
+            };
+            weight = weight.saturating_add(parcel.weight());
+            count = count.saturating_add(1);
+            if count > 1 && !fits(weight, count, carriage.piece) {
+                let end = End::Before(parcel.first().to_vec());
+                lots.extend(Span::new(lot.span.start(), end).map(|before| Lot {
+                    span: before,
+                    ..lot
+                }));
+                let after = Span::new(parcel.first(), carriage.span.end().clone());
+                return Ok((lots, after));
+            }
+            // The keys after the parcel's last: the last key, then a zero.
+            rest = Span::new([parcel.last(), &[0]].concat(), unread.end().clone());
+            lot.parcels.push(parcel);
+        }
+        // A shard whose part of the span holds no key takes nothing.
+        if !lot.parcels.is_empty() {
+            lots.push(lot);
+        }
     }
+    if lots.is_empty() {
+        return Err(Uncarried::Empty);
+    }
+    Ok((lots, None))
 }
 
 /// Whether `count` parcels of `weight` bytes in all fit one piece of at
@@ -648,32 +588,12 @@ const fn fits(weight: u64, count: usize, piece: u64) -> bool {
     weight <= piece && weight <= STAGED_BYTES && count <= MOST_PARCELS
 }
 
-/// What the shard's `reply` to `step` comes to: the version a seal wrote
-/// at, nothing more for a step it took, or why it did not take it.
-fn took(step: &ImportStep, reply: Option<Reply>) -> Result<Option<Version>, Uncarried> {
-    match (step, reply) {
-        (ImportStep::Seal(_), Some(Reply::Applied(Outcome::Committed(at)))) => Ok(Some(at)),
-        (
-            ImportStep::Open(_) | ImportStep::Stage(..) | ImportStep::Divide(_),
-            Some(Reply::Status(Status::Imported)),
-        ) => Ok(None),
-        (_, None) => Err(Uncarried::Unanswered),
-        (_, Some(Reply::Status(Status::Unimported(unimported)))) => {
-            Err(Uncarried::Refused(unimported))
-        }
-        (_, Some(other)) => Err(Uncarried::Answered(Box::new(other))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{ImportId, ImportStep, STAGED_BYTES, Unimported};
-    use oleaph_storage::{Abort, Outcome, TxnId, Version};
+    use oleaph_bft::{ImportId, STAGED_BYTES, Unimported};
+    use oleaph_storage::{End, Span, Version};
 
-    use oleaph_storage::{End, Span};
-
-    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, next, took};
-    use crate::remote::{Reply, Status};
+    use super::{Carried, MOST_PARCELS, Next, Routes, Uncarried, fits, meet, next};
 
     #[test]
     fn an_import_holds_as_many_bytes_and_parcels_as_the_shard_stages() {
@@ -743,47 +663,30 @@ mod tests {
     }
 
     #[test]
-    fn each_step_comes_to_what_the_shard_answered() {
-        let id = ImportId::new(1);
-        let at = Version::new(5);
-        let committed = Some(Reply::Applied(Outcome::Committed(at)));
-        let imported = Some(Reply::Status(Status::Imported));
-        let seal = ImportStep::Seal(id);
-        let abandon = ImportStep::Abandon(id);
-        assert_eq!(took(&seal, committed.clone()), Ok(Some(at)), "sealed");
+    fn a_span_meets_a_shard_where_both_hold_keys() {
+        let span = |start: &str, end: Option<&str>| {
+            let end = end.map_or(End::Unbounded, |end| End::Before(end.as_bytes().to_vec()));
+            Span::new(start, end).unwrap()
+        };
         assert_eq!(
-            took(&abandon, imported.clone()),
-            Err(Uncarried::Answered(Box::new(Reply::Status(
-                Status::Imported
-            )))),
-            "only an open or a stage is taken alone"
+            meet(&span("b", Some("m")), &span("a", Some("f"))),
+            Some(span("b", Some("f"))),
+            "the later start and the earlier end"
         );
         assert_eq!(
-            took(&abandon, committed),
-            Err(Uncarried::Answered(Box::new(Reply::Applied(
-                Outcome::Committed(at)
-            )))),
-            "only a seal writes"
+            meet(&span("g", None), &span("a", Some("k"))),
+            Some(span("g", Some("k"))),
+            "an end before none"
         );
         assert_eq!(
-            took(&seal, imported),
-            Err(Uncarried::Answered(Box::new(Reply::Status(
-                Status::Imported
-            )))),
-            "a seal that did not write"
+            meet(&span("a", Some("k")), &span("g", None)),
+            Some(span("g", Some("k"))),
+            "either way"
         );
-        assert_eq!(took(&seal, None), Err(Uncarried::Unanswered), "no answer");
-        let locked = Reply::Applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(2))));
         assert_eq!(
-            took(&seal, Some(locked.clone())),
-            Err(Uncarried::Answered(Box::new(locked))),
-            "aborted"
+            meet(&span("a", None), &span("c", None)),
+            Some(span("c", None))
         );
-        let unfed = Some(Reply::Status(Status::Unimported(Unimported::Unfed)));
-        assert_eq!(
-            took(&seal, unfed),
-            Err(Uncarried::Refused(Unimported::Unfed)),
-            "refused"
-        );
+        assert_eq!(meet(&span("a", Some("c")), &span("c", None)), None, "apart");
     }
 }
