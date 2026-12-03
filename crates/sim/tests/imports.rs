@@ -100,6 +100,8 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         in_pieces((&cluster, &committee), &client, large).await;
         let copied = Span::new("r", End::Before(b"s".to_vec())).expect("a span");
         copies_and_patches((&cluster, &committee), &client, copied).await;
+        let stopped = Span::new("t", End::Before(b"u".to_vec())).expect("a span");
+        stops_where_occupied((&cluster, &committee), &client, stopped).await;
         let empty = Span::new("m", End::Before(b"n".to_vec())).expect("a span");
         let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
         split_ahead(&client, &committee, (occupied, empty.clone())).await;
@@ -236,6 +238,60 @@ async fn copies_and_patches(
         scan(client, NamespaceId::DEFAULT, (second.read_at(), span)).await,
         Some(Reply::Entries(expected)),
         "and still where it came from"
+    );
+}
+
+/// `client` carries a span in pieces into a shard that already holds a
+/// key of its last piece: each piece lands only over its own keys, so
+/// those before land and leave, and the last is refused and stays.
+async fn stops_where_occupied(
+    (cluster, committee): (&Cluster, &Committee),
+    client: &Client<Carrier<'_>, SimClock>,
+    span: Span,
+) {
+    // Values large enough that the keys come in a parcel each.
+    let large = vec![5_u8; 3 << 19];
+    let keys: [&[u8]; 3] = [b"t1", b"t2", b"t3"];
+    let entries: Vec<(&[u8], &[u8])> = keys.iter().map(|key| (*key, large.as_slice())).collect();
+    write(cluster, &entries).await;
+    let last = Span::new("t3", End::Before(b"t4".to_vec()));
+    let copy = last.map(|last| {
+        Carriage::new(
+            NamespaceId::DEFAULT,
+            committee.namespace(),
+            last,
+            Landing::Fresh,
+        )
+        .keeping()
+    });
+    let Some(copy) = copy else {
+        return;
+    };
+    assert!(client.carry(&copy).await.is_ok(), "the last key copied");
+    let carriage = Carriage::new(
+        NamespaceId::DEFAULT,
+        committee.namespace(),
+        span.clone(),
+        Landing::Fresh,
+    )
+    .in_pieces_of(1);
+    assert_eq!(
+        client.carry(&carriage).await,
+        Err(Uncarried::Refused(Unimported::Occupied)),
+        "the last piece lands over a key"
+    );
+    let begun = match client.locate(NamespaceId::DEFAULT, b"t1") {
+        Some(source) => client.call(source, Call::Begin).await,
+        None => None,
+    };
+    assert!(matches!(begun, Some(Reply::Begun { .. })), "{begun:?}");
+    let Some(Reply::Begun { at, .. }) = begun else {
+        return;
+    };
+    assert_eq!(
+        scan(client, NamespaceId::DEFAULT, (at, span)).await,
+        Some(Reply::Entries(vec![(b"t3".to_vec(), large)])),
+        "the pieces before it left"
     );
 }
 
