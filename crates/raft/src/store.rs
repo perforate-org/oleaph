@@ -758,6 +758,16 @@ mod tests {
             // committed is followed.
             let agrees = send(&store, shard.id(), append(5, written, 0)).await;
             assert!(matches!(agrees, Response::AppendEntries(_)), "{agrees:?}");
+            // An older leader's log may differ: Raft refuses it.
+            let stale = LogId::new(
+                LeaderId {
+                    term: 3,
+                    node_id: NodeId::new(3),
+                },
+                written.index,
+            );
+            let older = send(&store, shard.id(), append(4, stale, 0)).await;
+            assert!(matches!(older, Response::AppendEntries(_)), "{older:?}");
             let same = store.replica(shard.id()).await.unwrap().unwrap();
             assert!(Arc::ptr_eq(&same, &replica), "kept");
             drop(same);

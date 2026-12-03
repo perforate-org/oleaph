@@ -493,8 +493,8 @@ impl<C: Config> Replica<C> {
                     .prev_log_id
                     .iter()
                     .chain(request.entries.iter().map(|entry| &entry.log_id));
-                self.lineage(named)?;
                 let leader = request.vote;
+                self.lineage(leader, named)?;
                 let appended = self.raft.append_entries(request).await;
                 if let Ok(Ok(Some(matched))) = &appended
                     && self
@@ -523,14 +523,27 @@ impl<C: Config> Replica<C> {
     /// Whether the entries `named` agree with the ones this replica holds
     /// committed. Raft takes every entry up to the committed one as
     /// matching, so another entry there would go unnoticed.
+    ///
+    /// Only a leader of `vote` at least as high as this replica's own
+    /// counts: Raft refuses an older one, whose log may well differ.
     fn lineage<'named>(
         &self,
+        vote: Vote,
         mut named: impl Iterator<Item = &'named LogId>,
     ) -> std::result::Result<(), Diverged> {
+        let older = self.log.vote().is_some_and(|held| {
+            !matches!(
+                vote.partial_cmp(&held),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            )
+        });
         let local = self.raft.metrics().borrow_watched().local_committed;
         let Some(committed) = local.max(self.state.applied()) else {
             return Ok(());
         };
+        if older {
+            return Ok(());
+        }
         let diverged = named.any(|log_id| {
             diverges(*log_id, self.log.log_id(log_id.index), committed) == Lineage::Diverged
         });
@@ -607,7 +620,7 @@ impl<C: Config> Replica<C> {
             Received::Lacks(lacks) => Response::Lacks(lacks),
             Received::Part => Response::Received,
             Received::Whole(snapshot) => {
-                self.lineage(snapshot.meta.last_log_id.iter())?;
+                self.lineage(vote, snapshot.meta.last_log_id.iter())?;
                 self.raft
                     .install_full_snapshot(vote, snapshot)
                     .await
