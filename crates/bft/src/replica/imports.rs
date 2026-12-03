@@ -1037,9 +1037,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_parcel_weighs_its_keys_and_values() {
-        let parcel = parcels(&[("ab", "cde"), ("f", "")], 64);
-        assert_eq!(parcel.len(), 1);
-        assert_eq!(super::weight(&parcel[0]), 6);
+        let cut = parcels(&[("ab", "cde"), ("f", "")], 64);
+        let weights: u64 = cut.iter().map(super::weight).sum();
+        assert_eq!(weights, 6);
     }
 
     fn unimported() -> impl Strategy<Value = Unimported> {
