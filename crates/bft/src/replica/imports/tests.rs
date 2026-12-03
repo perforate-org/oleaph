@@ -757,20 +757,30 @@ fn a_ready_import_decided_another_way_closes() {
     assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
 }
 
+/// The tests' client's transaction `txn`, which writes `key` and is
+/// decided at a key of `primary`, prepared.
+fn prepared_at(txn: u128, key: &str, primary: NamespaceId) -> Command {
+    use oleaph_storage::{Deadline, Draft, Prepare, Primary, TxnId};
+    let mut draft = Draft::new(Version::new(1));
+    draft.put(key.as_bytes().to_vec(), b"new".to_vec());
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(primary, "a");
+    let prepare = Prepare::alone(TxnId::new(txn), primary, Deadline::new(DECIDED_BY), part);
+    Command::Prepare(prepare.unwrap())
+}
+
 #[test]
 fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
-    use oleaph_storage::{Deadline, Decided, Decision, Draft, Prepare, Primary, TxnId};
+    use oleaph_storage::{Deadline, Decide, Decided, Decision, Primary, TxnId};
 
     let caller = Principal::of(&caller().verifying_key());
     let mut ledger = fed(put(&[("c", "old")])).writers(Writers::Only(BTreeSet::from([caller])));
     let shard = ledger.shard().clone();
-    // A transaction the tests' client prepares, its primary here.
-    let mut draft = Draft::new(Version::new(1));
-    draft.put(b"c".to_vec(), b"new".to_vec());
-    let part = draft.into_part(NamespaceId::DEFAULT);
-    let primary = Primary::new(NamespaceId::DEFAULT, "a");
-    let prepare = Prepare::alone(TxnId::new(7), primary, Deadline::new(DECIDED_BY), part);
-    let prepare = Command::Prepare(prepare.unwrap());
+    // A transaction the tests' client prepares, its primary here, and one
+    // decided elsewhere, at a key this shard's span holds in another
+    // namespace.
+    let prepare = prepared_at(7, "c", NamespaceId::DEFAULT);
+    let elsewhere = prepared_at(8, "d", NamespaceId::new(9));
     let by_client = |nonce, command: &Command| {
         let bytes = command.clone().encode().unwrap().payload().to_vec();
         let ingress = Ingress::new(EXPIRY, Nonce::new([nonce; 16]), caller, bytes);
@@ -781,11 +791,15 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         ))
         .encode()
     };
-    let prepared = ledger.apply(&block(1, 0, vec![by_client(1, &prepare)]), &vouchers());
+    let both = vec![by_client(1, &prepare), by_client(2, &elsewhere)];
+    let prepared = ledger.apply(&block(1, 0, both), &vouchers());
     assert!(
         matches!(
             prepared[..],
-            [Settled::Applied(Applied::Data(Outcome::Prepared(_)))]
+            [
+                Settled::Applied(Applied::Data(Outcome::Prepared(_))),
+                Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            ]
         ),
         "{prepared:?}"
     );
@@ -800,16 +814,24 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
     );
     let commit = command_by(&shard, 3, 2, &decision(7, Decision::Commit));
     let late = command_by(&shard, 3, 3, &abort);
-    let applied = ledger.apply(&block(3, LATE, vec![commit, late]), &vouchers());
+    let decide = Decide::new(
+        TxnId::new(8),
+        Primary::new(NamespaceId::new(9), "a"),
+        Deadline::new(DECIDED_BY),
+        Decision::Abort,
+    );
+    let not_here = command_by(&shard, 3, 5, &Command::Decide(decide));
+    let applied = ledger.apply(&block(3, LATE, vec![commit, late, not_here]), &vouchers());
     assert!(
         matches!(
             applied[..],
             [
                 Settled::Forbidden(_),
-                Settled::Applied(Applied::Data(Outcome::Aborted(_)))
+                Settled::Applied(Applied::Data(Outcome::Aborted(_))),
+                Settled::Forbidden(_)
             ]
         ),
-        "only an abort, past the deadline: {applied:?}"
+        "only an abort, past the deadline, at its primary: {applied:?}"
     );
     assert_eq!(ledger.kv().decided(TxnId::new(7)), Some(Decided::Aborted));
     // And again, once decided, to learn how.
@@ -1188,4 +1210,32 @@ proptest! {
         let mut parcels = std::iter::once(bytes.as_slice());
         drop(Imports::decode(&mut Reader::new(&bytes), &mut parcels));
     }
+}
+
+#[test]
+fn a_ready_names_at_most_max_parts_parts() {
+    use oleaph_storage::{Deadline, MAX_PARTS, Primary, TxnId};
+
+    let digest = |n: u16| {
+        let mut bytes = [0; 32];
+        bytes[..2].copy_from_slice(&n.to_be_bytes());
+        PartDigest::new(bytes)
+    };
+    let most = u16::try_from(MAX_PARTS).unwrap();
+    let outline = Outline::of((0..most).map(digest)).unwrap();
+    let primary = Primary::new(NamespaceId::DEFAULT, "a");
+    let joining = Joining::new(TxnId::new(1), primary, Deadline::new(9), outline);
+    let ready = ImportStep::Ready(ImportId::new(1), joining);
+    let mut bytes = ready.encode().unwrap();
+    assert_eq!(
+        ImportStep::decode(&bytes),
+        Ok(ready),
+        "as many as there may be"
+    );
+    // One more, counted and named, after the others.
+    let count = bytes.len() - MAX_PARTS * 32 - 4;
+    let more = u32::try_from(MAX_PARTS + 1).unwrap();
+    bytes[count..count + 4].copy_from_slice(&more.to_le_bytes());
+    bytes.extend_from_slice(digest(u16::MAX).as_bytes());
+    assert!(ImportStep::decode(&bytes).is_err(), "one too many");
 }

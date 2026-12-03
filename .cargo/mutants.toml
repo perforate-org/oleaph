@@ -70,6 +70,11 @@ exclude_re = [
     # free what it staged before its deadline drops it; no test stages
     # near the bound, nor splits the shard while the import is open.
     "replace (Importer<.*>::)?abandon with \\(\\)",
+    # A BFT namespace in the simulation is one committee's one shard, which
+    # does not split, so no carriage there lands in two shards and has a
+    # part to settle besides the primary's. specs/move/move.qnt checks that
+    # every part follows the primary's decision.
+    "replace follow with \\(\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

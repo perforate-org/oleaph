@@ -160,10 +160,11 @@ async fn in_pieces(
         span.clone(),
         Landing::Fresh,
     )
-    .in_pieces_of(1);
+    // Two parcels to a piece: the first two keys, then the last.
+    .in_pieces_of((3 << 20) + 16);
     let carried = client.carry(&carriage).await;
     assert!(
-        matches!(&carried, Ok(carried) if carried.pieces() > 1),
+        matches!(&carried, Ok(carried) if carried.pieces() == 2 && carried.staged() == 3),
         "{carried:?}"
     );
     let Ok(carried) = carried else {
