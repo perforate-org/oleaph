@@ -353,6 +353,17 @@ mod tests {
     }
 
     #[test]
+    fn a_parcel_ends_by_the_bytes_it_holds() {
+        // Each entry takes 19 bytes with its prefixes: a parcel ends by
+        // the fourth, past the most a parcel of target 16 holds.
+        let entries: Entries = (0..10_u8).map(|key| (vec![key], vec![key; 10])).collect();
+        let state = state(&entries);
+        let cut = parcels(&state, &Span::FULL, Version::new(1), cut(16));
+        assert!(cut.len() >= 3, "{} parcels", cut.len());
+        assert!(cut.iter().all(|parcel| parcel.entries().len() <= 4));
+    }
+
+    #[test]
     fn an_empty_span_has_no_parcels() {
         let state = state(&Entries::new());
         assert!(parcels(&state, &Span::FULL, Version::new(1), Cut::DEFAULT).is_empty());
@@ -453,12 +464,15 @@ mod proofs {
 
     /// Decoding a parcel never panics, and a decoded parcel encodes back to
     /// exactly the bytes it was read from. The bytes hold at most one entry,
-    /// for each entry takes eight bytes of prefixes past the count: more
-    /// entries decode alike, which proptest covers.
+    /// for each entry takes eight bytes of prefixes past the count, so the
+    /// count's high bytes are zero: a count past the bytes is refused
+    /// before anything is read, and more entries decode alike, which
+    /// proptest covers.
     #[kani::proof]
     #[kani::unwind(4)]
     fn parcels_decode_totally_and_roundtrip() {
-        let buf: [u8; 18] = kani::any();
+        let buf: [u8; 17] = kani::any();
+        kani::assume(buf[1..8].iter().all(|byte| *byte == 0));
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
         if let Ok(decoded) = Parcel::decode(&mut reader) {

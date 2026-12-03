@@ -274,6 +274,24 @@ pub(crate) mod tests {
             Err(Unhanded::Stale(1)),
             "a serial not past the recorded one"
         );
+        let swapped = Handover {
+            operator: operator(3, 1),
+            signature: second.signature.clone(),
+        };
+        assert_eq!(
+            swapped.follows(Some(&first)),
+            Err(Unhanded::Forged),
+            "the signature covers the operator"
+        );
+        let renumbered = Handover {
+            operator: operator(2, 2),
+            signature: second.signature.clone(),
+        };
+        assert_eq!(
+            renumbered.follows(Some(&first)),
+            Err(Unhanded::Forged),
+            "and its serial"
+        );
         let last = Handover::sign(operator(1, u64::MAX), &signer(1));
         assert_eq!(
             Handover::after(Some(&last), None, &signer(1)),
