@@ -71,7 +71,8 @@ pub(crate) fn answer(
         | Call::Vouchers
         | Call::Listed(_)
         | Call::Successions(_)
-        | Call::Divided => None,
+        | Call::Divided
+        | Call::Parcel { .. } => None,
     }
 }
 

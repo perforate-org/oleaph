@@ -161,6 +161,10 @@ pub enum Order {
     /// gathers them as it gathers endorsements of a change, each member's
     /// latest, for whoever records the split in the registry.
     Divide(Division, Endorsement),
+    /// One step of an import of keys into the shard, as its sender
+    /// submitted and signed it: the ingress's command is the
+    /// [`ImportStep`](crate::ImportStep) as it encodes.
+    Import(SignedIngress),
 }
 
 const COMMAND: u8 = 0;
@@ -170,6 +174,7 @@ const AMEND: u8 = 3;
 const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
 const DIVIDE: u8 = 6;
+const IMPORT: u8 = 7;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -195,6 +200,11 @@ impl Order {
                 let len = u32::try_from(grounds.len()).unwrap_or(u32::MAX);
                 out.extend_from_slice(&len.to_le_bytes());
                 out.extend_from_slice(grounds);
+                ingress.encode(&mut out);
+                out
+            }
+            Self::Import(ingress) => {
+                let mut out = vec![IMPORT];
                 ingress.encode(&mut out);
                 out
             }
@@ -228,6 +238,7 @@ impl Order {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
             COMMAND => Ok(Self::Command(SignedIngress::decode(&mut reader)?)),
+            IMPORT => Ok(Self::Import(SignedIngress::decode(&mut reader)?)),
             CHANGE => {
                 let certificate = ChangeCertificate::decode(&mut reader)?;
                 reader.finish()?;
@@ -937,7 +948,7 @@ mod orders {
             Err(DecodeError::Trailing),
             "trailing"
         );
-        assert_eq!(Order::decode(&[7, 1]), Err(DecodeError::Tag(7)), "unknown");
+        assert_eq!(Order::decode(&[8, 1]), Err(DecodeError::Tag(8)), "unknown");
         assert!(Order::decode(&[]).is_err(), "empty");
         let certificate = change_to(1, &[1, 2, 3]);
         let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
@@ -964,7 +975,10 @@ mod orders {
             bytes in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
             let ingress = fixture::ingress(expiry, nonce, bytes);
-            let order = Order::Command(SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress));
+            let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
+            let import = Order::Import(signed.clone());
+            prop_assert_eq!(Order::decode(&import.encode()), Ok(import));
+            let order = Order::Command(signed);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
         }
 

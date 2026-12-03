@@ -325,6 +325,12 @@ pub enum Unlisted {
     /// transaction across shards is prepared in it.
     #[error("the shard holds a prepared transaction, and cannot split yet")]
     Locked,
+    /// A split the registry records, which the shard cannot make while
+    /// an import into it is open: the import's span could straddle the
+    /// halves. It waits for the import to be sealed, abandoned or
+    /// dropped at its deadline.
+    #[error("an import into the shard is open, and it cannot split yet")]
+    Importing,
 }
 
 /// What a shard reads the registry it follows by, if anything.
@@ -697,6 +703,42 @@ mod tests {
             ledger.terms().following(),
             Some((ShardId::new(1), 0)),
             "nor followed, to take again once decided"
+        );
+    }
+
+    #[test]
+    fn a_follower_with_an_open_import_splits_later() {
+        use crate::replica::imports::tests::{opening, parcels, signed};
+        use crate::replica::{ImportId, ImportStep, Landing};
+
+        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        let parcels = parcels(&[("a", "1")], 64);
+        let open = ImportStep::Open(opening(1, Span::FULL, Landing::Fresh, &parcels));
+        let shard = ledger.shard().clone();
+        let block = Block::untimed(
+            View::new(1),
+            Justify::Genesis,
+            vec![signed(&shard, 0, 1, &open)],
+        );
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            [Settled::Imported(ImportId::new(1))]
+        );
+        let once = registry(&["dir/split/0/m"]);
+        assert_eq!(
+            take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+            Settled::Unlisted(Unlisted::Importing)
+        );
+        assert_eq!(ledger.shard(), &shard, "unsplit");
+        let abandon = signed(&shard, 0, 2, &ImportStep::Abandon(ImportId::new(1)));
+        let closing = Block::untimed(View::new(2), Justify::Genesis, vec![abandon]);
+        let _abandoned = ledger.apply(&closing, &vouchers());
+        assert!(
+            matches!(
+                take(&mut ledger, &listed(&once, [1, 2], DOMAIN)),
+                Settled::Listed(..)
+            ),
+            "once it is closed"
         );
     }
 

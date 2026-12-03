@@ -216,7 +216,64 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "default ns0 cft sync\npayments ns1 cft interval 50ms",
         "both namespaces"
     );
+    operator_moves_keys(&mut console, dir.path());
     assert!(console.quit().is_empty(), "says nothing after quit");
+}
+
+/// Only the region's operator moves keys: the node in `dir` claims the
+/// region for its caller key, records moves, then hands the region to
+/// another key and may move no more.
+fn operator_moves_keys(console: &mut Console, dir: &Path) {
+    assert_eq!(
+        console.ask("move payments a..m to pages", 1),
+        "error: no operator has claimed the region: `operator` first",
+        "nobody yet"
+    );
+    let caller = principal_of(dir);
+    assert_eq!(
+        console.ask("operator", 1),
+        format!("ok: operator {caller}, handover 0"),
+        "claimed"
+    );
+    assert_eq!(
+        console.ask("move payments a..m to pages", 1),
+        "ok: move 0: payments a..m to pages, recorded",
+        "the operator moves keys"
+    );
+    assert_eq!(
+        console.ask("move payments m.. into ledger", 1),
+        "error: there is no namespace ledger",
+        "into a namespace there is"
+    );
+    assert_eq!(
+        console.ask("move payments m.. into default", 1),
+        "error: ns0 cft is not byzantine fault tolerant: moves go into a bft one",
+        "into a bft one"
+    );
+    let moves = console.ask("moves", 2);
+    assert!(
+        moves.starts_with(&format!(
+            "operator {caller}, handover 0\nmove 0: payments a..m to pages by {caller}: ordered"
+        )),
+        "{moves}"
+    );
+    let other = tempfile::tempdir().unwrap();
+    let other_key = caller_key_of(other.path());
+    assert_eq!(
+        console.ask(&format!("operator {other_key}"), 1),
+        format!("ok: operator {}, handover 1", principal_of(other.path())),
+        "handed over"
+    );
+    assert_eq!(
+        console.ask("move payments m.. to pages", 1),
+        "error: only the region's operator moves its keys",
+        "no longer"
+    );
+    assert_eq!(
+        console.ask("operator", 1),
+        "error: only the region's operator hands it over",
+        "nor takes it back"
+    );
 }
 
 #[test]
@@ -240,7 +297,17 @@ fn a_node_that_holds_no_shard_says_so() {
 
 /// The key `oleaph key` prints for `dir`.
 fn key_of(dir: &Path) -> String {
-    let output = Command::new(OLEAPH).arg("key").arg(dir).output().unwrap();
+    printed_key(dir, &[])
+}
+
+/// What `oleaph key <dir>` prints with `flags`.
+fn printed_key(dir: &Path, flags: &[&str]) -> String {
+    let output = Command::new(OLEAPH)
+        .arg("key")
+        .arg(dir)
+        .args(flags)
+        .output()
+        .unwrap();
     assert!(output.status.success(), "key succeeds");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
@@ -566,14 +633,17 @@ fn caller_of(dir: &Path, flag: &str) -> String {
 
 /// The consensus key `oleaph key --consensus` prints for `dir`.
 fn consensus_key_of(dir: &Path) -> String {
-    let output = Command::new(OLEAPH)
-        .arg("key")
-        .arg(dir)
-        .arg("--consensus")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "key succeeds");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    printed_key(dir, &["--consensus"])
+}
+
+/// The key the node in `dir` signs as a caller with: an operator's.
+fn caller_key_of(dir: &Path) -> String {
+    printed_key(dir, &["--caller-key"])
+}
+
+/// The principal the node in `dir` signs as a caller.
+fn principal_of(dir: &Path) -> String {
+    printed_key(dir, &["--caller"])
 }
 
 #[test]
@@ -1300,6 +1370,17 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
         console.ask("namespaces", 2),
         "default ns0 cft sync\nledger ns7 bft sync",
         "listed"
+    );
+    assert!(console.ask("operator", 1).starts_with("ok: "), "claimed");
+    assert_eq!(
+        console.ask("move default k.. into ledger", 1),
+        "ok: move 0: default k.. to namespace ledger, recorded",
+        "into a bft namespace"
+    );
+    assert_eq!(
+        console.ask("move ledger a.. to pages", 1),
+        "error: ns7 bft is not crash fault tolerant: its committee keeps its keys",
+        "not out of one"
     );
 
     mixing_needs_leave(&mut console, dir.path(), client_dir, &peer);

@@ -68,6 +68,7 @@ impl Tally {
             | Reply::Vouchers(_)
             | Reply::Value(_)
             | Reply::Entries(_)
+            | Reply::Parcel(_)
             | Reply::Applied(_)
             | Reply::Misrouted(_)
             | Reply::Refused(_)

@@ -197,9 +197,11 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Grounded(..) => {
             Reply::Failed("a decision with grounds is an ingress its sender signs".to_owned())
         }
-        other @ (Call::Begin | Call::Get { .. } | Call::Scan { .. } | Call::Propose(_)) => {
-            answer(replica, other).await
-        }
+        other @ (Call::Begin
+        | Call::Get { .. }
+        | Call::Scan { .. }
+        | Call::Parcel { .. }
+        | Call::Propose(_)) => answer(replica, other).await,
     }
 }
 

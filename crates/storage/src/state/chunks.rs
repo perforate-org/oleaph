@@ -68,7 +68,7 @@ impl Cut {
 
     /// Whether a chunk that holds `held` bytes of records ends after
     /// `key`, whose own record takes `record`.
-    fn ends_after(self, key: &[u8], record: Footprint, held: u64) -> bool {
+    pub(super) fn ends_after(self, key: &[u8], record: Footprint, held: u64) -> bool {
         held >= self.most.get() || self.draws(key, record)
     }
 

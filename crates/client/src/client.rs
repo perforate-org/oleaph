@@ -653,7 +653,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Txn(_)
             | Call::Listed(_)
             | Call::Successions(_)
-            | Call::Divided => return None,
+            | Call::Divided
+            | Call::Parcel { .. } => return None,
         };
         let target = self
             .known

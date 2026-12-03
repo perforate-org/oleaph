@@ -62,7 +62,8 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Outcome};
 pub use span::{End, NamespaceId, Span};
 pub use state::{
-    Chunk, Chunks, Cut, Footprint, Held, KvState, Noted, Stage, Standing, Uncut, Versions, View,
+    Chunk, Chunks, Cut, Export, Footprint, Held, KvState, Noted, Parcel, ParcelDigest, Stage,
+    Standing, Uncut, Versions, View,
 };
 pub use two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,

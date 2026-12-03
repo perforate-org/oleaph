@@ -8,20 +8,21 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
-use oleaph_storage::{Command, KvState, NamespaceId, Noted, TxnId, Version};
+use oleaph_storage::{Command, KvState, NamespaceId, Noted, Outcome, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
 use super::certified::{Claim, Proof, StateTree, Summary};
 use super::grounds::{self, Grounds, Ungrounded};
+use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Snapshot, decode};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
-use crate::block::{Forgery, Ingress, IngressId};
+use crate::block::{Forgery, Ingress, IngressId, SignedIngress};
 use crate::checkpoint::{CheckpointCertificate, Framed, Height, Interval};
 use crate::committee::Vouchers;
 use crate::core::{Annals, Recovered};
@@ -84,6 +85,12 @@ pub enum Settled {
     /// A command that the shard's [`Rules`] do not allow, for the reason
     /// given: it changes nothing.
     Disallowed(Disallowed),
+    /// A step of this import, which opened, staged into or abandoned it:
+    /// it takes no version. A seal that wrote is [`Settled::Applied`].
+    Imported(ImportId),
+    /// A step of an import the ledger refused, for the reason given: it
+    /// changes nothing.
+    Unimported(Unimported),
 }
 
 impl Settled {
@@ -146,6 +153,8 @@ pub struct Ledger {
     state: ShardState,
     /// What became of the ingress that applied lately.
     receipts: Receipts,
+    /// The imports open into the shard, and what they staged.
+    imports: Imports,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -195,9 +204,10 @@ impl Ledger {
     #[must_use]
     pub fn new(state: ShardState) -> Self {
         Self {
-            tree: StateTree::of(state.kv(), &Receipts::new()),
+            tree: StateTree::of(state.kv(), &Receipts::new(), &Imports::default()),
             state,
             receipts: Receipts::new(),
+            imports: Imports::default(),
             height: Height::ZERO,
             last: (BlockId::GENESIS, View::GENESIS),
             interval: Interval::DEFAULT,
@@ -326,11 +336,13 @@ impl Ledger {
     ) -> io::Result<Self> {
         let mut ledger = match recovered.start() {
             Some((encoded, height, last)) => {
-                let (state, receipts, terms, _schedule) = decode(encoded).map_err(undecodable)?;
+                let (state, receipts, imports, terms, _annals) =
+                    decode(encoded).map_err(undecodable)?;
                 Self {
-                    tree: StateTree::of(state.kv(), &receipts),
+                    tree: StateTree::of(state.kv(), &receipts, &imports),
                     state,
                     receipts,
+                    imports,
                     terms,
                     height,
                     last,
@@ -362,6 +374,12 @@ impl Ledger {
         self.receipts.advance(block.time(), |id| forgotten.push(id));
         for id in forgotten {
             self.tree.receipt(&self.receipts, id);
+        }
+        let mut dropped = Vec::new();
+        self.imports
+            .advance(self.receipts.now(), |id| dropped.push(id));
+        for id in dropped {
+            self.tree.import(&self.imports, id);
         }
         block
             .commands()
@@ -397,7 +415,13 @@ impl Ledger {
         Snapshot::take(
             self.height,
             self.last,
-            (&self.state, &self.receipts, &self.terms, annals),
+            (
+                &self.state,
+                &self.receipts,
+                &self.imports,
+                &self.terms,
+                annals,
+            ),
         )
     }
 
@@ -420,13 +444,15 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let (state, receipts, terms, annals) = decode(encoded).map_err(undecodable)?;
+        let (state, receipts, imports, terms, annals) = decode(encoded).map_err(undecodable)?;
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
-        let snapshot = Snapshot::take(height, last, (&state, &receipts, &terms, &annals))?;
-        self.tree = StateTree::of(state.kv(), &receipts);
+        let parts = (&state, &receipts, &imports, &terms, &annals);
+        let snapshot = Snapshot::take(height, last, parts)?;
+        self.tree = StateTree::of(state.kv(), &receipts, &imports);
         self.state = state;
         self.receipts = receipts;
+        self.imports = imports;
         self.terms = terms;
         self.height = height;
         self.last = last;
@@ -445,7 +471,28 @@ impl Ledger {
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
-        StateTree::of(self.state.kv(), &self.receipts).attested(&self.summary())
+        StateTree::of(self.state.kv(), &self.receipts, &self.imports).attested(&self.summary())
+    }
+
+    /// As [`Ledger::afresh`], as if no import were open.
+    #[cfg(test)]
+    pub(crate) fn afresh_without_imports(&self) -> Digest {
+        StateTree::of(self.state.kv(), &self.receipts, &Imports::default())
+            .attested(&self.summary())
+    }
+
+    /// What it holds, encoded as a checkpoint keeps it, with no annals.
+    #[cfg(test)]
+    pub(crate) fn encoded(&self) -> Vec<u8> {
+        let annals = Annals::default();
+        let parts = (
+            &self.state,
+            &self.receipts,
+            &self.imports,
+            &self.terms,
+            &annals,
+        );
+        super::states::encode(parts).unwrap_or_default()
     }
 
     /// What the attested root says of the shard besides its keys and
@@ -544,13 +591,21 @@ impl Ledger {
         let directory = self.directing.directory().ok_or(Unlisted::Unfollowed)?;
         let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
         let Self {
-            state, tree, terms, ..
+            state,
+            tree,
+            terms,
+            imports,
+            ..
         } = self;
         let mut parted = Vec::new();
-        // A split waits only for a prepared transaction, which waits the
-        // first as much as the rest: none is made, or all are. Each new
-        // shard starts on the terms that list its committee and leaves.
+        // A split waits only for a prepared transaction or an open import,
+        // which wait the first as much as the rest: none is made, or all
+        // are. Each new shard starts on the terms that list its committee
+        // and leaves.
         let version = listing.follow(terms, |split, born| {
+            if !imports.is_empty() {
+                return Err(Unlisted::Importing);
+            }
             part(state, tree, split)
                 .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
         })?;
@@ -566,6 +621,11 @@ impl Ledger {
             // Grounds that do not decode ground nothing.
             Ok(Order::Grounded(signed, grounds)) => {
                 (signed, Grounds::decode(&grounds).unwrap_or_default())
+            }
+            Ok(Order::Import(signed)) => {
+                return self
+                    .admit(signed, time)
+                    .map_or_else(|settled| *settled, |ingress| self.import(&ingress));
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
@@ -593,21 +653,35 @@ impl Ledger {
             }
             Err(_) => return Settled::Garbled,
         };
+        self.admit(signed, time).map_or_else(
+            |settled| *settled,
+            |ingress| self.command(ingress, &grounds),
+        )
+    }
+
+    /// The ingress `signed` carries, if it speaks for its sender, comes in
+    /// time, for the first time, from a writer; or what became of it.
+    fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
         if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
-            return Settled::Forged(forgery);
+            return Err(Box::new(Settled::Forged(forgery)));
         }
         let ingress = signed.into_ingress();
         let (id, expiry) = (ingress.id(), ingress.expiry());
         match self.receipts.admit(id, expiry) {
             Admission::Fresh => {}
-            Admission::Untimely => return Settled::Untimely,
-            Admission::Seen(receipt) => return Settled::Repeated(receipt),
+            Admission::Untimely => return Err(Box::new(Settled::Untimely)),
+            Admission::Seen(receipt) => return Err(Box::new(Settled::Repeated(receipt))),
         }
         if self.writers.admit(ingress.sender()) == Admit::Forbidden {
             self.keep(id, expiry, Receipt::Forbidden);
-            return Settled::Forbidden(ingress.sender());
+            return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
-        let sender = ingress.sender();
+        Ok(ingress)
+    }
+
+    /// What becomes of the command `ingress` carries, with `grounds`.
+    fn command(&mut self, ingress: Ingress, grounds: &Grounds) -> Settled {
+        let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let command = match self
             .commands
             .read(self.state.kv(), sender, ingress.into_command())
@@ -625,14 +699,62 @@ impl Ledger {
         if let Command::Decide(decide) = &command {
             let prepared = self.state.kv().prepared(decide.id());
             let checked =
-                grounds::check(self.state.shard(), &self.terms, prepared, decide, &grounds);
+                grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds);
             if let Err(ungrounded) = checked {
                 return Settled::Ungrounded(ungrounded);
             }
         }
-        let Some(next) = self.state.kv().version().get().checked_add(1) else {
+        let Some(applied) = self.write(command) else {
             return Settled::Exhausted;
         };
+        self.keep(id, expiry, Receipt::of(&applied));
+        Settled::Applied(applied)
+    }
+
+    /// What becomes of the step of an import `ingress` carries, as of the
+    /// ledger's clock.
+    fn import(&mut self, ingress: &Ingress) -> Settled {
+        let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
+        let Ok(step) = ImportStep::decode(ingress.command()) else {
+            self.keep(id, expiry, Receipt::Unapplied);
+            return Settled::Garbled;
+        };
+        let taken = match self.commands {
+            Commands::KeyValue => {
+                let shard = (self.state.shard().span(), self.state.kv());
+                self.imports.take(sender, step, shard, self.receipts.now())
+            }
+            Commands::Ruled(_) => Err(Unimported::Ruled),
+        };
+        let (import, batch) = match taken {
+            Ok(Taken::Kept(import)) => {
+                self.tree.import(&self.imports, import);
+                self.keep(id, expiry, Receipt::Imported);
+                return Settled::Imported(import);
+            }
+            Ok(Taken::Seal(import, batch)) => (import, batch),
+            Err(unimported) => {
+                self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
+                return Settled::Unimported(unimported);
+            }
+        };
+        let Some(applied) = self.write(Command::Kv(batch)) else {
+            return Settled::Exhausted;
+        };
+        // A write a prepared transaction's locks stopped leaves the import
+        // open, to seal again once the transaction is decided.
+        if matches!(applied, Applied::Data(Outcome::Committed(_))) {
+            let _closed = self.imports.close(sender, import);
+            self.tree.import(&self.imports, import);
+        }
+        self.keep(id, expiry, Receipt::of(&applied));
+        Settled::Applied(applied)
+    }
+
+    /// Applies `command` at the next version, with the tree kept to
+    /// match; `None` when the shard used every version there is.
+    fn write(&mut self, command: Command) -> Option<Applied> {
+        let next = self.state.kv().version().get().checked_add(1)?;
         let mut keys = BTreeSet::new();
         let mut txns = BTreeSet::new();
         let applied = self
@@ -648,8 +770,7 @@ impl Ledger {
         for txn in txns {
             self.tree.txn(self.state.kv(), txn);
         }
-        self.keep(id, expiry, Receipt::of(&applied));
-        Settled::Applied(applied)
+        Some(applied)
     }
 
     /// Keeps the receipt of ingress `id`, and its leaf in the tree.
@@ -795,7 +916,14 @@ mod tests {
     use crate::replica::certified::StateTree;
 
     fn encoded(state: &ShardState, receipts: &Receipts, terms: &Terms) -> Vec<u8> {
-        super::super::states::encode((state, receipts, terms, &Annals::default())).unwrap()
+        super::super::states::encode((
+            state,
+            receipts,
+            &super::super::imports::Imports::default(),
+            terms,
+            &Annals::default(),
+        ))
+        .unwrap()
     }
 
     fn put(key: &str, value: &str) -> Vec<u8> {
@@ -1043,10 +1171,7 @@ mod tests {
         let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut fresh = Ledger::new(ShardState::default());
-        let _restarted = fresh.restart(
-            &certificate,
-            &encoded(&ledger.state, &ledger.receipts, &ledger.terms),
-        );
+        let _restarted = fresh.restart(&certificate, &ledger.encoded());
         assert_eq!(fresh, ledger, "the same receipts");
         assert_eq!(
             fresh.apply(
@@ -1133,7 +1258,7 @@ mod tests {
         let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut fresh = Ledger::new(ShardState::default());
-        let encoded = encoded(&ledger.state, &ledger.receipts, &ledger.terms);
+        let encoded = ledger.encoded();
         let _restarted = fresh.restart(&certificate, &encoded).unwrap();
         assert_eq!(fresh.terms(), ledger.terms(), "the same terms");
         assert_eq!(fresh.attested(), ledger.attested(), "the same root");
@@ -1181,10 +1306,7 @@ mod tests {
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
         let mut recovered = Recovered::default();
         recovered.note(Record::Checkpoint(certificate));
-        recovered.rest_on(
-            encoded(&ledger.state, &ledger.receipts, &ledger.terms),
-            Annals::default(),
-        );
+        recovered.rest_on(ledger.encoded(), Annals::default());
         assert_eq!(
             Ledger::new(ShardState::default())
                 .replay(&recovered, vouchers())
@@ -1226,9 +1348,7 @@ mod tests {
         assert_eq!(checkpoint.block(), second.id(), "after the second");
         assert_eq!(
             checkpoint.root(),
-            Manifest::of_framed(&encoded(&ledger.state, &ledger.receipts, &ledger.terms))
-                .unwrap()
-                .root(),
+            Manifest::of_framed(&ledger.encoded()).unwrap().root(),
             "of the state"
         );
     }
@@ -1310,7 +1430,7 @@ mod tests {
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),
-                    StateTree::of(ledger.kv(), &ledger.receipts).attested(&ledger.summary())
+                    StateTree::of(ledger.kv(), &ledger.receipts, &ledger.imports).attested(&ledger.summary())
                 );
             }
         }

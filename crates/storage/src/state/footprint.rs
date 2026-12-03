@@ -44,6 +44,12 @@ impl Footprint {
         )
     }
 
+    /// The footprint of one key and its value as a parcel holds them: the
+    /// length prefixed key and the length prefixed value.
+    pub(super) fn of_entry(key: &[u8], value: &[u8]) -> Self {
+        Self(prefixed(key.len()).saturating_add(prefixed(value.len())))
+    }
+
     pub(super) const fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
     }

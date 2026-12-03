@@ -13,7 +13,10 @@
 //!   ingress's expiry, `u64`, and the receipt as it encodes;
 //! - each transaction across shards the state knows of, under `t` and
 //!   the transaction's id, `u128` big-endian, with its [`Standing`] as it
-//!   encodes: so that another shard can tell how far it came here.
+//!   encodes: so that another shard can tell how far it came here;
+//! - each open import, under `i` and its id, `u128` big-endian, with its
+//!   sender, its opening and the places of the parcels it staged, whose
+//!   digests the opening lists.
 //!
 //! The tree's shape follows from what it holds alone, so every honest
 //! replica that applied the same blocks names the same root. A [`Proof`]
@@ -31,6 +34,7 @@ use oleaph_storage::{
     End, KvState, Retention, Span, Standing, TxnId, Unreadable, Version, Versions,
 };
 
+use super::imports::{ImportId, Imports};
 use super::terms::Terms;
 use crate::attest::StateCertificate;
 use crate::block::IngressId;
@@ -45,6 +49,8 @@ const KEY: u8 = b'k';
 const RECEIPT: u8 = b'r';
 /// What the label of a transaction across shards starts with.
 const TXN: u8 = b't';
+/// What the label of an open import starts with.
+const IMPORT: u8 = b'i';
 /// The context of an attested root.
 const ATTESTED: &str = "oleaph-bft 2026-11 attested state";
 
@@ -61,6 +67,11 @@ fn receipt_label(id: IngressId) -> Vec<u8> {
 /// The label of the transaction across shards `id` in the tree.
 fn txn_label(id: TxnId) -> Vec<u8> {
     [&[TXN][..], &id.get().to_be_bytes()].concat()
+}
+
+/// The label of import `id` in the tree.
+fn import_label(id: ImportId) -> Vec<u8> {
+    [&[IMPORT][..], &id.get().to_be_bytes()].concat()
 }
 
 /// The content of a transaction's leaf.
@@ -219,8 +230,8 @@ impl PartialEq for StateTree {
 impl Eq for StateTree {}
 
 impl StateTree {
-    /// The tree of everything `kv` and `receipts` hold.
-    pub(crate) fn of(kv: &KvState, receipts: &Receipts) -> Self {
+    /// The tree of everything `kv`, `receipts` and `imports` hold.
+    pub(crate) fn of(kv: &KvState, receipts: &Receipts, imports: &Imports) -> Self {
         let mut tree = Tree::new();
         for (key, versions) in kv.all_versions() {
             let _new = tree.insert(&key_label(key), Digest::of(&versions_content(versions)));
@@ -234,7 +245,20 @@ impl StateTree {
         for (id, standing) in kv.standings() {
             let _new = tree.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
         }
-        Self { tree }
+        let mut made = Self { tree };
+        for id in imports.ids() {
+            made.import(imports, id);
+        }
+        made
+    }
+
+    /// Brings the leaf of import `id` up to date with `imports`.
+    pub(crate) fn import(&mut self, imports: &Imports, id: ImportId) {
+        let label = import_label(id);
+        let _old = match imports.content(id) {
+            Some(content) => self.tree.insert(&label, Digest::of(&content)),
+            None => self.tree.remove(&label),
+        };
     }
 
     /// Brings the leaf of the transaction across shards `id` up to date
@@ -697,6 +721,7 @@ mod tests {
     use super::{Keys, Proof, StateTree, Unproved};
     use crate::block::Block;
     use crate::fixture::{ingress, order, shard, vouchers};
+    use crate::replica::imports::Imports;
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
     use crate::view::{Time, View};
     use crate::vote::Justify;
@@ -756,15 +781,15 @@ mod tests {
     fn trees_of_other_states_differ() {
         let ledger = ledger();
         let receipts = Receipts::new();
-        let tree = StateTree::of(ledger.kv(), &receipts);
+        let tree = StateTree::of(ledger.kv(), &receipts, &Imports::default());
         assert_eq!(
             tree,
-            StateTree::of(ledger.kv(), &receipts),
+            StateTree::of(ledger.kv(), &receipts, &Imports::default()),
             "the same state"
         );
         assert_ne!(
             tree,
-            StateTree::of(&KvState::default(), &receipts),
+            StateTree::of(&KvState::default(), &receipts, &Imports::default()),
             "an empty state"
         );
     }

@@ -84,6 +84,7 @@ pub use replica::{
 pub use replica::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
+pub use replica::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};

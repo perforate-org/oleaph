@@ -17,6 +17,11 @@
 //! durability/<namespace u32 BE>
 //!                   how durably the namespace's replicas keep writes, when
 //!                   not Sync: 1 millis u64 for Interval
+//! operator          a Handover: the region's operator, and the signature
+//!                   that handed it the region
+//! next-move         the serial the next move must have at least, u64
+//! move/<serial u64 BE>
+//!                   a Moving: the operator's signed Move, and its Stage
 //! ```
 //!
 //! - **Namespaces.** A [`Namespace`] is a key space of its own, split into
@@ -36,6 +41,12 @@
 //!   a namespace. It is none while the records do not yet tile the
 //!   namespace's keys, between the two reports of a split.
 //!
+//! - **Moves.** The region's operator alone moves a span of a crash
+//!   fault tolerant namespace's keys to another [`Medium`] or into a
+//!   Byzantine fault tolerant namespace: [`operate`] records who it is,
+//!   [`order`] an [`Order`], a move it signed, and [`moves`] reads them
+//!   back.
+//!
 //! Every operation runs on the meta shard's leader, as a transaction or a
 //! linearizable read of its replica.
 
@@ -45,7 +56,9 @@ mod error;
 #[cfg(feature = "bft")]
 pub mod global;
 mod mix;
+mod moving;
 mod namespace;
+mod operator;
 mod placement;
 mod registry;
 mod remote;
@@ -56,7 +69,11 @@ pub use client::{
 pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result};
 pub use mix::Mix;
+pub use moving::{
+    BadMedium, Destination, Medium, Moves, Order, Ordered, Unordered, moves, operate, order,
+};
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
+pub use operator::{Handover, Operating, Unhanded};
 pub use placement::{Placement, Reported};
 pub use registry::Registry;
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, answer};
