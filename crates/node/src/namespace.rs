@@ -6,6 +6,11 @@
 //! charter instead, which the node records in the meta shard with
 //! [`charter`].
 //!
+//! The meta shard records how durably each namespace's replicas keep its
+//! writes; every node reads that from its own replica of the meta shard
+//! now and then and has each replica it holds sync its log so, with
+//! [`keep`]. The meta shard itself syncs each write, whatever it records.
+//!
 //! The meta shard takes the namespace's id and its first shard's id in
 //! one transaction, which also records the shard on the voters, so that
 //! clients route to it at once. This node then seeds its own replica of
@@ -13,13 +18,15 @@
 //! receive the shard from it as it leads.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::{
-    Assurance, Chartered, Created, Creation, Meta, MetaError, Namespace, NamespaceName,
+    Assurance, Chartered, Created, Creation, Durability, Meta, MetaError, Namespace, NamespaceName,
+    Registry,
 };
 use oleaph_net::{Quic, Store};
-use oleaph_raft::{NodeId, Peer};
+use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
 /// Why a namespace was not made, or not started.
@@ -166,4 +173,76 @@ pub enum Unnamed {
     /// There is no namespace of that name.
     #[error("there is no namespace {0}")]
     Unknown(NamespaceName),
+}
+
+/// How often the node looks at the durabilities the meta shard records,
+/// and keeps its replicas so with [`keep`].
+pub const KEPT_EVERY: Duration = Duration::from_secs(5);
+
+/// Why the replicas were not kept as the records say.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unkept {
+    /// The node holds no replica of the meta shard to read them from.
+    #[error("this node holds no replica of the meta shard")]
+    NoMeta,
+    /// A record does not decode.
+    #[error("the meta shard's records do not decode: {0}")]
+    Record(#[from] oleaph_codec::DecodeError),
+    /// A replica's log failed.
+    #[error(transparent)]
+    Log(#[from] oleaph_raft::Error),
+}
+
+/// Has each replica `store` holds sync its log as its namespace's
+/// durability says.
+///
+/// The durabilities are those this node's replica of the meta shard last
+/// applied; the meta shard's own replica always syncs each write. A replica that holds no state yet does not
+/// know its namespace, and is kept on a later call.
+///
+/// # Errors
+///
+/// [`Unkept`]; the replicas before a failing one are kept.
+pub fn keep(store: &Store) -> Result<(), Unkept> {
+    let meta = store.inbox().replica(ShardId::META).ok_or(Unkept::NoMeta)?;
+    let registry = meta.read_local(|state| Registry::read(state.kv()))?;
+    let held = store
+        .replicas()
+        .into_iter()
+        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized());
+    for replica in held {
+        let namespace = replica.read_local(|state| state.shard().namespace());
+        replica.set_flush(flush(registry.durability(namespace)))?;
+    }
+    Ok(())
+}
+
+/// How a replica's log syncs to keep writes as durably as `durability`.
+const fn flush(durability: Durability) -> Flush {
+    match durability {
+        Durability::Interval(period) => Flush::Every(period.get()),
+        Durability::Sync | _ => Flush::EachAppend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_meta::{Durability, Period};
+    use oleaph_raft::Flush;
+
+    use super::flush;
+
+    #[test]
+    fn a_durability_is_a_flush() {
+        assert_eq!(flush(Durability::Sync), Flush::EachAppend, "sync");
+        let period = Period::from_millis(40).unwrap();
+        assert_eq!(
+            flush(Durability::Interval(period)),
+            Flush::Every(Duration::from_millis(40)),
+            "interval"
+        );
+    }
 }

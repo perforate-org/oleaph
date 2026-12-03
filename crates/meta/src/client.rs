@@ -6,6 +6,7 @@ use std::future::Future;
 use oleaph_consensus::{NodeId, Replicated, Transaction as _};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
+use crate::durability::Durability;
 use crate::error::{MetaError, Result};
 use crate::mix::Mix;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
@@ -229,6 +230,56 @@ async fn try_mix(
     txn.put(mix.key(), Vec::new());
     let _version = txn.commit().await?;
     Ok(Mixing::Allowed(mix))
+}
+
+/// What [`keep`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Keeping {
+    /// The namespace's replicas keep its writes so from now on, as each
+    /// node learns of it.
+    Kept(Namespace, Durability),
+    /// A Byzantine fault tolerant namespace syncs each write: its members
+    /// answer for what they acknowledged. Nothing changed.
+    Unkept(Namespace),
+    /// There is no namespace of this name. Nothing changed.
+    Unknown(NamespaceName),
+}
+
+/// Has the replicas of the namespace called `name` keep its writes as
+/// `durability` says, through `meta`, the meta shard's leader. Keeping it
+/// so twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn keep(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    durability: Durability,
+) -> Result<Keeping> {
+    retried(|| try_keep(meta, name, durability)).await
+}
+
+async fn try_keep(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    durability: Durability,
+) -> Result<Keeping> {
+    let mut txn = meta.begin().await?;
+    let Some(namespace) = recorded(&mut txn, name)? else {
+        return Ok(Keeping::Unknown(name.clone()));
+    };
+    if namespace.assurance() != Assurance::Cft && durability != Durability::Sync {
+        return Ok(Keeping::Unkept(namespace));
+    }
+    let key = Durability::key(namespace.id());
+    match durability.record() {
+        Some(record) => txn.put(key, record),
+        None => txn.delete(key),
+    }
+    let _version = txn.commit().await?;
+    Ok(Keeping::Kept(namespace, durability))
 }
 
 /// The namespace called `name`, as `txn` reads its record.

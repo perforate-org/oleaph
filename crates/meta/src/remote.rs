@@ -13,14 +13,17 @@
 //! call   = 1 allocate | 2 report bytes(placement) | 3 registry
 //!        | 4 create bytes(name) membership u64 nodes
 //!        | 5 charter bytes(name) namespace u32 shard u64 nodes
-//!        | 6 mix bytes(name) bytes(name)
+//!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
-//!        | 6 created created | 7 mixing mixing
+//!        | 6 created created | 7 mixing mixing | 8 keeping keeping
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
 //! mixing   = 1 allowed low u32 high u32 | 2 alike | 3 unknown bytes(name)
+//! keeping  = 1 kept bytes(namespace) durability | 2 unkept bytes(namespace)
+//!          | 3 unknown bytes(name)
+//! durability = 0 sync | 1 interval millis u64
 //! ```
 //!
 //! `placement`, `registry`, `shard` and `namespace` are as
@@ -35,7 +38,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 
-use crate::client::{Created, Mixing, allocate, charter, create, mix, registry, report};
+use crate::client::{
+    Created, Keeping, Mixing, allocate, charter, create, keep, mix, registry, report,
+};
+use crate::durability::Durability;
 use crate::error::{MetaError, Result};
 use crate::mix::Mix;
 use crate::namespace::{Namespace, NamespaceName};
@@ -48,6 +54,7 @@ const REGISTRY: u8 = 3;
 const CREATE: u8 = 4;
 const CHARTER: u8 = 5;
 const MIX: u8 = 6;
+const KEEP: u8 = 7;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -56,6 +63,7 @@ const NOT_LEADER: u8 = 4;
 const FAILED: u8 = 5;
 const CREATED: u8 = 6;
 const MIXING: u8 = 7;
+const KEEPING: u8 = 8;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -67,6 +75,9 @@ const SPENT: u8 = 3;
 const ALLOWED: u8 = 1;
 const ALIKE: u8 = 2;
 const UNKNOWN: u8 = 3;
+
+const KEPT: u8 = 1;
+const UNKEPT: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -91,6 +102,8 @@ pub enum Call {
     Charter(Chartered),
     /// Give the two namespaces so called leave to [`mix`].
     Mix(NamespaceName, NamespaceName),
+    /// [`keep`] the namespace so called as durably as this.
+    Keep(NamespaceName, Durability),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -183,6 +196,13 @@ impl Chartered {
 }
 
 /// Writes `nodes` as the module documentation lays `nodes` out.
+/// Writes `bytes(namespace)`.
+fn put_namespace(out: &mut Vec<u8>, namespace: Namespace) -> io::Result<()> {
+    let mut encoded = Vec::new();
+    namespace.encode(&mut encoded)?;
+    put_bytes(out, &encoded)
+}
+
 fn put_nodes(out: &mut Vec<u8>, nodes: &BTreeSet<NodeId>) -> io::Result<()> {
     let count = u32::try_from(nodes.len()).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
@@ -224,6 +244,8 @@ pub enum Answer {
     Created(Created),
     /// What [`Call::Mix`] did.
     Mixing(Mixing),
+    /// What [`Call::Keep`] did.
+    Keeping(Keeping),
 }
 
 impl Call {
@@ -256,6 +278,11 @@ impl Call {
                 put_bytes(&mut out, one.as_str().as_bytes())?;
                 put_bytes(&mut out, other.as_str().as_bytes())?;
             }
+            Self::Keep(name, durability) => {
+                out.push(KEEP);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+                durability.encode(&mut out);
+            }
         }
         Ok(out)
     }
@@ -276,6 +303,10 @@ impl Call {
             MIX => Self::Mix(
                 NamespaceName::from_bytes(reader.bytes()?)?,
                 NamespaceName::from_bytes(reader.bytes()?)?,
+            ),
+            KEEP => Self::Keep(
+                NamespaceName::from_bytes(reader.bytes()?)?,
+                Durability::decode(&mut reader)?,
             ),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -328,9 +359,7 @@ impl Answer {
             }
             Self::Created(Created::Taken(namespace)) => {
                 out.extend_from_slice(&[CREATED, TAKEN]);
-                let mut encoded = Vec::new();
-                namespace.encode(&mut encoded)?;
-                put_bytes(&mut out, &encoded)?;
+                put_namespace(&mut out, *namespace)?;
             }
             Self::Created(Created::Spent) => out.extend_from_slice(&[CREATED, SPENT]),
             Self::Mixing(Mixing::Allowed(mix)) => {
@@ -340,6 +369,19 @@ impl Answer {
             Self::Mixing(Mixing::Alike) => out.extend_from_slice(&[MIXING, ALIKE]),
             Self::Mixing(Mixing::Unknown(name)) => {
                 out.extend_from_slice(&[MIXING, UNKNOWN]);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+            }
+            Self::Keeping(Keeping::Kept(namespace, durability)) => {
+                out.extend_from_slice(&[KEEPING, KEPT]);
+                put_namespace(&mut out, *namespace)?;
+                durability.encode(&mut out);
+            }
+            Self::Keeping(Keeping::Unkept(namespace)) => {
+                out.extend_from_slice(&[KEEPING, UNKEPT]);
+                put_namespace(&mut out, *namespace)?;
+            }
+            Self::Keeping(Keeping::Unknown(name)) => {
+                out.extend_from_slice(&[KEEPING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
         }
@@ -381,6 +423,15 @@ impl Answer {
                 UNKNOWN => Mixing::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            KEEPING => Self::Keeping(match reader.read::<u8>()? {
+                KEPT => Keeping::Kept(
+                    Namespace::decode(reader.bytes()?)?,
+                    Durability::decode(&mut reader)?,
+                ),
+                UNKEPT => Keeping::Unkept(Namespace::decode(reader.bytes()?)?),
+                UNKNOWN => Keeping::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -413,6 +464,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         .await
         .map(Answer::Created),
         Call::Mix(one, other) => mix(meta, one, other).await.map(Answer::Mixing),
+        Call::Keep(name, durability) => keep(meta, name, *durability).await.map(Answer::Keeping),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -521,6 +573,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(mixing)
     }
 
+    /// [`keep`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`keep`], and as [`Meta::call`].
+    pub async fn keep(&self, name: NamespaceName, durability: Durability) -> Result<Keeping> {
+        let answer = self.call(Call::Keep(name, durability)).await?;
+        let Answer::Keeping(keeping) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(keeping)
+    }
+
     /// Runs `call`, which makes a namespace, and returns what it made.
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
@@ -592,7 +657,8 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Reported(_)
         | Answer::Registry(_)
         | Answer::Created(_)
-        | Answer::Mixing(_) => MetaError::Mismatch,
+        | Answer::Mixing(_)
+        | Answer::Keeping(_) => MetaError::Mismatch,
     }
 }
 
@@ -609,7 +675,8 @@ mod tests {
     use oleaph_shard::NamespaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
-    use crate::client::{Created, Mixing};
+    use crate::client::{Created, Keeping, Mixing};
+    use crate::durability::tests::durabilities;
     use crate::mix::tests::mixes;
     use crate::namespace::tests::{names, namespaces};
     use crate::placement::Reported;
@@ -631,7 +698,14 @@ mod tests {
             placement.encode(&mut encoded).unwrap();
             put_bytes(&mut out, &encoded).unwrap();
         }
-        out.extend_from_slice(&[0_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat());
+        out.extend_from_slice(
+            &[
+                0_u32.to_le_bytes(),
+                0_u32.to_le_bytes(),
+                0_u32.to_le_bytes(),
+            ]
+            .concat(),
+        );
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -673,6 +747,7 @@ mod tests {
             creations().prop_map(Call::Create),
             charters().prop_map(Call::Charter),
             (names(), names()).prop_map(|(one, other)| Call::Mix(one, other)),
+            (names(), durabilities()).prop_map(|(name, durability)| Call::Keep(name, durability)),
         ]
     }
 
@@ -692,6 +767,11 @@ mod tests {
             mixes().prop_map(|mix| Answer::Mixing(Mixing::Allowed(mix))),
             Just(Answer::Mixing(Mixing::Alike)),
             names().prop_map(|name| Answer::Mixing(Mixing::Unknown(name))),
+            (namespaces(), durabilities()).prop_map(|(namespace, durability)| {
+                Answer::Keeping(Keeping::Kept(namespace, durability))
+            }),
+            namespaces().prop_map(|namespace| Answer::Keeping(Keeping::Unkept(namespace))),
+            names().prop_map(|name| Answer::Keeping(Keeping::Unknown(name))),
         ]
     }
 
@@ -750,6 +830,11 @@ mod tests {
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
         assert_eq!(Call::decode(&[9]), Err(DecodeError::Tag(9)), "call");
+        assert_eq!(
+            Call::decode(&[7, 1, 0, 0, 0, b'a', 2]),
+            Err(DecodeError::Tag(2)),
+            "durability"
+        );
         assert_eq!(Answer::decode(&[9]), Err(DecodeError::Tag(9)), "answer");
         assert_eq!(
             Answer::decode(&[2, 9]),
@@ -759,6 +844,7 @@ mod tests {
         assert_eq!(Answer::decode(&[4, 9]), Err(DecodeError::Tag(9)), "leader");
         assert_eq!(Answer::decode(&[6, 9]), Err(DecodeError::Tag(9)), "created");
         assert_eq!(Answer::decode(&[7, 9]), Err(DecodeError::Tag(9)), "mixing");
+        assert_eq!(Answer::decode(&[8, 9]), Err(DecodeError::Tag(9)), "keeping");
         let mut twice = vec![4, 1, 0, 0, 0, b'a'];
         twice.extend_from_slice(&0_u64.to_le_bytes());
         twice.extend_from_slice(&2_u32.to_le_bytes());
@@ -792,7 +878,14 @@ mod tests {
         for _ in 0..2 {
             put_bytes(&mut out, &placement).unwrap();
         }
-        out.extend_from_slice(&[0_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat());
+        out.extend_from_slice(
+            &[
+                0_u32.to_le_bytes(),
+                0_u32.to_le_bytes(),
+                0_u32.to_le_bytes(),
+            ]
+            .concat(),
+        );
         assert_eq!(
             Registry::decode(&mut Reader::new(&out)),
             Err(DecodeError::Invalid),

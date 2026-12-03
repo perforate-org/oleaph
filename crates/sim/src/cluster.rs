@@ -13,7 +13,8 @@ use oleaph_client::{Call, Lock, Reply, Shards, Transacted, answer, resolve_expir
 use oleaph_consensus::{Duty, Replicated as _, Route, Transaction as _};
 use oleaph_crypto::NodeSecret;
 use oleaph_meta::{
-    Assurance, Created, MetaError, NamespaceName, Placement, Registry, Reported, allocate,
+    Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
+    Reported, allocate,
 };
 use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
 use oleaph_raft::{
@@ -384,6 +385,16 @@ impl Cluster {
             .await?;
         self.adopt().await;
         Some(created)
+    }
+
+    /// Has the replicas of the namespace called `name` keep its writes as
+    /// `durability` says, as a node's console does. What the meta shard
+    /// made of it, or `None` when no leader answered.
+    pub async fn keep(&self, name: &NamespaceName, durability: Durability) -> Option<Keeping> {
+        self.on_leader(ShardId::META, |meta| async move {
+            oleaph_meta::keep(&meta, name, durability).await
+        })
+        .await
     }
 
     /// Writes `batch` through `id` alone, without following leader hints.

@@ -390,8 +390,8 @@ impl<C: Config> Replica<C> {
 
     /// Adds what this replica is doing to `out`, labelled by its shard:
     /// whether it leads, its term, its log positions, the shard's size,
-    /// which walks its keys, and how long syncs of its log and its commits
-    /// took.
+    /// which walks its keys, how often its log syncs, and how long syncs of
+    /// its log and its commits took.
     pub(crate) fn expose(&self, out: &mut Exposition) {
         let shard = [Label::new("shard", &self.shard.get())];
         let status = self.status();
@@ -409,6 +409,11 @@ impl<C: Config> Replica<C> {
         });
         out.value(&FOOTPRINT, &shard, footprint);
         out.value(&KEYS, &shard, u64::try_from(keys).unwrap_or(u64::MAX));
+        let flush = match self.log.flush() {
+            Flush::Every(period) => u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
+            Flush::EachAppend => 0,
+        };
+        out.value(&FLUSH, &shard, flush);
         out.histogram(&SYNCS, &shard, &self.log.syncs());
         out.histogram(&COMMITS, &shard, &self.commits);
     }
@@ -964,6 +969,10 @@ const FOOTPRINT: Values = Values::gauge(
 const KEYS: Values = Values::gauge(
     "oleaph_shard_keys",
     "The keys the shard keeps versions of, removed ones included.",
+);
+const FLUSH: Values = Values::gauge(
+    "oleaph_raft_flush_millis",
+    "The longest the replica holds appended entries before it syncs them; 0 when it syncs each append.",
 );
 const SYNCS: Histograms = Histograms::new(
     "oleaph_wal_sync_seconds",

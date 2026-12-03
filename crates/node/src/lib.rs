@@ -140,6 +140,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
     let mut follows = tokio::time::interval(follow::EVERY);
+    let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
     loop {
         let line = tokio::select! {
@@ -147,6 +148,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = beats.tick() => {
                 // A beat that failed is made again on the next one.
                 drop(report::heartbeat(&store, &quic).await);
+                continue;
+            }
+            _ = keeps.tick() => {
+                // A replica left syncing otherwise is kept on the next round.
+                drop(namespace::keep(&store));
                 continue;
             }
             _ = sweeps.tick() => {

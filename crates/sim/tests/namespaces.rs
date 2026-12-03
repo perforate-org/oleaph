@@ -2,10 +2,11 @@
 //! voters with a first shard of its own, and kept apart from the default
 //! namespace through crashes; and namespaces a charter names, which take
 //! the ids the charter fixes only where the meta shard never handed them
-//! out; and transactions across namespaces.
+//! out; transactions across namespaces; and how durably each namespace's
+//! replicas keep its writes.
 
 use oleaph_client::{Coordinator, Transacted};
-use oleaph_meta::{Assurance, Created, Namespace, NamespaceName};
+use oleaph_meta::{Assurance, Created, Durability, Keeping, Namespace, NamespaceName, Period};
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome};
@@ -142,6 +143,85 @@ fn a_chartered_namespace_takes_only_ids_never_handed_out() {
             .expect("created");
         assert_eq!(made.namespace(), ns(9), "after the chartered namespaces");
         assert_eq!(made.id(), ShardId::new(42), "after the chartered shards");
+        cluster.shutdown().await.expect("shutdown");
+    });
+}
+
+#[test]
+fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
+    SimRuntime::with_seed(33).block_on(async {
+        let mut cluster = Cluster::start(33, 3, Faults::default())
+            .await
+            .expect("start");
+        cluster.settle().await.expect("settle");
+        let name = |name: &str| -> NamespaceName { name.parse().expect("a name") };
+        let payments = cluster
+            .create_namespace(&name("payments"))
+            .await
+            .expect("created")
+            .namespace();
+        let ledger = NamespaceId::new(7);
+        let chartered = cluster
+            .charter_namespace(&name("ledger"), ledger, ShardId::new(40))
+            .await;
+        assert!(
+            matches!(chartered, Some(Created::Founded(_))),
+            "{chartered:?}"
+        );
+        let interval = Durability::Interval(Period::from_millis(50).expect("a period"));
+        let keep = |called: &str, durability| {
+            let cluster = &cluster;
+            let called = name(called);
+            async move {
+                cluster
+                    .keep(&called, durability)
+                    .await
+                    .expect("a meta leader")
+            }
+        };
+        let recorded = Namespace::new(payments, Assurance::Cft);
+        assert_eq!(
+            keep("payments", interval).await,
+            Keeping::Kept(recorded, interval),
+            "kept"
+        );
+        assert_eq!(
+            keep("default", interval).await,
+            Keeping::Kept(Namespace::founding(), interval),
+            "the default too"
+        );
+        let bft = Namespace::new(ledger, Assurance::Bft);
+        assert_eq!(keep("ledger", interval).await, Keeping::Unkept(bft), "bft");
+        assert_eq!(
+            keep("ledger", Durability::Sync).await,
+            Keeping::Kept(bft, Durability::Sync),
+            "a bft namespace syncs each write anyway"
+        );
+        assert_eq!(
+            keep("audit", interval).await,
+            Keeping::Unknown(name("audit")),
+            "no such namespace"
+        );
+        let registry = cluster.registry().await.expect("a meta leader");
+        assert_eq!(registry.durability(payments), interval, "recorded");
+        assert_eq!(
+            registry.durability(NamespaceId::DEFAULT),
+            interval,
+            "the default"
+        );
+        assert_eq!(registry.durability(ledger), Durability::Sync, "bft");
+        assert_eq!(
+            keep("payments", Durability::Sync).await,
+            Keeping::Kept(recorded, Durability::Sync),
+            "back"
+        );
+        let back = cluster.registry().await.expect("a meta leader");
+        assert_eq!(back.durability(payments), Durability::Sync, "no record");
+        assert_eq!(
+            back.durability(NamespaceId::DEFAULT),
+            interval,
+            "the default stays"
+        );
         cluster.shutdown().await.expect("shutdown");
     });
 }

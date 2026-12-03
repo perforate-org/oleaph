@@ -900,6 +900,7 @@ mod tests {
             out.extend_from_slice(&low.get().to_le_bytes());
             out.extend_from_slice(&high.get().to_le_bytes());
         }
+        out.extend_from_slice(&0_u32.to_le_bytes());
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
