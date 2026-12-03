@@ -217,10 +217,10 @@ pub(super) async fn carry<R: Reach, T: Time>(
                 routes = Routes::AsKnown;
                 rest = after;
             }
+            // A client that learns nothing new finds the piece unfit once
+            // more, and stops.
             Next::Relearn => {
-                if !client.learn().await {
-                    return Err(Uncarried::Refused(Unimported::Unfit));
-                }
+                let _learnt: bool = client.learn().await;
                 routes = Routes::Relearnt;
                 rest = Some(span);
             }
