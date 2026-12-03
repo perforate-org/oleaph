@@ -17,16 +17,16 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Config, Core, Domain, Host, Ingress, Journal, LIFETIME, Ledger, Message, Nonce, Parted,
-    Settled, SignedIngress, Time, View,
+    Amendment, AmendmentCertificate, Config, Core, Domain, Feed, Host, Ingress, Journal, LIFETIME,
+    Ledger, Message, Nonce, Parted, Setting, Settled, SignedIngress, Time, View,
 };
-use oleaph_client::{Call, Client, Reach, Reply, Request, Signer, Status, answer_bft};
+use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::{Created, NamespaceName, Registry};
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
-use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
+use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
@@ -194,6 +194,50 @@ impl Committee {
     pub fn client(&self, origin: u64) -> Client<&Self, SimClock> {
         Client::new(self, SimClock, self.peers.clone(), origin)
             .signing(Signer::key(self.writer.clone()).counting(origin))
+    }
+
+    /// A client that reaches the committee as [`Committee::client`]
+    /// does, and `cluster`'s crash fault tolerant shards through their
+    /// leaders.
+    #[must_use]
+    pub fn carrier<'a>(
+        &'a self,
+        cluster: &'a Cluster,
+        origin: u64,
+    ) -> Client<Carrier<'a>, SimClock> {
+        let carrier = Carrier {
+            cluster,
+            committee: self,
+        };
+        Client::new(carrier, SimClock, self.peers.clone(), origin)
+            .signing(Signer::key(self.writer.clone()).counting(origin))
+    }
+
+    /// Amends the committee's terms so that its clients import the keys
+    /// of the namespace `from` into all of its shard: what the serial of
+    /// the terms it made is.
+    ///
+    /// # Errors
+    ///
+    /// When the committee does not take the amendment.
+    pub async fn feed(&self, from: NamespaceId) -> Result<u64, SimError> {
+        let Some(first) = self.members.values().next() else {
+            return Err(SimError::Uncharted);
+        };
+        let operator = Principal::of(&self.writer.verifying_key());
+        let feed = Feed::new(operator, from, Span::FULL);
+        let amendment = Amendment::new(first.terms().serial(), Setting::Feed(feed));
+        let signatures = self
+            .members
+            .values()
+            .map(|member| member.consent(&amendment))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_stranger| SimError::Uncharted)?;
+        let certificate = AmendmentCertificate::new(amendment, signatures);
+        first
+            .amend(certificate)
+            .await
+            .map_err(|_refused| SimError::Uncharted)
     }
 
     /// Cuts `id` off from every other member.
@@ -386,6 +430,29 @@ impl Reach for &Committee {
             return Err(io::Error::other("the reply was lost"));
         }
         Ok(reply)
+    }
+}
+
+/// How a client reaches both a cluster's crash fault tolerant shards,
+/// through their leaders, and a committee's shard, across the network.
+#[derive(Debug, Clone, Copy)]
+pub struct Carrier<'a> {
+    cluster: &'a Cluster,
+    committee: &'a Committee,
+}
+
+impl Reach for Carrier<'_> {
+    async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
+        match request {
+            Request::Shard(shard, call) if *shard != self.committee.shard.id() => self
+                .cluster
+                .call(*shard, call.clone())
+                .await
+                .ok_or_else(|| io::Error::other("no leader answered")),
+            Request::Map | Request::Shard(..) | _ => {
+                (&self.committee).reach(node, peer, request).await
+            }
+        }
     }
 }
 

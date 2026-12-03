@@ -43,7 +43,7 @@ mod seeds;
 
 pub use clock::SimClock;
 pub use cluster::{Cluster, Outcome, SimError};
-pub use committee::{Committee, Lie};
+pub use committee::{Carrier, Committee, Lie};
 pub use holdings::Holdings;
 pub use network::{Endpoint, Faults, Garbled, Network, Wire};
 pub use rng::Rng;

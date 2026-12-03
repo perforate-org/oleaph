@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use oleaph_bft::{
-    DRIFT, Epoch, Grounds, Host, Ingress, IngressId, LIFETIME, Nonce, Order, Replica,
+    DRIFT, Epoch, Grounds, Host, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Replica,
     SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
@@ -122,23 +122,41 @@ impl Signer {
         grounds: Option<&Grounds>,
     ) -> Option<[Call; 2]> {
         let bytes = command.encode().ok()?.payload().to_vec();
-        let now = moment(now);
+        let (signed, status) = self.ingress(shard, bytes, now);
+        let order = match grounds {
+            Some(grounds) => grounds.order(signed).ok()?,
+            None => Order::Command(signed),
+        };
+        Some([Call::Submit(order.encode()), status])
+    }
+
+    /// `step`, as [`Signer::sign`] signs a command.
+    pub(crate) fn sign_import(
+        &self,
+        shard: &Shard,
+        step: &ImportStep,
+        now: Deadline,
+    ) -> Option<[Call; 2]> {
+        let (signed, status) = self.ingress(shard, step.encode().ok()?, now);
+        Some([Call::Submit(Order::Import(signed).encode()), status])
+    }
+
+    /// `command`, the bytes of an ingress for `shard` that expires a
+    /// lifetime after `now`, signed, and the call that asks what became of
+    /// it.
+    fn ingress(&self, shard: &Shard, command: Vec<u8>, now: Deadline) -> (SignedIngress, Call) {
         let ingress = Ingress::new(
-            now.after(LIFETIME),
+            moment(now).after(LIFETIME),
             self.nonces.next(),
             self.chain.sender(),
-            bytes,
+            command,
         );
         let status = Call::Status {
             ingress: *ingress.id().as_bytes(),
             expiry: ingress.expiry().get(),
         };
         let signed = SignedIngress::delegated(self.chain.clone(), &self.session, shard, ingress);
-        let order = match grounds {
-            Some(grounds) => grounds.order(signed).ok()?,
-            None => Order::Command(signed),
-        };
-        Some([Call::Submit(order.encode()), status])
+        (signed, status)
     }
 }
 
@@ -149,7 +167,9 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         Status::Applied(outcome) => Reply::Applied(outcome),
         Status::Misrouted(shard) => Reply::Misrouted(shard),
         Status::Pending => return None,
-        Status::Ungrounded => Reply::Status(Status::Ungrounded),
+        status @ (Status::Ungrounded | Status::Imported | Status::Unimported(_)) => {
+            Reply::Status(status)
+        }
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
         Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
@@ -170,6 +190,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                 Ok(Order::Grounded(signed, grounds)) => {
                     replica.offer_grounded(signed, grounds).await
                 }
+                Ok(Order::Import(signed)) => replica.offer_import(signed).await,
                 Ok(Order::Change(_) | _) | Err(_) => {
                     return Reply::Failed("a submission is a signed ingress".to_owned());
                 }
