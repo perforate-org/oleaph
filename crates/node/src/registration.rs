@@ -13,6 +13,7 @@
 //!   | listen <node> <serial> <addr> <transport key> <operator>
 //! namespace <id> <name>
 //! leave <namespace id> <operator>
+//! feed <operator> <namespace id> <start>..[<end>]
 //! entry <id> <addr> <transport key>
 //! epoch <n>
 //! member <id> <addr> <transport key> <consensus key> <operator>
@@ -22,7 +23,7 @@
 //! ```
 //!
 //! `registry` names the shard that keeps the registry, one whose charter
-//! has a `registry` line. A registration records one of eight things.
+//! has a `registry` line. A registration records one of nine things.
 //!
 //! - **An operator**, `operator <key>`: the key of a node's caller, as
 //!   `oleaph key <dir> --caller-key` prints it, which names the operator
@@ -55,6 +56,13 @@
 //!   transactions that span both, with a quorum of the shard's committee
 //!   of today, whose `endorsement` lines sign it, and the `signature` of
 //!   the namespace's operator, which the line names.
+//! - **A feed**, `shard <id>` with `feed <operator> <namespace id>
+//!   <start>..[<end>]` and no `member` lines: the operator, which runs
+//!   the crash fault tolerant namespace, may import its keys into the
+//!   span of the shard, in place of the span it fed from the namespace
+//!   before. The shard takes the keys on the operator's word, so a
+//!   quorum of its committee of today signs it with `endorsement` lines,
+//!   and no one else.
 //! - **A region**, `region <operator> <serial>` with one to sixteen
 //!   `entry` lines: the members of the operator's region meta, and where
 //!   each listens, so that a client finds where the operator's crash
@@ -87,20 +95,22 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::{Change, ChangeCertificate, Endorsement, Epoch, Rejection, Signatures, Unfit};
+use oleaph_bft::{
+    Change, ChangeCertificate, Endorsement, Epoch, Feed, Rejection, Signatures, Unfit,
+};
 use oleaph_consensus::Peer;
 use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_meta::global::{
-    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Lapses, Leave,
-    LeaveCertificate, Listening, ListeningCertificate, MAX_ENTRIES, Mutation, Named, Node,
-    NodeCertificate, OperatorCertificate, Place, Region, RegionCertificate, Requirements,
-    RequirementsCertificate,
+    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration, Feeding,
+    FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate,
+    MAX_ENTRIES, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Place, Region,
+    RegionCertificate, Requirements, RequirementsCertificate,
 };
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{addr, key, node_id};
+use crate::args::{addr, key, node_id, span};
 use crate::charter::{Form, Problem, Seats, endorsement, endorsement_line, read_lines, shard_line};
 
 /// A registration and the signatures gathered for it.
@@ -144,6 +154,8 @@ enum Entry {
         operator: Principal,
         signature: Option<Signature>,
     },
+    /// A shard's leave to take an operator's imports.
+    Feed { feeding: Feeding },
     /// Where an operator's region meta listens, as the operator says.
     Region {
         region: Region,
@@ -197,11 +209,13 @@ pub enum RegistrationError {
     /// `vouch` lines on what the registry's committee need not vouch for.
     #[error("only a charter, an operator or requirements take `vouch` lines")]
     Vouched,
-    /// A `leave` line without a `shard` line, or with `member` or `epoch`
-    /// lines; a `namespace <id> <name>` line on anything but a charter;
-    /// or an `entry` line on anything but a region.
+    /// A `leave` or `feed` line without a `shard` line, with `member` or
+    /// `epoch` lines, or with each other; a `feed` with a `signature`; a
+    /// `namespace <id> <name>` line on anything but a charter; or an
+    /// `entry` line on anything but a region.
     #[error(
-        "a `leave` line goes with a `shard` line, and no `member` or `epoch` lines; \
+        "a `leave` or `feed` line goes with a `shard` line, and no `member` or `epoch` \
+         lines, and a `feed` with no `signature`; \
          a `namespace <id> <name>` line goes with a charter; \
          an `entry` line goes with a region"
     )]
@@ -226,6 +240,7 @@ struct Draft {
     claim: Option<Claim>,
     keeps: Option<Named>,
     leave: Option<(NamespaceId, Principal)>,
+    feed: Option<Feed>,
     region: Option<(Principal, u64)>,
     requirements: Option<Requirements>,
     listen: Option<(Listening, Principal)>,
@@ -279,6 +294,11 @@ impl Draft {
                 once(&mut self.keeps, Named::new(NamespaceId::new(id), name))
             }
             ["leave", id, operator] => once(&mut self.leave, namespace_of(id, operator)?),
+            ["feed", operator, id, keys] => {
+                let (namespace, operator) = namespace_of(id, operator)?;
+                let keys = span(keys).ok_or(Problem::Unreadable)?;
+                once(&mut self.feed, Feed::new(operator, namespace, keys))
+            }
             ["region", operator, serial] => {
                 let (Ok(operator), Ok(serial)) = (operator.parse(), serial.parse()) else {
                     return Err(Problem::Unreadable);
@@ -346,6 +366,7 @@ impl Draft {
             claim,
             keeps,
             leave,
+            feed,
             region,
             requirements,
             listen,
@@ -360,19 +381,23 @@ impl Draft {
         if region.is_none() && !entries.is_empty() {
             return Err(RegistrationError::Stray);
         }
+        let bare = seats.is_empty() && epoch.is_none() && vouches.is_empty();
         let entry = match (shard, operator, node, claim, region, requirements, listen) {
-            (Some(shard), None, None, None, None, None, None) => match leave {
-                Some(leave) if seats.is_empty() && epoch.is_none() && vouches.is_empty() => {
-                    Entry::Leave {
-                        leave: Leave::new(shard, leave.0),
-                        operator: leave.1,
-                        signature,
-                    }
-                }
-                Some(_) => return Err(RegistrationError::Stray),
-                None => committee_entry(shard, epoch, seats, vouches, keeps)?,
+            (Some(shard), None, None, None, None, None, None) => match (leave, feed) {
+                (Some(leave), None) if bare => Entry::Leave {
+                    leave: Leave::new(shard, leave.0),
+                    operator: leave.1,
+                    signature,
+                },
+                (None, Some(feed)) if bare && signature.is_none() => Entry::Feed {
+                    feeding: Feeding::new(shard, feed),
+                },
+                (Some(_), _) | (_, Some(_)) => return Err(RegistrationError::Stray),
+                (None, None) => committee_entry(shard, epoch, seats, vouches, keeps)?,
             },
-            _ if leave.is_some() || keeps.is_some() => return Err(RegistrationError::Stray),
+            _ if leave.is_some() || feed.is_some() || keeps.is_some() => {
+                return Err(RegistrationError::Stray);
+            }
             (None, Some(key), None, None, None, None, None) => Entry::Operator {
                 key,
                 vouches,
@@ -480,6 +505,7 @@ impl Registration {
             Entry::Charter { charter, .. } => Some(charter.shard()),
             Entry::Change { shard, .. } => Some(*shard),
             Entry::Leave { leave, .. } => Some(leave.shard()),
+            Entry::Feed { feeding } => Some(feeding.shard()),
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
@@ -514,6 +540,11 @@ impl Registration {
                     .countersign(|domain| leave.statement(domain))
                     .map(|(signer, signature)| endorsement(signer, &signature)),
             ),
+            Entry::Feed { feeding } => Some(
+                replica
+                    .countersign(|domain| feeding.statement(domain))
+                    .map(|(signer, signature)| endorsement(signer, &signature)),
+            ),
             Entry::Operator { .. }
             | Entry::Node { .. }
             | Entry::Claim { .. }
@@ -546,6 +577,7 @@ impl Registration {
             | Entry::Node { .. }
             | Entry::Claim { .. }
             | Entry::Leave { .. }
+            | Entry::Feed { .. }
             | Entry::Region { .. }
             | Entry::Listen { .. } => return None,
         };
@@ -585,6 +617,7 @@ impl Registration {
             | Entry::Node { .. }
             | Entry::Claim { .. }
             | Entry::Leave { .. }
+            | Entry::Feed { .. }
             | Entry::Charter { .. }
             | Entry::Change { .. }
             | Entry::Listen { .. }
@@ -640,6 +673,10 @@ impl Registration {
                 leave,
                 Signatures::new(endorsements),
                 signature.ok_or(RegistrationError::Unsigned)?,
+            )),
+            Entry::Feed { feeding } => Mutation::Feed(FeedingCertificate::new(
+                feeding,
+                Signatures::new(endorsements),
             )),
             Entry::Region { region, signature } => Mutation::Locate(RegionCertificate::new(
                 region,
@@ -1216,6 +1253,68 @@ mod tests {
             ),
             (
                 "registry 90\nleave 3 someone\n".to_owned(),
+                RegistrationError::Line {
+                    line: 2,
+                    problem: Problem::Unreadable,
+                },
+            ),
+        ] {
+            assert_eq!(Registration::parse(&text), Err(error), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_registration_lets_an_operator_feed_a_shard_with_its_committee_alone() {
+        let principal = oleaph_crypto::Principal::of(&secret(9).public_key(KeyPurpose::Caller));
+        let feed = format!(
+            "registry 90\nshard 40\nfeed {principal} 3 a..m\n{}\n",
+            signed("endorsement", 1)
+        );
+        let feeding = Registration::parse(&feed).unwrap();
+        assert_eq!(feeding.shard(), Some(ShardId::new(40)), "its shard");
+        let Mutation::Feed(certificate) = feeding.mutation().unwrap() else {
+            panic!("a feed")
+        };
+        let keys = oleaph_storage::Span::new("a", oleaph_storage::End::Before(b"m".to_vec()));
+        assert_eq!(
+            (certificate.feeding().shard(), certificate.feeding().feed()),
+            (
+                ShardId::new(40),
+                &oleaph_bft::Feed::new(principal, oleaph_shard::NamespaceId::new(3), keys.unwrap())
+            ),
+            "its shard and feed"
+        );
+        let leave = format!("leave 3 {principal}\n");
+        let line = signed("signature", 9);
+        let signature = line.split(' ').nth(2).unwrap();
+        for (text, error) in [
+            (
+                format!("{feed}{}\n", signed("vouch", 1)),
+                RegistrationError::Stray,
+            ),
+            (format!("{feed}epoch 1\n"), RegistrationError::Stray),
+            (
+                format!("{feed}{}\n", member(1, "alice")),
+                RegistrationError::Stray,
+            ),
+            (
+                format!("{feed}signature {signature}\n"),
+                RegistrationError::Stray,
+            ),
+            (format!("{feed}{leave}"), RegistrationError::Stray),
+            (
+                format!("registry 90\nfeed {principal} 3 a..\n"),
+                RegistrationError::Stray,
+            ),
+            (
+                format!("registry 90\nshard 40\nfeed {principal} 3 m..a\n"),
+                RegistrationError::Line {
+                    line: 3,
+                    problem: Problem::Unreadable,
+                },
+            ),
+            (
+                "registry 90\nfeed someone 3 a..\n".to_owned(),
                 RegistrationError::Line {
                     line: 2,
                     problem: Problem::Unreadable,

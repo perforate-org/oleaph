@@ -1,6 +1,6 @@
 //! Four replicas on an in-memory network that delivers every message.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::terms::{Amendment, AmendmentCertificate, Setting, Terms};
+use super::terms::{Amendment, AmendmentCertificate, Granted, Setting, Terms};
 use super::{
     Certified, Claim, Directory, Disallowed, Host, Journal, Ledger, Listed, Listing, Parted, Peers,
     Replica, Settled, Unlisted,
@@ -502,7 +502,7 @@ impl Directory for Splitting {
         let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
         let split = Split::new("m", ShardId::new(8), oleaph_shard::Epoch::ZERO);
         let peers = Peers::none().with(ShardId::new(8), vouchers());
-        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split, BTreeSet::new()))
+        Ok(Listing::new(version, peers, Granted::default()).splitting(split, Granted::default()))
     }
 }
 

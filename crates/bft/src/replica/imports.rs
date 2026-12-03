@@ -33,6 +33,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_storage::{KvState, Parcel, ParcelDigest, Span, WriteBatch};
 
+use super::terms::Terms;
 use crate::view::Time;
 
 /// The most bytes of keys and values the imports of a shard stage at
@@ -259,6 +260,9 @@ pub enum Unimported {
     /// The shard's own rules read what its senders sign: it takes no
     /// import, which would write around them.
     Ruled,
+    /// No feed of the shard's terms lets the sender import into all of
+    /// the span.
+    Unfed,
 }
 
 /// The tags of [`Unimported`]'s variants, in order.
@@ -272,6 +276,7 @@ const MISSING: u8 = 7;
 const UNORDERED: u8 = 8;
 const OCCUPIED: u8 = 9;
 const RULED: u8 = 10;
+const UNFED: u8 = 11;
 
 impl Unimported {
     /// Writes its tag, and for [`Unimported::Missing`] the count, `u64`.
@@ -291,6 +296,7 @@ impl Unimported {
             Self::Unordered => UNORDERED,
             Self::Occupied => OCCUPIED,
             Self::Ruled => RULED,
+            Self::Unfed => UNFED,
         };
         out.push(tag);
     }
@@ -308,6 +314,7 @@ impl Unimported {
             UNORDERED => Self::Unordered,
             OCCUPIED => Self::Occupied,
             RULED => Self::Ruled,
+            UNFED => Self::Unfed,
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -388,17 +395,20 @@ pub(crate) struct Imports {
 
 impl Imports {
     /// Takes `step`, which `owner` signed, in a shard of `span` holding
-    /// `kv`, at `now`.
+    /// `kv` on `terms`, at `now`.
     pub(crate) fn take(
         &mut self,
         owner: Principal,
         step: ImportStep,
-        (span, kv): (&Span, &KvState),
+        (span, kv, terms): (&Span, &KvState, &Terms),
         now: Time,
     ) -> Result<Taken, Unimported> {
         match step {
             ImportStep::Open(opening) => {
                 let id = opening.id;
+                // Only an operator a feed lets in opens an import; the
+                // later steps are the opener's alone.
+                let _source = terms.fed(owner, &opening.span).ok_or(Unimported::Unfed)?;
                 self.open(owner, opening, span, now)
                     .map(|()| Taken::Kept(id))
             }
@@ -633,14 +643,14 @@ fn weight(parcel: &Parcel) -> u64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::num::NonZeroU64;
 
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::{Applied, Shard, ShardState};
     use oleaph_storage::{
-        Command, Cut, End, Export, KvState, Outcome, Parcel, Span, Version, WriteBatch,
+        Command, Cut, End, Export, KvState, NamespaceId, Outcome, Parcel, Span, Version, WriteBatch,
     };
     use proptest::prelude::*;
 
@@ -649,8 +659,10 @@ pub(crate) mod tests {
     use crate::checkpoint::CheckpointCertificate;
     use crate::core::Annals;
     use crate::fixture::{caller, key, vouchers};
+    use crate::replica::feeds::Feed;
     use crate::replica::receipts::{Lookup, Receipt};
-    use crate::replica::{Ledger, Settled};
+    use crate::replica::terms::{Setting, Terms};
+    use crate::replica::{Ledger, Settled, Writers};
     use crate::view::{Time, View};
     use crate::vote::Justify;
 
@@ -676,6 +688,18 @@ pub(crate) mod tests {
         let one = parcels(pairs, u64::MAX >> 1);
         assert_eq!(one.len(), 1, "one parcel");
         one
+    }
+
+    /// The setting that lets the tests' client feed a shard every key.
+    pub(crate) fn feeding() -> Setting {
+        let client = Principal::of(&caller().verifying_key());
+        Setting::Feed(Feed::new(client, NamespaceId::DEFAULT, Span::FULL))
+    }
+
+    /// A ledger of `state` whose terms let the tests' client feed it
+    /// every key.
+    pub(crate) fn fed(state: ShardState) -> Ledger {
+        Ledger::new(state).on(Terms::first().with(feeding()))
     }
 
     /// Import `id` of `span`, landing as `landing`, listing `parcels`.
@@ -736,7 +760,7 @@ pub(crate) mod tests {
     fn an_import_lands_whole_at_one_version() {
         let parcels = parcels(&PAIRS, 1);
         assert!(parcels.len() > 1, "{} parcels", parcels.len());
-        let mut ledger = Ledger::new(put(&[("x", "kept")]));
+        let mut ledger = fed(put(&[("x", "kept")]));
         let id = ImportId::new(7);
         let open = ImportStep::Open(opening(7, span("a", "m"), Landing::Fresh, &parcels));
         let mut taken = vec![open];
@@ -794,7 +818,7 @@ pub(crate) mod tests {
     #[test]
     fn a_replacing_import_removes_what_it_does_not_hold() {
         let parcels = parcels(&PAIRS[..2], 64);
-        let mut ledger = Ledger::new(put(&[("a", "old"), ("c", "gone"), ("x", "kept")]));
+        let mut ledger = fed(put(&[("a", "old"), ("c", "gone"), ("x", "kept")]));
         let id = ImportId::new(1);
         let fresh = opening(1, span("a", "m"), Landing::Fresh, &parcels);
         let replace = opening(1, span("a", "m"), Landing::Replace, &parcels);
@@ -836,12 +860,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_an_operator_a_feed_lets_in_opens_an_import_and_only_inside_it() {
+        let parcels = parcels(&PAIRS, 64);
+        let client = Principal::of(&caller().verifying_key());
+        let feed = Feed::new(client, NamespaceId::new(3), span("a", "m"));
+        // Writers that leave the client out: an import needs none.
+        let writers = Writers::Only(BTreeSet::from([Principal::of(&key(1).verifying_key())]));
+        let mut ledger = Ledger::new(ShardState::default())
+            .writers(writers)
+            .on(Terms::first().with(Setting::Feed(feed)));
+        let open = |id, span| ImportStep::Open(opening(id, span, Landing::Fresh, &parcels));
+        assert_eq!(
+            steps(
+                &mut ledger,
+                1,
+                0,
+                &[
+                    open(1, span("a", "n")),
+                    open(2, span("0", "b")),
+                    open(3, span("b", "m"))
+                ],
+            ),
+            [
+                Settled::Unimported(Unimported::Unfed),
+                Settled::Unimported(Unimported::Unfed),
+                Settled::Imported(ImportId::new(3)),
+            ],
+            "past its end, before its start, within"
+        );
+        let shard = ledger.shard().clone();
+        let theirs = signed(&shard, 1, 1, &open(4, span("b", "c")));
+        let block = Block::untimed(View::new(2), Justify::Genesis, vec![theirs]);
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            [Settled::Unimported(Unimported::Unfed)],
+            "a writer it does not feed"
+        );
+        let mut unfed = Ledger::new(ShardState::default());
+        assert_eq!(
+            steps(&mut unfed, 1, 0, &[open(5, Span::FULL)]),
+            [Settled::Unimported(Unimported::Unfed)],
+            "no feed at all"
+        );
+    }
+
+    #[test]
     fn steps_out_of_turn_are_refused() {
         let parcels = parcels(&PAIRS, 1);
         let id = ImportId::new(3);
         let open =
             |span, listed: &[Parcel]| ImportStep::Open(opening(3, span, Landing::Fresh, listed));
-        let mut ledger = Ledger::new(ShardState::default());
+        let mut ledger = fed(ShardState::default());
         let refused = |unimported| Settled::Unimported(unimported);
         assert_eq!(
             steps(
@@ -930,7 +999,7 @@ pub(crate) mod tests {
     fn an_import_past_its_deadline_is_dropped() {
         let parcels = parcels(&PAIRS, 64);
         let id = ImportId::new(1);
-        let mut ledger = Ledger::new(ShardState::default());
+        let mut ledger = fed(ShardState::default());
         let open = ImportStep::Open(opening(1, span("a", "m"), Landing::Fresh, &parcels));
         let _opened = steps(&mut ledger, 1, 0, &[open]);
         assert_ne!(ledger.attested(), ledger.afresh_without_imports(), "open");
@@ -994,7 +1063,7 @@ pub(crate) mod tests {
             draft.into_part(NamespaceId::DEFAULT),
         );
         let _prepared = state.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
-        let mut ledger = Ledger::new(state);
+        let mut ledger = fed(state);
         let parcels = parcels(&PAIRS, 64);
         let id = ImportId::new(1);
         let mut taken = vec![ImportStep::Open(opening(
@@ -1028,7 +1097,7 @@ pub(crate) mod tests {
     fn staged_parcels_survive_a_checkpoint() {
         let parcels = parcels(&PAIRS, 1);
         let id = ImportId::new(9);
-        let mut ledger = Ledger::new(ShardState::default());
+        let mut ledger = fed(ShardState::default());
         let open = opening(9, span("a", "m"), Landing::Fresh, &parcels);
         let mut taken = vec![ImportStep::Open(open)];
         taken.extend(
@@ -1040,14 +1109,14 @@ pub(crate) mod tests {
         let _staged = steps(&mut ledger, 1, 0, &taken);
         let snapshot = ledger.snapshot(&Annals::default()).unwrap();
         let certificate = CheckpointCertificate::new(*snapshot.checkpoint(), BTreeMap::new());
-        let mut fresh = Ledger::new(ShardState::default());
+        let mut fresh = fed(ShardState::default());
         let _restarted = fresh.restart(&certificate, &ledger.encoded()).unwrap();
         assert_eq!(fresh, ledger, "as staged");
         assert_eq!(fresh.attested(), ledger.attested(), "the same root");
         let mut recovered = crate::core::Recovered::default();
         recovered.note(crate::core::Record::Checkpoint(certificate));
         recovered.rest_on(ledger.encoded(), Annals::default());
-        let replayed = Ledger::new(ShardState::default())
+        let replayed = fed(ShardState::default())
             .replay(&recovered, vouchers())
             .unwrap();
         assert_eq!(replayed, ledger, "replayed from the kept state");
@@ -1069,7 +1138,7 @@ pub(crate) mod tests {
     #[test]
     fn each_open_import_has_a_leaf_of_its_own() {
         let parcels = parcels(&PAIRS, 64);
-        let mut ledger = Ledger::new(ShardState::default());
+        let mut ledger = fed(ShardState::default());
         let open = |id| ImportStep::Open(opening(id, span("a", "m"), Landing::Fresh, &parcels));
         let _opened = steps(&mut ledger, 1, 0, &[open(1), open(2)]);
         let _abandoned = steps(&mut ledger, 2, 0, &[ImportStep::Abandon(ImportId::new(1))]);

@@ -13,7 +13,8 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a sealed import of each landing, one a lock
-  # stops, one its deadline drops, and a split that waits for one.
+  # stops, one its deadline drops, a split that waits for one, and an
+  # opening a feed lets in.
   step "scenarios of s2k3"
   quint test "${backend[@]}" --main s2k3 "$spec"
 
@@ -28,6 +29,8 @@ if runs run; then
     "a seal through a lock|s/written.union\(removed\).exists\(k => locked.contains\(k\)\)/false/"
     "an opening past its deadline|s/ or deadline <= clock\)/)/"
     "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now\)/filter(id => true)/"
+    "an unfed opening|s/else if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    //"
+    "a feed of part of the span|s/feeds.get\(s\).lo <= lo and hi <= feeds.get\(s\).hi/feeds.get(s).lo <= lo/"
     "a split while importing|s/else if \(imports.keys\(\) != Set\(\)\) refuse\(\"importing\"\)\n    //"
   )
   check_mutants "$spec" s2k3

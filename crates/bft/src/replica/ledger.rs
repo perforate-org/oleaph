@@ -653,15 +653,17 @@ impl Ledger {
             }
             Err(_) => return Settled::Garbled,
         };
-        self.admit(signed, time).map_or_else(
-            |settled| *settled,
-            |ingress| self.command(ingress, &grounds),
-        )
+        self.admit(signed, time)
+            .and_then(|ingress| self.written(ingress))
+            .map_or_else(
+                |settled| *settled,
+                |ingress| self.command(ingress, &grounds),
+            )
     }
 
     /// The ingress `signed` carries, if it speaks for its sender, comes in
-    /// time, for the first time, from a writer; or what became of it.
-    fn admit(&mut self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
+    /// time, for the first time; or what became of it.
+    fn admit(&self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
         if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
             return Err(Box::new(Settled::Forged(forgery)));
         }
@@ -672,8 +674,14 @@ impl Ledger {
             Admission::Untimely => return Err(Box::new(Settled::Untimely)),
             Admission::Seen(receipt) => return Err(Box::new(Settled::Repeated(receipt))),
         }
+        Ok(ingress)
+    }
+
+    /// `ingress`, if its sender is a writer; or what became of it. An
+    /// import needs no writer: its feeds let its operator in.
+    fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
         if self.writers.admit(ingress.sender()) == Admit::Forbidden {
-            self.keep(id, expiry, Receipt::Forbidden);
+            self.keep(ingress.id(), ingress.expiry(), Receipt::Forbidden);
             return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
         Ok(ingress)
@@ -721,7 +729,7 @@ impl Ledger {
         };
         let taken = match self.commands {
             Commands::KeyValue => {
-                let shard = (self.state.shard().span(), self.state.kv());
+                let shard = (self.state.shard().span(), self.state.kv(), &self.terms);
                 self.imports.take(sender, step, shard, self.receipts.now())
             }
             Commands::Ruled(_) => Err(Unimported::Ruled),

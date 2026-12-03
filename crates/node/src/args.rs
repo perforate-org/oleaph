@@ -42,6 +42,7 @@ use oleaph_crypto::{KeyPurpose, VerifyingKey};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::Ceiling;
+use oleaph_storage::{End, Span};
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,6 +386,17 @@ fn peer(text: &str) -> Option<(NodeId, Peer)> {
     Some((node_id(id)?, Peer::new(addr(addr_text)?, key(key_text)?)))
 }
 
+/// The span `start..end` or `start..` spells.
+pub(crate) fn span(text: &str) -> Option<Span> {
+    let (start, end) = text.split_once("..")?;
+    let end = if end.is_empty() {
+        End::Unbounded
+    } else {
+        End::Before(end.as_bytes().to_vec())
+    };
+    Span::new(start, end)
+}
+
 /// A key as `oleaph key` prints it: `ed25519:` and 64 hex
 /// digits.
 pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
@@ -400,11 +412,29 @@ mod tests {
     use oleaph_raft::NodeId;
 
     use oleaph_shard::Ceiling;
+    use oleaph_storage::{End, Span};
 
-    use super::{Invocation, Op, Start, UsageError, key, parse};
+    use super::{Invocation, Op, Start, UsageError, key, parse, span};
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn spans_run_from_a_start_to_an_end_or_the_last_key() {
+        assert_eq!(
+            span("a..m"),
+            Span::new("a", End::Before(b"m".to_vec())),
+            "bounded"
+        );
+        assert_eq!(
+            span("..m"),
+            Span::new("", End::Before(b"m".to_vec())),
+            "from the first"
+        );
+        assert_eq!(span("a.."), Span::new("a", End::Unbounded), "to the last");
+        assert_eq!(span("m..a"), None, "empty");
+        assert_eq!(span("a"), None, "no dots");
     }
 
     #[test]

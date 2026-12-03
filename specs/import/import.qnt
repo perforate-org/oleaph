@@ -4,7 +4,9 @@
 /// `Ledger::import` in `crates/bft/src/replica/ledger.rs`): a sender
 /// opens an import of a span with the digests of its parcels, stages
 /// them one at a time, and seals them in one write; or abandons it, or
-/// lets its deadline pass.
+/// lets its deadline pass. Only a sender a feed of the shard's terms lets
+/// into the whole span opens one (`Feeds`,
+/// `crates/bft/src/replica/feeds.rs`).
 ///
 /// The model is at the level of one ledger, not of the committee or the
 /// bytes:
@@ -26,6 +28,11 @@
 ///   one is prepared.
 /// - A split hands the keys from its point on to a new shard; which one
 ///   and how is `specs/registry`'s.
+/// - A feed is the span a sender may import into, which an amendment or
+///   the registry the terms follow sets in place of the one before; the
+///   namespace the keys come from is left out, one feed per sender. A
+///   feed is checked when an import opens, not after: one taken away
+///   leaves an open import to seal or drop.
 module imports {
   // ------------------------------------------------------------------
   // Parameters
@@ -106,6 +113,10 @@ module imports {
   var acts: Set[Act]
   /// Ghost: whether the shard ever split while an import was open.
   var splitOpen: bool
+  /// The span each sender a feed lets in may import into.
+  var feeds: str -> { lo: int, hi: int }
+  /// Ghost: whether an import ever opened outside its sender's feed.
+  var unfedOpen: bool
 
   // ------------------------------------------------------------------
   // Helpers
@@ -133,6 +144,11 @@ module imports {
   def owns(s: str, id: int): bool =
     imports.keys().contains(id) and imports.get(id).owner == s
 
+  /// Whether a feed lets `s` import into all of `lo..hi`
+  /// (`Feeds::source`).
+  def fed(s: str, lo: int, hi: int): bool =
+    feeds.keys().contains(s) and feeds.get(s).lo <= lo and hi <= feeds.get(s).hi
+
   /// The keys of the shard in `lo..hi`.
   def present(lo: int, hi: int): Set[int] =
     kv.keys().filter(k => within(k, lo, hi))
@@ -146,6 +162,8 @@ module imports {
     imports' = imports,
     seals' = seals,
     splitOpen' = splitOpen,
+    feeds' = feeds,
+    unfedOpen' = unfedOpen,
   }
 
   /// A step refused for `why`: nothing changes.
@@ -164,6 +182,7 @@ module imports {
   action open(s: str, id: int, lo: int, hi: int, landing: str,
               manifest: List[Set[int]], deadline: int): bool =
     if (imports.keys().contains(id)) refuse("taken")
+    else if (not(fed(s, lo, hi))) refuse("unfed")
     else if (not(1 <= lo and lo <= hi and hi <= shardHi)
              or manifest.length() == 0 or deadline <= clock) refuse("unfit")
     else all {
@@ -177,6 +196,8 @@ module imports {
       }),
       seals' = seals,
       splitOpen' = splitOpen,
+      feeds' = feeds,
+      unfedOpen' = (unfedOpen or not(fed(s, lo, hi))),
       outcome' = "imported",
       acts' = acts.union(Set({ sender: s, owner: s })),
     }
@@ -198,6 +219,8 @@ module imports {
         imports' = imports.set(id, { ...p, staged: p.staged.union(Set(place)) }),
         seals' = seals,
         splitOpen' = splitOpen,
+        feeds' = feeds,
+        unfedOpen' = unfedOpen,
         outcome' = "imported",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
@@ -233,6 +256,8 @@ module imports {
           written: written, removed: removed,
         }),
         splitOpen' = splitOpen,
+        feeds' = feeds,
+        unfedOpen' = unfedOpen,
         outcome' = "sealed",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
@@ -248,6 +273,8 @@ module imports {
       imports' = imports.keys().exclude(Set(id)).mapBy(i => imports.get(i)),
       seals' = seals,
       splitOpen' = splitOpen,
+      feeds' = feeds,
+      unfedOpen' = unfedOpen,
       outcome' = "imported",
       acts' = acts.union(Set({ sender: s, owner: s })),
     }
@@ -269,6 +296,8 @@ module imports {
         .mapBy(id => imports.get(id)),
       seals' = seals,
       splitOpen' = splitOpen,
+      feeds' = feeds,
+      unfedOpen' = unfedOpen,
       outcome' = "ticked",
       acts' = acts,
     }
@@ -286,6 +315,8 @@ module imports {
       imports' = imports,
       seals' = seals,
       splitOpen' = splitOpen,
+      feeds' = feeds,
+      unfedOpen' = unfedOpen,
       outcome' = "written",
       acts' = acts,
     }
@@ -301,6 +332,8 @@ module imports {
     imports' = imports,
     seals' = seals,
     splitOpen' = splitOpen,
+    feeds' = feeds,
+    unfedOpen' = unfedOpen,
     outcome' = "locked",
     acts' = acts,
   }
@@ -320,9 +353,27 @@ module imports {
       imports' = imports,
       seals' = seals,
       splitOpen' = (splitOpen or imports.keys() != Set()),
+      feeds' = feeds,
+      unfedOpen' = unfedOpen,
       outcome' = "split",
       acts' = acts,
     },
+  }
+
+  /// An amendment, or the registry the terms follow, lets `s` import
+  /// into `lo..hi` in place of where it fed before.
+  action feed(s: str, lo: int, hi: int): bool = all {
+    kv' = kv,
+    locked' = locked,
+    shardHi' = shardHi,
+    clock' = clock,
+    imports' = imports,
+    seals' = seals,
+    splitOpen' = splitOpen,
+    feeds' = feeds.put(s, { lo: lo, hi: hi }),
+    unfedOpen' = unfedOpen,
+    outcome' = "fed",
+    acts' = acts,
   }
 
   action init: bool = all {
@@ -333,6 +384,8 @@ module imports {
     imports' = Map(),
     seals' = List(),
     splitOpen' = false,
+    feeds' = Map(),
+    unfedOpen' = false,
     outcome' = "none",
     acts' = Set(),
   }
@@ -349,6 +402,9 @@ module imports {
       open(s, id, lo, hi, landing, manifest, deadline),
       nondet place = oneOf(0.to(2))
       stage(s, id, place),
+      nondet lo = oneOf(Keys)
+      nondet hi = oneOf(Keys)
+      feed(s, lo, hi),
       seal(s, id),
       abandon(s, id),
     },
@@ -388,7 +444,10 @@ module imports {
   /// The shard never split while an import was open.
   val unsplit: bool = not(splitOpen)
 
-  val safety: bool = whole and owned and bounded and inTime and unsplit
+  /// Every import opened inside its sender's feed.
+  val fedOnly: bool = not(unfedOpen)
+
+  val safety: bool = whole and owned and bounded and inTime and unsplit and fedOnly
 }
 
 /// Two senders, three keys.
@@ -403,6 +462,7 @@ module s2k3 {
   /// An import lands whole, at one write, from its sender alone.
   run anImportLandsWholeTest =
     init
+      .then(feed("n1", 1, 3))
       .then(open("n1", 1, 1, 2, "fresh", List(Set(1), Set(2)), 2))
       .then(stage("n1", 1, 1))
       .then(all { assert(outcome == "imported"), stage("n2", 1, 0) })
@@ -424,6 +484,7 @@ module s2k3 {
   /// does not hold.
   run aReplacingImportRemovesTheRestTest =
     init
+      .then(feed("n1", 1, 3))
       .then(write(3))
       .then(write(1))
       .then(open("n1", 1, 1, 3, "fresh", List(Set(2, 3)), 2))
@@ -444,6 +505,7 @@ module s2k3 {
   /// staged keys are bounded.
   run strayUnorderedAndFullTest =
     init
+      .then(feed("n1", 1, 3))
       .then(open("n1", 1, 1, 1, "fresh", List(Set(2, 3)), 2))
       .then(stage("n1", 1, 0))
       .then(all { assert(outcome == "stray"), abandon("n1", 1) })
@@ -451,7 +513,8 @@ module s2k3 {
       .then(stage("n1", 1, 0))
       .then(stage("n1", 1, 1))
       .then(seal("n1", 1))
-      .then(all { assert(outcome == "unordered"), open("n2", 2, 1, 3, "fresh", List(Set(2, 3)), 2) })
+      .then(all { assert(outcome == "unordered"), feed("n2", 1, 3) })
+      .then(open("n2", 2, 1, 3, "fresh", List(Set(2, 3)), 2))
       .then(stage("n2", 2, 0))
       .then(all { assert(outcome == "full"), assert(safety), tick(0) })
 
@@ -459,6 +522,7 @@ module s2k3 {
   /// deadline passed.
   run aDeadlineDropsTheImportTest =
     init
+      .then(feed("n1", 1, 3))
       .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 1))
       .then(tick(1))
       .then(all { assert(imports.keys() == Set(1)), tick(2) })
@@ -470,6 +534,7 @@ module s2k3 {
   /// import.
   run aSealAndASplitWaitTest =
     init
+      .then(feed("n1", 1, 3))
       .then(lock(1))
       .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 3))
       .then(stage("n1", 1, 0))
@@ -479,4 +544,21 @@ module s2k3 {
       .then(all { assert(outcome == "importing"), assert(shardHi == 3), seal("n1", 1) })
       .then(all { assert(outcome == "sealed"), split(2) })
       .then(all { assert(outcome == "split"), assert(shardHi == 1), assert(safety), tick(0) })
+
+  /// Only a sender a feed lets into the whole span opens an import; a
+  /// feed taken away later leaves an open import to seal.
+  run onlyAFedSenderOpensTest =
+    init
+      .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 2))
+      .then(all { assert(outcome == "unfed"), feed("n1", 2, 3) })
+      .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 2))
+      .then(all { assert(outcome == "unfed"), feed("n1", 1, 1) })
+      .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 2))
+      .then(all { assert(outcome == "unfed"), feed("n1", 1, 2) })
+      .then(open("n2", 1, 1, 2, "fresh", List(Set(1)), 2))
+      .then(all { assert(outcome == "unfed"), open("n1", 1, 1, 2, "fresh", List(Set(1)), 2) })
+      .then(all { assert(outcome == "imported"), stage("n1", 1, 0) })
+      .then(feed("n1", 3, 3))
+      .then(seal("n1", 1))
+      .then(all { assert(outcome == "sealed"), assert(kv == Map(1 -> "n1")), assert(safety), tick(0) })
 }

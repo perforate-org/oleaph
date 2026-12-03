@@ -20,6 +20,9 @@
 //! the namespace's operator. An operator says where its region meta
 //! listens, so that a client finds its namespaces' placement there, and
 //! where each of its nodes listens, so that a committee can seat one.
+//! A shard's committee lets an operator import a crash fault tolerant
+//! namespace's keys into a span of the shard with a quorum of its own:
+//! a feed.
 //! A shard's committee splits its span at a key with a quorum of its
 //! own, and the registry hands the keys from it on to a new shard, which
 //! the same committee decides from its first epoch.
@@ -36,6 +39,7 @@
 mod declaration;
 mod division;
 mod enrolment;
+mod feeding;
 mod finding;
 mod lapse;
 mod listening;
@@ -49,6 +53,7 @@ mod standby;
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::division::DivisionCertificate;
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};
+pub use self::feeding::{Feeding, FeedingCertificate};
 pub use self::finding::{Finding, Found, Step};
 pub use self::lapse::{Assessment, Lapses};
 pub use self::listening::{Listening, ListeningCertificate, Successor};

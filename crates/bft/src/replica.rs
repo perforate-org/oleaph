@@ -45,6 +45,7 @@ use crate::vote::BlockId;
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
+pub use self::feeds::{Feed, Feeds};
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::imports::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use self::journal::Journal;
@@ -52,10 +53,11 @@ pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
-pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
+pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod catchup;
 mod certified;
+mod feeds;
 mod grounds;
 mod imports;
 mod journal;
