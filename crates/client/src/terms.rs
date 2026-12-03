@@ -24,7 +24,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided
-        | Call::Parcel { .. } => return None,
+        | Call::Parcel { .. }
+        | Call::Digests(_) => return None,
     })
 }
 

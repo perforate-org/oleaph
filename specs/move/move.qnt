@@ -9,7 +9,9 @@
 /// sealed, or aborts it if not. A transaction whose deadline passed is
 /// resolved, aborted, by whoever finds it (`resolve_expired`). A span
 /// larger than one import is carried in pieces, one after another, each
-/// a move of its own as modelled here, over the keys of its piece.
+/// a move of its own as modelled here, over the keys of its piece. A
+/// copy (`Carriage::keeping`) seals what it read without a lock, and
+/// leaves the source as it is.
 ///
 /// The model is at the level of one move and the two shards' states:
 ///
@@ -184,6 +186,23 @@ module moves {
       latest' = latest,
     }
 
+  /// The client copies what it read: the target seals the import of it,
+  /// with no lock, and the source keeps its keys.
+  action copy: bool =
+    if (stage != "read") unchanged("busy")
+    else all {
+      source' = source,
+      target' = parcels,
+      version' = version,
+      changed' = changed,
+      stage' = "done",
+      readAt' = readAt,
+      parcels' = parcels,
+      locked' = locked,
+      outcome' = "copied",
+      latest' = latest,
+    }
+
   /// The target refuses a step of the import, or it is dropped.
   action drop: bool =
     if (stage != "frozen") unchanged("busy")
@@ -278,7 +297,7 @@ module moves {
   action step: bool = {
     nondet w = oneOf(Writers)
     nondet k = oneOf(Keys)
-    any { write(w, k), erase(k), read, freeze, seal, drop, commit, abort, resolve }
+    any { write(w, k), erase(k), read, freeze, seal, copy, drop, commit, abort, resolve }
   }
 
   // ------------------------------------------------------------------
@@ -351,6 +370,24 @@ module w2k2 {
         write("b", 1),
       })
       .then(all { assert(outcome == "written"), assert(safety), resolve })
+
+  /// A copy lands what the client read and keeps the source as it is,
+  /// written since.
+  run aCopyKeepsTheSourceTest =
+    init
+      .then(write("a", 1))
+      .then(read)
+      .then(write("b", 1))
+      .then(copy)
+      .then(all {
+        assert(outcome == "copied"),
+        assert(not(locked)),
+        assert(source == Map(1 -> "b")),
+        assert(target == Map(1 -> "a")),
+        assert(safety),
+        copy,
+      })
+      .then(all { assert(outcome == "busy"), assert(safety), resolve })
 
   /// A lock resolved before the commit keeps the keys in the source, and
   /// what was written there after.

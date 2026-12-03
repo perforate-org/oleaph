@@ -55,7 +55,7 @@ module imports {
   /// The most keys the imports of a shard stage at once
   /// (`STAGED_BYTES`).
   pure val Most: int = 3
-  pure val Landings: Set[str] = Set("fresh", "replace")
+  pure val Landings: Set[str] = Set("fresh", "replace", "patch")
   /// The manifests a sender lists: in key order, out of it, and none.
   pure val Manifests: Set[List[Set[int]]] = Set(
     List(Set(1)),
@@ -82,12 +82,15 @@ module imports {
     deadline: int,
   }
 
-  /// A seal that wrote, as it found the span and what it wrote.
+  /// A seal that wrote, as it found the span and what it wrote: the keys
+  /// its parcels list, those that hold the sender's values after it, and
+  /// those it removed.
   type Seal = {
     landing: str,
     manifest: List[Set[int]],
     before: Set[int],
     written: Set[int],
+    landed: Set[int],
     removed: Set[int],
   }
 
@@ -157,6 +160,12 @@ module imports {
   /// (`Feeds::source`).
   def fed(s: str, lo: int, hi: int): bool =
     feeds.keys().contains(s) and feeds.get(s).lo <= lo and hi <= feeds.get(s).hi
+
+  /// Whether the shard holds parcel `q` as `s` would stage it: each of
+  /// its keys, with `s`'s value. Parcels are cut by their keys, so the
+  /// shard cuts the same parcel where it holds the same entries.
+  def holds(q: Set[int], s: str): bool =
+    q.forall(k => kv.keys().contains(k) and kv.get(k) == s)
 
   /// The keys of the shard in `lo..hi`.
   def present(lo: int, hi: int): Set[int] =
@@ -241,34 +250,42 @@ module imports {
       }
 
   /// `s` seals import `id`: one write of every parcel it staged, and as
-  /// it lands, the removal of its span's other keys.
+  /// it lands, the removal of its span's other keys. A patch takes a
+  /// parcel it did not stage from the span, where the shard holds it.
   action seal(s: str, id: int): bool =
     if (not(owns(s, id))) refuse("unknown")
     else
       val p = imports.get(id)
+      val held = if (p.landing == "patch")
+          p.manifest.indices().filter(i => not(p.staged.contains(i)) and holds(p.manifest[i], s))
+        else Set()
       val written = listed(p)
+      val staged = p.staged.fold(Set(), (acc, i) => acc.union(p.manifest[i]))
       val before = present(p.lo, p.hi)
-      val removed = if (p.landing == "replace") before.exclude(written) else Set()
-      if (p.staged.size() < p.manifest.length()) refuse("missing")
+      val removed = if (p.landing == "fresh") Set() else before.exclude(written)
+      val after = kv.keys().exclude(removed).union(staged)
+        .mapBy(k => if (staged.contains(k)) s else kv.get(k))
+      if (p.staged.size() + held.size() < p.manifest.length()) refuse("missing")
       else if (not(ascending(p.manifest))) refuse("unordered")
       else if (p.landing == "fresh" and before != Set()) refuse("occupied")
       // A prepared transaction's lock stops the write: the import stays
       // open, to seal again once the transaction is decided.
-      else if (written.union(removed).exists(k => locked.contains(k))) all {
+      else if (staged.union(removed).exists(k => locked.contains(k))) all {
         rest,
         outcome' = "aborted",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
       else all {
-        kv' = kv.keys().exclude(removed).union(written)
-          .mapBy(k => if (written.contains(k)) s else kv.get(k)),
+        kv' = after,
         locked' = locked,
         shardHi' = shardHi,
         clock' = clock,
         imports' = imports.keys().exclude(Set(id)).mapBy(i => imports.get(i)),
         seals' = seals.append({
           landing: p.landing, manifest: p.manifest, before: before,
-          written: written, removed: removed,
+          written: written,
+          landed: written.filter(k => after.keys().contains(k) and after.get(k) == s),
+          removed: removed,
         }),
         splitOpen' = splitOpen,
         feeds' = feeds,
@@ -484,14 +501,15 @@ module imports {
   // Properties
   // ------------------------------------------------------------------
 
-  /// Every seal wrote every key its parcels list, and removed only the
-  /// span's other keys, and only when it replaces: an import lands whole,
-  /// in one write, or not at all.
+  /// Every seal left every key its parcels list with the sender's value,
+  /// and removed only the span's other keys, and only when it replaces
+  /// or patches: an import lands whole, in one write, or not at all.
   val whole: bool = seals.indices().forall(i => {
     val w = seals[i]
     w.written == w.manifest.indices().fold(Set(), (acc, j) => acc.union(w.manifest[j]))
+      and w.landed == w.written
       and (w.landing == "fresh" implies (w.before == Set() and w.removed == Set()))
-      and (w.landing == "replace" implies w.removed == w.before.exclude(w.written))
+      and (w.landing != "fresh" implies w.removed == w.before.exclude(w.written))
   })
 
   /// Only an import's sender steps it.
@@ -653,4 +671,31 @@ module s2k3 {
         divide("n1", 2, 2, 2),
       })
       .then(all { assert(asked == 2), assert(safety), tick(0) })
+
+  /// A patch stages only the parcels the shard does not hold, and lands
+  /// as a replacement does.
+  run aPatchStagesOnlyWhatChangedTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(open("n1", 1, 1, 3, "replace", List(Set(1), Set(2)), 3))
+      .then(stage("n1", 1, 0))
+      .then(stage("n1", 1, 1))
+      .then(seal("n1", 1))
+      .then(all { assert(kv == Map(1 -> "n1", 2 -> "n1")), open("n1", 2, 1, 3, "patch", List(Set(1), Set(2, 3)), 3) })
+      .then(seal("n1", 2))
+      .then(all { assert(outcome == "missing"), stage("n1", 2, 1) })
+      .then(seal("n1", 2))
+      .then(all {
+        assert(outcome == "sealed"),
+        assert(kv == Map(1 -> "n1", 2 -> "n1", 3 -> "n1")),
+        assert(safety),
+        open("n1", 1, 1, 3, "patch", List(Set(1)), 3),
+      })
+      .then(seal("n1", 1))
+      .then(all {
+        assert(outcome == "sealed"),
+        assert(kv == Map(1 -> "n1")),
+        assert(safety),
+        tick(0),
+      })
 }

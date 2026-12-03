@@ -222,6 +222,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Get { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }
+        | Call::Digests(_)
         | Call::Propose(_)) => answer(replica, other).await,
     }
 }

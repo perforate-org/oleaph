@@ -18,6 +18,14 @@
 //! deadline passed, which aborts it: the keys stay, and may be in both
 //! places.
 //!
+//! A carriage that keeps the span where it came from copies it instead:
+//! nothing locks it, and what lands is the span as it was at the version
+//! the client read. Copied again later, landing as [`Landing::Patch`], it
+//! stages only the parcels that changed since: the client asks the shard
+//! it lands in which parcels it holds of the span, and stages the rest.
+//! If the shard no longer holds one by the seal, the seal says how many
+//! are missing, and the client stages those it skipped, and seals again.
+//!
 //! The span must lie within one shard on the side it comes from, or the
 //! shard that holds its start refuses it: a span across shards is carried
 //! a shard at a time.
@@ -42,8 +50,8 @@ use oleaph_bft::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, U
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, End, Outcome, Parcel, Prepare, Primary,
-    Span, TxnId, Version,
+    Abort, Command, Deadline, Decide, Decision, Draft, End, Outcome, Parcel, ParcelDigest, Prepare,
+    Primary, Span, TxnId, Version,
 };
 
 use super::{Client, Reach, Time};
@@ -75,6 +83,17 @@ pub struct Carriage {
     span: Span,
     landing: Landing,
     piece: u64,
+    leaving: Leaving,
+}
+
+/// What becomes of a span where it came from, once it is carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    /// It is locked while it moves, and its keys are deleted once the
+    /// import is sealed.
+    Cleared,
+    /// It stays as it is, and may change while it is copied.
+    Kept,
 }
 
 impl Carriage {
@@ -89,7 +108,16 @@ impl Carriage {
             span,
             landing,
             piece: STAGED_BYTES,
+            leaving: Leaving::Cleared,
         }
+    }
+
+    /// The same carriage, as a copy: the span stays where it was, and
+    /// lands as it was at the version the client read.
+    #[must_use]
+    pub const fn keeping(mut self) -> Self {
+        self.leaving = Leaving::Kept;
+        self
     }
 
     /// The same carriage, in pieces of at most `bytes` of keys and values
@@ -110,8 +138,9 @@ impl Carriage {
     }
 }
 
-/// A span a client carried: how many pieces, and of the last, the import
-/// that held it, sealed at a version of the shard it landed in.
+/// A span a client carried: how many pieces, how many parcels it staged,
+/// and of the last piece, the import that held it, sealed at a version of
+/// the shard it landed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Carried {
     import: ImportId,
@@ -119,6 +148,7 @@ pub struct Carried {
     read_at: Version,
     cleared: Option<Version>,
     pieces: u32,
+    staged: u32,
 }
 
 impl Carried {
@@ -126,6 +156,13 @@ impl Carried {
     #[must_use]
     pub const fn pieces(&self) -> u32 {
         self.pieces
+    }
+
+    /// How many parcels the client staged, in every piece: fewer than the
+    /// span holds when a patch found some held already.
+    #[must_use]
+    pub const fn staged(&self) -> u32 {
+        self.staged
     }
 
     /// The import.
@@ -258,9 +295,17 @@ fn next(
 ) -> Next {
     match (outcome, before) {
         (Ok((carried, after)), _) => {
-            let pieces = before.map_or(0, |before| before.pieces);
+            let (pieces, staged) = before.map_or((0, 0), |before| (before.pieces, before.staged));
             let pieces = pieces.saturating_add(1);
-            Next::Carried(Carried { pieces, ..carried }, after)
+            let staged = staged.saturating_add(carried.staged);
+            Next::Carried(
+                Carried {
+                    pieces,
+                    staged,
+                    ..carried
+                },
+                after,
+            )
         }
         // A split on the other side cut the piece's span since the client
         // learnt where the shards are: learn again, once.
@@ -303,20 +348,33 @@ async fn carry_piece<R: Reach, T: Time>(
         }
         None => carriage.clone(),
     };
-    let frozen = freeze(client, &source, &piece, read_at, &parcels).await?;
-    let sealed = import(client, signer, (&target, &committee), &piece, parcels).await;
+    let frozen = match piece.leaving {
+        Leaving::Cleared => Some(freeze(client, &source, &piece, read_at, &parcels).await?),
+        Leaving::Kept => None,
+    };
+    let importer = Importer {
+        client,
+        signer,
+        target: &target,
+        committee: &committee,
+    };
+    let sealed = importer.import(&piece, parcels).await;
     let decision = match sealed {
         Ok(_) => Decision::Commit,
         Err(_) => Decision::Abort,
     };
-    let cleared = frozen.decide(client, decision).await;
-    let (import, at) = sealed?;
+    let cleared = match frozen {
+        Some(frozen) => frozen.decide(client, decision).await,
+        None => None,
+    };
+    let Sealed { import, at, staged } = sealed?;
     let carried = Carried {
         import,
         at,
         read_at,
         cleared,
         pieces: 1,
+        staged,
     };
     Ok((carried, after))
 }
@@ -341,51 +399,115 @@ pub(super) async fn divide<R: Reach, T: Time>(
     took(&step, reply).map(|_taken| ())
 }
 
-/// Imports `parcels`, the values of `carriage`'s span, into `target`,
-/// which `committee` keeps: the import, and the version its seal wrote at.
-async fn import<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    signer: &Signer,
-    (target, committee): (&Shard, &BTreeSet<NodeId>),
-    carriage: &Carriage,
-    parcels: Vec<Parcel>,
-) -> Result<(ImportId, Version), Uncarried> {
-    let manifest = parcels
-        .iter()
-        .map(Parcel::digest)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Uncarried::Full)?;
-    let import = ImportId::new(client.next_txn().get());
-    let deadline = moment(client.time.now()).after(IMPORT_LIFETIME);
-    let opening = Opening::new(
-        import,
-        carriage.span.clone(),
-        carriage.landing,
-        manifest,
-        deadline,
-    );
-    let steps = std::iter::once(ImportStep::Open(opening))
-        .chain(
-            parcels
+/// An import sealed: which, at what version of the shard, and how many
+/// parcels the client staged for it.
+struct Sealed {
+    import: ImportId,
+    at: Version,
+    staged: u32,
+}
+
+/// What imports into a shard: a client that signs, the shard, and the
+/// committee that keeps it.
+struct Importer<'a, R, T> {
+    client: &'a Client<R, T>,
+    signer: &'a Signer,
+    target: &'a Shard,
+    committee: &'a BTreeSet<NodeId>,
+}
+
+impl<R: Reach, T: Time> Importer<'_, R, T> {
+    /// Imports `parcels`, the values of `carriage`'s span: the import, and
+    /// the version its seal wrote at. A patch stages only the parcels the
+    /// shard does not hold, unless the seal finds some missing.
+    async fn import(&self, carriage: &Carriage, parcels: Vec<Parcel>) -> Result<Sealed, Uncarried> {
+        let manifest = parcels
+            .iter()
+            .map(Parcel::digest)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Uncarried::Full)?;
+        let import = ImportId::new(self.client.next_txn().get());
+        let deadline = moment(self.client.time.now()).after(IMPORT_LIFETIME);
+        let held = match carriage.landing {
+            Landing::Patch => self.held(&carriage.span).await,
+            Landing::Fresh | Landing::Replace | _ => BTreeSet::new(),
+        };
+        let mut staged = Vec::new();
+        let mut skipped = Vec::new();
+        for (digest, parcel) in manifest.iter().zip(parcels) {
+            let stage = ImportStep::Stage(import, parcel);
+            if held.contains(digest) {
+                skipped.push(stage);
+            } else {
+                staged.push(stage);
+            }
+        }
+        let opening = Opening::new(
+            import,
+            carriage.span.clone(),
+            carriage.landing,
+            manifest,
+            deadline,
+        );
+        let mut count = staged.len();
+        let steps = std::iter::once(ImportStep::Open(opening))
+            .chain(staged)
+            .chain(std::iter::once(ImportStep::Seal(import)));
+        let mut sealed = self.take(steps).await;
+        if let Err(Uncarried::Refused(Unimported::Missing(_))) = sealed {
+            count = count.saturating_add(skipped.len());
+            // The shard no longer holds some parcel it held: stage what
+            // was skipped.
+            let again = skipped
                 .into_iter()
-                .map(|parcel| ImportStep::Stage(import, parcel)),
-        )
-        .chain(std::iter::once(ImportStep::Seal(import)));
-    for step in steps {
-        let calls = signer
-            .sign_import(target, &step, client.time.now())
-            .ok_or(Uncarried::Full)?;
-        let reply = client.settle(committee, target.id(), calls).await;
-        match took(&step, reply) {
-            Ok(None) => {}
-            Ok(Some(at)) => return Ok((import, at)),
+                .chain(std::iter::once(ImportStep::Seal(import)));
+            sealed = self.take(again).await;
+        }
+        match sealed {
+            Ok(Some(at)) => Ok(Sealed {
+                import,
+                at,
+                staged: u32::try_from(count).unwrap_or(u32::MAX),
+            }),
+            Ok(None) => Err(Uncarried::Unanswered),
             Err(uncarried) => {
-                abandon(client, target, import).await;
-                return Err(uncarried);
+                abandon(self.client, self.target, import).await;
+                Err(uncarried)
             }
         }
     }
-    Err(Uncarried::Unanswered)
+
+    /// The digests of the parcels the shard holds of `span` now, as its
+    /// members agree on them: none, if they do not.
+    async fn held(&self, span: &Span) -> BTreeSet<ParcelDigest> {
+        let call = Call::Digests(span.clone());
+        match self.client.call(self.target.id(), call).await {
+            Some(Reply::Digests(digests)) => digests.into_iter().collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Takes `steps` one by one, as far as the shard takes them: the
+    /// version a seal wrote at, if one did.
+    async fn take(
+        &self,
+        steps: impl IntoIterator<Item = ImportStep>,
+    ) -> Result<Option<Version>, Uncarried> {
+        for step in steps {
+            let calls = self
+                .signer
+                .sign_import(self.target, &step, self.client.time.now())
+                .ok_or(Uncarried::Full)?;
+            let reply = self
+                .client
+                .settle(self.committee, self.target.id(), calls)
+                .await;
+            if let Some(at) = took(&step, reply)? {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// The transaction that locks a span on the shard it comes from.
@@ -574,6 +696,7 @@ mod tests {
             read_at: Version::new(1),
             cleared: None,
             pieces: 1,
+            staged: 3,
         };
         let rest = Span::new("m", End::Unbounded);
         let first = next(Ok((piece(5), rest.clone())), Routes::AsKnown, None);
@@ -581,12 +704,16 @@ mod tests {
         let second = next(Ok((piece(9), None)), Routes::Relearnt, Some(&piece(5)));
         let two = Carried {
             pieces: 2,
+            staged: 6,
             ..piece(9)
         };
         assert_eq!(second, Next::Carried(two, None), "and the second");
         let three = next(Ok((piece(9), None)), Routes::AsKnown, Some(&two));
         assert!(
-            matches!(three, Next::Carried(carried, None) if carried.pieces() == 3),
+            matches!(
+                three,
+                Next::Carried(carried, None) if carried.pieces() == 3 && carried.staged() == 9
+            ),
             "counted on"
         );
         let unfit = || Err(Uncarried::Refused(Unimported::Unfit));

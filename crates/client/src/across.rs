@@ -548,7 +548,8 @@ mod tests {
                 | Call::Divided
                 | Call::Vouchers
                 | Call::Listed(_)
-                | Call::Parcel { .. }) => Reply::Failed(format!("{other:?}")),
+                | Call::Parcel { .. }
+                | Call::Digests(_)) => Reply::Failed(format!("{other:?}")),
             })
         }
 
@@ -789,7 +790,8 @@ mod tests {
                 | Call::Divided
                 | Call::Vouchers
                 | Call::Listed(_)
-                | Call::Parcel { .. }) => Reply::Failed(format!("{other:?}")),
+                | Call::Parcel { .. }
+                | Call::Digests(_)) => Reply::Failed(format!("{other:?}")),
             })
         }
 

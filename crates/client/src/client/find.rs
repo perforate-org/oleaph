@@ -282,7 +282,8 @@ mod tests {
                 | Call::Txn(_)
                 | Call::Grounded(..)
                 | Call::Listed(_)
-                | Call::Parcel { .. } => Reply::Uncertified,
+                | Call::Parcel { .. }
+                | Call::Digests(_) => Reply::Uncertified,
             })
         }
     }

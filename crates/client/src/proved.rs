@@ -72,7 +72,8 @@ pub(crate) fn answer(
         | Call::Listed(_)
         | Call::Successions(_)
         | Call::Divided
-        | Call::Parcel { .. } => None,
+        | Call::Parcel { .. }
+        | Call::Digests(_) => None,
     }
 }
 
