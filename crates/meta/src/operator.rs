@@ -285,7 +285,7 @@ pub(crate) mod tests {
         );
         let renumbered = Handover {
             operator: operator(2, 2),
-            signature: second.signature.clone(),
+            signature: second.signature,
         };
         assert_eq!(
             renumbered.follows(Some(&first)),
