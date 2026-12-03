@@ -34,7 +34,7 @@ pub async fn allocate(meta: &impl Replicated) -> Result<ShardId> {
 /// Runs `attempt` until it does not abort, [`ATTEMPTS`] times at most:
 /// an abort means another transaction overtook it, and running it again
 /// may succeed.
-async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
+pub(crate) async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
@@ -283,7 +283,7 @@ async fn try_keep(
 }
 
 /// The namespace called `name`, as `txn` reads its record.
-fn recorded(
+pub(crate) fn recorded(
     txn: &mut impl oleaph_consensus::Transaction,
     name: &NamespaceName,
 ) -> Result<Option<Namespace>> {

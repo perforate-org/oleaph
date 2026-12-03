@@ -16,18 +16,37 @@
 //! clients route to it at once. This node then seeds its own replica of
 //! the shard with that membership; it campaigns, and the other voters
 //! receive the shard from it as it leads.
+//!
+//! The region's operator, whose node signs with its caller key, moves
+//! spans of a crash fault tolerant namespace's keys from the console, a
+//! [`Region`] command:
+//!
+//! ```text
+//! operator [<key>]                       hand the region to <key>, or to this node's caller key;
+//!                                        the first claims it with its own signature
+//! move <namespace> <start>..[<end>] to memory|pages
+//!                                        keep the span's keys in that medium
+//! move <namespace> <start>..[<end>] into <namespace>
+//!                                        move the span's keys into a bft namespace
+//! moves                                  the operator, and every move with how far it got
+//! ```
+//!
+//! Keys are text, as `put` writes them; a span without an end runs to the
+//! last key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_consensus::Replicated as _;
+use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_meta::{
-    Assurance, Chartered, Created, Creation, Durability, Meta, MetaError, Namespace, NamespaceName,
-    Registry,
+    Assurance, Chartered, Created, Creation, Destination, Durability, Meta, MetaError, Namespace,
+    NamespaceName, Operating, Ordered, Registry, Unhanded, Unordered,
 };
-use oleaph_net::{Quic, Store};
+use oleaph_net::{Quic, Replica, Store};
 use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{End, Span};
 
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -226,14 +245,158 @@ const fn flush(durability: Durability) -> Flush {
     }
 }
 
+/// A console command on the region's operator and its moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Region {
+    /// Hands the region to the key, or to this node's caller's.
+    Operator(Option<VerifyingKey>),
+    /// Moves a span of a namespace's keys, signed by this node's caller.
+    Move(Asked),
+    /// Shows the region's operator and every move.
+    Moves,
+}
+
+impl Region {
+    /// Reads `operator [<key>]`, `move ...` or `moves`.
+    pub(crate) fn parse(words: &[&str]) -> Option<Self> {
+        match words {
+            ["operator"] => Some(Self::Operator(None)),
+            ["operator", key] => key.parse().ok().map(Some).map(Self::Operator),
+            ["move", rest @ ..] => Asked::parse(rest).map(Self::Move),
+            ["moves"] => Some(Self::Moves),
+            _ => None,
+        }
+    }
+
+    /// Runs the command on `meta`, signing with `caller`, this node's
+    /// caller key, and says what came of it.
+    pub(crate) async fn run(self, meta: &Meta<'_, Replica, Quic>, caller: &SigningKey) -> String {
+        match self {
+            Self::Operator(to) => operate(meta, caller, to).await,
+            Self::Move(asked) => order(meta, caller, asked).await,
+            Self::Moves => match meta.moves().await {
+                Ok(moves) => moves.to_string(),
+                Err(error) => format!("error: {error}"),
+            },
+        }
+    }
+}
+
+/// What `move` is asked to do: the keys of a span of a namespace, and
+/// where they go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    namespace: NamespaceName,
+    span: Span,
+    to: Destination,
+}
+
+impl Asked {
+    /// The keys of `span` in the namespace so called, to `to`.
+    #[must_use]
+    pub const fn new(namespace: NamespaceName, span: Span, to: Destination) -> Self {
+        Self {
+            namespace,
+            span,
+            to,
+        }
+    }
+
+    /// Reads `<namespace> <start>..[<end>] to <medium>` or `... into
+    /// <namespace>`.
+    fn parse(words: &[&str]) -> Option<Self> {
+        let [namespace, span, how, to] = words else {
+            return None;
+        };
+        let to = match *how {
+            "to" => Destination::Medium(to.parse().ok()?),
+            "into" => Destination::Namespace(to.parse().ok()?),
+            _ => return None,
+        };
+        Some(Self::new(namespace.parse().ok()?, self::span(span)?, to))
+    }
+}
+
+/// The span `start..end` or `start..` spells.
+fn span(text: &str) -> Option<Span> {
+    let (start, end) = text.split_once("..")?;
+    let end = if end.is_empty() {
+        End::Unbounded
+    } else {
+        End::Before(end.as_bytes().to_vec())
+    };
+    Span::new(start, end)
+}
+
+/// Hands the region to `to`, or to `caller`'s own key, signed with
+/// `caller`: the operator's key, or the new one's when there is none.
+async fn operate(
+    meta: &Meta<'_, Replica, Quic>,
+    caller: &SigningKey,
+    to: Option<VerifyingKey>,
+) -> String {
+    let handover = match meta.moves().await {
+        Ok(moves) => moves.hand_over(to, caller),
+        Err(error) => return format!("error: {error}"),
+    };
+    let Some(handover) = handover else {
+        return "error: the region was handed over as often as it can be".to_owned();
+    };
+    let shown = handover.to_string();
+    match meta.operate(handover).await {
+        Ok(Operating::Handed) => format!("ok: {shown}"),
+        Ok(Operating::Unhanded(Unhanded::Forged)) => {
+            "error: only the region's operator hands it over".to_owned()
+        }
+        Ok(Operating::Unhanded(Unhanded::Stale(recorded))) => {
+            format!("error: handover {recorded} is recorded already; try again")
+        }
+        Ok(other) => format!("error: unexpected {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Signs the move `asked` with `caller`, the operator's key, under the
+/// next serial, and records it.
+async fn order(meta: &Meta<'_, Replica, Quic>, caller: &SigningKey, asked: Asked) -> String {
+    let given = match meta.moves().await {
+        Ok(moves) => moves.order(asked.namespace, asked.span, asked.to, caller),
+        Err(error) => return format!("error: {error}"),
+    };
+    let shown = given.to_string();
+    match meta.order(given).await {
+        Ok(Ordered::Recorded(_)) => format!("ok: {shown}, recorded"),
+        Ok(Ordered::Unordered(Unordered::Unoperated)) => {
+            "error: no operator has claimed the region: `operator` first".to_owned()
+        }
+        Ok(Ordered::Unordered(Unordered::Forged)) => {
+            "error: only the region's operator moves its keys".to_owned()
+        }
+        Ok(Ordered::Unordered(Unordered::Stale(_))) => {
+            "error: another move took the serial; try again".to_owned()
+        }
+        Ok(Ordered::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(Ordered::Unmovable(namespace)) => {
+            format!("error: {namespace} is not crash fault tolerant: its committee keeps its keys")
+        }
+        Ok(Ordered::Unfit(namespace)) => {
+            format!("error: {namespace} is not byzantine fault tolerant: moves go into a bft one")
+        }
+        Ok(other) => format!("error: unexpected {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use oleaph_meta::{Durability, Period};
+    use oleaph_meta::{Destination, Durability, Medium, Period};
     use oleaph_raft::Flush;
+    use oleaph_storage::{End, Span};
 
-    use super::flush;
+    use super::{Asked, Region, flush, span};
 
     #[test]
     fn a_durability_is_a_flush() {
@@ -243,6 +406,77 @@ mod tests {
             flush(Durability::Interval(period)),
             Flush::Every(Duration::from_millis(40)),
             "interval"
+        );
+    }
+
+    #[test]
+    fn spans_run_from_a_start_to_an_end_or_the_last_key() {
+        assert_eq!(
+            span("a..m"),
+            Span::new("a", End::Before(b"m".to_vec())),
+            "bounded"
+        );
+        assert_eq!(
+            span("..m"),
+            Span::new("", End::Before(b"m".to_vec())),
+            "from the first"
+        );
+        assert_eq!(span("a.."), Span::new("a", End::Unbounded), "to the last");
+        assert_eq!(span("m..a"), None, "empty");
+        assert_eq!(span("a"), None, "no dots");
+    }
+
+    #[test]
+    fn a_move_goes_to_a_medium_or_into_a_namespace() {
+        let logs = "logs".parse().unwrap();
+        let old = Span::new("2025", End::Before(b"2026".to_vec())).unwrap();
+        assert_eq!(
+            Asked::parse(&["logs", "2025..2026", "to", "pages"]),
+            Some(Asked::new(
+                logs,
+                old.clone(),
+                Destination::Medium(Medium::Pages)
+            )),
+            "to"
+        );
+        assert_eq!(
+            Asked::parse(&["logs", "2025..2026", "into", "pages"]),
+            Some(Asked::new(
+                "logs".parse().unwrap(),
+                old,
+                Destination::Namespace("pages".parse().unwrap())
+            )),
+            "into a namespace that happens to be called so"
+        );
+        assert_eq!(
+            Asked::parse(&["logs", "a..", "to", "disk"]),
+            None,
+            "no such medium"
+        );
+        assert_eq!(
+            Asked::parse(&["logs", "a..", "onto", "pages"]),
+            None,
+            "to or into"
+        );
+        assert_eq!(Asked::parse(&["logs", "a..", "to"]), None, "where");
+    }
+
+    #[test]
+    fn region_commands_parse() {
+        assert_eq!(
+            Region::parse(&["operator"]),
+            Some(Region::Operator(None)),
+            "self"
+        );
+        assert_eq!(Region::parse(&["operator", "nonsense"]), None, "a key");
+        assert_eq!(Region::parse(&["moves"]), Some(Region::Moves), "moves");
+        assert_eq!(Region::parse(&["moves", "all"]), None, "nothing after");
+        assert!(
+            matches!(
+                Region::parse(&["move", "logs", "a..", "to", "pages"]),
+                Some(Region::Move(_))
+            ),
+            "move"
         );
     }
 }

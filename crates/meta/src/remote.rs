@@ -14,9 +14,11 @@
 //!        | 4 create bytes(name) membership u64 nodes
 //!        | 5 charter bytes(name) namespace u32 shard u64 nodes
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
+//!        | 8 operate handover | 9 order order | 10 moves
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
+//!        | 9 operating operating | 10 ordered ordered | 11 moves moves
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
@@ -24,11 +26,16 @@
 //! keeping  = 1 kept bytes(namespace) durability | 2 unkept bytes(namespace)
 //!          | 3 unknown bytes(name)
 //! durability = 0 sync | 1 interval millis u64
+//! operating  = 1 handed | 2 forged | 3 stale serial u64
+//! ordered    = 1 recorded serial u64 | 2 forged | 3 stale next u64
+//!            | 4 unoperated | 5 unknown bytes(name)
+//!            | 6 unmovable bytes(namespace) | 7 unfit bytes(namespace)
 //! ```
 //!
-//! `placement`, `registry`, `shard` and `namespace` are as
-//! [`Placement::encode`], [`Registry::encode`], [`Shard::encode`] and
-//! [`Namespace::encode`] write them.
+//! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`
+//! and `moves` are as [`Placement::encode`], [`Registry::encode`],
+//! [`Shard::encode`], [`Namespace::encode`], [`Handover::encode`],
+//! [`Order::encode`] and [`Moves::encode`] write them.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -44,7 +51,9 @@ use crate::client::{
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
 use crate::mix::Mix;
+use crate::moving::{Moves, Order, Ordered, moves, operate, order};
 use crate::namespace::{Namespace, NamespaceName};
+use crate::operator::{Handover, Operating};
 use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
 
@@ -55,6 +64,9 @@ const CREATE: u8 = 4;
 const CHARTER: u8 = 5;
 const MIX: u8 = 6;
 const KEEP: u8 = 7;
+const OPERATE: u8 = 8;
+const ORDER: u8 = 9;
+const MOVES: u8 = 10;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -64,6 +76,9 @@ const FAILED: u8 = 5;
 const CREATED: u8 = 6;
 const MIXING: u8 = 7;
 const KEEPING: u8 = 8;
+const OPERATING: u8 = 9;
+const ORDERED: u8 = 10;
+const MOVED: u8 = 11;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -104,6 +119,12 @@ pub enum Call {
     Mix(NamespaceName, NamespaceName),
     /// [`keep`] the namespace so called as durably as this.
     Keep(NamespaceName, Durability),
+    /// Hand the region to the operator the handover names: [`operate`].
+    Operate(Handover),
+    /// Record a move the operator signed: [`order`].
+    Order(Order),
+    /// Read the operator and every move: [`moves`].
+    Moves,
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -246,6 +267,12 @@ pub enum Answer {
     Mixing(Mixing),
     /// What [`Call::Keep`] did.
     Keeping(Keeping),
+    /// What [`Call::Operate`] did.
+    Operating(Operating),
+    /// What [`Call::Order`] did.
+    Ordered(Ordered),
+    /// The moves [`Call::Moves`] read.
+    Moves(Moves),
 }
 
 impl Call {
@@ -283,6 +310,15 @@ impl Call {
                 put_bytes(&mut out, name.as_str().as_bytes())?;
                 durability.encode(&mut out);
             }
+            Self::Operate(handover) => {
+                out.push(OPERATE);
+                handover.encode(&mut out)?;
+            }
+            Self::Order(order) => {
+                out.push(ORDER);
+                order.encode(&mut out)?;
+            }
+            Self::Moves => out.push(MOVES),
         }
         Ok(out)
     }
@@ -308,6 +344,9 @@ impl Call {
                 NamespaceName::from_bytes(reader.bytes()?)?,
                 Durability::decode(&mut reader)?,
             ),
+            OPERATE => Self::Operate(Handover::decode(&mut reader)?),
+            ORDER => Self::Order(Order::decode(&mut reader)?),
+            MOVES => Self::Moves,
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -384,6 +423,18 @@ impl Answer {
                 out.extend_from_slice(&[KEEPING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
+            Self::Operating(operating) => {
+                out.push(OPERATING);
+                operating.encode(&mut out);
+            }
+            Self::Ordered(ordered) => {
+                out.push(ORDERED);
+                ordered.encode(&mut out)?;
+            }
+            Self::Moves(moves) => {
+                out.push(MOVED);
+                moves.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -432,6 +483,9 @@ impl Answer {
                 UNKNOWN => Keeping::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            OPERATING => Self::Operating(Operating::decode(&mut reader)?),
+            ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
+            MOVED => Self::Moves(Moves::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -465,6 +519,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         .map(Answer::Created),
         Call::Mix(one, other) => mix(meta, one, other).await.map(Answer::Mixing),
         Call::Keep(name, durability) => keep(meta, name, *durability).await.map(Answer::Keeping),
+        Call::Operate(handover) => operate(meta, handover).await.map(Answer::Operating),
+        Call::Order(given) => order(meta, given).await.map(Answer::Ordered),
+        Call::Moves => moves(meta).await.map(Answer::Moves),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -586,6 +643,45 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(keeping)
     }
 
+    /// [`operate`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`operate`], and as [`Meta::call`].
+    pub async fn operate(&self, handover: Handover) -> Result<Operating> {
+        let answer = self.call(Call::Operate(handover)).await?;
+        let Answer::Operating(operating) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(operating)
+    }
+
+    /// [`order`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`order`], and as [`Meta::call`].
+    pub async fn order(&self, given: Order) -> Result<Ordered> {
+        let answer = self.call(Call::Order(given)).await?;
+        let Answer::Ordered(ordered) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(ordered)
+    }
+
+    /// [`moves`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`moves`], and as [`Meta::call`].
+    pub async fn moves(&self) -> Result<Moves> {
+        let answer = self.call(Call::Moves).await?;
+        let Answer::Moves(moves) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(moves)
+    }
+
     /// Runs `call`, which makes a namespace, and returns what it made.
     async fn created(&self, call: Call) -> Result<Created> {
         let answer = self.call(call).await?;
@@ -658,7 +754,10 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Registry(_)
         | Answer::Created(_)
         | Answer::Mixing(_)
-        | Answer::Keeping(_) => MetaError::Mismatch,
+        | Answer::Keeping(_)
+        | Answer::Operating(_)
+        | Answer::Ordered(_)
+        | Answer::Moves(_) => MetaError::Mismatch,
     }
 }
 
@@ -675,10 +774,15 @@ mod tests {
     use oleaph_shard::NamespaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
+    use oleaph_storage::Span;
+
     use crate::client::{Created, Keeping, Mixing};
     use crate::durability::tests::durabilities;
     use crate::mix::tests::mixes;
+    use crate::moving::{Destination, Medium, Move, Moves, Order, Ordered, Unordered};
     use crate::namespace::tests::{names, namespaces};
+    use crate::operator::tests::{operator, signer};
+    use crate::operator::{Handover, Operating, Unhanded};
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
     use crate::registry::Registry;
@@ -748,6 +852,11 @@ mod tests {
             charters().prop_map(Call::Charter),
             (names(), names()).prop_map(|(one, other)| Call::Mix(one, other)),
             (names(), durabilities()).prop_map(|(name, durability)| Call::Keep(name, durability)),
+            (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
+                Call::Operate(Handover::sign(operator(seed, serial), &signer(seed)))
+            }),
+            orders().prop_map(Call::Order),
+            Just(Call::Moves),
         ]
     }
 
@@ -772,7 +881,28 @@ mod tests {
             }),
             namespaces().prop_map(|namespace| Answer::Keeping(Keeping::Unkept(namespace))),
             names().prop_map(|name| Answer::Keeping(Keeping::Unknown(name))),
+            Just(Answer::Operating(Operating::Handed)),
+            Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
+            any::<u64>()
+                .prop_map(|serial| Answer::Operating(Operating::Unhanded(Unhanded::Stale(serial)))),
+            any::<u64>().prop_map(|serial| Answer::Ordered(Ordered::Recorded(serial))),
+            Just(Answer::Ordered(Ordered::Unordered(Unordered::Forged))),
+            Just(Answer::Ordered(Ordered::Unordered(Unordered::Unoperated))),
+            any::<u64>()
+                .prop_map(|next| Answer::Ordered(Ordered::Unordered(Unordered::Stale(next)))),
+            names().prop_map(|name| Answer::Ordered(Ordered::Unknown(name))),
+            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unmovable(namespace))),
+            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unfit(namespace))),
+            Just(Answer::Moves(Moves::default())),
         ]
+    }
+
+    /// Orders of a move to pages, signed by a key of their own.
+    fn orders() -> impl Strategy<Value = Order> {
+        (any::<u8>(), any::<u64>(), names()).prop_map(|(seed, serial, name)| {
+            let given = Move::new(serial, name, Span::FULL, Destination::Medium(Medium::Pages));
+            Order::sign(given, &signer(seed))
+        })
     }
 
     /// Runs [`follow`] from `leader` against nodes that answer as
@@ -829,13 +959,23 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[9]), Err(DecodeError::Tag(9)), "call");
+        assert_eq!(Call::decode(&[11]), Err(DecodeError::Tag(11)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 2]),
             Err(DecodeError::Tag(2)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[9]), Err(DecodeError::Tag(9)), "answer");
+        assert_eq!(Answer::decode(&[12]), Err(DecodeError::Tag(12)), "answer");
+        assert_eq!(
+            Answer::decode(&[9, 9]),
+            Err(DecodeError::Tag(9)),
+            "operating"
+        );
+        assert_eq!(
+            Answer::decode(&[10, 9]),
+            Err(DecodeError::Tag(9)),
+            "ordered"
+        );
         assert_eq!(
             Answer::decode(&[2, 9]),
             Err(DecodeError::Tag(9)),

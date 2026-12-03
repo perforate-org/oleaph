@@ -109,6 +109,18 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
     key(dir, KeyPurpose::Caller).map(|key| Principal::of(&key))
 }
 
+/// Tells the console the node is ready, and where it serves its
+/// metrics, if it does.
+async fn announce(out: &mut tokio::io::Stdout, scrapes: &metrics::Endpoint) -> io::Result<()> {
+    out.write_all(b"ready; type a command, or anything else for help\n")
+        .await?;
+    if let Some(addr) = scrapes.local_addr()? {
+        out.write_all(format!("metrics at http://{addr}/metrics\n").as_bytes())
+            .await?;
+    }
+    Ok(())
+}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -117,6 +129,7 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 /// When the node cannot start, or the console fails.
 pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let (secret, _) = secret::load_or_create(settings.dir())?;
+    let caller = secret.signing_key(KeyPurpose::Caller);
     let Opened {
         store,
         quic,
@@ -128,12 +141,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
-    out.write_all(b"ready; type a command, or anything else for help\n")
-        .await?;
-    if let Some(addr) = scrapes.local_addr()? {
-        out.write_all(format!("metrics at http://{addr}/metrics\n").as_bytes())
-            .await?;
-    }
+    announce(&mut out, &scrapes).await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
     let mut sweeps = tokio::time::interval(sweep::EVERY);
@@ -216,7 +224,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         let Some(line) = line else {
             break;
         };
-        match execute(&store, &replicas.all(), &quic, &line).await {
+        match execute(&store, &replicas.all(), &quic, &caller, &line).await {
             Reply::Show(text) => {
                 out.write_all(text.as_bytes()).await?;
                 out.write_all(b"\n").await?;

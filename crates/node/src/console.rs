@@ -22,6 +22,12 @@
 //! durability <name> interval <ms>
 //!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
 //!                          a power loss of a quorum within it loses them
+//! operator [<key>]         hand the region to <key>, or claim it for this node's caller key
+//! move <name> <start>..[<end>] to memory|pages
+//!                          keep a cft namespace's span of keys in that medium; the operator's node signs it
+//! move <name> <start>..[<end>] into <name>
+//!                          move a cft namespace's span of keys into a bft namespace
+//! moves                    the region's operator, and every move with how far it got
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
 //! add <id> <addr> <key>    add a learner to every shard
@@ -44,7 +50,7 @@
 //! quit
 //! ```
 //!
-//! See [`crate::proposal`] for how a BFT shard's committee
+//! See [`crate::namespace`] for how the operator moves keys, [`crate::proposal`] for how a BFT shard's committee
 //! changes, [`crate::amendment`] for how its terms do, and
 //! [`crate::registration`] for how the global registry learns of both.
 //!
@@ -60,6 +66,7 @@ use std::sync::Arc;
 use oleaph_bft::{Committee, Settled, Track};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
+use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
@@ -72,7 +79,7 @@ use crate::amendment::{AmendmentFile, peer_lines};
 use crate::args::{addr, key, node_id};
 use crate::charter::Charter;
 use crate::chores::{follow, report};
-use crate::namespace;
+use crate::namespace::{self, Region};
 use crate::proposal::Proposal;
 use crate::registration::Registration;
 
@@ -131,6 +138,9 @@ pub enum Command {
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
     Durability(NamespaceName, Durability),
+    /// Hands the region over, moves a span of its keys, or shows its
+    /// moves, signed by this node's caller as the region's operator.
+    Region(Region),
     /// Shows where each replica stands.
     Status,
     /// Shows the membership.
@@ -204,6 +214,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | durability <name> sync|interval <ms> \
+                    | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name> | moves \
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
@@ -233,6 +244,7 @@ impl Command {
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
             }
+            ["operator" | "move" | "moves", ..] => Self::Region(Region::parse(&words)?),
             ["status"] => Self::Status,
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
@@ -265,7 +277,13 @@ impl Command {
 
 /// Runs one line against `store` and `committees`, asking other nodes
 /// through `ask`.
-pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &str) -> Reply {
+pub async fn execute(
+    store: &Store,
+    committees: &Committees,
+    ask: &Quic,
+    caller: &SigningKey,
+    line: &str,
+) -> Reply {
     let Some(command) = Command::parse(line) else {
         return Reply::Show(HELP.to_owned());
     };
@@ -293,6 +311,10 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
         Command::Namespaces => namespaces(store, ask).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
+        Command::Region(region) => match meta(store) {
+            Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller)).await,
+            None => no_meta(),
+        },
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => {
@@ -319,29 +341,21 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
             }
             everywhere(outcomes)
         }
-        Command::Committees => committees
-            .iter()
-            .map(|(shard, replica)| {
-                format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Command::Committees => each_committee(committees, |shard, replica| {
+            format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
+        }),
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,
         Command::Replace(shard) => replace(store, committees, ask, shard).await,
         Command::Divide(shard) => divide(store, committees, ask, shard).await,
         Command::Endorse(file) => endorse(committees, &file),
         Command::Change(file) => change(committees, &file).await,
-        Command::Terms => committees
-            .iter()
-            .map(|(shard, replica)| format!("{shard} terms {}", replica.terms()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Command::Vouchers => committees
-            .iter()
-            .map(|(shard, replica)| peer_lines(*shard, &replica.vouchers()))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        Command::Terms => each_committee(committees, |shard, replica| {
+            format!("{shard} terms {}", replica.terms())
+        }),
+        Command::Vouchers => each_committee(committees, |shard, replica| {
+            peer_lines(shard, &replica.vouchers())
+        }),
         Command::Consent(file) => consent(committees, &file),
         Command::Amend(file) => amend(committees, &file).await,
         Command::List(shard) => list(store, committees, ask, shard).await,
@@ -744,6 +758,18 @@ fn held_in(store: &Store, namespace: NamespaceId, key: &str) -> Option<Arc<Repli
     })
 }
 
+/// What `show` makes of each BFT shard this node holds, one a line.
+fn each_committee(
+    committees: &Committees,
+    show: impl Fn(ShardId, &BftReplica) -> String,
+) -> String {
+    committees
+        .iter()
+        .map(|(shard, replica)| show(*shard, replica))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// This node's replica of the meta shard.
 fn meta(store: &Store) -> Option<Arc<Replica>> {
     store.inbox().replica(ShardId::META)
@@ -939,7 +965,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
     use oleaph_shard::NamespaceId;
 
-    use super::{Command, Key, members, replacing};
+    use super::{Command, Key, Region, members, replacing};
 
     /// `key` of the default namespace.
     fn default(key: &str) -> Key {
@@ -1083,6 +1109,7 @@ mod tests {
                 Some(Command::List(oleaph_shard::ShardId::new(40))),
             ),
             ("list x", None),
+            ("moves", Some(Command::Region(Region::Moves))),
             ("quit", Some(Command::Quit)),
             ("backup b", Some(Command::Backup("b".into()))),
             ("backup", None),
