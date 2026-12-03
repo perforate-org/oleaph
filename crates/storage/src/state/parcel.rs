@@ -472,7 +472,10 @@ mod proofs {
     #[kani::unwind(4)]
     fn parcels_decode_totally_and_roundtrip() {
         let buf: [u8; 17] = kani::any();
-        kani::assume(buf[1..8].iter().all(|byte| *byte == 0));
+        let count = [
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+        ];
+        kani::assume(u64::from_le_bytes(count) <= u64::from(u8::MAX));
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
         if let Ok(decoded) = Parcel::decode(&mut reader) {
