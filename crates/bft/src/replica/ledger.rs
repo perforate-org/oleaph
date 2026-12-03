@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
-use oleaph_storage::{Command, KvState, NamespaceId, Noted, Outcome, TxnId, Version};
+use oleaph_storage::{Command, KvState, NamespaceId, Noted, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
@@ -733,12 +733,12 @@ impl Ledger {
         };
         let taken = match self.commands {
             Commands::KeyValue => {
-                let shard = (self.state.shard().span(), self.state.kv(), &self.terms);
+                let shard = (self.state.shard(), self.state.kv(), &self.terms);
                 self.imports.take(sender, step, shard, self.receipts.now())
             }
             Commands::Ruled(_) => Err(Unimported::Ruled),
         };
-        let (import, batch) = match taken {
+        let (import, command, then) = match taken {
             Ok(Taken::Kept(import)) => {
                 self.tree.import(&self.imports, import);
                 self.keep(id, expiry, Receipt::Imported);
@@ -748,21 +748,21 @@ impl Ledger {
                 self.keep(id, expiry, Receipt::Imported);
                 return Settled::Asked(at);
             }
-            Ok(Taken::Seal(import, batch)) => (import, batch),
+            Ok(Taken::Write(import, command, then)) => (import, command, then),
             Err(unimported) => {
                 self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
                 return Settled::Unimported(unimported);
             }
         };
-        let Some(applied) = self.write(Command::Kv(batch)) else {
+        let Some(applied) = self.write(*command) else {
             return Settled::Exhausted;
         };
-        // A write a prepared transaction's locks stopped leaves the import
-        // open, to seal again once the transaction is decided.
-        if matches!(applied, Applied::Data(Outcome::Committed(_))) {
-            let _closed = self.imports.close(sender, import);
-            self.tree.import(&self.imports, import);
-        }
+        let outcome = match &applied {
+            Applied::Data(outcome) => Some(outcome),
+            Applied::Split(_) | Applied::Misrouted(_) | Applied::Locked | _ => None,
+        };
+        self.imports.wrote(sender, import, then, outcome);
+        self.tree.import(&self.imports, import);
         self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)
     }

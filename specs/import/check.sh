@@ -13,23 +13,29 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a sealed import of each landing, one a lock
-  # stops, one its deadline drops, a split that waits for one, and an
-  # opening a feed lets in.
+  # stops, one its deadline drops, a split that waits for one, an opening
+  # a feed lets in, and ready imports, settled either way.
   step "scenarios of s2k3"
   quint test "${backend[@]}" --main s2k3 "$spec"
 
   mutants=(
     "another's step|s/imports.keys\(\).contains\(id\) and imports.get\(id\).owner == s/imports.keys().contains(id)/"
-    "a seal before every parcel|s/if \(p.staged.size\(\) \+ held.size\(\) < p.manifest.length\(\)\) refuse\(\"missing\"\)\n      else //"
-    "parcels out of order|s/else if \(not\(ascending\(p.manifest\)\)\) refuse\(\"unordered\"\)\n      //"
+    "a seal before every parcel|s/if \(p.staged.size\(\) \+ held.size\(\) < p.manifest.length\(\)\) \"missing\"\n      else //"
+    "parcels out of order|s/else if \(not\(ascending\(p.manifest\)\)\) \"unordered\"\n      //"
     "a fresh import over keys|s/p.landing == \"fresh\" and before != Set\(\)/false/"
     "a replace that keeps the rest|s/if \(p.landing == \"fresh\"\) Set\(\) else before.exclude\(written\)/Set()/"
     "a patch that takes a parcel it does not hold|s/q.forall\(k => kv.keys\(\).contains\(k\) and kv.get\(k\) == s\)/true/"
     "a stray key|s/else if \(not\(p.manifest\[place\].forall\(k => within\(k, p.lo, p.hi\)\)\)\) refuse\(\"stray\"\)\n      //"
     "past the bound|s/ > Most\) refuse/ > Most + 1) refuse/"
-    "a seal through a lock|s/staged.union\(removed\).exists\(k => locked.contains\(k\)\)/false/"
+    "a seal through a lock|s/else if \(l.touched.exists\(k => held\(k\)\)\) all/else if (false) all/"
     "an opening past its deadline|s/ or deadline <= clock\)/)/"
-    "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now\)/filter(id => true)/"
+    "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now or imports.get\(id\).joined\)/filter(id => true)/"
+    "a ready import its deadline drops|s/deadline >= now or imports.get\(id\).joined\)/deadline >= now)/"
+    "a write through a ready span|s/locked.contains\(k\) or joined.exists/locked.contains(k) or false and joined.exists/"
+    "a seal of a ready import|s/(action seal\(s: str, id: int\): bool =\n.*\n)    else if \(imports.get\(id\).joined\) refuse\(\"joined\"\)\n/\$1/"
+    "a ready over what another ready writes|s/or joined.exists\(j => imports.get\(j\).touched.exists\(k => span.contains\(k\)\)\)/or false/"
+    "a ready past a lock in its span|s/or span.exists\(k => locked.contains\(k\)\)/or false/"
+    "an abort that writes|s/kv' = if \(commit\)\n/kv' = if (true)\n/"
     "an unfed opening|s/else if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    //"
     "a feed of part of the span|s/feeds.get\(s\).lo <= lo and hi <= feeds.get\(s\).hi/feeds.get(s).lo <= lo/"
     "an unfed ask|s/if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    else if \(not\(lo <= at/if (not(lo <= at/"
