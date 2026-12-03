@@ -17,7 +17,7 @@ use crate::client::{Client, Reach, Time};
 use crate::proved;
 use crate::remote::{Call, Reply, Status, bounds};
 use crate::resolve::gather;
-use crate::shards::Shards as _;
+use crate::shards::Shards;
 use crate::signed::{Signer, moment};
 
 /// How long after it opens an import is dropped, if it was not sealed:
@@ -310,11 +310,7 @@ impl<'a, R: Reach, T: Time> Importer<'a, R, T> {
 
 /// The proofs, as `client` gathers them, of where transaction `txn`
 /// stands on each of `shards`: the grounds a decision on it needs.
-pub(super) async fn grounds<R: Reach, T: Time>(
-    client: &Client<R, T>,
-    shards: &[ShardId],
-    txn: TxnId,
-) -> Grounds {
+pub(super) async fn grounds(client: &impl Shards, shards: &[ShardId], txn: TxnId) -> Grounds {
     let proofs = gather(client, shards, txn).await;
     let certified = proofs.iter().filter_map(|bytes| proved::decode(bytes));
     Grounds::new(certified.collect()).unwrap_or_default()
@@ -444,8 +440,72 @@ mod tests {
         Abort, Deadline, Decision, Outcome, Outline, PartDigest, Primary, TxnId, Version,
     };
 
-    use super::{Took, Uncarried, took};
-    use crate::remote::{Reply, Status};
+    use futures_util::FutureExt as _;
+    use oleaph_bft::{Claim, Grounds};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{Shard, ShardId};
+    use oleaph_storage::{End, Span};
+
+    use super::{Took, Uncarried, grounds, took};
+    use crate::proved::fixture::{ATTESTED, certified, encoded, ledger};
+    use crate::remote::{Call, Reply, Status};
+    use crate::shards::Shards;
+
+    /// Shards whose members prove what shard 1 holds, and of which shard
+    /// 2 answers garbled proofs.
+    struct Proving;
+
+    impl Shards for Proving {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            Some(Assurance::Bft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
+            match (shard.get(), call) {
+                (1, Call::Txn(_)) => {
+                    let span = Span::new("a", End::Before(b"a\0".to_vec())).unwrap();
+                    let kept = ledger(Shard::first());
+                    let proof = certified(&kept, &Claim::Keys(span), ATTESTED);
+                    Some(Reply::Certified(encoded(&proof)))
+                }
+                (2, Call::Txn(_)) => Some(Reply::Certified(vec![7])),
+                _ => None,
+            }
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::new(1)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(1)
+        }
+    }
+
+    #[test]
+    fn the_grounds_are_the_proofs_the_shards_give() {
+        let txn = TxnId::new(3);
+        let none = grounds(&Proving, &[ShardId::new(2)], txn).now_or_never();
+        assert_eq!(
+            none,
+            Some(Grounds::default()),
+            "a garbled proof grounds nothing"
+        );
+        let some = grounds(&Proving, &[ShardId::new(1), ShardId::new(2)], txn).now_or_never();
+        assert_ne!(
+            some,
+            Some(Grounds::default()),
+            "a proof grounds the decision"
+        );
+    }
 
     fn joining() -> Joining {
         Joining::new(
