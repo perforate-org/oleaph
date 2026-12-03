@@ -7,7 +7,9 @@
 /// it comes from that read all of it and deletes every key it read,
 /// imports what it read, and commits the transaction once the import is
 /// sealed, or aborts it if not. A transaction whose deadline passed is
-/// resolved, aborted, by whoever finds it (`resolve_expired`).
+/// resolved, aborted, by whoever finds it (`resolve_expired`). A span
+/// larger than one import is carried in pieces, one after another, each
+/// a move of its own as modelled here, over the keys of its piece.
 ///
 /// The model is at the level of one move and the two shards' states:
 ///
