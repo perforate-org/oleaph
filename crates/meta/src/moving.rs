@@ -806,9 +806,9 @@ mod tests {
             let mut kv = KvState::default();
             let mut write =
                 WriteBatch::new().put(super::NEXT_MOVE.to_vec(), next.to_le_bytes().to_vec());
-            for (serial, moving) in records {
+            for (serial, given) in records {
                 let key = [super::MOVES, &serial.to_be_bytes()].concat();
-                write = write.put(key, moving.record().unwrap());
+                write = write.put(key, given.record().unwrap());
             }
             let _outcome = kv.apply(Version::new(1), Command::Kv(write));
             kv
