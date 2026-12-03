@@ -1130,6 +1130,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-pages"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "oleaph-codec",
+ "oleaph-wal",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-raft"
 version = "0.0.1"
 dependencies = [

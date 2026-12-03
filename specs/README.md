@@ -148,8 +148,8 @@ outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`
 
 1 つ目の変種は、このモデルのランダムシミュレーションでも数十本で反例が出る。調整役が
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、
-`crates/sim` の決定論的シミュレーションでは、その筋を障害として明示的に入れるまで
-500 シードでも見つからなかった(`crates/sim/tests/isolation.rs` の `Stranded`)。
+`crates/checks/sim` の決定論的シミュレーションでは、その筋を障害として明示的に入れるまで
+500 シードでも見つからなかった(`crates/checks/sim/tests/isolation.rs` の `Stranded`)。
 
 ## `bft/bft.qnt`
 

@@ -1,6 +1,22 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "specs/itf"]
+members = [
+    "crates/bft",
+    "crates/checks/*",
+    "crates/client",
+    "crates/codec",
+    "crates/consensus",
+    "crates/crypto",
+    "crates/disk/*",
+    "crates/meta",
+    "crates/metrics",
+    "crates/net",
+    "crates/node",
+    "crates/raft",
+    "crates/shard",
+    "crates/storage",
+    "specs/itf",
+]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,7 +30,7 @@ categories = ["database-implementations"]
 
 [workspace.dependencies]
 oleaph-crypto = { path = "crates/crypto" }
-oleaph-wal = { path = "crates/wal" }
+oleaph-wal = { path = "crates/disk/wal" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/metrics" }
 oleaph-storage = { path = "crates/storage" }
@@ -24,10 +40,11 @@ oleaph-bft = { path = "crates/bft" }
 oleaph-client = { path = "crates/client" }
 oleaph-raft = { path = "crates/raft" }
 oleaph-meta = { path = "crates/meta" }
-oleaph-history = { path = "crates/history" }
+oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
-oleaph-sim = { path = "crates/sim" }
+oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
+oleaph-pages = { path = "crates/disk/pages" }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"

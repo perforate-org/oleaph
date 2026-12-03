@@ -1,0 +1,42 @@
+//! A page space kept on disk: numbered 4 KiB pages, the newest
+//! checkpoint of them in files that are never written again, and the
+//! pages changed since in memory.
+//!
+//! [`Pages`] is the space. A write copies its page into memory, where
+//! writes stay until a checkpoint: [`Pages::freeze`] sets the changed
+//! pages aside, [`Freezing::write`] writes them to an overlay file on any
+//! thread while writes go on, and [`Pages::install`] makes the overlay
+//! the newest checkpoint. Overlays pile up over the base file until
+//! [`Pages::merging`] folds them into a new base, again on any thread.
+//! A read looks at memory first, then the overlays, newest first, then
+//! the base; a page never written reads as zeros.
+//!
+//! A crash loses what was not installed: the space opens at its newest
+//! checkpoint. Each checkpoint carries a few bytes of its owner's,
+//! [`Checkpoint::meta`], written with it in the same step, such as where
+//! a tree over the pages starts and up to where it applied a log.
+//!
+//! ```
+//! use oleaph_pages::{PageId, Pages};
+//!
+//! let dir = tempfile::tempdir()?;
+//! let mut pages = Pages::open(dir.path())?;
+//! pages.write(PageId::new(3))?[0] = 7;
+//! let written = pages.freeze(b"applied 1".to_vec()).expect("none frozen").write()?;
+//! pages.install(written)?;
+//! drop(pages);
+//!
+//! let pages = Pages::open(dir.path())?;
+//! assert_eq!(pages.read(PageId::new(3))?[0], 7);
+//! assert_eq!(pages.checkpoint().meta(), b"applied 1");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod error;
+mod layer;
+mod page;
+mod space;
+
+pub use error::PagesError;
+pub use page::{PAGE, PageId};
+pub use space::{Checkpoint, Freezing, Merged, Merging, Pages, Written};
