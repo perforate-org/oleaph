@@ -47,7 +47,9 @@ use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds};
 pub use self::grounds::{Grounds, Ungrounded};
-pub use self::imports::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
+pub use self::imports::{
+    Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
+};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
