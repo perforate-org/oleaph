@@ -1,5 +1,6 @@
 //! When a shard grows too large: the footprint above which it splits.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
@@ -54,7 +55,7 @@ impl Ceiling {
     #[must_use]
     pub fn split_point(self, kv: &KvState) -> Option<Vec<u8>> {
         let above = kv.footprint() > Footprint::new(self.0.get());
-        above.then(|| kv.middle().map(<[u8]>::to_vec)).flatten()
+        above.then(|| kv.middle().map(Cow::into_owned)).flatten()
     }
 }
 

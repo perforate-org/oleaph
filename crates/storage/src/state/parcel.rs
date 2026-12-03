@@ -222,10 +222,11 @@ impl Export {
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
         for (key, value) in view.range(start, end) {
-            let entry = Footprint::of_entry(key, value);
+            let entry = Footprint::of_entry(&key, &value);
             held = held.saturating_add(entry);
-            entries.push((key.to_vec(), value.to_vec()));
-            if self.cut.ends_after(key, entry, held.bytes()) {
+            let ends = self.cut.ends_after(&key, entry, held.bytes());
+            entries.push((key.into_owned(), value.into_owned()));
+            if ends {
                 break;
             }
         }

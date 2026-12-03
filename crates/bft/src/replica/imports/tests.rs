@@ -145,9 +145,16 @@ fn an_import_lands_whole_at_one_version() {
         "one version"
     );
     for (key, value) in PAIRS {
-        assert_eq!(ledger.kv().get(key.as_bytes()), Some(value.as_bytes()));
+        assert_eq!(
+            ledger.kv().get(key.as_bytes()).as_deref(),
+            Some(value.as_bytes())
+        );
     }
-    assert_eq!(ledger.kv().get(b"x"), Some(b"kept".as_slice()), "outside");
+    assert_eq!(
+        ledger.kv().get(b"x").as_deref(),
+        Some(b"kept".as_slice()),
+        "outside"
+    );
     assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
     assert_eq!(
         steps(&mut ledger, 3, 0, &[ImportStep::Seal(id)]),
@@ -209,10 +216,22 @@ fn a_replacing_import_removes_what_it_does_not_hold() {
         ),
         "{settled:?}"
     );
-    assert_eq!(ledger.kv().get(b"a"), Some(b"1".as_slice()), "replaced");
-    assert_eq!(ledger.kv().get(b"b"), Some(b"2".as_slice()), "added");
+    assert_eq!(
+        ledger.kv().get(b"a").as_deref(),
+        Some(b"1".as_slice()),
+        "replaced"
+    );
+    assert_eq!(
+        ledger.kv().get(b"b").as_deref(),
+        Some(b"2".as_slice()),
+        "added"
+    );
     assert_eq!(ledger.kv().get(b"c"), None, "removed");
-    assert_eq!(ledger.kv().get(b"x"), Some(b"kept".as_slice()), "outside");
+    assert_eq!(
+        ledger.kv().get(b"x").as_deref(),
+        Some(b"kept".as_slice()),
+        "outside"
+    );
     assert_eq!(ledger.attested(), ledger.afresh());
 }
 
@@ -586,9 +605,13 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
         ),
         "{settled:?}"
     );
-    assert_eq!(ledger.kv().get(b"a"), Some(b"1".as_slice()), "landed");
+    assert_eq!(
+        ledger.kv().get(b"a").as_deref(),
+        Some(b"1".as_slice()),
+        "landed"
+    );
     assert_eq!(ledger.kv().get(b"c"), None, "replaced");
-    assert_eq!(ledger.kv().get(b"x"), Some(b"kept".as_slice()));
+    assert_eq!(ledger.kv().get(b"x").as_deref(), Some(b"kept".as_slice()));
     assert_eq!(
         steps(&mut ledger, 8, DEADLINE.get() + 1, &[commit]),
         [Settled::Unimported(Unimported::Unknown)],
@@ -632,7 +655,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
     );
     assert_eq!(ledger.kv().get(b"a"), None, "nothing landed");
     assert_eq!(
-        ledger.kv().get(b"c"),
+        ledger.kv().get(b"c").as_deref(),
         Some(b"old".as_slice()),
         "nothing left"
     );
@@ -664,7 +687,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
     );
     assert_eq!(ledger.kv().decided(TxnId::new(5)), Some(Decided::Aborted));
     assert_eq!(ledger.kv().get(b"a"), None, "nothing landed");
-    assert_eq!(ledger.kv().get(b"c"), Some(b"old".as_slice()));
+    assert_eq!(ledger.kv().get(b"c").as_deref(), Some(b"old".as_slice()));
     assert_eq!(ledger.attested(), ledger.afresh(), "closed in the tree");
 }
 
@@ -690,7 +713,11 @@ fn a_ready_import_decided_elsewhere_waits_for_it_past_the_deadline() {
         ),
         "as the primary decided: {settled:?}"
     );
-    assert_eq!(ledger.kv().get(b"a"), Some(b"1".as_slice()), "landed");
+    assert_eq!(
+        ledger.kv().get(b"a").as_deref(),
+        Some(b"1".as_slice()),
+        "landed"
+    );
 }
 
 /// A command of `command` for `shard`, which the key seeded `signer`
@@ -882,7 +909,7 @@ fn staged_parcels_survive_a_checkpoint() {
         ),
         "{settled:?}"
     );
-    assert_eq!(fresh.kv().get(b"d"), Some(b"4".as_slice()));
+    assert_eq!(fresh.kv().get(b"d").as_deref(), Some(b"4".as_slice()));
 }
 
 #[test]
@@ -1029,15 +1056,23 @@ fn a_patch_stages_only_the_parcels_the_shard_does_not_hold() {
         )))),
         "staged, it seals"
     );
-    assert_eq!(ledger.kv().get(b"a"), Some(one.as_slice()), "held");
-    assert_eq!(ledger.kv().get(b"b"), Some(changed.as_slice()), "staged");
-    assert_eq!(ledger.kv().get(b"c"), None, "no longer listed");
-    assert_eq!(ledger.kv().get(b"z"), Some(b"outside".as_slice()));
     assert_eq!(
-        ledger
-            .kv()
-            .versions(b"a")
-            .map(oleaph_storage::Versions::newest),
+        ledger.kv().get(b"a").as_deref(),
+        Some(one.as_slice()),
+        "held"
+    );
+    assert_eq!(
+        ledger.kv().get(b"b").as_deref(),
+        Some(changed.as_slice()),
+        "staged"
+    );
+    assert_eq!(ledger.kv().get(b"c"), None, "no longer listed");
+    assert_eq!(
+        ledger.kv().get(b"z").as_deref(),
+        Some(b"outside".as_slice())
+    );
+    assert_eq!(
+        ledger.kv().versions(b"a").map(|versions| versions.newest()),
         Some(Version::new(2)),
         "what it held is not written again"
     );

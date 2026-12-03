@@ -816,7 +816,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         },
         Call::Get { at, key } => {
             let read = replica
-                .read(|kv| Ok::<_, Unreadable>(kv.view(at)?.get(&key).map(<[u8]>::to_vec)))
+                .read(|kv| {
+                    Ok::<_, Unreadable>(kv.view(at)?.get(&key).as_deref().map(<[u8]>::to_vec))
+                })
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
         }

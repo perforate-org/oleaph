@@ -61,6 +61,10 @@ pub enum Noted<'key> {
 ///
 /// Reads look at one version through a [`View`]: [`KvState::latest`] for
 /// the newest, [`KvState::view`] for an older one.
+///
+/// Reads hand back keys, values and versions as [`Cow`]s: this state
+/// lends them from memory, and a state kept on disk hands back what it
+/// read, so that callers read either alike.
 #[derive(Debug, Clone)]
 pub struct KvState {
     keys: Histories,
@@ -443,21 +447,21 @@ impl KvState {
     }
 
     /// Every key with the versions of it still readable, in key order.
-    pub fn all_versions(&self) -> impl Iterator<Item = (&[u8], &Versions)> {
+    pub fn all_versions(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, Versions>)> {
         self.keys
             .iter()
-            .map(|(key, versions)| (key.as_slice(), versions))
+            .map(|(key, versions)| (Cow::Borrowed(key.as_slice()), Cow::Borrowed(versions)))
     }
 
     /// The versions of `key` still readable, if it has any.
     #[must_use]
-    pub fn versions(&self, key: &[u8]) -> Option<&Versions> {
-        self.keys.get(key)
+    pub fn versions(&self, key: &[u8]) -> Option<Cow<'_, Versions>> {
+        self.keys.get(key).map(Cow::Borrowed)
     }
 
     /// The newest value of `key`; see [`View::get`].
     #[must_use]
-    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
+    pub fn get(&self, key: &[u8]) -> Option<Cow<'_, [u8]>> {
         self.latest().get(key)
     }
 
@@ -466,20 +470,20 @@ impl KvState {
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + 'a {
+    ) -> impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)> + 'a {
         self.latest().range(start, end)
     }
 
     /// Every entry at the newest version, in key order.
     #[must_use = "iterators do nothing unless consumed"]
-    pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+    pub fn iter(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, [u8]>)> {
         self.latest().range(Bound::Unbounded, Bound::Unbounded)
     }
 
     /// Every key the state keeps versions of, removed ones included, in
     /// key order.
-    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
-        self.keys.keys().map(Vec::as_slice)
+    pub fn keys(&self) -> impl Iterator<Item = Cow<'_, [u8]>> {
+        self.keys.keys().map(|key| Cow::Borrowed(key.as_slice()))
     }
 
     /// How many keys have a value at the newest version.
@@ -512,7 +516,7 @@ impl KvState {
     /// than half. `None` when the state keeps fewer than two keys, so that
     /// no split leaves both sides with a key. It walks every key twice.
     #[must_use]
-    pub fn middle(&self) -> Option<&[u8]> {
+    pub fn middle(&self) -> Option<Cow<'_, [u8]>> {
         // Half rounded up, so an even cut is taken at once.
         let half = self.footprint().bytes().div_ceil(2);
         let mut keys = self.keys.iter();
@@ -521,12 +525,12 @@ impl KvState {
         let mut last = None;
         for (key, history) in keys {
             if before >= half {
-                return Some(key);
+                return Some(Cow::Borrowed(key));
             }
             last = Some(key.as_slice());
             before = before.saturating_add(Footprint::of(key, history).bytes());
         }
-        last
+        last.map(Cow::Borrowed)
     }
 
     /// The keys between `start` and `end` with their histories. An empty or
@@ -765,8 +769,8 @@ impl<'a> View<'a> {
 
     /// The value of `key` at this version.
     #[must_use]
-    pub fn get(self, key: &[u8]) -> Option<&'a [u8]> {
-        self.state.keys.get(key)?.at(self.at)
+    pub fn get(self, key: &[u8]) -> Option<Cow<'a, [u8]>> {
+        self.state.keys.get(key)?.at(self.at).map(Cow::Borrowed)
     }
 
     /// The entries with keys between `start` and `end` at this version, in
@@ -775,11 +779,13 @@ impl<'a> View<'a> {
         self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (&'a [u8], &'a [u8])> + 'a {
+    ) -> impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)> + 'a {
         let at = self.at;
         self.state
             .histories(start, end)
-            .filter_map(move |(key, history)| Some((key, history.at(at)?)))
+            .filter_map(move |(key, history)| {
+                Some((Cow::Borrowed(key), Cow::Borrowed(history.at(at)?)))
+            })
     }
 }
 

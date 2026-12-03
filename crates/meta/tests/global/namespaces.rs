@@ -76,7 +76,7 @@ fn found(kv: &KvState, name: &str) -> Result<Found, DecodeError> {
     let name = name.parse().map_err(|_| DecodeError::Invalid)?;
     let mut finding = Finding::new(name);
     loop {
-        match finding.clone().read(kv.get(&finding.key()))? {
+        match finding.clone().read(kv.get(&finding.key()).as_deref())? {
             Step::Read(next) => finding = next,
             Step::Found(found) => return Ok(found),
             _ => return Err(DecodeError::Invalid),

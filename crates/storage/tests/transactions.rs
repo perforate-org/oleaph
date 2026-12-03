@@ -144,7 +144,7 @@ fn recovery_replays_the_same_decisions() {
             .view(Version::new(2))
             .unwrap()
             .get(b"k")
-            .map(<[u8]>::to_vec)),
+            .map(std::borrow::Cow::into_owned)),
         Some(b"2".to_vec()),
         "old versions survive recovery"
     );

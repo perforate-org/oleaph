@@ -101,7 +101,11 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
         [(TxnId::new(7), primary("a"), DEADLINE)],
         "pending"
     );
-    assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "held back");
+    assert_eq!(
+        state.get(b"b").as_deref(),
+        Some(b"2".as_slice()),
+        "held back"
+    );
 
     let write_read = Command::Kv(WriteBatch::new().put("a", "9"));
     assert_eq!(
@@ -212,7 +216,7 @@ fn a_commit_applies_the_writes_held_back_once() {
         Outcome::Committed(Version::new(3)),
         "committed"
     );
-    assert_eq!(state.get(b"b"), Some(b"3".as_slice()), "written");
+    assert_eq!(state.get(b"b").as_deref(), Some(b"3".as_slice()), "written");
     assert!(!state.is_locked(), "unlocked");
     assert_eq!(
         state.decided(TxnId::new(7)),
@@ -244,7 +248,11 @@ fn an_abort_drops_the_writes_and_outlasts_a_late_prepare() {
         rolled_back,
         "aborted"
     );
-    assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "not written");
+    assert_eq!(
+        state.get(b"b").as_deref(),
+        Some(b"2".as_slice()),
+        "not written"
+    );
     assert!(!state.is_locked(), "unlocked");
     let late = Command::Prepare(part(&state, 7));
     assert_eq!(state.apply(Version::new(4), late), rolled_back, "late");

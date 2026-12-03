@@ -270,7 +270,7 @@ fn every_replica_takes_writes_and_reads_what_it_decided() {
     cluster.pump(2000);
     assert!(cluster.wire.lock().is_empty(), "quiet");
     for replica in cluster.replicas.values() {
-        let value = cluster.run(replica.read(|kv| kv.get(b"a").map(<[u8]>::to_vec)));
+        let value = cluster.run(replica.read(|kv| kv.get(b"a").as_deref().map(<[u8]>::to_vec)));
         assert_eq!(value.unwrap(), Some(b"1".to_vec()), "{}", replica.node());
         assert!(
             cluster.run(replica.read(KvState::version)).unwrap() >= version,
@@ -315,9 +315,9 @@ fn a_transaction_commits_on_the_decided_state() {
         "its own writes count"
     );
     let committed = cluster.run(txn.commit()).unwrap();
-    let value = cluster.run(replica.read(|kv| kv.get(b"k").map(<[u8]>::to_vec)));
+    let value = cluster.run(replica.read(|kv| kv.get(b"k").as_deref().map(<[u8]>::to_vec)));
     assert_eq!(value.unwrap(), Some(b"w".to_vec()), "committed");
-    let gone = cluster.run(replica.read(|kv| kv.get(b"gone").map(<[u8]>::to_vec)));
+    let gone = cluster.run(replica.read(|kv| kv.get(b"gone").as_deref().map(<[u8]>::to_vec)));
     assert_eq!(gone.unwrap(), None, "deleted");
     assert!(committed.get() > 0, "a version");
     let empty = cluster.run(replica.begin()).unwrap();
@@ -550,7 +550,11 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
         assert_eq!(right.shard(), ShardId::new(8), "{}", replica.node());
         assert_eq!(right.vouchers(), Some(&vouchers()), "as listed");
         let right = Ledger::born(right.clone());
-        assert_eq!(right.kv().get(b"z"), Some(b"2".as_slice()), "its keys");
+        assert_eq!(
+            right.kv().get(b"z").as_deref(),
+            Some(b"2".as_slice()),
+            "its keys"
+        );
     }
     // A node that stopped before it started the new shard's replica
     // learns of it again as its journal replays.
@@ -649,7 +653,7 @@ fn a_replica_restarts_from_its_certified_state() {
     let held = cluster.run(
         cluster
             .replica(4)
-            .read(|kv| kv.get(b"d").map(<[u8]>::to_vec)),
+            .read(|kv| kv.get(b"d").as_deref().map(<[u8]>::to_vec)),
     );
     assert_eq!(held.unwrap(), Some(b"1".to_vec()), "and goes on deciding");
 }
@@ -694,7 +698,7 @@ fn a_replica_far_behind_takes_the_certified_state_from_the_others() {
     let held = cluster.run(
         cluster
             .replica(1)
-            .read(|kv| kv.get(b"e").map(<[u8]>::to_vec)),
+            .read(|kv| kv.get(b"e").as_deref().map(<[u8]>::to_vec)),
     );
     assert_eq!(held.unwrap(), Some(b"1".to_vec()), "and goes on deciding");
     cluster.pump(2000);
@@ -866,8 +870,16 @@ fn a_committee_hands_the_shard_on_to_the_next() {
         let state = cluster
             .run(cluster.replica(node).read(Clone::clone))
             .unwrap();
-        assert_eq!(state.get(b"a"), Some(b"1".as_slice()), "{node} kept");
-        assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "{node} decided");
+        assert_eq!(
+            state.get(b"a").as_deref(),
+            Some(b"1".as_slice()),
+            "{node} kept"
+        );
+        assert_eq!(
+            state.get(b"b").as_deref(),
+            Some(b"2".as_slice()),
+            "{node} decided"
+        );
         let members = cluster.replica(node).members();
         assert!(!members.votes(NodeId::new(4)), "{node} decides without 4");
     }
@@ -928,8 +940,16 @@ fn a_member_that_missed_the_end_of_an_epoch_follows_on() {
         let state = cluster
             .run(cluster.replica(node).read(Clone::clone))
             .unwrap();
-        assert_eq!(state.get(b"a"), Some(b"1".as_slice()), "{node} kept");
-        assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "{node} decided");
+        assert_eq!(
+            state.get(b"a").as_deref(),
+            Some(b"1".as_slice()),
+            "{node} kept"
+        );
+        assert_eq!(
+            state.get(b"b").as_deref(),
+            Some(b"2".as_slice()),
+            "{node} decided"
+        );
     }
 }
 
@@ -991,7 +1011,11 @@ fn a_newcomer_takes_the_newest_state_and_joins() {
     cluster.pump(2000);
     let state = cluster.run(cluster.replica(5).read(Clone::clone)).unwrap();
     for (key, value) in [("a", "1"), ("b", "2"), ("c", "3")] {
-        assert_eq!(state.get(key.as_bytes()), Some(value.as_bytes()), "{key}");
+        assert_eq!(
+            state.get(key.as_bytes()).as_deref(),
+            Some(value.as_bytes()),
+            "{key}"
+        );
     }
 
     // A member left out that missed it all retires, with nothing to take.
@@ -1024,7 +1048,11 @@ fn a_member_that_missed_the_first_checkpoint_of_an_epoch_takes_it() {
     drop(cluster.replicas.insert(late, away));
     cluster.until(|cluster| cluster.replica(3).epoch() == Epoch::new(1));
     let state = cluster.run(cluster.replica(3).read(Clone::clone)).unwrap();
-    assert_eq!(state.get(b"b"), Some(b"2".as_slice()), "the newest state");
+    assert_eq!(
+        state.get(b"b").as_deref(),
+        Some(b"2".as_slice()),
+        "the newest state"
+    );
 }
 
 /// The state node `node`'s replica in `cluster` serves.
@@ -1060,14 +1088,18 @@ fn a_member_that_missed_a_split_takes_the_new_shard_s_first_checkpoint() {
     assert_eq!(first.height(), Height::new(1), "the first block");
     let mine = read(&cluster, 4).unwrap();
     assert_eq!(mine, read(&cluster, 1).unwrap(), "the same state");
-    assert_eq!(mine.get(b"z"), Some(b"2".as_slice()), "the keys handed on");
+    assert_eq!(
+        mine.get(b"z").as_deref(),
+        Some(b"2".as_slice()),
+        "the keys handed on"
+    );
     let _later = cluster
         .run(cluster.replica(4).propose(put("b", "1")))
         .unwrap();
     cluster.pump(2000);
     let held = read(&cluster, 1).unwrap();
     assert_eq!(
-        held.get(b"b"),
+        held.get(b"b").as_deref(),
         Some(b"1".as_slice()),
         "and goes on deciding"
     );

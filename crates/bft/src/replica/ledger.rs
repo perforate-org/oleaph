@@ -941,7 +941,7 @@ fn part(
     match state.split(split) {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions() {
-                tree.key(state.kv(), key);
+                tree.key(state.kv(), &key);
             }
             Ok(Some(right))
         }
@@ -1025,7 +1025,7 @@ mod tests {
             "one version each"
         );
         assert_eq!(
-            ledger.kv().get(b"a"),
+            ledger.kv().get(b"a").as_deref(),
             Some(b"2".as_slice()),
             "the later write wins"
         );
@@ -1072,12 +1072,12 @@ mod tests {
         );
         let owner = Principal::of(&caller().verifying_key());
         assert_eq!(
-            ledger.kv().get(b"a"),
+            ledger.kv().get(b"a").as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );
         assert_eq!(
-            ledger.kv().get(b"b"),
+            ledger.kv().get(b"b").as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );
@@ -1462,7 +1462,11 @@ mod tests {
             "at its height"
         );
         assert_eq!(ledger.height(), Height::new(3), "moved on");
-        assert_eq!(ledger.kv().get(b"t"), Some(b"1".as_slice()), "their state");
+        assert_eq!(
+            ledger.kv().get(b"t").as_deref(),
+            Some(b"1".as_slice()),
+            "their state"
+        );
     }
 
     /// Writes to keys, each a put or a removal.

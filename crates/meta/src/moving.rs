@@ -675,14 +675,18 @@ impl Moves {
     /// When a record does not decode, or a move is stored under another
     /// serial's key or at one past the next.
     pub fn read(kv: &KvState) -> Result<Self, DecodeError> {
-        let operator = kv.get(OPERATOR).map(Handover::from_record).transpose()?;
-        let next = next_move(kv.get(NEXT_MOVE))?;
+        let operator = kv
+            .get(OPERATOR)
+            .as_deref()
+            .map(Handover::from_record)
+            .transpose()?;
+        let next = next_move(kv.get(NEXT_MOVE).as_deref())?;
         let mut moves = BTreeMap::new();
         for (key, value) in kv.range(Bound::Included(MOVES), Bound::Excluded(MOVES_END)) {
-            let mut reader = Reader::new(value);
+            let mut reader = Reader::new(&value);
             let moving = Moving::decode(&mut reader)?;
             reader.finish()?;
-            if moving.key() != key || moving.order.given.serial >= next {
+            if moving.key() != *key || moving.order.given.serial >= next {
                 return Err(DecodeError::Invalid);
             }
             let _earlier: Option<Moving> = moves.insert(moving.order.given.serial, moving);

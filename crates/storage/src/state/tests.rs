@@ -3,6 +3,7 @@
     reason = "test code: each step names its outcome"
 )]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
@@ -36,8 +37,8 @@ fn state() -> KvState {
     logged().state().clone()
 }
 
-fn keys<'a>(entries: impl Iterator<Item = (&'a [u8], &'a [u8])>) -> Vec<&'a [u8]> {
-    entries.map(|(key, _)| key).collect()
+fn keys<'a>(entries: impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)>) -> Vec<Vec<u8>> {
+    entries.map(|(key, _)| key.into_owned()).collect()
 }
 
 fn retention(versions: u64) -> Retention {
@@ -70,7 +71,11 @@ fn batches_apply_in_order() {
     assert_eq!(logged().applied(), Lsn::new(2), "applied");
     let state = state();
     assert_eq!(state.version(), Version::new(2), "version");
-    assert_eq!(state.get(b"a"), Some(b"9".as_slice()), "overwritten");
+    assert_eq!(
+        state.get(b"a").as_deref(),
+        Some(b"9".as_slice()),
+        "overwritten"
+    );
     assert_eq!(state.get(b"b"), None, "deleted");
     assert_eq!((state.len(), state.is_empty()), (2, false), "size");
     assert!(KvState::default().is_empty(), "empty");
@@ -81,8 +86,16 @@ fn older_versions_read_as_they_were() {
     let state = state();
     let before = state.view(Version::new(1)).unwrap();
     assert_eq!(before.at(), Version::new(1), "at");
-    assert_eq!(before.get(b"a"), Some(b"1".as_slice()), "old value");
-    assert_eq!(before.get(b"b"), Some(b"2".as_slice()), "not yet deleted");
+    assert_eq!(
+        before.get(b"a").as_deref(),
+        Some(b"1".as_slice()),
+        "old value"
+    );
+    assert_eq!(
+        before.get(b"b").as_deref(),
+        Some(b"2".as_slice()),
+        "not yet deleted"
+    );
     assert_eq!(
         keys(before.range(Unbounded, Unbounded)).len(),
         3,
@@ -109,7 +122,11 @@ fn a_batch_that_writes_a_key_twice_keeps_the_last_write() {
     );
     assert_eq!(outcome, Outcome::Committed(Version::new(1)), "committed");
     assert_eq!(state.get(b"k"), None, "last write");
-    assert_eq!(state.get(b"j"), Some(b"1".as_slice()), "other key");
+    assert_eq!(
+        state.get(b"j").as_deref(),
+        Some(b"1".as_slice()),
+        "other key"
+    );
 }
 
 #[test]
@@ -152,7 +169,7 @@ fn a_transaction_commits_when_nothing_it_read_changed() {
         transaction(1, reads, WriteBatch::new().put("d", "4")),
     );
     assert_eq!(outcome, Outcome::Committed(Version::new(3)), "committed");
-    assert_eq!(state.get(b"d"), Some(b"4".as_slice()), "written");
+    assert_eq!(state.get(b"d").as_deref(), Some(b"4".as_slice()), "written");
 }
 
 #[test]
@@ -242,7 +259,7 @@ fn a_transaction_aborts_when_its_read_version_is_unreadable() {
     );
     assert!(state.view(Version::new(2)).is_err(), "forgotten view");
     assert_eq!(
-        state.view(Version::new(3)).unwrap().get(b"k"),
+        state.view(Version::new(3)).unwrap().get(b"k").as_deref(),
         Some(3_u64.to_le_bytes().as_slice()),
         "the horizon reads as it was"
     );
@@ -481,7 +498,7 @@ proptest! {
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
                 }
             };
-            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).cloned()).collect();
+            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).map(Cow::into_owned)).collect();
             let mut noted = BTreeSet::new();
             let outcome = state.apply_noting(Version::new(version), command, |change| {
                 if let Noted::Key(key) = change {
@@ -490,7 +507,7 @@ proptest! {
             });
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
             let changed: BTreeSet<Vec<u8>> = (0..5_u8)
-                .filter(|key| state.versions(&[*key]) != before[usize::from(*key)].as_ref())
+                .filter(|key| state.versions(&[*key]).as_deref() != before[usize::from(*key)].as_ref())
                 .map(|key| vec![key])
                 .collect();
             prop_assert_eq!(noted, changed, "noted exactly what changed at {}", version);
@@ -501,7 +518,7 @@ proptest! {
                     let mut reader = Reader::new(&encoded);
                     let read = Versions::decode(&mut reader, state.version()).unwrap();
                     reader.finish().unwrap();
-                    prop_assert_eq!(&read, versions, "versions round trip");
+                    prop_assert_eq!(&read, &*versions, "versions round trip");
                     prop_assert_eq!(read.newest() <= state.version(), true, "none newer");
                     let past = Versions::decode(&mut Reader::new(&encoded), Version::ZERO);
                     prop_assert_eq!(past.is_err(), read.newest() > Version::ZERO, "newer than allowed");
@@ -542,7 +559,7 @@ proptest! {
         }
         let mut left = whole.clone();
         let right = left.split_off(&[at]);
-        let keys = |state: &KvState| -> Vec<Vec<u8>> { state.keys().map(<[u8]>::to_vec).collect() };
+        let keys = |state: &KvState| -> Vec<Vec<u8>> { state.keys().map(Cow::into_owned).collect() };
         let (below, above): (Vec<_>, Vec<_>) =
             keys(&whole).into_iter().partition(|key| key.as_slice() < [at].as_slice());
         prop_assert_eq!(keys(&left), below, "the keys on the left");
@@ -575,7 +592,7 @@ fn keys_include_the_removed_ones() {
     let write = WriteBatch::new().put("b", "1").put("a", "1");
     let _put = state.apply(Version::new(1), Command::Kv(write));
     let _removed = state.apply(Version::new(2), Command::Kv(WriteBatch::new().delete("b")));
-    let keys: Vec<&[u8]> = state.keys().collect();
+    let keys: Vec<Cow<'_, [u8]>> = state.keys().collect();
     assert_eq!(keys, [b"a".as_slice(), b"b".as_slice()], "in key order");
 }
 
@@ -622,14 +639,14 @@ fn commands_fit_a_span_by_every_key_they_touch() {
 #[test]
 fn every_key_lists_the_versions_it_still_reads() {
     let state = state();
-    let all: Vec<(&[u8], &Versions)> = state.all_versions().collect();
-    let listed: Vec<&[u8]> = all.iter().map(|(key, _)| *key).collect();
+    let all: Vec<(Cow<'_, [u8]>, Cow<'_, Versions>)> = state.all_versions().collect();
+    let listed: Vec<&[u8]> = all.iter().map(|(key, _)| &**key).collect();
     assert_eq!(
         listed,
         [b"a".as_slice(), b"b", b"c"],
         "in key order, b's removal too"
     );
     for (key, versions) in all {
-        assert_eq!(state.versions(key), Some(versions), "as versions() gives");
+        assert_eq!(state.versions(&key), Some(versions), "as versions() gives");
     }
 }

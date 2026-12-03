@@ -31,7 +31,7 @@
 //! let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("zebra", "z")));
 //! let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
 //! let (halves, right) = state.split(&split).expect("the shard is at epoch 0");
-//! assert_eq!(right.kv().get(b"zebra"), Some(b"z".as_slice()));
+//! assert_eq!(right.kv().get(b"zebra").as_deref(), Some(b"z".as_slice()));
 //! let late = state.apply(Version::new(2), Command::Kv(WriteBatch::new().put("zebra", "y")));
 //! assert_eq!(late, Applied::Misrouted(halves.left().clone()));
 //! ```

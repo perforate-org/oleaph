@@ -1,6 +1,7 @@
 //! The state, the log and the snapshots, and the rules that tie them
 //! together.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -72,7 +73,7 @@ impl Core {
 
     /// A copy of the current value of `key`.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.state.read().state().get(key).map(<[u8]>::to_vec)
+        self.state.read().state().get(key).map(Cow::into_owned)
     }
 
     /// Runs `read` against the current state.

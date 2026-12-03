@@ -87,8 +87,7 @@ async fn transfer_across(
 /// The money in every account a replica holds.
 fn total(holdings: &Holdings) -> u64 {
     (0..ACCOUNTS)
-        .filter_map(|index| holdings.get(&account(index)))
-        .map(amount)
+        .filter_map(|index| holdings.get(&account(index)).map(|value| amount(&value)))
         .sum()
 }
 

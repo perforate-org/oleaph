@@ -369,6 +369,7 @@ impl Eq for Directing {}
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
@@ -578,8 +579,8 @@ mod tests {
     }
 
     /// The keys `ledger` holds, and its shard.
-    fn told(ledger: &Ledger) -> (Vec<&[u8]>, String) {
-        let keys = ledger.kv().all_versions().map(|(key, _)| key).collect();
+    fn told(ledger: &Ledger) -> (Vec<Vec<u8>>, String) {
+        let keys = ledger.kv().keys().map(Cow::into_owned).collect();
         (keys, ledger.shard().to_string())
     }
 
@@ -615,7 +616,7 @@ mod tests {
         };
         assert_eq!(
             told(&ledger),
-            (vec![b"a".as_slice()], ledger.shard().to_string()),
+            (vec![b"a".to_vec()], ledger.shard().to_string()),
             "the keys before both splits stay"
         );
         assert_eq!(ledger.shard().span().end(), &End::Before(b"g".to_vec()));
@@ -636,10 +637,10 @@ mod tests {
             told,
             [
                 (
-                    vec![b"m".as_slice(), b"z"],
+                    vec![b"m".to_vec(), b"z".to_vec()],
                     "s8 [m, ..) at e1 in ns0".to_owned()
                 ),
-                (vec![b"g".as_slice()], "s9 [g, m) at e2 in ns0".to_owned()),
+                (vec![b"g".to_vec()], "s9 [g, m) at e2 in ns0".to_owned()),
             ],
             "each new shard's keys, earliest first"
         );
