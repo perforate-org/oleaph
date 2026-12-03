@@ -14,6 +14,9 @@
 //! namespace/<name>  a Namespace: its id and its Assurance
 //! mix/<low u32 BE><high u32 BE>
 //!                   leave for one transaction to span the two namespaces
+//! durability/<namespace u32 BE>
+//!                   how durably the namespace's replicas keep writes, when
+//!                   not Sync: 1 millis u64 for Interval
 //! ```
 //!
 //! - **Namespaces.** A [`Namespace`] is a key space of its own, split into
@@ -37,6 +40,7 @@
 //! linearizable read of its replica.
 
 mod client;
+mod durability;
 mod error;
 #[cfg(feature = "bft")]
 pub mod global;
@@ -46,7 +50,10 @@ mod placement;
 mod registry;
 mod remote;
 
-pub use client::{Created, Mixing, allocate, charter, create, mix, registry, report};
+pub use client::{
+    Created, Keeping, Mixing, allocate, charter, create, keep, mix, registry, report,
+};
+pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result};
 pub use mix::Mix;
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};

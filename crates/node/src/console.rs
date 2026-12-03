@@ -16,8 +16,12 @@
 //! shards                   every shard the meta shard records, with its span, epoch, namespace and replicas
 //! namespace <name> cft     make a namespace whose shards are crash fault tolerant, on the meta shard's voters;
 //!                          a bft one is made by its committee's charter
-//! namespaces               every namespace by name, with its id and assurance, then each pair that may mix
+//! namespaces               every namespace by name, with its id, assurance and durability, then each pair that may mix
 //! mix <name> <name>        let one transaction span a cft and a bft namespace: only as safe as the cft side
+//! durability <name> sync   have the namespace's replicas sync each write before they acknowledge it (the default)
+//! durability <name> interval <ms>
+//!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
+//!                          a power loss of a quorum within it loses them
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
 //! add <id> <addr> <key>    add a learner to every shard
@@ -57,7 +61,7 @@ use oleaph_bft::{Committee, Settled, Track};
 use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_meta::global::{Found, Refusal, Registry};
-use oleaph_meta::{Assurance, Meta, Mix, Mixing, Namespace, NamespaceName};
+use oleaph_meta::{Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -125,6 +129,8 @@ pub enum Command {
     Namespaces,
     /// Lets one transaction span two namespaces of different assurances.
     Mix(NamespaceName, NamespaceName),
+    /// Has a namespace's replicas keep its writes as durably as this.
+    Durability(NamespaceName, Durability),
     /// Shows where each replica stands.
     Status,
     /// Shows the membership.
@@ -197,6 +203,7 @@ pub enum Reply {
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
+                    | durability <name> sync|interval <ms> \
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
@@ -223,6 +230,9 @@ impl Command {
             }
             ["namespaces"] => Self::Namespaces,
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
+            ["durability", name, rest @ ..] => {
+                Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
+            }
             ["status"] => Self::Status,
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
@@ -282,6 +292,7 @@ pub async fn execute(store: &Store, committees: &Committees, ask: &Quic, line: &
         }
         Command::Namespaces => namespaces(store, ask).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
+        Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => {
@@ -798,12 +809,35 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
     };
     match Meta::new(&meta, ask).registry().await {
         Ok(registry) => {
-            let named = registry
-                .namespaces()
-                .map(|(name, namespace)| format!("{name} {namespace}"));
+            let named = registry.namespaces().map(|(name, namespace)| {
+                let durability = registry.durability(namespace.id());
+                format!("{name} {namespace} {durability}")
+            });
             let mixed = registry.mixed().map(|mix| format!("mix {mix}"));
             named.chain(mixed).collect::<Vec<String>>().join("\n")
         }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has the replicas of the namespace `name` keep its writes as
+/// `durability` says.
+async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durability) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    match Box::pin(Meta::new(&meta, ask).keep(name, durability)).await {
+        Ok(Keeping::Kept(namespace, durability)) => format!(
+            "ok: {namespace} keeps writes {durability}, on each node within {}s",
+            namespace::KEPT_EVERY.as_secs()
+        ),
+        Ok(Keeping::Unkept(namespace)) => {
+            format!(
+                "error: {namespace} syncs each write: its members answer for what they acknowledge"
+            )
+        }
+        Ok(Keeping::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }
 }
