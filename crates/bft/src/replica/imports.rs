@@ -1110,9 +1110,12 @@ pub(crate) mod tests {
 
     #[test]
     fn staging_past_the_bound_is_refused() {
-        let half = "v".repeat(usize::try_from(super::STAGED_BYTES >> 1).unwrap());
-        let cut = parcels(&[("a", half.as_str()), ("b", half.as_str())], 1);
-        assert_eq!(cut.len(), 2, "a parcel each");
+        // Each key and its value weigh half the bound: two fill it.
+        let half = usize::try_from(super::STAGED_BYTES >> 1).unwrap();
+        let value = "v".repeat(half.checked_sub(1).unwrap());
+        let pairs = [("a", value.as_str()), ("b", value.as_str()), ("c", "")];
+        let cut = parcels(&pairs, 1);
+        assert_eq!(cut.len(), 3, "a parcel each");
         let owner = Principal::of(&caller().verifying_key());
         let mut imports = Imports::default();
         let opened = opening(1, Span::FULL, Landing::Fresh, &cut);
@@ -1123,8 +1126,13 @@ pub(crate) mod tests {
         assert_eq!(imports.stage(owner, id, cut[0].clone()), Ok(()));
         assert_eq!(
             imports.stage(owner, id, cut[1].clone()),
+            Ok(()),
+            "up to the bound"
+        );
+        assert_eq!(
+            imports.stage(owner, id, cut[2].clone()),
             Err(Unimported::Full),
-            "two keys past the bound"
+            "a key past it"
         );
     }
 
