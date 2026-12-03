@@ -130,15 +130,16 @@ impl Signer {
         Some([Call::Submit(order.encode()), status])
     }
 
-    /// `step`, as [`Signer::sign`] signs a command.
+    /// `step`, on `grounds`, as [`Signer::sign`] signs a command.
     pub(crate) fn sign_import(
         &self,
         shard: &Shard,
         step: &ImportStep,
         now: Deadline,
+        grounds: &Grounds,
     ) -> Option<[Call; 2]> {
         let (signed, status) = self.ingress(shard, step.encode().ok()?, now);
-        Some([Call::Submit(Order::Import(signed).encode()), status])
+        Some([Call::Submit(grounds.import(signed).ok()?.encode()), status])
     }
 
     /// `command`, the bytes of an ingress for `shard` that expires a
@@ -167,9 +168,10 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
         Status::Applied(outcome) => Reply::Applied(outcome),
         Status::Misrouted(shard) => Reply::Misrouted(shard),
         Status::Pending => return None,
-        status @ (Status::Ungrounded | Status::Imported | Status::Unimported(_)) => {
-            Reply::Status(status)
-        }
+        status @ (Status::Ungrounded
+        | Status::Imported
+        | Status::Unimported(_)
+        | Status::Drafted(_)) => Reply::Status(status),
         Status::Unapplied => Reply::Failed("the shard did not apply the command".to_owned()),
         Status::Forbidden => Reply::Failed("the sender may not write to the shard".to_owned()),
         Status::Expired => Reply::Failed("the ingress expired before it applied".to_owned()),
@@ -190,7 +192,7 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                 Ok(Order::Grounded(signed, grounds)) => {
                     replica.offer_grounded(signed, grounds).await
                 }
-                Ok(Order::Import(signed)) => replica.offer_import(signed).await,
+                Ok(Order::Import(signed, grounds)) => replica.offer_import(signed, grounds).await,
                 Ok(Order::Change(_) | _) | Err(_) => {
                     return Reply::Failed("a submission is a signed ingress".to_owned());
                 }

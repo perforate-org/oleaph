@@ -51,6 +51,7 @@ fn receipted(receipt: Receipt) -> Status {
         Receipt::Misrouted(shard) => Status::Misrouted(shard),
         Receipt::Forbidden => Status::Forbidden,
         Receipt::Imported => Status::Imported,
+        Receipt::Drafted(part) => Status::Drafted(part),
         Receipt::Unimported(unimported) => Status::Unimported(unimported),
         Receipt::Unapplied | _ => Status::Unapplied,
     }
@@ -66,6 +67,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Forbidden(_) => Status::Forbidden,
         Settled::Ungrounded(_) => Status::Ungrounded,
         Settled::Imported(_) | Settled::Asked(_) => Status::Imported,
+        Settled::Drafted(_, part) => Status::Drafted(part),
         Settled::Unimported(unimported) => Status::Unimported(unimported),
         Settled::Applied(_)
         | Settled::Garbled
@@ -87,7 +89,7 @@ mod tests {
     };
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
-    use oleaph_storage::{Command, End, Outcome, Span, TxnId, Version, WriteBatch};
+    use oleaph_storage::{Command, End, Outcome, PartDigest, Span, TxnId, Version, WriteBatch};
 
     use super::{claim, one, status, told};
     use crate::remote::{Call, Status};
@@ -170,6 +172,10 @@ mod tests {
             (Settled::Imported(ImportId::new(4)), Status::Imported),
             (Settled::Asked(b"k".to_vec()), Status::Imported),
             (
+                Settled::Drafted(ImportId::new(4), PartDigest::new([4; 32])),
+                Status::Drafted(PartDigest::new([4; 32])),
+            ),
+            (
                 Settled::Unimported(Unimported::Unfed),
                 Status::Unimported(Unimported::Unfed),
             ),
@@ -188,6 +194,10 @@ mod tests {
                 Status::Applied(committed),
             ),
             (Lookup::Settled(Receipt::Imported), Status::Imported),
+            (
+                Lookup::Settled(Receipt::Drafted(PartDigest::new([5; 32]))),
+                Status::Drafted(PartDigest::new([5; 32])),
+            ),
             (
                 Lookup::Settled(Receipt::Unimported(Unimported::Missing(2))),
                 Status::Unimported(Unimported::Missing(2)),

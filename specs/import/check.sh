@@ -14,7 +14,8 @@ if runs run; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a sealed import of each landing, one a lock
   # stops, one its deadline drops, a split that waits for one, an opening
-  # a feed lets in, and ready imports, settled either way.
+  # a feed lets in, and ready imports, settled either way, followed as
+  # their primary decided, or aborted by the primary past the deadline.
   step "scenarios of s2k3"
   quint test "${backend[@]}" --main s2k3 "$spec"
 
@@ -29,8 +30,11 @@ if runs run; then
     "past the bound|s/ > Most\) refuse/ > Most + 1) refuse/"
     "a seal through a lock|s/else if \(l.touched.exists\(k => held\(k\)\)\) all/else if (false) all/"
     "an opening past its deadline|s/ or deadline <= clock\)/)/"
-    "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now or imports.get\(id\).joined\)/filter(id => true)/"
-    "a ready import its deadline drops|s/deadline >= now or imports.get\(id\).joined\)/deadline >= now)/"
+    "a deadline that never drops|s/else imports.get\(id\).deadline >= now\)/else true)/"
+    "a ready import its deadline drops|s/if \(imports.get\(id\).joined\) not\(imports.get\(id\).primary and imports.get\(id\).decidedBy < now\) else/if (false) true else/"
+    "a primary that holds past the deadline|s/not\(imports.get\(id\).primary and imports.get\(id\).decidedBy < now\)/true/"
+    "a follower its primary's deadline drops|s/not\(imports.get\(id\).primary and /not(/"
+    "a follow at the primary|s/else if \(imports.get\(id\).primary\) refuse\(\"primary\"\)\n    //"
     "a write through a ready span|s/locked.contains\(k\) or joined.exists/locked.contains(k) or false and joined.exists/"
     "a seal of a ready import|s/(action seal\(s: str, id: int\): bool =\n.*\n)    else if \(imports.get\(id\).joined\) refuse\(\"joined\"\)\n/\$1/"
     "a ready over what another ready writes|s/or joined.exists\(j => imports.get\(j\).touched.exists\(k => span.contains\(k\)\)\)/or false/"

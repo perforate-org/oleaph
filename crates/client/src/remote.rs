@@ -116,6 +116,8 @@ const UNGROUNDED: u8 = 7;
 const IMPORTED: u8 = 8;
 #[cfg(feature = "bft")]
 const UNIMPORTED: u8 = 9;
+#[cfg(feature = "bft")]
+const DRAFTED: u8 = 10;
 
 pub(crate) const NONE: u8 = 0;
 pub(crate) const SOME: u8 = 1;
@@ -243,6 +245,9 @@ pub enum Status {
     /// given: it changed nothing.
     #[cfg(feature = "bft")]
     Unimported(oleaph_bft::Unimported),
+    /// It was the draft of an import, whose part has this digest.
+    #[cfg(feature = "bft")]
+    Drafted(oleaph_storage::PartDigest),
 }
 
 /// How a node answers a [`Request`].
@@ -701,6 +706,11 @@ impl Status {
                 out.push(UNIMPORTED);
                 unimported.encode(out);
             }
+            #[cfg(feature = "bft")]
+            Self::Drafted(part) => {
+                out.push(DRAFTED);
+                out.extend_from_slice(part.as_bytes());
+            }
         }
         Ok(())
     }
@@ -719,6 +729,10 @@ impl Status {
             IMPORTED => Ok(Self::Imported),
             #[cfg(feature = "bft")]
             UNIMPORTED => Ok(Self::Unimported(oleaph_bft::Unimported::decode(reader)?)),
+            #[cfg(feature = "bft")]
+            DRAFTED => Ok(Self::Drafted(oleaph_storage::PartDigest::new(
+                reader.read()?,
+            ))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -1308,9 +1322,14 @@ mod tests {
             [STATUSED, 9, 7, 3, 0, 0, 0, 0, 0, 0, 0],
             "three parcels missing"
         );
+        let drafted = Reply::Status(Status::Drafted(oleaph_storage::PartDigest::new([4; 32])));
+        let mut expected = vec![STATUSED, 10];
+        expected.extend([4; 32]);
+        assert_eq!(drafted.encode().unwrap(), expected, "drafted");
         for reply in [
             imported,
             missing,
+            drafted,
             Reply::Status(Status::Unimported(Unimported::Unfed)),
         ] {
             let bytes = reply.encode().unwrap();

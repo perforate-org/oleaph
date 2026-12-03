@@ -13,8 +13,9 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a span moved into two shards part by part,
-  # one a change stopped, one a refused part aborted, one whose lock was
-  # resolved before the commit, a span moved into one shard, and a copy.
+  # one a change stopped, one a refused part aborted, one its primary
+  # aborted past the deadline, one whose late commit was rolled back, a
+  # span moved into one shard, and a copy.
   for main in w2k2s2 w2k2s1; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
@@ -25,7 +26,8 @@ if runs run; then
     "a write through the lock|s/action write\(w: str, k: int\): bool =\n    if \(locked\) unchanged\(\"locked\"\)\n    else all/action write(w: str, k: int): bool =\n    all/"
     "a delete through the lock|s/action erase\(k: int\): bool =\n    if \(locked\) unchanged\(\"locked\"\)\n    else all/action erase(k: int): bool =\n    all/"
     "a commit before every part is ready|s/if \(stage != \"frozen\" or ready != Shards\) unchanged/if (stage != \"frozen\") unchanged/"
-    "a commit through a resolved lock|s/else if \(not\(locked\)\) all/else if (false) all/"
+    "a commit past the deadline|s/else if \(decided != \"\" or expired\) all/else if (decided != \"\") all/"
+    "a clear before the decision|s/if \(not\(locked\) or not\(Set\(\"commit\", \"abort\"\).contains\(decided\)\)\) unchanged/if (not(locked)) unchanged/"
     "a settle that lands an aborted part|s/if \(decided == \"commit\"\) over/if (true) over/"
     "a copy that clears the source|s/(action copy: bool =\n.*\n    else all \{\n      source' = )source,/\${1}without(source, parcels.keys()),/"
   )

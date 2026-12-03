@@ -136,7 +136,7 @@ pub(crate) async fn decide(
 
 /// The proofs of where transaction `id` stands on each of `witnesses`
 /// that a member proves.
-async fn gather(shards: &impl Shards, witnesses: &[ShardId], id: TxnId) -> Vec<Vec<u8>> {
+pub(crate) async fn gather(shards: &impl Shards, witnesses: &[ShardId], id: TxnId) -> Vec<Vec<u8>> {
     let mut proofs = Vec::new();
     for witness in witnesses {
         if let Some(Reply::Certified(proof)) = shards.call(*witness, Call::Txn(id)).await {

@@ -13,7 +13,12 @@
 /// (`ImportStep::Ready`): what the seal would write is prepared as the
 /// shard's part of a transaction across shards, which holds its span
 /// locked, and the sender later settles it as the transaction came out
-/// (`ImportStep::Settle`), committing the write or dropping it.
+/// at its primary, one of those shards (`ImportStep::Settle`),
+/// committing the write or dropping it. Where the shard holds the
+/// primary, it aborts the transaction itself once its deadline passes
+/// undecided (`Imports::advance`); elsewhere, whoever runs into its lock
+/// may decide it as the primary did, on the proof of how
+/// (`grounds::check`), which closes the import too.
 ///
 /// The model is at the level of one ledger, not of the committee or the
 /// bytes:
@@ -89,9 +94,11 @@ module imports {
 
   /// An open import (`Pending`): its sender, span, how it lands, the
   /// parcels it lists, the places of those it staged, and its deadline.
-  /// Once it joined a transaction (`Pending::joined`), also what its
-  /// write touches, the span as it found it, the keys it touches as they
-  /// are after the write, and the seal the write makes, once committed.
+  /// Once it joined a transaction (`Pending::joined`), also whether the
+  /// shard holds the transaction's primary and the transaction's
+  /// deadline (`Joining`), what its write touches, the span as it found
+  /// it, the keys it touches as they are after the write, and the seal
+  /// the write makes, once committed.
   type Pending = {
     owner: str,
     lo: int,
@@ -101,6 +108,8 @@ module imports {
     staged: Set[int],
     deadline: int,
     joined: bool,
+    primary: bool,
+    decidedBy: int,
     touched: Set[int],
     frozen: int -> str,
     after: int -> str,
@@ -282,7 +291,8 @@ module imports {
       clock' = clock,
       imports' = imports.put(id, {
         owner: s, lo: lo, hi: hi, landing: landing, manifest: manifest,
-        staged: Set(), deadline: deadline, joined: false, touched: Set(),
+        staged: Set(), deadline: deadline, joined: false, primary: false, decidedBy: 0,
+        touched: Set(),
         frozen: Map(), after: Map(), sealing: NoSeal,
       }),
       seals' = seals,
@@ -353,10 +363,10 @@ module imports {
       }
 
   /// `s` readies import `id`: what a seal would write is prepared as the
-  /// shard's part of a transaction, which reads all of its span. It
-  /// waits for a transaction that holds a key it touches or a key of its
-  /// span (`Locks::conflict`).
-  action ready(s: str, id: int): bool =
+  /// shard's part of a transaction, decided here when `primary`, by
+  /// `by`, which reads all of its span. It waits for a transaction that
+  /// holds a key it touches or a key of its span (`Locks::conflict`).
+  action ready(s: str, id: int, primary: bool, by: int): bool =
     if (not(owns(s, id))) refuse("unknown")
     else if (imports.get(id).joined) refuse("joined")
     else
@@ -381,6 +391,8 @@ module imports {
           ...p,
           staged: Set(),
           joined: true,
+          primary: primary,
+          decidedBy: by,
           touched: l.touched,
           frozen: present(p.lo, p.hi).mapBy(k => kv.get(k)),
           after: l.after,
@@ -422,6 +434,36 @@ module imports {
         badAsk' = badAsk,
         outcome' = if (commit) "settled" else "rolledBack",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
+      }
+
+  /// Whoever ran into the lock of import `id`, which joined a
+  /// transaction decided elsewhere, decides it as its primary did, on
+  /// the proof of how: a commit writes what it prepared, an abort drops
+  /// it. The import closes as the next block begins.
+  action follow(id: int, commit: bool): bool =
+    if (not(imports.keys().contains(id))) refuse("unknown")
+    else if (not(imports.get(id).joined)) refuse("unjoined")
+    else if (imports.get(id).primary) refuse("primary")
+    else
+      val p = imports.get(id)
+      val kept = kv.keys().exclude(p.touched)
+      val written = p.after.keys().intersect(p.touched)
+      all {
+        kv' = if (commit)
+            kept.union(written).mapBy(k => if (written.contains(k)) p.after.get(k) else kv.get(k))
+          else kv,
+        locked' = locked,
+        shardHi' = shardHi,
+        clock' = clock,
+        imports' = imports.keys().exclude(Set(id)).mapBy(i => imports.get(i)),
+        seals' = if (commit) seals.append(p.sealing) else seals,
+        splitOpen' = splitOpen,
+        feeds' = feeds,
+        unfedOpen' = unfedOpen,
+        asked' = asked,
+        badAsk' = badAsk,
+        outcome' = if (commit) "followed" else "rolledBack",
+        acts' = acts,
       }
 
   /// `s` abandons import `id`.
@@ -481,7 +523,10 @@ module imports {
 
   /// A block dated `t`: the clock moves to it, if later, and every import
   /// whose deadline it passed is dropped (`Imports::advance`), but one
-  /// that joined a transaction, which waits for its sender.
+  /// that joined a transaction: that waits to be decided, unless the
+  /// shard holds the transaction's primary and the transaction's
+  /// deadline passed, when the shard aborts it, which drops what it
+  /// prepared.
   action tick(t: int): bool = {
     val now = if (t > clock) t else clock
     all {
@@ -490,7 +535,7 @@ module imports {
       shardHi' = shardHi,
       clock' = now,
       imports' = imports.keys()
-        .filter(id => imports.get(id).deadline >= now or imports.get(id).joined)
+        .filter(id => if (imports.get(id).joined) not(imports.get(id).primary and imports.get(id).decidedBy < now) else imports.get(id).deadline >= now)
         .mapBy(id => imports.get(id)),
       seals' = seals,
       splitOpen' = splitOpen,
@@ -616,9 +661,13 @@ module imports {
       nondet hi = oneOf(Keys)
       feed(s, lo, hi),
       seal(s, id),
-      ready(s, id),
+      nondet primary = oneOf(Set(true, false))
+      nondet by = oneOf(Times)
+      ready(s, id, primary, by),
       nondet commit = oneOf(Set(true, false))
       settle(s, id, commit),
+      nondet commit = oneOf(Set(true, false))
+      follow(id, commit),
       abandon(s, id),
       nondet lo = oneOf(Keys)
       nondet hi = oneOf(Keys)
@@ -657,9 +706,12 @@ module imports {
       p.hi <= shardHi and p.staged.forall(i => p.manifest[i].forall(k => within(k, p.lo, p.hi))))
 
   /// No open import's deadline passed, but one that joined a
-  /// transaction.
+  /// transaction; and none that joined one the shard decides is ready
+  /// past that transaction's deadline: the primary never holds its part
+  /// locked for good.
   val inTime: bool = imports.keys().forall(id =>
-    imports.get(id).joined or imports.get(id).deadline >= clock)
+    val p = imports.get(id)
+    if (p.joined) not(p.primary) or p.decidedBy >= clock else p.deadline >= clock)
 
   /// The span of an import that joined a transaction stays as it found
   /// it until its sender settles it: the write it prepared still lands
@@ -815,8 +867,9 @@ module s2k3 {
       })
       .then(all { assert(asked == 2), assert(safety), tick(0) })
 
-  /// A ready import holds its span until its sender settles it, past its
-  /// deadline: a commit lands it as a seal would, an abort drops it.
+  /// A ready import decided elsewhere holds its span until it is
+  /// settled, past its deadline: a commit lands it as a seal would, an
+  /// abort drops it.
   run aReadyImportWaitsToBeSettledTest =
     init
       .then(feed("n1", 1, 3))
@@ -824,7 +877,7 @@ module s2k3 {
       .then(open("n1", 1, 1, 3, "replace", List(Set(1)), 1))
       .then(settle("n1", 1, true))
       .then(all { assert(outcome == "unjoined"), stage("n1", 1, 0) })
-      .then(ready("n1", 1))
+      .then(ready("n1", 1, false, 1))
       .then(all {
         assert(outcome == "prepared"),
         assert(kv == Map(3 -> "w")),
@@ -844,7 +897,7 @@ module s2k3 {
         open("n1", 2, 1, 3, "replace", List(Set(2)), 3),
       })
       .then(stage("n1", 2, 0))
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(settle("n1", 2, false))
       .then(all {
         assert(outcome == "rolledBack"),
@@ -854,24 +907,64 @@ module s2k3 {
         tick(0),
       })
 
+  /// Where the shard holds the primary, it aborts a ready import its
+  /// sender did not settle once the transaction's deadline passes: the
+  /// span is free again, and nothing landed.
+  run thePrimaryAbortsPastTheDeadlineTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(open("n1", 1, 1, 3, "replace", List(Set(1)), 3))
+      .then(stage("n1", 1, 0))
+      .then(ready("n1", 1, true, 1))
+      .then(all { assert(outcome == "prepared"), follow(1, true) })
+      .then(all { assert(outcome == "primary"), tick(1) })
+      .then(all { assert(imports.keys() == Set(1)), assert(safety), tick(2) })
+      .then(all {
+        assert(imports == Map()),
+        assert(kv == Map()),
+        assert(safety),
+        settle("n1", 1, true),
+      })
+      .then(all { assert(outcome == "unknown"), write(2) })
+      .then(all { assert(outcome == "written"), assert(safety), tick(0) })
+
+  /// A ready import decided elsewhere is closed as its primary decided,
+  /// by whoever ran into its lock.
+  run aReadyImportFollowsItsPrimaryTest =
+    init
+      .then(feed("n1", 1, 3))
+      .then(open("n1", 1, 1, 3, "replace", List(Set(1)), 3))
+      .then(stage("n1", 1, 0))
+      .then(ready("n1", 1, false, 1))
+      .then(tick(3))
+      .then(all { assert(imports.keys() == Set(1)), follow(1, true) })
+      .then(all {
+        assert(outcome == "followed"),
+        assert(kv == Map(1 -> "n1")),
+        assert(imports == Map()),
+        assert(safety),
+        follow(1, false),
+      })
+      .then(all { assert(outcome == "unknown"), tick(0) })
+
   /// Two ready imports do not touch each other's spans.
   run readyImportsKeepApartTest =
     init
       .then(feed("n1", 1, 3))
       .then(open("n1", 1, 1, 2, "fresh", List(Set(1)), 3))
       .then(stage("n1", 1, 0))
-      .then(ready("n1", 1))
+      .then(ready("n1", 1, false, 3))
       .then(open("n1", 2, 2, 3, "fresh", List(Set(2)), 3))
       .then(stage("n1", 2, 0))
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "aborted"), lock(3) })
       .then(open("n1", 2, 3, 3, "fresh", List(Set(3)), 3))
       .then(all { assert(outcome == "taken"), abandon("n1", 2) })
       .then(open("n1", 2, 3, 3, "fresh", List(Set(3)), 3))
       .then(stage("n1", 2, 0))
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "aborted"), lock(3) })
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "prepared"), assert(safety), tick(0) })
 
   /// A ready import waits for a transaction that holds a key of its
@@ -881,15 +974,15 @@ module s2k3 {
       .then(feed("n1", 1, 3))
       .then(open("n1", 1, 2, 2, "fresh", List(Set(2)), 3))
       .then(stage("n1", 1, 0))
-      .then(ready("n1", 1))
+      .then(ready("n1", 1, false, 3))
       .then(open("n1", 2, 1, 3, "fresh", List(Set(1)), 3))
       .then(stage("n1", 2, 0))
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "aborted"), settle("n1", 1, false) })
       .then(lock(3))
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "aborted"), lock(3) })
-      .then(ready("n1", 2))
+      .then(ready("n1", 2, false, 3))
       .then(all { assert(outcome == "prepared"), assert(safety), tick(0) })
 
   /// A patch stages only the parcels the shard does not hold, and lands

@@ -163,8 +163,10 @@ pub enum Order {
     Divide(Division, Endorsement),
     /// One step of an import of keys into the shard, as its sender
     /// submitted and signed it: the ingress's command is the
-    /// [`ImportStep`](crate::ImportStep) as it encodes.
-    Import(SignedIngress),
+    /// [`ImportStep`](crate::ImportStep) as it encodes. The bytes are the
+    /// [`Grounds`](crate::Grounds) a settle needs, which anyone may attach
+    /// as to [`Order::Grounded`]; any other step needs none.
+    Import(SignedIngress, Vec<u8>),
 }
 
 const COMMAND: u8 = 0;
@@ -193,21 +195,8 @@ impl Order {
                 let _written = certificate.encode(&mut out);
                 out
             }
-            Self::Grounded(ingress, grounds) => {
-                let mut out = vec![GROUNDED];
-                // Grounds longer than a `u32` counts, which no block
-                // holds, would not decode.
-                let len = u32::try_from(grounds.len()).unwrap_or(u32::MAX);
-                out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(grounds);
-                ingress.encode(&mut out);
-                out
-            }
-            Self::Import(ingress) => {
-                let mut out = vec![IMPORT];
-                ingress.encode(&mut out);
-                out
-            }
+            Self::Grounded(ingress, grounds) => grounded(GROUNDED, ingress, grounds),
+            Self::Import(ingress, grounds) => grounded(IMPORT, ingress, grounds),
             Self::Amend(certificate) => [&[AMEND], certificate.as_slice()].concat(),
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
             Self::Endorse(change, endorsement) => {
@@ -238,7 +227,6 @@ impl Order {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
             COMMAND => Ok(Self::Command(SignedIngress::decode(&mut reader)?)),
-            IMPORT => Ok(Self::Import(SignedIngress::decode(&mut reader)?)),
             CHANGE => {
                 let certificate = ChangeCertificate::decode(&mut reader)?;
                 reader.finish()?;
@@ -247,6 +235,10 @@ impl Order {
             GROUNDED => {
                 let grounds = reader.bytes()?.to_vec();
                 Ok(Self::Grounded(SignedIngress::decode(&mut reader)?, grounds))
+            }
+            IMPORT => {
+                let grounds = reader.bytes()?.to_vec();
+                Ok(Self::Import(SignedIngress::decode(&mut reader)?, grounds))
             }
             AMEND => Ok(Self::Amend(bytes.get(1..).unwrap_or_default().to_vec())),
             LIST => Ok(Self::List(bytes.get(1..).unwrap_or_default().to_vec())),
@@ -265,6 +257,19 @@ impl Order {
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// The bytes of an order of `tag` that carries `ingress` and `grounds`:
+/// `tag | grounds, with its length | ingress`.
+fn grounded(tag: u8, ingress: &SignedIngress, grounds: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    // Grounds longer than a `u32` counts, which no block holds, would
+    // not decode.
+    let len = u32::try_from(grounds.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(grounds);
+    ingress.encode(&mut out);
+    out
 }
 
 /// The key derivation context of ingress ids. Fixed forever.
@@ -974,9 +979,9 @@ mod orders {
             nonce in any::<u8>(),
             bytes in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
-            let ingress = fixture::ingress(expiry, nonce, bytes);
+            let ingress = fixture::ingress(expiry, nonce, bytes.clone());
             let signed = SignedIngress::sign(&fixture::caller(), &fixture::shard(), ingress);
-            let import = Order::Import(signed.clone());
+            let import = Order::Import(signed.clone(), bytes);
             prop_assert_eq!(Order::decode(&import.encode()), Ok(import));
             let order = Order::Command(signed);
             prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
