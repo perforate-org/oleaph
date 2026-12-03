@@ -96,12 +96,8 @@ impl Carriage {
     /// each, or of [`STAGED_BYTES`], what one import holds, if that is
     /// less. A piece holds one parcel at least, however large.
     #[must_use]
-    pub const fn in_pieces_of(mut self, bytes: u64) -> Self {
-        self.piece = if bytes < STAGED_BYTES {
-            bytes
-        } else {
-            STAGED_BYTES
-        };
+    pub fn in_pieces_of(mut self, bytes: u64) -> Self {
+        self.piece = bytes.min(STAGED_BYTES);
         self
     }
 
