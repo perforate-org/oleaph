@@ -96,15 +96,16 @@ impl Parcel {
             .filter(|count| count.saturating_mul(8) <= reader.remaining())
             .ok_or(DecodeError::Truncated)?;
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(fits);
+        // The previous key, borrowed from the input rather than from the
+        // entries, which keeps the order check cheap for Kani too.
+        let mut previous: Option<&[u8]> = None;
         for _ in 0..count {
             let key = reader.bytes()?;
             let value = reader.bytes()?;
-            if entries
-                .last()
-                .is_some_and(|(last, _)| last.as_slice() >= key)
-            {
+            if previous.is_some_and(|previous| previous >= key) {
                 return Err(DecodeError::Invalid);
             }
+            previous = Some(key);
             entries.push((key.to_vec(), value.to_vec()));
         }
         Ok(Self { entries })
@@ -462,30 +463,47 @@ mod proofs {
 
     use super::Parcel;
 
-    /// Decoding a parcel never panics, and a decoded parcel encodes back to
-    /// exactly the bytes it was read from. The bytes hold at most one entry,
-    /// for each entry takes eight bytes of prefixes past the count, and its
-    /// key and value are at most a byte long: their high prefix
-    /// bytes are zero, so that the proof finishes within the job. Longer
-    /// keys and values, and more entries, decode alike, which proptest
-    /// covers; [`Reader::bytes`] has proofs of its own.
-    #[kani::proof]
-    #[kani::unwind(4)]
-    fn parcels_decode_totally_and_roundtrip() {
-        let buf: [u8; 17] = kani::any();
-        let zero = |at: [usize; 3]| at.map(|at| buf[at]) == [0; 3];
-        // The count is a byte, the key's length at most one, and the value's
-        // high length bytes are zero wherever the key leaves them.
-        kani::assume(zero([1, 2, 3]) && zero([4, 5, 6]) && buf[7] == 0);
-        kani::assume(buf[8] <= 1 && zero([9, 10, 11]));
-        kani::assume(zero([13, 14, 15]) && buf[16] == 0);
-        let len: usize = kani::any_where(|len| *len <= buf.len());
-        let mut reader = Reader::new(&buf[..len]);
-        if let Ok(decoded) = Parcel::decode(&mut reader) {
-            let read = len - reader.rest().len();
-            let mut out = Vec::new();
-            decoded.encode(&mut out).unwrap();
-            assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
+    /// The bytes of a parcel of one-byte keys and values, the count first.
+    fn encoded<const N: usize>(pairs: [(u8, u8); N]) -> Vec<u8> {
+        let mut buf = (N as u64).to_le_bytes().to_vec();
+        for (key, value) in pairs {
+            for byte in [key, value] {
+                buf.extend_from_slice(&1_u32.to_le_bytes());
+                buf.push(byte);
+            }
         }
+        buf
+    }
+
+    /// A decoded parcel encodes back to exactly the bytes it was read
+    /// from, and leaves the bytes after it unread: here one entry whose key
+    /// and value are a byte each, which keeps the lengths concrete so that
+    /// the proof fits in the job's memory. Other lengths, more entries and
+    /// arbitrary or cut-short input decode alike, which proptest covers,
+    /// and [`Reader::bytes`] has proofs of its own.
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn parcels_decode_and_roundtrip() {
+        let pair: (u8, u8) = kani::any();
+        let after: u8 = kani::any();
+        let mut buf = encoded([pair]);
+        let whole = buf.len();
+        buf.push(after);
+        let mut reader = Reader::new(&buf);
+        let decoded = Parcel::decode(&mut reader).unwrap();
+        assert_eq!(reader.rest(), [after], "the bytes after");
+        let mut out = Vec::new();
+        decoded.encode(&mut out).unwrap();
+        assert_eq!(out.as_slice(), &buf[..whole], "roundtrip");
+    }
+
+    /// A parcel decodes only when its keys strictly ascend.
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn parcels_decode_only_ascending_keys() {
+        let pairs: [(u8, u8); 2] = kani::any();
+        let buf = encoded(pairs);
+        let decoded = Parcel::decode(&mut Reader::new(&buf));
+        assert_eq!(decoded.is_ok(), pairs[0].0 < pairs[1].0);
     }
 }
