@@ -362,8 +362,9 @@ impl Pending {
         let mut places = Vec::new();
         for _ in 0..count {
             let place = reader.read::<u32>()?;
-            let listed = usize::try_from(place).is_ok_and(|place| place < opening.manifest.len());
-            if !listed || places.last().is_some_and(|last| *last >= place) {
+            // A place the manifest does not list fails its digest, in
+            // `Imports::decode`.
+            if places.last().is_some_and(|last| *last >= place) {
                 return Err(DecodeError::Invalid);
             }
             places.push(place);
@@ -1033,6 +1034,48 @@ pub(crate) mod tests {
             "{settled:?}"
         );
         assert_eq!(fresh.kv().get(b"d"), Some(b"4".as_slice()));
+    }
+
+    #[test]
+    fn each_open_import_has_a_leaf_of_its_own() {
+        let parcels = parcels(&PAIRS, 64);
+        let mut ledger = Ledger::new(ShardState::default());
+        let open = |id| ImportStep::Open(opening(id, span("a", "m"), Landing::Fresh, &parcels));
+        let _opened = steps(&mut ledger, 1, 0, &[open(1), open(2)]);
+        let _abandoned = steps(&mut ledger, 2, 0, &[ImportStep::Abandon(ImportId::new(1))]);
+        assert_eq!(ledger.attested(), ledger.afresh(), "the other's stays");
+        assert_ne!(ledger.attested(), ledger.afresh_without_imports());
+    }
+
+    #[test]
+    fn staged_bytes_add_up_and_a_place_is_staged_once() {
+        let cut = parcels(&PAIRS, 1);
+        let owner = Principal::of(&caller().verifying_key());
+        let mut imports = Imports::default();
+        let opened = opening(1, Span::FULL, Landing::Fresh, &cut);
+        imports
+            .open(owner, opened, &Span::FULL, Time::ZERO)
+            .unwrap();
+        for parcel in cut.iter().take(2) {
+            imports
+                .stage(owner, ImportId::new(1), parcel.clone())
+                .unwrap();
+        }
+        let staged: u64 = cut.iter().take(2).map(super::weight).sum();
+        assert_eq!(imports.bytes(), staged);
+        let mut bytes = Vec::new();
+        let chunks = imports.encode(&mut bytes).unwrap();
+        // The places close the record: stage the first place twice.
+        let places = bytes.len() - 12;
+        bytes.truncate(places);
+        bytes.extend_from_slice(&2_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        let twice = [chunks[0].as_slice(), chunks[0].as_slice()];
+        assert_eq!(
+            Imports::decode(&mut Reader::new(&bytes), &mut twice.into_iter()),
+            Err(oleaph_codec::DecodeError::Invalid)
+        );
     }
 
     #[test]
