@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, Shard};
-use oleaph_storage::Outcome;
+use oleaph_storage::{Outcome, PartDigest};
 
 use super::imports::Unimported;
 use crate::block::IngressId;
@@ -43,6 +43,7 @@ const UNAPPLIED: u8 = 2;
 const FORBIDDEN: u8 = 3;
 const IMPORTED: u8 = 4;
 const UNIMPORTED: u8 = 5;
+const DRAFTED: u8 = 6;
 
 /// What became of an ingress that a decided block held in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub enum Receipt {
     Imported,
     /// It was a step of an import, which the ledger refused.
     Unimported(Unimported),
+    /// It was the draft of an import, whose part has this digest.
+    Drafted(PartDigest),
 }
 
 impl Receipt {
@@ -101,6 +104,11 @@ impl Receipt {
                 unimported.encode(out);
                 Ok(())
             }
+            Self::Drafted(digest) => {
+                out.push(DRAFTED);
+                out.extend_from_slice(digest.as_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -112,6 +120,7 @@ impl Receipt {
             FORBIDDEN => Ok(Self::Forbidden),
             IMPORTED => Ok(Self::Imported),
             UNIMPORTED => Ok(Self::Unimported(Unimported::decode(reader)?)),
+            DRAFTED => Ok(Self::Drafted(PartDigest::new(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -469,6 +478,8 @@ mod tests {
             Just(Receipt::Unapplied),
             Just(Receipt::Forbidden),
             Just(Receipt::Imported),
+            any::<[u8; 32]>()
+                .prop_map(|digest| Receipt::Drafted(oleaph_storage::PartDigest::new(digest))),
             any::<u64>().prop_map(|missing| Receipt::Unimported(
                 super::super::imports::Unimported::Missing(missing)
             )),

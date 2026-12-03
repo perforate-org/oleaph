@@ -8,14 +8,14 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
-use oleaph_storage::{Command, KvState, NamespaceId, Noted, TxnId, Version};
+use oleaph_storage::{Command, Decision, KvState, NamespaceId, Noted, PartDigest, TxnId, Version};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
 use super::certified::{Claim, Proof, StateTree, Summary};
 use super::grounds::{self, Grounds, Ungrounded};
-use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported};
+use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::{Commands, Disallowed, Rules, Unread};
@@ -92,6 +92,9 @@ pub enum Settled {
     /// key, which its members endorse when they next split it: it takes
     /// no version.
     Asked(Vec<u8>),
+    /// A draft of this import, whose part has this digest: it takes no
+    /// version.
+    Drafted(ImportId, PartDigest),
     /// A step of an import the ledger refused, for the reason given: it
     /// changes nothing.
     Unimported(Unimported),
@@ -380,8 +383,14 @@ impl Ledger {
             self.tree.receipt(&self.receipts, id);
         }
         let mut dropped = Vec::new();
-        self.imports
-            .advance(self.receipts.now(), |id| dropped.push(id));
+        let held = (self.state.shard(), self.state.kv());
+        let aborts = self
+            .imports
+            .advance(self.receipts.now(), held, |id| dropped.push(id));
+        // What the primary held ready past its deadline, it aborts.
+        for abort in aborts {
+            let _aborted: Option<Applied> = self.write(Command::Decide(abort));
+        }
         for id in dropped {
             self.tree.import(&self.imports, id);
         }
@@ -620,16 +629,16 @@ impl Ledger {
     /// committee of `vouchers`. A change it takes as made: only the core
     /// knows whether the committee made it.
     fn settle(&mut self, order: &[u8], time: Time, vouchers: &Vouchers) -> Settled {
+        // Grounds that do not decode ground nothing.
+        let grounded = |grounds: &[u8]| Grounds::decode(grounds).unwrap_or_default();
         let (signed, grounds) = match Order::decode(order) {
             Ok(Order::Command(signed)) => (signed, Grounds::default()),
-            // Grounds that do not decode ground nothing.
-            Ok(Order::Grounded(signed, grounds)) => {
-                (signed, Grounds::decode(&grounds).unwrap_or_default())
-            }
-            Ok(Order::Import(signed)) => {
-                return self
-                    .admit(signed, time)
-                    .map_or_else(|settled| *settled, |ingress| self.import(&ingress));
+            Ok(Order::Grounded(signed, grounds)) => (signed, grounded(&grounds)),
+            Ok(Order::Import(signed, grounds)) => {
+                return self.admit(signed, time).map_or_else(
+                    |settled| *settled,
+                    |ingress| self.import(&ingress, &grounded(&grounds)),
+                );
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
@@ -681,14 +690,39 @@ impl Ledger {
         Ok(ingress)
     }
 
-    /// `ingress`, if its sender is a writer; or what became of it. An
-    /// import needs no writer: its feeds let its operator in.
+    /// `ingress`, if its sender is a writer, or it resolves a transaction
+    /// whose deadline passed; or what became of it. An import needs no
+    /// writer: its feeds let its operator in.
     fn written(&mut self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
-        if self.writers.admit(ingress.sender()) == Admit::Forbidden {
+        let forbidden = self.writers.admit(ingress.sender()) == Admit::Forbidden;
+        if forbidden && !self.resolves(&ingress) {
             self.keep(ingress.id(), ingress.expiry(), Receipt::Forbidden);
             return Err(Box::new(Settled::Forbidden(ingress.sender())));
         }
         Ok(ingress)
+    }
+
+    /// Whether `ingress` aborts, at its primary here, a transaction across
+    /// shards whose deadline passed, or which is decided already: whoever
+    /// runs into its locks may, so that none holds them for good once its
+    /// coordinator is gone.
+    fn resolves(&self, ingress: &Ingress) -> bool {
+        if self.commands != Commands::KeyValue {
+            return false;
+        }
+        let Ok(Command::Decide(decide)) = Command::decode(ingress.command()) else {
+            return false;
+        };
+        let (here, kv) = (self.state.shard(), self.state.kv());
+        let primary = decide.primary();
+        let at_primary =
+            here.namespace() == primary.namespace() && here.span().contains(primary.key());
+        let now = moment(self.receipts.now());
+        let expired = kv
+            .prepared(decide.id())
+            .is_some_and(|prepared| prepared.deadline().has_passed(now));
+        let decided = kv.decided(decide.id()).is_some();
+        decide.decision() == Decision::Abort && at_primary && (expired || decided)
     }
 
     /// What becomes of the command `ingress` carries, with `grounds`.
@@ -708,13 +742,8 @@ impl Ledger {
                 return Settled::Disallowed(disallowed);
             }
         };
-        if let Command::Decide(decide) = &command {
-            let prepared = self.state.kv().prepared(decide.id());
-            let checked =
-                grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds);
-            if let Err(ungrounded) = checked {
-                return Settled::Ungrounded(ungrounded);
-            }
+        if let Err(ungrounded) = self.grounded(&command, grounds) {
+            return Settled::Ungrounded(ungrounded);
         }
         let Some(applied) = self.write(command) else {
             return Settled::Exhausted;
@@ -723,9 +752,20 @@ impl Ledger {
         Settled::Applied(applied)
     }
 
-    /// What becomes of the step of an import `ingress` carries, as of the
-    /// ledger's clock.
-    fn import(&mut self, ingress: &Ingress) -> Settled {
+    /// Whether `command` stands on `grounds`: a decision on a transaction
+    /// across shards needs those the shard's terms ask for, any other
+    /// command none.
+    fn grounded(&self, command: &Command, grounds: &Grounds) -> Result<(), Ungrounded> {
+        let Command::Decide(decide) = command else {
+            return Ok(());
+        };
+        let prepared = self.state.kv().prepared(decide.id());
+        grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
+    }
+
+    /// What becomes of the step of an import `ingress` carries, on
+    /// `grounds`, as of the ledger's clock.
+    fn import(&mut self, ingress: &Ingress, grounds: &Grounds) -> Settled {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         let Ok(step) = ImportStep::decode(ingress.command()) else {
             self.keep(id, expiry, Receipt::Unapplied);
@@ -748,12 +788,22 @@ impl Ledger {
                 self.keep(id, expiry, Receipt::Imported);
                 return Settled::Asked(at);
             }
+            Ok(Taken::Drafted(import, digest)) => {
+                self.tree.import(&self.imports, import);
+                self.keep(id, expiry, Receipt::Drafted(digest));
+                return Settled::Drafted(import, digest);
+            }
             Ok(Taken::Write(import, command, then)) => (import, command, then),
             Err(unimported) => {
                 self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
                 return Settled::Unimported(unimported);
             }
         };
+        // As for a command, no receipt: the same step may come again on
+        // the grounds it needs.
+        if let Err(ungrounded) = self.grounded(&command, grounds) {
+            return Settled::Ungrounded(ungrounded);
+        }
         let Some(applied) = self.write(*command) else {
             return Settled::Exhausted;
         };

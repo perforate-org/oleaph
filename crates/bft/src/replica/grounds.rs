@@ -88,9 +88,24 @@ impl Grounds {
     ///
     /// When a proof is too large for its prefix.
     pub fn order(&self, signed: SignedIngress) -> io::Result<Order> {
+        Ok(Order::Grounded(signed, self.bytes()?))
+    }
+
+    /// The order of `signed`, a step of an import, on these grounds: a
+    /// settle needs them, any other step none.
+    ///
+    /// # Errors
+    ///
+    /// When a proof is too large for its prefix.
+    pub fn import(&self, signed: SignedIngress) -> io::Result<Order> {
+        Ok(Order::Import(signed, self.bytes()?))
+    }
+
+    /// What [`Grounds::encode`] writes.
+    fn bytes(&self) -> io::Result<Vec<u8>> {
         let mut grounds = Vec::new();
         self.encode(&mut grounds)?;
-        Ok(Order::Grounded(signed, grounds))
+        Ok(grounds)
     }
 
     /// Writes the count of proofs, `u32`, then each.

@@ -2,20 +2,24 @@
 
 /// A move of a span of a crash fault tolerant shard's keys into
 /// Byzantine fault tolerant shards, as a client carries it
-/// (`crates/client/src/client/carry.rs`, `Client::carry`): it reads the
-/// span at one version, locks it with a transaction prepared on the shard
-/// it comes from that read all of it and deletes every key it read, and
-/// readies the import of what it read in each shard that holds a part of
-/// the span on the other side (`ImportStep::Ready`), as a part of that
-/// transaction. It commits the transaction once every part is ready, or
-/// aborts it once one is refused, and settles each ready part as the
-/// transaction came out (`ImportStep::Settle`). A transaction whose
-/// deadline passed is resolved, aborted, by whoever finds it
-/// (`resolve_expired`). A span larger than one import is carried in
-/// pieces, one after another, each a move of its own as modelled here,
-/// over the keys of its piece. A copy (`Carriage::keeping`) into one
-/// shard seals what it read without a lock, and leaves the source as it
-/// is.
+/// (`crates/client/src/client/carry.rs`, `Client::carry`), as one
+/// transaction across shards decided at its primary, one of the shards
+/// the span goes to. The client reads the span at one version, drafts
+/// each shard's part (`ImportStep::Draft`), locks the span with a part
+/// prepared on the shard it comes from that read all of it and deletes
+/// every key it read, and readies the import of what it read in each
+/// shard that holds a part of the span on the other side
+/// (`ImportStep::Ready`). It commits at the primary once every part is
+/// ready, before the deadline, or aborts there once one is refused
+/// (`ImportStep::Settle`). Past the deadline, the primary aborts what it
+/// holds undecided (`Imports::advance`). Every other part, the one on the
+/// shard the span comes from among them, is then decided as the primary
+/// decided, by the client or by whoever runs into its lock
+/// (`resolve_expired`, `grounds::check`). A span larger than one import
+/// is carried in pieces, one after another, each a move of its own as
+/// modelled here, over the keys of its piece. A copy
+/// (`Carriage::keeping`) into one shard seals what it read without a
+/// lock, and leaves the source as it is.
 ///
 /// The model is at the level of one move and the shards' states:
 ///
@@ -23,18 +27,22 @@
 ///   transaction, `specs/import` for the import, whose part readies here
 ///   in one step, and lands or not in another).
 /// - The span is every key, `1..MaxKey`; key `k` lands in shard
-///   `holder(k)` of `Shards`. The import replaces the span on the other
-///   side. A value is the name of whoever wrote it.
+///   `holder(k)` of `Shards`, and shard 1 holds the primary. The import
+///   replaces the span on the other side. A value is the name of whoever
+///   wrote it.
 /// - A prepared transaction that read the span aborts any write into it,
 ///   to a key there or a new one (`Locks::conflict`), and does not
 ///   prepare if a key of it changed since it read (`KvState::check`).
 /// - Writers write and delete keys of the span at any time.
-/// - The client may stop after any step; what it leaves ready stays so.
+/// - The deadline passes at any time, once (`expire`).
+/// - The client may stop after any step; anyone decides the rest as the
+///   primary did, once it did.
 ///
 /// The property is that no write is lost and the move is all or none:
 /// each key's last value is where it came from, or, once the move took
-/// it away, where it went or ready to land there, and no part lands
-/// unless the source let the span go.
+/// it away, where it went or ready to land there; no part lands unless
+/// the primary committed, and the primary commits only before the
+/// deadline.
 module moves {
   // ------------------------------------------------------------------
   // Parameters
@@ -65,23 +73,28 @@ module moves {
   /// The source's version, and the one each key last changed at.
   var version: int
   var changed: int -> int
-  /// How far the move got: `idle`, `read`, `frozen` (the transaction is
-  /// prepared), `failed` (a part was refused), `decided`, or `done`.
+  /// How far the client got: `idle`, `read`, `frozen` (the source's part
+  /// is prepared), `failed` (a part was refused), `decided` (it decided
+  /// at the primary), or `done` (a copy).
   var stage: str
   /// The version it read at, and what it read.
   var readAt: int
   var parcels: int -> str
-  /// Whether the transaction holds its lock: prepared and not decided.
+  /// Whether the source's part holds its lock: prepared and not decided.
   var locked: bool
-  /// How the transaction came out: `""` while it has not, `commit`, or
-  /// `abort`; `copied` for a copy, which needs none.
+  /// How the primary decided: `""` while it has not, `commit`, or
+  /// `abort`; `copied` for a copy, which needs no decision.
   var decided: str
+  /// Whether the transaction's deadline passed.
+  var expired: bool
   /// The shards that hold their part ready, waiting to be settled.
   var ready: Set[int]
   /// What became of the last step.
   var outcome: str
   /// Ghost: each key's last value, as its writers left it.
   var latest: int -> str
+  /// Ghost: whether the primary ever committed past the deadline.
+  var lateCommit: bool
 
   // ------------------------------------------------------------------
   // Helpers
@@ -110,9 +123,11 @@ module moves {
     parcels' = parcels,
     locked' = locked,
     decided' = decided,
+    expired' = expired,
     ready' = ready,
     outcome' = why,
     latest' = latest,
+    lateCommit' = lateCommit,
   }
 
   // ------------------------------------------------------------------
@@ -132,9 +147,11 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "written",
       latest' = latest.put(k, w),
+      lateCommit' = lateCommit,
     }
 
   /// A writer deletes key `k`, unless the lock holds it.
@@ -150,13 +167,15 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "erased",
       latest' = without(latest, Set(k)),
+      lateCommit' = lateCommit,
     }
 
   // ------------------------------------------------------------------
-  // The move
+  // The client
   // ------------------------------------------------------------------
 
   /// The client reads the span, at the source's version.
@@ -172,13 +191,15 @@ module moves {
       parcels' = source,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "read",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
-  /// The source prepares the transaction, unless a key changed since the
-  /// client read: then the client may read again.
+  /// The source prepares its part, unless a key changed since the client
+  /// read: then the client may read again.
   action freeze: bool =
     if (stage != "read") unchanged("busy")
     else if (Keys.exists(k => changed.get(k) > readAt)) all {
@@ -191,9 +212,11 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "unfrozen",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
     else all {
       source' = source,
@@ -205,14 +228,16 @@ module moves {
       parcels' = parcels,
       locked' = true,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "frozen",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
   /// Shard `s` readies its part of the import of what the client read.
   action readyIn(s: int): bool =
-    if (stage != "frozen" or ready.contains(s)) unchanged("busy")
+    if (stage != "frozen" or ready.contains(s) or decided != "") unchanged("busy")
     else all {
       source' = source,
       target' = target,
@@ -223,9 +248,11 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready.union(Set(s)),
       outcome' = "ready",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
   /// The client copies what it read into the one shard: it seals the
@@ -242,9 +269,11 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = "copied",
+      expired' = expired,
       ready' = ready,
       outcome' = "copied",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
   /// A shard refuses a step of its part, or it is dropped: the client
@@ -261,16 +290,18 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "failed",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
-  /// Once every part is ready, the client commits the transaction: the
-  /// keys it read leave the source. One resolved before is not committed.
+  /// Once every part is ready, the client commits at the primary, which
+  /// takes it only before the deadline, and only once.
   action commit: bool =
     if (stage != "frozen" or ready != Shards) unchanged("busy")
-    else if (not(locked)) all {
+    else if (decided != "" or expired) all {
       source' = source,
       target' = target,
       version' = version,
@@ -280,27 +311,31 @@ module moves {
       parcels' = parcels,
       locked' = locked,
       decided' = decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "rolledBack",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
     else all {
-      source' = without(source, parcels.keys()),
+      source' = source,
       target' = target,
-      version' = version + 1,
-      changed' = parcels.keys().fold(changed, (c, k) => c.set(k, version + 1)),
+      version' = version,
+      changed' = changed,
       stage' = "decided",
       readAt' = readAt,
       parcels' = parcels,
-      locked' = false,
+      locked' = locked,
       decided' = "commit",
+      expired' = expired,
       ready' = ready,
-      outcome' = "cleared",
+      outcome' = "committed",
       latest' = latest,
+      lateCommit' = (lateCommit or expired),
     }
 
-  /// Once a part failed, the client aborts the transaction: the keys
-  /// stay.
+  /// Once a part failed, the client aborts at the primary, unless it
+  /// decided already.
   action abort: bool =
     if (stage != "failed") unchanged("busy")
     else all {
@@ -311,35 +346,22 @@ module moves {
       stage' = "decided",
       readAt' = readAt,
       parcels' = parcels,
-      locked' = false,
-      decided' = "abort",
+      locked' = locked,
+      decided' = if (decided == "") "abort" else decided,
+      expired' = expired,
       ready' = ready,
       outcome' = "aborted",
       latest' = latest,
+      lateCommit' = lateCommit,
     }
 
-  /// The client settles shard `s`'s ready part as the transaction came
-  /// out: it lands only if the transaction committed.
-  action settle(s: int): bool =
-    if (stage != "decided" or not(ready.contains(s))) unchanged("busy")
-    else all {
-      source' = source,
-      target' = if (decided == "commit") over(target, part(parcels, s)) else target,
-      version' = version,
-      changed' = changed,
-      stage' = if (ready == Set(s)) "done" else stage,
-      readAt' = readAt,
-      parcels' = parcels,
-      locked' = locked,
-      decided' = decided,
-      ready' = ready.exclude(Set(s)),
-      outcome' = if (decided == "commit") "landed" else "dropped",
-      latest' = latest,
-    }
+  // ------------------------------------------------------------------
+  // Anyone
+  // ------------------------------------------------------------------
 
-  /// The transaction's deadline passed, and whoever found it aborted it.
-  action resolve: bool =
-    if (not(locked)) unchanged("unlocked")
+  /// The deadline passes.
+  action expire: bool =
+    if (expired) unchanged("expired")
     else all {
       source' = source,
       target' = target,
@@ -348,11 +370,79 @@ module moves {
       stage' = stage,
       readAt' = readAt,
       parcels' = parcels,
-      locked' = false,
+      locked' = locked,
+      decided' = decided,
+      expired' = true,
+      ready' = ready,
+      outcome' = "expired",
+      latest' = latest,
+      lateCommit' = lateCommit,
+    }
+
+  /// Past the deadline, the primary aborts what it holds undecided: as a
+  /// block begins, or when whoever ran into a lock asks it to.
+  action resolve: bool =
+    if (not(expired) or decided != "" or not(locked or ready != Set())) unchanged("unresolved")
+    else all {
+      source' = source,
+      target' = target,
+      version' = version,
+      changed' = changed,
+      stage' = stage,
+      readAt' = readAt,
+      parcels' = parcels,
+      locked' = locked,
       decided' = "abort",
+      expired' = expired,
       ready' = ready,
       outcome' = "resolved",
       latest' = latest,
+      lateCommit' = lateCommit,
+    }
+
+  /// The client, or whoever runs into the source's lock, decides the
+  /// source's part as the primary decided: a commit deletes the keys it
+  /// read.
+  action clear: bool =
+    if (not(locked) or not(Set("commit", "abort").contains(decided))) unchanged("undecided")
+    else all {
+      source' = if (decided == "commit") without(source, parcels.keys()) else source,
+      target' = target,
+      version' = version + 1,
+      changed' = if (decided == "commit")
+          parcels.keys().fold(changed, (c, k) => c.set(k, version + 1))
+        else changed,
+      stage' = stage,
+      readAt' = readAt,
+      parcels' = parcels,
+      locked' = false,
+      decided' = decided,
+      expired' = expired,
+      ready' = ready,
+      outcome' = if (decided == "commit") "cleared" else "unlocked",
+      latest' = latest,
+      lateCommit' = lateCommit,
+    }
+
+  /// The client, or whoever runs into its lock, settles shard `s`'s
+  /// ready part as the primary decided: it lands only if it committed.
+  action settle(s: int): bool =
+    if (not(ready.contains(s)) or not(Set("commit", "abort").contains(decided))) unchanged("busy")
+    else all {
+      source' = source,
+      target' = if (decided == "commit") over(target, part(parcels, s)) else target,
+      version' = version,
+      changed' = changed,
+      stage' = stage,
+      readAt' = readAt,
+      parcels' = parcels,
+      locked' = locked,
+      decided' = decided,
+      expired' = expired,
+      ready' = ready.exclude(Set(s)),
+      outcome' = if (decided == "commit") "landed" else "dropped",
+      latest' = latest,
+      lateCommit' = lateCommit,
     }
 
   action init: bool = all {
@@ -365,9 +455,11 @@ module moves {
     parcels' = Map(),
     locked' = false,
     decided' = "",
+    expired' = false,
     ready' = Set(),
     outcome' = "",
     latest' = Map(),
+    lateCommit' = false,
   }
 
   action step: bool = {
@@ -376,7 +468,7 @@ module moves {
     nondet s = oneOf(Shards)
     any {
       write(w, k), erase(k), read, freeze, readyIn(s), copy, drop, commit, abort,
-      settle(s), resolve,
+      expire, resolve, clear, settle(s),
     }
   }
 
@@ -401,19 +493,23 @@ module moves {
   /// While the lock holds, the span is as the client read it.
   val still: bool = locked implies source == parcels
 
-  /// All or none: no part lands unless the transaction committed, and
-  /// one that aborted lands none.
+  /// All or none: no part lands unless the primary committed, and one
+  /// that aborted lands none.
   val whole: bool = Set("", "abort").contains(decided) implies target == Map()
 
-  val safety: bool = kept and nothingElse and still and whole
+  /// The primary commits only before the deadline.
+  val inTime: bool = not(lateCommit)
+
+  val safety: bool = kept and nothingElse and still and whole and inTime
 }
 
 /// Two writers, two keys, each landing in a shard of its own.
 module w2k2s2 {
   import moves(Writers = Set("a", "b"), MaxKey = 2, Parts = 2).*
 
-  /// The keys move once each shard holds its part ready, nothing writes
-  /// them while they move, and each part lands as it is settled.
+  /// The keys move once each shard holds its part ready and the primary
+  /// committed, nothing writes them while they move, and each part lands
+  /// as it is settled.
   run aSpanMovesWholeTest =
     init
       .then(write("a", 1))
@@ -427,15 +523,16 @@ module w2k2s2 {
       .then(all { assert(outcome == "busy"), readyIn(2) })
       .then(commit)
       .then(all {
-        assert(outcome == "cleared"),
-        assert(source == Map()),
+        assert(outcome == "committed"),
+        assert(source == Map(1 -> "a", 2 -> "b")),
         assert(target == Map()),
         assert(safety),
         settle(2),
       })
+      .then(all { assert(target == Map(2 -> "b")), assert(safety), clear })
       .then(all {
-        assert(target == Map(2 -> "b")),
-        assert(stage == "decided"),
+        assert(outcome == "cleared"),
+        assert(source == Map()),
         assert(safety),
         write("b", 1),
       })
@@ -443,10 +540,12 @@ module w2k2s2 {
       .then(all {
         assert(target == Map(1 -> "a", 2 -> "b")),
         assert(source == Map(1 -> "b")),
-        assert(stage == "done"),
+        assert(ready == Set()),
         assert(safety),
-        resolve,
+        expire,
       })
+      .then(all { assert(safety), resolve })
+      .then(all { assert(outcome == "unresolved"), assert(decided == "commit"), clear })
 
   /// A key written after the client read is not locked: it reads again.
   run aChangeSinceTheReadStopsTheLockTest =
@@ -475,17 +574,15 @@ module w2k2s2 {
         assert(source == Map(1 -> "a", 2 -> "b")),
         settle(1),
       })
-      .then(all {
-        assert(outcome == "dropped"),
-        assert(target == Map()),
-        assert(stage == "done"),
-        write("b", 1),
-      })
+      .then(all { assert(outcome == "dropped"), assert(target == Map()), clear })
+      .then(all { assert(outcome == "unlocked"), write("b", 1) })
       .then(all { assert(outcome == "written"), assert(safety), resolve })
 
-  /// A lock resolved before the commit keeps the keys in the source, and
-  /// what was written there after, and lands no part.
-  run aResolvedLockKeepsTheKeysTest =
+  /// A client gone after every part is ready: past the deadline, the
+  /// primary aborts, and whoever runs into the locks unlocks the source
+  /// and drops the parts, which land nothing; a commit after comes too
+  /// late.
+  run aClientGoneLeavesNoLockForGoodTest =
     init
       .then(write("a", 1))
       .then(write("b", 2))
@@ -493,18 +590,42 @@ module w2k2s2 {
       .then(freeze)
       .then(readyIn(1))
       .then(readyIn(2))
+      .then(all { assert(safety), resolve })
+      .then(all { assert(outcome == "unresolved"), clear })
+      .then(all { assert(outcome == "undecided"), expire })
       .then(resolve)
-      .then(write("b", 1))
-      .then(commit)
-      .then(all { assert(outcome == "rolledBack"), settle(1) })
+      .then(all { assert(outcome == "resolved"), assert(decided == "abort"), commit })
+      .then(all { assert(outcome == "rolledBack"), assert(decided == "abort"), clear })
+      .then(all { assert(outcome == "unlocked"), write("b", 1) })
+      .then(settle(1))
       .then(settle(2))
       .then(all {
         assert(source == Map(1 -> "b", 2 -> "b")),
         assert(target == Map()),
-        assert(stage == "done"),
+        assert(ready == Set()),
+        assert(not(locked)),
         assert(safety),
         resolve,
       })
+
+  /// The deadline passed before the client committed: the primary takes
+  /// no commit.
+  run noCommitPastTheDeadlineTest =
+    init
+      .then(write("a", 1))
+      .then(read)
+      .then(freeze)
+      .then(readyIn(1))
+      .then(readyIn(2))
+      .then(expire)
+      .then(commit)
+      .then(all {
+        assert(outcome == "rolledBack"),
+        assert(decided == ""),
+        assert(safety),
+        resolve,
+      })
+      .then(all { assert(decided == "abort"), assert(safety), clear })
 }
 
 /// Two writers, two keys, landing in one shard.
@@ -539,10 +660,10 @@ module w2k2s1 {
       .then(readyIn(1))
       .then(commit)
       .then(settle(1))
+      .then(clear)
       .then(all {
         assert(target == Map(1 -> "a", 2 -> "b")),
         assert(source == Map()),
-        assert(stage == "done"),
         assert(safety),
         resolve,
       })

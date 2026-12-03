@@ -956,6 +956,7 @@ impl<H: Host> Replica<H> {
             | Settled::Disallowed(_)
             | Settled::Imported(_)
             | Settled::Asked(_)
+            | Settled::Drafted(..)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
@@ -992,6 +993,7 @@ impl<H: Host> Replica<H> {
             | Settled::Disallowed(_)
             | Settled::Imported(_)
             | Settled::Asked(_)
+            | Settled::Drafted(..)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
@@ -1077,6 +1079,7 @@ impl<H: Host> Replica<H> {
             | Settled::Disallowed(_)
             | Settled::Imported(_)
             | Settled::Asked(_)
+            | Settled::Drafted(..)
             | Settled::Unimported(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
@@ -1115,6 +1118,7 @@ impl<H: Host> Replica<H> {
             | Settled::Disallowed(_)
             | Settled::Imported(_)
             | Settled::Asked(_)
+            | Settled::Drafted(..)
             | Settled::Unimported(_)) => Err(Error::Failed(
                 format!("the proofs settled as {other:?}").into(),
             )),
@@ -1169,13 +1173,14 @@ impl<H: Host> Replica<H> {
     }
 
     /// Offers `signed`, a step of an import whose command is the
-    /// [`ImportStep`] as it encodes, as [`Replica::offer`] does.
+    /// [`ImportStep`] as it encodes, with `grounds`, the bytes of the
+    /// [`Grounds`] a settle needs, as [`Replica::offer`] does.
     ///
     /// # Errors
     ///
     /// As [`Replica::offer`].
-    pub async fn offer_import(&self, signed: SignedIngress) -> Result<Settled> {
-        self.submit(Order::Import(signed)).await
+    pub async fn offer_import(&self, signed: SignedIngress, grounds: Vec<u8>) -> Result<Settled> {
+        self.submit(Order::Import(signed, grounds)).await
     }
 
     /// Submits `order` and waits until a decided block applied it.
@@ -1268,6 +1273,7 @@ impl<H: Host> Replicated for Replica<H> {
                 Receipt::Unapplied
                 | Receipt::Forbidden
                 | Receipt::Imported
+                | Receipt::Drafted(_)
                 | Receipt::Unimported(_),
             )
             | Settled::Garbled
@@ -1282,6 +1288,7 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Disallowed(_)
             | Settled::Imported(_)
             | Settled::Asked(_)
+            | Settled::Drafted(..)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)

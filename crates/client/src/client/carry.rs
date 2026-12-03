@@ -8,15 +8,22 @@
 //! the client signs. The committee takes the import only from a sender
 //! a feed of its terms lets in, so the client signs as the operator.
 //!
-//! The span stays where it was until the seal: a transaction across
-//! shards, prepared on the shard it comes from, reads all of it and
-//! deletes every key it holds. Prepared, it locks the span against every
-//! write, so nothing changes there while it moves. Once the import is
-//! sealed the transaction commits, and the keys are gone from where they
-//! came from; if the import is not, it aborts, and they stay. A client
-//! that stops halfway leaves the lock to whoever resolves it once its
-//! deadline passed, which aborts it: the keys stay, and may be in both
-//! places.
+//! The span stays where it was until the move is decided: a transaction
+//! across shards reads all of it and deletes every key it holds. The
+//! client first stages each part it lands in and drafts it, which tells
+//! it the part's digest; it then prepares the transaction on the shard
+//! the span comes from, which locks the span against every write, and
+//! readies each part under one outline that names them all. The primary,
+//! where the transaction is decided, is the first shard the span lands
+//! in: the client commits there once every part is ready, with the proof
+//! that each other one is, and the decision is in that shard's ledger.
+//! Every other part, and the shard the span comes from, follows the
+//! decision: a commit lands each part and clears the span where it came
+//! from; an abort drops each part and leaves the keys where they were.
+//! The primary takes no commit past the deadline, and once it passed,
+//! anyone may abort there what is still undecided, so a client that stops
+//! halfway leaves no lock for good: the other parts and the shard the
+//! span comes from follow that abort as they would any decision.
 //!
 //! A carriage that keeps the span where it came from copies it instead:
 //! nothing locks it, and what lands is the span as it was at the version
@@ -44,11 +51,11 @@
 
 mod land;
 
-use oleaph_bft::{Asking, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported};
+use oleaph_bft::{Asking, Grounds, ImportId, ImportStep, Landing, STAGED_BYTES, Unimported};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Decision, End, Parcel, Span, Version};
+use oleaph_storage::{Abort, Decision, End, Outline, Parcel, Primary, Span, Version};
 
-use self::land::{Finish, Frozen, Importer, Target, freeze, took};
+use self::land::{Drafted, Frozen, Importer, Target, freeze, took};
 use super::{Client, Reach, Time};
 use crate::remote::{Call, Reply, bounds};
 use crate::shards::Shards as _;
@@ -338,8 +345,16 @@ async fn carry_piece<R: Reach, T: Time>(
     let landed = if let ([lot], Leaving::Kept) = (lots.as_slice(), piece.leaving) {
         seal(client, signer, &piece, lot.clone()).await?
     } else {
-        let frozen = freeze(client, (&source, read_at), &piece, parcels).await?;
-        across(client, signer, (&piece, &frozen), lots).await?
+        let lots_parcels: Vec<Parcel> = parcels.cloned().collect();
+        // Boxed: the steps across shards hold many replies at once.
+        Box::pin(across(
+            client,
+            signer,
+            (&source, read_at),
+            (&piece, lots),
+            &lots_parcels,
+        ))
+        .await?
     };
     let carried = Carried {
         import: landed.import,
@@ -372,7 +387,7 @@ async fn seal<R: Reach, T: Time>(
 ) -> Result<Landed, Uncarried> {
     let importer = Importer::new(client, signer, &lot.target);
     let landing = (&lot.span, carriage.landing);
-    let sealed = importer.import(landing, lot.parcels, &Finish::Seal).await?;
+    let sealed = importer.seal(landing, lot.parcels).await?;
     Ok(Landed {
         import: sealed.import(),
         at: sealed.at(),
@@ -381,69 +396,161 @@ async fn seal<R: Reach, T: Time>(
     })
 }
 
-/// Lands `lots` of `carriage`, one in each of several shards, through
-/// `client`, which signs as `signer`, all or none: each shard readies
-/// its import as a part of the transaction `frozen` on the shard the
-/// span comes from, which decides it, and is then settled as it came
-/// out. A client told nothing of the decision leaves each ready import
-/// to settle once it knows.
-async fn across<R: Reach, T: Time>(
+/// Lands `lots` of `carriage`, read on `source` at `read_at`, through
+/// `client`, which signs as `signer`, all or none, as one transaction
+/// across shards decided at the first lot's shard, its primary: each
+/// shard drafts its part, the shard the span comes from prepares its own,
+/// each shard readies its part with the outline of them all, the primary
+/// first, and the client then commits at the primary, or aborts once a
+/// part was refused, and decides the other parts as the primary did. A
+/// client told nothing of the primary's decision leaves the rest to
+/// whoever resolves the transaction: the primary aborts what it holds
+/// ready once the deadline passes undecided.
+async fn across<'p, R: Reach, T: Time>(
     client: &Client<R, T>,
     signer: &Signer,
-    (carriage, frozen): (&Carriage, &Frozen),
-    lots: Vec<Lot>,
+    (source, read_at): (&Shard, Version),
+    (carriage, lots): (&Carriage, Vec<Lot>),
+    parcels: impl IntoIterator<Item = &'p Parcel>,
 ) -> Result<Landed, Uncarried> {
-    let finish = Finish::Ready(frozen.joining());
+    let importers: Vec<_> = lots
+        .iter()
+        .map(|lot| Importer::new(client, signer, &lot.target))
+        .collect();
+    let mut drafted = Vec::new();
+    for (importer, lot) in importers.iter().zip(&lots) {
+        let landing = (&lot.span, carriage.landing);
+        match importer.draft(landing, lot.parcels.clone()).await {
+            Ok(draft) => drafted.push(draft),
+            Err(uncarried) => {
+                abandon(&importers, &drafted).await;
+                return Err(uncarried);
+            }
+        }
+    }
+    let first = lots.first().ok_or(Uncarried::Empty)?;
+    let primary = Primary::new(carriage.into, first.span.start());
+    let frozen = match freeze(client, (source, read_at), (carriage, primary), parcels).await {
+        Ok(frozen) => frozen,
+        Err(uncarried) => {
+            abandon(&importers, &drafted).await;
+            return Err(uncarried);
+        }
+    };
+    let outline = Outline::of(drafted.iter().map(Drafted::part)).ok_or(Uncarried::Full)?;
+    let joining = frozen.joining(outline);
     let mut readied = Vec::new();
     let mut refused = None;
-    for lot in &lots {
-        let importer = Importer::new(client, signer, &lot.target);
-        let landing = (&lot.span, carriage.landing);
-        match importer.import(landing, lot.parcels.clone(), &finish).await {
-            Ok(sealed) => readied.push((importer, sealed)),
+    for (importer, draft) in importers.iter().zip(&drafted) {
+        match importer.ready(draft.import(), &joining).await {
+            Ok(_) => readied.push((importer, draft)),
             Err(uncarried) => {
                 refused = Some(uncarried);
                 break;
             }
         }
     }
-    let decision = match refused {
-        None => Decision::Commit,
-        Some(_) => Decision::Abort,
+    // What was refused, or came after, is not ready: it is dropped.
+    let unready = readied.len();
+    let rest = importers.get(unready..).unwrap_or_default();
+    abandon(rest, drafted.get(unready..).unwrap_or_default()).await;
+    let Some((&(at_primary, first_draft), others)) = readied.split_first() else {
+        // Nothing is ready: the primary holds nothing to decide, and
+        // never commits.
+        let _cleared = frozen.decide(client, Decision::Abort).await;
+        return Err(refused.unwrap_or(Uncarried::Unanswered));
     };
-    let decided = frozen.decide(client, decision).await;
-    let committed = match (refused, decided) {
+    // The primary commits once every part is ready, on the proofs that
+    // they are; it aborts on none.
+    let (decision, grounds) = match refused {
+        None => {
+            let shards: Vec<_> = others
+                .iter()
+                .map(|(importer, _)| importer.shard())
+                .collect();
+            (
+                Decision::Commit,
+                land::grounds(client, &shards, frozen.id()).await,
+            )
+        }
+        Some(_) => (Decision::Abort, Grounds::default()),
+    };
+    let decided = at_primary
+        .settle(first_draft.import(), decision, grounds)
+        .await;
+    let at = match (refused, decided) {
+        (None, Ok(Some(at))) => at,
+        // The primary never commits what its sender did not: it aborts
+        // past the deadline if this abort did not land.
         (Some(uncarried), _) => {
-            for (importer, sealed) in readied {
-                let _settled = importer.settle(sealed.import(), Decision::Abort).await;
-            }
+            let _cleared = frozen.decide(client, Decision::Abort).await;
+            follow(
+                client,
+                (at_primary.shard(), others),
+                &frozen,
+                Decision::Abort,
+            )
+            .await;
             return Err(uncarried);
         }
-        // The commit may have been made: what is ready waits for the
-        // client to learn how it came out.
-        (None, None) => return Err(Uncarried::Unanswered),
-        (None, Some(at)) => at,
+        // How the primary decided, the client may not know: the rest is
+        // left to whoever resolves the transaction.
+        (None, Err(uncarried)) => return Err(uncarried),
+        (None, Ok(None)) => return Err(Uncarried::Unanswered),
     };
+    let cleared = frozen.decide(client, Decision::Commit).await;
+    follow(
+        client,
+        (at_primary.shard(), others),
+        &frozen,
+        Decision::Commit,
+    )
+    .await;
     let cleared = match carriage.leaving {
-        Leaving::Cleared => Some(committed),
+        Leaving::Cleared => Some(cleared.ok_or(Uncarried::Unanswered)?),
         Leaving::Kept => None,
     };
-    let mut settled = Vec::new();
-    for (importer, sealed) in readied {
-        let at = importer.settle(sealed.import(), Decision::Commit).await?;
-        settled.push((sealed, at.ok_or(Uncarried::Unanswered)?));
-    }
-    let staged = settled
+    let staged = drafted
         .iter()
-        .map(|(sealed, _)| sealed.staged())
+        .map(Drafted::staged)
         .fold(0, u32::saturating_add);
-    let (first, at) = settled.first().ok_or(Uncarried::Unanswered)?;
     Ok(Landed {
-        import: first.import(),
-        at: *at,
+        import: first_draft.import(),
+        at,
         cleared,
         staged,
     })
+}
+
+/// A part of a transaction across shards made ready: the importer that
+/// readied it, and its draft.
+type Readied<'i, 'a, R, T> = (&'i Importer<'a, R, T>, &'i Drafted);
+
+/// Settles each of `others`' ready imports as the primary, `primary`
+/// decided transaction `frozen`, on the proof of how it did.
+async fn follow<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    (primary, others): (ShardId, &[Readied<'_, '_, R, T>]),
+    frozen: &Frozen,
+    decision: Decision,
+) {
+    if others.is_empty() {
+        return;
+    }
+    let grounds = land::grounds(client, &[primary], frozen.id()).await;
+    for (importer, draft) in others {
+        let _settled = importer
+            .settle(draft.import(), decision, grounds.clone())
+            .await;
+    }
+}
+
+/// Drops each import of `drafted`, each through its importer of
+/// `importers`.
+async fn abandon<R: Reach, T: Time>(importers: &[Importer<'_, R, T>], drafted: &[Drafted]) {
+    for (importer, draft) in importers.iter().zip(drafted) {
+        importer.abandon(draft.import()).await;
+    }
 }
 
 /// Asks, through `client`, the committee of the shard that holds
@@ -460,7 +567,7 @@ pub(super) async fn divide<R: Reach, T: Time>(
     let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
     let step = ImportStep::Divide(Asking::new(carriage.span.clone(), at));
     let calls = signer
-        .sign_import(&target, &step, client.time.now())
+        .sign_import(&target, &step, client.time.now(), &Grounds::default())
         .ok_or(Uncarried::Full)?;
     let reply = client.settle(&committee, target.id(), calls).await;
     took(&step, reply).map(|_taken| ())
