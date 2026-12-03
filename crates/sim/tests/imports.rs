@@ -159,11 +159,13 @@ async fn split_ahead(
     );
     assert_eq!(client.divide(&into(empty), b"n").await, Ok(()), "asked");
     let asked = || {
-        committee.divisions().iter().all(|division| {
-            division
-                .as_ref()
-                .is_some_and(|division| division.at() == b"n")
-        })
+        let divisions = committee.divisions();
+        divisions.len() == committee.members().len()
+            && divisions.iter().all(|division| {
+                division
+                    .as_ref()
+                    .is_some_and(|division| division.at() == b"n")
+            })
     };
     for _ in 0..30 {
         if asked() {
