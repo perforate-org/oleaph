@@ -28,11 +28,13 @@ use vstd::view::View as _;
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 
 mod chunks;
 mod footprint;
 mod locks;
+mod parcel;
 mod standing;
 
 /// What applying a command changed, as

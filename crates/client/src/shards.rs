@@ -81,6 +81,7 @@ impl Error {
             | Reply::Begun { .. }
             | Reply::Value(_)
             | Reply::Entries(_)
+            | Reply::Parcel(_)
             | Reply::Applied(_)
             | Reply::NotLeader(_)
             | Reply::Discarded(_)

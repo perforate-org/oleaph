@@ -7,6 +7,8 @@
 //!         | 4 propose bytes(command) | 5 submit bytes(order)
 //!         | 6 status id[32] u64(expiry) | 7 certified call | 8 vouchers
 //!         | 9 txn u128(id) | 10 grounded bytes(command) count u32 bytes(proof)*
+//!         | 11 listed count u32 span* | 12 successions u64(epoch) | 13 divided
+//!         | 14 parcel version span
 //! reply   = 1 map registry count u32 (node u64 peer)*
 //!         | 2 begun shard version | 3 value option(bytes)
 //!         | 4 entries count u32 (bytes bytes)* | 5 applied outcome
@@ -14,7 +16,8 @@
 //!         | 8 misrouted shard | 9 refused abort | 10 no-replica
 //!         | 11 failed bytes(utf-8) | 12 status status
 //!         | 13 certified bytes(certified) | 14 uncertified
-//!         | 15 vouchers bytes(vouchers)
+//!         | 15 vouchers bytes(vouchers) | 16 listed bytes | 17 successions bytes
+//!         | 18 divided bytes | 19 parcel option(parcel)
 //! status  = 0 applied outcome | 1 misrouted shard | 2 unapplied
 //!         | 3 forbidden | 4 pending | 5 expired | 6 forgotten | 7 ungrounded
 //! option(x) = 0 | 1 x
@@ -27,10 +30,11 @@
 //! `vouchers` a reply carries are as `oleaph_bft`'s `Certified` and
 //! `Vouchers` encode them.
 //!
-//! `registry`, `peer`, `shard`, `span`, `command`, `outcome` and `abort`
-//! are as [`Registry::encode`], [`Peer::encode`], [`Shard::encode`],
-//! [`Span::encode`], [`Command::encode`], [`Outcome::encode`] and
-//! [`Abort::encode`] write them.
+//! `registry`, `peer`, `shard`, `span`, `command`, `outcome`, `abort` and
+//! `parcel` are as [`Registry::encode`], [`Peer::encode`],
+//! [`Shard::encode`], [`Span::encode`], [`Command::encode`],
+//! [`Outcome::encode`], [`Abort::encode`] and [`Parcel::encode`] write
+//! them.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -42,7 +46,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, End, KeyValue, MAX_PARTS, Outcome, Span, TxnId, Unreadable, Version,
+    Abort, Command, Cut, End, Export, KeyValue, MAX_PARTS, Outcome, Parcel, Span, TxnId,
+    Unreadable, Version,
 };
 
 const MAP: u8 = 1;
@@ -61,6 +66,7 @@ const GROUNDED: u8 = 10;
 const LIST: u8 = 11;
 const SUCCEED: u8 = 12;
 const DIVIDE: u8 = 13;
+const PARCEL: u8 = 14;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -80,6 +86,7 @@ const VOUCHED: u8 = 15;
 const LISTED: u8 = 16;
 const SUCCEEDED: u8 = 17;
 const DIVIDED: u8 = 18;
+const PARCELED: u8 = 19;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
@@ -176,6 +183,16 @@ pub enum Call {
     /// signatures, as a member knows: a [`Reply::Divided`]. The registry
     /// checks the signatures as it records the split.
     Divided,
+    /// The first [`Parcel`] of the keys in a span at a version, cut by
+    /// [`Cut::DEFAULT`]: a [`Reply::Parcel`]. Asking again for the span
+    /// that starts just after its last key gives the next, as one
+    /// [`Export`] would, so a span moves a parcel at a time.
+    Parcel {
+        /// The version to read.
+        at: Version,
+        /// The keys to carry.
+        span: Span,
+    },
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -260,6 +277,9 @@ pub enum Reply {
     /// The answer to [`Call::Divided`]: a tag, none or some, then the
     /// split and the signatures.
     Divided(Vec<u8>),
+    /// The answer to [`Call::Parcel`]: the first parcel, or none when the
+    /// span holds no key at the version.
+    Parcel(Option<Parcel>),
 }
 
 impl Request {
@@ -353,6 +373,11 @@ impl Call {
                 out.extend_from_slice(&epoch.to_le_bytes());
             }
             Self::Divided => out.push(DIVIDE),
+            Self::Parcel { at, span } => {
+                out.push(PARCEL);
+                out.extend_from_slice(&at.get().to_le_bytes());
+                span.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -418,6 +443,10 @@ impl Call {
                 Ok(Self::Listed(spans))
             }
             SUCCEED => Ok(Self::Successions(reader.read()?)),
+            PARCEL => Ok(Self::Parcel {
+                at: Version::new(reader.read()?),
+                span: Span::decode(reader)?,
+            }),
             DIVIDE => Ok(Self::Divided),
             other => Err(DecodeError::Tag(other)),
         }
@@ -438,6 +467,7 @@ impl Reply {
             | Self::Begun { .. }
             | Self::Value(_)
             | Self::Entries(_)
+            | Self::Parcel(_)
             | Self::Applied(_)
             | Self::Misrouted(_)
             | Self::Refused(_)
@@ -536,6 +566,16 @@ impl Reply {
                 out.push(DIVIDED);
                 put_bytes(&mut out, divided)?;
             }
+            Self::Parcel(parcel) => {
+                out.push(PARCELED);
+                match parcel {
+                    None => out.push(NONE),
+                    Some(parcel) => {
+                        out.push(SOME);
+                        parcel.encode(&mut out)?;
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -584,6 +624,11 @@ impl Reply {
             LISTED => Self::Listed(reader.bytes()?.to_vec()),
             SUCCEEDED => Self::Successions(reader.bytes()?.to_vec()),
             DIVIDED => Self::Divided(reader.bytes()?.to_vec()),
+            PARCELED => Self::Parcel(match reader.read::<u8>()? {
+                NONE => None,
+                SOME => Some(Parcel::decode(&mut reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -709,6 +754,12 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 })
                 .await;
             held(replica, |held| held.holds(start, end), read, Reply::Entries)
+        }
+        Call::Parcel { at, span } => {
+            let (start, end) = bounds(&span);
+            let mut export = Export::new(span.clone(), at, Cut::DEFAULT);
+            let read = replica.read(|kv| export.next_parcel(kv)).await;
+            held(replica, |held| held.holds(start, end), read, Reply::Parcel)
         }
         Call::Propose(command) => propose(replica, command).await,
         // A crash fault tolerant shard takes the coordinator's word.
@@ -964,6 +1015,20 @@ mod tests {
             Reply::Entries(vec![(b"a".to_vec(), b"1".to_vec())]),
             "scan"
         );
+        let parcel = |start: &str| Call::Parcel {
+            at: Version::new(1),
+            span: Span::new(start, End::Before(b"b".to_vec())).unwrap(),
+        };
+        let Reply::Parcel(Some(first)) = ask(&replica, parcel("")) else {
+            panic!("a parcel");
+        };
+        let entries: Vec<_> = first.entries().collect();
+        assert_eq!(entries, vec![(&b"a"[..], &b"1"[..])], "the value then");
+        assert_eq!(
+            ask(&replica, parcel("a\0")),
+            Reply::Parcel(None),
+            "none after"
+        );
     }
 
     #[test]
@@ -979,6 +1044,11 @@ mod tests {
             span: Span::FULL,
         };
         assert_eq!(ask(&replica, scan), Reply::Misrouted(left()), "scan");
+        let parcel = Call::Parcel {
+            at: Version::ZERO,
+            span: Span::FULL,
+        };
+        assert_eq!(ask(&replica, parcel), Reply::Misrouted(left()), "parcel");
         assert_eq!(
             ask(&replica, put("x", "1")),
             Reply::Misrouted(left()),
@@ -1044,7 +1114,25 @@ mod tests {
             (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
             any::<u64>().prop_map(Call::Successions),
             Just(Call::Divided),
+            any::<u64>().prop_map(|at| Call::Parcel {
+                at: Version::new(at),
+                span: left().span().clone()
+            }),
         ]
+    }
+
+    /// A parcel of `entries`, cut from a state that holds them.
+    fn parcel_of(entries: &[(Vec<u8>, Vec<u8>)]) -> Option<oleaph_storage::Parcel> {
+        let mut state = KvState::default();
+        let batch = entries
+            .iter()
+            .fold(WriteBatch::new(), |batch, (key, value)| {
+                batch.put(key.clone(), value.clone())
+            });
+        let _written = state.apply(Version::new(1), Command::Kv(batch));
+        let mut export =
+            oleaph_storage::Export::new(Span::FULL, Version::new(1), oleaph_storage::Cut::DEFAULT);
+        export.next_parcel(&state).unwrap()
     }
 
     fn reply() -> impl Strategy<Value = Reply> {
@@ -1075,6 +1163,8 @@ mod tests {
             bytes().prop_map(Reply::Listed),
             bytes().prop_map(Reply::Successions),
             bytes().prop_map(Reply::Divided),
+            proptest::collection::vec((bytes(), bytes()), 0..3)
+                .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
         ]
     }
 
