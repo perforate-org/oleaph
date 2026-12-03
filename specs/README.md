@@ -11,7 +11,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
 | `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/bft/src/replica/listing.rs`) |
 | `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
-| `import/import.qnt` | BFT シャードへの取り込み(`crates/bft` の `Imports`・`ImportStep`、`Ledger` の `Order::Import` の扱い): 範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
+| `import/import.qnt` | BFT シャードへの取り込み(`crates/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -483,6 +483,10 @@ Apalache が扱える形にするための工夫:
 - 準備済みのシャード横断トランザクション(`txn/txn.qnt`)はキーをロックする。ロックに
   触れる書き込みは中止し、準備済みの間シャードは分割しない。分割は区間の後ろを新しい
   シャードに渡す(どこへ・どう渡すかは `registry/registry.qnt`)。
+- 取り込みを開けるのは、シャードの条件の feed(`crates/bft` の `Feeds`)が範囲全体を
+  許した送り手だけ。feed は送り手ごとに区間 1 つで、改正か登録簿の一覧が前のものと
+  置き換える(元の名前空間は省く)。feed は開くときだけ確かめ、後で外しても開いている
+  取り込みはそのまま封じるか落とすかできる。
 
 ### import: 保証すること(`safety`、不変条件)
 
@@ -493,6 +497,7 @@ Apalache が扱える形にするための工夫:
   取り込みの範囲はシャードの範囲の中にある。
 - `inTime`: 開いている取り込みの期限は台帳の時計を過ぎていない。
 - `unsplit`: 取り込みが開いている間にシャードが分割したことはない。
+- `fedOnly`: 開いた取り込みはどれも、そのときの送り手の feed の中にある。
 
 ### import: 保証しないこと
 
@@ -504,10 +509,11 @@ Apalache が扱える形にするための工夫:
 
 ### import: 感度分析
 
-`check.sh` の変異体 11 個(他人の手順を取る、置き終わる前に封じる、順不同の小包を
+`check.sh` の変異体 13 個(他人の手順を取る、置き終わる前に封じる、順不同の小包を
 封じる、`fresh` を空でない範囲に書く、`replace` が残りを消さない、範囲外のキーを置く、
-上限を超えて置く、ロックを越えて封じる、期限切れで開く、期限で落とさない、取り込み中に
-分割する)は、どれも `s2k3` のシナリオが捕まえる。
+上限を超えて置く、ロックを越えて封じる、期限切れで開く、期限で落とさない、feed なしで
+開く、feed の一部だけで開く、取り込み中に分割する)は、どれも `s2k3` のシナリオが
+捕まえる。
 
 ## `registry/registry.qnt`
 
@@ -538,7 +544,10 @@ Apalache が扱える形にするための工夫:
   委員会の正直なメンバーの同意がある。Mix には、CFT 名前空間の運営者が正直なら、その同意がある。
 - `followers`: 他シャードが信じる登録簿は、s0 が着いたいずれかの版のもの。実装では、規約が
   s0 を追う(`Setting::Follow`)シャードの台帳が、s0 の委員会が証明した鍵(`Listed`)を
-  `Listings` で読み、今より後の版のときだけ peer と mix を置き換える。
+  `Listings` で読み、今より後の版のときだけ peer・mix・feed を置き換える。
+- `fedByOperator`: シャードが取り込みを受けるのは、CFT 名前空間の運営者その人からだけ。
+- `oneFeed`: 運営者は 1 つの名前空間から 1 つのシャードへ、範囲 1 つだけを持つ(後の Feed が
+  前のものと置き換わる)。
 
 ### registry: 保証しないこと
 
@@ -563,9 +572,9 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   シャードは `Ledger::born` の台帳を使う。
 - `consent` はモデルのゴーストで、誰が署名するかを決めるためだけに読む。
 
-各ステップの後で、s0 の登録簿(版、委員会とエポック、Mix、名前、地域、ノードの宛先、要件、
+各ステップの後で、s0 の登録簿(版、委員会とエポック、Mix、Feed、名前、地域、ノードの宛先、要件、
 各シャードのスパン)がモデルの `now` と、追う側の台帳のスパンが `held` と、追っている版と
-信じる委員会・Mix がモデルの `followed`・`believed` と一致することを確かめる。
+信じる委員会・Mix・Feed がモデルの `followed`・`believed` と一致することを確かめる。
 
 - `cargo test -p oleaph-meta --features bft` は `specs/registry/traces/` の固定トレースを再生する。
   `specs/check.sh` は毎回新しいランダムな実行(既定で 100 本 × 40 ステップ)と、シャード 1 が
@@ -581,7 +590,11 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   Mix とシャード 1 の追従に絞った写し(`#meta` の `source` が `guided.qnt`)で、不変条件
   `not(held.keys().contains(2) and believed.get(2).mixed.get(2) != Set())` を破る実行を探して作った。
   ランダムな実行ではめったに出ない。
-- `n4f1-born-mix` 以外の固定トレース 7 本(各 40 ステップ前後、分割・Mix・s0 の委員会の交代・要件・宛先と地域の
+- 固定トレース `n4f1-born-feed.itf.json` は Feed を足したときに、分割で生まれたシャードが
+  Feed を信じる実行(不変条件 `not(held.keys().exists(s => s != 1 and
+  believed.get(s).feeds.get(s) != Set()))` を破る実行)を探して作った。それより前の固定トレースには
+  `feeds` がなく、再生はどのシャードも取り込みを受けないものとして読む。
+- `n4f1-born-mix`・`n4f1-born-feed` 以外の固定トレース 7 本(各 40 ステップ前後、分割・Mix・s0 の委員会の交代・要件・宛先と地域の
   言い直し・3 つに割れる追従を含む)は、`oleaph_meta::global` の変異体のうち、ランダムな
   実行 100 本の再生が検出する 103 個をすべて `cargo test` だけで検出するように選んだ。残りは
   コードが拒むべきものを受け入れる変異体で、拒否はトレースに現れないので `tests/global.rs` が担う。
@@ -592,7 +605,8 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 ### registry: 感度分析
 
 `check.sh` の変異体(委員会の変更が今の委員会を要らない、同じ id を二度渡す、憲章が s0 を要らない、Mix が
-運営者を要らない、1 運営者 2 席、エポックの飛ばし、s0 が着いていない版を追う)は、どれも
+運営者を要らない、Feed が委員会を要らない・他の運営者の名前空間を許す・s0 に許す・前の Feed を
+残す・分割で引き継がない、1 運営者 2 席、エポックの飛ばし、s0 が着いていない版を追う)は、どれも
 `n4f1` のシナリオが捕まえる。
 
 ## 実行

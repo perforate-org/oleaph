@@ -21,11 +21,12 @@
 //!   who signs.
 //!
 //! After every step it checks that s0's registry says what the model's
-//! does (version, committees and epochs, mixes, names, regions, node
+//! does (version, committees and epochs, mixes, feeds, names, regions, node
 //! addresses, requirements and spans), that the followers' replicas hold
 //! the spans the model's `held` does, and that each follows the version
 //! the model's `followed` says and believes the committees and takes the
-//! word of the namespaces the model's `believed` lists.
+//! word of the namespaces and the imports of the operators the model's
+//! `believed` lists.
 //!
 //! What it leaves out: the mutations the model refuses, which a trace
 //! does not show (`tests/global.rs` checks the code's refusals), and how
@@ -50,17 +51,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Block, ChangeCertificate, Division, Domain, Endorsement, Epoch, Justify, Ledger, Setting,
-    Settled, Terms, Time, View, Vouchers,
+    Block, ChangeCertificate, Division, Domain, Endorsement, Epoch, Feed, Feeds, Justify, Ledger,
+    Setting, Settled, Terms, Time, View, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
     Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
-    DivisionCertificate, Lapses, Leave, LeaveCertificate, Listening, ListeningCertificate,
-    Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate, Place, Region,
-    RegionCertificate, Registry, Requirements, RequirementsCertificate, Share,
+    DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
+    ListeningCertificate, Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate,
+    Place, Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share,
 };
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{End, KvState, Outcome, Span, Version};
@@ -276,6 +277,10 @@ enum Proposed {
         shard: u64,
         namespace: String,
     },
+    Feed {
+        shard: u64,
+        fed: Fed,
+    },
     Locate {
         operator: String,
         serial: u64,
@@ -311,6 +316,10 @@ impl Proposed {
                 shard: nat(field("shard")),
                 namespace: text(field("namespace")),
             },
+            "Feed" => Self::Feed {
+                shard: nat(field("shard")),
+                fed: Fed::read(value),
+            },
             "Locate" => Self::Locate {
                 operator: text(field("operator")),
                 serial: nat(field("serial")),
@@ -327,6 +336,40 @@ impl Proposed {
             },
             other => panic!("no mutation {other}"),
         }
+    }
+}
+
+/// A feed of a shard, as the model's `Registry` and `Feed` name it: the
+/// namespace, its operator, and the key the span starts at.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Fed {
+    namespace: String,
+    operator: String,
+    start: u64,
+}
+
+impl Fed {
+    fn read(term: Term<'_>) -> Self {
+        Self {
+            namespace: text(term.field("namespace").unwrap()),
+            operator: text(term.field("operator").unwrap()),
+            start: nat(term.field("start").unwrap()),
+        }
+    }
+
+    /// The code's feed: the operator's imports from the namespace into
+    /// the keys from the start on.
+    fn feed(&self) -> Feed {
+        Feed::new(
+            principal(&self.operator),
+            namespace(&self.namespace),
+            Span::new(key_at(self.start), End::Unbounded).unwrap(),
+        )
+    }
+
+    /// The code's feeds of `fed`.
+    fn all<'a>(fed: impl IntoIterator<Item = &'a Self>) -> Feeds {
+        fed.into_iter().map(Self::feed).collect()
     }
 }
 
@@ -370,6 +413,7 @@ struct Model {
     committees: BTreeMap<u64, BTreeSet<String>>,
     epochs: BTreeMap<u64, u64>,
     mixed: BTreeMap<u64, BTreeSet<String>>,
+    feeds: BTreeMap<u64, BTreeSet<Fed>>,
     names: BTreeSet<String>,
     regions: BTreeMap<String, u64>,
     listens: BTreeMap<String, u64>,
@@ -413,6 +457,18 @@ impl Model {
                 .unwrap()
                 .map(|(s, namespaces)| (nat(s), texts(namespaces)))
                 .collect(),
+            // The fixed traces recorded before the model had feeds have
+            // none, which is what they mean: no shard takes imports.
+            feeds: term.field("feeds").map_or_else(
+                |_| BTreeMap::new(),
+                |feeds| {
+                    feeds
+                        .map()
+                        .unwrap()
+                        .map(|(s, fed)| (nat(s), fed.set().unwrap().map(Fed::read).collect()))
+                        .collect()
+                },
+            ),
             names: texts(field("names")),
             regions: named_nats(field("regions")),
             listens: named_nats(field("listens")),
@@ -758,6 +814,14 @@ impl Replay {
                     Self::word(owner, signers).sign(&leave.statement(meta)),
                 ))
             }
+            Proposed::Feed { shard, fed } => {
+                let feeding = Feeding::new(ShardId::new(*shard), fed.feed());
+                let statement = feeding.statement(self.domain(*shard));
+                Mutation::Feed(FeedingCertificate::new(
+                    feeding,
+                    self.signed_by(*shard, signers, &statement),
+                ))
+            }
             Proposed::Locate {
                 operator: name,
                 serial,
@@ -949,6 +1013,11 @@ impl Replay {
                 leaves,
                 "{context}: the namespaces s{s} takes the word of"
             );
+            assert_eq!(
+                Registry::feeds(kv, ShardId::new(*s)).unwrap(),
+                Fed::all(model.feeds.get(s).into_iter().flatten()),
+                "{context}: who feeds s{s}"
+            );
         }
         for name in CLAIMED
             .into_iter()
@@ -1045,6 +1114,11 @@ impl Replay {
                 mixed,
                 expected.iter().map(String::as_str).collect(),
                 "{context}: the namespaces s{s} takes the word of"
+            );
+            assert_eq!(
+                terms.feeds(),
+                &Fed::all(believed.feeds.get(s).into_iter().flatten()),
+                "{context}: who s{s} believes feeds it"
             );
         }
         for (s, followed) in &model.followed {

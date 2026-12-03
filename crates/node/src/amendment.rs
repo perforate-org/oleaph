@@ -7,6 +7,7 @@
 //! shard <id>
 //! serial <n>
 //! prove | mix <namespace id> | peer <shard id> <domain> | follow <registry id>
+//!   | feed <operator> <namespace id> <start>..[<end>]
 //! voter <id> <consensus key>
 //! endorsement <id> <signature>
 //! ```
@@ -28,6 +29,10 @@
 //!   whom the registry that shard keeps lists, at the latest version its
 //!   proofs show: `list <shard>` on the console offers them. The terms
 //!   must believe the registry's committee already, by a `peer` line.
+//! - `feed <operator> <namespace id> <start>..[<end>]`: let that operator
+//!   import the keys of that crash fault tolerant namespace into the span,
+//!   in place of any span it fed from the namespace. The shard takes the
+//!   keys on the operator's word.
 //!
 //! Each member of the committee of today checks the amendment and
 //! consents to it with `consent <file>`, which prints an `endorsement`
@@ -36,13 +41,15 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_bft::{Amendment, AmendmentCertificate, Committee, Domain, Setting, Unfit, Vouchers};
-use oleaph_crypto::{Signature, VerifyingKey};
+use oleaph_bft::{
+    Amendment, AmendmentCertificate, Committee, Domain, Feed, Setting, Unfit, Vouchers,
+};
+use oleaph_crypto::{Principal, Signature, VerifyingKey};
 use oleaph_net::BftReplica;
 use oleaph_raft::NodeId;
 use oleaph_shard::{NamespaceId, ShardId};
 
-use crate::args::{key, node_id};
+use crate::args::{key, node_id, span};
 use crate::charter::{Form, Problem, endorsement, endorsement_line, read_lines, shard_line};
 
 /// An amendment and the endorsements gathered for it.
@@ -72,7 +79,7 @@ pub enum AmendmentError {
     #[error("no `serial <n>` line")]
     NoSerial,
     /// No line makes a setting.
-    #[error("no `prove`, `mix`, `peer` or `follow` line")]
+    #[error("no `prove`, `mix`, `peer`, `follow` or `feed` line")]
     NoSetting,
     /// `voter` lines without the `peer` line they belong to.
     #[error("`voter` lines name a peer's committee, with a `peer` line")]
@@ -83,12 +90,13 @@ pub enum AmendmentError {
 }
 
 /// What a setting line names, before the voters of a peer are read.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Named {
     Prove,
     Mix(NamespaceId),
     Peer(ShardId, Domain),
     Follow(ShardId),
+    Feed(Feed),
 }
 
 /// The lines of an amendment read so far.
@@ -127,6 +135,14 @@ impl Draft {
                 let id = id.parse().map_err(|_| Problem::Unreadable)?;
                 self.set(Named::Follow(ShardId::new(id)))
             }
+            ["feed", operator, id, keys] => {
+                let (Ok(operator), Ok(id), Some(keys)) =
+                    (operator.parse::<Principal>(), id.parse(), span(keys))
+                else {
+                    return Err(Problem::Unreadable);
+                };
+                self.set(Named::Feed(Feed::new(operator, NamespaceId::new(id), keys)))
+            }
             ["voter", id, public] => {
                 let (Some(node), Some(public)) = (node_id(id), key(public)) else {
                     return Err(Problem::Unreadable);
@@ -144,7 +160,7 @@ impl Draft {
     }
 
     /// Takes the setting a line names, which no line named before.
-    const fn set(&mut self, named: Named) -> Result<(), Problem> {
+    fn set(&mut self, named: Named) -> Result<(), Problem> {
         match self.setting.replace(named) {
             Some(_) => Err(Problem::SecondSetting),
             None => Ok(()),
@@ -159,12 +175,15 @@ impl Draft {
             Named::Peer(peer, domain) => {
                 Setting::Peer(peer, Vouchers::new(Committee::new(self.voters)?, domain))
             }
-            Named::Prove | Named::Mix(_) | Named::Follow(_) if !self.voters.is_empty() => {
+            Named::Prove | Named::Mix(_) | Named::Follow(_) | Named::Feed(_)
+                if !self.voters.is_empty() =>
+            {
                 return Err(AmendmentError::Voters);
             }
             Named::Prove => Setting::Prove,
             Named::Mix(namespace) => Setting::Mix(namespace),
             Named::Follow(registry) => Setting::Follow(registry),
+            Named::Feed(feed) => Setting::Feed(feed),
         };
         Ok(AmendmentFile {
             shard,
@@ -232,11 +251,12 @@ mod tests {
     use std::collections::BTreeMap;
 
     use oleaph_bft::{
-        Amendment, AmendmentCertificate, Committee, Domain, Setting, Unfit, Vouchers,
+        Amendment, AmendmentCertificate, Committee, Domain, Feed, Setting, Unfit, Vouchers,
     };
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
+    use oleaph_storage::{End, Span};
 
     use super::{AmendmentError, AmendmentFile, peer_lines};
     use crate::charter::{Form, Problem, endorsement};
@@ -289,6 +309,15 @@ mod tests {
             AmendmentCertificate::new(Amendment::new(2, Setting::Follow(ShardId::new(90))), []),
             "follow"
         );
+        let operator = Principal::of(&secret(3).public_key(KeyPurpose::Caller));
+        let parsed = AmendmentFile::parse(&format!("shard 40\nserial 3\nfeed {operator} 5 a..m"));
+        let keys = Span::new("a", End::Before(b"m".to_vec())).unwrap();
+        let expected = Feed::new(operator, NamespaceId::new(5), keys);
+        assert_eq!(
+            parsed.unwrap().certificate(),
+            AmendmentCertificate::new(Amendment::new(3, Setting::Feed(expected)), []),
+            "feed"
+        );
     }
 
     #[test]
@@ -312,6 +341,7 @@ mod tests {
         let peer = peer_lines(ShardId::new(41), &vouchers());
         let voter = peer.lines().nth(1).unwrap().to_owned();
         let domain = "09".repeat(32);
+        let operator = Principal::of(&secret(3).public_key(KeyPurpose::Caller));
         let cases = [
             ("serial x".to_owned(), line(1, Problem::Unreadable)),
             (
@@ -352,6 +382,19 @@ mod tests {
             (
                 "shard 40\nserial 1\nfollow x".to_owned(),
                 line(3, Problem::Unreadable),
+            ),
+            ("feed x 5 a..m".to_owned(), line(1, Problem::Unreadable)),
+            (
+                format!("feed {operator} x a..m"),
+                line(1, Problem::Unreadable),
+            ),
+            (
+                format!("feed {operator} 5 m..a"),
+                line(1, Problem::Unreadable),
+            ),
+            (
+                format!("shard 40\nserial 1\nfeed {operator} 5 a..\n{voter}"),
+                Err(AmendmentError::Voters),
             ),
             (
                 format!("shard 40\nserial 1\npeer 41 {domain}"),

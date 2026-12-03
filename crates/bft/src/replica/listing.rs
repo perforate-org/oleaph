@@ -14,18 +14,17 @@
 //! The terms move on only to a later version of the registry, so a stale
 //! proof never takes back what a newer one made.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{ShardId, Split};
-use oleaph_storage::{NamespaceId, Span};
+use oleaph_storage::Span;
 
 use super::certified::{Certified, Keys, Unproved};
 use super::rules::Disallowed;
-use super::terms::{Peers, Terms};
+use super::terms::{Granted, Peers, Terms};
 use crate::block::Order;
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
@@ -62,42 +61,42 @@ pub trait Directory: fmt::Debug + Send + Sync {
 pub struct Listing {
     version: u64,
     peers: Peers,
-    mixed: BTreeSet<NamespaceId>,
+    granted: Granted,
     splits: Vec<Parting>,
 }
 
-/// A split a listing records, and the namespaces whose word the new
-/// shard it hands on takes, at the listing's version.
+/// A split a listing records, and what the registry grants the new shard
+/// it hands on, at the listing's version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Parting {
     split: Split,
-    mixed: BTreeSet<NamespaceId>,
+    granted: Granted,
 }
 
 impl Listing {
     /// At the registry's `version`: the shards whose proofs to believe,
-    /// `peers`, and the namespaces whose word to take, `mixed`. Without
-    /// the registry among the peers, a shard goes on believing the
-    /// committee it believed of it.
+    /// `peers`, and the namespaces whose word to take and who feeds the
+    /// shard, `granted`. Without the registry among the peers, a shard
+    /// goes on believing the committee it believed of it.
     #[must_use]
-    pub const fn new(version: u64, peers: Peers, mixed: BTreeSet<NamespaceId>) -> Self {
+    pub const fn new(version: u64, peers: Peers, granted: Granted) -> Self {
         Self {
             version,
             peers,
-            mixed,
+            granted,
             splits: Vec::new(),
         }
     }
 
     /// The same listing, which also records `split` of the shard's span,
     /// after the splits it records already: the shard splits so, if its
-    /// span is in the split's epoch by then. The new shard takes the word
-    /// of `mixed`, what the registry lists for it at the same version,
+    /// span is in the split's epoch by then. The new shard starts with
+    /// `granted`, what the registry lists for it at the same version,
     /// which need not be what it lists for this shard: the new shard's
-    /// leaves may change before this shard follows the split.
+    /// leaves and feeds may change before this shard follows the split.
     #[must_use]
-    pub fn splitting(mut self, split: Split, mixed: BTreeSet<NamespaceId>) -> Self {
-        self.splits.push(Parting { split, mixed });
+    pub fn splitting(mut self, split: Split, granted: Granted) -> Self {
+        self.splits.push(Parting { split, granted });
         self
     }
 
@@ -122,19 +121,19 @@ impl Listing {
         let Self {
             version,
             peers,
-            mixed,
+            granted,
             splits,
         } = self;
         for Parting {
             split: made,
-            mixed: theirs,
+            granted: theirs,
         } in splits
         {
             let mut born = terms.clone();
             born.follow(version, peers.clone(), theirs);
             split(&made, born)?;
         }
-        terms.follow(version, peers, mixed);
+        terms.follow(version, peers, granted);
         Ok(version)
     }
 }
@@ -387,8 +386,9 @@ mod tests {
     use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
     use crate::replica::Parted;
     use crate::replica::certified::Certified;
+    use crate::replica::feeds::Feeds;
     use crate::replica::rules::Disallowed;
-    use crate::replica::terms::{Peers, Setting, Terms};
+    use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Ledger, Settled};
     use crate::view::{Time, View};
     use crate::vote::Justify;
@@ -444,11 +444,10 @@ mod tests {
                 )
             });
             let version = u64::try_from(entries.len()).map_err(Disallowed::new)?;
-            Ok(
-                splits.fold(Listing::new(version, peers, mixed), |listing, made| {
-                    listing.splitting(made, born.clone())
-                }),
-            )
+            Ok(splits.fold(
+                Listing::new(version, peers, Granted::new(mixed, Feeds::none())),
+                |listing, made| listing.splitting(made, Granted::new(born.clone(), Feeds::none())),
+            ))
         }
     }
 
@@ -708,10 +707,11 @@ mod tests {
 
     #[test]
     fn a_follower_with_an_open_import_splits_later() {
-        use crate::replica::imports::tests::{opening, parcels, signed};
+        use crate::replica::imports::tests::{feeding, opening, parcels, signed};
         use crate::replica::{ImportId, ImportStep, Landing};
 
-        let mut ledger = follower(believing().with(Setting::Follow(ShardId::new(1))));
+        let terms = believing().with(feeding());
+        let mut ledger = follower(terms.with(Setting::Follow(ShardId::new(1))));
         let parcels = parcels(&[("a", "1")], 64);
         let open = ImportStep::Open(opening(1, Span::FULL, Landing::Fresh, &parcels));
         let shard = ledger.shard().clone();
@@ -774,7 +774,7 @@ mod tests {
         listed.encode(&mut bytes).unwrap();
         assert_eq!(Listed::decode(&bytes), Ok(listed), "round trip");
         assert_eq!(
-            Listing::new(4, Peers::none(), BTreeSet::new()).version(),
+            Listing::new(4, Peers::none(), Granted::default()).version(),
             4,
             "its version"
         );

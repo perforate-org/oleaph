@@ -9,6 +9,7 @@ use oleaph_shard::ShardId;
 
 use super::division::DivisionCertificate;
 use super::enrolment::{NodeCertificate, OperatorCertificate};
+use super::feeding::FeedingCertificate;
 use super::listening::ListeningCertificate;
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
 use super::region::RegionCertificate;
@@ -37,6 +38,8 @@ const REQUIRE_TAG: u8 = 7;
 const LISTEN_TAG: u8 = 8;
 /// The tag of a shard's split.
 const SPLIT_TAG: u8 = 9;
+/// The tag of a shard's leave to take an operator's imports.
+const FEED_TAG: u8 = 10;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -236,6 +239,10 @@ pub enum Mutation {
     /// committee of today, and hands the keys from the split on to a new
     /// shard.
     Split(DivisionCertificate),
+    /// Lets an operator import a crash fault tolerant namespace's keys
+    /// into a span of a shard, with the consent of a quorum of the
+    /// shard's committee of today.
+    Feed(FeedingCertificate),
 }
 
 impl Mutation {
@@ -288,6 +295,10 @@ impl Mutation {
                 out.push(SPLIT_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Feed(certificate) => {
+                out.push(FEED_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -314,6 +325,7 @@ impl Mutation {
             REQUIRE_TAG => Self::Require(RequirementsCertificate::decode(&mut reader)?),
             LISTEN_TAG => Self::Listen(ListeningCertificate::decode(&mut reader)?),
             SPLIT_TAG => Self::Split(DivisionCertificate::decode(&mut reader)?),
+            FEED_TAG => Self::Feed(FeedingCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

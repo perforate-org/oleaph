@@ -213,7 +213,7 @@ impl Adoption {
 enum Kept {
     /// Handed on by a split the node's replica made: `<shard>.birth`,
     /// as `from u64 | parted`.
-    Born(Birth),
+    Born(Box<Birth>),
     /// Learned of from the registry: `<shard>.adopted`, as
     /// `from u64 | shard u64 | vouchers`.
     Adopted(Adoption),
@@ -275,7 +275,7 @@ fn path(dir: &Path, shard: ShardId, extension: &str) -> PathBuf {
 
 /// Keeps `birth` in `dir`, as [`Kept::Born`].
 fn keep(dir: &Path, birth: &Birth) -> io::Result<()> {
-    Kept::Born(birth.clone()).keep(dir)
+    Kept::Born(Box::new(birth.clone())).keep(dir)
 }
 
 /// The births and adoptions kept in `dir`, by the shard each names.
@@ -290,7 +290,7 @@ fn kept(dir: &Path) -> io::Result<BTreeMap<ShardId, Kept>> {
         let file = entry?.path();
         let extension = file.extension().and_then(|extension| extension.to_str());
         let kept = match extension {
-            Some(BORN) => Kept::Born(born(&fs::read(&file)?)?),
+            Some(BORN) => Kept::Born(Box::new(born(&fs::read(&file)?)?)),
             Some(ADOPTED) => Kept::Adopted(adopted(&fs::read(&file)?)?),
             Some(_) | None => continue,
         };
@@ -380,7 +380,7 @@ mod tests {
         );
         assert_eq!(
             read.get(&ShardId::new(8)),
-            Some(&Kept::Born(first)),
+            Some(&Kept::Born(Box::new(first))),
             "the first kept"
         );
         let file = dir.path().join("file");

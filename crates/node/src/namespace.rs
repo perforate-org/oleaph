@@ -46,7 +46,7 @@ use oleaph_meta::{
 use oleaph_net::{Quic, Replica, Store};
 use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{End, Span};
+use oleaph_storage::Span;
 
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -314,19 +314,12 @@ impl Asked {
             "into" => Destination::Namespace(to.parse().ok()?),
             _ => return None,
         };
-        Some(Self::new(namespace.parse().ok()?, self::span(span)?, to))
+        Some(Self::new(
+            namespace.parse().ok()?,
+            crate::args::span(span)?,
+            to,
+        ))
     }
-}
-
-/// The span `start..end` or `start..` spells.
-fn span(text: &str) -> Option<Span> {
-    let (start, end) = text.split_once("..")?;
-    let end = if end.is_empty() {
-        End::Unbounded
-    } else {
-        End::Before(end.as_bytes().to_vec())
-    };
-    Span::new(start, end)
 }
 
 /// Hands the region to `to`, or to `caller`'s own key, signed with
@@ -396,7 +389,7 @@ mod tests {
     use oleaph_raft::Flush;
     use oleaph_storage::{End, Span};
 
-    use super::{Asked, Region, flush, span};
+    use super::{Asked, Region, flush};
 
     #[test]
     fn a_durability_is_a_flush() {
@@ -407,23 +400,6 @@ mod tests {
             Flush::Every(Duration::from_millis(40)),
             "interval"
         );
-    }
-
-    #[test]
-    fn spans_run_from_a_start_to_an_end_or_the_last_key() {
-        assert_eq!(
-            span("a..m"),
-            Span::new("a", End::Before(b"m".to_vec())),
-            "bounded"
-        );
-        assert_eq!(
-            span("..m"),
-            Span::new("", End::Before(b"m".to_vec())),
-            "from the first"
-        );
-        assert_eq!(span("a.."), Span::new("a", End::Unbounded), "to the last");
-        assert_eq!(span("m..a"), None, "empty");
-        assert_eq!(span("a"), None, "no dots");
     }
 
     #[test]

@@ -13,8 +13,8 @@ if runs run; then
 
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a chartered shard, a changed committee, a
-  # mix, a region's word, a node's address, a split, and followers of each
-  # version.
+  # mix, a feed, a region's word, a node's address, a split, and followers
+  # of each version.
   step "scenarios of n4f1"
   quint test "${backend[@]}" --main n4f1 "$spec"
 
@@ -23,6 +23,11 @@ if runs run; then
     "an id handed out twice|s/Shards.contains\(c.shard\) and not\(r.committees.keys\(\).contains\(c.shard\)\)/Shards.contains(c.shard)/"
     "a name handed out twice|s/\n        and not\(r.names.contains\(c.name\)\)//"
     "a charter without s0|s/and quorumOf\(r.committees.get\(0\), signers\) and quorumOf\(c.members, signers\)/and quorumOf(c.members, signers)/"
+    "a feed without its committee|s/\n        and quorumOf\(r.committees.get\(f.shard\), signers\)//"
+    "a feed of another operator's namespace|s/\n        and Namespaces.get\(f.namespace\) == f.operator//"
+    "a feed for s0|s/r.committees.keys\(\).contains\(f.shard\) and f.shard != 0/r.committees.keys().contains(f.shard)/"
+    "a feed beside the one before|s/fs.filter\(e => not\(e.namespace == f.namespace and e.operator == f.operator\)\)/fs/"
+    "a split that drops the feeds|s/feeds: r.feeds.put\(right, r.feeds.get\(d.shard\)\)/feeds: r.feeds.put(right, Set())/"
     "a mix without its operator|s/\n        and signers.contains\(Namespaces.get\(x.namespace\)\)//"
     "two seats of one operator|s/members != Set\(\) and members.map\(n => Owner.get\(n\)\).size\(\) == members.size\(\)/members != Set()/"
     "an epoch skipped|s/c.epoch == r.epochs.get\(c.shard\) \+ 1/c.epoch > r.epochs.get(c.shard)/"

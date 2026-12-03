@@ -16,6 +16,8 @@
 //! registry/namespace/<namespace> who holds it: an operator or a shard
 //! registry/name/<name>         the namespace that goes by the name
 //! registry/leave/<shard><namespace> a shard's leave to take its word
+//! registry/feed/<shard><namespace><operator> the span of a shard the
+//!                              operator may import the namespace into
 //! registry/region/<principal> where an operator's region meta listens
 //! registry/requirements        what members must meet, once set
 //! registry/listen/<node>       where a node listens
@@ -32,8 +34,8 @@ use std::fmt;
 use std::ops::Bound;
 
 use oleaph_bft::{
-    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Listing, Peers, Rejection,
-    Rules, Vouchers,
+    Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Feeds, Granted, Listing,
+    Peers, Rejection, Rules, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
@@ -43,6 +45,7 @@ use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
 use super::division::DivisionCertificate;
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
+use super::feeding::{FeedingCertificate, feed_key, feed_of};
 use super::listening::{Listening, ListeningCertificate, Successor};
 use super::mutation::{CharterCertificate, Mutation};
 use super::namespace::{ClaimCertificate, Holder, LeaveCertificate, Named};
@@ -65,6 +68,8 @@ const NODES: &[u8] = b"registry/node/";
 const NAMESPACES: &[u8] = b"registry/namespace/";
 /// Where each shard's leaves are kept.
 const LEAVES: &[u8] = b"registry/leave/";
+/// Where each shard's feeds are kept.
+const FEEDS: &[u8] = b"registry/feed/";
 /// Where the namespace each name names is kept.
 const NAMES: &[u8] = b"registry/name/";
 /// Where the region meta of each operator is kept.
@@ -326,9 +331,18 @@ pub enum Refusal {
     /// A namespace no operator claims.
     #[error("namespace {0} is not claimed")]
     Unclaimed(NamespaceId),
-    /// A leave for the meta shard, which keeps only the registry.
-    #[error("the meta shard takes no namespace's word")]
+    /// A leave or a feed for the meta shard, which keeps only the
+    /// registry.
+    #[error("the meta shard takes no namespace's word or keys")]
     Registry,
+    /// A feed for an operator that does not run the namespace.
+    #[error("{operator} does not run namespace {namespace}")]
+    Foreign {
+        /// The operator the feed names.
+        operator: Principal,
+        /// The namespace.
+        namespace: NamespaceId,
+    },
     /// A leave the shard has already.
     #[error("{shard} takes namespace {namespace}'s word already")]
     Left {
@@ -523,6 +537,23 @@ impl Registry {
             .collect()
     }
 
+    /// Who may import keys into `shard`, and where, as `kv` records it.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of them does not read.
+    pub fn feeds(kv: &KvState, shard: ShardId) -> Result<Feeds, Refusal> {
+        let prefix = [FEEDS, &shard.get().to_be_bytes()].concat();
+        kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(key, bytes)| {
+                feed_of(FEEDS, key, bytes)
+                    .map(|(_, feed)| feed)
+                    .ok_or(Refusal::Unreadable(DecodeError::Invalid))
+            })
+            .collect()
+    }
+
     /// What `mutation` writes, if the registry in `kv` allows it.
     fn check(&self, kv: &KvState, mutation: &Mutation) -> Result<WriteBatch, Refusal> {
         match mutation {
@@ -557,6 +588,7 @@ impl Registry {
             Mutation::Require(certificate) => self.require(kv, certificate),
             Mutation::Listen(certificate) => self.listen(kv, certificate),
             Mutation::Split(certificate) => self.split(kv, certificate),
+            Mutation::Feed(certificate) => self.feed(kv, certificate),
         }
     }
 
@@ -608,6 +640,7 @@ impl Registry {
             first.peers().clone(),
         );
         let split = Split::new(halves.right().span().start(), right, kept.epoch());
+        let feeds = Self::feeds(kv, shard)?;
         let batch = Self::leaves(kv, shard)?.into_iter().fold(
             WriteBatch::new()
                 .put(
@@ -619,7 +652,11 @@ impl Registry {
                 .put(shard_key(right), standing.to_bytes()),
             |batch, namespace| batch.put(leave_key(right, namespace), Vec::new()),
         );
-        Ok(batch)
+        // The new shard takes the imports the shard takes, as it takes
+        // the word the shard takes.
+        Ok(feeds.iter().fold(batch, |batch, feed| {
+            batch.put(feed_key(FEEDS, right, &feed), spanned(feed.span()))
+        }))
     }
 
     /// One past the greatest id of a shard `kv` records: an id no shard
@@ -819,6 +856,34 @@ impl Registry {
         Ok(WriteBatch::new().put(leave_key(shard, namespace), Vec::new()))
     }
 
+    /// What recording the feed `certificate` names writes, if the
+    /// registry in `kv` allows it: in place of the feed its operator had
+    /// from the namespace into the shard, if any.
+    fn feed(&self, kv: &KvState, certificate: &FeedingCertificate) -> Result<WriteBatch, Refusal> {
+        let (shard, feed) = (certificate.feeding().shard(), certificate.feeding().feed());
+        if shard == self.meta {
+            return Err(Refusal::Registry);
+        }
+        let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
+        let namespace = feed.source();
+        let Some(Holder::Operator(operator)) = Self::namespace(kv, namespace)? else {
+            return Err(Refusal::Unclaimed(namespace));
+        };
+        if operator != feed.operator() {
+            return Err(Refusal::Foreign {
+                operator: feed.operator(),
+                namespace,
+            });
+        }
+        certificate
+            .consented(today.vouchers())
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection,
+            })?;
+        Ok(WriteBatch::new().put(feed_key(FEEDS, shard, feed), spanned(feed.span())))
+    }
+
     /// The vouchers of the meta shard of today.
     fn meta(&self, kv: &KvState) -> Result<Vouchers, Refusal> {
         let meta = self
@@ -968,6 +1033,11 @@ fn leave_of(key: &[u8]) -> Result<(ShardId, NamespaceId), Refusal> {
     Ok((shard, left_of(&leaves_key(shard), key)?))
 }
 
+/// The bytes of `span`, as a feed's key holds it.
+fn spanned(span: &Span) -> Vec<u8> {
+    encoded(|out| span.encode(out))
+}
+
 /// The spans of the registry's keys that say whom to seat in a member's
 /// place, as [`Registry::replacement`] reads them: every shard's
 /// standing, every node, where each listens, and the requirements.
@@ -1077,6 +1147,7 @@ impl Directory for Listings {
             version,
             under(SHARDS),
             under(LEAVES),
+            under(FEEDS),
             under(&splits_key(here)),
         ]
         .into_iter()
@@ -1088,6 +1159,7 @@ impl Directory for Listings {
         let mut version = 0;
         let mut shards = BTreeMap::new();
         let mut leaves: BTreeMap<ShardId, BTreeSet<NamespaceId>> = BTreeMap::new();
+        let mut feeds: BTreeMap<ShardId, Feeds> = BTreeMap::new();
         let mut splits = Vec::new();
         for (key, bytes) in entries {
             if key.as_slice() == VERSION {
@@ -1097,6 +1169,11 @@ impl Directory for Listings {
                 drop(shards.insert(shard, standing.vouchers().clone()));
             } else if key.starts_with(SPLITS) {
                 splits.push(whole(bytes, Split::decode).map_err(Disallowed::new)?);
+            } else if key.starts_with(FEEDS) {
+                let (shard, feed) = feed_of(FEEDS, key, bytes)
+                    .ok_or_else(|| Disallowed::new(DecodeError::Invalid))?;
+                let held = feeds.entry(shard).or_default();
+                *held = std::mem::take(held).with(feed);
             } else {
                 let (shard, namespace) = leave_of(key).map_err(Disallowed::new)?;
                 let _new = leaves.entry(shard).or_default().insert(namespace);
@@ -1107,14 +1184,20 @@ impl Directory for Listings {
             .fold(Peers::none(), |peers, (shard, vouchers)| {
                 peers.with(shard, vouchers)
             });
-        let mixed = leaves.get(&here).cloned().unwrap_or_default();
+        let granted = |shard| {
+            Granted::new(
+                leaves.get(&shard).cloned().unwrap_or_default(),
+                feeds.get(&shard).cloned().unwrap_or_default(),
+            )
+        };
         // The splits' keys run in the order of their epochs.
-        Ok(splits
-            .into_iter()
-            .fold(Listing::new(version, peers, mixed), |listing, split| {
-                let theirs = leaves.get(&split.right()).cloned().unwrap_or_default();
+        Ok(splits.into_iter().fold(
+            Listing::new(version, peers, granted(here)),
+            |listing, split| {
+                let theirs = granted(split.right());
                 listing.splitting(split, theirs)
-            }))
+            },
+        ))
     }
 }
 

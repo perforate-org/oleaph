@@ -6,13 +6,13 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::{
     Change, ChangeCertificate, Committee, Config, Core, Directory, Disallowed, Domain, Endorsement,
-    Epoch, Ingress, Journal, LIFETIME, Ledger, Listing, Nonce, Order, Peers, Setting,
+    Epoch, Granted, Ingress, Journal, LIFETIME, Ledger, Listing, Nonce, Order, Peers, Setting,
     SignedIngress, Terms, Time,
 };
 use oleaph_client::{Call, Reach as _, Reply, Request, Status};
@@ -69,7 +69,7 @@ impl Directory for Itself {
             .with(here, vouchers(here))
             .with(SPLIT, vouchers(SPLIT));
         let split = Split::new("m", SPLIT, oleaph_shard::Epoch::ZERO);
-        Ok(Listing::new(version, peers, BTreeSet::new()).splitting(split, BTreeSet::new()))
+        Ok(Listing::new(version, peers, Granted::default()).splitting(split, Granted::default()))
     }
 }
 

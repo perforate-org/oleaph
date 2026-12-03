@@ -23,7 +23,11 @@
 ///   shard's committee changes with a quorum of its committee of today; a
 ///   new shard is chartered with a quorum of s0's committee and of its own
 ///   first one; a shard takes a namespace's word with a quorum of its
-///   committee and the namespace's operator.
+///   committee and the namespace's operator; a shard takes the keys a
+///   namespace's operator imports into it, from a key on, with a quorum
+///   of its committee alone (`Feed`), since the shard alone bears the
+///   risk, in place of where that operator fed it from that namespace
+///   before.
 /// - A committee seats one node of each operator (`fit`), each of which
 ///   meets what s0's committee requires of members (`Require`): the
 ///   least a member runs on, and how many members may share a data
@@ -48,7 +52,8 @@
 ///   the span, naming the span's epoch so that no consent splits it
 ///   twice. The keys from the split on go to a new shard under one id
 ///   past every id the registry records, decided by the same committee
-///   from epoch 0 and taking the word of the same namespaces. Keys are
+///   from epoch 0, taking the word of the same namespaces and the
+///   imports of the same operators. Keys are
 ///   small numbers here; the spans of a namespace tile it (`tiled`).
 ///   The registry keeps each split by the shard and the epoch of the
 ///   span it split (`registry/split`), and a shard that follows it makes
@@ -68,7 +73,8 @@
 /// namespaces say: an admitted operator claims each of its own
 /// (`Mutation::Claim`), here before anything else. A namespace's name is
 /// `Named`, kept under `registry/name/`, and `Registry::hold` hands it
-/// out. A `Mix` is `Mutation::Leave`, a `Locate` is
+/// out. A `Mix` is `Mutation::Leave`, a `Feed` is `Mutation::Feed`,
+/// kept under `registry/feed/`, a `Locate` is
 /// `Mutation::Locate`, kept under `registry/region/`, and a `Listen` is
 /// `Mutation::Listen`, kept under `registry/listen/`, and a `Split` is
 /// `Mutation::Split`, whose spans are kept under `registry/span/` and
@@ -132,7 +138,8 @@ module registry {
   /// by `members` from epoch 0, keeping the namespace `name`; `Change`
   /// hands a shard on to `members`
   /// in `epoch`; `Mix` has a shard take the coordinator's word for a
-  /// namespace; `Locate` is an operator's `serial`th word on where its
+  /// namespace; `Feed` lets a namespace's operator import its keys into
+  /// a shard from `start` on; `Locate` is an operator's `serial`th word on where its
   /// region meta listens; `Listen` is the `serial`th word of a node's
   /// operator on where the node listens; `Require` sets what members
   /// must meet; `Split` hands the keys of shard `shard`'s span from `at`
@@ -141,6 +148,7 @@ module registry {
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
     | Mix({ shard: int, namespace: str })
+    | Feed({ shard: int, namespace: str, operator: str, start: int })
     | Locate({ operator: str, serial: int })
     | Listen({ node: str, serial: int })
     | Require(Requirements)
@@ -153,6 +161,9 @@ module registry {
     epochs: int -> int,
     // Each shard with the namespaces it mixes with.
     mixed: int -> Set[str],
+    // Each shard with the operators it takes imports from: from which
+    // namespace, into the keys from which on.
+    feeds: int -> Set[{ namespace: str, operator: str, start: int }],
     // The names of every namespace, of either kind.
     names: Set[str],
     // Each operator's last word on its region meta, 0 before the first.
@@ -266,6 +277,10 @@ module registry {
         and not(r.mixed.get(x.shard).contains(x.namespace))
         and quorumOf(r.committees.get(x.shard), signers)
         and signers.contains(Namespaces.get(x.namespace))
+    | Feed(f) =>
+      r.committees.keys().contains(f.shard) and f.shard != 0
+        and Namespaces.get(f.namespace) == f.operator
+        and quorumOf(r.committees.get(f.shard), signers)
     | Locate(l) =>
       l.serial > r.regions.get(l.operator)
         and signers.contains(l.operator)
@@ -290,6 +305,7 @@ module registry {
         committees: r.committees.put(c.shard, c.members),
         epochs: r.epochs.put(c.shard, 0),
         mixed: r.mixed.put(c.shard, Set()),
+        feeds: r.feeds.put(c.shard, Set()),
         names: r.names.union(Set(c.name)),
         spaces: r.spaces.put(c.shard, c.name),
         starts: r.starts.put(c.shard, 0),
@@ -299,6 +315,13 @@ module registry {
       { ...r, committees: r.committees.put(c.shard, c.members), epochs: r.epochs.put(c.shard, c.epoch) }
     | Mix(x) =>
       { ...r, mixed: r.mixed.setBy(x.shard, ns => ns.union(Set(x.namespace))) }
+    | Feed(f) =>
+      val fed = { namespace: f.namespace, operator: f.operator, start: f.start }
+      {
+        ...r,
+        feeds: r.feeds.setBy(f.shard, fs =>
+          fs.filter(e => not(e.namespace == f.namespace and e.operator == f.operator)).union(Set(fed))),
+      }
     | Locate(l) => { ...r, regions: r.regions.set(l.operator, l.serial) }
     | Listen(l) => { ...r, listens: r.listens.set(l.node, l.serial) }
     | Require(q) => { ...r, requirements: q }
@@ -309,6 +332,7 @@ module registry {
         committees: r.committees.put(right, r.committees.get(d.shard)),
         epochs: r.epochs.put(right, 0),
         mixed: r.mixed.put(right, r.mixed.get(d.shard)),
+        feeds: r.feeds.put(right, r.feeds.get(d.shard)),
         spaces: r.spaces.put(right, r.spaces.get(d.shard)),
         starts: r.starts.put(right, d.at),
         gens: r.gens.set(d.shard, d.gen + 1).put(right, d.gen + 1),
@@ -321,6 +345,7 @@ module registry {
     | Charter(c) => (c.shard, r.committees.get(0))
     | Change(c) => (c.shard, r.committees.get(c.shard))
     | Mix(x) => (x.shard, r.committees.get(x.shard))
+    | Feed(f) => (f.shard, r.committees.get(f.shard))
     // s0 records it on the operator's word alone.
     | Locate(_) => (0, Set())
     | Listen(_) => (0, Set())
@@ -340,6 +365,7 @@ module registry {
     committees: Map(0 -> First),
     epochs: Map(0 -> 0),
     mixed: Map(0 -> Set()),
+    feeds: Map(0 -> Set()),
     names: Namespaces.keys(),
     regions: Operators.mapBy(_ => 0),
     listens: Nodes.mapBy(_ => 0),
@@ -360,6 +386,8 @@ module registry {
       .union(tuples(0.to(MaxShards), 1.to(MaxEpoch), Seats).map(t =>
         Change({ shard: t._1, epoch: t._2, members: t._3 })))
       .union(tuples(Shards, Namespaces.keys()).map(t => Mix({ shard: t._1, namespace: t._2 })))
+      .union(tuples(Shards, Namespaces.keys(), Operators, Keys).map(t =>
+        Feed({ shard: t._1, namespace: t._2, operator: t._3, start: t._4 })))
       .union(tuples(Operators, Serials).map(t => Locate({ operator: t._1, serial: t._2 })))
       .union(tuples(Nodes, Serials).map(t => Listen({ node: t._1, serial: t._2 })))
       .union(tuples(Serials, Leasts, Shares).map(t => Require({ serial: t._1, least: t._2, share: t._3 })))
@@ -478,6 +506,7 @@ module registry {
     | Change(_) => true
     | Charter(_) => false
     | Mix(_) => false
+    | Feed(_) => false
     | Locate(_) => false
     | Listen(_) => false
     | Require(_) => false
@@ -489,6 +518,7 @@ module registry {
     | Charter(c) => Set(c.name)
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Feed(_) => Set()
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
@@ -510,6 +540,7 @@ module registry {
       history.get(i).committees.keys().size() == history.get(i - 1).committees.keys().size() + 1
     | Change(_) => true
     | Mix(_) => true
+    | Feed(_) => true
     | Locate(_) => true
     | Listen(_) => true
     | Require(_) => true
@@ -521,6 +552,7 @@ module registry {
     | Charter(_) => Set()
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Feed(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
@@ -533,6 +565,7 @@ module registry {
     | Charter(_) => Set()
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Feed(_) => Set()
     | Locate(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
@@ -544,6 +577,7 @@ module registry {
     | Charter(_) => Set()
     | Change(_) => Set()
     | Mix(_) => Set()
+    | Feed(_) => Set()
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Split(_) => Set()
@@ -562,6 +596,7 @@ module registry {
     | Charter(_) => true
     | Change(_) => true
     | Mix(_) => true
+    | Feed(_) => true
     | Split(_) => true
   })
 
@@ -570,6 +605,7 @@ module registry {
     | Charter(c) => Set(c.members)
     | Change(c) => Set(c.members)
     | Mix(_) => Set()
+    | Feed(_) => Set()
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Require(_) => Set()
@@ -600,6 +636,7 @@ module registry {
       | Mix(x) =>
         val owner = Namespaces.get(x.namespace)
         byCommittee and (faulty(owner) or consented.contains((owner, r.mutation)))
+      | Feed(_) => byCommittee
       | Charter(_) => byCommittee
       | Change(_) => byCommittee
       | Require(_) => byCommittee
@@ -629,9 +666,18 @@ module registry {
     (followed.get(s) > 0 and r.spaces.keys().contains(s)) implies
       held.get(s) == { start: r.starts.get(s), end: endOf(r, s), gen: r.gens.get(s) })
 
+  /// A shard takes imports only from a namespace's own operator.
+  val fedByOperator: bool = now.feeds.keys().forall(s =>
+    now.feeds.get(s).forall(e => Namespaces.get(e.namespace) == e.operator))
+
+  /// Each operator feeds a shard from a namespace into one span at most.
+  val oneFeed: bool = now.feeds.keys().forall(s =>
+    now.feeds.get(s).forall(e => now.feeds.get(s).forall(o =>
+      (o.namespace == e.namespace and o.operator == e.operator) implies o == e)))
+
   val safety: bool =
     versioned and freshIds and advancing and chained and required and consentedTo and followers and tiled
-      and inStep
+      and inStep and fedByOperator and oneFeed
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -740,6 +786,55 @@ module n4f1 {
       .then(consent(Set("b"), mix))
       .then(record(mix, Set("a1", "b1", "c1", "b")))
       .then(all { assert(now.mixed.get(1) == Set("logs")), assert(safety), follow(1, 2) })
+
+  /// A quorum of a shard's committee alone lets a namespace's operator
+  /// import into it, and a later feed takes the place of the one before;
+  /// a split hands the feeds on with the keys.
+  run feedTest =
+    val committee = Set("a1", "b1", "c1")
+    val first = Feed({ shard: 1, namespace: "logs", operator: "b", start: 1 })
+    val later = Feed({ shard: 1, namespace: "logs", operator: "b", start: 2 })
+    val split = Split({ shard: 1, gen: 0, at: 1 })
+    charterTest
+      .then(consent(committee, first))
+      .then(record(first, committee))
+      .then(all {
+        assert(now.feeds.get(1) == Set({ namespace: "logs", operator: "b", start: 1 })),
+        consent(committee, later),
+      })
+      .then(record(later, committee))
+      .then(all {
+        assert(now.feeds.get(1) == Set({ namespace: "logs", operator: "b", start: 2 })),
+        consent(committee, split),
+      })
+      .then(record(split, committee))
+      .then(all { assert(now.feeds.get(2) == now.feeds.get(1)), assert(safety), follow(1, 4) })
+      .then(all { assert(believed.get(2).feeds.get(2) == now.feeds.get(1)), assert(safety), consent(committee, later) })
+
+  /// No feed lets an operator import another's namespace.
+  run foreignFeedTest =
+    val foreign = Feed({ shard: 1, namespace: "logs", operator: "a", start: 1 })
+    charterTest
+      .then(consent(Set("a1", "b1", "c1", "a"), foreign))
+      .then(record(foreign, Set("a1", "b1", "c1", "a")))
+      .fail()
+
+  /// s0 keeps only the registry, and takes no imports.
+  run metaFeedTest =
+    val meta = Feed({ shard: 0, namespace: "logs", operator: "b", start: 1 })
+    init
+      .then(consent(Set("a1", "b1", "c1"), meta))
+      .then(record(meta, Set("a1", "b1", "c1")))
+      .fail()
+
+  /// Short of a quorum of the shard's committee, no feed is recorded,
+  /// even with the namespace's operator.
+  run shortFeedTest =
+    val feed = Feed({ shard: 1, namespace: "logs", operator: "b", start: 1 })
+    charterTest
+      .then(consent(Set("a1", "b"), feed))
+      .then(record(feed, Set("a1", "b", "d1", "d")))
+      .fail()
 
   /// An operator says where its region meta listens on its own word, and
   /// then says it anew.
