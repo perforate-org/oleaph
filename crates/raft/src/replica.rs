@@ -32,7 +32,7 @@ use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vot
 
 use self::amnesia::{Amnesia, Ballot};
 use self::log_store::LogStore;
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
 
 /// Who a replica is: its id in the cluster and the secret its keys come
 /// from.
@@ -176,7 +176,7 @@ impl<C: Config> Replica<C> {
         // A forgetful replica waits this many longest election timeouts
         // for a leader before it takes part in elections again.
         let wait = Duration::from_millis(config.election_timeout_max.saturating_mul(3));
-        let config = Amnesia::config(log.recall(), config);
+        let config = Amnesia::config(log.recall(), &config);
         let raft = Raft::new(member.id, config, network, log.clone(), state.clone())
             .await
             .map_err(stopped)?;
@@ -475,10 +475,26 @@ impl<C: Config> Replica<C> {
     }
 
     /// Handles `request` from another replica of the shard.
-    pub(crate) async fn handle(&self, request: Request<C>) -> Response<C> {
+    ///
+    /// # Errors
+    ///
+    /// [`Diverged`] when the request names, where this replica holds
+    /// entries committed, other entries: a quorum that crashed while
+    /// syncing only every so often lost entries this replica applied,
+    /// and went on without them. Raft cannot take this replica back; it
+    /// has to start over, empty.
+    pub(crate) async fn handle(
+        &self,
+        request: Request<C>,
+    ) -> std::result::Result<Response<C>, Diverged> {
         let response = match request {
             Request::AppendEntries(request) => {
+                let named = request
+                    .prev_log_id
+                    .iter()
+                    .chain(request.entries.iter().map(|entry| &entry.log_id));
                 let leader = request.vote;
+                self.lineage(leader, named)?;
                 let appended = self.raft.append_entries(request).await;
                 if let Ok(Ok(Some(matched))) = &appended
                     && self
@@ -486,22 +502,58 @@ impl<C: Config> Replica<C> {
                         .heard(&self.log, &self.raft, leader, *matched)
                         .is_err()
                 {
-                    return Response::Refused(Refusal::Stopped);
+                    return Ok(Response::Refused(Refusal::Stopped));
                 }
                 appended.map(Response::AppendEntries)
             }
             Request::Vote(request) => match self.amnesia.ballot() {
                 Ballot::Cast => self.raft.vote(request).await.map(Response::Vote),
-                Ballot::Withheld => return Response::Vote(self.withheld()),
+                Ballot::Withheld => return Ok(Response::Vote(self.withheld())),
             },
             Request::PreVote(request) => match self.amnesia.ballot() {
                 Ballot::Cast => self.raft.pre_vote(request).await.map(Response::PreVote),
-                Ballot::Withheld => return Response::PreVote(self.withheld()),
+                Ballot::Withheld => return Ok(Response::PreVote(self.withheld())),
             },
             Request::InstallSnapshot { vote, chunk } => return self.receive(vote, chunk).await,
             Request::Manifest { vote, manifest } => return self.manifest(vote, manifest).await,
         };
-        response.unwrap_or(Response::Refused(Refusal::Stopped))
+        Ok(response.unwrap_or(Response::Refused(Refusal::Stopped)))
+    }
+
+    /// Whether the entries `named` agree with the ones this replica holds
+    /// committed. Raft takes every entry up to the committed one as
+    /// matching, so another entry there would go unnoticed.
+    ///
+    /// Only a leader of `vote` at least as high as this replica's own
+    /// counts: Raft refuses an older one, whose log may well differ.
+    fn lineage<'named>(
+        &self,
+        vote: Vote,
+        mut named: impl Iterator<Item = &'named LogId>,
+    ) -> std::result::Result<(), Diverged> {
+        let older = self.log.vote().is_some_and(|held| {
+            !matches!(
+                vote.partial_cmp(&held),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            )
+        });
+        let local = self.raft.metrics().borrow_watched().local_committed;
+        let Some(committed) = local.max(self.state.applied()) else {
+            return Ok(());
+        };
+        if older {
+            return Ok(());
+        }
+        let diverged = named.any(|log_id| {
+            diverges(*log_id, self.log.log_id(log_id.index), committed) == Lineage::Diverged
+        });
+        if diverged { Err(Diverged) } else { Ok(()) }
+    }
+
+    /// Starts over the replica's home, empty but for its vote and flush,
+    /// as one that forgot what it acknowledged. Call it once it stopped.
+    pub(crate) fn start_over(&self, home: &Home, key: SigningKey) -> Result<()> {
+        home.replace(|new| self.log.forgotten(&new.log(), key))
     }
 
     /// The answer to a candidate while this replica withholds its vote:
@@ -515,9 +567,13 @@ impl<C: Config> Replica<C> {
     /// `vote`, with the chunks of this replica's own snapshot that it
     /// names, and answers with the chunks still to come, or installs the
     /// snapshot when none are.
-    async fn manifest(&self, vote: Vote, manifest: SnapshotManifest) -> Response<C> {
+    async fn manifest(
+        &self,
+        vote: Vote,
+        manifest: SnapshotManifest,
+    ) -> std::result::Result<Response<C>, Diverged> {
         if let Some(higher) = self.higher_vote(vote) {
-            return higher;
+            return Ok(higher);
         }
         let held = self.state.snapshot();
         let chunks = held
@@ -531,9 +587,13 @@ impl<C: Config> Replica<C> {
 
     /// Takes `chunk` of the snapshot the leader of `vote` sends, and
     /// installs the snapshot once its last chunk is in.
-    async fn receive(&self, vote: Vote, chunk: SnapshotChunk) -> Response<C> {
+    async fn receive(
+        &self,
+        vote: Vote,
+        chunk: SnapshotChunk,
+    ) -> std::result::Result<Response<C>, Diverged> {
         if let Some(higher) = self.higher_vote(vote) {
-            return higher;
+            return Ok(higher);
         }
         let received = self.incoming.lock().add(vote, chunk);
         self.take(vote, received).await
@@ -549,21 +609,57 @@ impl<C: Config> Replica<C> {
 
     /// Answers what a manifest or a chunk from the leader of `vote` did,
     /// installing the snapshot once it is whole.
-    async fn take(&self, vote: Vote, received: Received) -> Response<C> {
-        match received {
+    async fn take(
+        &self,
+        vote: Vote,
+        received: Received,
+    ) -> std::result::Result<Response<C>, Diverged> {
+        Ok(match received {
             Received::Stray => Response::Refused(Refusal::OutOfOrder),
             Received::Damaged => Response::Refused(Refusal::Malformed),
             Received::Lacks(lacks) => Response::Lacks(lacks),
             Received::Part => Response::Received,
-            Received::Whole(snapshot) => self
-                .raft
-                .install_full_snapshot(vote, snapshot)
-                .await
-                .map_or(
-                    Response::Refused(Refusal::Stopped),
-                    Response::InstallSnapshot,
-                ),
-        }
+            Received::Whole(snapshot) => {
+                self.lineage(vote, snapshot.meta.last_log_id.iter())?;
+                self.raft
+                    .install_full_snapshot(vote, snapshot)
+                    .await
+                    .map_or(
+                        Response::Refused(Refusal::Stopped),
+                        Response::InstallSnapshot,
+                    )
+            }
+        })
+    }
+}
+
+/// A replica's log disagrees with its leader's where it holds entries
+/// committed: see [`Replica::handle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Diverged;
+
+/// Whether two logs agree at an entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lineage {
+    /// They do, or one cannot tell.
+    Shared,
+    /// They hold different entries where one holds it committed.
+    Diverged,
+}
+
+/// Whether a leader that names `named` agrees with a log that holds
+/// `committed` committed, and `held` at the index of `named`, if it
+/// holds the entry there or purged through it. After `committed` the
+/// leader's log wins, as Raft says.
+fn diverges(named: LogId, held: Option<LogId>, committed: LogId) -> Lineage {
+    // Purged: a later leader than the committed entry's wrote another
+    // entry at an index not after it.
+    let diverged = named.index <= committed.index
+        && held.map_or_else(|| named > committed, |held| held != named);
+    if diverged {
+        Lineage::Diverged
+    } else {
+        Lineage::Shared
     }
 }
 
@@ -877,3 +973,36 @@ const COMMITS: Histograms = Histograms::new(
     "oleaph_commit_seconds",
     "How long each proposal this replica made as the leader took to commit and apply.",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::{Lineage, diverges};
+    use crate::types::{LeaderId, LogId, NodeId};
+
+    fn log_id(term: u64, index: u64) -> LogId {
+        LogId::new(
+            LeaderId {
+                term,
+                node_id: NodeId::new(1),
+            },
+            index,
+        )
+    }
+
+    #[test]
+    fn a_leader_diverges_only_where_the_log_holds_entries_committed() {
+        let committed = log_id(2, 5);
+        for (named, held, lineage, case) in [
+            (log_id(2, 5), Some(log_id(2, 5)), Lineage::Shared, "same"),
+            (log_id(3, 5), Some(log_id(2, 5)), Lineage::Diverged, "other"),
+            (log_id(3, 6), Some(log_id(2, 6)), Lineage::Shared, "after"),
+            (log_id(1, 4), None, Lineage::Shared, "purged, earlier"),
+            (log_id(2, 4), None, Lineage::Shared, "purged, same leader"),
+            (log_id(3, 4), None, Lineage::Diverged, "purged, later"),
+            (log_id(3, 5), None, Lineage::Diverged, "purged, at it"),
+            (log_id(2, 5), None, Lineage::Shared, "purged, it"),
+        ] {
+            assert_eq!(diverges(named, held, committed), lineage, "{case}");
+        }
+    }
+}

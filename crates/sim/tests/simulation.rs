@@ -16,12 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, Route};
-use oleaph_raft::NodeId;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
+use oleaph_raft::{Flush, NodeId};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
 use oleaph_storage::WriteBatch;
-use openraft_rt_sim::SimRuntime;
+use openraft_rt_sim::{SimInstant, SimRuntime};
 
 const DEFAULT_SEEDS: u64 = 12;
 const STEPS: u64 = 120;
@@ -35,6 +35,10 @@ struct Run {
     trace: Vec<String>,
     /// Keys whose writes were acknowledged.
     acked: BTreeSet<Vec<u8>>,
+    /// When each acknowledged write was acknowledged, in simulated time.
+    acked_at: BTreeMap<Vec<u8>, Duration>,
+    /// When a node lost power, in simulated time.
+    power_losses: Vec<Duration>,
     /// Keys whose writes may or may not have happened.
     unknown: BTreeSet<Vec<u8>>,
     /// What every node held after the cluster settled.
@@ -71,20 +75,31 @@ fn env_u64(name: &str) -> Option<u64> {
         .map(|value| value.parse().expect(name))
 }
 
+/// Simulated time since the start.
+fn elapsed() -> Duration {
+    SimInstant::now().elapsed_since_start()
+}
+
 /// Runs a random schedule of writes, crashes, restarts, partitions, joins,
 /// leaves, splits, moves and pauses for `seed`, then settles the cluster.
-fn run(seed: u64) -> Run {
+/// Every replica but the meta shard's syncs its log as `flush` says.
+fn run(seed: u64, flush: Flush) -> Run {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
         let mut run = Run {
             trace: Vec::new(),
             acked: BTreeSet::new(),
+            acked_at: BTreeMap::new(),
+            power_losses: Vec::new(),
             unknown: BTreeSet::new(),
             states: BTreeMap::new(),
             next_id: 4,
         };
         for step in 0..STEPS {
+            // Replicas that opened since the last step start syncing each
+            // append.
+            cluster.set_flush(flush).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
@@ -110,7 +125,12 @@ enum Stop {
 }
 
 /// Stops a node that is up, drawn by `rng`, as `how` says.
-async fn stop(cluster: &mut Cluster, rng: &mut Rng, how: Stop) -> Result<String, SimError> {
+async fn stop(
+    cluster: &mut Cluster,
+    rng: &mut Rng,
+    how: Stop,
+    run: &mut Run,
+) -> Result<String, SimError> {
     let name = match how {
         Stop::Crash => "crash",
         Stop::PowerOff => "power-off",
@@ -120,7 +140,10 @@ async fn stop(cluster: &mut Cluster, rng: &mut Rng, how: Stop) -> Result<String,
     };
     match how {
         Stop::Crash => cluster.crash(id).await?,
-        Stop::PowerOff => cluster.lose_power(id).await?,
+        Stop::PowerOff => {
+            cluster.lose_power(id).await?;
+            run.power_losses.push(elapsed());
+        }
     }
     assert!(cluster.down().contains(&id), "{id} is down");
     Ok(format!("{name} {id}"))
@@ -141,7 +164,10 @@ async fn act(
                 .write(WriteBatch::new().put(key.clone(), b"value".to_vec()))
                 .await;
             match outcome {
-                Outcome::Acked => drop(run.acked.insert(key)),
+                Outcome::Acked => {
+                    let _first: Option<Duration> = run.acked_at.insert(key.clone(), elapsed());
+                    let _new: bool = run.acked.insert(key);
+                }
                 Outcome::Unknown => drop(run.unknown.insert(key)),
                 Outcome::Rejected => {}
                 _ => panic!("an outcome added to oleaph-sim: {outcome:?}"),
@@ -153,8 +179,8 @@ async fn act(
             let outcome = cluster.split(&at).await;
             format!("split {} -> {outcome:?}", String::from_utf8_lossy(&at))
         }
-        56..62 => stop(cluster, rng, Stop::Crash).await?,
-        62..66 => stop(cluster, rng, Stop::PowerOff).await?,
+        56..62 => stop(cluster, rng, Stop::Crash, run).await?,
+        62..66 => stop(cluster, rng, Stop::PowerOff, run).await?,
         66..78 => match rng.pick(&cluster.down()).copied() {
             Some(id) => {
                 cluster.restart(id).await?;
@@ -179,6 +205,7 @@ async fn act(
             for id in cluster.up() {
                 cluster.lose_power(id).await?;
             }
+            run.power_losses.push(elapsed());
             for id in cluster.ids() {
                 cluster.restart(id).await?;
             }
@@ -223,8 +250,20 @@ async fn act(
     Ok(event)
 }
 
-/// Checks what every run must satisfy.
-fn check(seed: u64, run: &Run) {
+/// Checks what every run must satisfy: under `flush`, an acknowledged
+/// write may be lost only to a power loss before its replicas synced it.
+fn check(seed: u64, run: &Run, flush: Flush) {
+    let unsynced_for = match flush {
+        Flush::Every(period) => period,
+        Flush::EachAppend | _ => Duration::ZERO,
+    };
+    let may_be_lost = |key: &[u8]| {
+        run.acked_at.get(key).is_some_and(|acked| {
+            run.power_losses
+                .iter()
+                .any(|lost| *lost >= *acked && *lost <= acked.saturating_add(unsynced_for))
+        })
+    };
     let mut shards: BTreeMap<ShardId, &ShardState> = BTreeMap::new();
     for (id, holdings) in &run.states {
         for state in holdings.shards() {
@@ -257,7 +296,7 @@ fn check(seed: u64, run: &Run) {
     };
     for key in &run.acked {
         assert!(
-            holder(key).kv().get(key).is_some(),
+            holder(key).kv().get(key).is_some() || may_be_lost(key),
             "seed {seed}: acknowledged write {} was lost\n{}",
             String::from_utf8_lossy(key),
             run.trace.join("\n")
@@ -278,8 +317,8 @@ fn random_faults_never_lose_an_acknowledged_write() {
     let mut split = 0;
     let mut faults = BTreeSet::new();
     let runs = each_seed(&seeds(), |seed| {
-        let run = run(seed);
-        check(seed, &run);
+        let run = run(seed, Flush::EachAppend);
+        check(seed, &run, Flush::EachAppend);
         (run.acked.len(), run.trace)
     })
     .expect("every seed's run");
@@ -315,11 +354,26 @@ fn random_faults_never_lose_an_acknowledged_write() {
     );
 }
 
+/// How often the logs sync in [`logs_synced_every_so_often_lose_only_what_a_power_loss_caught`].
+const PERIOD: Duration = Duration::from_millis(100);
+
+#[test]
+fn logs_synced_every_so_often_lose_only_what_a_power_loss_caught() {
+    let flush = Flush::Every(PERIOD);
+    let runs = each_seed(&seeds(), |seed| {
+        let run = run(seed, flush);
+        check(seed, &run, flush);
+        run.acked.len()
+    })
+    .expect("every seed's run");
+    assert!(runs.iter().sum::<usize>() > 0, "some writes succeed");
+}
+
 #[test]
 fn the_same_seed_replays_the_same_run() {
     let seed = seeds().first().copied().unwrap_or(0);
-    let first = run(seed);
-    let second = run(seed);
+    let first = run(seed, Flush::EachAppend);
+    let second = run(seed, Flush::EachAppend);
     assert_eq!(first.trace, second.trace, "same steps and outcomes");
     assert_eq!(first, second, "same end state");
 }
@@ -470,6 +524,62 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
             .read(|state| acked.iter().all(|key| state.get(key).is_some()))
             .await;
         assert_eq!(read, Some(true), "a linearizable read sees every write");
+        cluster.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
+    SimRuntime::with_seed(4).block_on(async {
+        let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        // Long enough that nothing below is synced by the timer.
+        cluster
+            .set_flush(Flush::Every(Duration::from_secs(60)))
+            .unwrap();
+        let kept = cluster
+            .write(WriteBatch::new().put(b"kept".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(kept, Outcome::Acked, "a write");
+        // A write every replica applies, then one replica stops with it
+        // on disk while the other two lose power before they sync it.
+        let lost = cluster
+            .write(WriteBatch::new().put(b"lost".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(lost, Outcome::Acked, "a write");
+        SimRuntime::sleep(Duration::from_millis(500)).await;
+        let ids = cluster.ids();
+        let (survivor, others) = ids.split_last().unwrap();
+        let held = cluster.states();
+        assert!(
+            held[survivor].get(b"lost").is_some(),
+            "it applied the write"
+        );
+        cluster.crash(*survivor).await.unwrap();
+        for id in others {
+            cluster.lose_power(*id).await.unwrap();
+        }
+        for id in others {
+            cluster.restart(*id).await.unwrap();
+        }
+        // The two recover without it, and move on.
+        SimRuntime::sleep(Duration::from_secs(5)).await;
+        let after = cluster
+            .write(WriteBatch::new().put(b"after".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(after, Outcome::Acked, "the recovered quorum writes");
+        cluster.restart(*survivor).await.unwrap();
+        cluster.settle().await.unwrap();
+        let states = cluster.states();
+        let first = states.values().next().unwrap();
+        for (id, state) in &states {
+            assert_eq!(state, first, "{id} ends like the others");
+            assert!(state.get(b"after").is_some(), "{id} holds the later write");
+            assert!(
+                state.get(b"lost").is_none(),
+                "{id} lost what the quorum lost"
+            );
+        }
         cluster.shutdown().await.unwrap();
     });
 }

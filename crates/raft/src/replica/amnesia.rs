@@ -65,17 +65,18 @@ enum Heard {
 
 impl Amnesia {
     /// The Raft config a replica whose log recalls as `recall` starts
-    /// with: a forgetful one neither campaigns nor resumes leading.
-    pub(super) fn config(recall: Recall, config: Arc<openraft::Config>) -> Arc<openraft::Config> {
-        match recall {
-            Recall::Whole => config,
-            Recall::Forgetful => {
-                let mut abstaining = (*config).clone();
-                abstaining.enable_elect = false;
-                abstaining.enable_leader_restore = Some(false);
-                Arc::new(abstaining)
-            }
+    /// with. As a leader, it takes a follower's log going back as that
+    /// follower forgetting: whether that is safe is the follower's own
+    /// recall to answer for, by withholding its vote. A forgetful replica
+    /// neither campaigns nor resumes leading.
+    pub(super) fn config(recall: Recall, config: &openraft::Config) -> Arc<openraft::Config> {
+        let mut config = config.clone();
+        config.allow_log_reversion = Some(true);
+        if recall == Recall::Forgetful {
+            config.enable_elect = false;
+            config.enable_leader_restore = Some(false);
         }
+        Arc::new(config)
     }
 
     /// Where the replica `id`, which runs `raft` over `log`, stands. A

@@ -6,12 +6,18 @@
 //! <root>/shards/<id>/snapshot/   its latest snapshot
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
 //!                                until the store plants it
+//! <root>/shards/<id>.new/        a replica's home being replaced
+//! <root>/shards/<id>.old/        the home it replaces
 //! ```
 //!
 //! A split writes its seed, durably, before it finishes applying, so a
 //! crash either replays the split or finds the seed. The store plants each
 //! seed as the new shard's snapshot, unless the shard already holds one,
 //! and only then removes it.
+//!
+//! A home is replaced by renaming the old one aside and the new one into
+//! its place. Opening the layout finishes a replacement a crash cut short
+//! once the old home is aside, and drops it before.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,6 +36,34 @@ const SHARDS: &str = "shards";
 const SEEDS: &str = "seeds";
 const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
+
+/// What a home being replaced is, by the suffix of its directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Aside {
+    /// The new home, until it takes the old one's place.
+    New,
+    /// The old home, until it is removed.
+    Old,
+}
+
+impl Aside {
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Old => "old",
+        }
+    }
+
+    /// The shard and what it is of the directory named `name`, if it is
+    /// a home being replaced.
+    fn parse(name: &str) -> Option<(ShardId, Self)> {
+        let (id, suffix) = name.split_once('.')?;
+        let aside = [Self::New, Self::Old]
+            .into_iter()
+            .find(|aside| aside.suffix() == suffix)?;
+        Some((ShardId::new(id.parse().ok()?), aside))
+    }
+}
 
 /// A node's directory, and the seeds written since the store last looked.
 /// Clones share the same seeds.
@@ -57,6 +91,7 @@ impl Layout {
         for dir in [layout.root.join(SHARDS), layout.root.join(SEEDS)] {
             disk::create_dir_all(&dir)?;
         }
+        layout.finish_replacing()?;
         let left = ids(&layout.root.join(SEEDS))?;
         layout.sown.lock().extend(left);
         Ok(layout)
@@ -116,11 +151,38 @@ impl Layout {
 
     /// Removes the seed of shard `id`.
     pub(crate) fn discard(&self, id: ShardId) -> Result<()> {
-        match fs::remove_dir_all(self.seed_dir(id)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-            Ok(()) | Err(_) => {}
-        }
+        remove(&self.seed_dir(id))?;
         sync_dir(&self.root.join(SEEDS))?;
+        Ok(())
+    }
+
+    /// Finishes each replacement of a home that a crash cut short: one
+    /// whose old home is aside, and whose new one is not in its place
+    /// yet, goes on; one whose old home is still in place is dropped.
+    fn finish_replacing(&self) -> Result<()> {
+        let shards = self.root.join(SHARDS);
+        let mut aside = BTreeSet::new();
+        for entry in fs::read_dir(&shards)? {
+            let name = entry?.file_name();
+            if let Some((id, what)) = name.to_str().and_then(Aside::parse) {
+                let _new: bool = aside.insert((what, id));
+            }
+        }
+        if aside.is_empty() {
+            return Ok(());
+        }
+        // The new homes first: an old one is kept only while no home is
+        // in place.
+        for (what, id) in aside {
+            let home = self.home(id);
+            let dir = home.aside(what);
+            if home.dir.exists() {
+                remove(&dir)?;
+            } else {
+                fs::rename(&dir, &home.dir)?;
+            }
+        }
+        sync_dir(&shards)?;
         Ok(())
     }
 
@@ -144,6 +206,45 @@ impl Home {
     /// for the store to plant.
     pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
         self.layout.sow(id, seed)
+    }
+
+    /// Replaces this home, durably, by a new one that `fill` fills: a
+    /// crash leaves either, whole.
+    pub(crate) fn replace(&self, fill: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        let new = self.aside(Aside::New);
+        let old = self.aside(Aside::Old);
+        remove(&new)?;
+        disk::create_dir_all(&new)?;
+        fill(&Self {
+            dir: new.clone(),
+            layout: self.layout.clone(),
+        })?;
+        let shards = self.layout.root.join(SHARDS);
+        if self.dir.exists() {
+            fs::rename(&self.dir, &old)?;
+            sync_dir(&shards)?;
+        }
+        fs::rename(&new, &self.dir)?;
+        sync_dir(&shards)?;
+        remove(&old)?;
+        sync_dir(&shards)?;
+        Ok(())
+    }
+
+    /// Where this home goes while it is replaced, as `what`.
+    fn aside(&self, what: Aside) -> PathBuf {
+        let mut name = self.dir.clone().into_os_string();
+        name.push(".");
+        name.push(what.suffix());
+        PathBuf::from(name)
+    }
+}
+
+/// Removes the directory `dir` and what it holds, if it is there.
+fn remove(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
     }
 }
 
@@ -206,5 +307,48 @@ mod tests {
             layout.seeds().unwrap().is_empty(),
             "a seed discarded since it was written is left out"
         );
+    }
+
+    #[test]
+    fn a_home_is_replaced_whole_and_a_replacement_cut_short_is_finished_or_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::open(root.path()).unwrap();
+        let home = layout.home(ShardId::FIRST);
+        std::fs::create_dir_all(home.log()).unwrap();
+        std::fs::write(home.log().join("old"), b"").unwrap();
+        home.replace(|new| Ok(std::fs::create_dir_all(new.log())?))
+            .unwrap();
+        assert!(home.log().exists(), "the new home");
+        assert!(!home.log().join("old").exists(), "the old one is gone");
+        let shards = root.path().join("shards");
+        let names = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&shards), ["1"], "nothing aside");
+        let failed = home.replace(|_| Err(crate::error::Error::Initialized));
+        assert!(failed.is_err(), "a fill that fails");
+        assert!(home.log().exists(), "leaves the home");
+
+        // Cut short before the old home moved aside: the new one is
+        // dropped.
+        std::fs::create_dir_all(shards.join("1.new/log")).unwrap();
+        // Cut short once it moved aside: the new one takes its place.
+        std::fs::create_dir_all(shards.join("2.new/log")).unwrap();
+        std::fs::create_dir_all(shards.join("2.old/old")).unwrap();
+        // Cut short before the old one was removed.
+        std::fs::create_dir_all(shards.join("3/new")).unwrap();
+        std::fs::create_dir_all(shards.join("3.old/old")).unwrap();
+        // Not a home.
+        std::fs::create_dir_all(shards.join("4.other")).unwrap();
+        let _reopened = Layout::open(root.path()).unwrap();
+        assert_eq!(names(&shards), ["1", "2", "3", "4.other"], "finished");
+        assert!(shards.join("1/log").exists(), "kept");
+        assert!(shards.join("2/log").exists(), "the new home");
+        assert!(shards.join("3/new").exists(), "the new home");
     }
 }
