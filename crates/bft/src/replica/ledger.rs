@@ -88,6 +88,10 @@ pub enum Settled {
     /// A step of this import, which opened, staged into or abandoned it:
     /// it takes no version. A seal that wrote is [`Settled::Applied`].
     Imported(ImportId),
+    /// An import's sender asked the committee to split the shard at this
+    /// key, which its members endorse when they next split it: it takes
+    /// no version.
+    Asked(Vec<u8>),
     /// A step of an import the ledger refused, for the reason given: it
     /// changes nothing.
     Unimported(Unimported),
@@ -740,6 +744,10 @@ impl Ledger {
                 self.keep(id, expiry, Receipt::Imported);
                 return Settled::Imported(import);
             }
+            Ok(Taken::Asked(at)) => {
+                self.keep(id, expiry, Receipt::Imported);
+                return Settled::Asked(at);
+            }
             Ok(Taken::Seal(import, batch)) => (import, batch),
             Err(unimported) => {
                 self.keep(id, expiry, Receipt::Unimported(unimported.clone()));
@@ -797,6 +805,14 @@ impl Ledger {
     #[must_use]
     pub const fn kv(&self) -> &KvState {
         self.state.kv()
+    }
+
+    /// The key an import's sender last asked the shard split at, while
+    /// it is inside the shard's span, after its start.
+    #[must_use]
+    pub fn asked(&self) -> Option<&[u8]> {
+        let at = self.imports.asked()?;
+        self.shard().span().split_at(at).is_some().then_some(at)
     }
 }
 

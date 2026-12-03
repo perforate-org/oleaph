@@ -193,6 +193,22 @@ impl<R: Reach, T: Time> Client<R, T> {
         carry::carry(self, carriage).await
     }
 
+    /// Asks the committee of the Byzantine fault tolerant shard that
+    /// holds `carriage`'s span to split it at `at`, a key of the span or
+    /// its end, before the span is carried: so that a span too large for
+    /// one import lands in several shards, one import each. The span must
+    /// hold no key of the shard yet, and the signer must feed it. The
+    /// members endorse the split as they next split the shard, and the
+    /// registry their terms follow records it.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncarried`] when the shard did not take the ask.
+    #[cfg(feature = "bft")]
+    pub async fn divide(&self, carriage: &Carriage, at: &[u8]) -> Result<(), Uncarried> {
+        carry::divide(self, carriage, at).await
+    }
+
     /// Every shard of every namespace as this client knows it, by
     /// namespace and then by key.
     #[must_use]

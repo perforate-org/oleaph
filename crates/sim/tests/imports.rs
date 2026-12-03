@@ -97,6 +97,8 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         assert!(again.at() > carried.at(), "at a later version");
         one_at_a_time(&cluster, &committee, &client, &replace).await;
         let empty = Span::new("m", End::Before(b"n".to_vec())).expect("a span");
+        let occupied = Span::new("a", End::Before(b"d".to_vec())).expect("a span");
+        split_ahead(&client, &committee, (occupied, empty.clone())).await;
         refused(&client, &committee, empty).await;
         cluster.shutdown().await.expect("shutdown");
     });
@@ -132,6 +134,48 @@ async fn one_at_a_time(
         .count();
     assert!(first.is_ok() || second.is_ok(), "{first:?} {second:?}");
     assert_eq!(locked, 1, "{first:?} {second:?}");
+}
+
+/// `client` asks `committee` to split its shard ahead of an import, only
+/// in a span that holds no key: not `landed`, where keys landed, but
+/// `empty`, which then splits at its end in every member's view.
+async fn split_ahead(
+    client: &Client<Carrier<'_>, SimClock>,
+    committee: &Committee,
+    (landed, empty): (Span, Span),
+) {
+    let into = |span| {
+        Carriage::new(
+            NamespaceId::DEFAULT,
+            committee.namespace(),
+            span,
+            Landing::Fresh,
+        )
+    };
+    assert_eq!(
+        client.divide(&into(landed), b"b").await,
+        Err(Uncarried::Refused(Unimported::Occupied)),
+        "not where keys landed"
+    );
+    assert_eq!(client.divide(&into(empty), b"n").await, Ok(()), "asked");
+    let asked = || {
+        committee.divisions().iter().all(|division| {
+            division
+                .as_ref()
+                .is_some_and(|division| division.at() == b"n")
+        })
+    };
+    for _ in 0..30 {
+        if asked() {
+            break;
+        }
+        SimRuntime::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(
+        asked(),
+        "every member endorses it: {:?}",
+        committee.divisions()
+    );
 }
 
 /// What `client` cannot carry, whatever the feeds of `committee` say;

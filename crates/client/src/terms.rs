@@ -64,7 +64,7 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Repeated(receipt) => receipted(receipt),
         Settled::Forbidden(_) => Status::Forbidden,
         Settled::Ungrounded(_) => Status::Ungrounded,
-        Settled::Imported(_) => Status::Imported,
+        Settled::Imported(_) | Settled::Asked(_) => Status::Imported,
         Settled::Unimported(unimported) => Status::Unimported(unimported),
         Settled::Applied(_)
         | Settled::Garbled
@@ -167,6 +167,7 @@ mod tests {
                 Status::Unapplied,
             ),
             (Settled::Imported(ImportId::new(4)), Status::Imported),
+            (Settled::Asked(b"k".to_vec()), Status::Imported),
             (
                 Settled::Unimported(Unimported::Unfed),
                 Status::Unimported(Unimported::Unfed),

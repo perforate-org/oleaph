@@ -20,7 +20,9 @@
 //!
 //! The span must lie within one shard on each side, or the shard that
 //! holds its start refuses it: a span across shards is carried a shard at
-//! a time.
+//! a time. One import holds at most [`STAGED_BYTES`]: before a larger
+//! span is carried, the client asks the committee to split the empty span
+//! on the other side where its pieces will land, with [`divide`].
 //!
 //! `specs/move/move.qnt` models it.
 
@@ -28,7 +30,7 @@ use std::time::Duration;
 
 use std::collections::BTreeSet;
 
-use oleaph_bft::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
+use oleaph_bft::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -193,6 +195,26 @@ pub(super) async fn carry<R: Reach, T: Time>(
         read_at,
         cleared,
     })
+}
+
+/// Asks, through `client`, the committee of the shard that holds
+/// `carriage`'s span on the other side to split it at `at`, as
+/// [`Client::divide`].
+pub(super) async fn divide<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    carriage: &Carriage,
+    at: &[u8],
+) -> Result<(), Uncarried> {
+    let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
+    let target = holder(client, carriage.into, &carriage.span)?;
+    let committee = client.known.lock().committees.get(&target.id()).cloned();
+    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
+    let step = ImportStep::Divide(Asking::new(carriage.span.clone(), at));
+    let calls = signer
+        .sign_import(&target, &step, client.time.now())
+        .ok_or(Uncarried::Full)?;
+    let reply = client.settle(&committee, target.id(), calls).await;
+    took(&step, reply).map(|_taken| ())
 }
 
 /// Imports `parcels`, the values of `carriage`'s span, into `target`,
@@ -380,9 +402,10 @@ const fn fits(weight: u64, count: usize) -> bool {
 fn took(step: &ImportStep, reply: Option<Reply>) -> Result<Option<Version>, Uncarried> {
     match (step, reply) {
         (ImportStep::Seal(_), Some(Reply::Applied(Outcome::Committed(at)))) => Ok(Some(at)),
-        (ImportStep::Open(_) | ImportStep::Stage(..), Some(Reply::Status(Status::Imported))) => {
-            Ok(None)
-        }
+        (
+            ImportStep::Open(_) | ImportStep::Stage(..) | ImportStep::Divide(_),
+            Some(Reply::Status(Status::Imported)),
+        ) => Ok(None),
         (_, None) => Err(Uncarried::Unanswered),
         (_, Some(Reply::Status(Status::Unimported(unimported)))) => {
             Err(Uncarried::Refused(unimported))
