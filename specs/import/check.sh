@@ -31,6 +31,9 @@ if runs run; then
     "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now\)/filter(id => true)/"
     "an unfed opening|s/else if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    //"
     "a feed of part of the span|s/feeds.get\(s\).lo <= lo and hi <= feeds.get\(s\).hi/feeds.get(s).lo <= lo/"
+    "an unfed ask|s/if \(not\(fed\(s, lo, hi\)\)\) refuse\(\"unfed\"\)\n    else if \(not\(lo <= at/if (not(lo <= at/"
+    "an ask into keys|s/else if \(present\(lo, hi\) != Set\(\)\) refuse\(\"occupied\"\)\n    //"
+    "an ask at the shard's start|s/ and 1 < at and at <= shardHi\)\) refuse/ and at <= shardHi)) refuse/"
     "a split while importing|s/else if \(imports.keys\(\) != Set\(\)\) refuse\(\"importing\"\)\n    //"
   )
   check_mutants "$spec" s2k3

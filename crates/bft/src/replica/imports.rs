@@ -15,6 +15,8 @@
 //!         with every key in the span
 //! seal    once every parcel is staged: one write of them all, at one version
 //! abandon drop what is staged
+//! divide  ask the committee to split the shard at a key of an empty span
+//!         the sender feeds, before it imports there
 //! ```
 //!
 //! Each import is its sender's: nobody else stages, seals or abandons it.
@@ -31,7 +33,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
-use oleaph_storage::{KvState, Parcel, ParcelDigest, Span, WriteBatch};
+use oleaph_storage::{End, KvState, Parcel, ParcelDigest, Span, WriteBatch};
 
 use super::terms::Terms;
 use crate::view::Time;
@@ -173,6 +175,47 @@ pub enum ImportStep {
     Seal(ImportId),
     /// Drop what it staged.
     Abandon(ImportId),
+    /// Ask the committee to split the shard at a key, before an import:
+    /// so that a span too large for one shard lands in several, each its
+    /// own import. The sender must feed the span, which must hold no key
+    /// of the shard, and the key must be in it or at its end.
+    Divide(Asking),
+}
+
+/// What [`ImportStep::Divide`] asks: a split of the shard at `at`, a key
+/// of `span`, which the sender feeds, or its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    span: Span,
+    at: Vec<u8>,
+}
+
+impl Asking {
+    /// A split at `at`, in or at the end of `span`.
+    #[must_use]
+    pub fn new(span: Span, at: impl Into<Vec<u8>>) -> Self {
+        Self {
+            span,
+            at: at.into(),
+        }
+    }
+
+    /// Writes `span | at`, with its length.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.span.encode(out)?;
+        oleaph_codec::put_bytes(out, &self.at)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let span = Span::decode(reader)?;
+        Ok(Self::new(span, reader.bytes()?))
+    }
+
+    /// Whether `at` is in the span or at its end.
+    fn bounds(&self) -> bool {
+        self.span.contains(&self.at)
+            || matches!(self.span.end(), End::Before(end) if *end == self.at)
+    }
 }
 
 /// The tag of [`ImportStep::Open`].
@@ -183,10 +226,12 @@ const STAGE: u8 = 2;
 const SEAL: u8 = 3;
 /// The tag of [`ImportStep::Abandon`].
 const ABANDON: u8 = 4;
+/// The tag of [`ImportStep::Divide`].
+const DIVIDE: u8 = 5;
 
 impl ImportStep {
     /// The step's bytes: `1 opening | 2 id u128 parcel | 3 id u128 | 4 id
-    /// u128`.
+    /// u128 | 5 asking`.
     ///
     /// # Errors
     ///
@@ -211,6 +256,10 @@ impl ImportStep {
                 out.push(ABANDON);
                 out.extend_from_slice(&id.0.to_le_bytes());
             }
+            Self::Divide(asking) => {
+                out.push(DIVIDE);
+                asking.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -227,6 +276,7 @@ impl ImportStep {
             STAGE => Self::Stage(ImportId(reader.read()?), Parcel::decode(&mut reader)?),
             SEAL => Self::Seal(ImportId(reader.read()?)),
             ABANDON => Self::Abandon(ImportId(reader.read()?)),
+            DIVIDE => Self::Divide(Asking::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -333,6 +383,8 @@ pub(crate) enum Taken {
     /// It writes this, at one version, and closes this import once the
     /// write commits.
     Seal(ImportId, WriteBatch),
+    /// The sender asks the committee to split the shard at this key.
+    Asked(Vec<u8>),
 }
 
 /// An open import: whose it is, what it lists and what it staged.
@@ -391,10 +443,31 @@ impl Pending {
     }
 }
 
+/// Where `owner` asks a shard of `span` holding `kv` on `terms` split, by
+/// `asking`.
+fn asked(
+    owner: Principal,
+    asking: Asking,
+    (span, kv, terms): (&Span, &KvState, &Terms),
+) -> Result<Vec<u8>, Unimported> {
+    let _source = terms.fed(owner, &asking.span).ok_or(Unimported::Unfed)?;
+    if !asking.bounds() || span.split_at(&asking.at).is_none() {
+        return Err(Unimported::Unfit);
+    }
+    let (start, end) = asking.span.clip(Bound::Unbounded, Bound::Unbounded);
+    let (start, end) = span.clip(start, end);
+    if kv.range(start, end).next().is_some() {
+        return Err(Unimported::Occupied);
+    }
+    Ok(asking.at)
+}
+
 /// The open imports of a shard, and the parcels they staged.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Imports {
     pending: BTreeMap<ImportId, Pending>,
+    /// The key the last sender asked the shard split at, if any.
+    asked: Option<Vec<u8>>,
 }
 
 impl Imports {
@@ -421,6 +494,11 @@ impl Imports {
             }
             ImportStep::Seal(id) => self.seal(owner, id, kv).map(|batch| Taken::Seal(id, batch)),
             ImportStep::Abandon(id) => self.close(owner, id).map(|()| Taken::Kept(id)),
+            ImportStep::Divide(asking) => {
+                let at = asked(owner, asking, (span, kv, terms))?;
+                self.asked = Some(at.clone());
+                Ok(Taken::Asked(at))
+            }
         }
     }
 
@@ -539,6 +617,12 @@ impl Imports {
         });
     }
 
+    /// The key a sender last asked the shard split at, if any: it may no
+    /// longer be inside the shard's span.
+    pub(crate) fn asked(&self) -> Option<&[u8]> {
+        self.asked.as_deref()
+    }
+
     /// Whether no import is open: a shard splits only then.
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
@@ -561,8 +645,9 @@ impl Imports {
         self.pending.keys().copied()
     }
 
-    /// Writes `count u32 | pending*`, and returns the staged parcels in
-    /// the same order, each to go in a chunk of its own.
+    /// Writes `count u32 | pending* | asked`, `asked` a flag, `u8`, then
+    /// the key with its length when there is one, and returns the staged
+    /// parcels in the same order, each to go in a chunk of its own.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<Vec<Vec<u8>>> {
         let count = u32::try_from(self.pending.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -573,6 +658,13 @@ impl Imports {
                 let mut bytes = Vec::new();
                 parcel.encode(&mut bytes)?;
                 parcels.push(bytes);
+            }
+        }
+        match &self.asked {
+            None => out.push(0),
+            Some(at) => {
+                out.push(1);
+                oleaph_codec::put_bytes(out, at)?;
             }
         }
         Ok(parcels)
@@ -613,6 +705,11 @@ impl Imports {
                 return Err(DecodeError::Invalid);
             }
         }
+        imports.asked = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(imports)
     }
 
@@ -647,7 +744,7 @@ pub(crate) mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{ImportId, ImportStep, Imports, Landing, Opening, Unimported};
+    use super::{Asking, ImportId, ImportStep, Imports, Landing, Opening, Unimported};
     use crate::block::{Block, Ingress, Nonce, Order, SignedIngress};
     use crate::checkpoint::CheckpointCertificate;
     use crate::core::Annals;
@@ -1157,12 +1254,14 @@ pub(crate) mod tests {
         assert_eq!(imports.bytes(), staged);
         let mut bytes = Vec::new();
         let chunks = imports.encode(&mut bytes).unwrap();
-        // The places close the record: stage the first place twice.
-        let places = bytes.len() - 12;
+        // The places close the record, before the flag of no key asked:
+        // stage the first place twice.
+        let places = bytes.len() - 13;
         bytes.truncate(places);
         bytes.extend_from_slice(&2_u32.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
         bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.push(0);
         let twice = [chunks[0].as_slice(), chunks[0].as_slice()];
         assert_eq!(
             Imports::decode(&mut Reader::new(&bytes), &mut twice.into_iter()),
@@ -1205,6 +1304,56 @@ pub(crate) mod tests {
         assert_eq!(weights, 6);
     }
 
+    #[test]
+    fn a_sender_asks_the_shard_split_only_in_an_empty_span_it_feeds() {
+        let terms = Terms::first().with(Setting::Feed(Feed::new(
+            Principal::of(&caller().verifying_key()),
+            NamespaceId::DEFAULT,
+            span("k", "t"),
+        )));
+        let mut ledger = Ledger::new(put(&[("b", "1"), ("x", "2")])).on(terms.clone());
+        let ask = |span: Span, at: &str| ImportStep::Divide(Asking::new(span, at));
+        assert_eq!(
+            steps(&mut ledger, 1, 0, &[ask(span("a", "t"), "k")]),
+            [Settled::Unimported(Unimported::Unfed)],
+            "a span it does not feed"
+        );
+        assert_eq!(
+            steps(
+                &mut ledger,
+                2,
+                0,
+                &[ask(span("k", "m"), "p"), ask(span("k", "m"), "j")]
+            ),
+            [
+                Settled::Unimported(Unimported::Unfit),
+                Settled::Unimported(Unimported::Unfit)
+            ],
+            "a key outside the span"
+        );
+        assert_eq!(ledger.asked(), None, "none asked");
+        assert_eq!(
+            steps(&mut ledger, 3, 0, &[ask(span("k", "m"), "m")]),
+            [Settled::Asked(b"m".to_vec())],
+            "at the span's end"
+        );
+        assert_eq!(ledger.asked(), Some(b"m".as_slice()));
+        assert_eq!(
+            steps(&mut ledger, 4, 0, &[ask(span("k", "t"), "k")]),
+            [Settled::Asked(b"k".to_vec())],
+            "at its start, in place of the one before"
+        );
+        assert_eq!(ledger.asked(), Some(b"k".as_slice()));
+        assert_eq!(ledger.attested(), ledger.afresh(), "no version taken");
+        let mut occupied = Ledger::new(put(&[("m", "3")])).on(terms);
+        assert_eq!(
+            steps(&mut occupied, 1, 0, &[ask(span("k", "t"), "n")]),
+            [Settled::Unimported(Unimported::Occupied)],
+            "not where the span holds a key"
+        );
+        assert_eq!(occupied.asked(), None);
+    }
+
     fn unimported() -> impl Strategy<Value = Unimported> {
         prop_oneof![
             Just(Unimported::Taken),
@@ -1239,14 +1388,15 @@ pub(crate) mod tests {
             pairs in pairs(),
             target in 1_u64..64,
             id in any::<u128>(),
-            which in 0_u8..4,
+            which in 0_u8..5,
         ) {
             let parcels = cut(&pairs, target);
             let step = match which {
                 0 => ImportStep::Open(opening(id, Span::FULL, Landing::Replace, &parcels)),
                 1 => ImportStep::Stage(ImportId::new(id), parcels[0].clone()),
                 2 => ImportStep::Seal(ImportId::new(id)),
-                _ => ImportStep::Abandon(ImportId::new(id)),
+                3 => ImportStep::Abandon(ImportId::new(id)),
+                _ => ImportStep::Divide(Asking::new(span("a", "m"), pairs[0].0.clone())),
             };
             prop_assert_eq!(ImportStep::decode(&step.encode().unwrap()), Ok(step));
         }
@@ -1261,7 +1411,12 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn imports_round_trip(pairs in pairs(), target in 1_u64..64, staged in 0_usize..12) {
+        fn imports_round_trip(
+            pairs in pairs(),
+            target in 1_u64..64,
+            staged in 0_usize..12,
+            asked in proptest::option::of("[a-f]{1,3}"),
+        ) {
             let parcels = cut(&pairs, target);
             let mut imports = Imports::default();
             let owner = Principal::of(&caller().verifying_key());
@@ -1270,6 +1425,7 @@ pub(crate) mod tests {
             for parcel in parcels.iter().take(staged) {
                 imports.stage(owner, ImportId::new(1), parcel.clone()).unwrap();
             }
+            imports.asked = asked.map(String::into_bytes);
             let mut bytes = Vec::new();
             let chunks = imports.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);

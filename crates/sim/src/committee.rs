@@ -17,15 +17,15 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Config, Core, Domain, Feed, Host, Ingress, Journal, LIFETIME,
-    Ledger, Message, Nonce, Parted, Setting, Settled, SignedIngress, Time, View,
+    Amendment, AmendmentCertificate, Config, Core, Division, Domain, Feed, Host, Ingress, Journal,
+    LIFETIME, Ledger, Message, Nonce, Parted, Setting, Settled, SignedIngress, Time, View,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::{Created, NamespaceName, Registry};
 use oleaph_raft::openraft::AsyncRuntime as _;
-use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+use oleaph_shard::{Ceiling, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -238,6 +238,17 @@ impl Committee {
             .amend(certificate)
             .await
             .map_err(|_refused| SimError::Uncharted)
+    }
+
+    /// The split of the shard each member would endorse now, in order,
+    /// if any: one an import's sender asked, or one the shard's size
+    /// calls for.
+    #[must_use]
+    pub fn divisions(&self) -> Vec<Option<Division>> {
+        self.members
+            .values()
+            .map(|member| member.division(Ceiling::BFT))
+            .collect()
     }
 
     /// Cuts `id` off from every other member.

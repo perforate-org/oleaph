@@ -82,9 +82,9 @@ pub use replica::{
     Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{Amendment, AmendmentCertificate, Feed, Feeds, Granted, Peers, Setting, Terms};
+pub use replica::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
-pub use replica::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
 pub use vote::{BlockId, Certificate, Justify, Vote};

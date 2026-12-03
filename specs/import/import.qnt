@@ -6,7 +6,9 @@
 /// them one at a time, and seals them in one write; or abandons it, or
 /// lets its deadline pass. Only a sender a feed of the shard's terms lets
 /// into the whole span opens one (`Feeds`,
-/// `crates/bft/src/replica/feeds.rs`).
+/// `crates/bft/src/replica/feeds.rs`). Before an import, a fed sender
+/// may ask the shard split at a key of an empty span it feeds
+/// (`ImportStep::Divide`), which changes nothing else.
 ///
 /// The model is at the level of one ledger, not of the committee or the
 /// bytes:
@@ -117,6 +119,13 @@ module imports {
   var feeds: str -> { lo: int, hi: int }
   /// Ghost: whether an import ever opened outside its sender's feed.
   var unfedOpen: bool
+  /// The key a sender last asked the shard split at, `0` for none
+  /// (`Imports::asked`).
+  var asked: int
+  /// Ghost: whether the ledger ever took an ask outside its sender's
+  /// feed, into a span that held keys, or at a key the shard cannot
+  /// split at.
+  var badAsk: bool
 
   // ------------------------------------------------------------------
   // Helpers
@@ -164,6 +173,8 @@ module imports {
     splitOpen' = splitOpen,
     feeds' = feeds,
     unfedOpen' = unfedOpen,
+    asked' = asked,
+    badAsk' = badAsk,
   }
 
   /// A step refused for `why`: nothing changes.
@@ -198,6 +209,8 @@ module imports {
       splitOpen' = splitOpen,
       feeds' = feeds,
       unfedOpen' = (unfedOpen or not(fed(s, lo, hi))),
+      asked' = asked,
+      badAsk' = badAsk,
       outcome' = "imported",
       acts' = acts.union(Set({ sender: s, owner: s })),
     }
@@ -221,6 +234,8 @@ module imports {
         splitOpen' = splitOpen,
         feeds' = feeds,
         unfedOpen' = unfedOpen,
+        asked' = asked,
+        badAsk' = badAsk,
         outcome' = "imported",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
@@ -258,6 +273,8 @@ module imports {
         splitOpen' = splitOpen,
         feeds' = feeds,
         unfedOpen' = unfedOpen,
+        asked' = asked,
+        badAsk' = badAsk,
         outcome' = "sealed",
         acts' = acts.union(Set({ sender: s, owner: p.owner })),
       }
@@ -275,8 +292,41 @@ module imports {
       splitOpen' = splitOpen,
       feeds' = feeds,
       unfedOpen' = unfedOpen,
+      asked' = asked,
+      badAsk' = badAsk,
       outcome' = "imported",
       acts' = acts.union(Set({ sender: s, owner: s })),
+    }
+
+  // ------------------------------------------------------------------
+  // Asks to split (`ImportStep::Divide`)
+  // ------------------------------------------------------------------
+
+  /// `s` asks the committee to split the shard at `at`, ahead of an
+  /// import of `lo..hi`: a key of the span or the one after it. Members
+  /// endorse the split as they next split the shard; nothing else
+  /// changes.
+  action divide(s: str, lo: int, hi: int, at: int): bool =
+    if (not(fed(s, lo, hi))) refuse("unfed")
+    else if (not(lo <= at and at <= hi + 1 and 1 < at and at <= shardHi)) refuse("unfit")
+    else if (present(lo, hi) != Set()) refuse("occupied")
+    else all {
+      kv' = kv,
+      locked' = locked,
+      shardHi' = shardHi,
+      clock' = clock,
+      imports' = imports,
+      seals' = seals,
+      splitOpen' = splitOpen,
+      feeds' = feeds,
+      unfedOpen' = unfedOpen,
+      asked' = at,
+      badAsk' = (badAsk
+        or not(feeds.keys().contains(s) and feeds.get(s).lo <= at and at <= feeds.get(s).hi + 1)
+        or kv.keys().exists(k => within(k, lo, hi))
+        or at <= 1 or at > shardHi),
+      outcome' = "asked",
+      acts' = acts,
     }
 
   // ------------------------------------------------------------------
@@ -298,6 +348,8 @@ module imports {
       splitOpen' = splitOpen,
       feeds' = feeds,
       unfedOpen' = unfedOpen,
+      asked' = asked,
+      badAsk' = badAsk,
       outcome' = "ticked",
       acts' = acts,
     }
@@ -317,6 +369,8 @@ module imports {
       splitOpen' = splitOpen,
       feeds' = feeds,
       unfedOpen' = unfedOpen,
+      asked' = asked,
+      badAsk' = badAsk,
       outcome' = "written",
       acts' = acts,
     }
@@ -334,6 +388,8 @@ module imports {
     splitOpen' = splitOpen,
     feeds' = feeds,
     unfedOpen' = unfedOpen,
+    asked' = asked,
+    badAsk' = badAsk,
     outcome' = "locked",
     acts' = acts,
   }
@@ -355,6 +411,8 @@ module imports {
       splitOpen' = (splitOpen or imports.keys() != Set()),
       feeds' = feeds,
       unfedOpen' = unfedOpen,
+      asked' = asked,
+      badAsk' = badAsk,
       outcome' = "split",
       acts' = acts,
     },
@@ -372,6 +430,8 @@ module imports {
     splitOpen' = splitOpen,
     feeds' = feeds.put(s, { lo: lo, hi: hi }),
     unfedOpen' = unfedOpen,
+    asked' = asked,
+    badAsk' = badAsk,
     outcome' = "fed",
     acts' = acts,
   }
@@ -386,6 +446,8 @@ module imports {
     splitOpen' = false,
     feeds' = Map(),
     unfedOpen' = false,
+    asked' = 0,
+    badAsk' = false,
     outcome' = "none",
     acts' = Set(),
   }
@@ -407,6 +469,10 @@ module imports {
       feed(s, lo, hi),
       seal(s, id),
       abandon(s, id),
+      nondet lo = oneOf(Keys)
+      nondet hi = oneOf(Keys)
+      nondet at = oneOf(Keys)
+      divide(s, lo, hi, at),
     },
     nondet t = oneOf(Times)
     tick(t),
@@ -447,7 +513,12 @@ module imports {
   /// Every import opened inside its sender's feed.
   val fedOnly: bool = not(unfedOpen)
 
+  /// Every ask the ledger took was its sender's to make: inside its
+  /// feed, into an empty span, at a key the shard splits at.
+  val askedFairly: bool = not(badAsk)
+
   val safety: bool = whole and owned and bounded and inTime and unsplit and fedOnly
+    and askedFairly
 }
 
 /// Two senders, three keys.
@@ -561,4 +632,25 @@ module s2k3 {
       .then(feed("n1", 3, 3))
       .then(seal("n1", 1))
       .then(all { assert(outcome == "sealed"), assert(kv == Map(1 -> "n1")), assert(safety), tick(0) })
+
+  /// A fed sender asks the shard split ahead of an import, only in an
+  /// empty span it feeds, at a key the shard splits at.
+  run aSplitIsAskedOnlyInAnEmptyFedSpanTest =
+    init
+      .then(divide("n1", 2, 3, 2))
+      .then(all { assert(outcome == "unfed"), feed("n2", 1, 1) })
+      .then(divide("n2", 1, 1, 1))
+      .then(all { assert(outcome == "unfit"), feed("n1", 2, 3) })
+      .then(divide("n1", 2, 3, 1))
+      .then(all { assert(outcome == "unfit"), write(3) })
+      .then(divide("n1", 2, 3, 2))
+      .then(all { assert(outcome == "occupied"), assert(asked == 0), divide("n1", 2, 2, 3) })
+      .then(all {
+        assert(outcome == "asked"),
+        assert(asked == 3),
+        assert(kv == Map(3 -> "w")),
+        assert(safety),
+        divide("n1", 2, 2, 2),
+      })
+      .then(all { assert(asked == 2), assert(safety), tick(0) })
 }

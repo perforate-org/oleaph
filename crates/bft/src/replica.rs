@@ -47,7 +47,7 @@ use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds};
 pub use self::grounds::{Grounds, Ungrounded};
-pub use self::imports::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
+pub use self::imports::{Asking, ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
@@ -905,13 +905,18 @@ impl<H: Host> Replica<H> {
     }
 
     /// The split of the shard to endorse, as this replica decided it, if
-    /// its state is above `ceiling`: the one the most members endorse
-    /// already, if any does, so that the members' endorsements gather
-    /// into one, or else at the key that halves the state.
+    /// an import's sender asked one or its state is above `ceiling`: the
+    /// one the most members endorse already, if any does, so that the
+    /// members' endorsements gather into one, or else at the key the
+    /// sender asked, or else at the key that halves the state.
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
         let inner = self.inner.lock();
-        let at = ceiling.split_point(inner.ledger.kv())?;
+        let at = inner
+            .ledger
+            .asked()
+            .map(<[u8]>::to_vec)
+            .or_else(|| ceiling.split_point(inner.ledger.kv()))?;
         let shard = inner.ledger.shard();
         let ours = || Division::new(shard.id(), shard.epoch(), at);
         Some(inner.core.division(shard).unwrap_or_else(ours))
@@ -948,6 +953,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Imported(_)
+            | Settled::Asked(_)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
@@ -983,6 +989,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Imported(_)
+            | Settled::Asked(_)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
@@ -1067,6 +1074,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Imported(_)
+            | Settled::Asked(_)
             | Settled::Unimported(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
@@ -1104,6 +1112,7 @@ impl<H: Host> Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Imported(_)
+            | Settled::Asked(_)
             | Settled::Unimported(_)) => Err(Error::Failed(
                 format!("the proofs settled as {other:?}").into(),
             )),
@@ -1270,6 +1279,7 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
             | Settled::Imported(_)
+            | Settled::Asked(_)
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
