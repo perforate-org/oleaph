@@ -1035,6 +1035,13 @@ pub(crate) mod tests {
         assert_eq!(fresh.kv().get(b"d"), Some(b"4".as_slice()));
     }
 
+    #[test]
+    fn a_parcel_weighs_its_keys_and_values() {
+        let parcel = parcels(&[("ab", "cde"), ("f", "")], 64);
+        assert_eq!(parcel.len(), 1);
+        assert_eq!(super::weight(&parcel[0]), 6);
+    }
+
     fn unimported() -> impl Strategy<Value = Unimported> {
         prop_oneof![
             Just(Unimported::Taken),
