@@ -223,6 +223,7 @@ mod tests {
     use oleaph_wal::Options;
     use proptest::prelude::*;
 
+    use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::super::states::Snapshot;
     use super::super::states::decode;
@@ -235,6 +236,24 @@ mod tests {
     use crate::view::{Epoch, View};
     use crate::vote::{BlockId, Justify};
 
+    /// `state`, with no receipts or imports, on the first terms, with
+    /// `annals`, as `last` left it at `height`.
+    fn snapshot(
+        height: Height,
+        last: (BlockId, View),
+        state: &ShardState,
+        annals: &Annals,
+    ) -> Snapshot {
+        let parts = (
+            state,
+            &Receipts::default(),
+            &Imports::default(),
+            &Terms::first(),
+            annals,
+        );
+        Snapshot::take(height, last, parts).unwrap()
+    }
+
     #[test]
     fn records_round_trip_and_damage_is_refused() {
         let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
@@ -243,17 +262,12 @@ mod tests {
             Record::Safety(Safety::new(View::new(4), View::new(2), Justify::Genesis)),
             Record::Committed(block.id(), View::new(3)),
             Record::Checkpoint(certify(
-                Snapshot::take(
+                snapshot(
                     Height::new(1),
                     (block.id(), block.view()),
-                    (
-                        &ShardState::default(),
-                        &Receipts::default(),
-                        &Terms::first(),
-                        &Annals::default(),
-                    ),
+                    &ShardState::default(),
+                    &Annals::default(),
                 )
-                .unwrap()
                 .checkpoint()
                 .to_owned(),
             )),
@@ -290,17 +304,12 @@ mod tests {
     #[test]
     fn a_new_epoch_forgets_all_but_the_state_it_starts_from() {
         let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
-        let snapshot = Snapshot::take(
+        let snapshot = snapshot(
             Height::new(1),
             (block.id(), block.view()),
-            (
-                &ShardState::default(),
-                &Receipts::default(),
-                &Terms::first(),
-                &Annals::default(),
-            ),
-        )
-        .unwrap();
+            &ShardState::default(),
+            &Annals::default(),
+        );
         let base = certify(snapshot.checkpoint().to_owned());
         let epoch = Record::Epoch(succession_to(1, &[1, 2, 3], block.id()));
         let mut recovered = Recovered::default();
@@ -355,27 +364,22 @@ mod tests {
         ] {
             journal.append(&[record]).unwrap();
         }
-        let older = Snapshot::take(
+        let older = snapshot(
             Height::new(1),
             (first.id(), first.view()),
-            (
-                &ShardState::default(),
-                &Receipts::default(),
-                &Terms::first(),
-                &Annals::default(),
-            ),
-        )
-        .unwrap();
+            &ShardState::default(),
+            &Annals::default(),
+        );
         let _older = journal.keep(&older).unwrap();
         let mut annals = Annals::default();
         annals.record(&committee(), DOMAIN, Epoch::FIRST, &first);
         annals.record(&committee(), DOMAIN, Epoch::FIRST, &second);
-        let snapshot = Snapshot::take(
+        let snapshot = snapshot(
             Height::new(2),
             (second.id(), second.view()),
-            (&state, &Receipts::default(), &Terms::first(), &annals),
-        )
-        .unwrap();
+            &state,
+            &annals,
+        );
         let certificate = certify(journal.keep(&snapshot).unwrap());
         let before = segments(dir.path());
         let live = [
@@ -401,7 +405,13 @@ mod tests {
         let (start, height, block) = recovered.start().unwrap();
         assert_eq!(
             decode(start),
-            Ok((state, Receipts::default(), Terms::first(), annals.clone())),
+            Ok((
+                state,
+                Receipts::default(),
+                Imports::default(),
+                Terms::first(),
+                annals.clone()
+            )),
             "its state"
         );
         assert_eq!(recovered.annals(), &annals, "the turns on record");

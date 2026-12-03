@@ -46,6 +46,7 @@ use crate::vote::BlockId;
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
 pub use self::grounds::{Grounds, Ungrounded};
+pub use self::imports::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
 pub use self::journal::Journal;
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
@@ -56,6 +57,7 @@ pub use self::terms::{Amendment, AmendmentCertificate, Peers, Setting, Terms};
 mod catchup;
 mod certified;
 mod grounds;
+mod imports;
 mod journal;
 mod ledger;
 mod listing;
@@ -943,6 +945,8 @@ impl<H: Host> Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
+            | Settled::Imported(_)
+            | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
@@ -976,6 +980,8 @@ impl<H: Host> Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
+            | Settled::Imported(_)
+            | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
@@ -1058,6 +1064,8 @@ impl<H: Host> Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
+            | Settled::Imported(_)
+            | Settled::Unimported(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(
                 format!("the amendment settled as {other:?}").into(),
@@ -1092,7 +1100,9 @@ impl<H: Host> Replica<H> {
             | Settled::Forged(_)
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
-            | Settled::Disallowed(_)) => Err(Error::Failed(
+            | Settled::Disallowed(_)
+            | Settled::Imported(_)
+            | Settled::Unimported(_)) => Err(Error::Failed(
                 format!("the proofs settled as {other:?}").into(),
             )),
         }
@@ -1143,6 +1153,16 @@ impl<H: Host> Replica<H> {
     /// As [`Replica::offer`].
     pub async fn offer_grounded(&self, signed: SignedIngress, grounds: Vec<u8>) -> Result<Settled> {
         self.submit(Order::Grounded(signed, grounds)).await
+    }
+
+    /// Offers `signed`, a step of an import whose command is the
+    /// [`ImportStep`] as it encodes, as [`Replica::offer`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn offer_import(&self, signed: SignedIngress) -> Result<Settled> {
+        self.submit(Order::Import(signed)).await
     }
 
     /// Submits `order` and waits until a decided block applied it.
@@ -1231,7 +1251,12 @@ impl<H: Host> Replicated for Replica<H> {
             Settled::Applied(Applied::Misrouted(to))
             | Settled::Repeated(Receipt::Misrouted(to)) => Err(misrouted(to)),
             other @ (Settled::Applied(_)
-            | Settled::Repeated(Receipt::Unapplied | Receipt::Forbidden)
+            | Settled::Repeated(
+                Receipt::Unapplied
+                | Receipt::Forbidden
+                | Receipt::Imported
+                | Receipt::Unimported(_),
+            )
             | Settled::Garbled
             | Settled::Endorsed
             | Settled::Exhausted
@@ -1242,6 +1267,8 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Forbidden(_)
             | Settled::Ungrounded(_)
             | Settled::Disallowed(_)
+            | Settled::Imported(_)
+            | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
             | Settled::Unlisted(_)) => Err(Error::Failed(

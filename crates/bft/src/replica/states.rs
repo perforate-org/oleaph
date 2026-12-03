@@ -4,8 +4,10 @@
 //! File `<height as 20 digits>.state` holds the state in chunks, framed as
 //! [`Framed`] frames them, and nothing else. The first chunk holds the
 //! record of the leaders' last turns, then the receipts of its recent
-//! ingress, then the shard's terms; the other chunks hold the shard's
-//! state as [`ShardState::chunks`] cuts it. The root of a certified
+//! ingress, then the open imports, then the shard's terms; a chunk of each
+//! parcel the imports staged follows, in the order they list them, and
+//! the other chunks hold the shard's state as [`ShardState::chunks`]
+//! cuts it. The root of a certified
 //! checkpoint names the chunks, so loading checks them against the
 //! certificate. A state is written to a temporary file, synced,
 //! renamed into place and the directory synced, and leftover temporary
@@ -19,6 +21,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardState;
 use oleaph_wal::{disk, sync_dir};
 
+use super::imports::Imports;
 use super::receipts::Receipts;
 use super::terms::Terms;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Framed, Height, Manifest};
@@ -30,17 +33,18 @@ const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
 
 /// What a replica keeps of its state at a checkpoint: the shard's state,
-/// the receipts of its recent ingress, its terms and the turns of its
-/// leaders on record.
+/// the receipts of its recent ingress, its open imports, its terms and the
+/// turns of its leaders on record.
 pub(crate) type Parts<'kept> = (
     &'kept ShardState,
     &'kept Receipts,
+    &'kept Imports,
     &'kept Terms,
     &'kept Annals,
 );
 
 /// [`Parts`], owned, as [`decode`] reads them back.
-pub(crate) type Kept = (ShardState, Receipts, Terms, Annals);
+pub(crate) type Kept = (ShardState, Receipts, Imports, Terms, Annals);
 
 /// A replica's state at one of its checkpoints, encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,9 +54,8 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    /// The state `state`, with the `receipts` of its recent ingress, the
-    /// `terms` it decides on and the `annals` of its decided blocks, which
-    /// block `block`, of its view, left at `height`.
+    /// The state of `parts`, which block `block`, of its view, left at
+    /// `height`.
     ///
     /// # Errors
     ///
@@ -60,9 +63,9 @@ impl Snapshot {
     pub(crate) fn take(
         height: Height,
         (block, view): (BlockId, View),
-        (state, receipts, terms, annals): Parts<'_>,
+        parts: Parts<'_>,
     ) -> io::Result<Self> {
-        let chunks = chunks((state, receipts, terms, annals))?;
+        let chunks = chunks(parts)?;
         let root = Manifest::over(chunks.iter().map(Vec::as_slice)).root();
         let encoded = Framed::frame(&chunks)?;
         Ok(Self {
@@ -77,13 +80,16 @@ impl Snapshot {
     }
 }
 
-/// The chunks of `parts`: the replica's own, then the shard's state's.
-fn chunks((state, receipts, terms, annals): Parts<'_>) -> io::Result<Vec<Vec<u8>>> {
+/// The chunks of `parts`: the replica's own, the staged parcels, then the
+/// shard's state's.
+fn chunks((state, receipts, imports, terms, annals): Parts<'_>) -> io::Result<Vec<Vec<u8>>> {
     let mut own = Vec::new();
     annals.encode(&mut own)?;
     receipts.encode(&mut own)?;
+    let parcels = imports.encode(&mut own)?;
     terms.encode(&mut own)?;
     let mut chunks = vec![own];
+    chunks.extend(parcels);
     chunks.extend(state.chunks()?);
     Ok(chunks)
 }
@@ -108,10 +114,11 @@ pub(crate) fn decode(encoded: &[u8]) -> Result<Kept, DecodeError> {
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
     let receipts = Receipts::decode(&mut own)?;
+    let imports = Imports::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
     own.finish()?;
     let state = ShardState::assemble(chunks)?;
-    Ok((state, receipts, terms, annals))
+    Ok((state, receipts, imports, terms, annals))
 }
 
 /// The annals that `encoded` holds, as [`Snapshot::take`] encodes it:
@@ -255,6 +262,7 @@ mod tests {
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
 
+    use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::{Height, Snapshot, States, parse};
     use crate::core::Annals;
@@ -278,6 +286,7 @@ mod tests {
             (
                 &state,
                 &Receipts::default(),
+                &Imports::default(),
                 &Terms::first(),
                 &Annals::default(),
             ),
@@ -289,6 +298,7 @@ mod tests {
         let mut own = Vec::new();
         Annals::default().encode(&mut own).unwrap();
         Receipts::default().encode(&mut own).unwrap();
+        let _parcels = Imports::default().encode(&mut own).unwrap();
         Terms::first().encode(&mut own).unwrap();
         let mut chunks = vec![own];
         chunks.extend(state.chunks().unwrap());

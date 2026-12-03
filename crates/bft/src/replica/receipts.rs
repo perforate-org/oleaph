@@ -13,8 +13,8 @@
 //!
 //! They encode as the clock, `u64`, the count of receipts, `u64`, then
 //! for each, in order of id, the id, the expiry, `u64`, and the receipt:
-//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], tag `2`, or
-//! tag `3`.
+//! tag `0` and the [`Outcome`], tag `1` and the [`Shard`], tag `2`, tag
+//! `3`, tag `4`, or tag `5` and why the import was refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -24,6 +24,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::Outcome;
 
+use super::imports::Unimported;
 use crate::block::IngressId;
 use crate::view::Time;
 
@@ -40,6 +41,8 @@ const DATA: u8 = 0;
 const MISROUTED: u8 = 1;
 const UNAPPLIED: u8 = 2;
 const FORBIDDEN: u8 = 3;
+const IMPORTED: u8 = 4;
+const UNIMPORTED: u8 = 5;
 
 /// What became of an ingress that a decided block held in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +57,11 @@ pub enum Receipt {
     Unapplied,
     /// Its sender may not write to the shard.
     Forbidden,
+    /// It was a step of an import, which the ledger took; a seal that
+    /// wrote has the receipt of its write instead.
+    Imported,
+    /// It was a step of an import, which the ledger refused.
+    Unimported(Unimported),
 }
 
 impl Receipt {
@@ -84,6 +92,15 @@ impl Receipt {
                 out.push(FORBIDDEN);
                 Ok(())
             }
+            Self::Imported => {
+                out.push(IMPORTED);
+                Ok(())
+            }
+            Self::Unimported(unimported) => {
+                out.push(UNIMPORTED);
+                unimported.encode(out);
+                Ok(())
+            }
         }
     }
 
@@ -93,6 +110,8 @@ impl Receipt {
             MISROUTED => Ok(Self::Misrouted(Shard::decode(reader)?)),
             UNAPPLIED => Ok(Self::Unapplied),
             FORBIDDEN => Ok(Self::Forbidden),
+            IMPORTED => Ok(Self::Imported),
+            UNIMPORTED => Ok(Self::Unimported(Unimported::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -449,6 +468,13 @@ mod tests {
             Just(Receipt::Misrouted(ShardState::default().shard().clone())),
             Just(Receipt::Unapplied),
             Just(Receipt::Forbidden),
+            Just(Receipt::Imported),
+            any::<u64>().prop_map(|missing| Receipt::Unimported(
+                super::super::imports::Unimported::Missing(missing)
+            )),
+            Just(Receipt::Unimported(
+                super::super::imports::Unimported::Ruled
+            )),
         ]
     }
 

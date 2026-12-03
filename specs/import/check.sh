@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# The checks of import.qnt, the imports into a BFT shard. Run through
+# specs/check.sh, which runs every spec's checks.
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=../common.sh
+. ../common.sh
+spec=import.qnt
+
+if runs run; then
+  step "typecheck"
+  quint typecheck "$spec"
+
+  # The scenarios also show that the states which make `safety` worth
+  # checking are reachable: a sealed import of each landing, one a lock
+  # stops, one its deadline drops, and a split that waits for one.
+  step "scenarios of s2k3"
+  quint test "${backend[@]}" --main s2k3 "$spec"
+
+  mutants=(
+    "another's step|s/imports.keys\(\).contains\(id\) and imports.get\(id\).owner == s/imports.keys().contains(id)/"
+    "a seal before every parcel|s/if \(p.staged.size\(\) < p.manifest.length\(\)\) refuse\(\"missing\"\)\n      else //"
+    "parcels out of order|s/else if \(not\(ascending\(p.manifest\)\)\) refuse\(\"unordered\"\)\n      //"
+    "a fresh import over keys|s/p.landing == \"fresh\" and before != Set\(\)/false/"
+    "a replace that keeps the rest|s/if \(p.landing == \"replace\"\) before.exclude\(written\) else Set\(\)/Set()/"
+    "a stray key|s/else if \(not\(p.manifest\[place\].forall\(k => within\(k, p.lo, p.hi\)\)\)\) refuse\(\"stray\"\)\n      //"
+    "past the bound|s/ > Most\) refuse/ > Most + 1) refuse/"
+    "a seal through a lock|s/written.union\(removed\).exists\(k => locked.contains\(k\)\)/false/"
+    "an opening past its deadline|s/ or deadline <= clock\)/)/"
+    "a deadline that never drops|s/filter\(id => imports.get\(id\).deadline >= now\)/filter(id => true)/"
+    "a split while importing|s/else if \(imports.keys\(\) != Set\(\)\) refuse\(\"importing\"\)\n    //"
+  )
+  check_mutants "$spec" s2k3
+
+  simulate "$spec" s2k3
+fi
+
+if runs verify; then
+  step "model checking of s2k3: safety in every run of $depth steps"
+  quint verify --main s2k3 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+fi
