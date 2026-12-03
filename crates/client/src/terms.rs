@@ -49,6 +49,8 @@ fn receipted(receipt: Receipt) -> Status {
         Receipt::Data(outcome) => Status::Applied(outcome),
         Receipt::Misrouted(shard) => Status::Misrouted(shard),
         Receipt::Forbidden => Status::Forbidden,
+        Receipt::Imported => Status::Imported,
+        Receipt::Unimported(unimported) => Status::Unimported(unimported),
         Receipt::Unapplied | _ => Status::Unapplied,
     }
 }
@@ -62,6 +64,8 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Repeated(receipt) => receipted(receipt),
         Settled::Forbidden(_) => Status::Forbidden,
         Settled::Ungrounded(_) => Status::Ungrounded,
+        Settled::Imported(_) => Status::Imported,
+        Settled::Unimported(unimported) => Status::Unimported(unimported),
         Settled::Applied(_)
         | Settled::Garbled
         | Settled::Disallowed(_)
@@ -77,7 +81,9 @@ pub(crate) fn told(settled: Settled) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_bft::{Claim, Disallowed, IngressId, Lookup, Receipt, Settled, Ungrounded};
+    use oleaph_bft::{
+        Claim, Disallowed, ImportId, IngressId, Lookup, Receipt, Settled, Ungrounded, Unimported,
+    };
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{Command, End, Outcome, Span, TxnId, Version, WriteBatch};
@@ -160,6 +166,11 @@ mod tests {
                 Settled::Disallowed(Disallowed::new("not by these rules")),
                 Status::Unapplied,
             ),
+            (Settled::Imported(ImportId::new(4)), Status::Imported),
+            (
+                Settled::Unimported(Unimported::Unfed),
+                Status::Unimported(Unimported::Unfed),
+            ),
         ] {
             assert_eq!(told(settled.clone()), expected, "{settled:?}");
         }
@@ -173,6 +184,11 @@ mod tests {
             (
                 Lookup::Settled(Receipt::Data(committed.clone())),
                 Status::Applied(committed),
+            ),
+            (Lookup::Settled(Receipt::Imported), Status::Imported),
+            (
+                Lookup::Settled(Receipt::Unimported(Unimported::Missing(2))),
+                Status::Unimported(Unimported::Missing(2)),
             ),
             (Lookup::Pending, Status::Pending),
             (Lookup::Expired, Status::Expired),

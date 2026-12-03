@@ -280,7 +280,7 @@ const UNFED: u8 = 11;
 
 impl Unimported {
     /// Writes its tag, and for [`Unimported::Missing`] the count, `u64`.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+    pub fn encode(&self, out: &mut Vec<u8>) {
         let tag = match self {
             Self::Taken => TAKEN,
             Self::Unfit => UNFIT,
@@ -302,7 +302,11 @@ impl Unimported {
     }
 
     /// Reads what [`Unimported::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When `reader` does not start with one.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             TAKEN => Self::Taken,
             UNFIT => Self::Unfit,
@@ -461,7 +465,7 @@ impl Imports {
             return Err(Unimported::Stray);
         }
         let total = staged
-            .checked_add(weight(&parcel))
+            .checked_add(parcel.weight())
             .ok_or(Unimported::Full)?;
         if total > STAGED_BYTES {
             return Err(Unimported::Full);
@@ -617,7 +621,7 @@ impl Imports {
         self.pending
             .values()
             .flat_map(|pending| pending.staged.values())
-            .map(weight)
+            .map(Parcel::weight)
             .fold(0, u64::saturating_add)
     }
 
@@ -628,17 +632,6 @@ impl Imports {
             .filter(|pending| pending.owner == owner)
             .ok_or(Unimported::Unknown)
     }
-}
-
-/// The bytes of keys and values `parcel` holds.
-fn weight(parcel: &Parcel) -> u64 {
-    parcel
-        .entries()
-        .map(|(key, value)| {
-            let bytes = key.len().saturating_add(value.len());
-            u64::try_from(bytes).unwrap_or(u64::MAX)
-        })
-        .fold(0, u64::saturating_add)
 }
 
 #[cfg(test)]
@@ -1160,7 +1153,7 @@ pub(crate) mod tests {
                 .stage(owner, ImportId::new(1), parcel.clone())
                 .unwrap();
         }
-        let staged: u64 = cut.iter().take(2).map(super::weight).sum();
+        let staged: u64 = cut.iter().take(2).map(Parcel::weight).sum();
         assert_eq!(imports.bytes(), staged);
         let mut bytes = Vec::new();
         let chunks = imports.encode(&mut bytes).unwrap();
@@ -1208,7 +1201,7 @@ pub(crate) mod tests {
     #[test]
     fn a_parcel_weighs_its_keys_and_values() {
         let cut = parcels(&[("ab", "cde"), ("f", "")], 64);
-        let weights: u64 = cut.iter().map(super::weight).sum();
+        let weights: u64 = cut.iter().map(Parcel::weight).sum();
         assert_eq!(weights, 6);
     }
 

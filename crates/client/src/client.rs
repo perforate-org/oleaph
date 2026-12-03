@@ -36,6 +36,10 @@ use oleaph_meta::global::{Finding, Found, Standing, Step};
 use oleaph_storage::Span;
 
 #[cfg(feature = "bft")]
+mod carry;
+#[cfg(feature = "bft")]
+pub use self::carry::{Carriage, Carried, Uncarried};
+#[cfg(feature = "bft")]
 mod find;
 
 /// How long a client waits for a call on a shard, retries included.
@@ -174,6 +178,19 @@ impl<R: Reach, T: Time> Client<R, T> {
     pub fn signing(mut self, signer: Signer) -> Self {
         self.signer = Some(signer);
         self
+    }
+
+    /// Carries `carriage`, a span of a crash fault tolerant namespace's
+    /// keys, into a Byzantine fault tolerant shard, signing each step of
+    /// the import as this client's signer: the operator a feed of the
+    /// shard's terms names.
+    ///
+    /// # Errors
+    ///
+    /// [`Uncarried`] when the shard imported into did not seal it.
+    #[cfg(feature = "bft")]
+    pub async fn carry(&self, carriage: &Carriage) -> Result<Carried, Uncarried> {
+        carry::carry(self, carriage).await
     }
 
     /// Every shard of every namespace as this client knows it, by
@@ -656,16 +673,34 @@ impl<R: Reach, T: Time> Client<R, T> {
             | Call::Divided
             | Call::Parcel { .. } => return None,
         };
-        let target = self
-            .known
-            .lock()
-            .maps
-            .values()
-            .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())?;
-        let [submit, ask] =
+        let target = self.target(shard)?;
+        let calls =
             self.signer
                 .as_ref()?
                 .sign(&target, command, self.time.now(), grounds.as_ref())?;
+        self.settle(committee, shard, calls).await
+    }
+
+    /// The Byzantine fault tolerant shard `shard`, as the client knows it.
+    #[cfg(feature = "bft")]
+    fn target(&self, shard: ShardId) -> Option<Shard> {
+        self.known
+            .lock()
+            .maps
+            .values()
+            .find_map(|map| map.iter().find(|known| known.id() == shard).cloned())
+    }
+
+    /// Hands `submit`, a signed ingress, to the shard `shard` that
+    /// `committee` keeps, then asks with `ask` what became of it until one
+    /// member proves, or enough agree, it settled.
+    #[cfg(feature = "bft")]
+    async fn settle(
+        &self,
+        committee: &BTreeSet<NodeId>,
+        shard: ShardId,
+        [submit, ask]: [Call; 2],
+    ) -> Option<Reply> {
         // Members that take longer to settle the ingress than the client
         // waits still hand it on: the client asks what became of it, as
         // one member proves or enough agree, until it settled, or until

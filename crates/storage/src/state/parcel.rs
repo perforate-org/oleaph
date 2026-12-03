@@ -64,6 +64,18 @@ impl Parcel {
             .map(|(key, value)| (key.as_slice(), value.as_slice()))
     }
 
+    /// The bytes of its keys and values.
+    #[must_use]
+    pub fn weight(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|(key, value)| {
+                let bytes = key.len().saturating_add(value.len());
+                u64::try_from(bytes).unwrap_or(u64::MAX)
+            })
+            .fold(0, u64::saturating_add)
+    }
+
     /// Writes the parcel as `entries u64 | (key | value)*`.
     ///
     /// # Errors
@@ -279,6 +291,17 @@ mod tests {
         let mut out = Vec::new();
         parcel.encode(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn a_parcel_weighs_its_keys_and_values() {
+        let entries = Entries::from([
+            (b"a".to_vec(), b"1".to_vec()),
+            (b"bb".to_vec(), b"222".to_vec()),
+        ]);
+        let all = parcels(&state(&entries), &Span::FULL, Version::new(1), Cut::DEFAULT);
+        let weights: Vec<u64> = all.iter().map(Parcel::weight).collect();
+        assert_eq!(weights, [7], "one parcel of 1 + 1 + 2 + 3 bytes");
     }
 
     fn decoded(bytes: &[u8]) -> Result<Parcel, DecodeError> {

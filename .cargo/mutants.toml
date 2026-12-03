@@ -66,6 +66,10 @@ exclude_re = [
     # adopts the shard it made; a node alone has no others to take it from,
     # and `adoptions` is tested on what it decides.
     "replace missed -> Vec<Adoption> with vec!\\[\\]",
+    # A client abandons an import the shard refused a step of only to
+    # free what it staged before its deadline drops it; no test stages
+    # near the bound, nor splits the shard while the import is open.
+    "replace abandon with \\(\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

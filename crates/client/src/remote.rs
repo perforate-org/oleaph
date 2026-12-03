@@ -105,6 +105,10 @@ const PENDING: u8 = 4;
 const EXPIRED: u8 = 5;
 const FORGOTTEN: u8 = 6;
 const UNGROUNDED: u8 = 7;
+#[cfg(feature = "bft")]
+const IMPORTED: u8 = 8;
+#[cfg(feature = "bft")]
+const UNIMPORTED: u8 = 9;
 
 pub(crate) const NONE: u8 = 0;
 pub(crate) const SOME: u8 = 1;
@@ -219,6 +223,14 @@ pub enum Status {
     /// shard needs: it changed nothing and left no receipt, so it may come
     /// again with them ([`Call::Grounded`]).
     Ungrounded,
+    /// It was a step of an import that the shard took: it opened, staged
+    /// into or abandoned it. A seal that wrote is [`Status::Applied`].
+    #[cfg(feature = "bft")]
+    Imported,
+    /// It was a step of an import that the shard refused, for the reason
+    /// given: it changed nothing.
+    #[cfg(feature = "bft")]
+    Unimported(oleaph_bft::Unimported),
 }
 
 /// How a node answers a [`Request`].
@@ -653,6 +665,13 @@ impl Status {
             Self::Expired => out.push(EXPIRED),
             Self::Forgotten => out.push(FORGOTTEN),
             Self::Ungrounded => out.push(UNGROUNDED),
+            #[cfg(feature = "bft")]
+            Self::Imported => out.push(IMPORTED),
+            #[cfg(feature = "bft")]
+            Self::Unimported(unimported) => {
+                out.push(UNIMPORTED);
+                unimported.encode(out);
+            }
         }
         Ok(())
     }
@@ -667,6 +686,10 @@ impl Status {
             EXPIRED => Ok(Self::Expired),
             FORGOTTEN => Ok(Self::Forgotten),
             UNGROUNDED => Ok(Self::Ungrounded),
+            #[cfg(feature = "bft")]
+            IMPORTED => Ok(Self::Imported),
+            #[cfg(feature = "bft")]
+            UNIMPORTED => Ok(Self::Unimported(oleaph_bft::Unimported::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -809,7 +832,7 @@ fn held<T>(
 }
 
 /// The keys of `span` as range bounds.
-const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
+pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
     let end = match span.end() {
         End::Before(end) => Bound::Excluded(end.as_slice()),
         End::Unbounded | _ => Bound::Unbounded,
@@ -846,6 +869,8 @@ mod tests {
     use proptest::prelude::*;
     use std::sync::Mutex;
 
+    #[cfg(feature = "bft")]
+    use super::STATUSED;
     use super::{Call, Reply, Request, Status, answer};
 
     /// A replica of the keys before `m`, led by node 1 or not.
@@ -1179,6 +1204,33 @@ mod tests {
             Just(Status::Forgotten),
             Just(Status::Ungrounded),
         ]
+    }
+
+    #[cfg(feature = "bft")]
+    #[test]
+    fn what_became_of_a_step_of_an_import_reads_back() {
+        use oleaph_bft::Unimported;
+        let imported = Reply::Status(Status::Imported);
+        assert_eq!(imported.encode().unwrap(), [STATUSED, 8], "imported");
+        let missing = Reply::Status(Status::Unimported(Unimported::Missing(3)));
+        assert_eq!(
+            missing.encode().unwrap(),
+            [STATUSED, 9, 7, 3, 0, 0, 0, 0, 0, 0, 0],
+            "three parcels missing"
+        );
+        for reply in [
+            imported,
+            missing,
+            Reply::Status(Status::Unimported(Unimported::Unfed)),
+        ] {
+            let bytes = reply.encode().unwrap();
+            assert_eq!(Reply::decode(&bytes).unwrap(), reply, "{reply:?}");
+        }
+        assert_eq!(
+            Reply::decode(&[STATUSED, 9, 99]),
+            Err(oleaph_codec::DecodeError::Tag(99)),
+            "an unknown reason"
+        );
     }
 
     #[test]
