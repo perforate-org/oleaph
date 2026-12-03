@@ -8,24 +8,48 @@
 //! the client signs. The committee takes the import only from a sender
 //! a feed of its terms lets in, so the client signs as the operator.
 //!
+//! The span stays where it was until the seal: a transaction across
+//! shards, prepared on the shard it comes from, reads all of it and
+//! deletes every key it holds. Prepared, it locks the span against every
+//! write, so nothing changes there while it moves. Once the import is
+//! sealed the transaction commits, and the keys are gone from where they
+//! came from; if the import is not, it aborts, and they stay. A client
+//! that stops halfway leaves the lock to whoever resolves it once its
+//! deadline passed, which aborts it: the keys stay, and may be in both
+//! places.
+//!
 //! The span must lie within one shard on each side, or the shard that
 //! holds its start refuses it: a span across shards is carried a shard at
 //! a time.
+//!
+//! `specs/move/move.qnt` models it.
 
 use std::time::Duration;
 
+use std::collections::BTreeSet;
+
 use oleaph_bft::{ImportId, ImportStep, Landing, Opening, STAGED_BYTES, Unimported};
-use oleaph_shard::{NamespaceId, Shard};
-use oleaph_storage::{Outcome, Parcel, Span, Version};
+use oleaph_consensus::NodeId;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{
+    Abort, Command, Deadline, Decide, Decision, Draft, Outcome, Parcel, Prepare, Primary, Span,
+    TxnId, Version,
+};
 
 use super::{Client, Reach, Time};
-use crate::remote::{Call, Reply, Status};
+use crate::remote::{Call, Reply, Status, bounds};
 use crate::shards::Shards as _;
+use crate::signed::Signer;
 use crate::signed::moment;
 
 /// How long after it opens an import is dropped, if it was not sealed:
 /// long enough to stage every parcel there may be, one by one.
 const IMPORT_LIFETIME: Duration = Duration::from_secs(600);
+
+/// How long the span stays locked before anyone may resolve the
+/// transaction that locks it: long enough for the import to be sealed or
+/// dropped first.
+const FREEZE_LIFETIME: Duration = Duration::from_secs(1200);
 
 /// The most parcels a client reads for one import: four times as many as
 /// [`STAGED_BYTES`] holds of parcels the size a cut aims at, so that a
@@ -64,6 +88,7 @@ pub struct Carried {
     import: ImportId,
     at: Version,
     read_at: Version,
+    cleared: Option<Version>,
 }
 
 impl Carried {
@@ -84,6 +109,14 @@ impl Carried {
     pub const fn read_at(&self) -> Version {
         self.read_at
     }
+
+    /// The version of the shard they came from that deleted them there;
+    /// `None` when the client was not told it did, and the lock waits for
+    /// whoever resolves it.
+    #[must_use]
+    pub const fn cleared(&self) -> Option<Version> {
+        self.cleared
+    }
 }
 
 /// Why a client did not carry a span. Whatever it imported is dropped:
@@ -98,6 +131,13 @@ pub enum Uncarried {
     /// The namespace carried into is not one whose committee the client
     /// knows.
     Unvouched(NamespaceId),
+    /// The namespace carried from is Byzantine fault tolerant: its keys
+    /// are not one operator's to move.
+    Unmovable(NamespaceId),
+    /// The shard carried from did not lock the span, for the reason given:
+    /// a key of it changed since the client read it, or another
+    /// transaction holds one.
+    Unfrozen(Abort),
     /// The span holds no key: there is nothing to carry.
     Empty,
     /// The span holds more than one import stages.
@@ -118,17 +158,42 @@ pub(super) async fn carry<R: Reach, T: Time>(
     let signer = client.signer.as_ref().ok_or(Uncarried::Unsigned)?;
     let source = holder(client, carriage.from, &carriage.span)?;
     let target = holder(client, carriage.into, &carriage.span)?;
-    let committee = client
-        .known
-        .lock()
-        .committees
-        .get(&target.id())
-        .cloned()
-        .ok_or(Uncarried::Unvouched(carriage.into))?;
+    let committees = client.known.lock().committees.clone();
+    let vouched = committees.contains_key(&source.id());
+    let committee = committees.get(&target.id()).cloned();
+    if vouched {
+        return Err(Uncarried::Unmovable(carriage.from));
+    }
+    let committee = committee.ok_or(Uncarried::Unvouched(carriage.into))?;
     let Some(Reply::Begun { at: read_at, .. }) = client.call(source.id(), Call::Begin).await else {
         return Err(Uncarried::Unanswered);
     };
     let parcels = parcels(client, source.id(), &carriage.span, read_at).await?;
+    let frozen = freeze(client, &source, carriage, read_at, &parcels).await?;
+    let sealed = import(client, signer, (&target, &committee), carriage, parcels).await;
+    let decision = match sealed {
+        Ok(_) => Decision::Commit,
+        Err(_) => Decision::Abort,
+    };
+    let cleared = frozen.decide(client, decision).await;
+    let (import, at) = sealed?;
+    Ok(Carried {
+        import,
+        at,
+        read_at,
+        cleared,
+    })
+}
+
+/// Imports `parcels`, the values of `carriage`'s span, into `target`,
+/// which `committee` keeps: the import, and the version its seal wrote at.
+async fn import<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    signer: &Signer,
+    (target, committee): (&Shard, &BTreeSet<NodeId>),
+    carriage: &Carriage,
+    parcels: Vec<Parcel>,
+) -> Result<(ImportId, Version), Uncarried> {
     let manifest = parcels
         .iter()
         .map(Parcel::digest)
@@ -152,25 +217,83 @@ pub(super) async fn carry<R: Reach, T: Time>(
         .chain(std::iter::once(ImportStep::Seal(import)));
     for step in steps {
         let calls = signer
-            .sign_import(&target, &step, client.time.now())
+            .sign_import(target, &step, client.time.now())
             .ok_or(Uncarried::Full)?;
-        let reply = client.settle(&committee, target.id(), calls).await;
+        let reply = client.settle(committee, target.id(), calls).await;
         match took(&step, reply) {
             Ok(None) => {}
-            Ok(Some(at)) => {
-                return Ok(Carried {
-                    import,
-                    at,
-                    read_at,
-                });
-            }
+            Ok(Some(at)) => return Ok((import, at)),
             Err(uncarried) => {
-                abandon(client, &target, import).await;
+                abandon(client, target, import).await;
                 return Err(uncarried);
             }
         }
     }
     Err(Uncarried::Unanswered)
+}
+
+/// The transaction that locks a span on the shard it comes from.
+#[derive(Debug)]
+struct Frozen {
+    source: ShardId,
+    id: TxnId,
+    primary: Primary,
+    deadline: Deadline,
+}
+
+impl Frozen {
+    /// Decides the transaction as `decision` says: the version that
+    /// deleted the span's keys, if it committed and the client was told.
+    async fn decide<R: Reach, T: Time>(
+        &self,
+        client: &Client<R, T>,
+        decision: Decision,
+    ) -> Option<Version> {
+        let decide = Decide::new(self.id, self.primary.clone(), self.deadline, decision);
+        let call = Call::Propose(Command::Decide(decide));
+        match client.call(self.source, call).await {
+            Some(Reply::Applied(Outcome::Committed(at))) => Some(at),
+            _ => None,
+        }
+    }
+}
+
+/// Locks `carriage`'s span on `source`, the shard it comes from, with a
+/// transaction prepared there that read all of it at `read_at`, and
+/// deletes every key `parcels` hold.
+async fn freeze<R: Reach, T: Time>(
+    client: &Client<R, T>,
+    source: &Shard,
+    carriage: &Carriage,
+    read_at: Version,
+    parcels: &[Parcel],
+) -> Result<Frozen, Uncarried> {
+    let mut draft = Draft::new(read_at);
+    let (start, end) = bounds(&carriage.span);
+    draft.note_range(start, end);
+    for (key, _) in parcels.iter().flat_map(Parcel::entries) {
+        draft.delete(key);
+    }
+    let lifetime = u64::try_from(FREEZE_LIFETIME.as_millis()).unwrap_or(u64::MAX);
+    let deadline = Deadline::new(client.time.now().millis().saturating_add(lifetime));
+    let primary = Primary::new(carriage.from, carriage.span.start());
+    let id = client.next_txn();
+    let part = draft.into_part(carriage.from);
+    let prepare =
+        Prepare::alone(id, primary.clone(), deadline, part).map_err(|_| Uncarried::Full)?;
+    let call = Call::Propose(Command::Prepare(prepare));
+    match client.call(source.id(), call).await {
+        Some(Reply::Applied(Outcome::Prepared(_))) => Ok(Frozen {
+            source: source.id(),
+            id,
+            primary,
+            deadline,
+        }),
+        Some(Reply::Applied(Outcome::Aborted(abort)) | Reply::Refused(abort)) => {
+            Err(Uncarried::Unfrozen(abort))
+        }
+        _ => Err(Uncarried::Unanswered),
+    }
 }
 
 /// The shard of `namespace` that holds the start of `span`, as the
@@ -193,7 +316,7 @@ fn holder<R: Reach, T: Time>(
 /// held it at `at`, in key order.
 async fn parcels<R: Reach, T: Time>(
     client: &Client<R, T>,
-    shard: oleaph_shard::ShardId,
+    shard: ShardId,
     span: &Span,
     at: Version,
 ) -> Result<Vec<Parcel>, Uncarried> {
