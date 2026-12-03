@@ -671,6 +671,13 @@ pub(crate) mod tests {
         std::iter::from_fn(|| export.next_parcel(&kv).unwrap()).collect()
     }
 
+    /// `pairs` in one parcel.
+    fn parcels_of(pairs: &[(&str, &str)]) -> Vec<Parcel> {
+        let one = parcels(pairs, u64::MAX >> 1);
+        assert_eq!(one.len(), 1, "one parcel");
+        one
+    }
+
     /// Import `id` of `span`, landing as `landing`, listing `parcels`.
     pub(crate) fn opening(id: u128, span: Span, landing: Landing, parcels: &[Parcel]) -> Opening {
         let manifest = parcels.iter().map(|parcel| parcel.digest().unwrap());
@@ -894,6 +901,22 @@ pub(crate) mod tests {
         taken.push(ImportStep::Seal(ImportId::new(8)));
         let settled = steps(&mut ledger, 3, 0, &taken);
         assert_eq!(settled[1], refused(Unimported::Stray), "outside the span");
+        let straddling = parcels_of(&[("a", "1"), ("b", "2")]);
+        let partly = opening(9, span("a", "b"), Landing::Fresh, &straddling);
+        let straddler = ImportId::new(9);
+        assert_eq!(
+            steps(
+                &mut ledger,
+                4,
+                0,
+                &[
+                    ImportStep::Open(partly),
+                    ImportStep::Stage(straddler, straddling[0].clone())
+                ],
+            )[1],
+            refused(Unimported::Stray),
+            "its last key outside"
+        );
         assert_eq!(settled[2], refused(Unimported::Unfit), "past its deadline");
         assert_eq!(
             settled.last(),
@@ -1021,6 +1044,13 @@ pub(crate) mod tests {
         let _restarted = fresh.restart(&certificate, &ledger.encoded()).unwrap();
         assert_eq!(fresh, ledger, "as staged");
         assert_eq!(fresh.attested(), ledger.attested(), "the same root");
+        let mut recovered = crate::core::Recovered::default();
+        recovered.note(crate::core::Record::Checkpoint(certificate));
+        recovered.rest_on(ledger.encoded(), Annals::default());
+        let replayed = Ledger::new(ShardState::default())
+            .replay(&recovered, vouchers())
+            .unwrap();
+        assert_eq!(replayed, ledger, "replayed from the kept state");
         let last = [
             ImportStep::Stage(id, parcels[0].clone()),
             ImportStep::Seal(id),
