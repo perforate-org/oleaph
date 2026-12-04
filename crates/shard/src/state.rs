@@ -507,14 +507,43 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium<Error = Infallible> + Default,
     {
         let mut chunks = chunks.into_iter();
-        let mut head = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
-        let shard = Shard::decode(&mut head)?;
-        let kv = KvStateOn::assemble(&mut head, chunks.map(Reader::new))?;
-        head.finish()?;
-        if !kv.fits(shard.span()).sure() {
-            return Err(DecodeError::Invalid);
+        let head = chunks.next().ok_or(DecodeError::Truncated)?;
+        let mut state = Self::reopen(&mut Reader::new(head), M::default())?;
+        let mut last = None;
+        for chunk in chunks {
+            last = Some(state.take_chunk(chunk, last.as_deref()).sure()?);
         }
-        Ok(Self::new(shard, kv))
+        Ok(state)
+    }
+
+    /// Puts the chunk of keys `chunk`, as [`ShardState::chunks`] cut it,
+    /// into the state, past `after`, the last key of the chunk put in
+    /// before it: a state put back together a chunk at a time, from one
+    /// that holds its head alone, as [`ShardState::assemble`] does. Hands
+    /// back its last key.
+    ///
+    /// # Errors
+    ///
+    /// The outer error when the medium fails. The inner one,
+    /// [`DecodeError`], as [`KvStateOn::take_chunk`], and when a key lies
+    /// outside the span; the keys it put in before stay.
+    pub fn take_chunk(
+        &mut self,
+        chunk: &[u8],
+        after: Option<&[u8]>,
+    ) -> Result<Result<Vec<u8>, DecodeError>, M::Error>
+    where
+        M: Medium,
+    {
+        let keys = match self.kv.take_chunk(Reader::new(chunk), after)? {
+            Ok(keys) => keys,
+            Err(error) => return Ok(Err(error)),
+        };
+        let span = self.shard.span();
+        if !(span.contains(keys.start()) && span.contains(keys.end())) {
+            return Ok(Err(DecodeError::Invalid));
+        }
+        Ok(Ok(keys.into_inner().1))
     }
 }
 

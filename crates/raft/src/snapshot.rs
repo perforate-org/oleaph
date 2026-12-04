@@ -12,6 +12,7 @@
 //! and the directory synced, so a crash leaves the old snapshot or the new
 //! one. It goes to other replicas in chunks, as `crate::network` sends it.
 
+#[cfg(test)]
 use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write as _};
@@ -46,8 +47,12 @@ pub enum SnapshotData {
     Encoded(SnapshotBytes),
     /// The newest checkpoint of the replica's pages.
     Checkpoint(Box<ShardCheckpoint>),
+    /// One sent to the replica, put in new pages, to take the place of
+    /// its own.
+    Staged(Staged),
 }
 
+#[cfg(test)]
 impl SnapshotData {
     /// Its state's chunks, as [`ShardState::chunks`] cut them: a
     /// checkpoint's are read from its pages, each in turn.
@@ -64,8 +69,34 @@ impl SnapshotData {
             Self::Checkpoint(checkpoint) => {
                 Ok(checkpoint.chunks()?.into_iter().map(Cow::Owned).collect())
             }
+            Self::Staged(_) => Err(unsent()),
         }
     }
+}
+
+/// A snapshot put in new pages whole, to take the place of a replica's
+/// own.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    dir: PathBuf,
+}
+
+impl Staged {
+    /// The snapshot put whole in the pages in `dir`.
+    pub(crate) const fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Where the pages are.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// The error for a snapshot put in new pages, which is installed and
+/// never sent.
+pub(crate) fn unsent() -> io::Error {
+    io::Error::other("a snapshot put in new pages is installed, not sent")
 }
 
 impl From<SnapshotBytes> for SnapshotData {

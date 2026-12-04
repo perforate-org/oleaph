@@ -26,7 +26,7 @@ use openraft::{Raft, RaftNetworkFactory, ReadPolicy, ServerState};
 use crate::config::{Config, MembershipEdit};
 use crate::error::{Error, Result};
 use crate::layout::Home;
-use crate::network::chunk::{Assembly, Received, SnapshotChunk, SnapshotManifest};
+use crate::network::chunk::{Assembly, Outgoing, Received, SnapshotChunk, SnapshotManifest};
 use crate::network::rpc::{Refusal, Request, Response};
 use crate::proposal::Proposal;
 use crate::snapshot::SnapshotData;
@@ -610,15 +610,14 @@ impl<C: Config> Replica<C> {
         if let Some(higher) = self.higher_vote(vote) {
             return Ok(higher);
         }
-        let held = self.state.snapshot();
-        let chunks = held
-            .as_ref()
-            .and_then(|held| held.chunks().ok())
-            .unwrap_or_default();
+        let held = self
+            .state
+            .snapshot()
+            .and_then(|held| Outgoing::of(&held).ok());
         let received = self
             .incoming
             .lock()
-            .begin(vote, manifest, chunks.iter().map(AsRef::as_ref));
+            .begin(vote, manifest, held, |meta| self.state.sink(meta));
         self.take(vote, received).await
     }
 
@@ -658,13 +657,18 @@ impl<C: Config> Replica<C> {
             Received::Part => Response::Received,
             Received::Whole(snapshot) => {
                 self.lineage(vote, snapshot.meta.last_log_id.iter())?;
-                self.raft
-                    .install_full_snapshot(vote, snapshot)
-                    .await
-                    .map_or(
-                        Response::Refused(Refusal::Stopped),
-                        Response::InstallSnapshot,
-                    )
+                let installed = self.raft.install_full_snapshot(vote, snapshot).await;
+                // New pages that were not installed, the snapshot no newer
+                // than the state, go, unless others are filled meanwhile.
+                let incoming = self.incoming.lock();
+                if !incoming.fills_pages() && self.state.drop_incoming().is_err() {
+                    return Ok(Response::Refused(Refusal::Stopped));
+                }
+                drop(incoming);
+                installed.map_or(
+                    Response::Refused(Refusal::Stopped),
+                    Response::InstallSnapshot,
+                )
             }
         })
     }

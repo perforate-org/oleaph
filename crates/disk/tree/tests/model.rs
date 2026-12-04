@@ -254,11 +254,12 @@ fn a_deep_tree_empties_from_either_end() {
     }
 }
 
-/// Checkpoints `tree`'s store in place, folding its files when enough
-/// piled up.
+/// Checkpoints `tree`'s store in place, with how many keys it holds as
+/// its meta, folding its files when enough piled up.
 fn checkpoint(tree: &mut Tree) {
+    let meta = tree.len().to_le_bytes().to_vec();
     let mut checkpoints = tree.checkpoints();
-    let written = checkpoints.freeze(Vec::new()).unwrap().write().unwrap();
+    let written = checkpoints.freeze(meta).unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
     if let Some(merging) = checkpoints.merging() {
         checkpoints.install_merge(merging.write().unwrap()).unwrap();
@@ -305,6 +306,8 @@ proptest! {
             let want: Vec<_> = then.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             prop_assert_eq!(read, want);
             prop_assert_eq!(checkpointed.len(), u64::try_from(then.len()).unwrap());
+            let count = checkpointed.len().to_le_bytes();
+            prop_assert_eq!(checkpointed.meta(), count.as_slice(), "its meta");
             prop_assert_eq!(checkpointed.is_empty(), then.is_empty());
             for (key, value) in then {
                 prop_assert_eq!(checkpointed.get(key).unwrap(), Some(value.clone()));

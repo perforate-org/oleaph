@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
-use std::ops::Bound;
+use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_tree::{Checkpoints, TreeError};
@@ -725,7 +725,7 @@ impl<M: Keys> KvStateOn<M> {
         let mut last = None;
         for _ in 0..count {
             let (key, history) = read_record(reader, version)?;
-            state.append(&mut last, key, history)?;
+            state.append(&mut last, key, history).sure()?;
         }
         state.locks = Locks::decode(reader, version)?;
         Ok(state)
@@ -863,18 +863,57 @@ impl<M: Keys> KvStateOn<M> {
     {
         let mut state = Self::reopen(head, M::default())?;
         let mut last = None;
-        for mut chunk in chunks {
-            let count = chunk.read::<u64>()?;
-            if count == 0 {
-                return Err(DecodeError::Invalid);
-            }
-            for _ in 0..count {
-                let (key, history) = read_record(&mut chunk, state.version)?;
-                state.append(&mut last, key, history)?;
-            }
-            chunk.finish()?;
+        for chunk in chunks {
+            let taken = state.take_chunk(chunk, last.as_deref()).sure()?;
+            last = Some(taken.into_inner().1);
         }
         Ok(state)
+    }
+
+    /// Puts the keys of `chunk`, as [`Chunk::encode`] wrote it, read
+    /// whole, into the state, past `after`, the last key of the chunk put
+    /// in before it: a state put back together a chunk at a time, as
+    /// [`KvState::assemble`] does. Hands back the keys it holds, from its
+    /// first to its last.
+    ///
+    /// # Errors
+    ///
+    /// The outer error when the medium fails. The inner one,
+    /// [`DecodeError`], when the chunk is empty or does not decode, or
+    /// its keys are out of order or not past `after`: the keys before the
+    /// one that is are put in.
+    pub fn take_chunk(
+        &mut self,
+        mut chunk: Reader<'_>,
+        after: Option<&[u8]>,
+    ) -> Result<Result<RangeInclusive<Vec<u8>>, DecodeError>, M::Error>
+    where
+        M: Medium,
+    {
+        let mut first = None;
+        let mut last = after.map(<[u8]>::to_vec);
+        let count = match chunk.read::<u64>() {
+            Ok(0) => return Ok(Err(DecodeError::Invalid)),
+            Ok(count) => count,
+            Err(error) => return Ok(Err(error)),
+        };
+        for _ in 0..count {
+            let (key, history) = match read_record(&mut chunk, self.version) {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(error)),
+            };
+            let _first = first.get_or_insert_with(|| key.clone());
+            if let Err(error) = self.append(&mut last, key, history)? {
+                return Ok(Err(error));
+            }
+        }
+        if let Err(error) = chunk.finish() {
+            return Ok(Err(error));
+        }
+        Ok(first
+            .zip(last)
+            .map(|(first, last)| first..=last)
+            .ok_or(DecodeError::Invalid))
     }
 
     /// Adds `key` with `history` past `last`, the last key added, as a
@@ -882,24 +921,24 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Invalid`] when `key` is not past `last`.
+    /// The outer error when the medium fails; the inner one,
+    /// [`DecodeError::Invalid`], when `key` is not past `last`.
     fn append(
         &mut self,
         last: &mut Option<Vec<u8>>,
         key: Vec<u8>,
         history: Versions,
-    ) -> Result<(), DecodeError>
+    ) -> Result<Result<(), DecodeError>, M::Error>
     where
-        M: Medium<Error = Infallible>,
+        M: Medium,
     {
         if last.as_ref().is_some_and(|last| *last >= key) {
-            return Err(DecodeError::Invalid);
+            return Ok(Err(DecodeError::Invalid));
         }
         *last = Some(key.clone());
         self.keys
-            .write(key, self.version, |versions| *versions = history)
-            .sure();
-        Ok(())
+            .write(key, self.version, |versions| *versions = history)?;
+        Ok(Ok(()))
     }
 }
 

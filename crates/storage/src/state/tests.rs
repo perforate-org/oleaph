@@ -925,7 +925,10 @@ fn a_state_on_any_medium_reads_what_it_kept() {
 }
 
 /// Checkpoints the pages of `state` with its head as meta.
-fn checkpoint(state: &mut PagedState) {
+fn checkpoint<M: Medium>(state: &mut KvStateOn<M>)
+where
+    M::Error: std::fmt::Debug,
+{
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let mut checkpoints = state.checkpoints().unwrap();
@@ -942,6 +945,30 @@ fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<
         after = Some(last);
     }
     chunks
+}
+
+/// Keys on pages, whichever medium holds them, give their checkpoint.
+#[test]
+fn any_medium_on_pages_gives_its_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap();
+    let mut state = KvStateOn::on(AnyMedium::Paged(Paged::new(tree)), retention(2));
+    assert!(state.checkpointed_keys().unwrap().is_none(), "none yet");
+    let _put = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("a", "1").put("b", "2")),
+        )
+        .unwrap();
+    checkpoint(&mut state);
+    let keys = state.checkpointed_keys().unwrap().unwrap();
+    let taken = KvStateOn::reopen(&mut Reader::new(keys.meta()), keys.clone()).unwrap();
+    assert_eq!(taken.get(b"b").unwrap().as_deref(), Some(b"2".as_slice()));
+    let memory = KvStateOn::on(AnyMedium::default(), retention(2));
+    assert!(
+        memory.checkpointed_keys().unwrap().is_none(),
+        "memory has none"
+    );
 }
 
 /// A checkpoint of a state on pages cuts the chunks the state cut when it
@@ -988,6 +1015,18 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
         .unwrap();
     checkpoint(&mut pages);
     assert_eq!(cut_checkpoint(&taken, cut), expected, "as it was");
+    let (mut encoded, mut want) = (Vec::new(), Vec::new());
+    taken.encode(&mut encoded).unwrap();
+    then.encode(&mut want).unwrap();
+    assert_eq!(encoded, want, "it encodes as it was");
+    for key in [0_u16, 75, 150, 299, 400, 1000] {
+        let key = key.to_be_bytes();
+        assert_eq!(
+            taken.versions(&key).unwrap().map(Cow::into_owned),
+            then.versions(&key).unwrap().map(Cow::into_owned),
+            "{key:?}"
+        );
+    }
     let newer = pages.checkpointed_keys().unwrap().unwrap();
     let now = KvStateOn::reopen(&mut Reader::new(newer.meta()), newer.clone()).unwrap();
     assert_eq!(now.version(), Version::new(3), "the newest");
