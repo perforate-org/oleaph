@@ -5,7 +5,9 @@ use std::ops::Bound;
 use oleaph_codec::DecodeError;
 use oleaph_pages::{PageId, Pages};
 
-use crate::node::{Branch, Entry, Node, Step, descend, find, split_entries};
+use crate::node::{
+    Branch, Entry, Fit, Node, Step, descend, find, load_branch, lookup, split_entries,
+};
 use crate::payload::{Cut, Payload};
 use crate::space::{Checkpoints, Count, Space};
 use crate::{Range, TreeError};
@@ -94,14 +96,7 @@ impl Tree {
     ///
     /// When the store fails or a page does not decode.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
-        let (_, entries) = descend(&self.space, key, &mut Vec::new())?;
-        match find(&self.space, &entries, key)? {
-            Ok(index) => match entries.get(index) {
-                Some(entry) => Ok(Some(entry.value().load(&self.space)?.into_owned())),
-                None => Ok(None),
-            },
-            Err(_) => Ok(None),
-        }
+        lookup(&self.space, key)
     }
 
     /// Sets `key` to `value`.
@@ -153,7 +148,8 @@ impl Tree {
         old_value.release(&mut self.space)?;
         self.space.recount(Count::Removed)?;
         match path.pop() {
-            Some((parent, mut branch, slot)) if entries.is_empty() => {
+            Some((parent, slot)) if entries.is_empty() => {
+                let mut branch = load_branch(&self.space, parent)?;
                 self.space.release(leaf)?;
                 if let Some(gone) = branch.remove_child(slot) {
                     gone.release(&mut self.space)?;
@@ -174,8 +170,8 @@ impl Tree {
         mut path: Vec<Step>,
     ) -> Result<(), TreeError> {
         let node = Node::Leaf(entries);
-        if node.fits() {
-            return node.store(&mut self.space, id);
+        if node.store_if_fits(&mut self.space, id)? == Fit::Stored {
+            return Ok(());
         }
         let Node::Leaf(full) = node else {
             return Ok(());
@@ -214,15 +210,16 @@ impl Tree {
         path: &mut Vec<Step>,
     ) -> Result<(), TreeError> {
         loop {
-            let Some((id, mut branch, slot)) = path.pop() else {
+            let Some((id, slot)) = path.pop() else {
                 let root = self.space.allocate()?;
                 Node::Branch(Branch::root(left, key, right)).store(&mut self.space, root)?;
                 return self.space.set_root(root);
             };
+            let mut branch = load_branch(&self.space, id)?;
             branch.split_child(slot, key, right);
             let node = Node::Branch(branch);
-            if node.fits() {
-                return node.store(&mut self.space, id);
+            if node.store_if_fits(&mut self.space, id)? == Fit::Stored {
+                return Ok(());
             }
             let Node::Branch(full) = node else {
                 return Ok(());
@@ -250,7 +247,8 @@ impl Tree {
         };
         self.space.release(id)?;
         match above {
-            Some((above_id, mut above_branch, slot)) => {
+            Some((above_id, slot)) => {
+                let mut above_branch = load_branch(&self.space, above_id)?;
                 above_branch.set_child(slot, only);
                 Node::Branch(above_branch).store(&mut self.space, above_id)
             }

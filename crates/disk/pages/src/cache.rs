@@ -1,0 +1,194 @@
+//! The pages last read from the files, kept in memory up to a bound.
+//!
+//! A page in the files changes only when a checkpoint that wrote it is
+//! installed, so the cache forgets exactly those. It evicts by the clock
+//! algorithm: each page has a bit set when it is read, and the hand
+//! clears bits as it sweeps until it finds a page whose bit is clear.
+
+use std::collections::HashMap;
+
+use parking_lot::Mutex;
+
+use crate::PageId;
+use crate::page::Bytes;
+
+/// How many pages the cache holds by default: 16 MiB of them.
+pub(crate) const DEFAULT_PAGES: usize = 4096;
+
+/// Whether a page was read since the hand last passed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// It was: the hand clears it and passes.
+    Read,
+    /// It was not: the hand evicts it.
+    Passed,
+}
+
+/// One page in the cache.
+#[derive(Debug)]
+struct Slot {
+    id: PageId,
+    page: Box<Bytes>,
+    mark: Mark,
+}
+
+#[derive(Debug, Default)]
+struct Clock {
+    slots: Vec<Slot>,
+    /// Where each page is in `slots`.
+    at: HashMap<PageId, usize>,
+    hand: usize,
+}
+
+/// Pages read from the files, at most a bound of them.
+#[derive(Debug)]
+pub(crate) struct Cache {
+    /// Boxed: a space stays small to move, cached or not.
+    clock: Box<Mutex<Clock>>,
+    bound: usize,
+}
+
+impl Cache {
+    /// A cache of at most `bound` pages; none when it is 0.
+    pub(crate) fn new(bound: usize) -> Self {
+        Self {
+            clock: Box::new(Mutex::new(Clock::default())),
+            bound,
+        }
+    }
+
+    /// A copy of page `id`, if the cache holds it.
+    pub(crate) fn get(&self, id: PageId) -> Option<Bytes> {
+        let mut clock = self.clock.lock();
+        let index = *clock.at.get(&id)?;
+        let slot = clock.slots.get_mut(index)?;
+        slot.mark = Mark::Read;
+        let page = *slot.page;
+        drop(clock);
+        Some(page)
+    }
+
+    /// Keeps `page` as page `id`, evicting another when the cache is full.
+    pub(crate) fn put(&self, id: PageId, page: &Bytes) {
+        if self.bound == 0 {
+            return;
+        }
+        let mut clock = self.clock.lock();
+        if clock.at.contains_key(&id) {
+            return;
+        }
+        let slot = Slot {
+            id,
+            page: Box::new(*page),
+            mark: Mark::Passed,
+        };
+        if clock.slots.len() < self.bound {
+            let index = clock.slots.len();
+            clock.slots.push(slot);
+            let _none = clock.at.insert(id, index);
+            return;
+        }
+        let index = clock.victim();
+        if let Some(old) = clock.slots.get_mut(index) {
+            let evicted = std::mem::replace(old, slot).id;
+            let _gone = clock.at.remove(&evicted);
+            let _none = clock.at.insert(id, index);
+        }
+    }
+
+    /// Forgets the pages `ids`: a checkpoint that wrote them was installed.
+    pub(crate) fn forget(&self, ids: impl IntoIterator<Item = PageId>) {
+        let mut clock = self.clock.lock();
+        for id in ids {
+            let Some(index) = clock.at.remove(&id) else {
+                continue;
+            };
+            let _removed = clock.slots.swap_remove(index);
+            // The last page took its slot, unless it was the last.
+            if let Some(moved) = clock.slots.get(index).map(|slot| slot.id) {
+                let _old = clock.at.insert(moved, index);
+            }
+        }
+    }
+}
+
+impl Clock {
+    /// The slot to evict: the first from the hand on whose page was not
+    /// read since the hand last passed, clearing the bits it passes.
+    fn victim(&mut self) -> usize {
+        let len = self.slots.len();
+        // Forgetting pages may have left the hand past the end.
+        self.hand = self.hand.checked_rem(len).unwrap_or(0);
+        // Two sweeps at most: the first clears every bit it passes.
+        for _ in 0..len.saturating_mul(2) {
+            let index = self.hand;
+            self.hand = index.saturating_add(1).checked_rem(len).unwrap_or(0);
+            match self.slots.get_mut(index) {
+                Some(slot) if slot.mark == Mark::Read => slot.mark = Mark::Passed,
+                _ => return index,
+            }
+        }
+        self.hand
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cache;
+    use crate::PageId;
+    use crate::page::PAGE;
+
+    fn page(byte: u8) -> [u8; PAGE] {
+        [byte; PAGE]
+    }
+
+    #[test]
+    fn a_cache_keeps_what_it_was_given_up_to_its_bound() {
+        let cache = Cache::new(2);
+        cache.put(PageId::new(1), &page(1));
+        cache.put(PageId::new(2), &page(2));
+        assert_eq!(cache.get(PageId::new(1)), Some(page(1)), "kept");
+        cache.put(PageId::new(3), &page(3));
+        assert_eq!(cache.get(PageId::new(1)), Some(page(1)), "read lately");
+        assert_eq!(cache.get(PageId::new(2)), None, "evicted");
+        assert_eq!(cache.get(PageId::new(3)), Some(page(3)), "the newest");
+    }
+
+    #[test]
+    fn the_hand_evicts_in_turn_what_was_not_read() {
+        let cache = Cache::new(3);
+        for id in 1..=4 {
+            cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
+        }
+        assert_eq!(cache.get(PageId::new(1)), None, "the first evicted");
+        assert_eq!(cache.get(PageId::new(2)), Some(page(2)), "then kept");
+        cache.forget([PageId::new(4), PageId::new(3)]);
+        for id in 5..=7 {
+            cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
+        }
+        assert_eq!(cache.get(PageId::new(2)), Some(page(2)), "read lately");
+        assert_eq!(cache.get(PageId::new(5)), None, "past the hand");
+        assert_eq!(cache.get(PageId::new(7)), Some(page(7)), "the newest");
+    }
+
+    #[test]
+    fn a_page_forgotten_is_read_again() {
+        let cache = Cache::new(4);
+        for id in 1..=3 {
+            cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
+        }
+        cache.forget([PageId::new(1), PageId::new(9)]);
+        assert_eq!(cache.get(PageId::new(1)), None, "forgotten");
+        assert_eq!(cache.get(PageId::new(2)), Some(page(2)), "kept");
+        assert_eq!(cache.get(PageId::new(3)), Some(page(3)), "moved");
+        cache.put(PageId::new(1), &page(9));
+        assert_eq!(cache.get(PageId::new(1)), Some(page(9)), "the new one");
+    }
+
+    #[test]
+    fn an_empty_cache_holds_nothing() {
+        let cache = Cache::new(0);
+        cache.put(PageId::new(1), &page(1));
+        assert_eq!(cache.get(PageId::new(1)), None);
+    }
+}

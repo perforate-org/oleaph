@@ -25,6 +25,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Format, put_bytes};
 use oleaph_wal::disk;
 
+use crate::cache::{Cache, DEFAULT_PAGES};
 use crate::layer::{Base, Overlay};
 use crate::page::{Bytes, ZEROS};
 use crate::{PageId, PagesError};
@@ -83,6 +84,8 @@ pub struct Pages {
     checkpoint: Checkpoint,
     /// The number the next file takes.
     next: u64,
+    /// Pages last read from the files.
+    cache: Cache,
 }
 
 impl Pages {
@@ -123,6 +126,7 @@ impl Pages {
             delta: Delta::new(),
             next: listed.last_number().saturating_add(1),
             checkpoint: listed.checkpoint,
+            cache: Cache::new(DEFAULT_PAGES),
         })
     }
 
@@ -151,6 +155,18 @@ impl Pages {
         if let Some(page) = self.frozen.as_ref().and_then(|(_, frozen)| frozen.get(&id)) {
             return Ok(Cow::Borrowed(page));
         }
+        if let Some(page) = self.cache.get(id) {
+            return Ok(Cow::Owned(page));
+        }
+        let page = self.read_files(id)?;
+        if let Cow::Owned(page) = &page {
+            self.cache.put(id, page);
+        }
+        Ok(page)
+    }
+
+    /// Page `id` as the files of the newest checkpoint hold it.
+    fn read_files(&self, id: PageId) -> Result<Cow<'_, Bytes>, PagesError> {
         for overlay in self.overlays.iter().rev() {
             if let Some(page) = overlay.file.read(id)? {
                 return Ok(Cow::Owned(page));
@@ -234,7 +250,9 @@ impl Pages {
         overlays.push(written.overlay);
         self.list(self.base.as_ref(), &overlays, &written.checkpoint)?;
         self.overlays = overlays;
-        self.frozen = None;
+        if let Some((_, pages)) = self.frozen.take() {
+            self.cache.forget(pages.keys().copied());
+        }
         self.checkpoint = written.checkpoint;
         Ok(())
     }
