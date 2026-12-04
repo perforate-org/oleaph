@@ -177,13 +177,17 @@ fn replicas_in_pages_hold_what_replicas_in_memory_hold() {
         cluster.settle().await.unwrap();
         let checkpointed = cluster.checkpointed();
         let halves = BTreeSet::from([ShardId::FIRST, ShardId::new(2)]);
-        for (id, shards) in &checkpointed {
+        for id in cluster.ids() {
             let expected = if id.get() % 2 == 1 {
                 halves.clone()
             } else {
                 BTreeSet::new()
             };
-            assert_eq!(shards, &expected, "{id} checkpoints in pages");
+            assert_eq!(
+                checkpointed.get(&id),
+                Some(&expected),
+                "{id} checkpoints in pages"
+            );
         }
         for id in cluster.up() {
             cluster.crash(id).await.unwrap();
