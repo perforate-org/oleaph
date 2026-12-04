@@ -1331,6 +1331,11 @@ mod tests {
             );
             assert!(replica.is_initialized(), "installed");
             assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
+            let kept = names(root.path());
+            assert!(
+                !kept.iter().any(|name| name.starts_with("pages")),
+                "a replica in memory puts nothing in pages: {kept:?}"
+            );
 
             let again = Request::Manifest {
                 vote: leader,

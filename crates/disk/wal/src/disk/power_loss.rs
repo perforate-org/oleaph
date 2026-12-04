@@ -517,6 +517,18 @@ mod tests {
             "kept whole"
         );
 
+        // A file made in a directory that was renamed, its making never
+        // synced: it goes from where the directory is now.
+        let moved = dir.join("moved");
+        disk::create_dir_all(&moved).unwrap();
+        drop(Appender::create_new(&moved.join("unlisted")).unwrap());
+        let landed = dir.join("landed");
+        disk::rename(&moved, &landed).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        lose(&dir).unwrap();
+        assert!(landed.is_dir(), "the rename was synced");
+        assert!(!landed.join("unlisted").exists(), "its file was not");
+
         write(&new, b"not yet");
         disk::rename(&new, &dir.join("unsynced")).unwrap();
         lose(&dir).unwrap();

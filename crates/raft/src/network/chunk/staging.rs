@@ -146,3 +146,40 @@ impl Staging {
 const fn damaged(error: DecodeError) -> Error {
     Error::Medium(PagedError::Damaged(error))
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::ShardState;
+    use oleaph_storage::{Command, Version, WriteBatch};
+
+    use super::Staging;
+    use crate::types::SnapshotMeta;
+
+    /// Chunks well under the bytes the pages take between checkpoints are
+    /// not checkpointed until the pages are whole.
+    #[test]
+    fn small_chunks_are_checkpointed_once_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("pages.new");
+        let mut state = ShardState::default();
+        let batch = (0..6000_u32).fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [3; 1024])
+        });
+        let _put = state.apply(Version::new(1), Command::Kv(batch));
+        let chunks = state.chunks().unwrap();
+        assert!(chunks.len() > 2, "several chunks");
+        let mut staging = Staging::open(dir.clone(), SnapshotMeta::default()).unwrap();
+        for chunk in &chunks {
+            staging.take(chunk).unwrap();
+        }
+        let checkpointed = || {
+            dir.read_dir()
+                .unwrap()
+                .any(|entry| entry.unwrap().file_name() == "CURRENT")
+        };
+        assert!(!checkpointed(), "not yet");
+        let staged = staging.finish().unwrap();
+        assert_eq!(staged.dir(), dir);
+        assert!(checkpointed(), "once whole");
+    }
+}
