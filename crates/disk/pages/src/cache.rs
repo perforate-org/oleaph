@@ -59,13 +59,7 @@ impl Cache {
 
     /// A copy of page `id`, if the cache holds it.
     pub(crate) fn get(&self, id: PageId) -> Option<Bytes> {
-        let mut clock = self.clock.lock();
-        let index = *clock.at.get(&id)?;
-        let slot = clock.slots.get_mut(index)?;
-        slot.mark = Mark::Read;
-        let page = *slot.page;
-        drop(clock);
-        Some(page)
+        self.clock.lock().read(id)
     }
 
     /// Keeps `page` as page `id`, evicting another when the cache is full.
@@ -73,8 +67,31 @@ impl Cache {
         if self.bound == 0 {
             return;
         }
+        self.clock.lock().keep(id, page, self.bound);
+    }
+
+    /// Forgets the pages `ids`: a checkpoint that wrote them was installed.
+    pub(crate) fn forget(&self, ids: impl IntoIterator<Item = PageId>) {
         let mut clock = self.clock.lock();
-        if clock.at.contains_key(&id) {
+        for id in ids {
+            clock.forget(id);
+        }
+    }
+}
+
+impl Clock {
+    /// A copy of page `id`, marked read, if the clock holds it.
+    fn read(&mut self, id: PageId) -> Option<Bytes> {
+        let index = *self.at.get(&id)?;
+        let slot = self.slots.get_mut(index)?;
+        slot.mark = Mark::Read;
+        Some(*slot.page)
+    }
+
+    /// Keeps `page` as page `id`, evicting another once `bound` pages are
+    /// held.
+    fn keep(&mut self, id: PageId, page: &Bytes, bound: usize) {
+        if self.at.contains_key(&id) {
             return;
         }
         let slot = Slot {
@@ -82,37 +99,31 @@ impl Cache {
             page: Box::new(*page),
             mark: Mark::Passed,
         };
-        if clock.slots.len() < self.bound {
-            let index = clock.slots.len();
-            clock.slots.push(slot);
-            let _none = clock.at.insert(id, index);
+        if self.slots.len() < bound {
+            let _none = self.at.insert(id, self.slots.len());
+            self.slots.push(slot);
             return;
         }
-        let index = clock.victim();
-        if let Some(old) = clock.slots.get_mut(index) {
+        let index = self.victim();
+        if let Some(old) = self.slots.get_mut(index) {
             let evicted = std::mem::replace(old, slot).id;
-            let _gone = clock.at.remove(&evicted);
-            let _none = clock.at.insert(id, index);
+            let _gone = self.at.remove(&evicted);
+            let _none = self.at.insert(id, index);
         }
     }
 
-    /// Forgets the pages `ids`: a checkpoint that wrote them was installed.
-    pub(crate) fn forget(&self, ids: impl IntoIterator<Item = PageId>) {
-        let mut clock = self.clock.lock();
-        for id in ids {
-            let Some(index) = clock.at.remove(&id) else {
-                continue;
-            };
-            let _removed = clock.slots.swap_remove(index);
-            // The last page took its slot, unless it was the last.
-            if let Some(moved) = clock.slots.get(index).map(|slot| slot.id) {
-                let _old = clock.at.insert(moved, index);
-            }
+    /// Forgets page `id`, if the clock holds it.
+    fn forget(&mut self, id: PageId) {
+        let Some(index) = self.at.remove(&id) else {
+            return;
+        };
+        let _removed = self.slots.swap_remove(index);
+        // The last page took its slot, unless it was the last.
+        if let Some(moved) = self.slots.get(index).map(|slot| slot.id) {
+            let _old = self.at.insert(moved, index);
         }
     }
-}
 
-impl Clock {
     /// The slot to evict: the first from the hand on whose page was not
     /// read since the hand last passed, clearing the bits it passes.
     fn victim(&mut self) -> usize {
