@@ -1213,6 +1213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-tree"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-pages",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-wal"
 version = "0.0.1"
 dependencies = [

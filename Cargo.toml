@@ -45,6 +45,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-pages = { path = "crates/disk/pages" }
+oleaph-tree = { path = "crates/disk/tree" }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"

@@ -1,0 +1,313 @@
+//! The tree: finding, adding and removing keys.
+
+use std::ops::Bound;
+
+use oleaph_codec::DecodeError;
+use oleaph_pages::{PageId, Pages};
+
+use crate::node::{Branch, Entry, Node, Step, descend, find, split_entries};
+use crate::payload::{Cut, Payload};
+use crate::space::{Count, Space};
+use crate::{Range, TreeError};
+
+/// What [`Tree::insert`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Stored {
+    /// The key was not in the tree.
+    Added,
+    /// The key was there; its value is replaced.
+    Replaced,
+}
+
+/// What [`Tree::remove`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Removed {
+    /// The key and its value are gone.
+    Removed,
+    /// The key was not in the tree.
+    Absent,
+}
+
+/// A B+tree of byte keys and values, kept in a page store.
+///
+/// Empty leaves go, and branches left with one child give way to it, but
+/// nodes are not merged when they run low: a tree that shrank keeps some
+/// half-empty pages.
+#[derive(Debug)]
+pub struct Tree {
+    space: Space,
+}
+
+impl Tree {
+    /// The tree kept in `pages`: a new, empty one when the store is empty.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails, or its first page is not a tree's.
+    pub fn open(pages: Pages) -> Result<Self, TreeError> {
+        Ok(Self {
+            space: Space::open(pages, &Node::empty().encode())?,
+        })
+    }
+
+    /// The store the tree is kept in, to checkpoint it.
+    #[must_use]
+    pub fn into_pages(self) -> Pages {
+        self.space.into_pages()
+    }
+
+    /// How many keys the tree holds.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.space.count()
+    }
+
+    /// Whether the tree holds no keys.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The entries from `from` up to `to`, in key order.
+    pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
+        Range::new(&self.space, from, to)
+    }
+
+    /// The value of `key`.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or a page does not decode.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+        let (_, entries) = descend(&self.space, key, &mut Vec::new())?;
+        match find(&self.space, &entries, key)? {
+            Ok(index) => match entries.get(index) {
+                Some(entry) => Ok(Some(entry.value().load(&self.space)?.into_owned())),
+                None => Ok(None),
+            },
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Sets `key` to `value`.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails, a page does not decode, or `key` or `value`
+    /// is longer than `u32::MAX` bytes.
+    pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<Stored, TreeError> {
+        let mut path = Vec::new();
+        let (leaf, mut entries) = descend(&self.space, key, &mut path)?;
+        let stored = Payload::store(&mut self.space, value, Cut::Value)?;
+        match find(&self.space, &entries, key)? {
+            Ok(index) => {
+                let entry = entries
+                    .get_mut(index)
+                    .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
+                entry.replace(stored).release(&mut self.space)?;
+                // A longer value may not fit where the old one did.
+                self.place_leaf(leaf, entries, path)?;
+                Ok(Stored::Replaced)
+            }
+            Err(index) => {
+                let key = Payload::store(&mut self.space, key, Cut::Key)?;
+                entries.insert(index.min(entries.len()), Entry::new(key, stored));
+                self.space.recount(Count::Added)?;
+                self.place_leaf(leaf, entries, path)?;
+                Ok(Stored::Added)
+            }
+        }
+    }
+
+    /// Removes `key` and its value.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails or a page does not decode.
+    pub fn remove(&mut self, key: &[u8]) -> Result<Removed, TreeError> {
+        let mut path = Vec::new();
+        let (leaf, mut entries) = descend(&self.space, key, &mut path)?;
+        let Ok(index) = find(&self.space, &entries, key)? else {
+            return Ok(Removed::Absent);
+        };
+        if index >= entries.len() {
+            return Ok(Removed::Absent);
+        }
+        let (old_key, old_value) = entries.remove(index).into_parts();
+        old_key.release(&mut self.space)?;
+        old_value.release(&mut self.space)?;
+        self.space.recount(Count::Removed)?;
+        match path.pop() {
+            Some((parent, mut branch, slot)) if entries.is_empty() => {
+                self.space.release(leaf)?;
+                if let Some(gone) = branch.remove_child(slot) {
+                    gone.release(&mut self.space)?;
+                }
+                self.place_parent(parent, branch, path.pop())?;
+            }
+            _ => Node::Leaf(entries).store(&mut self.space, leaf)?,
+        }
+        Ok(Removed::Removed)
+    }
+
+    /// Writes leaf `id`, split in two when it does not fit, and the
+    /// branches above it that the split changes.
+    fn place_leaf(
+        &mut self,
+        id: PageId,
+        entries: Vec<Entry>,
+        mut path: Vec<Step>,
+    ) -> Result<(), TreeError> {
+        let node = Node::Leaf(entries);
+        if node.fits() {
+            return node.store(&mut self.space, id);
+        }
+        let Node::Leaf(full) = node else {
+            return Ok(());
+        };
+        let (left, right) = split_entries(full);
+        let separator = self.separator(&left, &right)?;
+        let right_id = self.space.allocate()?;
+        Node::Leaf(left).store(&mut self.space, id)?;
+        Node::Leaf(right).store(&mut self.space, right_id)?;
+        self.raise(id, separator, right_id, &mut path)
+    }
+
+    /// The shortest key above every key of `left` and at or below the
+    /// first of `right`.
+    fn separator(&mut self, left: &[Entry], right: &[Entry]) -> Result<Payload, TreeError> {
+        let below = match left.last() {
+            Some(entry) => entry.key().load(&self.space)?.into_owned(),
+            None => Vec::new(),
+        };
+        let first = match right.first() {
+            Some(entry) => entry.key().load(&self.space)?.into_owned(),
+            None => Vec::new(),
+        };
+        let shared = below.iter().zip(&first).take_while(|(a, b)| a == b).count();
+        let short = first.get(..shared.saturating_add(1)).unwrap_or(&first);
+        Payload::store(&mut self.space, short, Cut::Key)
+    }
+
+    /// Adds `right`, split off `left` at `key`, to the branch above, and
+    /// splits that in turn when it does not fit.
+    fn raise(
+        &mut self,
+        mut left: PageId,
+        mut key: Payload,
+        mut right: PageId,
+        path: &mut Vec<Step>,
+    ) -> Result<(), TreeError> {
+        loop {
+            let Some((id, mut branch, slot)) = path.pop() else {
+                let root = self.space.allocate()?;
+                Node::Branch(Branch::root(left, key, right)).store(&mut self.space, root)?;
+                return self.space.set_root(root);
+            };
+            branch.split_child(slot, key, right);
+            let node = Node::Branch(branch);
+            if node.fits() {
+                return node.store(&mut self.space, id);
+            }
+            let Node::Branch(full) = node else {
+                return Ok(());
+            };
+            let (low, up, high) = full
+                .split()
+                .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
+            let high_id = self.space.allocate()?;
+            Node::Branch(low).store(&mut self.space, id)?;
+            Node::Branch(high).store(&mut self.space, high_id)?;
+            (left, key, right) = (id, up, high_id);
+        }
+    }
+
+    /// Writes branch `id`, which lost a child; when one child is all it
+    /// has left, that child takes its place.
+    fn place_parent(
+        &mut self,
+        id: PageId,
+        branch: Branch,
+        above: Option<Step>,
+    ) -> Result<(), TreeError> {
+        let Some(only) = branch.only() else {
+            return Node::Branch(branch).store(&mut self.space, id);
+        };
+        self.space.release(id)?;
+        match above {
+            Some((above_id, mut above_branch, slot)) => {
+                above_branch.set_child(slot, only);
+                Node::Branch(above_branch).store(&mut self.space, above_id)
+            }
+            None => self.space.set_root(only),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Bound;
+
+    use oleaph_pages::Pages;
+
+    use super::Tree;
+    use crate::TreeError;
+    use crate::node::{Branch, Node};
+    use crate::payload::{Cut, Payload};
+
+    /// Keys that share a long start, so that the separators above them are
+    /// long and the branches split too.
+    fn keys(count: u32) -> Vec<Vec<u8>> {
+        (0..count)
+            .map(|n| [vec![9; 300], n.to_be_bytes().to_vec()].concat())
+            .collect()
+    }
+
+    #[test]
+    fn a_branch_that_leads_back_to_itself_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let root = tree.space.root();
+        let key = Payload::store(&mut tree.space, b"m", Cut::Key).unwrap();
+        Node::Branch(Branch::root(root, key, root))
+            .store(&mut tree.space, root)
+            .unwrap();
+        assert!(
+            matches!(tree.get(b"a"), Err(TreeError::Damaged { .. })),
+            "a lookup goes round"
+        );
+        let mut all = tree.range(Bound::Unbounded, Bound::Unbounded);
+        assert!(
+            matches!(all.next(), Some(Err(TreeError::Damaged { .. }))),
+            "so does a range"
+        );
+        assert!(all.next().is_none(), "which ends after its error");
+    }
+
+    #[test]
+    fn a_tree_emptied_is_a_lone_leaf_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let keys = keys(400);
+        for key in &keys {
+            let _stored = tree.insert(key, &[1; 800]).unwrap();
+        }
+        assert!(
+            matches!(
+                Node::load(&tree.space, tree.space.root()).unwrap(),
+                Node::Branch(_)
+            ),
+            "it grew branches"
+        );
+        for key in keys.iter().rev() {
+            let _removed = tree.remove(key).unwrap();
+        }
+        assert_eq!(
+            Node::load(&tree.space, tree.space.root()).unwrap(),
+            Node::empty(),
+            "the empty leaves and the branches above them are gone"
+        );
+    }
+}
