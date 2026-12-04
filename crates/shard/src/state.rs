@@ -825,6 +825,14 @@ mod tests {
             kv,
         );
         assert_eq!(reassembled(&state), Err(DecodeError::Invalid), "outside");
+        let mut straddling = state.kv().clone();
+        let _inside = straddling.apply(Version::new(2), put("a")).sure();
+        let state = ShardState::new(state.shard().clone(), straddling);
+        assert_eq!(
+            reassembled(&state),
+            Err(DecodeError::Invalid),
+            "the first key inside, the last outside"
+        );
     }
 
     #[test]

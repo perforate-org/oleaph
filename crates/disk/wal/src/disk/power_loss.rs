@@ -515,7 +515,15 @@ mod tests {
         outside.write_all(b", then not").unwrap();
         disk::remove_dir_all(&aside).unwrap();
         disk::sync_dir(&dir).unwrap();
+        // Written again another way where the removed directory was, it
+        // counts as durable: nothing of the old one cuts it.
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("file"), b"written another way").unwrap();
         lose(&dir).unwrap();
+        assert_eq!(
+            fs::read(aside.join("file")).unwrap(),
+            b"written another way"
+        );
         assert_eq!(
             fs::read(dir.join("outside")).unwrap(),
             b"synced",
