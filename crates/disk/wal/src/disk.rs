@@ -56,8 +56,11 @@ enum Event<'path> {
     SyncedDir(&'path Path),
     /// A file is about to be removed.
     Removing(&'path Path),
-    /// A file is about to be renamed over `to`, in the same directory.
+    /// A file, or a directory, is about to be renamed over `to`, in the
+    /// same directory.
     Renaming(&'path Path, &'path Path),
+    /// A directory is about to be removed, with all it holds.
+    RemovingDir(&'path Path),
 }
 
 /// Flushes a directory's entries, so that files created, renamed or removed
@@ -97,6 +100,28 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 pub fn remove_file(path: &Path) -> io::Result<()> {
     note(Event::Removing(path))?;
     fs::remove_file(path)
+}
+
+/// Renames the file or directory at `from` to `to`, in the same
+/// directory. The rename is durable once that directory is synced.
+///
+/// # Errors
+///
+/// When it cannot be renamed.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    note(Event::Renaming(from, to))?;
+    fs::rename(from, to)
+}
+
+/// Removes the directory `dir` and all it holds. Its removal is durable
+/// once its parent is synced.
+///
+/// # Errors
+///
+/// When it cannot be removed, or is not there.
+pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
+    note(Event::RemovingDir(dir))?;
+    fs::remove_dir_all(dir)
 }
 
 /// Replaces the file at `path`, in `dir`, durably, with what `write`

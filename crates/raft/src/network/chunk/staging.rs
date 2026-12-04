@@ -50,7 +50,7 @@ impl Staging {
     ///
     /// When `dir` cannot be removed or made.
     pub(crate) fn open(dir: PathBuf, meta: SnapshotMeta) -> Result<Self> {
-        match std::fs::remove_dir_all(&dir) {
+        match oleaph_wal::disk::remove_dir_all(&dir) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             Ok(()) | Err(_) => {}
         }

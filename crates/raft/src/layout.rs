@@ -301,10 +301,10 @@ impl Home {
 /// was there set `aside` meanwhile and then removed, all in `parent`.
 fn swap(new: &Path, place: &Path, aside: &Path, parent: &Path) -> io::Result<()> {
     if place.exists() {
-        fs::rename(place, aside)?;
+        disk::rename(place, aside)?;
         sync_dir(parent)?;
     }
-    fs::rename(new, place)?;
+    disk::rename(new, place)?;
     sync_dir(parent)?;
     remove(aside)?;
     sync_dir(parent)
@@ -317,7 +317,7 @@ fn settle(aside: &Path, place: &Path) -> io::Result<()> {
     if place.exists() {
         remove(aside)
     } else if aside.exists() {
-        fs::rename(aside, place)
+        disk::rename(aside, place)
     } else {
         Ok(())
     }
@@ -325,7 +325,7 @@ fn settle(aside: &Path, place: &Path) -> io::Result<()> {
 
 /// Removes the directory `dir` and what it holds, if it is there.
 fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
+    match disk::remove_dir_all(dir) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         Ok(()) | Err(_) => Ok(()),
     }
