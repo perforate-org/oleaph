@@ -6,6 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -202,14 +203,14 @@ async fn membership_changes() {
     }
     let read = leader(&nodes)
         .unwrap()
-        .read(|state| state.get(b"key-39").is_some())
+        .read(|state| state.get(b"key-39").sure().is_some())
         .await
         .unwrap();
     assert!(read, "a linearizable read sees the write");
     eventually("every replica applies every write", || {
         nodes.values().all(|node| {
             node.replica()
-                .read_local(|state| state.kv().get(b"key-39").is_some())
+                .read_local(|state| state.kv().get(b"key-39").sure().is_some())
         })
     })
     .await;
@@ -245,7 +246,7 @@ async fn membership_changes() {
     assert!(
         nodes[&4]
             .replica()
-            .read_local(|state| state.kv().get(b"key-0").is_some()),
+            .read_local(|state| state.kv().get(b"key-0").sure().is_some()),
         "node 4 holds the early writes"
     );
 
@@ -287,7 +288,7 @@ async fn membership_changes() {
     eventually("node 4 applies the write after the change", || {
         nodes[&4]
             .replica()
-            .read_local(|state| state.kv().get(b"after").is_some())
+            .read_local(|state| state.kv().get(b"after").sure().is_some())
     })
     .await;
     let voters: Vec<NodeId> = leader(&nodes).unwrap().membership().voter_ids().collect();

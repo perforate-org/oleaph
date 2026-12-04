@@ -37,6 +37,7 @@
 //! [`Outcome::encode`], [`Abort::encode`] and [`Parcel::encode`] write
 //! them.
 
+use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -817,7 +818,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Get { at, key } => {
             let read = replica
                 .read(|kv| {
-                    Ok::<_, Unreadable>(kv.view(at)?.get(&key).as_deref().map(<[u8]>::to_vec))
+                    Ok::<_, Unreadable>(
+                        kv.view(at)?.get(&key).sure().as_deref().map(<[u8]>::to_vec),
+                    )
                 })
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
@@ -829,6 +832,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                     Ok::<_, Unreadable>(
                         kv.view(at)?
                             .range(start, end)
+                            .map(Sure::sure)
                             .map(|(key, value)| (key.to_vec(), value.to_vec()))
                             .collect(),
                     )
@@ -932,6 +936,7 @@ fn failed(error: oleaph_consensus::Error) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::ops::Bound;
@@ -1056,7 +1061,7 @@ mod tests {
             }
             let mut state = self.state.lock().unwrap();
             let next = Version::new(state.version().get().checked_add(1).unwrap());
-            Ok(state.apply(next, command))
+            Ok(state.apply(next, command).sure())
         }
     }
 
@@ -1257,7 +1262,7 @@ mod tests {
             .fold(WriteBatch::new(), |batch, (key, value)| {
                 batch.put(key.clone(), value.clone())
             });
-        let _written = state.apply(Version::new(1), Command::Kv(batch));
+        let _written = state.apply(Version::new(1), Command::Kv(batch)).sure();
         let mut export =
             oleaph_storage::Export::new(Span::FULL, Version::new(1), oleaph_storage::Cut::DEFAULT);
         export.next_parcel(&state).unwrap()

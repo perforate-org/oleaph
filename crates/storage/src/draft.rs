@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use crate::batch::WriteBatch;
 use crate::span::NamespaceId;
-use crate::state::KvState;
+use crate::state::{KvState, Sure};
 use crate::two_phase::Part;
 use crate::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::version::Unreadable;
@@ -26,7 +26,7 @@ pub type KeyValue = (Vec<u8>, Vec<u8>);
 /// use oleaph_storage::{Command, Draft, Finished, KvState, Version, WriteBatch};
 ///
 /// let mut state = KvState::default();
-/// let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("n", "1")));
+/// let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("n", "1"))).sure();
 ///
 /// let mut draft = Draft::new(state.version());
 /// assert_eq!(draft.get(&state, b"n")?, Some(b"1".to_vec()));
@@ -72,7 +72,11 @@ impl Draft {
         if let Some(written) = self.written(key) {
             return Ok(written.map(<[u8]>::to_vec));
         }
-        let value = state.view(self.read_at)?.get(key).map(Cow::into_owned);
+        let value = state
+            .view(self.read_at)?
+            .get(key)
+            .sure()
+            .map(Cow::into_owned);
         self.note_read(key);
         Ok(value)
     }
@@ -114,6 +118,7 @@ impl Draft {
         let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = state
             .view(self.read_at)?
             .range(start, end)
+            .map(Sure::sure)
             .map(|(key, value)| (key.to_vec(), value.to_vec()))
             .collect();
         for (key, written) in self.writes.iter().filter(|(key, _)| range.contains(key)) {
@@ -195,6 +200,7 @@ fn batch(writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> WriteBatch {
 
 #[cfg(test)]
 mod tests {
+    use crate::Sure as _;
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
     use super::{Draft, Finished};
@@ -209,10 +215,12 @@ mod tests {
 
     fn state() -> KvState {
         let mut state = KvState::default();
-        let _outcome = state.apply(
-            Version::new(1),
-            Command::Kv(WriteBatch::new().put("a", "1").put("b", "2").put("c", "3")),
-        );
+        let _outcome = state
+            .apply(
+                Version::new(1),
+                Command::Kv(WriteBatch::new().put("a", "1").put("b", "2").put("c", "3")),
+            )
+            .sure();
         state
     }
 
@@ -271,22 +279,29 @@ mod tests {
         let primary = Primary::new(NamespaceId::DEFAULT, "b");
         let prepare = Prepare::alone(id, primary, Deadline::new(100), part).unwrap();
         assert_eq!(
-            state.apply(Version::new(2), Command::Prepare(prepare)),
+            state
+                .apply(Version::new(2), Command::Prepare(prepare))
+                .sure(),
             Outcome::Prepared(Version::new(2)),
             "prepared"
         );
-        let Outcome::Aborted(Abort::Locked { key, .. }) = state.apply(
-            Version::new(3),
-            Command::Kv(WriteBatch::new().put("bb", "new")),
-        ) else {
+        let Outcome::Aborted(Abort::Locked { key, .. }) = state
+            .apply(
+                Version::new(3),
+                Command::Kv(WriteBatch::new().put("bb", "new")),
+            )
+            .sure()
+        else {
             panic!("a key no one held before is locked too");
         };
         assert_eq!(key, b"bb", "the new key");
         assert_eq!(
-            state.apply(
-                Version::new(4),
-                Command::Kv(WriteBatch::new().put("d", "4"))
-            ),
+            state
+                .apply(
+                    Version::new(4),
+                    Command::Kv(WriteBatch::new().put("d", "4"))
+                )
+                .sure(),
             Outcome::Committed(Version::new(4)),
             "past the range"
         );
@@ -301,21 +316,33 @@ mod tests {
         let Finished::Reads(read) = draft.finish() else {
             panic!("it only read");
         };
-        assert_eq!(state.confirm(&read), Ok(Version::new(1)), "confirmed");
-        let _other = state.apply(
-            Version::new(2),
-            Command::Kv(WriteBatch::new().put("b", "0")),
+        assert_eq!(
+            state.confirm(&read).sure(),
+            Ok(Version::new(1)),
+            "confirmed"
         );
-        assert_eq!(state.confirm(&read), Ok(Version::new(1)), "b not read");
-        let _a = state.apply(
-            Version::new(3),
-            Command::Kv(WriteBatch::new().put("a", "0")),
+        let _other = state
+            .apply(
+                Version::new(2),
+                Command::Kv(WriteBatch::new().put("b", "0")),
+            )
+            .sure();
+        assert_eq!(
+            state.confirm(&read).sure(),
+            Ok(Version::new(1)),
+            "b not read"
         );
+        let _a = state
+            .apply(
+                Version::new(3),
+                Command::Kv(WriteBatch::new().put("a", "0")),
+            )
+            .sure();
         let conflict = Abort::Conflict {
             key: b"a".to_vec(),
             version: Version::new(3),
         };
-        assert_eq!(state.confirm(&read), Err(conflict), "a changed");
+        assert_eq!(state.confirm(&read).sure(), Err(conflict), "a changed");
     }
 
     #[test]

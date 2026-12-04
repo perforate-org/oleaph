@@ -1,5 +1,6 @@
 //! The shard state the decided blocks make.
 
+use oleaph_storage::Sure;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -940,7 +941,7 @@ fn part(
 ) -> Result<Option<ShardState>, Unlisted> {
     match state.split(split) {
         Ok((_halves, right)) => {
-            for (key, _) in right.kv().all_versions() {
+            for (key, _) in right.kv().all_versions().map(Sure::sure) {
                 tree.key(state.kv(), &key);
             }
             Ok(Some(right))
@@ -957,6 +958,7 @@ fn undecodable(error: DecodeError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use oleaph_shard::{Applied, ShardState};
+    use oleaph_storage::Sure as _;
     use oleaph_storage::{Command, Outcome, Version, WriteBatch};
 
     use std::collections::BTreeMap;
@@ -1025,7 +1027,7 @@ mod tests {
             "one version each"
         );
         assert_eq!(
-            ledger.kv().get(b"a").as_deref(),
+            ledger.kv().get(b"a").sure().as_deref(),
             Some(b"2".as_slice()),
             "the later write wins"
         );
@@ -1042,7 +1044,7 @@ mod tests {
             sender: Principal,
             command: &[u8],
         ) -> Result<Command, crate::replica::Disallowed> {
-            if kv.get(command).is_some() {
+            if kv.get(command).sure().is_some() {
                 return Err(crate::replica::Disallowed::new("already claimed"));
             }
             let owner = sender.as_bytes().to_vec();
@@ -1072,12 +1074,12 @@ mod tests {
         );
         let owner = Principal::of(&caller().verifying_key());
         assert_eq!(
-            ledger.kv().get(b"a").as_deref(),
+            ledger.kv().get(b"a").sure().as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );
         assert_eq!(
-            ledger.kv().get(b"b").as_deref(),
+            ledger.kv().get(b"b").sure().as_deref(),
             Some(owner.as_bytes()),
             "its claimant"
         );
@@ -1463,7 +1465,7 @@ mod tests {
         );
         assert_eq!(ledger.height(), Height::new(3), "moved on");
         assert_eq!(
-            ledger.kv().get(b"t").as_deref(),
+            ledger.kv().get(b"t").sure().as_deref(),
             Some(b"1".as_slice()),
             "their state"
         );

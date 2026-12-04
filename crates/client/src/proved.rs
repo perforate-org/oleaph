@@ -214,6 +214,7 @@ impl Provers {
 /// A ledger, its committee, and certificates of its state, for tests.
 #[cfg(test)]
 pub(crate) mod fixture {
+    use oleaph_storage::Sure as _;
     use std::collections::BTreeMap;
     use std::num::NonZeroU64;
 
@@ -249,10 +250,12 @@ pub(crate) mod fixture {
     pub(crate) fn ledger(shard: Shard) -> Ledger {
         let mut kv = KvState::new(Retention::new(NonZeroU64::MIN));
         for (at, key, value) in [(1, "a", "1"), (2, "b", "2"), (3, "a", "3")] {
-            let _applied = kv.apply(
-                Version::new(at),
-                Command::Kv(WriteBatch::new().put(key, value)),
-            );
+            let _applied = kv
+                .apply(
+                    Version::new(at),
+                    Command::Kv(WriteBatch::new().put(key, value)),
+                )
+                .sure();
         }
         Ledger::new(ShardState::new(shard, kv))
     }

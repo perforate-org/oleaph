@@ -1203,6 +1203,8 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-itf",
+ "oleaph-pages",
+ "oleaph-tree",
  "oleaph-wal",
  "parking_lot",
  "proptest",

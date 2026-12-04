@@ -7,6 +7,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure as _;
 use std::ops::Bound::{Excluded, Included};
 
 use criterion as _;
@@ -28,7 +29,7 @@ use tempfile as _;
 fn state() -> KvState {
     let mut state = KvState::default();
     let batch = WriteBatch::new().put("a", "1").put("b", "2");
-    let _outcome = state.apply(Version::new(1), Command::Kv(batch));
+    let _outcome = state.apply(Version::new(1), Command::Kv(batch)).sure();
     state
 }
 
@@ -81,7 +82,7 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     let mut state = state();
     let prepare = Command::Prepare(part(&state, 7));
     assert_eq!(
-        state.apply(Version::new(2), prepare),
+        state.apply(Version::new(2), prepare).sure(),
         Outcome::Prepared(Version::new(2)),
         "prepared"
     );
@@ -102,26 +103,26 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
         "pending"
     );
     assert_eq!(
-        state.get(b"b").as_deref(),
+        state.get(b"b").sure().as_deref(),
         Some(b"2".as_slice()),
         "held back"
     );
 
     let write_read = Command::Kv(WriteBatch::new().put("a", "9"));
     assert_eq!(
-        state.apply(Version::new(3), write_read),
+        state.apply(Version::new(3), write_read).sure(),
         locked("a", 7),
         "read"
     );
     let write_written = Command::Kv(WriteBatch::new().delete("b"));
     assert_eq!(
-        state.apply(Version::new(4), write_written),
+        state.apply(Version::new(4), write_written).sure(),
         locked("b", 7),
         "written"
     );
     let elsewhere = Command::Kv(WriteBatch::new().put("c", "3"));
     assert_eq!(
-        state.apply(Version::new(5), elsewhere),
+        state.apply(Version::new(5), elsewhere).sure(),
         Outcome::Committed(Version::new(5)),
         "an unlocked key"
     );
@@ -131,7 +132,7 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     reader.put("c", "4");
     let reads_written = Command::Txn(writes(reader));
     assert_eq!(
-        state.apply(Version::new(6), reads_written),
+        state.apply(Version::new(6), reads_written).sure(),
         locked("b", 7),
         "get"
     );
@@ -142,7 +143,7 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     scanner.put("c", "4");
     let scans_written = Command::Txn(writes(scanner));
     assert_eq!(
-        state.apply(Version::new(7), scans_written),
+        state.apply(Version::new(7), scans_written).sure(),
         locked("b", 7),
         "range"
     );
@@ -151,12 +152,14 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     sharer.put("c", "5");
     let shares_a_read = Command::Txn(writes(sharer));
     assert_eq!(
-        state.apply(Version::new(8), shares_a_read),
+        state.apply(Version::new(8), shares_a_read).sure(),
         Outcome::Committed(Version::new(8)),
         "reads do not conflict with reads"
     );
     let mut splitter = state.clone();
-    let right = splitter.split_off(b"a");
+    let right = splitter
+        .split_off(b"a", oleaph_storage::Memory::default())
+        .sure();
     assert!(right.is_locked() && !splitter.is_locked(), "by primary key");
 }
 
@@ -164,9 +167,15 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
 fn a_split_hands_each_decision_to_the_half_of_its_primary_key() {
     let mut state = state();
     let elsewhere = Decide::new(TxnId::new(9), primary("z"), DEADLINE, Decision::Abort);
-    let _decided = state.apply(Version::new(2), Command::Decide(elsewhere));
-    let _here = state.apply(Version::new(3), decide(8, Decision::Abort));
-    let right = state.split_off(b"m");
+    let _decided = state
+        .apply(Version::new(2), Command::Decide(elsewhere))
+        .sure();
+    let _here = state
+        .apply(Version::new(3), decide(8, Decision::Abort))
+        .sure();
+    let right = state
+        .split_off(b"m", oleaph_storage::Memory::default())
+        .sure();
     assert_eq!(
         right.decided(TxnId::new(9)),
         Some(Decided::Aborted),
@@ -180,7 +189,9 @@ fn a_split_hands_each_decision_to_the_half_of_its_primary_key() {
 #[test]
 fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
     let mut state = state();
-    let _here = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let _here = state
+        .apply(Version::new(2), Command::Prepare(part(&state, 7)))
+        .sure();
     let mut draft = Draft::new(state.version());
     draft.put("c", "1");
     let far = Prepare::alone(
@@ -190,8 +201,10 @@ fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
         draft.into_part(NamespaceId::DEFAULT),
     )
     .unwrap();
-    let _far = state.apply(Version::new(3), Command::Prepare(far));
-    let right = state.split_off(b"m");
+    let _far = state.apply(Version::new(3), Command::Prepare(far)).sure();
+    let right = state
+        .split_off(b"m", oleaph_storage::Memory::default())
+        .sure();
     let ids = |half: &KvState| half.pending().map(Prepare::id).collect::<Vec<_>>();
     assert_eq!(ids(&state), [TxnId::new(7)], "left");
     assert_eq!(ids(&right), [TxnId::new(9)], "right");
@@ -200,23 +213,33 @@ fn a_split_hands_each_prepared_part_to_the_half_of_its_primary_key() {
 #[test]
 fn a_state_fits_a_span_only_with_every_part_it_holds() {
     let mut state = KvState::default();
-    let _prepared = state.apply(Version::new(1), Command::Prepare(part(&state, 7)));
+    let _prepared = state
+        .apply(Version::new(1), Command::Prepare(part(&state, 7)))
+        .sure();
     let all = Span::new("", End::Unbounded).unwrap();
-    assert!(state.fits(&all), "every key");
+    assert!(state.fits(&all).sure(), "every key");
     let after = Span::new("c", End::Unbounded).unwrap();
-    assert!(!state.fits(&after), "the part reads a and writes b");
+    assert!(!state.fits(&after).sure(), "the part reads a and writes b");
 }
 
 #[test]
 fn a_commit_applies_the_writes_held_back_once() {
     let mut state = state();
-    let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let _prepared = state
+        .apply(Version::new(2), Command::Prepare(part(&state, 7)))
+        .sure();
     assert_eq!(
-        state.apply(Version::new(3), decide(7, Decision::Commit)),
+        state
+            .apply(Version::new(3), decide(7, Decision::Commit))
+            .sure(),
         Outcome::Committed(Version::new(3)),
         "committed"
     );
-    assert_eq!(state.get(b"b").as_deref(), Some(b"3".as_slice()), "written");
+    assert_eq!(
+        state.get(b"b").sure().as_deref(),
+        Some(b"3".as_slice()),
+        "written"
+    );
     assert!(!state.is_locked(), "unlocked");
     assert_eq!(
         state.decided(TxnId::new(7)),
@@ -229,7 +252,7 @@ fn a_commit_applies_the_writes_held_back_once() {
         (6, Command::Prepare(part(&state, 7))),
     ] {
         assert_eq!(
-            state.apply(Version::new(version), command),
+            state.apply(Version::new(version), command).sure(),
             Outcome::Committed(Version::new(3)),
             "told again at {version}"
         );
@@ -242,23 +265,33 @@ fn a_commit_applies_the_writes_held_back_once() {
 fn an_abort_drops_the_writes_and_outlasts_a_late_prepare() {
     let mut state = state();
     let rolled_back = Outcome::Aborted(Abort::RolledBack(TxnId::new(7)));
-    let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let _prepared = state
+        .apply(Version::new(2), Command::Prepare(part(&state, 7)))
+        .sure();
     assert_eq!(
-        state.apply(Version::new(3), decide(7, Decision::Abort)),
+        state
+            .apply(Version::new(3), decide(7, Decision::Abort))
+            .sure(),
         rolled_back,
         "aborted"
     );
     assert_eq!(
-        state.get(b"b").as_deref(),
+        state.get(b"b").sure().as_deref(),
         Some(b"2".as_slice()),
         "not written"
     );
     assert!(!state.is_locked(), "unlocked");
     let late = Command::Prepare(part(&state, 7));
-    assert_eq!(state.apply(Version::new(4), late), rolled_back, "late");
+    assert_eq!(
+        state.apply(Version::new(4), late).sure(),
+        rolled_back,
+        "late"
+    );
     assert!(!state.is_locked(), "still unlocked");
     assert_eq!(
-        state.apply(Version::new(5), decide(8, Decision::Commit)),
+        state
+            .apply(Version::new(5), decide(8, Decision::Commit))
+            .sure(),
         Outcome::Aborted(Abort::RolledBack(TxnId::new(8))),
         "a commit of a part never prepared"
     );
@@ -273,25 +306,35 @@ fn an_abort_drops_the_writes_and_outlasts_a_late_prepare() {
 fn a_prepare_checks_its_reads_and_the_locks() {
     let mut state = state();
     let outdated = part(&state, 7);
-    let _changed = state.apply(
-        Version::new(2),
-        Command::Kv(WriteBatch::new().put("a", "5")),
-    );
+    let _changed = state
+        .apply(
+            Version::new(2),
+            Command::Kv(WriteBatch::new().put("a", "5")),
+        )
+        .sure();
     assert!(
         matches!(
-            state.apply(Version::new(3), Command::Prepare(outdated)),
+            state
+                .apply(Version::new(3), Command::Prepare(outdated))
+                .sure(),
             Outcome::Aborted(Abort::Conflict { .. })
         ),
         "a read changed"
     );
-    let _prepared = state.apply(Version::new(4), Command::Prepare(part(&state, 7)));
+    let _prepared = state
+        .apply(Version::new(4), Command::Prepare(part(&state, 7)))
+        .sure();
     assert_eq!(
-        state.apply(Version::new(5), Command::Prepare(part(&state, 7))),
+        state
+            .apply(Version::new(5), Command::Prepare(part(&state, 7)))
+            .sure(),
         Outcome::Prepared(Version::new(5)),
         "the same part again"
     );
     assert_eq!(
-        state.apply(Version::new(6), Command::Prepare(part(&state, 8))),
+        state
+            .apply(Version::new(6), Command::Prepare(part(&state, 8)))
+            .sure(),
         locked("b", 7),
         "another transaction's lock"
     );
@@ -300,10 +343,18 @@ fn a_prepare_checks_its_reads_and_the_locks() {
 #[test]
 fn locks_and_decisions_survive_encoding() {
     let mut state = state();
-    let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
-    let _decided = state.apply(Version::new(3), decide(8, Decision::Abort));
-    let _committing = state.apply(Version::new(4), Command::Prepare(part(&state, 9)));
-    let _committed = state.apply(Version::new(5), decide(9, Decision::Commit));
+    let _prepared = state
+        .apply(Version::new(2), Command::Prepare(part(&state, 7)))
+        .sure();
+    let _decided = state
+        .apply(Version::new(3), decide(8, Decision::Abort))
+        .sure();
+    let _committing = state
+        .apply(Version::new(4), Command::Prepare(part(&state, 9)))
+        .sure();
+    let _committed = state
+        .apply(Version::new(5), decide(9, Decision::Commit))
+        .sure();
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
     let decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
@@ -351,21 +402,29 @@ const fn forget(horizon: u64) -> Command {
 #[test]
 fn a_fence_waits_for_the_transactions_prepared_before_it() {
     let mut state = state();
-    let _prepared = state.apply(Version::new(2), Command::Prepare(part(&state, 7)));
+    let _prepared = state
+        .apply(Version::new(2), Command::Prepare(part(&state, 7)))
+        .sure();
     let held = Outcome::Aborted(Abort::Held {
         by: TxnId::new(7),
         primary: primary("a"),
         deadline: DEADLINE,
     });
-    assert_eq!(state.apply(Version::new(3), fence(1_001)), held, "held");
     assert_eq!(
-        state.apply(Version::new(4), fence(1_000)),
+        state.apply(Version::new(3), fence(1_001)).sure(),
+        held,
+        "held"
+    );
+    assert_eq!(
+        state.apply(Version::new(4), fence(1_000)).sure(),
         Outcome::Committed(Version::new(4)),
         "a fence at the deadline passes"
     );
-    let _aborted = state.apply(Version::new(5), decide(7, Decision::Abort));
+    let _aborted = state
+        .apply(Version::new(5), decide(7, Decision::Abort))
+        .sure();
     assert_eq!(
-        state.apply(Version::new(6), fence(1_001)),
+        state.apply(Version::new(6), fence(1_001)).sure(),
         Outcome::Committed(Version::new(6)),
         "once it is decided"
     );
@@ -375,11 +434,17 @@ fn a_fence_waits_for_the_transactions_prepared_before_it() {
 #[test]
 fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten() {
     let mut state = state();
-    let _aborted = state.apply(Version::new(2), decide(7, Decision::Abort));
-    let _prepared = state.apply(Version::new(3), Command::Prepare(part(&state, 8)));
-    let _committed = state.apply(Version::new(4), decide(8, Decision::Commit));
+    let _aborted = state
+        .apply(Version::new(2), decide(7, Decision::Abort))
+        .sure();
+    let _prepared = state
+        .apply(Version::new(3), Command::Prepare(part(&state, 8)))
+        .sure();
+    let _committed = state
+        .apply(Version::new(4), decide(8, Decision::Commit))
+        .sure();
     assert_eq!(
-        state.apply(Version::new(5), forget(2_000)),
+        state.apply(Version::new(5), forget(2_000)).sure(),
         Outcome::Committed(Version::new(5)),
         "forgets"
     );
@@ -389,20 +454,24 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         "nothing before the fence"
     );
     assert_eq!(state.decisions().count(), 2, "both kept");
-    let _fenced = state.apply(Version::new(6), fence(2_000));
-    let _lower = state.apply(Version::new(7), fence(500));
-    let _forgotten = state.apply(Version::new(8), forget(3_000));
+    let _fenced = state.apply(Version::new(6), fence(2_000)).sure();
+    let _lower = state.apply(Version::new(7), fence(500)).sure();
+    let _forgotten = state.apply(Version::new(8), forget(3_000)).sure();
     assert_eq!(state.decided(TxnId::new(7)), None, "forgotten");
     assert_eq!(state.decisions().count(), 0, "none kept");
     assert_eq!(state.decided(TxnId::new(8)), None, "forgotten too");
     let fenced = |id| Outcome::Aborted(Abort::Fenced(TxnId::new(id)));
     assert_eq!(
-        state.apply(Version::new(9), Command::Prepare(part(&state, 7))),
+        state
+            .apply(Version::new(9), Command::Prepare(part(&state, 7)))
+            .sure(),
         fenced(7),
         "a late prepare"
     );
     assert_eq!(
-        state.apply(Version::new(10), decide(8, Decision::Commit)),
+        state
+            .apply(Version::new(10), decide(8, Decision::Commit))
+            .sure(),
         fenced(8),
         "a late decision"
     );
@@ -420,15 +489,21 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         .unwrap()
     };
     assert_eq!(
-        state.apply(Version::new(11), Command::Prepare(later(9))),
+        state
+            .apply(Version::new(11), Command::Prepare(later(9)))
+            .sure(),
         Outcome::Prepared(Version::new(11)),
         "a transaction at the fence"
     );
-    let right = state.split_off(b"b");
+    let right = state
+        .split_off(b"b", oleaph_storage::Memory::default())
+        .sure();
     assert!(right.is_locked(), "by its primary key");
     let mut right = right;
     assert_eq!(
-        right.apply(Version::new(12), Command::Prepare(part(&state, 10))),
+        right
+            .apply(Version::new(12), Command::Prepare(part(&state, 10)))
+            .sure(),
         fenced(10),
         "the other half keeps the fence"
     );
@@ -437,14 +512,18 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
 #[test]
 fn the_fence_and_what_it_kept_survive_encoding() {
     let mut state = state();
-    let _aborted = state.apply(Version::new(2), decide(7, Decision::Abort));
-    let _fenced = state.apply(Version::new(3), fence(2_000));
+    let _aborted = state
+        .apply(Version::new(2), decide(7, Decision::Abort))
+        .sure();
+    let _fenced = state.apply(Version::new(3), fence(2_000)).sure();
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
     let mut decoded = KvState::decode(&mut Reader::new(&out)).unwrap();
     assert_eq!(decoded, state, "roundtrip");
     assert_eq!(
-        decoded.apply(Version::new(4), Command::Prepare(part(&state, 8))),
+        decoded
+            .apply(Version::new(4), Command::Prepare(part(&state, 8)))
+            .sure(),
         Outcome::Aborted(Abort::Fenced(TxnId::new(8))),
         "still fenced"
     );
@@ -483,15 +562,19 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
     let outline = Outline::of([elsewhere]).unwrap();
     let unlisted = Prepare::new(TxnId::new(1), primary("b"), DEADLINE, outline, piece);
     assert_eq!(
-        state.apply(Version::new(2), Command::Prepare(unlisted)),
+        state
+            .apply(Version::new(2), Command::Prepare(unlisted))
+            .sure(),
         Outcome::Aborted(Abort::Unlisted(TxnId::new(1))),
         "not in the transaction"
     );
     assert_eq!(
-        state.apply(
-            Version::new(3),
-            Command::Kv(WriteBatch::new().put("b", "4"))
-        ),
+        state
+            .apply(
+                Version::new(3),
+                Command::Kv(WriteBatch::new().put("b", "4"))
+            )
+            .sure(),
         Outcome::Committed(Version::new(3)),
         "it locked nothing"
     );
@@ -501,7 +584,9 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
     let both = Outline::of([elsewhere, listed.digest().unwrap()]).unwrap();
     let listed = Prepare::new(TxnId::new(2), primary("b"), DEADLINE, both, listed);
     assert_eq!(
-        state.apply(Version::new(4), Command::Prepare(listed)),
+        state
+            .apply(Version::new(4), Command::Prepare(listed))
+            .sure(),
         Outcome::Prepared(Version::new(4)),
         "one part of several"
     );
@@ -523,13 +608,17 @@ fn a_shard_shows_where_each_transaction_stands() {
     let outline = prepare.outline().digest();
     let part = prepare.part().digest().unwrap();
     let mut noted = Vec::new();
-    let _prepared = state.apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
-        noted.push(format!("{change:?}"));
-    });
+    let _prepared = state
+        .apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
+            noted.push(format!("{change:?}"));
+        })
+        .sure();
     assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
     let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared { outline, part });
     assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
-    let _aborted = state.apply(Version::new(3), decide(5, Decision::Abort));
+    let _aborted = state
+        .apply(Version::new(3), decide(5, Decision::Abort))
+        .sure();
     let aborted = Standing::new(
         primary("a"),
         DEADLINE,
@@ -545,9 +634,11 @@ fn a_shard_shows_where_each_transaction_stands() {
         "in id order, prepared or decided"
     );
     noted.clear();
-    let _committed = state.apply_noting(Version::new(4), decide(7, Decision::Commit), |change| {
-        noted.push(format!("{change:?}"));
-    });
+    let _committed = state
+        .apply_noting(Version::new(4), decide(7, Decision::Commit), |change| {
+            noted.push(format!("{change:?}"));
+        })
+        .sure();
     assert_eq!(
         noted,
         ["Txn(TxnId(7))", "Key([98])"],
@@ -565,15 +656,19 @@ fn a_shard_shows_where_each_transaction_stands() {
         "with the outline it was prepared with"
     );
     let horizon = Deadline::new(DEADLINE.millis() + 1);
-    let _fenced = state.apply(Version::new(5), Command::Collect(Collect::Fence(horizon)));
+    let _fenced = state
+        .apply(Version::new(5), Command::Collect(Collect::Fence(horizon)))
+        .sure();
     noted.clear();
-    let _forgot = state.apply_noting(
-        Version::new(6),
-        Command::Collect(Collect::Forget(horizon)),
-        |change| {
-            noted.push(format!("{change:?}"));
-        },
-    );
+    let _forgot = state
+        .apply_noting(
+            Version::new(6),
+            Command::Collect(Collect::Forget(horizon)),
+            |change| {
+                noted.push(format!("{change:?}"));
+            },
+        )
+        .sure();
     assert_eq!(noted, ["Txn(TxnId(5))", "Txn(TxnId(7))"], "each forgotten");
     assert_eq!(state.standing(TxnId::new(7)), None, "forgotten");
     assert_eq!(state.standings().count(), 0, "all of them");

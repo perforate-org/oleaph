@@ -237,6 +237,7 @@ fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::fs;
 
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
@@ -352,7 +353,7 @@ mod tests {
             panic!("two shards");
         };
         assert_eq!(
-            settled_right.kv().get(b"y").as_deref(),
+            settled_right.kv().get(b"y").sure().as_deref(),
             Some(b"t".as_slice()),
             "committed"
         );
@@ -363,7 +364,7 @@ mod tests {
             ),
             "and remembered"
         );
-        assert_eq!(settled_left.kv().get(b"c"), None, "aborted");
+        assert_eq!(settled_left.kv().get(b"c").sure(), None, "aborted");
         assert_eq!(
             settled_left.kv().decided(TxnId::new(2)),
             Some(Decided::Aborted),

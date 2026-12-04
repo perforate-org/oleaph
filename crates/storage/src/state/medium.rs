@@ -1,0 +1,192 @@
+//! Where a state keeps its keys and their versions: in memory, or in pages
+//! on disk.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, btree_map};
+use std::convert::Infallible;
+use std::ops::Bound;
+
+use super::{Version, Versions, is_ordered};
+
+/// A key and its versions, as a [`Medium`] reads them.
+pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
+
+/// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
+/// versions of its value it still reads.
+///
+/// The state decides what the versions are; a medium only keeps them, so
+/// that states on different media that apply the same commands hold the
+/// same keys and read alike. [`Memory`] keeps them in memory and never
+/// fails; [`Paged`](super::Paged) keeps them in pages on disk and fails
+/// when the disk does.
+pub trait Medium {
+    /// Why it could not read or keep a key.
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Its keys between two bounds, in key order.
+    type Range<'a>: Iterator<Item = Result<Record<'a>, Self::Error>>
+    where
+        Self: 'a;
+
+    /// The versions of `key`, if it keeps any. None of them is newer than
+    /// `newest`, the state's version.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read them.
+    fn versions(
+        &self,
+        key: &[u8],
+        newest: Version,
+    ) -> Result<Option<Cow<'_, Versions>>, Self::Error>;
+
+    /// Its keys between `start` and `end`, none of their versions newer
+    /// than `newest`. An empty or reversed range yields nothing.
+    fn range<'a>(
+        &'a self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Self::Range<'a>;
+
+    /// How many keys it keeps.
+    fn count(&self) -> u64;
+
+    /// Changes the versions of `key` by `change`, starting from none if it
+    /// keeps none, and keeps what `change` leaves.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read or keep them; `key` may then hold either its
+    /// old versions or the new ones.
+    fn write(
+        &mut self,
+        key: Vec<u8>,
+        newest: Version,
+        change: impl FnOnce(&mut Versions),
+    ) -> Result<(), Self::Error>;
+
+    /// Passes every key to `sweep`, which may change its versions, and
+    /// keeps what [`Swept`] says.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read or keep a key; the keys before it may be swept
+    /// and the rest not.
+    fn sweep(
+        &mut self,
+        newest: Version,
+        sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), Self::Error>;
+
+    /// Moves every key at or after `at` into `into`, which keeps no keys,
+    /// and hands it back.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read or keep a key; the keys may then be in either.
+    fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, Self::Error>
+    where
+        Self: Sized;
+}
+
+/// What sweeping did to a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Swept {
+    /// Nothing.
+    Same,
+    /// It changed the key's versions.
+    Changed,
+    /// The key goes.
+    Gone,
+}
+
+/// Keys kept in memory, in key order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Memory(BTreeMap<Vec<u8>, Versions>);
+
+impl Medium for Memory {
+    type Error = Infallible;
+    type Range<'a> = MemoryRange<'a>;
+
+    fn versions(&self, key: &[u8], _: Version) -> Result<Option<Cow<'_, Versions>>, Infallible> {
+        Ok(self.0.get(key).map(Cow::Borrowed))
+    }
+
+    fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
+        MemoryRange(
+            is_ordered(start, end)
+                .then(|| self.0.range::<[u8], _>((start, end)))
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    fn count(&self) -> u64 {
+        u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+
+    fn write(
+        &mut self,
+        key: Vec<u8>,
+        _: Version,
+        change: impl FnOnce(&mut Versions),
+    ) -> Result<(), Infallible> {
+        change(self.0.entry(key).or_default());
+        Ok(())
+    }
+
+    fn sweep(
+        &mut self,
+        _: Version,
+        mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), Infallible> {
+        self.0
+            .retain(|key, versions| sweep(key, versions) != Swept::Gone);
+        Ok(())
+    }
+
+    fn split_off(&mut self, at: &[u8], _: Self, _: Version) -> Result<Self, Infallible> {
+        Ok(Self(self.0.split_off(at)))
+    }
+}
+
+/// The keys of [`Memory`] between two bounds.
+#[derive(Debug)]
+pub struct MemoryRange<'a>(
+    std::iter::Flatten<std::option::IntoIter<btree_map::Range<'a, Vec<u8>, Versions>>>,
+);
+
+impl<'a> Iterator for MemoryRange<'a> {
+    type Item = Result<Record<'a>, Infallible>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (key, versions) = self.0.next()?;
+        Some(Ok((Cow::Borrowed(key.as_slice()), Cow::Borrowed(versions))))
+    }
+}
+
+/// What never fails, as what it holds.
+///
+/// A state on [`Memory`] reads and applies without fail, but through the
+/// same calls as a state on disk, which return a [`Result`]: this takes
+/// the value out.
+pub trait Sure {
+    /// What it holds.
+    type Output;
+
+    /// What it holds.
+    fn sure(self) -> Self::Output;
+}
+
+impl<T> Sure for Result<T, Infallible> {
+    type Output = T;
+
+    fn sure(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    }
+}

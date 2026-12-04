@@ -331,6 +331,7 @@ fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Er
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::fs;
 
     use oleaph_bft::{Parted, Terms};
@@ -354,10 +355,12 @@ mod tests {
         let span = Span::new("m", End::Unbounded).unwrap();
         let shard = Shard::new(NamespaceId::DEFAULT, ShardId::new(id), span, Epoch::ZERO);
         let mut kv = KvState::default();
-        let _applied = kv.apply(
-            Version::new(1),
-            Command::Kv(WriteBatch::new().put("m", value)),
-        );
+        let _applied = kv
+            .apply(
+                Version::new(1),
+                Command::Kv(WriteBatch::new().put("m", value)),
+            )
+            .sure();
         let parted = Parted::new(ShardState::new(shard, kv), Terms::first());
         Birth::new(ShardId::new(7), parted)
     }

@@ -59,6 +59,7 @@
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::chores::split::EVERY).
 
+use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -788,6 +789,7 @@ async fn get(replica: &Replica, key: &str) -> String {
         .read(|state| {
             state
                 .get(key.as_bytes())
+                .sure()
                 .map(|value| String::from_utf8_lossy(&value).into_owned())
         })
         .await;

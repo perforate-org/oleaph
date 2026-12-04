@@ -24,7 +24,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::{Cut, Footprint, KvState};
+use super::{Cut, Footprint, KvState, Sure};
 use crate::span::Span;
 use crate::version::{Unreadable, Version};
 
@@ -221,7 +221,7 @@ impl Export {
             .clip(after.as_ref().map(Vec::as_slice), Bound::Unbounded);
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
-        for (key, value) in view.range(start, end) {
+        for (key, value) in view.range(start, end).map(Sure::sure) {
             let entry = Footprint::of_entry(&key, &value);
             held = held.saturating_add(entry);
             let ends = self.cut.ends_after(&key, entry, held.bytes());
@@ -241,6 +241,7 @@ impl Export {
 
 #[cfg(test)]
 mod tests {
+    use crate::Sure as _;
     use std::collections::BTreeMap;
     use std::num::NonZeroU64;
 
@@ -271,7 +272,7 @@ mod tests {
             .fold(WriteBatch::new(), |batch, (key, value)| {
                 batch.put(key.clone(), value.clone())
             });
-        let _written = state.apply(Version::new(1), Command::Kv(batch));
+        let _written = state.apply(Version::new(1), Command::Kv(batch)).sure();
         state
     }
 
@@ -372,7 +373,7 @@ mod tests {
             let mut state = state(&entries);
             let cut = Cut::new(NonZeroU64::new(target).unwrap(), NonZeroU64::MAX);
             let before = parcels(&state, &Span::FULL, Version::new(1), cut);
-            let _written = state.apply(Version::new(2), Command::Kv(WriteBatch::new().put(key, value)));
+            let _written = state.apply(Version::new(2), Command::Kv(WriteBatch::new().put(key, value))).sure();
             let after = parcels(&state, &Span::FULL, Version::new(2), cut);
             let digests = |parcels: &[Parcel]| -> Vec<_> {
                 parcels.iter().map(|parcel| parcel.digest().unwrap()).collect()
@@ -404,7 +405,7 @@ mod tests {
     fn a_parcel_holds_no_removed_key() {
         let mut state = state(&Entries::from([(vec![1], vec![2]), (vec![3], vec![4])]));
         let removal = WriteBatch::new().delete(vec![1]);
-        let _removed = state.apply(Version::new(2), Command::Kv(removal));
+        let _removed = state.apply(Version::new(2), Command::Kv(removal)).sure();
         let now = joined(&parcels(&state, &Span::FULL, Version::new(2), Cut::DEFAULT));
         assert_eq!(
             now,
@@ -420,7 +421,9 @@ mod tests {
         let mut state = KvState::new(Retention::new(NonZeroU64::new(1).unwrap()));
         for version in 1..=3 {
             let batch = WriteBatch::new().put(vec![1], vec![u8::try_from(version).unwrap()]);
-            let _written = state.apply(Version::new(version), Command::Kv(batch));
+            let _written = state
+                .apply(Version::new(version), Command::Kv(batch))
+                .sure();
         }
         let mut export = Export::new(Span::FULL, Version::new(1), Cut::DEFAULT);
         assert!(

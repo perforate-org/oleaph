@@ -29,6 +29,7 @@
 //! in order. A record is never overwritten: each mutation is one version
 //! further.
 
+use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
@@ -396,7 +397,7 @@ impl Registry {
     ///
     /// When what `kv` holds is not a count.
     pub fn version(kv: &KvState) -> Result<u64, Refusal> {
-        kv.get(VERSION).as_deref().map_or(Ok(0), version_of)
+        kv.get(VERSION).sure().as_deref().map_or(Ok(0), version_of)
     }
 
     /// The mutation that made `version` of the registry in `kv`, if it
@@ -407,6 +408,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn recorded(kv: &KvState, version: u64) -> Result<Option<Mutation>, Refusal> {
         kv.get(&record_key(version))
+            .sure()
             .map(|bytes| Mutation::decode(&bytes).map_err(Refusal::Unreadable))
             .transpose()
     }
@@ -418,7 +420,7 @@ impl Registry {
     ///
     /// When what `kv` holds of it does not read.
     pub fn standing(&self, kv: &KvState, shard: ShardId) -> Result<Option<Standing>, Refusal> {
-        match kv.get(&shard_key(shard)) {
+        match kv.get(&shard_key(shard)).sure() {
             Some(bytes) => Standing::from_bytes(&bytes)
                 .map(Some)
                 .map_err(Refusal::Unreadable),
@@ -451,6 +453,7 @@ impl Registry {
         let mut shards = BTreeMap::new();
         for (key, bytes) in kv
             .range(Bound::Included(SHARDS), Bound::Unbounded)
+            .map(Sure::sure)
             .take_while(|(key, _)| key.starts_with(SHARDS))
         {
             let (shard, standing) = shard_of(&key, &bytes)?;
@@ -466,6 +469,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<VerifyingKey>, Refusal> {
         kv.get(&operator_key(operator))
+            .sure()
             .map(|bytes| whole(&bytes, VerifyingKey::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -478,6 +482,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn node(kv: &KvState, node: NodeId) -> Result<Option<Node>, Refusal> {
         kv.get(&node_key(node))
+            .sure()
             .map(|bytes| whole(&bytes, Node::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -490,6 +495,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
         kv.get(&namespace_key(namespace))
+            .sure()
             .map(|bytes| whole(&bytes, Holder::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -502,6 +508,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn named(kv: &KvState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
         kv.get(&name_key(name))
+            .sure()
             .map(|bytes| whole(&bytes, read_id))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -532,6 +539,7 @@ impl Registry {
     pub fn leaves(kv: &KvState, shard: ShardId) -> Result<BTreeSet<NamespaceId>, Refusal> {
         let prefix = leaves_key(shard);
         kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
+            .map(Sure::sure)
             .take_while(|(key, _)| key.starts_with(&prefix))
             .map(|(key, _)| left_of(&prefix, &key))
             .collect()
@@ -545,6 +553,7 @@ impl Registry {
     pub fn feeds(kv: &KvState, shard: ShardId) -> Result<Feeds, Refusal> {
         let prefix = [FEEDS, &shard.get().to_be_bytes()].concat();
         kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
+            .map(Sure::sure)
             .take_while(|(key, _)| key.starts_with(&prefix))
             .map(|(key, bytes)| {
                 feed_of(FEEDS, &key, &bytes)
@@ -600,6 +609,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn span(kv: &KvState, shard: ShardId) -> Result<Option<Shard>, Refusal> {
         kv.get(&span_key(shard))
+            .sure()
             .map(|bytes| whole(&bytes, Shard::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -664,6 +674,7 @@ impl Registry {
     fn fresh(kv: &KvState) -> Result<ShardId, Refusal> {
         let last = kv
             .range(Bound::Included(SHARDS), Bound::Unbounded)
+            .map(Sure::sure)
             .take_while(|(key, _)| key.starts_with(SHARDS))
             .last()
             .map(|(key, bytes)| shard_of(&key, &bytes))
@@ -696,6 +707,7 @@ impl Registry {
             .collect();
         for (_, bytes) in kv
             .range(Bound::Included(NODES), Bound::Unbounded)
+            .map(Sure::sure)
             .take_while(|(key, _)| key.starts_with(NODES))
         {
             let node = whole(&bytes, Node::decode).map_err(Refusal::Unreadable)?;
@@ -722,6 +734,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn listening(kv: &KvState, node: NodeId) -> Result<Option<Listening>, Refusal> {
         kv.get(&listening_key(node))
+            .sure()
             .map(|bytes| whole(&bytes, Listening::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -760,6 +773,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn requirements(kv: &KvState) -> Result<Requirements, Refusal> {
         kv.get(REQUIREMENTS)
+            .sure()
             .map(|bytes| whole(&bytes, Requirements::decode))
             .transpose()
             .map(|set| set.unwrap_or_else(Requirements::none))
@@ -795,6 +809,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn region(kv: &KvState, operator: Principal) -> Result<Option<Region>, Refusal> {
         kv.get(&region_key(operator))
+            .sure()
             .map(|bytes| whole(&bytes, Region::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
@@ -969,7 +984,8 @@ impl Registry {
     /// registry's keys show it.
     fn founded(&self, kv: &KvState, batch: WriteBatch) -> WriteBatch {
         let key = shard_key(self.meta);
-        let recorded = kv.get(&key).is_some() || batch.ops().iter().any(|op| op.key() == key);
+        let recorded =
+            kv.get(&key).sure().is_some() || batch.ops().iter().any(|op| op.key() == key);
         if recorded {
             batch
         } else {

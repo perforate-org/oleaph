@@ -1,5 +1,6 @@
 //! What one node holds: its replica of each shard.
 
+use oleaph_storage::Sure;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -38,11 +39,14 @@ impl Holdings {
             })?
             .kv()
             .get(key)
+            .sure()
     }
 
     /// Every entry at the newest version of its shard, shard by shard.
     pub fn iter(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, [u8]>)> {
-        self.0.values().flat_map(|state| state.kv().iter())
+        self.0
+            .values()
+            .flat_map(|state| state.kv().iter().map(Sure::sure))
     }
 
     /// The state of `shard`, if the node holds it.

@@ -3,6 +3,7 @@
 mod amnesia;
 pub(crate) mod log_store;
 
+use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::ops::Bound;
@@ -405,7 +406,10 @@ impl<C: Config> Replica<C> {
         );
         let (footprint, keys) = self.state.read(|state| {
             let kv = state.kv();
-            (kv.footprint().bytes(), kv.keys().count())
+            (
+                kv.footprint().sure().bytes(),
+                kv.keys().map(Sure::sure).count(),
+            )
         });
         out.value(&FOOTPRINT, &shard, footprint);
         out.value(&KEYS, &shard, u64::try_from(keys).unwrap_or(u64::MAX));
@@ -937,7 +941,10 @@ impl<C: Config> Transaction for Txn<'_, C> {
         let transaction = match self.draft.finish() {
             Finished::Writes(transaction) => transaction,
             Finished::Reads(read) => {
-                let confirmed = self.replica.state.read(|state| state.kv().confirm(&read));
+                let confirmed = self
+                    .replica
+                    .state
+                    .read(|state| state.kv().confirm(&read).sure());
                 return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
             }
         };

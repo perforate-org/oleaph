@@ -7,6 +7,7 @@
 //! seats the same node, by the same change, so that their endorsements of
 //! it gather into one.
 
+use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
@@ -41,7 +42,7 @@ impl Standby {
                 batch.put(key, value)
             });
         let mut kv = KvState::default();
-        let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
+        let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
         Self { kv }
     }
 
@@ -54,6 +55,7 @@ impl Standby {
             .iter()
             .flat_map(|span| {
                 kv.range(Bound::Included(span.start()), Bound::Unbounded)
+                    .map(Sure::sure)
                     .take_while(|(key, _)| span.contains(key))
                     .map(|(key, value)| (key.to_vec(), value.to_vec()))
             })
@@ -75,7 +77,7 @@ impl Standby {
     /// registry, read as [`Standby::kept`].
     #[must_use]
     pub fn records(&self, shard: ShardId) -> bool {
-        self.kv.get(&shard_key(shard)).is_some()
+        self.kv.get(&shard_key(shard)).sure().is_some()
     }
 
     /// The change that hands `shard`, which decides in `epoch` and whose

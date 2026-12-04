@@ -472,6 +472,7 @@ impl<C: Config> Memberships<C> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::io;
     use std::sync::Arc;
     use std::time::Duration;
@@ -607,7 +608,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(
-                back.read_local(|state| state.kv().get(b"k").is_some()),
+                back.read_local(|state| state.kv().get(b"k").sure().is_some()),
                 "the timer synced the write"
             );
             drop(back);

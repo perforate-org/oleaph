@@ -3,7 +3,7 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Cut, Held, KvState, Noted, Outcome, Uncut, Version};
+use oleaph_storage::{Command, Cut, Held, KvState, Memory, Noted, Outcome, Sure, Uncut, Version};
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -103,7 +103,7 @@ impl ShardState {
         if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Applied::Misrouted(self.shard.clone());
         }
-        Applied::Data(self.kv.apply_noting(version, command, noted))
+        Applied::Data(self.kv.apply_noting(version, command, noted).sure())
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
@@ -121,7 +121,7 @@ impl ShardState {
         if self.kv.is_locked() {
             return Err(Unsplit::Locked);
         }
-        let right = self.kv.split_off(split.at());
+        let right = self.kv.split_off(split.at(), Memory::default()).sure();
         self.shard = halves.left().clone();
         let right = Self::new(halves.right().clone(), right);
         Ok((halves, right))
@@ -138,7 +138,7 @@ impl ShardState {
     /// When a key, a value or a lock is too long for its prefix.
     pub fn chunks(&self) -> io::Result<Vec<Vec<u8>>> {
         let mut chunks = vec![self.head()?];
-        for chunk in self.kv.chunks(Cut::DEFAULT) {
+        for chunk in self.kv.chunks(Cut::DEFAULT).map(Sure::sure) {
             let mut bytes = Vec::new();
             chunk.encode(&mut bytes)?;
             chunks.push(bytes);
@@ -186,7 +186,7 @@ impl ShardState {
         let shard = Shard::decode(&mut head)?;
         let kv = KvState::assemble(&mut head, chunks.map(Reader::new))?;
         head.finish()?;
-        if !kv.fits(shard.span()) {
+        if !kv.fits(shard.span()).sure() {
             return Err(DecodeError::Invalid);
         }
         Ok(Self::new(shard, kv))
@@ -225,6 +225,7 @@ impl Cursor {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::DecodeError;
+    use oleaph_storage::Sure as _;
     use oleaph_storage::{
         Command, Deadline, Decide, Decision, Draft, End, KvState, Noted, Outcome, Prepare, Primary,
         Span, TxnId, Version, WriteBatch,
@@ -412,7 +413,10 @@ mod tests {
         ));
         let _committed = state.apply(Version::new(2), decide);
         let (_halves, right) = state.split(&split).unwrap();
-        assert!(right.kv().get(b"zucchini").is_some(), "split once decided");
+        assert!(
+            right.kv().get(b"zucchini").sure().is_some(),
+            "split once decided"
+        );
         assert_eq!(
             Applied::from(Unsplit::Locked),
             Applied::Locked,
@@ -423,7 +427,7 @@ mod tests {
     #[test]
     fn a_state_with_a_key_outside_its_span_does_not_decode() {
         let mut kv = KvState::default();
-        let _outcome = kv.apply(Version::new(1), put("z"));
+        let _outcome = kv.apply(Version::new(1), put("z")).sure();
         let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
         let state = ShardState::new(
             Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),

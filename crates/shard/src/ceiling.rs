@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
-use oleaph_storage::{Footprint, KvState};
+use oleaph_storage::{Footprint, KvState, Sure as _};
 
 /// The largest [`Footprint`] a shard keeps before it splits in two.
 ///
@@ -54,8 +54,10 @@ impl Ceiling {
     /// no split can cut.
     #[must_use]
     pub fn split_point(self, kv: &KvState) -> Option<Vec<u8>> {
-        let above = kv.footprint() > Footprint::new(self.0.get());
-        above.then(|| kv.middle().map(Cow::into_owned)).flatten()
+        let above = kv.footprint().sure() > Footprint::new(self.0.get());
+        above
+            .then(|| kv.middle().sure().map(Cow::into_owned))
+            .flatten()
     }
 }
 
@@ -109,6 +111,7 @@ impl fmt::Display for Ceiling {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
     use oleaph_storage::{Command, KvState, Version, WriteBatch};
@@ -123,7 +126,7 @@ mod tests {
         let mut state = KvState::default();
         for (step, key) in (1..).zip(keys) {
             let batch = WriteBatch::new().put(*key, "value");
-            let _outcome = state.apply(Version::new(step), Command::Kv(batch));
+            let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
         }
         state
     }
@@ -131,7 +134,7 @@ mod tests {
     #[test]
     fn a_shard_splits_only_above_the_ceiling() {
         let four = state(&["a", "b", "c", "d"]);
-        let footprint = four.footprint().bytes();
+        let footprint = four.footprint().sure().bytes();
         assert_eq!(ceiling(footprint).split_point(&four), None, "at it");
         assert_eq!(
             ceiling(footprint - 1).split_point(&four),

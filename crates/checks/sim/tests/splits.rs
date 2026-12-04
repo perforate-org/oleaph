@@ -7,6 +7,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
@@ -77,14 +78,23 @@ fn both_halves_keep_their_keys_and_take_writes() {
         let held = agreed(&cluster, &acked);
         let shards: Vec<(u64, usize)> = held
             .shards()
-            .map(|state| (state.shard().id().get(), state.kv().iter().count()))
+            .map(|state| {
+                (
+                    state.shard().id().get(),
+                    state.kv().iter().map(Sure::sure).count(),
+                )
+            })
             .collect();
         // The rejected split used up the id 3.
         assert_eq!(shards, [(1, 10), (2, 20), (4, 10)], "keys by shard");
         for state in held.shards() {
             let span = state.shard().span();
             assert!(
-                state.kv().keys().all(|key| span.contains(&key)),
+                state
+                    .kv()
+                    .keys()
+                    .map(Sure::sure)
+                    .all(|key| span.contains(&key)),
                 "{} holds only its keys",
                 state.shard()
             );
@@ -248,7 +258,7 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
         cluster.settle().await.unwrap();
         let whole = agreed(&cluster, &acked);
         let total = whole.shard(ShardId::FIRST).expect("the first shard");
-        let footprint = total.kv().footprint().bytes();
+        let footprint = total.kv().footprint().sure().bytes();
         // A quarter of the keys and then some: three rounds of halving.
         let ceiling = Ceiling::new(
             NonZeroU64::new(footprint.div_ceil(4).saturating_add(64)).expect("positive"),
@@ -273,7 +283,7 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
         let held = agreed(&cluster, &acked);
         let sizes: Vec<u64> = held
             .shards()
-            .map(|state| state.kv().footprint().bytes())
+            .map(|state| state.kv().footprint().sure().bytes())
             .collect();
         assert_eq!(sizes.len(), 4, "halved twice: {sizes:?}");
         assert!(
