@@ -263,7 +263,10 @@ mod tests {
         let batch = WriteBatch::new().put("a", "1").put("z", "2");
         let _applied = left.apply(Version::new(1), Command::Kv(batch));
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_, right) = left.split(&split).unwrap();
+        let (_, right) = left
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         (left, right)
     }
 

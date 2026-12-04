@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt as _};
 use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState, Split, Uncut};
-use oleaph_storage::{KvState, Outcome, Version};
+use oleaph_storage::{KvState, Memory, Outcome, Sure as _, Version};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use parking_lot::Mutex;
@@ -179,7 +179,8 @@ impl Machine {
             EntryPayload::Normal(proposal) => match proposal.into_body() {
                 Body::Command(encoded) => self
                     .state
-                    .apply(Version::new(log_id.index), encoded.into_command()),
+                    .apply(Version::new(log_id.index), encoded.into_command())
+                    .sure(),
                 Body::Split(split, _) => self.split(log_id, &split)?,
             },
             EntryPayload::Blank => unchanged,
@@ -197,7 +198,7 @@ impl Machine {
     /// new shard's log starts after the entry, so its versions go on from
     /// this shard's.
     fn split(&mut self, log_id: LogId, split: &Split) -> Result<Applied> {
-        let (halves, right) = match self.state.split(split) {
+        let (halves, right) = match self.state.split(split, Memory::default()).sure() {
             Ok(split) => split,
             Err(unsplit) => return Ok(unsplit.into()),
         };

@@ -3,7 +3,10 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_storage::{Command, Cut, Held, KvState, Memory, Noted, Outcome, Sure, Uncut, Version};
+use oleaph_storage::{
+    Command, Cut, Held, KvStateOn, Medium, Memory, Noted, Outcome, Sure as _, Uncut, Version,
+};
+use std::convert::Infallible;
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -11,7 +14,7 @@ use crate::shard::{Halves, Shard, Split};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Applied {
-    /// A command applied, or aborted, as [`KvState::apply`] decided.
+    /// A command applied, or aborted, as [`oleaph_storage::KvState::apply`] decided.
     Data(Outcome),
     /// The shard split: it is now the left half, and the right half is a
     /// new shard.
@@ -46,7 +49,7 @@ impl From<Unsplit> for Applied {
     }
 }
 
-/// One shard's state: the [`Shard`] it is and the [`KvState`] of its
+/// One shard's state: the [`Shard`] it is and the [`KvStateOn`] of its
 /// keys.
 ///
 /// Like a key-value state, it changes only by applying entries in order,
@@ -54,23 +57,37 @@ impl From<Unsplit> for Applied {
 /// The span is checked as each entry applies, not as it is proposed, so a
 /// command that was routed before a split and applies after it is
 /// refused alike everywhere.
+///
+/// It keeps its keys on a [`Medium`]: [`ShardState`] in memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShardState {
+pub struct ShardStateOn<M> {
     shard: Shard,
-    kv: KvState,
+    kv: KvStateOn<M>,
 }
 
-impl Default for ShardState {
+/// One shard's state in memory.
+pub type ShardState = ShardStateOn<Memory>;
+
+impl<M: Medium + Default> Default for ShardStateOn<M> {
     fn default() -> Self {
-        Self::new(Shard::first(), KvState::default())
+        Self::new(Shard::first(), KvStateOn::default())
     }
 }
 
-impl ShardState {
+impl<M: Medium> ShardStateOn<M> {
     /// The shard `shard` holding `kv`.
     #[must_use]
-    pub const fn new(shard: Shard, kv: KvState) -> Self {
+    pub const fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
         Self { shard, kv }
+    }
+
+    /// The same state on another medium that takes this one's keys as
+    /// they are.
+    pub fn into_medium<N: From<M>>(self) -> ShardStateOn<N> {
+        ShardStateOn {
+            shard: self.shard,
+            kv: self.kv.into_medium(),
+        }
     }
 
     /// What the shard is.
@@ -81,64 +98,83 @@ impl ShardState {
 
     /// Its keys.
     #[must_use]
-    pub const fn kv(&self) -> &KvState {
+    pub const fn kv(&self) -> &KvStateOn<M> {
         &self.kv
     }
 
     /// Applies `command` at `version`, which must be above the state's
     /// version, if everything it touches is in the shard's span.
-    pub fn apply(&mut self, version: Version, command: Command) -> Applied {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply(&mut self, version: Version, command: Command) -> Result<Applied, M::Error> {
         self.apply_noting(version, command, |_| {})
     }
 
     /// Applies `command` as [`ShardState::apply`] does, telling `noted` of
     /// every key whose versions it changes, as
-    /// [`KvState::apply_noting`] does.
+    /// [`oleaph_storage::KvState::apply_noting`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
     pub fn apply_noting(
         &mut self,
         version: Version,
         command: Command,
         noted: impl FnMut(Noted<'_>),
-    ) -> Applied {
+    ) -> Result<Applied, M::Error> {
         if !command.fits(self.shard.namespace(), self.shard.span()) {
-            return Applied::Misrouted(self.shard.clone());
+            return Ok(Applied::Misrouted(self.shard.clone()));
         }
-        Applied::Data(self.kv.apply_noting(version, command, noted).sure())
+        Ok(Applied::Data(
+            self.kv.apply_noting(version, command, noted)?,
+        ))
     }
 
     /// Splits the shard as `split` asks: this state keeps the left half
-    /// and the right half comes back, at the same version.
+    /// and the right half comes back, at the same version, on `into`, which
+    /// keeps no keys.
+    ///
+    /// The inner error is when the split does not apply to this shard as it
+    /// is now, see [`Shard::split`], or a transaction across shards is
+    /// prepared here; nothing changes.
     ///
     /// # Errors
     ///
-    /// When the split does not apply to this shard as it is now, see
-    /// [`Shard::split`], or a transaction across shards is prepared here.
-    /// Nothing changes.
-    pub fn split(&mut self, split: &Split) -> Result<(Halves, Self), Unsplit> {
+    /// When the medium fails, as [`KvStateOn::split_off`] says.
+    pub fn split(
+        &mut self,
+        split: &Split,
+        into: M,
+    ) -> Result<Result<(Halves, Self), Unsplit>, M::Error> {
         let Some(halves) = self.shard.split(split) else {
-            return Err(Unsplit::Misfit(self.shard.clone()));
+            return Ok(Err(Unsplit::Misfit(self.shard.clone())));
         };
         if self.kv.is_locked() {
-            return Err(Unsplit::Locked);
+            return Ok(Err(Unsplit::Locked));
         }
-        let right = self.kv.split_off(split.at(), Memory::default()).sure();
+        let right = self.kv.split_off(split.at(), into)?;
         self.shard = halves.left().clone();
         let right = Self::new(halves.right().clone(), right);
-        Ok((halves, right))
+        Ok(Ok((halves, right)))
     }
 
     /// The state in chunks: first its head, `shard | kv head` as
-    /// [`Shard::encode`] and [`KvState::encode_head`] write them, then its
-    /// keys as [`KvState::chunks`] cuts them by [`Cut::DEFAULT`]. A key
+    /// [`Shard::encode`] and [`oleaph_storage::KvState::encode_head`] write them, then its
+    /// keys as [`oleaph_storage::KvState::chunks`] cuts them by [`Cut::DEFAULT`]. A key
     /// range that does not change keeps its chunk, so a replica that holds
     /// an older state fetches only the chunks it lacks.
     ///
     /// # Errors
     ///
-    /// When a key, a value or a lock is too long for its prefix.
+    /// When a key, a value or a lock is too long for its prefix, or the
+    /// medium fails.
     pub fn chunks(&self) -> io::Result<Vec<Vec<u8>>> {
         let mut chunks = vec![self.head()?];
-        for chunk in self.kv.chunks(Cut::DEFAULT).map(Sure::sure) {
+        for chunk in self.kv.chunks(Cut::DEFAULT) {
+            let chunk = chunk.map_err(io::Error::other)?;
             let mut bytes = Vec::new();
             chunk.encode(&mut bytes)?;
             chunks.push(bytes);
@@ -178,13 +214,16 @@ impl ShardState {
     /// # Errors
     ///
     /// [`DecodeError::Truncated`] when there is no head, as
-    /// [`KvState::assemble`], and [`DecodeError::Invalid`] when a key, or a
+    /// [`oleaph_storage::KvState::assemble`], and [`DecodeError::Invalid`] when a key, or a
     /// prepared transaction's part, lies outside the span.
-    pub fn assemble<'c>(chunks: impl IntoIterator<Item = &'c [u8]>) -> Result<Self, DecodeError> {
+    pub fn assemble<'c>(chunks: impl IntoIterator<Item = &'c [u8]>) -> Result<Self, DecodeError>
+    where
+        M: Medium<Error = Infallible> + Default,
+    {
         let mut chunks = chunks.into_iter();
         let mut head = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
         let shard = Shard::decode(&mut head)?;
-        let kv = KvState::assemble(&mut head, chunks.map(Reader::new))?;
+        let kv = KvStateOn::assemble(&mut head, chunks.map(Reader::new))?;
         head.finish()?;
         if !kv.fits(shard.span()).sure() {
             return Err(DecodeError::Invalid);
@@ -211,7 +250,10 @@ impl Cursor {
     /// [`Uncut::Moved`] when the shard split, or its state was replaced or
     /// held again, since: hold it again. [`Uncut::Io`] when a key or value
     /// is too long for its prefix.
-    pub fn next_chunk(&mut self, state: &mut ShardState) -> Result<Option<Vec<u8>>, Uncut> {
+    pub fn next_chunk<M: Medium>(
+        &mut self,
+        state: &mut ShardStateOn<M>,
+    ) -> Result<Option<Vec<u8>>, Uncut> {
         if state.shard != self.shard {
             return Err(Uncut::Moved);
         }
@@ -259,7 +301,7 @@ mod tests {
     fn a_held_state_cuts_as_it_was_while_entries_apply() {
         let mut state = ShardState::default();
         for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
-            let _applied = state.apply(Version::new(version), put(key));
+            let _applied = state.apply(Version::new(version), put(key)).sure();
         }
         let then = state.clone();
         let mut cursor = state.hold().unwrap();
@@ -270,7 +312,7 @@ mod tests {
             "the head as it was"
         );
         for (version, key) in (4..).zip(["apple", "date"]) {
-            let _applied = state.apply(Version::new(version), put(key));
+            let _applied = state.apply(Version::new(version), put(key)).sure();
         }
         assert_eq!(
             cut_held(&mut state, &mut cursor).unwrap(),
@@ -283,10 +325,10 @@ mod tests {
     #[test]
     fn a_state_held_again_moves_the_first_hold_on() {
         let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple"));
+        let _applied = state.apply(Version::new(1), put("apple")).sure();
         let mut first = state.hold().unwrap();
         assert!(first.next_chunk(&mut state).unwrap().is_some(), "its head");
-        let _later = state.apply(Version::new(2), put("banana"));
+        let _later = state.apply(Version::new(2), put("banana")).sure();
         let mut second = state.hold().unwrap();
         assert!(
             matches!(first.next_chunk(&mut state), Err(Uncut::Moved)),
@@ -302,7 +344,7 @@ mod tests {
     #[test]
     fn a_split_or_a_new_state_moves_a_held_state_on() {
         let mut state = ShardState::default();
-        let _applied = state.apply(Version::new(1), put("apple"));
+        let _applied = state.apply(Version::new(1), put("apple")).sure();
         let mut cursor = state.hold().unwrap();
         assert!(cursor.next_chunk(&mut state).unwrap().is_some(), "its head");
         let mut replaced = ShardState::default();
@@ -311,7 +353,10 @@ mod tests {
             "replaced"
         );
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state.split(&split).unwrap();
+        let (_halves, _right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         assert!(
             matches!(cursor.next_chunk(&mut state), Err(Uncut::Moved)),
             "split"
@@ -330,11 +375,16 @@ mod tests {
     fn applying_notes_the_keys_it_writes_and_no_others() {
         let mut state = ShardState::default();
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state.split(&split).unwrap();
+        let (_halves, _right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         let mut noted = Vec::new();
-        let applied = state.apply_noting(Version::new(1), put("apple"), |change| {
-            noted.push(change_key(change));
-        });
+        let applied = state
+            .apply_noting(Version::new(1), put("apple"), |change| {
+                noted.push(change_key(change));
+            })
+            .sure();
         assert_eq!(
             applied,
             Applied::Data(Outcome::Committed(Version::new(1))),
@@ -342,9 +392,11 @@ mod tests {
         );
         assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
         noted.clear();
-        let misrouted = state.apply_noting(Version::new(2), put("melon"), |change| {
-            noted.push(change_key(change));
-        });
+        let misrouted = state
+            .apply_noting(Version::new(2), put("melon"), |change| {
+                noted.push(change_key(change));
+            })
+            .sure();
         assert!(
             matches!(misrouted, Applied::Misrouted(_)),
             "outside the span"
@@ -356,7 +408,7 @@ mod tests {
     fn a_split_hands_the_right_half_over() {
         let mut state = ShardState::default();
         for (version, key) in (1..).zip(["apple", "melon", "zucchini"]) {
-            let applied = state.apply(Version::new(version), put(key));
+            let applied = state.apply(Version::new(version), put(key)).sure();
             assert_eq!(
                 applied,
                 Applied::Data(Outcome::Committed(Version::new(version))),
@@ -364,19 +416,24 @@ mod tests {
             );
         }
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (halves, right) = state.split(&split).unwrap();
+        let (halves, right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         assert_eq!(state.shard(), halves.left(), "left");
         assert_eq!(right.shard(), halves.right(), "right");
         assert_eq!(state.kv().iter().count(), 1, "left keys");
         assert_eq!(right.kv().iter().count(), 2, "right keys");
         assert_eq!(right.kv().version(), Version::new(3), "same version");
         assert_eq!(
-            state.split(&split),
+            state
+                .split(&split, oleaph_storage::Memory::default())
+                .sure(),
             Err(Unsplit::Misfit(halves.left().clone())),
             "a stale split"
         );
         assert_eq!(
-            state.apply(Version::new(4), put("melon")),
+            state.apply(Version::new(4), put("melon")).sure(),
             Applied::Misrouted(halves.left().clone()),
             "a key it gave away"
         );
@@ -397,14 +454,20 @@ mod tests {
             draft.into_part(NamespaceId::DEFAULT),
         );
         let prepare = Command::Prepare(prepare.unwrap());
-        let prepared = state.apply(Version::new(1), prepare);
+        let prepared = state.apply(Version::new(1), prepare).sure();
         assert_eq!(
             prepared,
             Applied::Data(Outcome::Prepared(Version::new(1))),
             "prepared"
         );
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        assert_eq!(state.split(&split), Err(Unsplit::Locked), "locked");
+        assert_eq!(
+            state
+                .split(&split, oleaph_storage::Memory::default())
+                .sure(),
+            Err(Unsplit::Locked),
+            "locked"
+        );
         assert_eq!(state.shard(), &Shard::first(), "unchanged");
         let decide = Command::Decide(Decide::new(
             TxnId::new(1),
@@ -412,8 +475,11 @@ mod tests {
             Deadline::new(0),
             Decision::Commit,
         ));
-        let _committed = state.apply(Version::new(2), decide);
-        let (_halves, right) = state.split(&split).unwrap();
+        let _committed = state.apply(Version::new(2), decide).sure();
+        let (_halves, right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         assert!(
             right.kv().get(b"zucchini").sure().is_some(),
             "split once decided"
@@ -441,9 +507,12 @@ mod tests {
     fn a_state_put_back_together_from_its_chunks_is_the_same() {
         let mut state = ShardState::default();
         let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-        let (_halves, _right) = state.split(&split).unwrap();
+        let (_halves, _right) = state
+            .split(&split, oleaph_storage::Memory::default())
+            .sure()
+            .unwrap();
         for (version, key) in (1..).zip(["apple", "banana", "cherry"]) {
-            let _applied = state.apply(Version::new(version), put(key));
+            let _applied = state.apply(Version::new(version), put(key)).sure();
         }
         assert_eq!(reassembled(&state), Ok(state), "the same");
     }

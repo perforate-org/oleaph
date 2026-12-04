@@ -530,7 +530,11 @@ mod tests {
     /// The seed a split of the first shard at `m` sows for shard 2.
     fn seed() -> SnapshotBytes {
         let (_, right) = ShardState::default()
-            .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
+            .split(
+                &Split::new("m", ShardId::new(2), Epoch::ZERO),
+                oleaph_storage::Memory::default(),
+            )
+            .sure()
             .unwrap();
         let seeded = LogId::new(
             LeaderId {

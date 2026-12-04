@@ -25,14 +25,14 @@
 //!
 //! ```
 //! use oleaph_shard::{Applied, Epoch, ShardId, ShardState, Split};
-//! use oleaph_storage::{Command, Sure as _, Version, WriteBatch};
+//! use oleaph_storage::{Command, Memory, Sure as _, Version, WriteBatch};
 //!
 //! let mut state = ShardState::default();
-//! let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("zebra", "z")));
+//! let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("zebra", "z"))).sure();
 //! let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
-//! let (halves, right) = state.split(&split).expect("the shard is at epoch 0");
+//! let (halves, right) = state.split(&split, Memory::default()).sure().expect("the shard is at epoch 0");
 //! assert_eq!(right.kv().get(b"zebra").sure().as_deref(), Some(b"z".as_slice()));
-//! let late = state.apply(Version::new(2), Command::Kv(WriteBatch::new().put("zebra", "y")));
+//! let late = state.apply(Version::new(2), Command::Kv(WriteBatch::new().put("zebra", "y"))).sure();
 //! assert_eq!(late, Applied::Misrouted(halves.left().clone()));
 //! ```
 
@@ -47,4 +47,4 @@ pub use id::{Epoch, NamespaceId, ShardId};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Shard, Split};
-pub use state::{Applied, Cursor, ShardState, Unsplit};
+pub use state::{Applied, Cursor, ShardState, ShardStateOn, Unsplit};

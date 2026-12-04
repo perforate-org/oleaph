@@ -9,7 +9,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{Principal, Trust};
 
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split, Unsplit};
-use oleaph_storage::{Command, Decision, KvState, NamespaceId, Noted, PartDigest, TxnId, Version};
+use oleaph_storage::{
+    Command, Decision, KvState, Memory, NamespaceId, Noted, PartDigest, TxnId, Version,
+};
 
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
@@ -830,7 +832,8 @@ impl Ledger {
                 Noted::Key(key) => drop(keys.insert(key.to_vec())),
                 Noted::Txn(txn) => drop(txns.insert(txn)),
                 _ => {}
-            });
+            })
+            .sure();
         for key in &keys {
             self.tree.key(self.state.kv(), key);
         }
@@ -939,7 +942,7 @@ fn part(
     tree: &mut StateTree,
     split: &Split,
 ) -> Result<Option<ShardState>, Unlisted> {
-    match state.split(split) {
+    match state.split(split, Memory::default()).sure() {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions().map(Sure::sure) {
                 tree.key(state.kv(), &key);

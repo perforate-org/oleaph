@@ -62,9 +62,9 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Outcome};
 pub use span::{End, NamespaceId, Span};
 pub use state::{
-    Chunk, Chunks, Cut, Entry, Export, Footprint, Held, KvState, KvStateOn, Medium, Memory,
-    MemoryRange, Noted, Paged, PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record,
-    Stage, Standing, Sure, Swept, Uncut, Versions, View,
+    AnyMedium, AnyRange, Chunk, Chunks, Cut, Entry, Export, Footprint, Held, KvState, KvStateOn,
+    Medium, Memory, MemoryRange, Noted, Paged, PagedError, PagedRange, PagedState, Parcel,
+    ParcelDigest, Record, Stage, Standing, Sure, Swept, Uncut, Versions, View,
 };
 pub use two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,

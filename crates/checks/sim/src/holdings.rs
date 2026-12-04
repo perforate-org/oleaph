@@ -64,6 +64,7 @@ impl Holdings {
 #[cfg(test)]
 mod tests {
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
+    use oleaph_storage::Sure as _;
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::Holdings;
@@ -74,7 +75,11 @@ mod tests {
         let write = WriteBatch::new().put("apple", "1").put("melon", "2");
         let _applied = left.apply(Version::new(1), Command::Kv(write));
         let (_, right) = left
-            .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
+            .split(
+                &Split::new("m", ShardId::new(2), Epoch::ZERO),
+                oleaph_storage::Memory::default(),
+            )
+            .sure()
             .unwrap();
         let holdings = Holdings::new([left, right]);
         assert_eq!(

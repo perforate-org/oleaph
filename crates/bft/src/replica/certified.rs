@@ -709,6 +709,7 @@ impl Vouched<'_> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
     use oleaph_codec::Reader;
@@ -1036,7 +1037,11 @@ mod tests {
     fn a_proof_names_the_shard_a_span_strays_from() {
         let mut state = ShardState::new(shard(), KvState::new(Retention::new(NonZeroU64::MIN)));
         let (halves, _right) = state
-            .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
+            .split(
+                &Split::new("m", ShardId::new(2), Epoch::ZERO),
+                oleaph_storage::Memory::default(),
+            )
+            .sure()
             .unwrap();
         let ledger = Ledger::new(state);
         let proof = ledger.prove_keys(&one(b"x"));
