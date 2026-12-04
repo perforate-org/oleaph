@@ -246,12 +246,13 @@ mod tests {
     }
 
     /// The chunks of the state `cursor` holds, cut one at a time.
+    /// Stops after the head and a chunk a key, so a cutter that never ends
+    /// does not fill memory.
     fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>, Uncut> {
-        let mut chunks = Vec::new();
-        while let Some(chunk) = cursor.next_chunk(state)? {
-            chunks.push(chunk);
-        }
-        Ok(chunks)
+        let most = state.kv().keys().count().saturating_add(2);
+        std::iter::from_fn(|| cursor.next_chunk(state).transpose())
+            .take(most)
+            .collect()
     }
 
     #[test]

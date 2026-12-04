@@ -160,6 +160,9 @@ type Kept<'a> = (Cow<'a, [u8]>, Versions);
 pub struct Chunks<'a, M: Medium> {
     medium: &'a M,
     keys: M::Range<'a>,
+    /// How many keys are left at most: each chunk takes one or more, so
+    /// the chunks end even if the medium never did.
+    left: u64,
     at: Version,
     newest: Version,
     cut: Cut,
@@ -183,6 +186,7 @@ impl<'a, M: Medium> Chunks<'a, M> {
         Self {
             medium,
             keys: medium.range(after, Bound::Unbounded, newest),
+            left: medium.count(),
             at,
             newest,
             cut,
@@ -204,6 +208,9 @@ impl<'a, M: Medium> Chunks<'a, M> {
 
     /// The next chunk, or `None` past the last.
     fn cut_next(&mut self) -> Result<Option<Chunk<'a, M>>, M::Error> {
+        if self.left == 0 {
+            return Ok(None);
+        }
         let Some((first, history)) = self.next_record()? else {
             return Ok(None);
         };
@@ -220,6 +227,7 @@ impl<'a, M: Medium> Chunks<'a, M> {
             count = count.saturating_add(1);
             last = key;
         }
+        self.left = self.left.saturating_sub(count);
         Ok(Some(Chunk {
             medium: self.medium,
             first,
@@ -524,10 +532,11 @@ mod tests {
         let keys: BTreeSet<Vec<u8>> = (0_u8..4).map(|key| vec![key]).collect();
         let mut state = state(&keys, &[]);
         let mut held = state.hold();
-        let mut chunks = Vec::new();
-        while let Some(chunk) = held.next_chunk(&mut state, cut(1, u64::MAX)).unwrap() {
-            chunks.push(chunk);
-        }
+        // One more than a chunk a key, so a cutter that never ends stops.
+        let chunks: Vec<_> =
+            std::iter::from_fn(|| held.next_chunk(&mut state, cut(1, u64::MAX)).unwrap())
+                .take(5)
+                .collect();
         assert_eq!(chunks.len(), 4, "a chunk a key");
         assert_eq!(state.held, None, "let go once cut");
         assert!(
@@ -638,10 +647,10 @@ mod tests {
             }
             let mut head = Vec::new();
             then.encode_head(&mut head).unwrap();
-            let mut cut_held = Vec::new();
-            while let Some(chunk) = held.next_chunk(&mut state, by).unwrap() {
-                cut_held.push(chunk);
-            }
+            // At most a chunk a key, so a cutter that never ends stops.
+            let cut_held: Vec<_> = std::iter::from_fn(|| held.next_chunk(&mut state, by).unwrap())
+                .take(then.keys().count().saturating_add(1))
+                .collect();
             let back = assembled(&head, &cut_held).unwrap();
             let horizon = then.horizon();
             prop_assert_eq!(reads(&back, horizon, at), reads(&then, horizon, at), "reads");

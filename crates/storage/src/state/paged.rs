@@ -37,6 +37,15 @@ impl Paged {
         self.tree
     }
 
+    /// How many batches of [`SWEEP_BATCH`] keys a walk over every key
+    /// takes at most, the last one finding none left: what bounds the walk
+    /// even if the tree's count of its keys were wrong.
+    fn batches(&self) -> u64 {
+        self.count()
+            .div_ceil(u64::try_from(SWEEP_BATCH).unwrap_or(u64::MAX))
+            .saturating_add(1)
+    }
+
     /// Keeps `versions` as the versions of `key`.
     fn put(&mut self, key: &[u8], versions: &Versions) -> Result<(), PagedError> {
         let mut bytes = Vec::new();
@@ -154,13 +163,14 @@ impl Medium for Paged {
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
         let mut after = None;
-        loop {
+        for _ in 0..self.batches() {
             let bound = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
             match self.sweep_batch(bound, newest, &mut sweep)? {
                 Some(last) => after = Some(last),
                 None => return Ok(()),
             }
         }
+        Ok(())
     }
 
     fn split_off(
@@ -169,7 +179,7 @@ impl Medium for Paged {
         mut into: Self,
         newest: Version,
     ) -> Result<Self, PagedError> {
-        loop {
+        for _ in 0..self.batches() {
             let moved: Vec<(Vec<u8>, Versions)> = self
                 .range(Bound::Included(at), Bound::Unbounded, newest)
                 .take(SWEEP_BATCH)
@@ -185,6 +195,7 @@ impl Medium for Paged {
                 let _removed = self.tree.remove(&key)?;
             }
         }
+        Ok(into)
     }
 }
 

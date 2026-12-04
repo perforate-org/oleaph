@@ -820,3 +820,23 @@ fn a_state_on_pages_sweeps_and_splits_many_keys() {
     assert_eq!(everything(&right), everything(&right_memory), "right");
     assert_eq!(right.len().unwrap(), 1_501, "the keys from 1000 on, and z");
 }
+
+/// A state fits a span only when every key it keeps is in it.
+#[test]
+fn a_state_fits_a_span_only_with_every_key_in_it() {
+    use crate::span::{End, Span};
+    let mut state = KvState::default();
+    let _put = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("b", "1")),
+        )
+        .sure();
+    let fits = |start: &str| {
+        state
+            .fits(&Span::new(start, End::Unbounded).unwrap())
+            .sure()
+    };
+    assert!(fits("a"), "b is after a");
+    assert!(!fits("c"), "b is before c");
+}
