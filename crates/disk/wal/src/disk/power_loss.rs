@@ -513,6 +513,9 @@ mod tests {
         outside.write_all(b"synced").unwrap();
         outside.sync_data().unwrap();
         outside.write_all(b", then not").unwrap();
+        let other = dir.join("other");
+        disk::create_dir_all(&other).unwrap();
+        drop(Appender::create_new(&other.join("unlisted")).unwrap());
         disk::remove_dir_all(&aside).unwrap();
         disk::sync_dir(&dir).unwrap();
         // Written again another way where the removed directory was, it
@@ -528,6 +531,10 @@ mod tests {
             fs::read(dir.join("outside")).unwrap(),
             b"synced",
             "what is not in the removed directory is still recorded"
+        );
+        assert!(
+            !other.join("unlisted").exists(),
+            "and its changes still undone"
         );
         assert_eq!(
             fs::read(place.join("file")).unwrap(),
