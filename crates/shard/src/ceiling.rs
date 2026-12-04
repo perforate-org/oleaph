@@ -5,7 +5,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::str::FromStr;
 
-use oleaph_storage::{Footprint, KvState, Sure as _};
+use oleaph_storage::{Footprint, KvStateOn, Medium};
 
 /// The largest [`Footprint`] a shard keeps before it splits in two.
 ///
@@ -49,15 +49,19 @@ impl Ceiling {
     }
 
     /// Where a shard whose state is `kv` should split: its
-    /// [middle](KvState::middle) when its footprint is above the ceiling,
+    /// [middle](KvStateOn::middle) when its footprint is above the ceiling,
     /// otherwise `None`. Also `None` when the shard is a single key, which
     /// no split can cut.
-    #[must_use]
-    pub fn split_point(self, kv: &KvState) -> Option<Vec<u8>> {
-        let above = kv.footprint().sure() > Footprint::new(self.0.get());
-        above
-            .then(|| kv.middle().sure().map(Cow::into_owned))
-            .flatten()
+    ///
+    /// # Errors
+    ///
+    /// When the medium of `kv` fails.
+    pub fn split_point<M: Medium>(self, kv: &KvStateOn<M>) -> Result<Option<Vec<u8>>, M::Error> {
+        if kv.footprint()? > Footprint::new(self.0.get()) {
+            Ok(kv.middle()?.map(Cow::into_owned))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -135,14 +139,14 @@ mod tests {
     fn a_shard_splits_only_above_the_ceiling() {
         let four = state(&["a", "b", "c", "d"]);
         let footprint = four.footprint().sure().bytes();
-        assert_eq!(ceiling(footprint).split_point(&four), None, "at it");
+        assert_eq!(ceiling(footprint).split_point(&four).sure(), None, "at it");
         assert_eq!(
-            ceiling(footprint - 1).split_point(&four),
+            ceiling(footprint - 1).split_point(&four).sure(),
             Some(b"c".to_vec()),
             "just above it"
         );
         let one = state(&["a"]);
-        assert_eq!(ceiling(1).split_point(&one), None, "one key");
+        assert_eq!(ceiling(1).split_point(&one).sure(), None, "one key");
         assert_eq!(Ceiling::default(), Ceiling::DEFAULT, "default");
         assert_eq!(Ceiling::DEFAULT.bytes().get(), 128 << 20, "128 MiB");
         assert_eq!(ceiling(12).to_string(), "12 B", "display");

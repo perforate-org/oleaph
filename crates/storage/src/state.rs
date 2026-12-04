@@ -149,6 +149,29 @@ impl<M: Medium> KvStateOn<M> {
         }
     }
 
+    /// A copy of the state in memory, wherever this one keeps its keys.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to read a key.
+    pub fn to_memory(&self) -> Result<KvState, M::Error> {
+        let mut keys = Memory::default();
+        for record in self.all_versions() {
+            let (key, versions) = record?;
+            keys.write(key.into_owned(), self.version, |kept| {
+                *kept = versions.into_owned();
+            })
+            .sure();
+        }
+        Ok(KvStateOn {
+            keys,
+            version: self.version,
+            retention: self.retention,
+            locks: self.locks.clone(),
+            held: None,
+        })
+    }
+
     /// Applies `command` at `version`, which must be above
     /// [`KvState::version`]. A write batch commits unless a prepared
     /// transaction holds a key it writes; a transaction commits unless,

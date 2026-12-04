@@ -1,13 +1,14 @@
 //! The records of the meta shard, and the registry they make.
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
-use oleaph_storage::KvState;
+use oleaph_storage::{KvStateOn, Medium};
+
+use crate::error::Unread;
 
 use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::mix::{MIXES, MIXES_END, Mix};
@@ -174,21 +175,17 @@ impl Registry {
     /// key, or a namespace's key names no namespace, or the default, or
     /// two namespaces share an id, or a leave to mix names a namespace
     /// there is not.
-    pub fn read(kv: &KvState) -> Result<Self, DecodeError> {
+    pub fn read<M: Medium>(kv: &KvStateOn<M>) -> Result<Self, Unread<M::Error>> {
         let mut namespaces = Namespaces::founding();
-        for (key, value) in kv
-            .range(Bound::Included(NAMESPACES), Bound::Excluded(NAMESPACES_END))
-            .map(Sure::sure)
-        {
+        for entry in kv.range(Bound::Included(NAMESPACES), Bound::Excluded(NAMESPACES_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
             let name = key.strip_prefix(NAMESPACES).ok_or(DecodeError::Invalid)?;
             let name = NamespaceName::from_bytes(name)?;
             namespaces.add(name, Namespace::decode(&value)?)?;
         }
         let mut mixes = BTreeSet::new();
-        for (key, _) in kv
-            .range(Bound::Included(MIXES), Bound::Excluded(MIXES_END))
-            .map(Sure::sure)
-        {
+        for entry in kv.range(Bound::Included(MIXES), Bound::Excluded(MIXES_END)) {
+            let (key, _) = entry.map_err(Unread::Medium)?;
             let _new: bool = mixes.insert(namespaces.mix(Mix::from_key(&key)?)?);
         }
         let mut durabilities = BTreeMap::new();
@@ -196,18 +193,20 @@ impl Registry {
             Bound::Included(DURABILITIES),
             Bound::Excluded(DURABILITIES_END),
         );
-        for (key, value) in kv.range(kept.0, kept.1).map(Sure::sure) {
+        for entry in kv.range(kept.0, kept.1) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
             let durability = Durability::from_record(&value)?;
             let (id, durability) = namespaces.keeps(Durability::namespace(&key)?, durability)?;
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
-        for (key, value) in kv.range(start, end).map(Sure::sure) {
+        for entry in kv.range(start, end) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
             let placement = Placement::decode(&value)?;
             let id = placement.id();
             if key != shard_key(id) {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Invalid.into());
             }
             drop(placements.insert(id, placement));
         }
@@ -219,7 +218,7 @@ impl Registry {
             mixes,
             durabilities,
             placements,
-            next: next_id(kv.get(NEXT).sure().as_deref())?,
+            next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
         })
     }
 
@@ -402,6 +401,7 @@ mod tests {
 
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
     use crate::durability::{Durability, Period};
+    use crate::error::Unread;
     use crate::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
@@ -528,7 +528,7 @@ mod tests {
         record(&mut state, 3, stranger.key(), Vec::new());
         assert_eq!(
             Registry::read(&state),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "a namespace there is not"
         );
         let mut twice = wire(&[("ledger", 3)]);
@@ -601,7 +601,7 @@ mod tests {
         record(&mut ledger, 2, kept, interval.record().unwrap());
         assert_eq!(
             Registry::read(&ledger),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "a bft namespace syncs each write"
         );
 
@@ -658,7 +658,7 @@ mod tests {
         record(&mut misnamed, 1, b"namespace/Bad".to_vec(), namespace(1));
         assert_eq!(
             Registry::read(&misnamed),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "misnamed"
         );
         let mut twice = KvState::default();
@@ -666,14 +666,14 @@ mod tests {
         record(&mut twice, 2, namespace_key(&ledger), namespace(1));
         assert_eq!(
             Registry::read(&twice),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "an id twice"
         );
         let mut default_id = KvState::default();
         record(&mut default_id, 1, namespace_key(&ledger), namespace(0));
         assert_eq!(
             Registry::read(&default_id),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "the default's id"
         );
         let mut default_name = KvState::default();
@@ -681,7 +681,7 @@ mod tests {
         record(&mut default_name, 1, namespace_key(&default), namespace(3));
         assert_eq!(
             Registry::read(&default_name),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "the default's name"
         );
         let decode =
@@ -725,21 +725,21 @@ mod tests {
         record(&mut misfiled, 1, shard_key(ShardId::new(7)), first);
         assert_eq!(
             Registry::read(&misfiled),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "misfiled"
         );
         let mut damaged = KvState::default();
         record(&mut damaged, 1, shard_key(ShardId::FIRST), vec![1]);
         assert_eq!(
             Registry::read(&damaged),
-            Err(DecodeError::Truncated),
+            Err(Unread::Record(DecodeError::Truncated)),
             "damaged"
         );
         let mut short = KvState::default();
         record(&mut short, 1, NEXT.to_vec(), vec![1, 2]);
         assert_eq!(
             Registry::read(&short),
-            Err(DecodeError::Invalid),
+            Err(Unread::Record(DecodeError::Invalid)),
             "a short next"
         );
     }

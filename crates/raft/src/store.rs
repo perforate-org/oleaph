@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::Exposition;
-use oleaph_shard::{Halves, Shard, ShardId, ShardState};
+use oleaph_shard::{Halves, Shard, ShardId, ShardState, ShardStateOn};
 use oleaph_storage::KvState;
 use openraft::async_runtime::Mutex as _;
 use openraft::{AsyncRuntime, RaftTypeConfig};
@@ -216,20 +216,27 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     }
 
     /// A backup of every shard the node holds a state of, each as its
-    /// replica last applied it, which may lag the shard's leader.
-    #[must_use]
-    pub fn back_up(&self) -> Backup {
-        Backup::new(
-            self.replicas()
-                .into_iter()
-                .filter(|replica| replica.is_initialized())
-                .map(|replica| {
-                    // Applied after the state was read, so at least as far.
-                    let state = replica.read_local(Clone::clone);
-                    let applied = replica.status().applied().map_or(0, |log_id| log_id.index);
-                    (state, applied)
-                }),
-        )
+    /// replica last applied it, which may lag the shard's leader. Each
+    /// state is copied into memory, wherever its replica keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Medium`] when a replica's state cannot be read.
+    pub fn back_up(&self) -> Result<Backup> {
+        let shards = self
+            .replicas()
+            .into_iter()
+            .filter(|replica| replica.is_initialized())
+            .map(|replica| {
+                let state = replica
+                    .read_local(ShardStateOn::to_memory)
+                    .map_err(Error::Medium)?;
+                // Applied after the state was read, so at least as far.
+                let applied = replica.status().applied().map_or(0, |log_id| log_id.index);
+                Ok((state, applied))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Backup::new(shards))
     }
 
     /// What every replica the node holds a state of is doing, as a page in
@@ -612,7 +619,7 @@ mod tests {
                 .await
                 .unwrap();
             assert!(
-                back.read_local(|state| state.kv().get(b"k").sure().is_some()),
+                back.read_local(|state| state.kv().get(b"k").unwrap().is_some()),
                 "the timer synced the write"
             );
             drop(back);

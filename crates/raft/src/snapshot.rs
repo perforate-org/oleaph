@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::ShardState;
+use oleaph_shard::{ShardState, ShardStateOn};
+use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
 use crate::codec::{meta, put_meta, put_state, state, state_chunks};
@@ -61,7 +62,10 @@ impl SnapshotBytes {
     }
 
     /// Encodes `state` with `meta`.
-    pub(crate) fn encode(meta: &SnapshotMeta, state: &ShardState) -> io::Result<Self> {
+    pub(crate) fn encode<M: Medium>(
+        meta: &SnapshotMeta,
+        state: &ShardStateOn<M>,
+    ) -> io::Result<Self> {
         Self::of_chunks(meta, &state.chunks()?)
     }
 

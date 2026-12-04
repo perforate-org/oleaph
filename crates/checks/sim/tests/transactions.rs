@@ -230,7 +230,7 @@ fn run(client: Client, seed: u64) -> Tally {
             .settle()
             .await
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         let kept = states
             .values()
             .flat_map(Holdings::shards)

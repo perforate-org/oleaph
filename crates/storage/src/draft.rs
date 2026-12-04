@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use crate::batch::WriteBatch;
 use crate::span::NamespaceId;
-use crate::state::{KvState, Sure};
+use crate::state::{KvStateOn, Medium};
 use crate::two_phase::Part;
 use crate::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::version::Unreadable;
@@ -29,9 +29,9 @@ pub type KeyValue = (Vec<u8>, Vec<u8>);
 /// let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("n", "1"))).sure();
 ///
 /// let mut draft = Draft::new(state.version());
-/// assert_eq!(draft.get(&state, b"n")?, Some(b"1".to_vec()));
+/// assert_eq!(draft.get(&state, b"n").sure()?, Some(b"1".to_vec()));
 /// draft.put("n", "2");
-/// assert_eq!(draft.get(&state, b"n")?, Some(b"2".to_vec()), "its own write");
+/// assert_eq!(draft.get(&state, b"n").sure()?, Some(b"2".to_vec()), "its own write");
 /// let Finished::Writes(transaction) = draft.finish() else {
 ///     panic!("it writes");
 /// };
@@ -67,18 +67,23 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// When `state` cannot read the read version.
-    pub fn get(&mut self, state: &KvState, key: &[u8]) -> Result<Option<Vec<u8>>, Unreadable> {
+    /// When the medium of `state` fails; inside, when `state` cannot read
+    /// the read version.
+    pub fn get<M: Medium>(
+        &mut self,
+        state: &KvStateOn<M>,
+        key: &[u8],
+    ) -> Result<Result<Option<Vec<u8>>, Unreadable>, M::Error> {
         if let Some(written) = self.written(key) {
-            return Ok(written.map(<[u8]>::to_vec));
+            return Ok(Ok(written.map(<[u8]>::to_vec)));
         }
-        let value = state
-            .view(self.read_at)?
-            .get(key)
-            .sure()
-            .map(Cow::into_owned);
+        let view = match state.view(self.read_at) {
+            Ok(view) => view,
+            Err(unreadable) => return Ok(Err(unreadable)),
+        };
+        let value = view.get(key)?.map(Cow::into_owned);
         self.note_read(key);
-        Ok(value)
+        Ok(Ok(value))
     }
 
     /// The transaction's own write of `key`, if it made one: `Some(None)`
@@ -107,20 +112,23 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// When `state` cannot read the read version.
-    pub fn range(
+    /// When the medium of `state` fails; inside, when `state` cannot read
+    /// the read version.
+    pub fn range<M: Medium>(
         &mut self,
-        state: &KvState,
+        state: &KvStateOn<M>,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> Result<Vec<KeyValue>, Unreadable> {
+    ) -> Result<Result<Vec<KeyValue>, Unreadable>, M::Error> {
         let range = KeyRange::new(start, end);
-        let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = state
-            .view(self.read_at)?
+        let view = match state.view(self.read_at) {
+            Ok(view) => view,
+            Err(unreadable) => return Ok(Err(unreadable)),
+        };
+        let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = view
             .range(start, end)
-            .map(Sure::sure)
-            .map(|(key, value)| (key.to_vec(), value.to_vec()))
-            .collect();
+            .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
+            .collect::<Result<_, _>>()?;
         for (key, written) in self.writes.iter().filter(|(key, _)| range.contains(key)) {
             match written {
                 Some(value) => drop(entries.insert(key.clone(), value.clone())),
@@ -128,7 +136,7 @@ impl Draft {
             }
         }
         self.reads.add_range(range);
-        Ok(entries.into_iter().collect())
+        Ok(Ok(entries.into_iter().collect()))
     }
 
     /// Sets `key` to `value` when the transaction commits.
@@ -231,9 +239,16 @@ mod tests {
         draft.put("b", "9");
         draft.delete("c");
         draft.put("d", "4");
-        assert_eq!(draft.get(&state, b"a"), Ok(Some(b"1".to_vec())), "state");
-        assert_eq!(draft.get(&state, b"c"), Ok(None), "own delete");
-        let entries = draft.range(&state, Excluded(b"a"), Unbounded).unwrap();
+        assert_eq!(
+            draft.get(&state, b"a").sure(),
+            Ok(Some(b"1".to_vec())),
+            "state"
+        );
+        assert_eq!(draft.get(&state, b"c").sure(), Ok(None), "own delete");
+        let entries = draft
+            .range(&state, Excluded(b"a"), Unbounded)
+            .sure()
+            .unwrap();
         assert_eq!(
             entries,
             [
@@ -242,7 +257,10 @@ mod tests {
             ],
             "overlay"
         );
-        let outside = draft.range(&state, Unbounded, Excluded(b"b")).unwrap();
+        let outside = draft
+            .range(&state, Unbounded, Excluded(b"b"))
+            .sure()
+            .unwrap();
         assert_eq!(outside, [(b"a".to_vec(), b"1".to_vec())], "writes outside");
         let Finished::Writes(transaction) = draft.finish() else {
             panic!("it writes");
@@ -312,7 +330,11 @@ mod tests {
         let mut state = state();
         let mut draft = Draft::new(state.version());
         assert_eq!(draft.read_at(), Version::new(1), "read version");
-        assert_eq!(draft.get(&state, b"a"), Ok(Some(b"1".to_vec())), "read");
+        assert_eq!(
+            draft.get(&state, b"a").sure(),
+            Ok(Some(b"1".to_vec())),
+            "read"
+        );
         let Finished::Reads(read) = draft.finish() else {
             panic!("it only read");
         };
@@ -349,7 +371,10 @@ mod tests {
     fn reads_fail_where_the_state_cannot_look() {
         let state = state();
         let mut draft = Draft::new(Version::new(5));
-        assert!(draft.get(&state, b"a").is_err(), "ahead");
-        assert!(draft.range(&state, Unbounded, Unbounded).is_err(), "ahead");
+        assert!(draft.get(&state, b"a").sure().is_err(), "ahead");
+        assert!(
+            draft.range(&state, Unbounded, Unbounded).sure().is_err(),
+            "ahead"
+        );
     }
 }

@@ -86,7 +86,7 @@ pub async fn grow(store: &Store, ask: &Quic, ceiling: Ceiling) -> Result<Vec<Hal
     let mut made = Vec::new();
     for replica in shards {
         // A replica that does not lead refuses the read: its leader checks.
-        let Ok(Some(at)) = replica.read(|kv| ceiling.split_point(kv)).await else {
+        let Ok(Ok(Some(at))) = replica.read(|kv| ceiling.split_point(kv)).await else {
             continue;
         };
         made.push(split(store, ask, replica.shard_id(), &at).await?);

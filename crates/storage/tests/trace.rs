@@ -629,7 +629,7 @@ impl Replay {
         let s = self.instance.shard_of[k.as_str()];
         let state = &self.shards[s].state;
         let draft = self.drafts.get_mut(&(t.clone(), s.to_owned())).unwrap();
-        let value = draft.get(state, k.as_bytes()).unwrap();
+        let value = draft.get(state, k.as_bytes()).sure().unwrap();
         let shown = value.map_or_else(
             || INITIAL.to_owned(),
             |value| String::from_utf8(value).unwrap(),

@@ -215,9 +215,10 @@ pub enum Unkept {
     /// The node holds no replica of the meta shard to read them from.
     #[error("this node holds no replica of the meta shard")]
     NoMeta,
-    /// A record does not decode.
-    #[error("the meta shard's records do not decode: {0}")]
-    Record(#[from] oleaph_codec::DecodeError),
+    /// The meta shard's records do not read: they do not decode, or its
+    /// disk failed.
+    #[error("the meta shard's records do not read: {0}")]
+    Unread(#[from] oleaph_meta::Unread<oleaph_storage::PagedError>),
     /// A replica's log failed.
     #[error(transparent)]
     Log(#[from] oleaph_raft::Error),

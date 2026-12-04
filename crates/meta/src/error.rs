@@ -40,6 +40,31 @@ pub enum MetaError {
     /// The leader answered another call than the one asked.
     #[error("the meta shard's leader answered another call")]
     Mismatch,
+    /// The meta shard's replica could not read its keys: its disk failed.
+    #[error("the meta shard's keys could not be read: {0}")]
+    Medium(Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Why records could not be read from a meta shard's state kept on a
+/// medium that fails with `E`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unread<E> {
+    /// The medium failed.
+    #[error("the keys could not be read: {0}")]
+    Medium(#[source] E),
+    /// A record does not decode.
+    #[error("a meta record does not decode: {0}")]
+    Record(#[from] DecodeError),
+}
+
+impl<E: std::error::Error + Send + Sync + 'static> From<Unread<E>> for MetaError {
+    fn from(unread: Unread<E>) -> Self {
+        match unread {
+            Unread::Medium(error) => Self::Medium(Box::new(error)),
+            Unread::Record(error) => Self::Record(error),
+        }
+    }
 }
 
 /// The result of a meta operation.

@@ -3,7 +3,6 @@
 mod amnesia;
 pub(crate) mod log_store;
 
-use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::ops::Bound;
@@ -12,8 +11,11 @@ use std::time::{Duration, Instant};
 
 use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 use oleaph_metrics::{Exposition, Histogram, Histograms, Label, Values};
-use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Version, WriteBatch};
+use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardStateOn, Split};
+use oleaph_storage::{
+    AnyMedium, Command, Draft, Finished, KeyValue, KvStateOn, Outcome, PagedError, Version,
+    WriteBatch,
+};
 use openraft::error::{ClientWriteError, Fatal, InitializeError, LinearizableReadError, RaftError};
 use openraft::network::NetSnapshot;
 use openraft::raft::ClientWriteResponse;
@@ -376,7 +378,7 @@ impl<C: Config> Replica<C> {
 
     /// Runs `read` against the shard's state as this replica applied it,
     /// which may lag the cluster.
-    pub fn read_local<R>(&self, read: impl FnOnce(&ShardState) -> R) -> R {
+    pub fn read_local<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
         self.state.read(read)
     }
 
@@ -404,15 +406,19 @@ impl<C: Config> Replica<C> {
             &shard,
             status.applied.map_or(0, |log_id| log_id.index),
         );
-        let (footprint, keys) = self.state.read(|state| {
+        let walked = self.state.read(|state| {
             let kv = state.kv();
-            (
-                kv.footprint().sure().bytes(),
-                kv.keys().map(Sure::sure).count(),
-            )
+            let keys = kv
+                .keys()
+                .try_fold(0_u64, |keys, key| key.map(|_| keys.saturating_add(1)))?;
+            Ok::<_, PagedError>((kv.footprint()?.bytes(), keys))
         });
-        out.value(&FOOTPRINT, &shard, footprint);
-        out.value(&KEYS, &shard, u64::try_from(keys).unwrap_or(u64::MAX));
+        // A medium that fails to read leaves the shard's size unknown, and
+        // unsaid.
+        if let Ok((footprint, keys)) = walked {
+            out.value(&FOOTPRINT, &shard, footprint);
+            out.value(&KEYS, &shard, keys);
+        }
         let flush = match self.log.flush() {
             Flush::Every(period) => u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
             Flush::EachAppend => 0,
@@ -770,6 +776,7 @@ fn stopped<C: Config>(fatal: Fatal<C>) -> Error {
 }
 
 impl<C: Config> Replicated for Replica<C> {
+    type Medium = AnyMedium;
     type Txn<'replica> = Txn<'replica, C>;
 
     fn node(&self) -> NodeId {
@@ -829,7 +836,7 @@ impl<C: Config> Replicated for Replica<C> {
     ///
     /// [`Error::NotLeader`] when this replica is not the leader.
     async fn begin(&self) -> oleaph_consensus::Result<Self::Txn<'_>> {
-        let read_at = self.read(KvState::version).await?;
+        let read_at = self.read(KvStateOn::version).await?;
         Ok(Txn {
             replica: self,
             shard: self.shard(),
@@ -847,7 +854,7 @@ impl<C: Config> Replicated for Replica<C> {
     /// [`Error::NotLeader`] when this replica is not the leader.
     async fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvState) -> R + Send,
+        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
         let _read_from = self
             .raft
@@ -890,7 +897,8 @@ impl<C: Config> Transaction for Txn<'_, C> {
         let value = self
             .replica
             .state
-            .read(|state| self.draft.get(state.kv(), key));
+            .read(|state| self.draft.get(state.kv(), key))
+            .map_err(Error::Medium)?;
         Ok(value.map_err(oleaph_storage::Error::from)?)
     }
 
@@ -910,7 +918,8 @@ impl<C: Config> Transaction for Txn<'_, C> {
         let entries = self
             .replica
             .state
-            .read(|state| self.draft.range(state.kv(), start, end));
+            .read(|state| self.draft.range(state.kv(), start, end))
+            .map_err(Error::Medium)?;
         Ok(entries.map_err(oleaph_storage::Error::from)?)
     }
 
@@ -927,7 +936,7 @@ impl<C: Config> Transaction for Txn<'_, C> {
     /// Replicates the transaction and returns the version its writes made,
     /// once a quorum holds it and this replica applied it. A transaction
     /// that wrote nothing logs nothing: it is confirmed on this replica's
-    /// state ([`KvState::confirm`]) and
+    /// state ([`KvStateOn::confirm`]) and
     /// returns its read version.
     ///
     /// # Errors
@@ -944,7 +953,8 @@ impl<C: Config> Transaction for Txn<'_, C> {
                 let confirmed = self
                     .replica
                     .state
-                    .read(|state| state.kv().confirm(&read).sure());
+                    .read(|state| state.kv().confirm(&read))
+                    .map_err(Error::Medium)?;
                 return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
             }
         };

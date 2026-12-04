@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::ops::Bound;
 
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, KeyValue, KvState, Outcome, Version};
+use oleaph_storage::{Command, KeyValue, KvStateOn, Medium, Outcome, Version};
 
 use crate::error::Result;
 use crate::node::{NodeId, Peer};
@@ -133,6 +133,10 @@ impl Members {
 
 /// A replica of one shard, as the layers above consensus see it.
 pub trait Replicated: Send + Sync {
+    /// Where the replica keeps the shard's keys: what
+    /// [`Replicated::read`] reads from.
+    type Medium: Medium;
+
     /// A transaction on the shard's state.
     type Txn<'replica>: Transaction + Send
     where
@@ -176,7 +180,7 @@ pub trait Replicated: Send + Sync {
     /// does not lead.
     fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvState) -> R + Send,
+        read: impl FnOnce(&KvStateOn<Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send;
 
     /// Replicates `command` and applies it, and returns what applying it
@@ -232,6 +236,7 @@ pub trait Transaction {
 
 /// A shared replica is the replica.
 impl<T: Replicated + ?Sized> Replicated for Arc<T> {
+    type Medium = T::Medium;
     type Txn<'replica>
         = T::Txn<'replica>
     where
@@ -265,7 +270,7 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
     fn read<R: Send>(
         &self,
-        read: impl FnOnce(&KvState) -> R + Send,
+        read: impl FnOnce(&KvStateOn<Self::Medium>) -> R + Send,
     ) -> impl Future<Output = Result<R>> + Send {
         T::read(self, read)
     }
@@ -328,6 +333,7 @@ mod tests {
     }
 
     impl Replicated for Fixed {
+        type Medium = oleaph_storage::Memory;
         type Txn<'replica> = Empty;
 
         fn node(&self) -> NodeId {

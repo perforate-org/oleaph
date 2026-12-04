@@ -23,7 +23,7 @@ use oleaph_consensus::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::{Applied, Ceiling, Shard, Split};
-use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Outcome, Span, Version};
+use oleaph_storage::{Command, Draft, Finished, KeyValue, KvState, Memory, Outcome, Span, Version};
 use parking_lot::Mutex;
 
 pub(crate) use self::receipts::Receipts;
@@ -919,7 +919,7 @@ impl<H: Host> Replica<H> {
             .ledger
             .asked()
             .map(<[u8]>::to_vec)
-            .or_else(|| ceiling.split_point(inner.ledger.kv()))?;
+            .or_else(|| ceiling.split_point(inner.ledger.kv()).sure())?;
         let shard = inner.ledger.shard();
         let ours = || Division::new(shard.id(), shard.epoch(), at);
         Some(inner.core.division(shard).unwrap_or_else(ours))
@@ -1211,6 +1211,7 @@ impl<H: Host> Replica<H> {
 }
 
 impl<H: Host> Replicated for Replica<H> {
+    type Medium = Memory;
     type Txn<'replica>
         = Txn<'replica, H>
     where
@@ -1314,7 +1315,10 @@ impl<H: Host> Transaction for Txn<'_, H> {
         if !self.shard.span().contains(key) {
             return Err(misrouted(self.shard.clone()));
         }
-        let value = self.draft.get(self.replica.inner.lock().ledger.kv(), key);
+        let value = self
+            .draft
+            .get(self.replica.inner.lock().ledger.kv(), key)
+            .sure();
         Ok(value.map_err(oleaph_storage::Error::from)?)
     }
 
@@ -1322,7 +1326,8 @@ impl<H: Host> Transaction for Txn<'_, H> {
         let (start, end) = self.shard.span().clip(start, end);
         let entries = self
             .draft
-            .range(self.replica.inner.lock().ledger.kv(), start, end);
+            .range(self.replica.inner.lock().ledger.kv(), start, end)
+            .sure();
         Ok(entries.map_err(oleaph_storage::Error::from)?)
     }
 

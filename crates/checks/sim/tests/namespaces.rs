@@ -56,7 +56,7 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
             "survives"
         );
         cluster.settle().await.expect("settle");
-        for (node, holdings) in cluster.states() {
+        for (node, holdings) in cluster.states().unwrap() {
             let state = holdings.shard(first.id()).expect("every voter holds it");
             assert_eq!(state.shard().namespace(), id, "{node}: its namespace");
             assert_eq!(
@@ -252,7 +252,7 @@ fn a_transaction_spans_namespaces_alike_in_assurance() {
             "commits: {committed:?}"
         );
         cluster.settle().await.expect("settle");
-        for (node, holdings) in cluster.states() {
+        for (node, holdings) in cluster.states().unwrap() {
             assert_eq!(
                 holdings.get(b"k").as_deref(),
                 Some(b"here".as_slice()),

@@ -107,7 +107,7 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
         acked.extend(late);
 
         cluster.settle().await.unwrap();
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         assert!(!states.contains_key(&leaving), "the node that left is gone");
         let newcomer = &states[&id(4)];
         for key in &acked {
@@ -135,7 +135,7 @@ fn the_leader_can_remove_itself_and_the_rest_carry_on() {
         assert_eq!(remaining.len(), 2, "two voters: {remaining:?}");
         assert!(!remaining.contains(&leader), "the old leader left");
         assert_ne!(cluster.leader(), Some(leader), "a new leader");
-        for state in cluster.states().values() {
+        for state in cluster.states().unwrap().values() {
             for key in &acked {
                 assert!(state.get(key).is_some(), "every write survives");
             }
@@ -168,7 +168,7 @@ fn a_cut_off_leader_cannot_change_the_membership() {
             BTreeSet::from([id(1), id(2), id(3), id(4)]),
             "the victim stays; node 4 joined"
         );
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         assert_eq!(
             states.len(),
             4,
@@ -204,7 +204,7 @@ fn the_majority_removes_a_cut_off_node_and_admits_another() {
             .filter(|node| *node != cut_off)
             .collect();
         assert_eq!(voters(&cluster), expected, "membership");
-        for state in cluster.states().values() {
+        for state in cluster.states().unwrap().values() {
             for key in &acked {
                 assert!(state.get(key).is_some(), "every write survives");
             }

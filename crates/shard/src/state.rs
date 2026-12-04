@@ -90,6 +90,18 @@ impl<M: Medium> ShardStateOn<M> {
         }
     }
 
+    /// A copy of the state in memory, wherever this one keeps its keys.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to read a key.
+    pub fn to_memory(&self) -> Result<ShardState, M::Error> {
+        Ok(ShardState {
+            shard: self.shard.clone(),
+            kv: self.kv.to_memory()?,
+        })
+    }
+
     /// What the shard is.
     #[must_use]
     pub const fn shard(&self) -> &Shard {
