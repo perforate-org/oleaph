@@ -496,7 +496,8 @@ mod tests {
     use super::{StateMachine, Stored};
     use crate::layout::Layout;
     use crate::snapshot::{SnapshotBytes, SnapshotData, SnapshotDir};
-    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta};
+    use crate::types::testing::membership;
+    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
 
     crate::declare_config!(Test, openraft_rt_sim::SimRuntime);
 
@@ -604,5 +605,25 @@ mod tests {
         assert_eq!(again.applied(), snapshot.last_log_id, "as of the snapshot");
         assert_eq!(held(&again), sent, "opened again");
         checkpointed(&mut again);
+
+        // The checkpoint held, given again, is taken as it is; one that
+        // names another snapshot is not.
+        let current = RaftStateMachine::<Test>::get_current_snapshot(&mut again)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut retake = |named: &SnapshotMeta| {
+            RaftStateMachine::<Test>::install_snapshot(&mut again, named, current.snapshot.clone())
+                .now_or_never()
+                .unwrap()
+        };
+        assert!(retake(&snapshot).is_ok(), "the one held");
+        let relabelled = SnapshotMeta {
+            last_membership: StoredMembership::new(snapshot.last_log_id, membership(&[1, 2], &[])),
+            ..snapshot.clone()
+        };
+        assert!(retake(&relabelled).is_err(), "another at the same entry");
+        assert!(retake(&meta(8)).is_err(), "a later one");
     }
 }

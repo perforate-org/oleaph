@@ -508,9 +508,19 @@ mod tests {
         disk::sync_dir(&dir).unwrap();
         disk::rename(&new, &place).unwrap();
         disk::sync_dir(&dir).unwrap();
+        let mut outside = Appender::create_new(&dir.join("outside")).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        outside.write_all(b"synced").unwrap();
+        outside.sync_data().unwrap();
+        outside.write_all(b", then not").unwrap();
         disk::remove_dir_all(&aside).unwrap();
         disk::sync_dir(&dir).unwrap();
         lose(&dir).unwrap();
+        assert_eq!(
+            fs::read(dir.join("outside")).unwrap(),
+            b"synced",
+            "what is not in the removed directory is still recorded"
+        );
         assert_eq!(
             fs::read(place.join("file")).unwrap(),
             b"newer and longer",
