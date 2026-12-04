@@ -420,27 +420,3 @@ mod tests {
         }
     }
 }
-
-#[cfg(kani)]
-mod proofs {
-    use super::Node;
-
-    /// Decoding never panics, whatever a page holds after a header of
-    /// zero or one cells. The count stays concrete so the cell loop
-    /// unwinds only as far as it runs; arbitrary counts on arbitrary bytes
-    /// are proptest's.
-    #[kani::proof]
-    #[kani::unwind(22)]
-    fn decode_is_total() {
-        for count in [0_u16, 1] {
-            let kind: u8 = kani::any();
-            let rest: [u8; 17] = kani::any();
-            let mut page = [0_u8; 20];
-            page[0] = kind;
-            page[1..3].copy_from_slice(&count.to_le_bytes());
-            page[3..].copy_from_slice(&rest);
-            let len: usize = kani::any_where(|len| *len <= page.len());
-            let _decoded = Node::decode(&page[..len]);
-        }
-    }
-}

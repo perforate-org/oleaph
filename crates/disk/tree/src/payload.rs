@@ -176,3 +176,24 @@ fn overflow(page: &[u8]) -> Result<(&[u8], Option<PageId>), DecodeError> {
         .ok_or(DecodeError::Truncated)?;
     Ok((chunk, (next != 0).then_some(PageId::new(next))))
 }
+
+#[cfg(kani)]
+mod proofs {
+    use oleaph_codec::Reader;
+
+    use super::{Cut, Payload};
+
+    /// Decoding a key or value never panics, whatever the bytes. A node is
+    /// a few fixed fields and a loop of these, which proptest covers on
+    /// whole pages; a proof over a whole node outlasts the CI job.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn decode_is_total() {
+        let bytes: [u8; 12] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= bytes.len());
+        let cut = if kani::any() { Cut::Key } else { Cut::Value };
+        if let Some(input) = bytes.get(..len) {
+            let _decoded = Payload::decode(&mut Reader::new(input), cut);
+        }
+    }
+}
