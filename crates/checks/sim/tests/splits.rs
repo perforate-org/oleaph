@@ -163,6 +163,47 @@ fn a_split_survives_a_crash_of_every_node() {
     });
 }
 
+/// Every other node keeps the shard in pages, and both halves after it
+/// splits: they checkpoint as they snapshot, open again at their
+/// checkpoints after a crash, and hold what the nodes in memory hold.
+#[test]
+fn replicas_in_pages_hold_what_replicas_in_memory_hold() {
+    SimRuntime::with_seed(15).block_on(async {
+        let mut cluster = Cluster::start(15, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        let mut acked = write_keys(&cluster, 0..60).await;
+        assert_eq!(cluster.split(b"key-030").await, Outcome::Acked, "split");
+        acked.extend(write_keys(&cluster, 0..120).await);
+        cluster.settle().await.unwrap();
+        let checkpointed = cluster.checkpointed();
+        let halves = BTreeSet::from([ShardId::FIRST, ShardId::new(2)]);
+        for id in cluster.ids() {
+            let expected = if id.get() % 2 == 1 {
+                halves.clone()
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(
+                checkpointed.get(&id),
+                Some(&expected),
+                "{id} checkpoints in pages"
+            );
+        }
+        for id in cluster.up() {
+            cluster.crash(id).await.unwrap();
+        }
+        for id in cluster.ids() {
+            cluster.restart(id).await.unwrap();
+        }
+        acked.extend(write_keys(&cluster, 100..130).await);
+        cluster.settle().await.unwrap();
+        assert_eq!(cluster.checkpointed(), checkpointed, "after a crash");
+        let held = agreed(&cluster, &acked);
+        assert_eq!(held.shards().count(), 2, "both halves");
+        cluster.shutdown().await.unwrap();
+    });
+}
+
 #[test]
 fn a_single_node_splits_and_serves_both_halves() {
     SimRuntime::with_seed(14).block_on(async {

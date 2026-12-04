@@ -207,6 +207,16 @@ impl Cluster {
         for id in cluster.ids() {
             cluster.restart(id).await?;
         }
+        // Every other node keeps the first shard's keys in pages, and so
+        // the shards it splits into, so that replicas in memory and in
+        // pages apply the same entries side by side.
+        for (id, store) in &cluster.up {
+            if id.get() % 2 == 1 {
+                store
+                    .keep_in_pages(ShardId::FIRST)
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+        }
         let voters: Vec<(NodeId, Peer)> = cluster
             .members
             .iter()
@@ -686,6 +696,26 @@ impl Cluster {
             })
             .collect();
         Err(SimError::Unsettled(statuses))
+    }
+
+    /// The shards whose replica on each node up keeps its keys in pages
+    /// and checkpointed them.
+    #[must_use]
+    pub fn checkpointed(&self) -> BTreeMap<NodeId, BTreeSet<ShardId>> {
+        self.up
+            .iter()
+            .map(|(id, store)| {
+                let shards = store
+                    .replicas()
+                    .into_iter()
+                    .filter(|replica| {
+                        replica.read_local(|state| state.kv().checkpointed().is_some())
+                    })
+                    .map(|replica| replica.shard_id())
+                    .collect();
+                (*id, shards)
+            })
+            .collect()
     }
 
     /// What each node that is up holds: its replica of every shard whose
