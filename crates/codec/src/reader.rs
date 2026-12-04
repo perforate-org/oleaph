@@ -57,7 +57,12 @@ impl<'a> Reader<'a> {
         Self { rest: buf }
     }
 
-    fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+    /// Takes the next `len` bytes as they are.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when fewer are left.
+    pub fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
         let (head, rest) = self
             .rest
             .split_at_checked(len)

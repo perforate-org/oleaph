@@ -1,0 +1,255 @@
+//! The tree against a `BTreeMap`: whatever is inserted, replaced,
+//! removed, checkpointed and opened again, every lookup and range reads
+//! as the map does.
+#![expect(clippy::unwrap_used, reason = "test code: a failure should panic")]
+
+use std::collections::BTreeMap;
+use std::ops::Bound;
+use std::path::Path;
+
+use oleaph_pages::Pages;
+use oleaph_tree::{Removed, Stored, Tree};
+use proptest::prelude::*;
+
+/// Lengths that stay in a node, and ones that spill to overflow pages.
+const LENGTHS: [usize; 5] = [0, 3, 200, 900, 5000];
+
+#[derive(Debug, Clone)]
+enum Op {
+    Insert {
+        key: Vec<u8>,
+        value: Vec<u8>,
+    },
+    Remove {
+        key: Vec<u8>,
+    },
+    Range {
+        from: Bound<Vec<u8>>,
+        to: Bound<Vec<u8>>,
+    },
+    /// Checkpoints the store and opens the tree from it again.
+    Reopen,
+}
+
+fn bytes(first: u8, len: usize, fill: u8) -> Vec<u8> {
+    let mut bytes = vec![fill; len];
+    if let Some(head) = bytes.first_mut() {
+        *head = first;
+    }
+    bytes
+}
+
+/// Keys as short as the separators above them, and long ones.
+const KEY_LENGTHS: [usize; 5] = [1, 2, 3, 200, 900];
+
+fn key() -> impl Strategy<Value = Vec<u8>> {
+    (0..60_u8, prop::sample::select(&KEY_LENGTHS[..]), 0..3_u8)
+        .prop_map(|(first, len, fill)| bytes(first, len, fill))
+}
+
+fn value() -> impl Strategy<Value = Vec<u8>> {
+    (any::<u8>(), prop::sample::select(&LENGTHS[..]))
+        .prop_map(|(fill, len)| bytes(fill, len, fill.wrapping_add(1)))
+}
+
+fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
+    prop_oneof![
+        Just(Bound::Unbounded),
+        key().prop_map(Bound::Included),
+        key().prop_map(Bound::Excluded),
+    ]
+}
+
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        10 => (key(), value()).prop_map(|(key, value)| Op::Insert { key, value }),
+        5 => key().prop_map(|key| Op::Remove { key }),
+        2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
+        1 => Just(Op::Reopen),
+    ];
+    proptest::collection::vec(op, 1..300)
+}
+
+fn reopen(tree: Tree, dir: &Path) -> Tree {
+    let mut pages = tree.into_pages();
+    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(written).unwrap();
+    drop(pages);
+    Tree::open(Pages::open(dir).unwrap()).unwrap()
+}
+
+fn as_ref(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+    bound.as_ref().map(Vec::as_slice)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn the_tree_reads_as_the_map(ops in ops()) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let mut model = BTreeMap::new();
+        for op in ops {
+            match op {
+                Op::Insert { key, value } => {
+                    let stored = tree.insert(&key, &value).unwrap();
+                    let want = if model.insert(key, value).is_some() {
+                        Stored::Replaced
+                    } else {
+                        Stored::Added
+                    };
+                    prop_assert_eq!(stored, want);
+                }
+                Op::Remove { key } => {
+                    let removed = tree.remove(&key).unwrap();
+                    let want = if model.remove(&key).is_some() {
+                        Removed::Removed
+                    } else {
+                        Removed::Absent
+                    };
+                    prop_assert_eq!(removed, want);
+                }
+                Op::Range { from, to } => {
+                    let read: Vec<_> = tree
+                        .range(as_ref(&from), as_ref(&to))
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    let crossed = match (&from, &to) {
+                        (Bound::Included(a) | Bound::Excluded(a), Bound::Included(b) | Bound::Excluded(b)) => a > b || (a == b && !matches!((&from, &to), (Bound::Included(_), Bound::Included(_)))),
+                        _ => false,
+                    };
+                    let want: Vec<_> = if crossed {
+                        Vec::new()
+                    } else {
+                        model
+                            .range::<Vec<u8>, _>((from.clone(), to.clone()))
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect()
+                    };
+                    prop_assert_eq!(read, want);
+                }
+                Op::Reopen => tree = reopen(tree, dir.path()),
+            }
+            prop_assert_eq!(tree.len(), u64::try_from(model.len()).unwrap());
+            prop_assert_eq!(tree.is_empty(), model.is_empty());
+        }
+        for (key, value) in &model {
+            prop_assert_eq!(tree.get(key).unwrap(), Some(value.clone()));
+        }
+        prop_assert_eq!(tree.get(b"\xff\xff").unwrap(), None);
+    }
+}
+
+/// Removing every key gives every page back: inserting them again uses
+/// no new ones.
+#[test]
+fn removed_pages_are_used_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    let keys: Vec<Vec<u8>> = (0..400_u32).map(|n| n.to_be_bytes().repeat(100)).collect();
+    let mut first = None;
+    for _ in 0..3 {
+        for key in &keys {
+            assert_eq!(tree.insert(key, &[7; 2000]).unwrap(), Stored::Added);
+        }
+        let mut pages = tree.into_pages();
+        let end = *first.get_or_insert_with(|| pages.end());
+        assert_eq!(pages.end(), end, "no new pages");
+        let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+        pages.install(written).unwrap();
+        tree = Tree::open(pages).unwrap();
+        for key in &keys {
+            assert_eq!(tree.remove(key).unwrap(), Removed::Removed);
+        }
+        assert!(tree.is_empty(), "emptied");
+    }
+}
+
+/// Bytes a key or value keeps in its node, and bytes an overflow page
+/// holds.
+const KEY_INLINE: usize = 256;
+const VALUE_INLINE: usize = 736;
+const OVERFLOW: usize = 4096 - 11;
+
+/// How many pages a fresh tree uses after it stores one entry.
+fn pages_for(key: usize, value: usize) -> u64 {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    assert_eq!(
+        tree.insert(&vec![1; key], &vec![2; value]).unwrap(),
+        Stored::Added,
+        "a new key"
+    );
+    assert_eq!(
+        tree.get(&vec![1; key]).unwrap(),
+        Some(vec![2; value]),
+        "reads back"
+    );
+    tree.into_pages().end()
+}
+
+/// The head and the root leaf take two pages; what does not stay in the
+/// node takes whole overflow pages.
+#[test]
+fn what_does_not_fit_a_node_fills_overflow_pages() {
+    assert_eq!(pages_for(KEY_INLINE, VALUE_INLINE), 2, "all inline");
+    assert_eq!(
+        pages_for(KEY_INLINE, VALUE_INLINE + OVERFLOW),
+        3,
+        "a full page"
+    );
+    assert_eq!(
+        pages_for(KEY_INLINE, VALUE_INLINE + OVERFLOW + 1),
+        4,
+        "a byte over"
+    );
+    assert_eq!(pages_for(KEY_INLINE + OVERFLOW, 1), 3, "a long key");
+    assert_eq!(
+        pages_for(KEY_INLINE + OVERFLOW + 1, 1),
+        4,
+        "a key a byte longer"
+    );
+}
+
+/// A tree three levels deep, emptied from either end and from the
+/// middle, reads right at every step.
+#[test]
+fn a_deep_tree_empties_from_either_end() {
+    let keys: Vec<Vec<u8>> = (0..600_u32)
+        .map(|n| [vec![9; 300], n.to_be_bytes().to_vec()].concat())
+        .collect();
+    let orders: [Vec<usize>; 3] = [
+        (0..keys.len()).collect(),
+        (0..keys.len()).rev().collect(),
+        (0..keys.len()).map(|n| (n * 7) % keys.len()).collect(),
+    ];
+    for order in orders {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let mut model = BTreeMap::new();
+        for key in &keys {
+            assert_eq!(tree.insert(key, &[3; 900]).unwrap(), Stored::Added);
+            let _old = model.insert(key.clone(), vec![3; 900]);
+        }
+        for (step, &index) in order.iter().enumerate() {
+            let key = &keys[index];
+            assert_eq!(tree.remove(key).unwrap(), Removed::Removed);
+            let _gone = model.remove(key);
+            if step % 50 == 0 {
+                let read: Vec<_> = tree
+                    .range(Bound::Unbounded, Bound::Unbounded)
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                let want: Vec<_> = model.clone().into_iter().collect();
+                assert_eq!(read, want, "after {step} removals");
+            }
+            assert_eq!(tree.get(key).unwrap(), None, "removed");
+        }
+        assert!(tree.is_empty(), "emptied");
+    }
+}

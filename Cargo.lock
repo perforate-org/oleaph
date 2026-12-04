@@ -1130,6 +1130,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-pages"
+version = "0.0.1"
+dependencies = [
+ "crc32c",
+ "oleaph-codec",
+ "oleaph-wal",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-raft"
 version = "0.0.1"
 dependencies = [
@@ -1198,6 +1210,17 @@ dependencies = [
  "thiserror",
  "verus_builtin_macros",
  "vstd",
+]
+
+[[package]]
+name = "oleaph-tree"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-pages",
+ "proptest",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

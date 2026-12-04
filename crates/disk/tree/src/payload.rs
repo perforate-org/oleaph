@@ -1,0 +1,199 @@
+//! Keys and values in a node: the first bytes in the node itself, the
+//! rest, if any, in a chain of overflow pages.
+
+use std::borrow::Cow;
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_pages::{PAGE, PageId};
+
+use crate::TreeError;
+use crate::space::{Kind, Space};
+
+/// An overflow page: `kind u8 | next u64 (0 = last) | len u16 | bytes`.
+const OVERFLOW_HEAD: usize = 1 + 8 + 2;
+
+/// How many bytes an overflow page holds.
+const OVERFLOW: usize = PAGE - OVERFLOW_HEAD;
+
+/// How a payload is cut: how many of its bytes stay in the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// A key: short enough that a node holds a few even when they are
+    /// long.
+    Key,
+    /// A value.
+    Value,
+}
+
+impl Cut {
+    /// How many bytes stay in the node.
+    const fn inline(self) -> usize {
+        match self {
+            Self::Key => 256,
+            Self::Value => 736,
+        }
+    }
+}
+
+/// A key or value as a node holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Payload {
+    /// All of its length.
+    len: u32,
+    /// The bytes in the node: all of them, or the first [`Cut::inline`].
+    inline: Vec<u8>,
+    /// The first overflow page, when the bytes do not all fit.
+    overflow: Option<PageId>,
+}
+
+impl Payload {
+    /// Stores `bytes`, writing what does not stay in the node to overflow
+    /// pages.
+    pub(crate) fn store(space: &mut Space, bytes: &[u8], cut: Cut) -> Result<Self, TreeError> {
+        let len = u32::try_from(bytes.len()).map_err(|_| TreeError::TooLong(bytes.len()))?;
+        let (inline, rest) = bytes.split_at(bytes.len().min(cut.inline()));
+        let mut ids = Vec::new();
+        for _ in rest.chunks(OVERFLOW) {
+            ids.push(space.allocate()?);
+        }
+        let nexts = ids.iter().skip(1).map(|id| id.get()).chain([0]);
+        for ((&id, next), chunk) in ids.iter().zip(nexts).zip(rest.chunks(OVERFLOW)) {
+            let chunk_len =
+                u16::try_from(chunk.len()).map_err(|_| TreeError::TooLong(chunk.len()))?;
+            let mut page = vec![Kind::Overflow.tag()];
+            page.extend_from_slice(&next.to_le_bytes());
+            page.extend_from_slice(&chunk_len.to_le_bytes());
+            page.extend_from_slice(chunk);
+            space.overwrite(id, &page)?;
+        }
+        Ok(Self {
+            len,
+            inline: inline.to_vec(),
+            overflow: ids.first().copied(),
+        })
+    }
+
+    /// `bytes` as a node holds them when what does not stay in the node
+    /// starts at page `first`; the overflow pages are not written.
+    #[cfg(test)]
+    pub(crate) fn spilled(bytes: &[u8], cut: Cut, first: PageId) -> Self {
+        let inline = bytes.get(..cut.inline()).unwrap_or(bytes);
+        Self {
+            len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+            inline: inline.to_vec(),
+            overflow: (bytes.len() > cut.inline()).then_some(first),
+        }
+    }
+
+    /// All of its bytes.
+    pub(crate) fn load(&self, space: &Space) -> Result<Cow<'_, [u8]>, TreeError> {
+        let Some(first) = self.overflow else {
+            return Ok(Cow::Borrowed(&self.inline));
+        };
+        let mut bytes = self.inline.clone();
+        let mut next = Some(first);
+        while let Some(id) = next {
+            let page = space.read(id)?;
+            let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
+            bytes.extend_from_slice(chunk);
+            next = after;
+            // A chain longer than its length allows loops: stop it.
+            if bytes.len() > self.byte_len() {
+                return Err(TreeError::damaged(id)(DecodeError::Invalid));
+            }
+        }
+        if bytes.len() != self.byte_len() {
+            return Err(TreeError::damaged(first)(DecodeError::Truncated));
+        }
+        Ok(Cow::Owned(bytes))
+    }
+
+    /// Gives its overflow pages back.
+    pub(crate) fn release(self, space: &mut Space) -> Result<(), TreeError> {
+        let mut next = self.overflow;
+        let mut left = self.byte_len().saturating_sub(self.inline.len());
+        while let Some(id) = next {
+            let after = {
+                let page = space.read(id)?;
+                let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
+                left = left
+                    .checked_sub(chunk.len())
+                    .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
+                after
+            };
+            space.release(id)?;
+            next = after;
+        }
+        Ok(())
+    }
+
+    /// Writes it as a node holds it.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.len.to_le_bytes());
+        out.extend_from_slice(&self.inline);
+        if let Some(first) = self.overflow {
+            out.extend_from_slice(&first.get().to_le_bytes());
+        }
+    }
+
+    /// Reads one back, cut as `cut` cuts.
+    pub(crate) fn decode(reader: &mut Reader<'_>, cut: Cut) -> Result<Self, DecodeError> {
+        let len: u32 = reader.read()?;
+        let whole = usize::try_from(len).map_err(|_| DecodeError::Invalid)?;
+        let inline = reader.take(whole.min(cut.inline()))?.to_vec();
+        let overflow = if whole > cut.inline() {
+            let first: u64 = reader.read()?;
+            if first == 0 {
+                return Err(DecodeError::Invalid);
+            }
+            Some(PageId::new(first))
+        } else {
+            None
+        };
+        Ok(Self {
+            len,
+            inline,
+            overflow,
+        })
+    }
+
+    fn byte_len(&self) -> usize {
+        usize::try_from(self.len).unwrap_or(usize::MAX)
+    }
+}
+
+/// An overflow page's bytes and the page after it.
+fn overflow(page: &[u8]) -> Result<(&[u8], Option<PageId>), DecodeError> {
+    let mut reader = Reader::new(page);
+    if Kind::read(&mut reader)? != Kind::Overflow {
+        return Err(DecodeError::Invalid);
+    }
+    let next: u64 = reader.read()?;
+    let len: u16 = reader.read()?;
+    let chunk = reader
+        .rest()
+        .get(..usize::from(len))
+        .ok_or(DecodeError::Truncated)?;
+    Ok((chunk, (next != 0).then_some(PageId::new(next))))
+}
+
+#[cfg(kani)]
+mod proofs {
+    use oleaph_codec::Reader;
+
+    use super::{Cut, Payload};
+
+    /// Decoding a key or value never panics, whatever the bytes. A node is
+    /// a few fixed fields and a loop of these, which proptest covers on
+    /// whole pages; a proof over a whole node outlasts the CI job.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn decode_is_total() {
+        let bytes: [u8; 12] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= bytes.len());
+        let cut = if kani::any() { Cut::Key } else { Cut::Value };
+        if let Some(input) = bytes.get(..len) {
+            let _decoded = Payload::decode(&mut Reader::new(input), cut);
+        }
+    }
+}

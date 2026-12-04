@@ -1,0 +1,23 @@
+[package]
+name = "oleaph-tree"
+description = "OleaphDB's B+tree over the page store: byte keys to byte values, kept in 4 KiB pages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-codec.workspace = true
+oleaph-pages.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

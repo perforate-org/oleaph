@@ -1,0 +1,326 @@
+//! The page space against a model: a map of pages in memory, and the
+//! copy of it each installed checkpoint keeps. Whatever writes,
+//! checkpoints, merges, restarts and power losses happen, every page
+//! reads as the model says.
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic_in_result_fn,
+    clippy::unwrap_in_result,
+    reason = "test code: a failure should panic"
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use oleaph_pages::{PAGE, PageId, Pages, PagesError};
+use oleaph_wal::disk::power_loss;
+use proptest::prelude::*;
+
+/// Pages the tests write: few, so that they are written again.
+const SPAN: u64 = 40;
+
+type Model = BTreeMap<u64, Vec<u8>>;
+
+#[derive(Debug, Clone)]
+enum Op {
+    /// Writes `byte` at the start of a page and at an offset it picks.
+    Write {
+        page: u64,
+        byte: u8,
+    },
+    /// Freezes, writes and installs a checkpoint.
+    Checkpoint,
+    /// Freezes now; the overlay is written and installed at the next
+    /// `Install`, with writes in between.
+    Freeze,
+    Install,
+    /// Merges, if enough overlays piled up.
+    Merge,
+    /// Drops the space and opens it again.
+    Restart,
+    /// Loses what was not durable, and opens the space again.
+    PowerLoss,
+}
+
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        8 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Write { page, byte }),
+        3 => Just(Op::Checkpoint),
+        1 => Just(Op::Freeze),
+        1 => Just(Op::Install),
+        2 => Just(Op::Merge),
+        1 => Just(Op::Restart),
+        1 => Just(Op::PowerLoss),
+    ];
+    proptest::collection::vec(op, 1..120)
+}
+
+/// The test's space and what it should hold.
+struct Run<'d> {
+    dir: &'d Path,
+    pages: Pages,
+    /// The pages as written.
+    model: Model,
+    /// The pages as frozen and not installed yet, with the freeze.
+    frozen: Option<(Model, oleaph_pages::Freezing)>,
+    /// The pages as the newest checkpoint holds them, with its meta.
+    durable: (Model, Vec<u8>),
+    checkpoints: u64,
+}
+
+impl Run<'_> {
+    fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
+        match *op {
+            Op::Write { page, byte } => {
+                let bytes = self.pages.write(PageId::new(page))?;
+                bytes[0] = byte;
+                bytes[usize::from(byte) * 13 % PAGE] = byte;
+                let modelled = self.model.entry(page).or_insert_with(|| vec![0; PAGE]);
+                modelled[0] = byte;
+                modelled[usize::from(byte) * 13 % PAGE] = byte;
+            }
+            Op::Checkpoint => {
+                if self.frozen.is_none() {
+                    self.apply(&Op::Freeze)?;
+                }
+                self.apply(&Op::Install)?;
+            }
+            Op::Freeze => {
+                if self.frozen.is_none() {
+                    self.checkpoints += 1;
+                    let meta = self.checkpoints.to_le_bytes().to_vec();
+                    let freezing = self.pages.freeze(meta).unwrap();
+                    self.frozen = Some((self.model.clone(), freezing));
+                } else {
+                    assert!(self.pages.freeze(Vec::new()).is_none(), "one at a time");
+                }
+            }
+            Op::Install => {
+                if let Some((model, freezing)) = self.frozen.take() {
+                    self.pages.install(freezing.write()?)?;
+                    self.durable = (model, self.checkpoints.to_le_bytes().to_vec());
+                }
+            }
+            Op::Merge => {
+                if let Some(merging) = self.pages.merging() {
+                    self.pages.install_merge(merging.write()?)?;
+                }
+            }
+            Op::Restart => self.restart()?,
+            Op::PowerLoss => {
+                power_loss::lose(self.dir)?;
+                self.restart()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the space again: it holds the newest checkpoint.
+    fn restart(&mut self) -> Result<(), PagesError> {
+        self.frozen = None;
+        self.pages = Pages::open(self.dir)?;
+        self.model = self.durable.0.clone();
+        assert_eq!(self.pages.checkpoint().meta(), self.durable.1, "its meta");
+        Ok(())
+    }
+
+    fn check(&self) -> Result<(), TestCaseError> {
+        for page in 0..SPAN {
+            let read = self.pages.read(PageId::new(page)).unwrap();
+            let zeros = vec![0; PAGE];
+            let want = self.model.get(&page).unwrap_or(&zeros);
+            prop_assert_eq!(&read[..], &want[..], "page {}", page);
+        }
+        let written = self.model.keys().next_back().map_or(0, |page| page + 1);
+        prop_assert!(self.pages.end() >= written, "end covers what was written");
+        Ok(())
+    }
+}
+
+proptest! {
+    // Every case writes files and syncs them, so shrinking a failure
+    // all the way takes long; a few hundred steps tell enough.
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn every_page_reads_as_the_model_says(ops in ops()) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages");
+        let pages = Pages::open(&path).unwrap();
+        power_loss::watch(&path).unwrap();
+        let mut run = Run {
+            dir: &path,
+            pages,
+            model: Model::new(),
+            frozen: None,
+            durable: (Model::new(), Vec::new()),
+            checkpoints: 0,
+        };
+        for op in &ops {
+            run.apply(op).unwrap();
+            run.check()?;
+        }
+    }
+}
+
+#[test]
+fn a_damaged_page_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(1)).unwrap()[5] = 9;
+    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(written).unwrap();
+    drop(pages);
+    let overlay = dir.path().join("1.overlay");
+    let mut bytes = std::fs::read(&overlay).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&overlay, bytes).unwrap();
+    let reopened = Pages::open(dir.path()).unwrap();
+    assert!(
+        matches!(
+            reopened.read(PageId::new(1)),
+            Err(PagesError::Damaged { .. })
+        ),
+        "damaged"
+    );
+    assert_eq!(
+        reopened.read(PageId::new(0)).unwrap()[..],
+        [0; PAGE],
+        "absent"
+    );
+}
+
+#[test]
+fn an_overlay_of_another_freeze_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let first = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(first).unwrap();
+    let other = Pages::open(&dir.path().join("other"))
+        .unwrap()
+        .freeze(Vec::new());
+    let written = other.unwrap().write().unwrap();
+    assert!(
+        matches!(pages.install(written), Err(PagesError::Stale)),
+        "not frozen here"
+    );
+}
+
+#[test]
+fn a_merge_folds_the_overlays_into_a_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let mut checkpoints = 0_u8;
+    while pages.merging().is_none() {
+        checkpoints += 1;
+        pages.write(PageId::new(u64::from(checkpoints))).unwrap()[0] = checkpoints;
+        pages.write(PageId::new(0)).unwrap()[0] = checkpoints;
+        let written = pages.freeze(vec![checkpoints]).unwrap().write().unwrap();
+        pages.install(written).unwrap();
+    }
+    assert_eq!(checkpoints, 8, "eight overlays pile up");
+    let files = |path: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    // The first `merging` above took a number and was dropped; this one
+    // takes the next.
+    let merged = pages.merging().unwrap().write().unwrap();
+    pages.write(PageId::new(20)).unwrap()[0] = 20;
+    pages.install_merge(merged).unwrap();
+    assert_eq!(
+        files(dir.path()),
+        ["10.base", "CURRENT"],
+        "the overlays are gone"
+    );
+    for page in 1..=8 {
+        assert_eq!(
+            pages.read(PageId::new(page)).unwrap()[0],
+            u8::try_from(page).unwrap()
+        );
+    }
+    assert_eq!(
+        pages.read(PageId::new(0)).unwrap()[0],
+        8,
+        "the newest overlay wins"
+    );
+    assert_eq!(pages.read(PageId::new(20)).unwrap()[0], 20, "written since");
+    assert_eq!(pages.end(), 21);
+    drop(pages);
+    let reopened = Pages::open(dir.path()).unwrap();
+    assert_eq!(
+        reopened.read(PageId::new(0)).unwrap()[0],
+        8,
+        "after a restart"
+    );
+    assert_eq!(
+        reopened.read(PageId::new(20)).unwrap()[0],
+        0,
+        "never checkpointed"
+    );
+    assert_eq!(reopened.checkpoint().meta(), [8], "the newest checkpoint");
+    assert_eq!(reopened.checkpoint().seq(), 8);
+}
+
+#[test]
+fn a_merge_of_another_space_is_stale() {
+    let checkpoints = |pages: &mut Pages, count: u8| {
+        for n in 0..count {
+            pages.write(PageId::new(u64::from(n))).unwrap()[0] = n;
+            let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+            pages.install(written).unwrap();
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ours = Pages::open(&dir.path().join("ours")).unwrap();
+    checkpoints(&mut ours, 8);
+    let mut theirs = Pages::open(&dir.path().join("theirs")).unwrap();
+    checkpoints(&mut theirs, 9);
+    let merged = theirs.merging().unwrap().write().unwrap();
+    assert!(
+        matches!(ours.install_merge(merged), Err(PagesError::Stale)),
+        "it folded overlays this space does not have"
+    );
+}
+
+#[test]
+fn opening_removes_the_files_current_does_not_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(0)).unwrap()[0] = 1;
+    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(written).unwrap();
+    drop(pages);
+    for stray in ["7.overlay", ".tmp-9", "3.base"] {
+        std::fs::write(dir.path().join(stray), b"left by a crash").unwrap();
+    }
+    std::fs::create_dir_all(dir.path().join("kept")).unwrap();
+    let reopened = Pages::open(dir.path()).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["1.overlay", "CURRENT", "kept"], "strays are gone");
+    assert_eq!(
+        reopened.read(PageId::new(0)).unwrap()[0],
+        1,
+        "the checkpoint stays"
+    );
+}
+
+#[test]
+fn a_page_number_shows_as_p_and_the_number() {
+    assert_eq!(PageId::new(7).to_string(), "p7");
+}
