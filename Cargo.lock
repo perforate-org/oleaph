@@ -1136,6 +1136,7 @@ dependencies = [
  "crc32c",
  "oleaph-codec",
  "oleaph-wal",
+ "parking_lot",
  "proptest",
  "tempfile",
  "thiserror",
