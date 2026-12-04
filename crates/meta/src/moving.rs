@@ -11,6 +11,7 @@
 
 mod run;
 
+use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -677,12 +678,16 @@ impl Moves {
     pub fn read(kv: &KvState) -> Result<Self, DecodeError> {
         let operator = kv
             .get(OPERATOR)
+            .sure()
             .as_deref()
             .map(Handover::from_record)
             .transpose()?;
-        let next = next_move(kv.get(NEXT_MOVE).as_deref())?;
+        let next = next_move(kv.get(NEXT_MOVE).sure().as_deref())?;
         let mut moves = BTreeMap::new();
-        for (key, value) in kv.range(Bound::Included(MOVES), Bound::Excluded(MOVES_END)) {
+        for (key, value) in kv
+            .range(Bound::Included(MOVES), Bound::Excluded(MOVES_END))
+            .map(Sure::sure)
+        {
             let mut reader = Reader::new(&value);
             let moving = Moving::decode(&mut reader)?;
             reader.finish()?;
@@ -794,6 +799,7 @@ pub(crate) fn next_move(stored: Option<&[u8]>) -> Result<u64, DecodeError> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use oleaph_storage::Sure as _;
     use std::convert::Infallible;
 
     use oleaph_storage::{End, Span};
@@ -967,7 +973,7 @@ pub(crate) mod tests {
                 let key = [super::MOVES, &serial.to_be_bytes()].concat();
                 write = write.put(key, given.record().unwrap());
             }
-            let _outcome = kv.apply(Version::new(1), Command::Kv(write));
+            let _outcome = kv.apply(Version::new(1), Command::Kv(write)).sure();
             kv
         };
         assert_eq!(

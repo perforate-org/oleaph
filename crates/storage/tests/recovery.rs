@@ -5,6 +5,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -60,6 +61,7 @@ fn contents(db: &Db) -> BTreeMap<Vec<u8>, Vec<u8>> {
     db.read(|state| {
         state
             .iter()
+            .map(Sure::sure)
             .map(|(key, value)| (key.to_vec(), value.to_vec()))
             .collect()
     })
@@ -129,11 +131,7 @@ fn checkpoints_bound_the_log_and_recover() {
         assert!(segments <= 2, "old segments purged, {segments} left");
     }
     let db = Db::open(dir.path(), options).unwrap();
-    assert_eq!(
-        db.read(oleaph_storage::KvState::len),
-        99,
-        "snapshot plus log"
-    );
+    assert_eq!(db.read(|state| state.len().sure()), 99, "snapshot plus log");
     assert_eq!(
         db.recovery().replayed,
         1,
@@ -156,7 +154,7 @@ fn concurrent_writers_share_commits() {
         }
     });
     assert_eq!(
-        db.read(oleaph_storage::KvState::len),
+        db.read(|state| state.len().sure()),
         400,
         "every write applied"
     );
@@ -164,7 +162,7 @@ fn concurrent_writers_share_commits() {
     drop(db);
     let db = Db::open(dir.path(), Options::default()).unwrap();
     assert_eq!(
-        db.read(oleaph_storage::KvState::len),
+        db.read(|state| state.len().sure()),
         400,
         "every write durable"
     );

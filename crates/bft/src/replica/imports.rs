@@ -46,6 +46,7 @@
 //!
 //! `specs/import/import.qnt` models it.
 
+use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
@@ -723,7 +724,7 @@ fn asked(
     }
     let (start, end) = asking.span.clip(Bound::Unbounded, Bound::Unbounded);
     let (start, end) = span.clip(start, end);
-    if kv.range(start, end).next().is_some() {
+    if kv.range(start, end).map(Sure::sure).next().is_some() {
         return Err(Unimported::Occupied);
     }
     Ok(asking.at)
@@ -937,7 +938,7 @@ impl Imports {
             batch.put(key, value)
         });
         let (start, end) = opening.span.clip(Bound::Unbounded, Bound::Unbounded);
-        let mut present = kv.range(start, end);
+        let mut present = kv.range(start, end).map(Sure::sure);
         match opening.landing {
             Landing::Fresh => {
                 if present.next().is_some() {

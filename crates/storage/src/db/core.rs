@@ -12,7 +12,7 @@ use super::snapshot::Snapshots;
 use crate::command::{Command, Encoded};
 use crate::error::{Error, Result};
 use crate::outcome::Outcome;
-use crate::state::{KvState, LoggedState};
+use crate::state::{KvState, LoggedState, Sure as _};
 
 /// Everything a database shares between the commit thread and callers.
 ///
@@ -73,7 +73,12 @@ impl Core {
 
     /// A copy of the current value of `key`.
     pub(crate) fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
-        self.state.read().state().get(key).map(Cow::into_owned)
+        self.state
+            .read()
+            .state()
+            .get(key)
+            .sure()
+            .map(Cow::into_owned)
     }
 
     /// Runs `read` against the current state.

@@ -369,6 +369,7 @@ impl Eq for Directing {}
 
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Sure;
     use std::borrow::Cow;
     use std::collections::BTreeSet;
     use std::sync::Arc;
@@ -572,7 +573,7 @@ mod tests {
         let batch = keys
             .iter()
             .fold(WriteBatch::new(), |batch, key| batch.put(*key, *key));
-        let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
+        let _outcome = kv.apply(Version::new(1), Command::Kv(batch)).sure();
         Ledger::new(ShardState::new(shard, kv))
             .on(believing().with(Setting::Follow(ShardId::new(1))))
             .listed(Arc::new(Toy))
@@ -580,7 +581,12 @@ mod tests {
 
     /// The keys `ledger` holds, and its shard.
     fn told(ledger: &Ledger) -> (Vec<Vec<u8>>, String) {
-        let keys = ledger.kv().keys().map(Cow::into_owned).collect();
+        let keys = ledger
+            .kv()
+            .keys()
+            .map(Sure::sure)
+            .map(Cow::into_owned)
+            .collect();
         (keys, ledger.shard().to_string())
     }
 
@@ -688,7 +694,9 @@ mod tests {
             Deadline::new(0),
             draft.into_part(NamespaceId::DEFAULT),
         );
-        let _outcome = kv.apply(Version::new(1), Command::Prepare(prepare.unwrap()));
+        let _outcome = kv
+            .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
+            .sure();
         let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::new(7));
         let mut ledger = Ledger::new(ShardState::new(shard.clone(), kv))
             .on(believing().with(Setting::Follow(ShardId::new(1))))

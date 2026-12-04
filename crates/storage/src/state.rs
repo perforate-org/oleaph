@@ -2,7 +2,7 @@
 //! still readable.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
@@ -28,12 +28,16 @@ use vstd::view::View as _;
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+pub use self::medium::{Medium, Memory, MemoryRange, Record, Sure, Swept};
+pub use self::paged::{Paged, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 
 mod chunks;
 mod footprint;
 mod locks;
+mod medium;
+mod paged;
 mod parcel;
 mod standing;
 
@@ -51,6 +55,9 @@ pub enum Noted<'key> {
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
 ///
+/// It keeps its keys on a [`Medium`]: [`KvState`] in memory,
+/// [`PagedState`] in pages on disk.
+///
 /// A state changes only by [`KvState::apply`], one [`Command`] at a time,
 /// each at a version above the last, so replicas that apply the same
 /// commands at the same versions hold the same state. A
@@ -62,12 +69,16 @@ pub enum Noted<'key> {
 /// Reads look at one version through a [`View`]: [`KvState::latest`] for
 /// the newest, [`KvState::view`] for an older one.
 ///
-/// Reads hand back keys, values and versions as [`Cow`]s: this state
-/// lends them from memory, and a state kept on disk hands back what it
-/// read, so that callers read either alike.
+/// Reads hand back keys, values and versions as [`Cow`]s: a state in
+/// memory lends them, and a state kept on disk hands back what it read,
+/// so that callers read either alike. Reads and applies fail only when
+/// the medium does: never in memory, whose [`Medium::Error`] is
+/// [`Infallible`] and whose results [`Sure::sure`] unwraps. A state whose
+/// apply failed may hold part of the command, and is not to be applied
+/// to or read again.
 #[derive(Debug, Clone)]
-pub struct KvState {
-    keys: Histories,
+pub struct KvStateOn<M> {
+    keys: M,
     version: Version,
     retention: Retention,
     locks: Locks,
@@ -77,11 +88,14 @@ pub struct KvState {
     held: Option<Version>,
 }
 
-/// Each key's versions, in key order.
-type Histories = BTreeMap<Vec<u8>, Versions>;
+/// The key-value state in memory.
+pub type KvState = KvStateOn<Memory>;
+
+/// The key-value state in pages on disk.
+pub type PagedState = KvStateOn<Paged>;
 
 /// States are equal by what they hold; a held version is not part of it.
-impl PartialEq for KvState {
+impl<M: PartialEq> PartialEq for KvStateOn<M> {
     fn eq(&self, other: &Self) -> bool {
         self.keys == other.keys
             && self.version == other.version
@@ -90,20 +104,30 @@ impl PartialEq for KvState {
     }
 }
 
-impl Eq for KvState {}
+impl<M: Eq> Eq for KvStateOn<M> {}
 
-impl Default for KvState {
+impl<M: Medium + Default> Default for KvStateOn<M> {
     fn default() -> Self {
         Self::new(Retention::DEFAULT)
     }
 }
 
-impl KvState {
+impl<M: Medium> KvStateOn<M> {
     /// An empty state that keeps `retention` versions readable.
     #[must_use]
-    pub const fn new(retention: Retention) -> Self {
+    pub fn new(retention: Retention) -> Self
+    where
+        M: Default,
+    {
+        Self::on(M::default(), retention)
+    }
+
+    /// An empty state on `keys`, which keeps none, that keeps `retention`
+    /// versions readable.
+    #[must_use]
+    pub const fn on(keys: M, retention: Retention) -> Self {
         Self {
-            keys: BTreeMap::new(),
+            keys,
             version: Version::ZERO,
             retention,
             locks: Locks::EMPTY,
@@ -118,7 +142,11 @@ impl KvState {
     /// prepare checks its part as a transaction and locks it; a decision
     /// applies the part it decides, or drops it. A step of [`Collect`]
     /// moves the fence or forgets decisions behind it, and writes nothing.
-    pub fn apply(&mut self, version: Version, command: Command) -> Outcome {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply(&mut self, version: Version, command: Command) -> Result<Outcome, M::Error> {
         self.apply_noting(version, command, |_| {})
     }
 
@@ -128,21 +156,25 @@ impl KvState {
     /// transaction across shards whose [`Standing`] it changes, possibly
     /// more than once: so that a structure built over the keys, such as a
     /// Merkle tree, can follow.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
     pub fn apply_noting(
         &mut self,
         version: Version,
         command: Command,
         mut noted: impl FnMut(Noted<'_>),
-    ) -> Outcome {
+    ) -> Result<Outcome, M::Error> {
         debug_assert!(version > self.version, "versions only grow");
         let writes = match command {
             Command::Kv(batch) => match self.locks.conflict(&ReadSet::default(), &batch) {
                 None => batch,
-                Some(abort) => return Outcome::Aborted(abort),
+                Some(abort) => return Ok(Outcome::Aborted(abort)),
             },
-            Command::Txn(transaction) => match self.check(&transaction) {
+            Command::Txn(transaction) => match self.check(&transaction)? {
                 Ok(()) => transaction.into_writes(),
-                Err(abort) => return Outcome::Aborted(abort),
+                Err(abort) => return Ok(Outcome::Aborted(abort)),
             },
             Command::Prepare(prepare) => {
                 noted(Noted::Txn(prepare.id()));
@@ -152,10 +184,10 @@ impl KvState {
                 noted(Noted::Txn(decide.id()));
                 match self.decide(version, &decide) {
                     Ok(writes) => writes,
-                    Err(outcome) => return outcome,
+                    Err(outcome) => return Ok(outcome),
                 }
             }
-            Command::Collect(step) => return self.collect(version, step, &mut noted),
+            Command::Collect(step) => return Ok(self.collect(version, step, &mut noted)),
         };
         let mut key = |key: &[u8]| noted(Noted::Key(key));
         self.write(version, writes, &mut key)
@@ -164,23 +196,23 @@ impl KvState {
     /// Prepares `prepare` at `version`, unless its transaction was decided
     /// already: then this is how. A transaction behind the fence is not
     /// prepared, nor a part its outline does not name.
-    fn prepare(&mut self, version: Version, prepare: Prepare) -> Outcome {
+    fn prepare(&mut self, version: Version, prepare: Prepare) -> Result<Outcome, M::Error> {
         if let Some(outcome) = self.locks.told(prepare.id()) {
-            return outcome;
+            return Ok(outcome);
         }
         if self.locks.is_fenced(prepare.deadline()) {
-            return Outcome::Aborted(Abort::Fenced(prepare.id()));
+            return Ok(Outcome::Aborted(Abort::Fenced(prepare.id())));
         }
         if !self.locks.is_prepared(prepare.id()) {
             let Some(part) = prepare.listed() else {
-                return Outcome::Aborted(Abort::Unlisted(prepare.id()));
+                return Ok(Outcome::Aborted(Abort::Unlisted(prepare.id())));
             };
-            if let Err(abort) = self.check(prepare.transaction()) {
-                return Outcome::Aborted(abort);
+            if let Err(abort) = self.check(prepare.transaction())? {
+                return Ok(Outcome::Aborted(abort));
             }
             self.locks.lock(prepare, part);
         }
-        Outcome::Prepared(version)
+        Ok(Outcome::Prepared(version))
     }
 
     /// Decides `decide` at `version`: the writes to apply when it commits
@@ -237,7 +269,7 @@ impl KvState {
         version: Version,
         writes: WriteBatch,
         noted: &mut impl FnMut(&[u8]),
-    ) -> Outcome {
+    ) -> Result<Outcome, M::Error> {
         let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
         let horizon = self.forgetting();
@@ -247,32 +279,38 @@ impl KvState {
                 KvOp::Delete { key } => (key, None),
             };
             noted(&key);
-            let history = self.keys.entry(key).or_default();
-            history.write(version, value);
-            let _forgot = history.forget(horizon);
+            self.keys.write(key, version, |history| {
+                history.write(version, value);
+                let _forgot = history.forget(horizon);
+            })?;
         }
         if entering {
-            self.keys
-                .retain(|key, history| keeps(key, history, horizon, &mut *noted));
+            self.keys.sweep(version, |key, history| {
+                keeps(key, history, horizon, &mut *noted)
+            })?;
         }
-        Outcome::Committed(version)
+        Ok(Outcome::Committed(version))
     }
 
     /// Moves every key at or after `at`, with its history, into a new state
     /// at the same version and retention; this state keeps the keys before
     /// `at`. Each half reads at every readable version as the whole did
-    /// for its keys.
-    #[must_use]
-    pub fn split_off(&mut self, at: &[u8]) -> Self {
+    /// for its keys. The new state keeps its keys on `into`, which keeps
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn split_off(&mut self, at: &[u8], into: M) -> Result<Self, M::Error> {
         // The held version's keys are no longer all here.
         self.held = None;
-        Self {
-            keys: self.keys.split_off(at),
+        Ok(Self {
+            keys: self.keys.split_off(at, into, self.version)?,
             version: self.version,
             retention: self.retention,
             locks: self.locks.split_off(at),
             held: None,
-        }
+        })
     }
 
     /// Holds the current version readable, with every key's versions as
@@ -318,9 +356,17 @@ impl KvState {
 
     /// Whether every key, and every part of a transaction prepared here,
     /// is in `span`.
-    #[must_use]
-    pub fn fits(&self, span: &Span) -> bool {
-        self.keys.keys().all(|key| span.contains(key)) && self.locks.fits(span)
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn fits(&self, span: &Span) -> Result<bool, M::Error> {
+        for key in self.keys() {
+            if !span.contains(&key?) {
+                return Ok(false);
+            }
+        }
+        Ok(self.locks.fits(span))
     }
 
     /// Where the transaction across shards `id` stands here, if this
@@ -366,23 +412,32 @@ impl KvState {
     /// The [`Abort`] that applying it as a [`Transaction`] would give: a
     /// write after the read version touched what it read, a prepared
     /// transaction holds a key it read, or the read version is forgotten.
-    pub fn confirm(&self, read: &ReadOnly) -> Result<Version, Abort> {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn confirm(&self, read: &ReadOnly) -> Result<Result<Version, Abort>, M::Error> {
         let transaction = read.transaction();
-        self.check(transaction).map(|()| transaction.read_at())
+        Ok(self.check(transaction)?.map(|()| transaction.read_at()))
     }
 
-    fn check(&self, transaction: &Transaction) -> Result<(), Abort> {
-        self.validate(transaction)?;
-        self.locks
+    fn check(&self, transaction: &Transaction) -> Result<Result<(), Abort>, M::Error> {
+        if let Err(abort) = self.validate(transaction)? {
+            return Ok(Err(abort));
+        }
+        Ok(self
+            .locks
             .conflict(transaction.reads(), transaction.writes())
-            .map_or(Ok(()), Err)
+            .map_or(Ok(()), Err))
     }
 
     /// Whether `transaction`'s read version is readable and nothing it read
     /// was written after it.
-    fn validate(&self, transaction: &Transaction) -> Result<(), Abort> {
+    fn validate(&self, transaction: &Transaction) -> Result<Result<(), Abort>, M::Error> {
         let read_at = transaction.read_at();
-        self.readable(read_at)?;
+        if let Err(unreadable) = self.readable(read_at) {
+            return Ok(Err(unreadable.into()));
+        }
         let written_since = |key: &[u8], history: &Versions| {
             let version = history.newest();
             (version > read_at).then(|| Abort::Conflict {
@@ -391,17 +446,23 @@ impl KvState {
             })
         };
         let reads = transaction.reads();
-        let keys = reads
-            .keys()
-            .iter()
-            .filter_map(|key| Some((key.as_slice(), self.keys.get(key)?)));
-        let ranges = reads
+        for key in reads.keys() {
+            let history = self.keys.versions(key, self.version)?;
+            if let Some(abort) = history.and_then(|history| written_since(key, &history)) {
+                return Ok(Err(abort));
+            }
+        }
+        let ranged = reads
             .ranges()
             .iter()
             .flat_map(|range| self.histories(range.start(), range.end()));
-        keys.chain(ranges)
-            .find_map(|(key, history)| written_since(key, history))
-            .map_or(Ok(()), Err)
+        for record in ranged {
+            let (key, history) = record?;
+            if let Some(abort) = written_since(&key, &history) {
+                return Ok(Err(abort));
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// The newest version.
@@ -432,14 +493,14 @@ impl KvState {
     ///
     /// When `at` is behind [`KvState::horizon`] or ahead of
     /// [`KvState::version`].
-    pub fn view(&self, at: Version) -> Result<View<'_>, Unreadable> {
+    pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
         Ok(View { state: self, at })
     }
 
     /// The state at its newest version.
     #[must_use]
-    pub const fn latest(&self) -> View<'_> {
+    pub const fn latest(&self) -> View<'_, M> {
         View {
             state: self,
             at: self.version,
@@ -447,21 +508,25 @@ impl KvState {
     }
 
     /// Every key with the versions of it still readable, in key order.
-    pub fn all_versions(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, Versions>)> {
-        self.keys
-            .iter()
-            .map(|(key, versions)| (Cow::Borrowed(key.as_slice()), Cow::Borrowed(versions)))
+    pub fn all_versions(&self) -> M::Range<'_> {
+        self.histories(Bound::Unbounded, Bound::Unbounded)
     }
 
     /// The versions of `key` still readable, if it has any.
-    #[must_use]
-    pub fn versions(&self, key: &[u8]) -> Option<Cow<'_, Versions>> {
-        self.keys.get(key).map(Cow::Borrowed)
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn versions(&self, key: &[u8]) -> Result<Option<Cow<'_, Versions>>, M::Error> {
+        self.keys.versions(key, self.version)
     }
 
     /// The newest value of `key`; see [`View::get`].
-    #[must_use]
-    pub fn get(&self, key: &[u8]) -> Option<Cow<'_, [u8]>> {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
         self.latest().get(key)
     }
 
@@ -470,42 +535,58 @@ impl KvState {
         &'a self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)> + 'a {
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
         self.latest().range(start, end)
     }
 
     /// Every entry at the newest version, in key order.
     #[must_use = "iterators do nothing unless consumed"]
-    pub fn iter(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, [u8]>)> {
+    pub fn iter(&self) -> impl Iterator<Item = Result<Entry<'_>, M::Error>> {
         self.latest().range(Bound::Unbounded, Bound::Unbounded)
     }
 
     /// Every key the state keeps versions of, removed ones included, in
     /// key order.
-    pub fn keys(&self) -> impl Iterator<Item = Cow<'_, [u8]>> {
-        self.keys.keys().map(|key| Cow::Borrowed(key.as_slice()))
+    pub fn keys(&self) -> impl Iterator<Item = Result<Cow<'_, [u8]>, M::Error>> {
+        self.all_versions().map(|record| record.map(|(key, _)| key))
     }
 
     /// How many keys have a value at the newest version.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.iter().count()
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn len(&self) -> Result<usize, M::Error> {
+        let mut len = 0_usize;
+        for entry in self.iter() {
+            let _entry = entry?;
+            len = len.saturating_add(1);
+        }
+        Ok(len)
     }
 
     /// Whether no key has a value at the newest version.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.iter().next().is_none()
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn is_empty(&self) -> Result<bool, M::Error> {
+        self.iter().next().transpose().map(|first| first.is_none())
     }
 
     /// The bytes the keys take, every kept version included. It walks
     /// every key.
-    #[must_use]
-    pub fn footprint(&self) -> Footprint {
-        self.keys
-            .iter()
-            .map(|(key, history)| Footprint::of(key, history))
-            .fold(Footprint::ZERO, Footprint::saturating_add)
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn footprint(&self) -> Result<Footprint, M::Error> {
+        let mut footprint = Footprint::ZERO;
+        for record in self.all_versions() {
+            let (key, history) = record?;
+            footprint = footprint.saturating_add(Footprint::of(&key, &history));
+        }
+        Ok(footprint)
     }
 
     /// The key to split the state at so that its footprint is cut in two
@@ -515,36 +596,35 @@ impl KvState {
     /// least half, or the last key when the last key alone takes more
     /// than half. `None` when the state keeps fewer than two keys, so that
     /// no split leaves both sides with a key. It walks every key twice.
-    #[must_use]
-    pub fn middle(&self) -> Option<Cow<'_, [u8]>> {
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn middle(&self) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
         // Half rounded up, so an even cut is taken at once.
-        let half = self.footprint().bytes().div_ceil(2);
-        let mut keys = self.keys.iter();
-        let (first, kept) = keys.next()?;
-        let mut before = Footprint::of(first, kept).bytes();
+        let half = self.footprint()?.bytes().div_ceil(2);
+        let mut keys = self.all_versions();
+        let Some(first) = keys.next() else {
+            return Ok(None);
+        };
+        let (first, kept) = first?;
+        let mut before = Footprint::of(&first, &kept).bytes();
         let mut last = None;
-        for (key, history) in keys {
+        for record in keys {
+            let (key, history) = record?;
             if before >= half {
-                return Some(Cow::Borrowed(key));
+                return Ok(Some(key));
             }
-            last = Some(key.as_slice());
-            before = before.saturating_add(Footprint::of(key, history).bytes());
+            before = before.saturating_add(Footprint::of(&key, &history).bytes());
+            last = Some(key);
         }
-        last.map(Cow::Borrowed)
+        Ok(last)
     }
 
     /// The keys between `start` and `end` with their histories. An empty or
     /// reversed range yields nothing.
-    fn histories<'a>(
-        &'a self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (&'a [u8], &'a Versions)> + 'a {
-        is_ordered(start, end)
-            .then(|| self.keys.range::<[u8], _>((start, end)))
-            .into_iter()
-            .flatten()
-            .map(|(key, history)| (key.as_slice(), history))
+    fn histories<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> M::Range<'a> {
+        self.keys.range(start, end, self.version)
     }
 
     /// Writes the state as
@@ -561,14 +641,15 @@ impl KvState {
     ///
     /// # Errors
     ///
-    /// When `out` fails or a key or value is too long for its prefix.
+    /// When `out` fails, the medium fails, or a key or value is too long
+    /// for its prefix.
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
-        let keys = u64::try_from(self.keys.len()).map_err(io::Error::other)?;
-        out.write_all(&keys.to_le_bytes())?;
-        for (key, history) in &self.keys {
-            put_record(out, key, history)?;
+        out.write_all(&self.keys.count().to_le_bytes())?;
+        for record in self.all_versions() {
+            let (key, history) = record.map_err(io::Error::other)?;
+            put_record(out, &key, &history)?;
         }
         self.locks.encode(out)
     }
@@ -582,15 +663,19 @@ impl KvState {
     /// [`DecodeError::Invalid`] when the retention is zero, keys are out of
     /// order, or a key's versions are empty, out of order or newer than
     /// the state, or the locks repeat a transaction.
-    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError>
+    where
+        M: Medium<Error = Infallible> + Default,
+    {
         let retention = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let version = Version::new(reader.read()?);
         let count = reader.read::<u64>()?;
         let mut state = Self::new(Retention::new(retention));
         state.version = version;
+        let mut last = None;
         for _ in 0..count {
             let (key, history) = read_record(reader, version)?;
-            state.append(key, history)?;
+            state.append(&mut last, key, history)?;
         }
         state.locks = Locks::decode(reader, version)?;
         Ok(state)
@@ -599,8 +684,14 @@ impl KvState {
     /// The state's keys cut into chunks by `cut`, in key order. A state
     /// without keys has none.
     #[must_use]
-    pub fn chunks(&self, cut: Cut) -> Chunks<'_> {
-        Chunks::new(&self.keys, cut, self.version, Bound::Unbounded)
+    pub fn chunks(&self, cut: Cut) -> Chunks<'_, M> {
+        Chunks::new(
+            &self.keys,
+            cut,
+            self.version,
+            self.version,
+            Bound::Unbounded,
+        )
     }
 
     /// Writes all of the state but its keys: `retention u64 | version u64
@@ -629,7 +720,10 @@ impl KvState {
     pub fn assemble<'r>(
         head: &mut Reader<'_>,
         chunks: impl IntoIterator<Item = Reader<'r>>,
-    ) -> Result<Self, DecodeError> {
+    ) -> Result<Self, DecodeError>
+    where
+        M: Medium<Error = Infallible> + Default,
+    {
         let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
         let version = Version::new(head.read()?);
         let locks = Locks::decode(head, version)?;
@@ -638,6 +732,7 @@ impl KvState {
             ..Self::new(Retention::new(retention))
         };
         state.version = version;
+        let mut last = None;
         for mut chunk in chunks {
             let count = chunk.read::<u64>()?;
             if count == 0 {
@@ -645,28 +740,35 @@ impl KvState {
             }
             for _ in 0..count {
                 let (key, history) = read_record(&mut chunk, version)?;
-                state.append(key, history)?;
+                state.append(&mut last, key, history)?;
             }
             chunk.finish()?;
         }
         Ok(state)
     }
 
-    /// Adds `key` with `history` past every key the state holds, as a
+    /// Adds `key` with `history` past `last`, the last key added, as a
     /// state being read back does.
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Invalid`] when `key` is not past the last key.
-    fn append(&mut self, key: Vec<u8>, history: Versions) -> Result<(), DecodeError> {
-        if self
-            .keys
-            .last_key_value()
-            .is_some_and(|(last, _)| *last >= key)
-        {
+    /// [`DecodeError::Invalid`] when `key` is not past `last`.
+    fn append(
+        &mut self,
+        last: &mut Option<Vec<u8>>,
+        key: Vec<u8>,
+        history: Versions,
+    ) -> Result<(), DecodeError>
+    where
+        M: Medium<Error = Infallible>,
+    {
+        if last.as_ref().is_some_and(|last| *last >= key) {
             return Err(DecodeError::Invalid);
         }
-        drop(self.keys.insert(key, history));
+        *last = Some(key.clone());
+        self.keys
+            .write(key, self.version, |versions| *versions = history)
+            .sure();
         Ok(())
     }
 }
@@ -708,8 +810,12 @@ impl Held {
     ///
     /// [`Uncut::Moved`] when `state` no longer holds the version: it split,
     /// was held again or is another state. [`Uncut::Io`] when a key or
-    /// value is too long for its prefix.
-    pub fn next_chunk(&mut self, state: &mut KvState, cut: Cut) -> Result<Option<Vec<u8>>, Uncut> {
+    /// value is too long for its prefix, or the medium fails.
+    pub fn next_chunk<M: Medium>(
+        &mut self,
+        state: &mut KvStateOn<M>,
+        cut: Cut,
+    ) -> Result<Option<Vec<u8>>, Uncut> {
         let Some(after) = &self.after else {
             return Ok(None);
         };
@@ -717,7 +823,11 @@ impl Held {
             return Err(Uncut::Moved);
         }
         let after = after.as_ref().map(Vec::as_slice);
-        let Some(chunk) = Chunks::new(&state.keys, cut, self.at, after).next() else {
+        let chunk = Chunks::new(&state.keys, cut, self.at, state.version, after)
+            .next()
+            .transpose()
+            .map_err(io::Error::other)?;
+        let Some(chunk) = chunk else {
             self.after = None;
             if state.held == Some(self.at) {
                 state.held = None;
@@ -754,13 +864,24 @@ impl From<Uncut> for io::Error {
 }
 
 /// The state as it was at one version.
-#[derive(Debug, Clone, Copy)]
-pub struct View<'a> {
-    state: &'a KvState,
+#[derive(Debug)]
+pub struct View<'a, M = Memory> {
+    state: &'a KvStateOn<M>,
     at: Version,
 }
 
-impl<'a> View<'a> {
+impl<M> Clone for View<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for View<'_, M> {}
+
+/// A key and its value.
+pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
+
+impl<'a, M: Medium> View<'a, M> {
     /// The version it shows.
     #[must_use]
     pub const fn at(self) -> Version {
@@ -768,9 +889,13 @@ impl<'a> View<'a> {
     }
 
     /// The value of `key` at this version.
-    #[must_use]
-    pub fn get(self, key: &[u8]) -> Option<Cow<'a, [u8]>> {
-        self.state.keys.get(key)?.at(self.at).map(Cow::Borrowed)
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
+        let versions = self.state.keys.versions(key, self.state.version)?;
+        Ok(versions.and_then(|versions| value_at(versions, self.at)))
     }
 
     /// The entries with keys between `start` and `end` at this version, in
@@ -779,12 +904,13 @@ impl<'a> View<'a> {
         self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
-    ) -> impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)> + 'a {
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
         let at = self.at;
         self.state
             .histories(start, end)
-            .filter_map(move |(key, history)| {
-                Some((Cow::Borrowed(key), Cow::Borrowed(history.at(at)?)))
+            .filter_map(move |record| match record {
+                Ok((key, history)) => Some(Ok((key, value_at(history, at)?))),
+                Err(error) => Some(Err(error)),
             })
     }
 }
@@ -1162,6 +1288,14 @@ enum Forgot {
 
 } // verus!
 
+/// The value `history` reads at `at`, lent when `history` is.
+fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
+    match history {
+        Cow::Borrowed(history) => history.at(at).map(Cow::Borrowed),
+        Cow::Owned(history) => history.at(at).map(|value| Cow::Owned(value.to_vec())),
+    }
+}
+
 /// Forgets what `history` holds behind `horizon`, telling `noted` of
 /// `key` if that changes it, and says whether the key stays.
 fn keeps(
@@ -1169,13 +1303,17 @@ fn keeps(
     history: &mut Versions,
     horizon: Version,
     noted: &mut impl FnMut(&[u8]),
-) -> bool {
+) -> Swept {
     let forgot = history.forget(horizon);
-    let kept = !history.is_gone(horizon);
-    if forgot == Forgot::Some || !kept {
+    if history.is_gone(horizon) {
         noted(key);
+        Swept::Gone
+    } else if forgot == Forgot::Some {
+        noted(key);
+        Swept::Changed
+    } else {
+        Swept::Same
     }
-    kept
 }
 
 /// A [`KvState`] and the last log record applied to it.
@@ -1195,7 +1333,7 @@ impl LoggedState {
     pub(crate) fn apply(&mut self, lsn: Lsn, command: Command) -> Outcome {
         debug_assert!(lsn > self.applied, "records apply in log order");
         self.applied = lsn;
-        self.state.apply(Version::from(lsn), command)
+        self.state.apply(Version::from(lsn), command).sure()
     }
 
     pub(crate) const fn state(&self) -> &KvState {

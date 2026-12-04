@@ -10,6 +10,7 @@
 //! decide proposes nothing, and its views time out. Reads see the
 //! replica's own decided state ([`Reads::Decided`]).
 
+use oleaph_storage::Sure as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::ops::Bound;
@@ -1337,7 +1338,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
         let transaction = match self.draft.finish() {
             Finished::Writes(transaction) => transaction,
             Finished::Reads(read) => {
-                let confirmed = self.replica.inner.lock().ledger.kv().confirm(&read);
+                let confirmed = self.replica.inner.lock().ledger.kv().confirm(&read).sure();
                 return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
             }
         };

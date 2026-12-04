@@ -10,7 +10,10 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{KvState, LoggedState, Noted, Versions, View};
+use super::{
+    Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged, PagedState, Sure,
+    Versions, View,
+};
 use crate::batch::WriteBatch;
 use crate::command::Command;
 use crate::outcome::{Abort, Outcome};
@@ -72,13 +75,17 @@ fn batches_apply_in_order() {
     let state = state();
     assert_eq!(state.version(), Version::new(2), "version");
     assert_eq!(
-        state.get(b"a").as_deref(),
+        state.get(b"a").sure().as_deref(),
         Some(b"9".as_slice()),
         "overwritten"
     );
-    assert_eq!(state.get(b"b"), None, "deleted");
-    assert_eq!((state.len(), state.is_empty()), (2, false), "size");
-    assert!(KvState::default().is_empty(), "empty");
+    assert_eq!(state.get(b"b").sure(), None, "deleted");
+    assert_eq!(
+        (state.len().sure(), state.is_empty().sure()),
+        (2, false),
+        "size"
+    );
+    assert!(KvState::default().is_empty().sure(), "empty");
 }
 
 #[test]
@@ -87,22 +94,22 @@ fn older_versions_read_as_they_were() {
     let before = state.view(Version::new(1)).unwrap();
     assert_eq!(before.at(), Version::new(1), "at");
     assert_eq!(
-        before.get(b"a").as_deref(),
+        before.get(b"a").sure().as_deref(),
         Some(b"1".as_slice()),
         "old value"
     );
     assert_eq!(
-        before.get(b"b").as_deref(),
+        before.get(b"b").sure().as_deref(),
         Some(b"2".as_slice()),
         "not yet deleted"
     );
     assert_eq!(
-        keys(before.range(Unbounded, Unbounded)).len(),
+        keys(before.range(Unbounded, Unbounded).map(Sure::sure)).len(),
         3,
         "all three"
     );
     let empty = state.view(Version::ZERO).unwrap();
-    assert_eq!(empty.get(b"a"), None, "before every write");
+    assert_eq!(empty.get(b"a").sure(), None, "before every write");
     assert_eq!(
         state.view(Version::new(3)).map(View::at),
         Err(Unreadable::Ahead {
@@ -116,14 +123,16 @@ fn older_versions_read_as_they_were() {
 #[test]
 fn a_batch_that_writes_a_key_twice_keeps_the_last_write() {
     let mut state = KvState::default();
-    let outcome = state.apply(
-        Version::new(1),
-        Command::Kv(WriteBatch::new().put("k", "1").delete("k").put("j", "1")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("k", "1").delete("k").put("j", "1")),
+        )
+        .sure();
     assert_eq!(outcome, Outcome::Committed(Version::new(1)), "committed");
-    assert_eq!(state.get(b"k"), None, "last write");
+    assert_eq!(state.get(b"k").sure(), None, "last write");
     assert_eq!(
-        state.get(b"j").as_deref(),
+        state.get(b"j").sure().as_deref(),
         Some(b"1".as_slice()),
         "other key"
     );
@@ -132,29 +141,33 @@ fn a_batch_that_writes_a_key_twice_keeps_the_last_write() {
 #[test]
 fn ranges_follow_their_bounds() {
     let state = state();
-    assert_eq!(keys(state.range(Unbounded, Unbounded)), [b"a", b"c"], "all");
     assert_eq!(
-        keys(state.range(Excluded(b"a"), Unbounded)),
+        keys(state.range(Unbounded, Unbounded).map(Sure::sure)),
+        [b"a", b"c"],
+        "all"
+    );
+    assert_eq!(
+        keys(state.range(Excluded(b"a"), Unbounded).map(Sure::sure)),
         [b"c"],
         "after a"
     );
     assert_eq!(
-        keys(state.range(Included(b"a"), Excluded(b"c"))),
+        keys(state.range(Included(b"a"), Excluded(b"c")).map(Sure::sure)),
         [b"a"],
         "half open"
     );
     assert_eq!(
-        keys(state.range(Included(b"c"), Included(b"a"))),
+        keys(state.range(Included(b"c"), Included(b"a")).map(Sure::sure)),
         Vec::<&[u8]>::new(),
         "reversed"
     );
     assert_eq!(
-        keys(state.range(Excluded(b"a"), Excluded(b"a"))),
+        keys(state.range(Excluded(b"a"), Excluded(b"a")).map(Sure::sure)),
         Vec::<&[u8]>::new(),
         "empty"
     );
     assert_eq!(
-        keys(state.range(Included(b"a"), Excluded(b"a"))),
+        keys(state.range(Included(b"a"), Excluded(b"a")).map(Sure::sure)),
         Vec::<&[u8]>::new(),
         "empty half open"
     );
@@ -164,26 +177,34 @@ fn ranges_follow_their_bounds() {
 fn a_transaction_commits_when_nothing_it_read_changed() {
     let mut state = state();
     let reads = reading(&[b"c"], vec![KeyRange::new(Included(b"d"), Unbounded)]);
-    let outcome = state.apply(
-        Version::new(3),
-        transaction(1, reads, WriteBatch::new().put("d", "4")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(3),
+            transaction(1, reads, WriteBatch::new().put("d", "4")),
+        )
+        .sure();
     assert_eq!(outcome, Outcome::Committed(Version::new(3)), "committed");
-    assert_eq!(state.get(b"d").as_deref(), Some(b"4".as_slice()), "written");
+    assert_eq!(
+        state.get(b"d").sure().as_deref(),
+        Some(b"4".as_slice()),
+        "written"
+    );
 }
 
 #[test]
 fn a_transaction_aborts_when_a_key_it_read_changed() {
     let mut state = state();
     let before = state.clone();
-    let outcome = state.apply(
-        Version::new(3),
-        transaction(
-            1,
-            reading(&[b"c", b"b"], Vec::new()),
-            WriteBatch::new().put("d", "4"),
-        ),
-    );
+    let outcome = state
+        .apply(
+            Version::new(3),
+            transaction(
+                1,
+                reading(&[b"c", b"b"], Vec::new()),
+                WriteBatch::new().put("d", "4"),
+            ),
+        )
+        .sure();
     assert_eq!(
         outcome,
         Outcome::Aborted(Abort::Conflict {
@@ -198,15 +219,19 @@ fn a_transaction_aborts_when_a_key_it_read_changed() {
 #[test]
 fn a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned() {
     let mut state = state();
-    let _insert = state.apply(
-        Version::new(3),
-        Command::Kv(WriteBatch::new().put("bb", "new")),
-    );
+    let _insert = state
+        .apply(
+            Version::new(3),
+            Command::Kv(WriteBatch::new().put("bb", "new")),
+        )
+        .sure();
     let scanned = vec![KeyRange::new(Excluded(b"a"), Excluded(b"c"))];
-    let outcome = state.apply(
-        Version::new(4),
-        transaction(2, reading(&[], scanned), WriteBatch::new().put("z", "1")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(4),
+            transaction(2, reading(&[], scanned), WriteBatch::new().put("z", "1")),
+        )
+        .sure();
     assert_eq!(
         outcome,
         Outcome::Aborted(Abort::Conflict {
@@ -216,10 +241,12 @@ fn a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned() {
         "phantom"
     );
     let reversed = vec![KeyRange::new(Included(b"c"), Included(b"a"))];
-    let outcome = state.apply(
-        Version::new(4),
-        transaction(2, reading(&[], reversed), WriteBatch::new().put("z", "1")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(4),
+            transaction(2, reading(&[], reversed), WriteBatch::new().put("z", "1")),
+        )
+        .sure();
     assert_eq!(outcome, Outcome::Committed(Version::new(4)), "empty range");
 }
 
@@ -227,16 +254,20 @@ fn a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned() {
 fn a_transaction_aborts_when_its_read_version_is_unreadable() {
     let mut state = KvState::new(retention(2));
     for version in 1..=5 {
-        let _write = state.apply(
-            Version::new(version),
-            Command::Kv(WriteBatch::new().put("k", version.to_le_bytes())),
-        );
+        let _write = state
+            .apply(
+                Version::new(version),
+                Command::Kv(WriteBatch::new().put("k", version.to_le_bytes())),
+            )
+            .sure();
     }
     assert_eq!(state.horizon(), Version::new(3), "horizon");
-    let outcome = state.apply(
-        Version::new(6),
-        transaction(2, ReadSet::default(), WriteBatch::new().put("j", "1")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(6),
+            transaction(2, ReadSet::default(), WriteBatch::new().put("j", "1")),
+        )
+        .sure();
     assert_eq!(
         outcome,
         Outcome::Aborted(Abort::Unreadable(Unreadable::Forgotten {
@@ -245,10 +276,12 @@ fn a_transaction_aborts_when_its_read_version_is_unreadable() {
         })),
         "forgotten"
     );
-    let outcome = state.apply(
-        Version::new(6),
-        transaction(9, ReadSet::default(), WriteBatch::new().put("j", "1")),
-    );
+    let outcome = state
+        .apply(
+            Version::new(6),
+            transaction(9, ReadSet::default(), WriteBatch::new().put("j", "1")),
+        )
+        .sure();
     assert_eq!(
         outcome,
         Outcome::Aborted(Abort::Unreadable(Unreadable::Ahead {
@@ -259,7 +292,12 @@ fn a_transaction_aborts_when_its_read_version_is_unreadable() {
     );
     assert!(state.view(Version::new(2)).is_err(), "forgotten view");
     assert_eq!(
-        state.view(Version::new(3)).unwrap().get(b"k").as_deref(),
+        state
+            .view(Version::new(3))
+            .unwrap()
+            .get(b"k")
+            .sure()
+            .as_deref(),
         Some(3_u64.to_le_bytes().as_slice()),
         "the horizon reads as it was"
     );
@@ -268,22 +306,25 @@ fn a_transaction_aborts_when_its_read_version_is_unreadable() {
 #[test]
 fn old_versions_and_removed_keys_are_forgotten() {
     let mut state = KvState::new(retention(2));
-    let _put = state.apply(
-        Version::new(1),
-        Command::Kv(WriteBatch::new().put("k", "1")),
-    );
-    let _delete = state.apply(Version::new(2), Command::Kv(WriteBatch::new().delete("k")));
+    let _put = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("k", "1")),
+        )
+        .sure();
+    let _delete = state
+        .apply(Version::new(2), Command::Kv(WriteBatch::new().delete("k")))
+        .sure();
     for version in 3..=6 {
-        let _other = state.apply(
-            Version::new(version),
-            Command::Kv(WriteBatch::new().put("other", "x")),
-        );
+        let _other = state
+            .apply(
+                Version::new(version),
+                Command::Kv(WriteBatch::new().put("other", "x")),
+            )
+            .sure();
     }
-    assert!(
-        !state.keys.contains_key(b"k".as_slice()),
-        "removed key swept"
-    );
-    let history = &state.keys[b"other".as_slice()];
+    assert!(state.versions(b"k").sure().is_none(), "removed key swept");
+    let history = state.versions(b"other").sure().unwrap();
     assert_eq!(
         history.0.first().map(|(version, _)| *version),
         Some(Version::new(4)),
@@ -294,24 +335,32 @@ fn old_versions_and_removed_keys_are_forgotten() {
 #[test]
 fn untouched_keys_are_swept_once_per_window() {
     let mut state = KvState::new(retention(3));
-    let _put = state.apply(
-        Version::new(1),
-        Command::Kv(WriteBatch::new().put("k", "1")),
-    );
-    let _delete = state.apply(Version::new(2), Command::Kv(WriteBatch::new().delete("k")));
-    let swept = |state: &KvState| !state.keys.contains_key(b"k".as_slice());
+    let _put = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("k", "1")),
+        )
+        .sure();
+    let _delete = state
+        .apply(Version::new(2), Command::Kv(WriteBatch::new().delete("k")))
+        .sure();
+    let swept = |state: &KvState| state.versions(b"k").sure().is_none();
     for version in 3..=5 {
-        let _other = state.apply(
-            Version::new(version),
-            Command::Kv(WriteBatch::new().put("other", "x")),
-        );
+        let _other = state
+            .apply(
+                Version::new(version),
+                Command::Kv(WriteBatch::new().put("other", "x")),
+            )
+            .sure();
     }
     assert_eq!(state.horizon(), Version::new(2), "the removal is behind");
     assert!(!swept(&state), "not swept inside the window");
-    let _next = state.apply(
-        Version::new(6),
-        Command::Kv(WriteBatch::new().put("other", "y")),
-    );
+    let _next = state
+        .apply(
+            Version::new(6),
+            Command::Kv(WriteBatch::new().put("other", "y")),
+        )
+        .sure();
     assert!(swept(&state), "swept on entering the next window");
 }
 
@@ -470,8 +519,8 @@ proptest! {
         };
         let (start_key, end_key) = ([start.map_or(0, |(_, b)| b)], [end.map_or(0, |(_, b)| b)]);
         let (start, end) = (bound(start, &start_key), bound(end, &end_key));
-        let found = keys(state.range(start.as_ref().map(Vec::as_slice), end.as_ref().map(Vec::as_slice))).len();
-        prop_assert!(found <= state.len(), "subset");
+        let found = keys(state.range(start.as_ref().map(Vec::as_slice), end.as_ref().map(Vec::as_slice)).map(Sure::sure)).len();
+        prop_assert!(found <= state.len().sure(), "subset");
     }
 
     /// The state against a model that keeps every version in full:
@@ -498,21 +547,21 @@ proptest! {
                     (transaction(read_at, read_set, batch(&writes)), writes, commits)
                 }
             };
-            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).map(Cow::into_owned)).collect();
+            let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(Cow::into_owned)).collect();
             let mut noted = BTreeSet::new();
             let outcome = state.apply_noting(Version::new(version), command, |change| {
                 if let Noted::Key(key) = change {
                     let _new = noted.insert(key.to_vec());
                 }
-            });
+            }).sure();
             prop_assert_eq!(matches!(outcome, Outcome::Committed(_)), commits, "decision at {}", version);
             let changed: BTreeSet<Vec<u8>> = (0..5_u8)
-                .filter(|key| state.versions(&[*key]).as_deref() != before[usize::from(*key)].as_ref())
+                .filter(|key| state.versions(&[*key]).sure().as_deref() != before[usize::from(*key)].as_ref())
                 .map(|key| vec![key])
                 .collect();
             prop_assert_eq!(noted, changed, "noted exactly what changed at {}", version);
             for key in 0..5_u8 {
-                if let Some(versions) = state.versions(&[key]) {
+                if let Some(versions) = state.versions(&[key]).sure() {
                     let mut encoded = Vec::new();
                     versions.encode(&mut encoded).unwrap();
                     let mut reader = Reader::new(&encoded);
@@ -532,6 +581,7 @@ proptest! {
                 let view = state.view(Version::new(at)).unwrap();
                 let read: BTreeMap<u8, u8> = view
                     .range(Unbounded, Unbounded)
+                    .map(Sure::sure)
                     .map(|(key, value)| (key[0], value[0]))
                     .collect();
                 prop_assert_eq!(read, model.at(at), "version {}", at);
@@ -555,11 +605,11 @@ proptest! {
     ) {
         let mut whole = KvState::new(retention(kept));
         for (version, writes) in (1_u64..).zip(&batches) {
-            let _outcome = whole.apply(Version::new(version), Command::Kv(batch(writes)));
+            let _outcome = whole.apply(Version::new(version), Command::Kv(batch(writes))).sure();
         }
         let mut left = whole.clone();
-        let right = left.split_off(&[at]);
-        let keys = |state: &KvState| -> Vec<Vec<u8>> { state.keys().map(Cow::into_owned).collect() };
+        let right = left.split_off(&[at], Memory::default()).sure();
+        let keys = |state: &KvState| -> Vec<Vec<u8>> { state.keys().map(Sure::sure).map(Cow::into_owned).collect() };
         let (below, above): (Vec<_>, Vec<_>) =
             keys(&whole).into_iter().partition(|key| key.as_slice() < [at].as_slice());
         prop_assert_eq!(keys(&left), below, "the keys on the left");
@@ -574,7 +624,7 @@ proptest! {
                 state
                     .view(version)
                     .unwrap()
-                    .range(Unbounded, Unbounded)
+                    .range(Unbounded, Unbounded).map(Sure::sure)
                     .map(|(key, value)| (key.to_vec(), value.to_vec()))
                     .collect()
             };
@@ -590,9 +640,11 @@ proptest! {
 fn keys_include_the_removed_ones() {
     let mut state = KvState::default();
     let write = WriteBatch::new().put("b", "1").put("a", "1");
-    let _put = state.apply(Version::new(1), Command::Kv(write));
-    let _removed = state.apply(Version::new(2), Command::Kv(WriteBatch::new().delete("b")));
-    let keys: Vec<Cow<'_, [u8]>> = state.keys().collect();
+    let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
+    let _removed = state
+        .apply(Version::new(2), Command::Kv(WriteBatch::new().delete("b")))
+        .sure();
+    let keys: Vec<Cow<'_, [u8]>> = state.keys().map(Sure::sure).collect();
     assert_eq!(keys, [b"a".as_slice(), b"b".as_slice()], "in key order");
 }
 
@@ -639,7 +691,8 @@ fn commands_fit_a_span_by_every_key_they_touch() {
 #[test]
 fn every_key_lists_the_versions_it_still_reads() {
     let state = state();
-    let all: Vec<(Cow<'_, [u8]>, Cow<'_, Versions>)> = state.all_versions().collect();
+    let all: Vec<(Cow<'_, [u8]>, Cow<'_, Versions>)> =
+        state.all_versions().map(Sure::sure).collect();
     let listed: Vec<&[u8]> = all.iter().map(|(key, _)| &**key).collect();
     assert_eq!(
         listed,
@@ -647,6 +700,143 @@ fn every_key_lists_the_versions_it_still_reads() {
         "in key order, b's removal too"
     );
     for (key, versions) in all {
-        assert_eq!(state.versions(&key), Some(versions), "as versions() gives");
+        assert_eq!(
+            state.versions(&key).sure(),
+            Some(versions),
+            "as versions() gives"
+        );
     }
+}
+
+/// A state on pages in a new store in `dir`.
+fn paged(dir: &std::path::Path, kept: u64) -> PagedState {
+    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir).unwrap()).unwrap();
+    PagedState::on(Paged::new(tree), retention(kept))
+}
+
+/// Everything a state reads: every key's versions and its encoding.
+fn everything<M: Medium>(state: &KvStateOn<M>) -> (Vec<(Vec<u8>, Versions)>, Vec<u8>) {
+    let versions = state
+        .all_versions()
+        .map(|record| {
+            let (key, versions) = record.unwrap();
+            (key.into_owned(), versions.into_owned())
+        })
+        .collect();
+    let mut encoded = Vec::new();
+    state.encode(&mut encoded).unwrap();
+    (versions, encoded)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// A state on pages decides, reads, sweeps and splits as one in
+    /// memory that applies the same commands.
+    #[test]
+    fn a_state_on_pages_matches_one_in_memory(
+        kept in 1..5_u64,
+        gaps in proptest::collection::vec(1..3_u64, 24),
+        steps in proptest::collection::vec(step(), 24),
+        at in any::<u8>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut memory = KvState::new(retention(kept));
+        let mut pages = paged(dir.path(), kept);
+        let mut version = 0_u64;
+        for (gap, step) in gaps.into_iter().zip(steps) {
+            version = version.checked_add(gap).unwrap();
+            let command = match step {
+                Step::Batch(writes) => Command::Kv(batch(&writes)),
+                Step::Txn { behind, reads, scan, writes } => {
+                    let read_at = memory.version().get().saturating_sub(behind);
+                    let range = scan.map(|(start, end)| KeyRange::new(Included(&[start]), Excluded(&[end])));
+                    let read_set = ReadSet::new(reads.iter().map(|key| vec![*key]).collect(), range.into_iter().collect());
+                    transaction(read_at, read_set, batch(&writes))
+                }
+            };
+            let (mut in_memory, mut on_pages) = (Vec::new(), Vec::new());
+            let expected = memory.apply_noting(Version::new(version), command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
+            let outcome = pages.apply_noting(Version::new(version), command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
+            prop_assert_eq!(outcome, expected, "decision at {}", version);
+            prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
+            prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
+            for read in memory.horizon().get()..=memory.version().get() {
+                let at = Version::new(read);
+                let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(Sure::sure).collect();
+                let read: Vec<Entry<'_>> = pages.view(at).unwrap().range(Unbounded, Unbounded).map(Result::unwrap).collect();
+                prop_assert_eq!(read, expected, "view at {}", at);
+            }
+        }
+        prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "footprint");
+        prop_assert_eq!(pages.middle().unwrap(), memory.middle().sure(), "middle");
+        let right_dir = tempfile::tempdir().unwrap();
+        let right_tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
+        let right_pages = pages.split_off(&[at], Paged::new(right_tree)).unwrap();
+        let right_memory = memory.split_off(&[at], Memory::default()).sure();
+        prop_assert_eq!(everything(&pages), everything(&memory), "left half");
+        prop_assert_eq!(everything(&right_pages), everything(&right_memory), "right half");
+    }
+}
+
+/// Sweeping and splitting go a batch of keys at a time: more keys than a
+/// batch all go.
+#[test]
+fn a_state_on_pages_sweeps_and_splits_many_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = paged(dir.path(), 1);
+    let mut memory = KvState::new(retention(1));
+    let keys = 2_500_u32;
+    let write = (0..keys).fold(WriteBatch::new(), |batch, key| {
+        batch.put(key.to_be_bytes(), [1])
+    });
+    let remove = (0..keys).fold(WriteBatch::new(), |batch, key| {
+        batch.delete(key.to_be_bytes())
+    });
+    for (version, command) in [(1, write.clone()), (2, remove), (3, write)]
+        .map(|(version, batch)| (Version::new(version), Command::Kv(batch)))
+    {
+        assert_eq!(
+            pages.apply(version, command.clone()).unwrap(),
+            memory.apply(version, command).sure(),
+            "at {version}"
+        );
+        assert_eq!(everything(&pages), everything(&memory), "at {version}");
+    }
+    // Past the window the removals are swept.
+    let later = Command::Kv(WriteBatch::new().put("z", "1"));
+    for version in [Version::new(10), Version::new(20)] {
+        let _swept = pages.apply(version, later.clone()).unwrap();
+        let _same = memory.apply(version, later.clone()).sure();
+    }
+    assert_eq!(everything(&pages), everything(&memory), "swept");
+    let right_dir = tempfile::tempdir().unwrap();
+    let right_tree =
+        oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
+    let at = 1_000_u32.to_be_bytes();
+    let right = pages.split_off(&at, Paged::new(right_tree)).unwrap();
+    let right_memory = memory.split_off(&at, Memory::default()).sure();
+    assert_eq!(everything(&pages), everything(&memory), "left");
+    assert_eq!(everything(&right), everything(&right_memory), "right");
+    assert_eq!(right.len().unwrap(), 1_501, "the keys from 1000 on, and z");
+}
+
+/// A state fits a span only when every key it keeps is in it.
+#[test]
+fn a_state_fits_a_span_only_with_every_key_in_it() {
+    use crate::span::{End, Span};
+    let mut state = KvState::default();
+    let _put = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("b", "1")),
+        )
+        .sure();
+    let fits = |start: &str| {
+        state
+            .fits(&Span::new(start, End::Unbounded).unwrap())
+            .sure()
+    };
+    assert!(fits("a"), "b is after a");
+    assert!(!fits("c"), "b is before c");
 }

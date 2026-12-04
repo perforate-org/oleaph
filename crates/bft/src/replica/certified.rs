@@ -24,6 +24,7 @@
 //! the contents of the leaves in it, and checks against an attested root
 //! that the committee signed.
 
+use oleaph_storage::Sure;
 use std::io::{self, Write};
 use std::ops::Bound;
 
@@ -233,7 +234,7 @@ impl StateTree {
     /// The tree of everything `kv`, `receipts` and `imports` hold.
     pub(crate) fn of(kv: &KvState, receipts: &Receipts, imports: &Imports) -> Self {
         let mut tree = Tree::new();
-        for (key, versions) in kv.all_versions() {
+        for (key, versions) in kv.all_versions().map(Sure::sure) {
             let _new = tree.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
         for (id, expiry, receipt) in receipts.iter() {
@@ -276,7 +277,7 @@ impl StateTree {
     /// Brings `key`'s leaf up to date with `kv`.
     pub(crate) fn key(&mut self, kv: &KvState, key: &[u8]) {
         let label = key_label(key);
-        let _old = match kv.versions(key) {
+        let _old = match kv.versions(key).sure() {
             Some(versions) => self
                 .tree
                 .insert(&label, Digest::of(&versions_content(&versions))),
@@ -330,7 +331,7 @@ impl StateTree {
     /// A proof of what `kv` holds in `span`, or of `key` alone.
     pub(crate) fn prove_keys(&self, summary: Summary, kv: &KvState, span: &Span) -> Proof {
         let (start, end) = span_labels(span);
-        let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?)?));
+        let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?).sure()?));
         self.prove(
             summary,
             (

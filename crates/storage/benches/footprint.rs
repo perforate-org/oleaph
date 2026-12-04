@@ -8,6 +8,7 @@
     reason = "benchmark setup: a failure should panic"
 )]
 
+use oleaph_storage::Sure;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
@@ -25,7 +26,9 @@ fn state(keys: u64) -> KvState {
             let key = chunk.saturating_mul(1024).saturating_add(index);
             batch = batch.put([key.to_be_bytes(), [0; 8]].concat(), [0; 64]);
         }
-        let _outcome = state.apply(Version::new(chunk.saturating_add(1)), Command::Kv(batch));
+        let _outcome = state
+            .apply(Version::new(chunk.saturating_add(1)), Command::Kv(batch))
+            .sure();
     }
     state
 }
@@ -34,6 +37,7 @@ fn state(keys: u64) -> KvState {
 fn chunked(held: &KvState) -> usize {
     let mut out = Vec::new();
     held.chunks(Cut::DEFAULT)
+        .map(Sure::sure)
         .map(|chunk| {
             out.clear();
             chunk.encode(&mut out).unwrap();
@@ -49,11 +53,11 @@ fn walks(c: &mut Criterion) {
         let _: &mut _ = group.throughput(Throughput::Elements(keys));
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("footprint", keys), &held, |bench, held| {
-                bench.iter(|| black_box(held.footprint()));
+                bench.iter(|| black_box(held.footprint().sure()));
             });
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("middle", keys), &held, |bench, held| {
-                bench.iter(|| black_box(held.middle().unwrap().len()));
+                bench.iter(|| black_box(held.middle().sure().unwrap().len()));
             });
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("encode", keys), &held, |bench, held| {

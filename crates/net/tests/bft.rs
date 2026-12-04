@@ -6,6 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -215,7 +216,7 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
         for node in nodes.values() {
             let value = node
                 .replica
-                .read(|kv| kv.get(key.as_bytes()).as_deref().map(<[u8]>::to_vec))
+                .read(|kv| kv.get(key.as_bytes()).sure().as_deref().map(<[u8]>::to_vec))
                 .await
                 .unwrap();
             held = held.saturating_add(usize::from(value.is_some()));

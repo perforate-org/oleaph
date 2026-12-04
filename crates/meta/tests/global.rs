@@ -5,6 +5,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::num::NonZeroU16;
@@ -1031,6 +1032,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
         .iter()
         .flat_map(|span| {
             kv.iter()
+                .map(Sure::sure)
                 .filter(|(key, _)| span.contains(key))
                 .map(|(key, value)| (key.to_vec(), value.to_vec()))
                 .collect::<Vec<_>>()
@@ -1672,10 +1674,12 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         meta.applied(version + 1)
     );
     let mut kv = KvState::default();
-    let _put = kv.apply(
-        Version::new(1),
-        Command::Kv(WriteBatch::new().put("z", "2")),
-    );
+    let _put = kv
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("z", "2")),
+        )
+        .sure();
     let terms = Terms::first()
         .with(Setting::Peer(ShardId::META, self::meta()))
         .with(Setting::Follow(ShardId::META));
@@ -1699,7 +1703,7 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
     assert_eq!(*taken, recorded);
     let span = |id| Registry::span(meta.ledger.kv(), id).unwrap();
     assert_eq!(Some(follower.shard()), span(shard).as_ref(), "as recorded");
-    assert_eq!(follower.kv().get(b"z"), None, "handed on");
+    assert_eq!(follower.kv().get(b"z").sure(), None, "handed on");
     let vouchers = meta.standing(10).unwrap().vouchers().clone();
     assert_eq!(
         right.vouchers(),
@@ -1709,7 +1713,7 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
     let right = Ledger::born(right.clone());
     assert_eq!(Some(right.shard()), span(ShardId::new(10)).as_ref());
     assert_eq!(
-        right.kv().get(b"z").as_deref(),
+        right.kv().get(b"z").sure().as_deref(),
         Some(b"2".as_slice()),
         "with its keys"
     );

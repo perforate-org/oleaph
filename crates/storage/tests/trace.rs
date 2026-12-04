@@ -32,6 +32,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -467,7 +468,7 @@ struct Shard {
 impl Shard {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
-        self.state.apply(Version::new(self.applied), command)
+        self.state.apply(Version::new(self.applied), command).sure()
     }
 
     fn standing(&self, id: TxnId) -> Option<Standing> {
@@ -672,7 +673,7 @@ impl Replay {
         let Finished::Reads(read) = draft.finish() else {
             panic!("{}: {t} writes", self.at("confirm"));
         };
-        let phase = match self.shards[s].state.confirm(&read) {
+        let phase = match self.shards[s].state.confirm(&read).sure() {
             Ok(_) => Phase::Committed,
             Err(_) => Phase::Aborted,
         };
@@ -708,7 +709,7 @@ impl Replay {
             let s = self.instance.shard_of[k.as_str()];
             let shard = &self.shards[s];
             let real = |version: i64| shard.versions[&version];
-            let versions = shard.state.versions(k.as_bytes());
+            let versions = shard.state.versions(k.as_bytes()).sure();
             let newest = versions
                 .as_ref()
                 .map_or(Version::ZERO, |versions| versions.newest());

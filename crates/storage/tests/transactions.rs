@@ -6,6 +6,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use oleaph_storage::Sure as _;
 use std::ops::Bound::{Included, Unbounded};
 
 use criterion as _;
@@ -144,6 +145,7 @@ fn recovery_replays_the_same_decisions() {
             .view(Version::new(2))
             .unwrap()
             .get(b"k")
+            .sure()
             .map(std::borrow::Cow::into_owned)),
         Some(b"2".to_vec()),
         "old versions survive recovery"
