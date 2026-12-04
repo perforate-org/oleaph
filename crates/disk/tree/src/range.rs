@@ -7,7 +7,7 @@ use oleaph_codec::DecodeError;
 use oleaph_pages::PageId;
 
 use crate::TreeError;
-use crate::node::{Branch, DEPTH, Entry, Node, descend, find};
+use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
 use crate::space::Space;
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order; from
@@ -59,8 +59,8 @@ impl<'t> Range<'t> {
         let (_, entries) = descend(self.space, key, &mut path)?;
         self.stack = path
             .into_iter()
-            .map(|(_, branch, slot)| (branch, slot.saturating_add(1)))
-            .collect();
+            .map(|(id, slot)| Ok((load_branch(self.space, id)?, slot.saturating_add(1))))
+            .collect::<Result<_, TreeError>>()?;
         let skip = match find(self.space, &entries, key)? {
             Ok(index) if matches!(from, Bound::Excluded(_)) => index.saturating_add(1),
             Ok(index) | Err(index) => index,

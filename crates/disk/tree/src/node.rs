@@ -7,11 +7,13 @@
 //! the key before it; its last child holds the keys at or above its last
 //! key. Keys and values are [`Payload`]s.
 
+use std::cmp::Ordering;
+
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::payload::{Cut, Payload};
+use crate::payload::{Cut, Held, Payload};
 use crate::space::{Kind, Space};
 
 /// A key and its value, in a leaf.
@@ -129,16 +131,6 @@ impl Branch {
         self.cells.is_empty().then_some(self.last)
     }
 
-    /// Which child holds `key`.
-    pub(crate) fn slot(&self, space: &Space, key: &[u8]) -> Result<usize, TreeError> {
-        first(self.cells.len(), |index| {
-            let Some(cell) = self.cells.get(index) else {
-                return Ok(true);
-            };
-            Ok(key < &*cell.key.load(space)?)
-        })
-    }
-
     /// Splits it in two around its middle cell, whose key goes up; `None`
     /// when it has fewer than two cells.
     pub(crate) fn split(mut self) -> Option<(Self, Payload, Self)> {
@@ -159,6 +151,15 @@ impl Branch {
             },
         ))
     }
+}
+
+/// Whether a node fitted its page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fit {
+    /// It fitted and is written.
+    Stored,
+    /// It did not; nothing is written.
+    Overfull,
 }
 
 /// A node of the tree.
@@ -184,13 +185,30 @@ impl Node {
         space.overwrite(id, &self.encode())
     }
 
+    /// Writes it to page `id` when it fits a page; leaves the page as
+    /// it was when it does not.
+    pub(crate) fn store_if_fits(&self, space: &mut Space, id: PageId) -> Result<Fit, TreeError> {
+        let Some(bytes) = self.fitting() else {
+            return Ok(Fit::Overfull);
+        };
+        space.overwrite(id, &bytes)?;
+        Ok(Fit::Stored)
+    }
+
     /// Whether it fits a page.
+    #[cfg(test)]
     pub(crate) fn fits(&self) -> bool {
+        self.fitting().is_some()
+    }
+
+    /// Its bytes, when they fit a page.
+    fn fitting(&self) -> Option<Vec<u8>> {
         let cells = match self {
             Self::Leaf(entries) => entries.len(),
             Self::Branch(branch) => branch.cells.len(),
         };
-        u16::try_from(cells).is_ok() && self.encode().len() <= PAGE
+        let bytes = self.encode();
+        (u16::try_from(cells).is_ok() && bytes.len() <= PAGE).then_some(bytes)
     }
 
     /// Its bytes, without the zeros after them.
@@ -257,30 +275,98 @@ impl Node {
 }
 
 /// A branch on the way down, and which of its children the way took.
-pub(crate) type Step = (PageId, Branch, usize);
+pub(crate) type Step = (PageId, usize);
 
-/// The leaf where `key` belongs and its entries, with the branches
-/// on the way down added to `path`.
+/// The branch on page `id`.
+pub(crate) fn load_branch(space: &Space, id: PageId) -> Result<Branch, TreeError> {
+    match Node::load(space, id)? {
+        Node::Branch(branch) => Ok(branch),
+        Node::Leaf(_) => Err(TreeError::damaged(id)(DecodeError::Invalid)),
+    }
+}
+
+/// The leaf where `key` belongs and its entries, with the branches on
+/// the way down to it, the root first.
 pub(crate) fn descend(
     space: &Space,
     key: &[u8],
     path: &mut Vec<Step>,
 ) -> Result<(PageId, Vec<Entry>), TreeError> {
-    let mut id = space.root();
-    for _ in 0..=DEPTH {
-        match Node::load(space, id)? {
-            Node::Leaf(entries) => return Ok((id, entries)),
-            Node::Branch(branch) => {
-                let slot = branch.slot(space, key)?;
-                let child = branch
-                    .child(slot)
-                    .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
-                path.push((id, branch, slot));
-                id = child;
-            }
+    let leaf = down(space, key, |step| path.push(step))?;
+    match Node::load(space, leaf)? {
+        Node::Leaf(entries) => Ok((leaf, entries)),
+        Node::Branch(_) => Err(TreeError::damaged(leaf)(DecodeError::Invalid)),
+    }
+}
+
+/// The value of `key`, read in place: no node on the way is copied.
+pub(crate) fn lookup(space: &Space, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+    let leaf = down(space, key, |_| {})?;
+    let page = space.read(leaf)?;
+    let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
+    for _ in 0..count {
+        let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(leaf))?;
+        let value = Held::decode(&mut reader, Cut::Value).map_err(TreeError::damaged(leaf))?;
+        match held.cmp(space, key)? {
+            Ordering::Less => {}
+            Ordering::Equal => return Ok(Some(value.load(space)?.into_owned())),
+            Ordering::Greater => return Ok(None),
         }
     }
+    Ok(None)
+}
+
+/// The leaf where `key` belongs, reading each branch on the way in place
+/// and telling `took` which child it took.
+fn down(space: &Space, key: &[u8], mut took: impl FnMut(Step)) -> Result<PageId, TreeError> {
+    let mut id = space.root();
+    for _ in 0..=DEPTH {
+        let page = space.read(id)?;
+        let (kind, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(id))?;
+        if kind == Kind::Leaf {
+            return Ok(id);
+        }
+        let mut next = None;
+        for slot in 0..usize::from(count) {
+            let at: u64 = reader.read().map_err(TreeError::damaged(id))?;
+            let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(id))?;
+            if held.cmp(space, key)?.is_gt() {
+                next = Some((slot, at));
+                break;
+            }
+        }
+        let (slot, at) = match next {
+            Some(found) => found,
+            None => (
+                usize::from(count),
+                link(&page[..]).map_err(TreeError::damaged(id))?,
+            ),
+        };
+        took((id, slot));
+        id = child(at).map_err(TreeError::damaged(id))?;
+    }
     Err(TreeError::damaged(id)(DecodeError::Invalid))
+}
+
+/// A node page's kind and cell count, and a reader at its first cell.
+fn header(page: &[u8]) -> Result<(Kind, u16, Reader<'_>), DecodeError> {
+    let mut reader = Reader::new(page);
+    let kind = Kind::read(&mut reader)?;
+    match kind {
+        Kind::Leaf | Kind::Branch => {}
+        Kind::Overflow | Kind::Free => return Err(DecodeError::Tag(kind.tag())),
+    }
+    let count: u16 = reader.read()?;
+    let _link: u64 = reader.read()?;
+    Ok((kind, count, reader))
+}
+
+/// A node page's link: a branch's last child.
+fn link(page: &[u8]) -> Result<u64, DecodeError> {
+    let mut reader = Reader::new(page);
+    let _kind: u8 = reader.read()?;
+    let _count: u16 = reader.read()?;
+    reader.read()
 }
 
 /// How deep the tree may go: far deeper than any tree of 2^64 pages, so

@@ -46,3 +46,7 @@ verify = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "medium"
+harness = false

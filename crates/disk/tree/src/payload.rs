@@ -2,6 +2,7 @@
 //! rest, if any, in a chain of overflow pages.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
@@ -87,25 +88,16 @@ impl Payload {
 
     /// All of its bytes.
     pub(crate) fn load(&self, space: &Space) -> Result<Cow<'_, [u8]>, TreeError> {
-        let Some(first) = self.overflow else {
-            return Ok(Cow::Borrowed(&self.inline));
-        };
-        let mut bytes = self.inline.clone();
-        let mut next = Some(first);
-        while let Some(id) = next {
-            let page = space.read(id)?;
-            let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
-            bytes.extend_from_slice(chunk);
-            next = after;
-            // A chain longer than its length allows loops: stop it.
-            if bytes.len() > self.byte_len() {
-                return Err(TreeError::damaged(id)(DecodeError::Invalid));
-            }
+        self.held().load(space)
+    }
+
+    /// It as a node holds it, borrowed.
+    fn held(&self) -> Held<'_> {
+        Held {
+            len: self.len,
+            inline: &self.inline,
+            overflow: self.overflow,
         }
-        if bytes.len() != self.byte_len() {
-            return Err(TreeError::damaged(first)(DecodeError::Truncated));
-        }
-        Ok(Cow::Owned(bytes))
     }
 
     /// Gives its overflow pages back.
@@ -138,9 +130,34 @@ impl Payload {
 
     /// Reads one back, cut as `cut` cuts.
     pub(crate) fn decode(reader: &mut Reader<'_>, cut: Cut) -> Result<Self, DecodeError> {
+        let held = Held::decode(reader, cut)?;
+        Ok(Self {
+            len: held.len,
+            inline: held.inline.to_vec(),
+            overflow: held.overflow,
+        })
+    }
+
+    fn byte_len(&self) -> usize {
+        usize::try_from(self.len).unwrap_or(usize::MAX)
+    }
+}
+
+/// A key or value as a node holds it, read in place: what reading the
+/// tree goes through without copying a node.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Held<'a> {
+    len: u32,
+    inline: &'a [u8],
+    overflow: Option<PageId>,
+}
+
+impl<'a> Held<'a> {
+    /// Reads one, cut as `cut` cuts.
+    pub(crate) fn decode(reader: &mut Reader<'a>, cut: Cut) -> Result<Self, DecodeError> {
         let len: u32 = reader.read()?;
         let whole = usize::try_from(len).map_err(|_| DecodeError::Invalid)?;
-        let inline = reader.take(whole.min(cut.inline()))?.to_vec();
+        let inline = reader.take(whole.min(cut.inline()))?;
         let overflow = if whole > cut.inline() {
             let first: u64 = reader.read()?;
             if first == 0 {
@@ -157,8 +174,41 @@ impl Payload {
         })
     }
 
-    fn byte_len(&self) -> usize {
-        usize::try_from(self.len).unwrap_or(usize::MAX)
+    /// All of its bytes.
+    pub(crate) fn load(self, space: &Space) -> Result<Cow<'a, [u8]>, TreeError> {
+        let Some(first) = self.overflow else {
+            return Ok(Cow::Borrowed(self.inline));
+        };
+        let whole = usize::try_from(self.len).unwrap_or(usize::MAX);
+        let mut bytes = self.inline.to_vec();
+        let mut next = Some(first);
+        while let Some(id) = next {
+            let page = space.read(id)?;
+            let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
+            bytes.extend_from_slice(chunk);
+            next = after;
+            // A chain longer than its length allows loops: stop it.
+            if bytes.len() > whole {
+                return Err(TreeError::damaged(id)(DecodeError::Invalid));
+            }
+        }
+        if bytes.len() != whole {
+            return Err(TreeError::damaged(first)(DecodeError::Truncated));
+        }
+        Ok(Cow::Owned(bytes))
+    }
+
+    /// How its bytes order against `key`: from the bytes in the node
+    /// alone, unless they are all of `key`'s start.
+    pub(crate) fn cmp(self, space: &Space, key: &[u8]) -> Result<Ordering, TreeError> {
+        if self.overflow.is_none() {
+            return Ok(self.inline.cmp(key));
+        }
+        let start = key.get(..self.inline.len()).unwrap_or(key);
+        match self.inline.cmp(start) {
+            Ordering::Equal => Ok((*self.load(space)?).cmp(key)),
+            other @ (Ordering::Less | Ordering::Greater) => Ok(other),
+        }
     }
 }
 
