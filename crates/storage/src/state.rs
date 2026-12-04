@@ -25,6 +25,7 @@ use vstd::prelude::*;
 #[cfg(feature = "verify")]
 use vstd::view::View as _;
 
+pub use self::any::{AnyMedium, AnyRange};
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
@@ -33,6 +34,7 @@ pub use self::paged::{Paged, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 
+mod any;
 mod chunks;
 mod footprint;
 mod locks;
@@ -133,6 +135,41 @@ impl<M: Medium> KvStateOn<M> {
             locks: Locks::EMPTY,
             held: None,
         }
+    }
+
+    /// The same state on another medium that takes this one's keys as
+    /// they are, such as [`AnyMedium`] from [`Memory`].
+    pub fn into_medium<N: From<M>>(self) -> KvStateOn<N> {
+        KvStateOn {
+            keys: N::from(self.keys),
+            version: self.version,
+            retention: self.retention,
+            locks: self.locks,
+            held: self.held,
+        }
+    }
+
+    /// A copy of the state in memory, wherever this one keeps its keys.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to read a key.
+    pub fn to_memory(&self) -> Result<KvState, M::Error> {
+        let mut keys = Memory::default();
+        for record in self.all_versions() {
+            let (key, versions) = record?;
+            keys.write(key.into_owned(), self.version, |kept| {
+                *kept = versions.into_owned();
+            })
+            .sure();
+        }
+        Ok(KvStateOn {
+            keys,
+            version: self.version,
+            retention: self.retention,
+            locks: self.locks.clone(),
+            held: None,
+        })
     }
 
     /// Applies `command` at `version`, which must be above

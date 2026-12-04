@@ -121,7 +121,7 @@ fn a_replica_moves_and_the_registry_follows() {
         cluster.settle().await.expect("settle");
         assert_eq!(recorded(&cluster, first).await, ids([1, 3, 4]), "back");
 
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         let holds = |id: u64| states[&NodeId::new(id)].shard(first).is_some();
         assert!(!holds(2), "the node it moved off holds it no more");
         assert!(holds(1) && holds(4), "the nodes it moved to hold it");

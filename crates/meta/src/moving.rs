@@ -11,7 +11,6 @@
 
 mod run;
 
-use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
@@ -20,9 +19,10 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
-use oleaph_storage::{KvState, Span};
+use oleaph_storage::{KvStateOn, Span};
 
 pub use self::run::{advance, moves, operate, order};
+use crate::error::Unread;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::operator::{Handover, OPERATOR};
 
@@ -675,24 +675,22 @@ impl Moves {
     ///
     /// When a record does not decode, or a move is stored under another
     /// serial's key or at one past the next.
-    pub fn read(kv: &KvState) -> Result<Self, DecodeError> {
+    pub fn read<M: oleaph_storage::Medium>(kv: &KvStateOn<M>) -> Result<Self, Unread<M::Error>> {
         let operator = kv
             .get(OPERATOR)
-            .sure()
+            .map_err(Unread::Medium)?
             .as_deref()
             .map(Handover::from_record)
             .transpose()?;
-        let next = next_move(kv.get(NEXT_MOVE).sure().as_deref())?;
+        let next = next_move(kv.get(NEXT_MOVE).map_err(Unread::Medium)?.as_deref())?;
         let mut moves = BTreeMap::new();
-        for (key, value) in kv
-            .range(Bound::Included(MOVES), Bound::Excluded(MOVES_END))
-            .map(Sure::sure)
-        {
+        for entry in kv.range(Bound::Included(MOVES), Bound::Excluded(MOVES_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
             let mut reader = Reader::new(&value);
             let moving = Moving::decode(&mut reader)?;
             reader.finish()?;
             if moving.key() != *key || moving.order.given.serial >= next {
-                return Err(DecodeError::Invalid);
+                return Err(DecodeError::Invalid.into());
             }
             let _earlier: Option<Moving> = moves.insert(moving.order.given.serial, moving);
         }

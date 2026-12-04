@@ -42,7 +42,7 @@ async fn write_keys(cluster: &Cluster, range: std::ops::Range<u32>) -> BTreeSet<
 /// Asserts that every node holds the same shards, that each holds every
 /// acknowledged key, and returns what the first node holds.
 fn agreed(cluster: &Cluster, acked: &BTreeSet<Vec<u8>>) -> Holdings {
-    let states = cluster.states();
+    let states = cluster.states().expect("replicas read");
     let first = states.values().next().expect("a node").clone();
     for (id, holdings) in &states {
         assert_eq!(holdings, &first, "{id} agrees");
@@ -136,7 +136,7 @@ fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
         cluster.settle().await.unwrap();
         let held = agreed(&cluster, &acked);
         assert_eq!(held.shards().count(), 2, "both halves");
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         assert_eq!(states[&behind], held, "the node that was down caught up");
         cluster.shutdown().await.unwrap();
     });
@@ -195,7 +195,7 @@ fn a_node_that_joins_after_a_split_joins_every_shard() {
         acked.extend(write_keys(&cluster, 20..30).await);
         cluster.settle().await.unwrap();
         let held = agreed(&cluster, &acked);
-        assert_eq!(cluster.states().len(), 4, "four nodes");
+        assert_eq!(cluster.states().unwrap().len(), 4, "four nodes");
         assert_eq!(held.shards().count(), 2, "both halves on each");
         cluster.shutdown().await.unwrap();
     });
@@ -268,7 +268,7 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
             let held = agreed(&cluster, &acked);
             let points: Vec<Vec<u8>> = held
                 .shards()
-                .filter_map(|state| ceiling.split_point(state.kv()))
+                .filter_map(|state| ceiling.split_point(state.kv()).unwrap())
                 .collect();
             if points.is_empty() {
                 break;

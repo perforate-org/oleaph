@@ -679,7 +679,7 @@ impl Pending {
 fn cut(kv: &KvState, span: &Span) -> BTreeMap<ParcelDigest, Parcel> {
     let mut export = Export::new(span.clone(), kv.version(), Cut::DEFAULT);
     let mut held = BTreeMap::new();
-    while let Ok(Some(parcel)) = export.next_parcel(kv) {
+    while let Ok(Some(parcel)) = export.next_parcel(kv).sure() {
         if let Ok(digest) = parcel.digest() {
             drop(held.insert(digest, parcel));
         }

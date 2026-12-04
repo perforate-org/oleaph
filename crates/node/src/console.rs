@@ -59,7 +59,6 @@
 //! it leads once they pass their ceiling, every
 //! [`split::EVERY`](crate::chores::split::EVERY).
 
-use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -369,10 +368,12 @@ pub async fn execute(
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
         Command::Backup(dir) => {
-            let backup = store.back_up();
-            let shards = backup.shards().count();
-            match backup.write(&dir) {
-                Ok(()) => format!("ok: {shards} shards in {}", dir.display()),
+            let written = store.back_up().and_then(|backup| {
+                let shards = backup.shards().count();
+                backup.write(&dir).map(|()| shards)
+            });
+            match written {
+                Ok(shards) => format!("ok: {shards} shards in {}", dir.display()),
                 Err(error) => format!("error: {error}"),
             }
         }
@@ -789,13 +790,13 @@ async fn get(replica: &Replica, key: &str) -> String {
         .read(|state| {
             state
                 .get(key.as_bytes())
-                .sure()
-                .map(|value| String::from_utf8_lossy(&value).into_owned())
+                .map(|value| value.map(|value| String::from_utf8_lossy(&value).into_owned()))
         })
         .await;
     match read {
-        Ok(Some(value)) => value,
-        Ok(None) => "(none)".to_owned(),
+        Ok(Ok(Some(value))) => value,
+        Ok(Ok(None)) => "(none)".to_owned(),
+        Ok(Err(error)) => format!("error: {error}"),
         Err(error) => format!("error: {error}"),
     }
 }

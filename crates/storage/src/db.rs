@@ -20,7 +20,7 @@ use crate::batch::WriteBatch;
 use crate::command::Command;
 use crate::draft::{Draft, Finished, KeyValue};
 use crate::error::Result;
-use crate::state::KvState;
+use crate::state::{KvState, Sure as _};
 use crate::version::Version;
 
 /// How a database is opened.
@@ -199,7 +199,10 @@ impl Txn<'_> {
     /// [`Error::Unreadable`](crate::Error::Unreadable) when so many writes committed since the
     /// transaction began that its version is forgotten.
     pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(self.db.core.read(|state| self.draft.get(state, key))?)
+        Ok(self
+            .db
+            .core
+            .read(|state| self.draft.get(state, key).sure())?)
     }
 
     /// The entries between `start` and `end` in key order, with the
@@ -212,7 +215,7 @@ impl Txn<'_> {
         Ok(self
             .db
             .core
-            .read(|state| self.draft.range(state, start, end))?)
+            .read(|state| self.draft.range(state, start, end).sure())?)
     }
 
     /// Sets `key` to `value` when the transaction commits.

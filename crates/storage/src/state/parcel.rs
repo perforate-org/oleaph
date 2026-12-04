@@ -24,7 +24,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::{Cut, Footprint, KvState, Sure};
+use super::{Cut, Footprint, KvStateOn, Medium};
 use crate::span::Span;
 use crate::version::{Unreadable, Version};
 
@@ -209,19 +209,26 @@ impl Export {
     ///
     /// # Errors
     ///
-    /// When `state` cannot read the version: it forgot it, or has not
-    /// applied it yet.
-    pub fn next_parcel(&mut self, state: &KvState) -> Result<Option<Parcel>, Unreadable> {
+    /// When the medium of `state` fails; inside, when `state` cannot read
+    /// the version: it forgot it, or has not applied it yet.
+    pub fn next_parcel<M: Medium>(
+        &mut self,
+        state: &KvStateOn<M>,
+    ) -> Result<Result<Option<Parcel>, Unreadable>, M::Error> {
         let Some(after) = &self.after else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
-        let view = state.view(self.at)?;
+        let view = match state.view(self.at) {
+            Ok(view) => view,
+            Err(unreadable) => return Ok(Err(unreadable)),
+        };
         let (start, end) = self
             .span
             .clip(after.as_ref().map(Vec::as_slice), Bound::Unbounded);
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
-        for (key, value) in view.range(start, end).map(Sure::sure) {
+        for record in view.range(start, end) {
+            let (key, value) = record?;
             let entry = Footprint::of_entry(&key, &value);
             held = held.saturating_add(entry);
             let ends = self.cut.ends_after(&key, entry, held.bytes());
@@ -232,10 +239,10 @@ impl Export {
         }
         let Some((last, _)) = entries.last() else {
             self.after = None;
-            return Ok(None);
+            return Ok(Ok(None));
         };
         self.after = Some(Bound::Excluded(last.clone()));
-        Ok(Some(Parcel { entries }))
+        Ok(Ok(Some(Parcel { entries })))
     }
 }
 
@@ -282,7 +289,7 @@ mod tests {
 
     fn parcels(state: &KvState, span: &Span, at: Version, cut: Cut) -> Vec<Parcel> {
         let mut export = Export::new(span.clone(), at, cut);
-        std::iter::from_fn(|| export.next_parcel(state).unwrap())
+        std::iter::from_fn(|| export.next_parcel(state).sure().unwrap())
             .take(MOST)
             .collect()
     }
@@ -428,14 +435,17 @@ mod tests {
         let mut export = Export::new(Span::FULL, Version::new(1), Cut::DEFAULT);
         assert!(
             matches!(
-                export.next_parcel(&state),
+                export.next_parcel(&state).sure(),
                 Err(Unreadable::Forgotten { .. })
             ),
             "forgotten"
         );
         let mut ahead = Export::new(Span::FULL, Version::new(9), Cut::DEFAULT);
         assert!(
-            matches!(ahead.next_parcel(&state), Err(Unreadable::Ahead { .. })),
+            matches!(
+                ahead.next_parcel(&state).sure(),
+                Err(Unreadable::Ahead { .. })
+            ),
             "ahead"
         );
     }

@@ -11,8 +11,8 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged, PagedState, Sure,
-    Versions, View,
+    AnyMedium, Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged, PagedState,
+    Sure, Versions, View,
 };
 use crate::batch::WriteBatch;
 use crate::command::Command;
@@ -839,4 +839,87 @@ fn a_state_fits_a_span_only_with_every_key_in_it() {
     };
     assert!(fits("a"), "b is after a");
     assert!(!fits("c"), "b is before c");
+}
+
+/// A state on either medium splits into a medium of the other kind as it
+/// splits into one of its own.
+#[test]
+fn a_state_splits_into_a_medium_of_the_other_kind() {
+    let tree = |dir: &tempfile::TempDir| {
+        Paged::new(oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap())
+    };
+    let write = (0_u8..40).fold(WriteBatch::new(), |batch, key| batch.put([key], [key]));
+    let mut whole = KvState::new(retention(2));
+    let _put = whole
+        .apply(Version::new(1), Command::Kv(write.clone()))
+        .sure();
+    let mut left = KvState::new(retention(2));
+    let _same = left
+        .apply(Version::new(1), Command::Kv(write.clone()))
+        .sure();
+    let right = left.split_off(&[17], Memory::default()).sure();
+    let (left, right) = (everything(&left), everything(&right));
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let kinds: [(AnyMedium, AnyMedium, &str); 2] = [
+        (
+            Memory::default().into(),
+            tree(&dirs[0]).into(),
+            "memory into pages",
+        ),
+        (
+            tree(&dirs[1]).into(),
+            Memory::default().into(),
+            "pages into memory",
+        ),
+    ];
+    for (keys, into, why) in kinds {
+        let mut state = KvStateOn::on(keys, retention(2));
+        let _put = state
+            .apply(Version::new(1), Command::Kv(write.clone()))
+            .unwrap();
+        let split = state.split_off(&[17], into).unwrap();
+        assert_eq!(everything(&state), left, "{why}: left");
+        assert_eq!(everything(&split), right, "{why}: right");
+        assert_eq!(state.get(&[3]).unwrap().as_deref(), Some(&[3][..]), "{why}");
+        assert_eq!(
+            split.get(&[30]).unwrap().as_deref(),
+            Some(&[30][..]),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        everything(&whole.into_medium::<AnyMedium>()).0.len(),
+        40,
+        "moved as it is"
+    );
+}
+
+/// A state moved onto [`AnyMedium`] reads the keys it kept, on pages as
+/// in memory.
+#[test]
+fn a_state_on_any_medium_reads_what_it_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut on_pages = paged(dir.path(), 2);
+    let write = WriteBatch::new().put("a", "1").put("b", "2");
+    let _put = on_pages
+        .apply(Version::new(1), Command::Kv(write.clone()))
+        .unwrap();
+    let mut in_memory = KvState::new(retention(2));
+    let _same = in_memory.apply(Version::new(1), Command::Kv(write)).sure();
+    let expected = everything(&in_memory);
+    let copy = in_memory.clone();
+    let states: [(KvStateOn<AnyMedium>, &str); 2] = [
+        (on_pages.into_medium(), "pages"),
+        (in_memory.into_medium(), "memory"),
+    ];
+    for (state, why) in states {
+        assert_eq!(
+            state.get(b"b").unwrap().as_deref(),
+            Some(&b"2"[..]),
+            "{why}"
+        );
+        assert!(state.versions(b"a").unwrap().is_some(), "{why}");
+        assert_eq!(everything(&state), expected, "{why}");
+        assert_eq!(state.to_memory().unwrap(), copy, "{why}: copied");
+    }
 }

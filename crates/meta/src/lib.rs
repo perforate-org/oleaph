@@ -67,7 +67,7 @@ pub use client::{
     Created, Keeping, Mixing, allocate, charter, create, keep, mix, registry, report,
 };
 pub use durability::{BadDurability, Durability, Period};
-pub use error::{MetaError, Result};
+pub use error::{MetaError, Result, Unread};
 pub use mix::Mix;
 pub use moving::{
     Advance, Advanced, BadMedium, Destination, Medium, Moves, Order, Ordered, Stage, Unordered,

@@ -5,8 +5,8 @@ use std::io;
 use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt as _};
-use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState, Split, Uncut};
-use oleaph_storage::{KvState, Outcome, Version};
+use oleaph_shard::{Applied, NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Split, Uncut};
+use oleaph_storage::{AnyMedium, KvState, Outcome, Version};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use parking_lot::Mutex;
@@ -33,7 +33,7 @@ pub struct StateMachine {
 
 #[derive(Debug)]
 struct Machine {
-    state: ShardState,
+    state: ShardStateOn<AnyMedium>,
     applied: Option<LogId>,
     membership: StoredMembership,
     /// Where the replica lives, and where its splits sow.
@@ -87,7 +87,7 @@ impl StateMachine {
         let (machine, current) = match current {
             Some((meta, state, bytes)) => (
                 Machine {
-                    state,
+                    state: state.into_medium(),
                     applied: meta.last_log_id,
                     membership: meta.last_membership.clone(),
                     home,
@@ -99,7 +99,8 @@ impl StateMachine {
                     state: ShardState::new(
                         Shard::whole(NamespaceId::DEFAULT, shard),
                         KvState::default(),
-                    ),
+                    )
+                    .into_medium(),
                     applied: None,
                     membership: StoredMembership::default(),
                     home,
@@ -117,7 +118,7 @@ impl StateMachine {
     }
 
     /// Runs `read` against the state as this replica has applied it.
-    pub fn read<R>(&self, read: impl FnOnce(&ShardState) -> R) -> R {
+    pub fn read<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
         read(&self.machine.lock().state)
     }
 
@@ -179,7 +180,8 @@ impl Machine {
             EntryPayload::Normal(proposal) => match proposal.into_body() {
                 Body::Command(encoded) => self
                     .state
-                    .apply(Version::new(log_id.index), encoded.into_command()),
+                    .apply(Version::new(log_id.index), encoded.into_command())
+                    .map_err(Error::Medium)?,
                 Body::Split(split, _) => self.split(log_id, &split)?,
             },
             EntryPayload::Blank => unchanged,
@@ -197,7 +199,11 @@ impl Machine {
     /// new shard's log starts after the entry, so its versions go on from
     /// this shard's.
     fn split(&mut self, log_id: LogId, split: &Split) -> Result<Applied> {
-        let (halves, right) = match self.state.split(split) {
+        let (halves, right) = match self
+            .state
+            .split(split, AnyMedium::default())
+            .map_err(Error::Medium)?
+        {
             Ok(split) => split,
             Err(unsplit) => return Ok(unsplit.into()),
         };
@@ -225,7 +231,7 @@ impl Machine {
 
     /// Takes `state` as of `meta` in place of the applied one.
     fn install(&mut self, meta: &SnapshotMeta, state: ShardState) {
-        self.state = state;
+        self.state = state.into_medium();
         self.applied = meta.last_log_id;
         self.membership = meta.last_membership.clone();
     }

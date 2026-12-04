@@ -109,7 +109,7 @@ fn run(seed: u64, flush: Flush) -> Run {
             .settle()
             .await
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-        run.states = cluster.states();
+        run.states = cluster.states().unwrap();
         run.trace.push(format!("settled: {:?}", cluster.statuses()));
         cluster.shutdown().await.unwrap();
         run
@@ -448,7 +448,7 @@ fn a_follower_that_missed_purged_entries_catches_up_from_a_snapshot() {
             caught_up.snapshot().is_some(),
             "installed a snapshot: {caught_up:?}"
         );
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         assert_eq!(states.get(&behind), states.values().next(), "caught up");
         for key in &acked {
             assert!(states[&behind].get(key).is_some(), "has every write");
@@ -478,7 +478,7 @@ fn a_cut_off_leader_cannot_commit_and_its_writes_never_appear() {
             "the majority elects a new leader: {outcome:?}"
         );
         cluster.settle().await.unwrap();
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         for state in states.values() {
             assert!(state.get(b"kept").is_some(), "the majority's write");
             assert!(state.get(b"lost").is_none(), "the minority's write is gone");
@@ -525,7 +525,7 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
             );
         }
         let read = cluster
-            .read(|state| acked.iter().all(|key| state.get(key).sure().is_some()))
+            .read(|state| acked.iter().all(|key| state.get(key).unwrap().is_some()))
             .await;
         assert_eq!(read, Some(true), "a linearizable read sees every write");
         cluster.shutdown().await.unwrap();
@@ -554,7 +554,7 @@ fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
         SimRuntime::sleep(Duration::from_millis(500)).await;
         let ids = cluster.ids();
         let (survivor, others) = ids.split_last().unwrap();
-        let held = cluster.states();
+        let held = cluster.states().unwrap();
         assert!(
             held[survivor].get(b"lost").is_some(),
             "it applied the write"
@@ -574,7 +574,7 @@ fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
         assert_eq!(after, Outcome::Acked, "the recovered quorum writes");
         cluster.restart(*survivor).await.unwrap();
         cluster.settle().await.unwrap();
-        let states = cluster.states();
+        let states = cluster.states().unwrap();
         let first = states.values().next().unwrap();
         for (id, state) in &states {
             assert_eq!(state, first, "{id} ends like the others");

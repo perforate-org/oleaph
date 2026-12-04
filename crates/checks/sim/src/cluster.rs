@@ -20,8 +20,8 @@ use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
 use oleaph_raft::{
     Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
-use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
-use oleaph_storage::{Deadline, KvOp, KvState, TxnId, WriteBatch};
+use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState, ShardStateOn};
+use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -564,7 +564,10 @@ impl Cluster {
 
     /// Reads the first shard through its leader with `read`,
     /// linearizably; `None` when no leader answers in time.
-    pub async fn read<R: Send>(&self, read: impl FnOnce(&KvState) -> R + Send) -> Option<R> {
+    pub async fn read<R: Send>(
+        &self,
+        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
+    ) -> Option<R> {
         let replica = self.leader_replica(ShardId::FIRST)?;
         SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
             .await
@@ -688,8 +691,11 @@ impl Cluster {
     /// What each node that is up holds: its replica of every shard whose
     /// membership, as the shard's leader knows it, includes the node. The
     /// meta shard holds no keys of the cluster's and is left out.
-    #[must_use]
-    pub fn states(&self) -> BTreeMap<NodeId, Holdings> {
+    ///
+    /// # Errors
+    ///
+    /// [`SimError::Replica`] when a replica cannot read its keys.
+    pub fn states(&self) -> Result<BTreeMap<NodeId, Holdings>, SimError> {
         let memberships = self.memberships();
         self.up
             .iter()
@@ -701,10 +707,17 @@ impl Cluster {
                             .get(&replica.shard_id())
                             .is_some_and(|membership| membership.get_node(id).is_some())
                 });
-                let states: Vec<ShardState> = held
-                    .map(|replica| replica.read_local(ShardState::clone))
-                    .collect();
-                (*id, Holdings::new(states))
+                let states = held
+                    .map(|replica| {
+                        replica
+                            .read_local(ShardStateOn::to_memory)
+                            .map_err(|error| SimError::Replica {
+                                node: *id,
+                                source: Error::Medium(error),
+                            })
+                    })
+                    .collect::<Result<Vec<ShardState>, _>>()?;
+                Ok((*id, Holdings::new(states)))
             })
             .collect()
     }
@@ -1057,7 +1070,7 @@ impl Cluster {
         let Some(replica) = self.leader_replica(shard) else {
             return false;
         };
-        let read = SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(KvState::version)).await;
+        let read = SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(KvStateOn::version)).await;
         matches!(read, Ok(Ok(_)))
     }
 

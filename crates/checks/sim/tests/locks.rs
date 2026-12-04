@@ -78,6 +78,7 @@ type Values = (Option<Vec<u8>>, Option<Vec<u8>>);
 fn values(cluster: &Cluster) -> Vec<Values> {
     cluster
         .states()
+        .expect("replicas read")
         .values()
         .map(|holdings| {
             let get = |key: &[u8]| holdings.get(key).as_deref().map(<[u8]>::to_vec);
@@ -156,6 +157,7 @@ fn whoever_runs_into_a_lock_past_its_deadline_resolves_it() {
 fn decisions(cluster: &Cluster) -> usize {
     cluster
         .states()
+        .expect("replicas read")
         .values()
         .flat_map(Holdings::shards)
         .map(|state| state.kv().decisions().count())

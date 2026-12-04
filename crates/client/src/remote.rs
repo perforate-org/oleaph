@@ -37,7 +37,6 @@
 //! [`Outcome::encode`], [`Abort::encode`] and [`Parcel::encode`] write
 //! them.
 
-use oleaph_storage::Sure;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -48,8 +47,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Cut, End, Export, KeyValue, KvState, MAX_PARTS, Outcome, Parcel, ParcelDigest,
-    Span, TxnId, Unreadable, Version,
+    Abort, Command, Cut, End, Export, KeyValue, KvStateOn, MAX_PARTS, Medium, Outcome, Parcel,
+    ParcelDigest, Span, TxnId, Unreadable, Version,
 };
 
 const MAP: u8 = 1;
@@ -808,7 +807,7 @@ pub trait Reach: Sync {
 /// shrinks, so a key still in it afterwards was in it while it was read.
 pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
     match call {
-        Call::Begin => match replica.read(KvState::version).await {
+        Call::Begin => match replica.read(KvStateOn::version).await {
             Ok(at) => Reply::Begun {
                 shard: replica.shard(),
                 at,
@@ -818,9 +817,10 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Get { at, key } => {
             let read = replica
                 .read(|kv| {
-                    Ok::<_, Unreadable>(
-                        kv.view(at)?.get(&key).sure().as_deref().map(<[u8]>::to_vec),
-                    )
+                    Ok(match kv.view(at) {
+                        Ok(view) => Ok(view.get(&key)?.as_deref().map(<[u8]>::to_vec)),
+                        Err(unreadable) => Err(unreadable),
+                    })
                 })
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
@@ -829,13 +829,13 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             let (start, end) = bounds(&span);
             let read = replica
                 .read(|kv| {
-                    Ok::<_, Unreadable>(
-                        kv.view(at)?
+                    Ok(match kv.view(at) {
+                        Ok(view) => Ok(view
                             .range(start, end)
-                            .map(Sure::sure)
-                            .map(|(key, value)| (key.to_vec(), value.to_vec()))
-                            .collect(),
-                    )
+                            .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
+                            .collect::<Result<_, _>>()?),
+                        Err(unreadable) => Err(unreadable),
+                    })
                 })
                 .await;
             held(replica, |held| held.holds(start, end), read, Reply::Entries)
@@ -878,12 +878,14 @@ async fn propose(replica: &impl Replicated, command: Command) -> Reply {
 
 /// The reply to a read that came out as `read`, if the shard still
 /// `holds` what it read.
-fn held<T>(
-    replica: &impl Replicated,
+fn held<R: Replicated, T>(
+    replica: &R,
     holds: impl FnOnce(&Span) -> bool,
-    read: oleaph_consensus::Result<Result<T, Unreadable>>,
+    read: oleaph_consensus::Result<Unread<T, R>>,
     reply: impl FnOnce(T) -> Reply,
 ) -> Reply {
+    let read = read
+        .and_then(|read| read.map_err(|error| oleaph_consensus::Error::Failed(Box::new(error))));
     match read {
         Ok(Ok(value)) => {
             let shard = replica.shard();
@@ -898,19 +900,30 @@ fn held<T>(
     }
 }
 
+/// What a read of a replica's state comes to: `T`, unless the state
+/// cannot read the version asked for, or its medium fails.
+type Unread<T, R> = Result<Result<T, Unreadable>, <<R as Replicated>::Medium as Medium>::Error>;
+
 /// The digests of the parcels `kv` holds of `span` now, cut by
 /// [`Cut::DEFAULT`]: the first [`MAX_DIGESTS`].
-fn digests(kv: &KvState, span: Span) -> Result<Vec<ParcelDigest>, Unreadable> {
+fn digests<M: Medium>(
+    kv: &KvStateOn<M>,
+    span: Span,
+) -> Result<Result<Vec<ParcelDigest>, Unreadable>, M::Error> {
     let mut export = Export::new(span, kv.version(), Cut::DEFAULT);
     let mut digests = Vec::new();
-    let parcels = std::iter::from_fn(|| export.next_parcel(kv).transpose());
-    for parcel in parcels.take(MAX_DIGESTS) {
+    for _ in 0..MAX_DIGESTS {
+        let parcel = match export.next_parcel(kv)? {
+            Ok(Some(parcel)) => parcel,
+            Ok(None) => break,
+            Err(unreadable) => return Ok(Err(unreadable)),
+        };
         // A parcel too large to digest is one the client stages.
-        if let Ok(digest) = parcel?.digest() {
+        if let Ok(digest) = parcel.digest() {
             digests.push(digest);
         }
     }
-    Ok(digests)
+    Ok(Ok(digests))
 }
 
 /// The keys of `span` as range bounds.
@@ -1016,6 +1029,7 @@ mod tests {
     }
 
     impl Replicated for Fake {
+        type Medium = oleaph_storage::Memory;
         type Txn<'replica> = None_;
 
         fn node(&self) -> NodeId {
@@ -1265,7 +1279,7 @@ mod tests {
         let _written = state.apply(Version::new(1), Command::Kv(batch)).sure();
         let mut export =
             oleaph_storage::Export::new(Span::FULL, Version::new(1), oleaph_storage::Cut::DEFAULT);
-        export.next_parcel(&state).unwrap()
+        export.next_parcel(&state).sure().unwrap()
     }
 
     fn reply() -> impl Strategy<Value = Reply> {
