@@ -133,7 +133,7 @@ impl Staging {
         )
         .map_err(Error::from)?;
         let ((), Taken::Checkpoint(_)) = taken else {
-            return Err(Error::from(Unheld::Io(std::io::Error::other(
+            return Err(Error::from(Unheld::Io(io::Error::other(
                 "new pages hold no checkpoint",
             ))));
         };
