@@ -1222,7 +1222,7 @@ mod tests {
             );
             // An older snapshot of the same keys is put in new pages from
             // the replica's own, and not installed: the pages go.
-            let (_, state) = seed().decode().unwrap();
+            let (_, halves) = seed().decode().unwrap();
             let earlier = LogId::new(meta.last_log_id.unwrap().leader_id, 2);
             let older = SnapshotMeta {
                 last_log_id: Some(earlier),
@@ -1231,9 +1231,9 @@ mod tests {
                     meta.last_membership.membership().clone(),
                 ),
             };
-            let stale = Outgoing::of(&Snapshot {
+            let outdated = Outgoing::of(&Snapshot {
                 meta: older.clone(),
-                snapshot: SnapshotBytes::encode(&older, &state).unwrap().into(),
+                snapshot: SnapshotBytes::encode(&older, &halves).unwrap().into(),
             })
             .unwrap();
             let declined = send(
@@ -1241,7 +1241,7 @@ mod tests {
                 shard,
                 Request::Manifest {
                     vote: leader,
-                    manifest: stale.manifest().clone(),
+                    manifest: outdated.manifest().clone(),
                 },
             )
             .await;
