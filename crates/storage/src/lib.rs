@@ -58,6 +58,8 @@ pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
+pub use oleaph_pages::{Checkpoint, Freezing, Merged, Merging, Pages, PagesError, Written};
+pub use oleaph_tree::{Checkpoints, Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Outcome};
 pub use span::{End, NamespaceId, Span};

@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
+use oleaph_tree::Checkpoints;
+
 use super::medium::{Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError, PagedRange};
 use super::{Version, Versions};
@@ -133,6 +135,30 @@ impl Medium for AnyMedium {
                 Ok(Self::Paged(paged.split_off(at, into, newest)?))
             }
             (this, into) => this.move_off(at, into, newest),
+        }
+    }
+
+    fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), PagedError> {
+        match self {
+            Self::Memory(memory) => {
+                memory.refill(keys, newest).sure();
+                Ok(())
+            }
+            Self::Paged(paged) => paged.refill(keys, newest),
+        }
+    }
+
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        match self {
+            Self::Memory(memory) => memory.checkpoints(),
+            Self::Paged(paged) => paged.checkpoints(),
+        }
+    }
+
+    fn checkpointed(&self) -> Option<&[u8]> {
+        match self {
+            Self::Memory(memory) => memory.checkpointed(),
+            Self::Paged(paged) => paged.checkpointed(),
         }
     }
 }

@@ -20,7 +20,7 @@ use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
 use oleaph_raft::{
     Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
-use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState, ShardStateOn};
+use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -710,11 +710,8 @@ impl Cluster {
                 let states = held
                     .map(|replica| {
                         replica
-                            .read_local(ShardStateOn::to_memory)
-                            .map_err(|error| SimError::Replica {
-                                node: *id,
-                                source: Error::Medium(error),
-                            })
+                            .copied()
+                            .map_err(|source| SimError::Replica { node: *id, source })
                     })
                     .collect::<Result<Vec<ShardState>, _>>()?;
                 Ok((*id, Holdings::new(states)))

@@ -36,6 +36,7 @@ const SHARDS: &str = "shards";
 const SEEDS: &str = "seeds";
 const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
+const PAGES: &str = "pages";
 
 /// What a home being replaced is, by the suffix of its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +104,13 @@ impl Layout {
             dir: self.root.join(SHARDS).join(id.get().to_string()),
             layout: self.clone(),
         }
+    }
+
+    /// Has the replica of `id`, which is not open, keep its keys in pages
+    /// from now on: those it kept in memory go into pages as it opens.
+    pub(crate) fn keep_in_pages(&self, id: ShardId) -> Result<()> {
+        disk::create_dir_all(&self.home(id).pages())?;
+        Ok(())
     }
 
     /// The shards that have a home.
@@ -200,6 +208,12 @@ impl Home {
     /// Where the replica's snapshot is.
     pub(crate) fn snapshot(&self) -> PathBuf {
         self.dir.join(SNAPSHOT)
+    }
+
+    /// Where the replica keeps its keys in pages, when it keeps them so:
+    /// a replica whose home holds this directory does.
+    pub(crate) fn pages(&self) -> PathBuf {
+        self.dir.join(PAGES)
     }
 
     /// Writes `seed` as the first snapshot of the new shard `id`, durably,

@@ -47,4 +47,4 @@ pub use id::{Epoch, NamespaceId, ShardId};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Shard, Split};
-pub use state::{Applied, Cursor, ShardState, ShardStateOn, Unsplit};
+pub use state::{Applied, ShardState, ShardStateOn, Unheld, Unopened, Unsplit};

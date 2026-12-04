@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::Exposition;
-use oleaph_shard::{Halves, Shard, ShardId, ShardState, ShardStateOn};
+use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
 use openraft::async_runtime::Mutex as _;
 use openraft::{AsyncRuntime, RaftTypeConfig};
@@ -166,6 +166,18 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
         self.shared.plant().await
     }
 
+    /// Has this node's replica of `shard` keep its keys in pages on disk
+    /// from when it next opens, rather than in memory: the keys it holds
+    /// then go into pages, and its pages' checkpoints are its snapshots.
+    /// A namespace does not choose yet; this chooses for one replica.
+    ///
+    /// # Errors
+    ///
+    /// When the directory cannot be made.
+    pub fn keep_in_pages(&self, shard: ShardId) -> Result<()> {
+        self.shared.layout.keep_in_pages(shard)
+    }
+
     /// The node's replica of `shard`, if it holds one.
     ///
     /// # Errors
@@ -228,9 +240,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
             .into_iter()
             .filter(|replica| replica.is_initialized())
             .map(|replica| {
-                let state = replica
-                    .read_local(ShardStateOn::to_memory)
-                    .map_err(Error::Medium)?;
+                let state = replica.copied()?;
                 // Applied after the state was read, so at least as far.
                 let applied = replica.status().applied().map_or(0, |log_id| log_id.index);
                 Ok((state, applied))
@@ -480,6 +490,7 @@ impl<C: Config> Memberships<C> {
 #[cfg(test)]
 mod tests {
     use oleaph_storage::Sure as _;
+    use std::borrow::Cow;
     use std::io;
     use std::sync::Arc;
     use std::time::Duration;
@@ -585,6 +596,103 @@ mod tests {
         let store = open(root).await;
         let replica = store.replica(shard.id()).await.unwrap().unwrap();
         (store, replica)
+    }
+
+    /// Opens the store in `root`, its replicas taking a snapshot every
+    /// `every` entries and keeping none of the log behind it.
+    async fn snapshotting(root: &std::path::Path, every: u64) -> Store<Test, Nowhere> {
+        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let config = openraft::Config {
+            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(every),
+            max_in_snapshot_log_to_keep: 0,
+            ..openraft::Config::default()
+        };
+        Store::open(member, root, Arc::new(config.validate().unwrap()), Nowhere)
+            .await
+            .unwrap()
+    }
+
+    /// The values `replica` holds of `keys`.
+    fn values(replica: &crate::Replica<Test>, keys: &[String]) -> Vec<Option<Vec<u8>>> {
+        replica.read_local(|state| {
+            keys.iter()
+                .map(|key| state.kv().get(key.as_bytes()).unwrap().map(Cow::into_owned))
+                .collect()
+        })
+    }
+
+    /// How many overlay files the pages under `dir` keep.
+    fn overlays(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    overlays(&path)
+                } else {
+                    usize::from(path.extension().is_some_and(|ext| ext == "overlay"))
+                }
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_replica_in_pages_opens_at_its_checkpoint_and_replays_the_log_after_it() {
+        SimRuntime::with_seed(5).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let store = snapshotting(root.path(), 2).await;
+            let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+            store.keep_in_pages(shard.id()).unwrap();
+            let replica = leading(&store, &shard).await;
+            let keys: Vec<String> = (0..25).map(|key| format!("k{key:02}")).collect();
+            for key in &keys {
+                let _written = replica
+                    .write(WriteBatch::new().put(key.as_str(), key.as_str()))
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                waited(100, Duration::from_millis(10), || replica
+                    .status()
+                    .snapshot()
+                    .is_some_and(|snapshot| snapshot.index >= 20))
+                .await,
+                "it took snapshots"
+            );
+            let written = values(&replica, &keys);
+            assert!(written.iter().all(Option::is_some), "{written:?}");
+            let checkpoint = replica.read_local(|state| {
+                let bytes = state.kv().checkpointed().unwrap();
+                crate::codec::meta(&mut oleaph_codec::Reader::new(bytes)).unwrap()
+            });
+            assert_eq!(
+                checkpoint.last_log_id,
+                replica.status().snapshot(),
+                "its pages are checkpointed as of its snapshot"
+            );
+            assert!(
+                overlays(root.path()) < 8,
+                "the checkpoints' files are folded"
+            );
+            drop(replica);
+            store.shutdown().await.unwrap();
+
+            let (again, back) = reopened(root.path(), &shard).await;
+            assert!(
+                back.read_local(|state| state.kv().checkpointed().is_some()),
+                "it keeps its keys in pages still"
+            );
+            while back.status().role() != oleaph_consensus::Role::Leader {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+            let _after = back
+                .write(WriteBatch::new().put("after", "v"))
+                .await
+                .unwrap();
+            assert_eq!(values(&back, &keys), written, "as it was");
+            drop(back);
+            again.shutdown().await.unwrap();
+        });
     }
 
     #[test]
