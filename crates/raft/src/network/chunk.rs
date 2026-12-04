@@ -737,11 +737,13 @@ mod tests {
             sink,
         );
         assert_eq!(word(&begun), "lacks");
+        assert!(assembly.fills_pages(), "filling pages");
         assert_eq!(
             word(&assembly.add(vote(), outgoing.chunk(0).unwrap().unwrap())),
             "part"
         );
         let (_, whole) = send_into(&mut assembly, &new, &empty, sink);
+        assert!(!assembly.fills_pages(), "whole");
         assert!(
             matches!(
                 &whole,
