@@ -3,7 +3,11 @@
 //!
 //! ```text
 //! <root>/shards/<id>/log/        a replica's Raft log
-//! <root>/shards/<id>/snapshot/   its latest snapshot
+//! <root>/shards/<id>/snapshot/   its latest snapshot, in memory
+//! <root>/shards/<id>/pages/      its keys, when it keeps them in pages,
+//!                                whose newest checkpoint is its snapshot
+//! <root>/shards/<id>/pages.new/  a snapshot it is sent, put in pages
+//! <root>/shards/<id>/pages.old/  the pages that one took the place of
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
 //!                                until the store plants it
 //! <root>/shards/<id>.new/        a replica's home being replaced
@@ -37,6 +41,11 @@ const SEEDS: &str = "seeds";
 const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
 const PAGES: &str = "pages";
+/// Pages a snapshot is received into, until they take the place of
+/// [`PAGES`].
+const INCOMING: &str = "pages.new";
+/// The pages incoming ones took the place of, until they are removed.
+const OUTGOING: &str = "pages.old";
 
 /// What a home being replaced is, by the suffix of its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -192,12 +201,7 @@ impl Layout {
         // in place.
         for (what, id) in aside {
             let home = self.home(id);
-            let dir = home.aside(what);
-            if home.dir.exists() {
-                remove(&dir)?;
-            } else {
-                fs::rename(&dir, &home.dir)?;
-            }
+            settle(&home.aside(what), &home.dir)?;
         }
         sync_dir(&shards)?;
         Ok(())
@@ -225,6 +229,40 @@ impl Home {
         self.dir.join(PAGES)
     }
 
+    /// Where pages a snapshot sent to the replica is put in go, until they
+    /// take the place of its own.
+    pub(crate) fn incoming(&self) -> PathBuf {
+        self.dir.join(INCOMING)
+    }
+
+    /// Puts the incoming pages in the place of the replica's own,
+    /// durably: a crash leaves either, whole, once the home is settled.
+    pub(crate) fn take_incoming(&self) -> Result<()> {
+        swap(
+            &self.incoming(),
+            &self.pages(),
+            &self.dir.join(OUTGOING),
+            &self.dir,
+        )?;
+        Ok(())
+    }
+
+    /// Drops incoming pages, if there are any.
+    pub(crate) fn drop_incoming(&self) -> Result<()> {
+        remove(&self.incoming())?;
+        Ok(())
+    }
+
+    /// Finishes taking incoming pages that a crash cut short once the
+    /// replica's own were aside, and drops incoming pages before.
+    pub(crate) fn settle_pages(&self) -> Result<()> {
+        for aside in [self.incoming(), self.dir.join(OUTGOING)] {
+            settle(&aside, &self.pages())?;
+        }
+        sync_dir(&self.dir)?;
+        Ok(())
+    }
+
     /// Writes `seed` as the first snapshot of the new shard `id`, durably,
     /// for the store to plant. Its replica keeps its keys where this one
     /// does.
@@ -246,15 +284,7 @@ impl Home {
             dir: new.clone(),
             layout: self.layout.clone(),
         })?;
-        let shards = self.layout.root.join(SHARDS);
-        if self.dir.exists() {
-            fs::rename(&self.dir, &old)?;
-            sync_dir(&shards)?;
-        }
-        fs::rename(&new, &self.dir)?;
-        sync_dir(&shards)?;
-        remove(&old)?;
-        sync_dir(&shards)?;
+        swap(&new, &self.dir, &old, &self.layout.root.join(SHARDS))?;
         Ok(())
     }
 
@@ -267,9 +297,35 @@ impl Home {
     }
 }
 
+/// Puts the directory `new` in the place of `place`, durably, with what
+/// was there set `aside` meanwhile and then removed, all in `parent`.
+fn swap(new: &Path, place: &Path, aside: &Path, parent: &Path) -> io::Result<()> {
+    if place.exists() {
+        disk::rename(place, aside)?;
+        sync_dir(parent)?;
+    }
+    disk::rename(new, place)?;
+    sync_dir(parent)?;
+    remove(aside)?;
+    sync_dir(parent)
+}
+
+/// Settles the directory `aside`, one of the two a swap a crash cut
+/// short left beside `place`: while a directory is in place, it goes;
+/// else it takes the place. Settle the new one first, then the old.
+fn settle(aside: &Path, place: &Path) -> io::Result<()> {
+    if place.exists() {
+        remove(aside)
+    } else if aside.exists() {
+        disk::rename(aside, place)
+    } else {
+        Ok(())
+    }
+}
+
 /// Removes the directory `dir` and what it holds, if it is there.
 fn remove(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
+    match disk::remove_dir_all(dir) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         Ok(()) | Err(_) => Ok(()),
     }
@@ -295,6 +351,47 @@ mod tests {
     use super::Layout;
     use crate::snapshot::SnapshotBytes;
     use crate::types::SnapshotMeta;
+
+    /// Incoming pages take the place of a home's own whole; a swap a
+    /// crash cut short is finished once the home's own are aside, and
+    /// dropped before.
+    #[test]
+    fn incoming_pages_take_the_place_of_a_homes_own() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Layout::open(root.path()).unwrap().home(ShardId::FIRST);
+        let mark = |dir: &std::path::Path, name: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(name), b"").unwrap();
+        };
+        let marked = |name: &str| home.pages().join(name).is_file();
+        let old = home.pages().with_file_name("pages.old");
+        mark(&home.pages(), "own");
+        mark(&home.incoming(), "sent");
+        home.take_incoming().unwrap();
+        assert!(marked("sent") && !marked("own"), "taken");
+        assert!(!home.incoming().exists() && !old.exists(), "nothing aside");
+
+        mark(&home.incoming(), "cut short");
+        home.settle_pages().unwrap();
+        assert!(
+            marked("sent") && !home.incoming().exists(),
+            "dropped before"
+        );
+
+        std::fs::rename(home.pages(), &old).unwrap();
+        mark(&home.incoming(), "aside");
+        home.settle_pages().unwrap();
+        assert!(marked("aside") && !old.exists(), "finished once aside");
+
+        std::fs::rename(home.pages(), &old).unwrap();
+        home.settle_pages().unwrap();
+        assert!(marked("aside"), "put back with none incoming");
+
+        mark(&home.incoming(), "left");
+        home.drop_incoming().unwrap();
+        home.drop_incoming().unwrap();
+        assert!(!home.incoming().exists() && marked("aside"), "dropped");
+    }
 
     #[test]
     fn seeds_stay_until_they_are_discarded() {

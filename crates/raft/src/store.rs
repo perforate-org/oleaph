@@ -1152,6 +1152,132 @@ mod tests {
     }
 
     /// Sends `request` to the replica of `shard`.
+    /// The names of the entries under `dir`, at any depth, a directory's
+    /// with a slash after it.
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    let mut found = vec![format!("{name}/")];
+                    found.extend(names(&path));
+                    found
+                } else {
+                    vec![name]
+                }
+            })
+            .collect()
+    }
+
+    /// A replica that keeps its keys in pages puts a snapshot sent to it in
+    /// new pages, which take the place of its own: their checkpoint is
+    /// its snapshot, with no file, then and once opened again.
+    #[test]
+    fn a_snapshot_sent_to_pages_takes_their_place() {
+        SimRuntime::with_seed(4).block_on(async {
+            let root = tempfile::tempdir().unwrap();
+            let shard = ShardId::new(2);
+            let sown = seed();
+            let (meta, _) = sown.decode().unwrap();
+            let outgoing = Outgoing::of(&Snapshot {
+                meta: meta.clone(),
+                snapshot: sown.into(),
+            })
+            .unwrap();
+            let leader = Vote::new_committed(2, NodeId::new(2));
+            let manifest = || Request::Manifest {
+                vote: leader,
+                manifest: outgoing.manifest().clone(),
+            };
+            let store = open(root.path()).await;
+            store.keep_in_pages(shard).unwrap();
+            let Response::Lacks(lacks) = send(&store, shard, manifest()).await else {
+                panic!("a replica that holds nothing lacks chunks");
+            };
+            let mut last = None;
+            for index in lacks {
+                let chunk = outgoing.chunk(index).unwrap().unwrap();
+                last = Some(
+                    send(
+                        &store,
+                        shard,
+                        Request::InstallSnapshot {
+                            vote: leader,
+                            chunk,
+                        },
+                    )
+                    .await,
+                );
+            }
+            assert!(
+                matches!(&last, Some(Response::InstallSnapshot(_))),
+                "{last:?}"
+            );
+            let held = send(&store, shard, manifest()).await;
+            assert!(
+                matches!(&held, Response::InstallSnapshot(_)),
+                "its pages hold every chunk: {held:?}"
+            );
+            // An older snapshot of the same keys is put in new pages from
+            // the replica's own, and not installed: the pages go.
+            let (_, halves) = seed().decode().unwrap();
+            let earlier = LogId::new(meta.last_log_id.unwrap().leader_id, 2);
+            let older = SnapshotMeta {
+                last_log_id: Some(earlier),
+                last_membership: StoredMembership::new(
+                    Some(earlier),
+                    meta.last_membership.membership().clone(),
+                ),
+            };
+            let outdated = Outgoing::of(&Snapshot {
+                meta: older.clone(),
+                snapshot: SnapshotBytes::encode(&older, &halves).unwrap().into(),
+            })
+            .unwrap();
+            let declined = send(
+                &store,
+                shard,
+                Request::Manifest {
+                    vote: leader,
+                    manifest: outdated.manifest().clone(),
+                },
+            )
+            .await;
+            assert!(
+                matches!(&declined, Response::InstallSnapshot(_)),
+                "{declined:?}"
+            );
+            let replica = store.replica(shard).await.unwrap().unwrap();
+            assert_eq!(replica.status().snapshot(), meta.last_log_id, "kept");
+            assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
+            assert_eq!(replica.status().snapshot(), meta.last_log_id);
+            drop(replica);
+            store.shutdown().await.unwrap();
+            let after = names(root.path());
+            assert!(after.iter().any(|name| name == "pages/"), "{after:?}");
+            assert!(
+                !after
+                    .iter()
+                    .any(|name| ["pages.new/", "pages.old/", "snapshot"].contains(&name.as_str())),
+                "only the pages: {after:?}"
+            );
+
+            let reopened = open(root.path()).await;
+            let again = reopened.replica(shard).await.unwrap().unwrap();
+            assert!(again.is_initialized(), "opened at the checkpoint");
+            let checkpoint = again.read_local(|state| {
+                let bytes = state.kv().checkpointed().unwrap();
+                crate::codec::meta(&mut oleaph_codec::Reader::new(bytes)).unwrap()
+            });
+            assert_eq!(checkpoint, meta, "the snapshot's checkpoint");
+            assert_eq!(again.shard().span().start(), b"m");
+            drop(again);
+            reopened.shutdown().await.unwrap();
+        });
+    }
+
     async fn send(
         store: &Store<Test, Nowhere>,
         shard: ShardId,
@@ -1170,13 +1296,13 @@ mod tests {
             let (meta, _) = bytes.decode().unwrap();
             let snapshot = Snapshot {
                 meta,
-                snapshot: bytes,
+                snapshot: bytes.into(),
             };
             let outgoing = Outgoing::of(&snapshot).unwrap();
             let leader = Vote::new_committed(2, NodeId::new(2));
             let chunk = |index| Request::InstallSnapshot {
                 vote: leader,
-                chunk: outgoing.chunk(index).unwrap(),
+                chunk: outgoing.chunk(index).unwrap().unwrap(),
             };
 
             let stray = send(&store, shard, chunk(0)).await;
@@ -1205,6 +1331,11 @@ mod tests {
             );
             assert!(replica.is_initialized(), "installed");
             assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
+            let kept = names(root.path());
+            assert!(
+                !kept.iter().any(|name| name.starts_with("pages")),
+                "a replica in memory puts nothing in pages: {kept:?}"
+            );
 
             let again = Request::Manifest {
                 vote: leader,
@@ -1234,7 +1365,7 @@ mod tests {
                 shard,
                 Request::InstallSnapshot {
                     vote: deposed,
-                    chunk: outgoing.chunk(0).unwrap(),
+                    chunk: outgoing.chunk(0).unwrap().unwrap(),
                 },
             )
             .await;

@@ -253,3 +253,65 @@ fn a_deep_tree_empties_from_either_end() {
         assert!(tree.is_empty(), "emptied");
     }
 }
+
+/// Checkpoints `tree`'s store in place, with how many keys it holds as
+/// its meta, folding its files when enough piled up.
+fn checkpoint(tree: &mut Tree) {
+    let meta = tree.len().to_le_bytes().to_vec();
+    let mut checkpoints = tree.checkpoints();
+    let written = checkpoints.freeze(meta).unwrap().write().unwrap();
+    checkpoints.install(written).unwrap();
+    if let Some(merging) = checkpoints.merging() {
+        checkpoints.install_merge(merging.write().unwrap()).unwrap();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 32,
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    })]
+
+    /// A checkpoint of the tree, held, reads as the map did then, while
+    /// the tree goes on changing, checkpointing and folding its files.
+    #[test]
+    fn a_checkpointed_tree_reads_as_the_map_did(ops in ops()) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        prop_assert!(tree.checkpointed_tree().unwrap().is_none(), "none yet");
+        let mut model = BTreeMap::new();
+        let mut held = Vec::new();
+        for op in ops {
+            match op {
+                Op::Insert { key, value } => {
+                    let _stored = tree.insert(&key, &value).unwrap();
+                    let _old = model.insert(key, value);
+                }
+                Op::Remove { key } => {
+                    let _removed = tree.remove(&key).unwrap();
+                    let _old = model.remove(&key);
+                }
+                Op::Range { .. } | Op::Reopen => {
+                    checkpoint(&mut tree);
+                    held.push((tree.checkpointed_tree().unwrap().unwrap(), model.clone()));
+                }
+            }
+        }
+        for (checkpointed, then) in &held {
+            let read: Vec<_> = checkpointed
+                .range(Bound::Unbounded, Bound::Unbounded)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let want: Vec<_> = then.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            prop_assert_eq!(read, want);
+            prop_assert_eq!(checkpointed.len(), u64::try_from(then.len()).unwrap());
+            let count = checkpointed.len().to_le_bytes();
+            prop_assert_eq!(checkpointed.meta(), count.as_slice(), "its meta");
+            prop_assert_eq!(checkpointed.is_empty(), then.is_empty());
+            for (key, value) in then {
+                prop_assert_eq!(checkpointed.get(key).unwrap(), Some(value.clone()));
+            }
+        }
+    }
+}

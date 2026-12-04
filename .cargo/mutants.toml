@@ -75,6 +75,11 @@ exclude_re = [
     # part to settle besides the primary's. specs/move/move.qnt checks that
     # every part follows the primary's decision.
     "replace follow with \\(\\)",
+    # A cut that always gives a chunk never ends: whatever loops over the
+    # chunks grows until the runner runs out of memory, before the timeout
+    # can stop it. The tests compare these cuts with the chunks of the
+    # encoded state, so one that gives a wrong chunk fails them.
+    "replace (cut_after|KvStateOn<M>::chunk_after|Held::next_chunk) -> .* with Ok\\(Some",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

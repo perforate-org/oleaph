@@ -8,7 +8,7 @@ use oleaph_pages::PageId;
 
 use crate::TreeError;
 use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
-use crate::space::Space;
+use crate::space::Source;
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order; from
 /// [`Tree::range`](crate::Tree::range).
@@ -17,7 +17,7 @@ use crate::space::Space;
 #[derive(Debug)]
 #[must_use = "a range reads nothing until it is iterated"]
 pub struct Range<'t> {
-    space: &'t Space,
+    space: &'t dyn Source,
     /// The branches above the current leaf, each with the child to visit
     /// next.
     stack: Vec<(Branch, usize)>,
@@ -39,7 +39,7 @@ enum State {
 }
 
 impl<'t> Range<'t> {
-    pub(crate) fn new(space: &'t Space, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Self {
+    pub(crate) fn new(space: &'t dyn Source, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Self {
         Self {
             space,
             stack: Vec::new(),
@@ -53,7 +53,7 @@ impl<'t> Range<'t> {
     /// entries before `from`.
     fn start(&mut self, from: &Bound<Vec<u8>>) -> Result<(), TreeError> {
         let (Bound::Included(key) | Bound::Excluded(key)) = from else {
-            return self.leftmost(self.space.root());
+            return self.leftmost(self.space.top());
         };
         let mut path = Vec::new();
         let (_, entries) = descend(self.space, key, &mut path)?;

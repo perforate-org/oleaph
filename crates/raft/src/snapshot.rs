@@ -12,13 +12,15 @@
 //! and the directory synced, so a crash leaves the old snapshot or the new
 //! one. It goes to other replicas in chunks, as `crate::network` sends it.
 
+#[cfg(test)]
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
-use oleaph_shard::{ShardState, ShardStateOn};
+use oleaph_shard::{ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
@@ -33,7 +35,75 @@ const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
 
 /// A snapshot with its metadata, as Raft hands it around.
-pub type Snapshot = openraft::Snapshot<LeaderId, Membership, SnapshotBytes>;
+pub type Snapshot = openraft::Snapshot<LeaderId, Membership, SnapshotData>;
+
+/// A snapshot's state, as a replica holds it: encoded, or, when the
+/// replica keeps its keys in pages, as their newest checkpoint holds it,
+/// which is cut into chunks as they are sent.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum SnapshotData {
+    /// Encoded with its metadata.
+    Encoded(SnapshotBytes),
+    /// The newest checkpoint of the replica's pages.
+    Checkpoint(Box<ShardCheckpoint>),
+    /// One sent to the replica, put in new pages, to take the place of
+    /// its own.
+    Staged(Staged),
+}
+
+#[cfg(test)]
+impl SnapshotData {
+    /// Its state's chunks, as [`ShardState::chunks`] cut them: a
+    /// checkpoint's are read from its pages, each in turn.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode, or its pages cannot be read.
+    pub(crate) fn chunks(&self) -> io::Result<Vec<Cow<'_, [u8]>>> {
+        match self {
+            Self::Encoded(bytes) => {
+                let (_, chunks) = bytes.chunks().map_err(io::Error::other)?;
+                Ok(chunks.into_iter().map(Cow::Borrowed).collect())
+            }
+            Self::Checkpoint(checkpoint) => {
+                Ok(checkpoint.chunks()?.into_iter().map(Cow::Owned).collect())
+            }
+            Self::Staged(_) => Err(unsent()),
+        }
+    }
+}
+
+/// A snapshot put in new pages whole, to take the place of a replica's
+/// own.
+#[derive(Debug, Clone)]
+pub struct Staged {
+    dir: PathBuf,
+}
+
+impl Staged {
+    /// The snapshot put whole in the pages in `dir`.
+    pub(crate) const fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Where the pages are.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+/// The error for a snapshot put in new pages, which is installed and
+/// never sent.
+pub(crate) fn unsent() -> io::Error {
+    io::Error::other("a snapshot put in new pages is installed, not sent")
+}
+
+impl From<SnapshotBytes> for SnapshotData {
+    fn from(bytes: SnapshotBytes) -> Self {
+        Self::Encoded(bytes)
+    }
+}
 
 /// An encoded snapshot, as it is stored and sent to other replicas.
 ///
@@ -146,6 +216,16 @@ impl SnapshotDir {
             file.write_all(snapshot.as_slice())
         })?;
         Ok(())
+    }
+
+    /// Removes the stored snapshot, if there is one: the replica's pages
+    /// hold a newer one.
+    pub(crate) fn remove(&self) -> Result<()> {
+        match disk::remove_file(&self.path()) {
+            Ok(()) => Ok(disk::sync_dir(&self.dir)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The error for a damaged stored snapshot.

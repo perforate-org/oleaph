@@ -555,6 +555,7 @@ mod tests {
                 .unwrap()
                 .chunk(u32::from(!head))
                 .unwrap()
+                .unwrap()
         })
     }
 
@@ -573,7 +574,7 @@ mod tests {
                 oleaph_storage::Version::new(1),
                 Command::Kv(WriteBatch::new().put("k", "v")),
             );
-            let snapshot = SnapshotBytes::encode(&meta, &state).unwrap();
+            let snapshot = SnapshotBytes::encode(&meta, &state).unwrap().into();
             Snapshot { meta, snapshot }
         })
     }

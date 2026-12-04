@@ -7,6 +7,9 @@
 //! - a file or directory created, renamed or removed after its directory's
 //!   last sync is not created, renamed back, or comes back.
 //!
+//! One is taken stronger: a directory removed whole stays removed, as
+//! the stores that remove one put nothing they need back in it.
+//!
 //! A file that was there before the directory was watched counts as
 //! durable as it is. Only operations of [`super`] are recorded: a file
 //! written another way counts as durable.
@@ -155,6 +158,7 @@ impl Record {
             Event::SyncedDir(dir) => self.synced_dir(dir)?,
             Event::Removing(path) => self.removing(path)?,
             Event::Renaming(from, to) => self.renaming(from, to)?,
+            Event::RemovingDir(dir) => self.removing_dir(dir),
         }
         Ok(())
     }
@@ -174,13 +178,36 @@ impl Record {
         Ok(())
     }
 
+    /// Forgets what is recorded inside `dir`, which goes whole.
+    fn removing_dir(&mut self, dir: &Path) {
+        self.synced.retain(|path, _| !path.starts_with(dir));
+        self.pending.retain(|pending| !pending.dir.starts_with(dir));
+    }
+
     fn renaming(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         if self.copies_of(to).is_none() {
             return Ok(());
         }
         let copy = self.keep(to)?;
-        if let Some(len) = self.synced.remove(from) {
-            let _before: Option<u64> = self.synced.insert(to.to_path_buf(), len);
+        // What is recorded of a file, or of what a directory holds, moves
+        // with it.
+        let moved: Vec<(PathBuf, u64)> = self
+            .synced
+            .iter()
+            .filter(|(path, _)| path.starts_with(from))
+            .map(|(path, len)| (path.clone(), *len))
+            .collect();
+        for (path, len) in moved {
+            let _len: Option<u64> = self.synced.remove(&path);
+            let at = if path == from {
+                to.to_path_buf()
+            } else {
+                moved_to(&path, from, to)
+            };
+            let _before: Option<u64> = self.synced.insert(at, len);
+        }
+        for pending in &mut self.pending {
+            pending.move_to(from, to);
         }
         let undo = Undo::Rename {
             from: from.to_path_buf(),
@@ -261,6 +288,39 @@ impl Record {
             let _bytes: u64 = fs::copy(path, &copy)?;
         }
         Ok(Some(copy))
+    }
+}
+
+impl Pending {
+    /// Follows a rename of a directory `from`, above what it changed, to
+    /// `to`. The change of `from`'s own entry keeps its name: the rename
+    /// is undone before it.
+    fn move_to(&mut self, from: &Path, to: &Path) {
+        let follow = |path: &mut PathBuf| *path = moved_to(path, from, to);
+        // The changes in `from` itself are in `to` now.
+        if let Ok(rest) = self.dir.strip_prefix(from) {
+            self.dir = to.join(rest);
+        }
+        match &mut self.undo {
+            Undo::Remove(path) | Undo::Restore { path, .. } => follow(path),
+            Undo::Rename {
+                from: before,
+                to: after,
+                ..
+            } => {
+                follow(before);
+                follow(after);
+            }
+        }
+    }
+}
+
+/// Where `path` is once `from`, a directory above it, is renamed to
+/// `to`; `from` itself, and what is not in it, stay where they are.
+fn moved_to(path: &Path, from: &Path, to: &Path) -> PathBuf {
+    match path.strip_prefix(from) {
+        Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
+        Ok(_) | Err(_) => path.to_path_buf(),
     }
 }
 
@@ -423,5 +483,85 @@ mod tests {
         assert_eq!(fs::read(&replaced).unwrap(), b"old", "renamed back");
         assert!(!temp.exists(), "the temporary file was never listed");
         assert!(!made.exists(), "never listed");
+    }
+
+    /// A directory renamed durably takes what is recorded of its files
+    /// along: they keep what was synced, and the files of a directory
+    /// removed whole before it do not cut them.
+    #[test]
+    fn a_directory_swapped_in_keeps_what_its_files_synced() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("store");
+        fs::create_dir_all(&dir).unwrap();
+        watch(&dir).unwrap();
+        let write = |at: &std::path::Path, bytes: &[u8]| {
+            disk::create_dir_all(at).unwrap();
+            let mut file = Appender::create_new(&at.join("file")).unwrap();
+            file.write_all(bytes).unwrap();
+            file.sync_data().unwrap();
+            disk::sync_dir(at).unwrap();
+        };
+        let (place, new, aside) = (dir.join("place"), dir.join("new"), dir.join("aside"));
+        write(&place, b"old");
+        write(&new, b"newer and longer");
+        disk::rename(&place, &aside).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        disk::rename(&new, &place).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        let mut outside = Appender::create_new(&dir.join("outside")).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        outside.write_all(b"synced").unwrap();
+        outside.sync_data().unwrap();
+        outside.write_all(b", then not").unwrap();
+        let other = dir.join("other");
+        disk::create_dir_all(&other).unwrap();
+        drop(Appender::create_new(&other.join("unlisted")).unwrap());
+        disk::remove_dir_all(&aside).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        // Written again another way where the removed directory was, it
+        // counts as durable: nothing of the old one cuts it.
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("file"), b"written another way").unwrap();
+        lose(&dir).unwrap();
+        assert_eq!(
+            fs::read(aside.join("file")).unwrap(),
+            b"written another way"
+        );
+        assert_eq!(
+            fs::read(dir.join("outside")).unwrap(),
+            b"synced",
+            "what is not in the removed directory is still recorded"
+        );
+        assert!(
+            !other.join("unlisted").exists(),
+            "and its changes still undone"
+        );
+        assert_eq!(
+            fs::read(place.join("file")).unwrap(),
+            b"newer and longer",
+            "kept whole"
+        );
+
+        // A file made in a directory that was renamed, its making never
+        // synced: it goes from where the directory is now.
+        let moved = dir.join("moved");
+        disk::create_dir_all(&moved).unwrap();
+        drop(Appender::create_new(&moved.join("unlisted")).unwrap());
+        let landed = dir.join("landed");
+        disk::rename(&moved, &landed).unwrap();
+        disk::sync_dir(&dir).unwrap();
+        lose(&dir).unwrap();
+        assert!(landed.is_dir(), "the rename was synced");
+        assert!(!landed.join("unlisted").exists(), "its file was not");
+
+        write(&new, b"not yet");
+        disk::rename(&new, &dir.join("unsynced")).unwrap();
+        lose(&dir).unwrap();
+        assert_eq!(
+            fs::read(new.join("file")).unwrap(),
+            b"not yet",
+            "renamed back"
+        );
+        assert!(!dir.join("unsynced").exists());
     }
 }

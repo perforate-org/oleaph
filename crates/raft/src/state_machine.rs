@@ -3,20 +3,20 @@
 //!
 //! Its keys are kept in memory, or in pages on disk. A replica in pages
 //! checkpoints them with each snapshot it takes, as of the snapshot's
-//! entry, with the snapshot's meta, as [`ShardStateOn::cut`] does. It
-//! opens at its newest checkpoint, or at its stored snapshot when that is
-//! newer, one it was sent, and applies the log after it.
+//! entry, with the snapshot's meta, as [`ShardStateOn::cut`] does: the
+//! checkpoint is the snapshot, sent from its pages, and no snapshot file
+//! is kept. It opens at its newest checkpoint, or at its stored snapshot
+//! when that is newer, a seed it was sown, and applies the log after it.
 
 use std::io;
+use std::mem;
 use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt as _};
 use oleaph_shard::{
-    Applied, NamespaceId, Shard, ShardId, ShardState, ShardStateOn, Split, Unheld, Unopened,
+    Applied, NamespaceId, Opened, Shard, ShardId, ShardState, ShardStateOn, Split, Taken,
 };
-use oleaph_storage::{
-    AnyMedium, KvState, Outcome, Paged, PagedError, Pages, PagesError, Tree, TreeError, Version,
-};
+use oleaph_storage::{AnyMedium, KvState, Outcome, Paged, Pages, Tree, Version};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use parking_lot::Mutex;
@@ -25,8 +25,10 @@ use crate::codec::{meta as codec_meta, put_meta};
 use crate::config::{Config, Entry};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Home;
+use crate::network::chunk::Sink;
+use crate::network::chunk::staging::Staging;
 use crate::proposal::Body;
-use crate::snapshot::{Snapshot, SnapshotBytes, SnapshotDir};
+use crate::snapshot::{Snapshot, SnapshotBytes, SnapshotData, SnapshotDir, Staged, unsent};
 use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
 
 /// The state machine of one replica. Clones share the same state.
@@ -61,22 +63,30 @@ impl AsMut<ShardStateOn<AnyMedium>> for Machine {
 #[derive(Debug)]
 struct Stored {
     dir: SnapshotDir,
-    /// The stored snapshot, if there is one.
-    current: Option<(SnapshotMeta, SnapshotBytes)>,
+    /// The snapshot held, if there is one: the stored one, or the newest
+    /// checkpoint of the replica's pages.
+    current: Option<(SnapshotMeta, SnapshotData)>,
 }
 
 impl Stored {
-    /// Stores `bytes`, unless the stored snapshot is as new: a snapshot
-    /// installed while this one was encoded is newer, and stays.
-    fn keep(&mut self, meta: &SnapshotMeta, bytes: &SnapshotBytes) -> Result<()> {
+    /// Keeps `data`, unless the snapshot held is as new: a snapshot
+    /// installed while this one was taken is newer, and stays. Encoded,
+    /// it is stored; a checkpoint is already, and the stored snapshot,
+    /// older, goes.
+    fn keep(&mut self, meta: &SnapshotMeta, data: SnapshotData) -> Result<()> {
         let newer = self
             .current
             .as_ref()
             .is_some_and(|(held, _)| held.last_log_id >= meta.last_log_id);
-        if !newer {
-            self.dir.store(bytes)?;
-            self.current = Some((meta.clone(), bytes.clone()));
+        if newer {
+            return Ok(());
         }
+        match &data {
+            SnapshotData::Encoded(bytes) => self.dir.store(bytes)?,
+            SnapshotData::Checkpoint(_) => self.dir.remove()?,
+            SnapshotData::Staged(_) => return Err(Error::from(unsent())),
+        }
+        self.current = Some((meta.clone(), data));
         Ok(())
     }
 }
@@ -91,6 +101,7 @@ impl StateMachine {
     ///
     /// When the snapshot is damaged or cannot be read.
     pub(crate) fn open(home: Home, shard: ShardId) -> Result<Self> {
+        home.settle_pages()?;
         let snapshots = SnapshotDir::open(&home.snapshot())?;
         let current = snapshots
             .load()?
@@ -103,22 +114,21 @@ impl StateMachine {
             .transpose()?;
         let start = match &current {
             Some((meta, state, _)) => (meta.clone(), state.clone()),
-            None => (
-                SnapshotMeta::default(),
-                ShardState::new(
-                    Shard::whole(NamespaceId::DEFAULT, shard),
-                    KvState::default(),
-                ),
-            ),
+            None => first(shard),
         };
-        let (opened, state) = open_pages(&home, start)?;
+        let (opened, state, checkpoint) = open_pages(&home, start)?;
         let machine = Machine {
             state,
             applied: opened.last_log_id,
-            membership: opened.last_membership,
+            membership: opened.last_membership.clone(),
             home,
         };
-        let current = current.map(|(meta, _, bytes)| (meta, bytes));
+        // Opened at the pages' checkpoint, that is the snapshot; else the
+        // stored one, newer, was put in them.
+        let current = checkpoint.map_or_else(
+            || current.map(|(meta, _, bytes)| (meta, bytes.into())),
+            |checkpoint| Some((opened, SnapshotData::Checkpoint(checkpoint))),
+        );
         Ok(Self {
             machine: Arc::new(Mutex::new(machine)),
             stored: Arc::new(Mutex::new(Stored {
@@ -134,9 +144,39 @@ impl StateMachine {
     }
 
     /// The snapshot this replica holds, if it holds one.
-    pub(crate) fn snapshot(&self) -> Option<SnapshotBytes> {
+    pub(crate) fn snapshot(&self) -> Option<Snapshot> {
         let stored = self.stored.lock();
-        stored.current.as_ref().map(|(_, bytes)| bytes.clone())
+        stored.current.as_ref().map(|(meta, snapshot)| Snapshot {
+            meta: meta.clone(),
+            snapshot: snapshot.clone(),
+        })
+    }
+
+    /// Drops new pages a snapshot was put in that were not installed.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be removed.
+    pub(crate) fn drop_incoming(&self) -> Result<()> {
+        self.machine.lock().home.drop_incoming()
+    }
+
+    /// Where the snapshot `meta` names goes as it comes in: into new
+    /// pages beside the replica's own when it keeps its keys in pages,
+    /// else into memory.
+    ///
+    /// # Errors
+    ///
+    /// When the new pages' place cannot be cleared.
+    pub(crate) fn sink(&self, meta: &SnapshotMeta) -> Result<Sink> {
+        let machine = self.machine.lock();
+        if !machine.home.pages().is_dir() {
+            return Ok(Sink::Memory);
+        }
+        Ok(Sink::Pages(Box::new(Staging::open(
+            machine.home.incoming(),
+            meta.clone(),
+        )?)))
     }
 
     /// The last entry applied to the state.
@@ -152,12 +192,13 @@ impl StateMachine {
         self.stored.lock().current.is_some() || self.machine.lock().applied.is_some()
     }
 
-    /// The state as of the last applied entry, encoded. It is held and cut
-    /// a chunk at a time, each under the state's lock alone, so entries
-    /// apply between chunks; when the shard splits or a snapshot is
-    /// installed meanwhile, it is held and cut again.
-    fn cut(&self) -> Result<(SnapshotMeta, SnapshotBytes)> {
-        let (meta, chunks) = ShardStateOn::cut(
+    /// The state as of the last applied entry: in pages, their checkpoint
+    /// as of it; in memory, encoded. That is held and cut a chunk at a
+    /// time, each under the state's lock alone, so entries apply between
+    /// chunks; when the shard splits or a snapshot is installed
+    /// meanwhile, it is held and cut again.
+    fn cut(&self) -> Result<(SnapshotMeta, SnapshotData)> {
+        let (meta, taken) = ShardStateOn::cut(
             || self.machine.lock(),
             |machine: &Machine| {
                 let meta = machine.meta();
@@ -166,14 +207,78 @@ impl StateMachine {
                 (meta, checkpoint)
             },
         )
-        .map_err(|unheld| match unheld {
-            Unheld::Io(error) => Error::from(error),
-            Unheld::Pages(error) => pages_failed(error),
-            other => Error::from(io::Error::other(other)),
-        })?;
-        let bytes = SnapshotBytes::of_chunks(&meta, &chunks)?;
-        Ok((meta, bytes))
+        .map_err(Error::from)?;
+        let data = match taken {
+            Taken::Chunks(chunks) => SnapshotBytes::of_chunks(&meta, &chunks)?.into(),
+            Taken::Checkpoint(checkpoint) => SnapshotData::Checkpoint(checkpoint),
+            other => return Err(Error::from(io::Error::other(format!("{other:?}")))),
+        };
+        Ok((meta, data))
     }
+
+    /// Takes again the checkpoint the replica holds as its snapshot,
+    /// which `meta` names: the state is as of it already.
+    ///
+    /// # Errors
+    ///
+    /// When the state is not as of the snapshot held, or that is not the
+    /// one `meta` names.
+    fn retake(&self, meta: &SnapshotMeta) -> Result<()> {
+        let as_of = self.machine.lock().applied == meta.last_log_id;
+        let stored = self.stored.lock();
+        if as_of
+            && stored
+                .current
+                .as_ref()
+                .is_some_and(|(held, _)| held == meta)
+        {
+            return Ok(());
+        }
+        Err(stored.dir.damaged(SnapshotDamage::MetaMismatch))
+    }
+
+    /// Takes the pages `staged` put the snapshot `meta` names in, in place
+    /// of the replica's own: its state and the snapshot it holds, both in
+    /// its pages, are let go first, then the pages swapped and opened at
+    /// their checkpoint, which is the snapshot.
+    ///
+    /// # Errors
+    ///
+    /// When the pages are not the replica's incoming ones, or cannot be
+    /// swapped or opened, or their checkpoint is not `meta`'s.
+    fn take_staged(&self, meta: &SnapshotMeta, staged: &Staged) -> Result<()> {
+        let mut stored = self.stored.lock();
+        let mut machine = self.machine.lock();
+        let home = machine.home.clone();
+        if staged.dir() != home.incoming() {
+            return Err(Error::from(unsent()));
+        }
+        let shard = machine.state.shard().id();
+        stored.current = None;
+        drop(mem::take(&mut machine.state));
+        home.take_incoming()?;
+        let (opened, state, checkpoint) = open_pages(&home, first(shard))?;
+        let Some(checkpoint) = checkpoint.filter(|_| &opened == meta) else {
+            return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
+        };
+        machine.state = state;
+        machine.applied = opened.last_log_id;
+        machine.membership = opened.last_membership.clone();
+        drop(machine);
+        stored.keep(&opened, SnapshotData::Checkpoint(checkpoint))
+    }
+}
+
+/// The state a replica of `shard` starts from when it holds none: the
+/// whole shard, empty, before any entry.
+fn first(shard: ShardId) -> (SnapshotMeta, ShardState) {
+    (
+        SnapshotMeta::default(),
+        ShardState::new(
+            Shard::whole(NamespaceId::DEFAULT, shard),
+            KvState::default(),
+        ),
+    )
 }
 
 impl Machine {
@@ -239,9 +344,15 @@ impl Machine {
     }
 
     /// Takes `state` as of `meta` in place of the applied one, on the
-    /// medium the applied one is kept on.
+    /// medium the applied one is kept on: the applied one is let go, and
+    /// its pages opened again to take `state`.
     fn install(&mut self, meta: &SnapshotMeta, state: ShardState) -> Result<()> {
-        self.state.refill(state).map_err(Error::Medium)?;
+        drop(mem::take(&mut self.state));
+        let keys = keys_at(&self.home)?;
+        let (_, installed, _) =
+            ShardStateOn::open(keys, (meta.clone(), state), codec_meta, |_, _| false)
+                .map_err(Error::from)?;
+        self.state = installed;
         self.applied = meta.last_log_id;
         self.membership = meta.last_membership.clone();
         Ok(())
@@ -259,30 +370,26 @@ impl Machine {
 fn open_pages(
     home: &Home,
     start: (SnapshotMeta, ShardState),
-) -> Result<(SnapshotMeta, ShardStateOn<AnyMedium>)> {
-    let dir = home.pages();
-    let keys = if dir.is_dir() {
-        let tree = Tree::open(Pages::open(&dir).map_err(pages_failed)?).map_err(tree_failed)?;
-        AnyMedium::Paged(Paged::new(tree))
-    } else {
-        AnyMedium::default()
-    };
-    ShardStateOn::open(keys, start, codec_meta, |checkpoint, start| {
+) -> Result<Opened<SnapshotMeta, AnyMedium>> {
+    ShardStateOn::open(keys_at(home)?, start, codec_meta, |checkpoint, start| {
         checkpoint.last_log_id >= start.last_log_id
     })
-    .map_err(|unopened| match unopened {
-        Unopened::Damaged(error) => Error::Medium(PagedError::Damaged(error)),
-        Unopened::Medium(error) => Error::Medium(error),
-        other => Error::from(io::Error::other(other)),
-    })
+    .map_err(Error::from)
 }
 
-const fn pages_failed(error: PagesError) -> Error {
-    tree_failed(TreeError::Pages(error))
-}
-
-const fn tree_failed(error: TreeError) -> Error {
-    Error::Medium(PagedError::Tree(error))
+/// Where the replica at `home` keeps its keys: in its pages when it keeps
+/// them in pages, else in memory.
+///
+/// # Errors
+///
+/// When the pages cannot be read.
+fn keys_at(home: &Home) -> Result<AnyMedium> {
+    let dir = home.pages();
+    if !dir.is_dir() {
+        return Ok(AnyMedium::default());
+    }
+    let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
+    Ok(AnyMedium::Paged(Paged::new(tree)))
 }
 
 /// The leader a seed's entry is written by: nobody, before the first term.
@@ -294,21 +401,23 @@ pub(crate) const SEED_LEADER: LeaderId = LeaderId {
 };
 
 impl<C: Config> RaftSnapshotBuilder<C> for StateMachine {
-    type SnapshotData = SnapshotBytes;
+    type SnapshotData = SnapshotData;
 
     async fn build_snapshot(&mut self) -> io::Result<Snapshot> {
         // One at a time, and not while one is installed: a replica in
         // pages checkpoints them as of each.
         let mut stored = self.stored.lock();
         let (meta, snapshot) = self.cut().map_err(Error::into_io)?;
-        stored.keep(&meta, &snapshot).map_err(Error::into_io)?;
+        stored
+            .keep(&meta, snapshot.clone())
+            .map_err(Error::into_io)?;
         drop(stored);
         Ok(Snapshot { meta, snapshot })
     }
 }
 
 impl<C: Config> RaftStateMachine<C> for StateMachine {
-    type SnapshotData = SnapshotBytes;
+    type SnapshotData = SnapshotData;
     type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> io::Result<(Option<LogId>, StoredMembership)> {
@@ -336,8 +445,17 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta,
-        snapshot: SnapshotBytes,
+        snapshot: SnapshotData,
     ) -> io::Result<()> {
+        let snapshot = match snapshot {
+            SnapshotData::Encoded(snapshot) => snapshot,
+            SnapshotData::Staged(staged) => {
+                return self.take_staged(meta, &staged).map_err(Error::into_io);
+            }
+            SnapshotData::Checkpoint(_) => {
+                return self.retake(meta).map_err(Error::into_io);
+            }
+        };
         let mut stored = self.stored.lock();
         let (held, state) = snapshot
             .decode()
@@ -346,22 +464,24 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
             return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch).into_io());
         }
         stored.dir.store(&snapshot).map_err(Error::into_io)?;
-        self.machine
-            .lock()
-            .install(&held, state)
-            .map_err(Error::into_io)?;
-        stored.current = Some((held, snapshot));
+        let mut machine = self.machine.lock();
+        machine.install(&held, state).map_err(Error::into_io)?;
+        let in_pages = machine.home.pages().is_dir();
+        drop(machine);
+        if in_pages {
+            // The pages take it as a checkpoint, which then is the
+            // snapshot, and the file goes.
+            let (taken, checkpoint) = self.cut().map_err(Error::into_io)?;
+            stored.keep(&taken, checkpoint).map_err(Error::into_io)?;
+        } else {
+            stored.current = Some((held, snapshot.into()));
+        }
         drop(stored);
         Ok(())
     }
 
     async fn get_current_snapshot(&mut self) -> io::Result<Option<Snapshot>> {
-        Ok(self
-            .stored
-            .lock()
-            .current
-            .clone()
-            .map(|(meta, snapshot)| Snapshot { meta, snapshot }))
+        Ok(self.snapshot())
     }
 }
 
@@ -375,8 +495,9 @@ mod tests {
 
     use super::{StateMachine, Stored};
     use crate::layout::Layout;
-    use crate::snapshot::{SnapshotBytes, SnapshotDir};
-    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta};
+    use crate::snapshot::{SnapshotBytes, SnapshotData, SnapshotDir};
+    use crate::types::testing::membership;
+    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
 
     crate::declare_config!(Test, openraft_rt_sim::SimRuntime);
 
@@ -403,8 +524,8 @@ mod tests {
             current: None,
         };
         let (old, new) = (meta(3), meta(7));
-        stored.keep(&new, &bytes(&new)).unwrap();
-        stored.keep(&old, &bytes(&old)).unwrap();
+        stored.keep(&new, bytes(&new).into()).unwrap();
+        stored.keep(&old, bytes(&old).into()).unwrap();
         assert_eq!(stored.dir.load().unwrap(), Some(bytes(&new)), "on disk");
         assert_eq!(
             stored.current.as_ref().map(|(held, _)| held),
@@ -412,9 +533,9 @@ mod tests {
             "held"
         );
         let newer = meta(9);
-        stored.keep(&newer, &bytes(&newer)).unwrap();
+        stored.keep(&newer, bytes(&newer).into()).unwrap();
         assert_eq!(stored.dir.load().unwrap(), Some(bytes(&newer)), "newer");
-        stored.keep(&newer, &bytes(&meta(9))).unwrap();
+        stored.keep(&newer, bytes(&meta(9)).into()).unwrap();
         assert_eq!(
             stored.current.as_ref().map(|(held, _)| held),
             Some(&newer),
@@ -447,7 +568,7 @@ mod tests {
         RaftStateMachine::<Test>::install_snapshot(
             &mut machine,
             &snapshot,
-            SnapshotBytes::encode(&snapshot, &sent).unwrap(),
+            SnapshotBytes::encode(&snapshot, &sent).unwrap().into(),
         )
         .now_or_never()
         .unwrap()
@@ -458,9 +579,51 @@ mod tests {
             })
         };
         assert_eq!(held(&machine), sent, "installed");
+        let checkpointed = |opened: &mut StateMachine| {
+            let current = RaftStateMachine::<Test>::get_current_snapshot(opened)
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.meta, snapshot, "the snapshot's meta");
+            let SnapshotData::Checkpoint(checkpoint) = &current.snapshot else {
+                panic!("the snapshot is the checkpoint");
+            };
+            let chunks = current.snapshot.chunks().unwrap();
+            assert_eq!(
+                chunks.first().map(AsRef::as_ref),
+                Some(checkpoint.head().unwrap().as_slice())
+            );
+            let parts = chunks.iter().map(AsRef::as_ref);
+            assert_eq!(ShardState::assemble(parts).unwrap(), sent, "it holds");
+            let stored = SnapshotDir::open(&layout.home(shard).snapshot()).unwrap();
+            assert_eq!(stored.load().unwrap(), None, "no snapshot file");
+        };
+        checkpointed(&mut machine);
         drop(machine);
-        let again = StateMachine::open(layout.home(shard), shard).unwrap();
+        let mut again = StateMachine::open(layout.home(shard), shard).unwrap();
         assert_eq!(again.applied(), snapshot.last_log_id, "as of the snapshot");
         assert_eq!(held(&again), sent, "opened again");
+        checkpointed(&mut again);
+
+        // The checkpoint held, given again, is taken as it is; one that
+        // names another snapshot is not.
+        let current = RaftStateMachine::<Test>::get_current_snapshot(&mut again)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut retake = |named: &SnapshotMeta| {
+            RaftStateMachine::<Test>::install_snapshot(&mut again, named, current.snapshot.clone())
+                .now_or_never()
+                .unwrap()
+        };
+        assert!(retake(&snapshot).is_ok(), "the one held");
+        let relabelled = SnapshotMeta {
+            last_membership: StoredMembership::new(snapshot.last_log_id, membership(&[1, 2], &[])),
+            ..snapshot.clone()
+        };
+        assert!(retake(&relabelled).is_err(), "another at the same entry");
+        assert!(retake(&meta(8)).is_err(), "a later one");
     }
 }

@@ -4,9 +4,9 @@
 use std::borrow::Cow;
 use std::ops::Bound;
 
-use oleaph_tree::Checkpoints;
+use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use super::medium::{Medium, Memory, MemoryRange, Record, Sure as _, Swept};
+use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError, PagedRange};
 use super::{Version, Versions};
 
@@ -63,7 +63,7 @@ impl AnyMedium {
     }
 }
 
-impl Medium for AnyMedium {
+impl Keys for AnyMedium {
     type Error = PagedError;
     type Range<'a> = AnyRange<'a>;
 
@@ -96,7 +96,9 @@ impl Medium for AnyMedium {
             Self::Paged(paged) => paged.count(),
         }
     }
+}
 
+impl Medium for AnyMedium {
     fn write(
         &mut self,
         key: Vec<u8>,
@@ -159,6 +161,13 @@ impl Medium for AnyMedium {
         match self {
             Self::Memory(memory) => memory.checkpointed(),
             Self::Paged(paged) => paged.checkpointed(),
+        }
+    }
+
+    fn checkpointed_keys(&self) -> Result<Option<CheckpointedTree>, TreeError> {
+        match self {
+            Self::Memory(memory) => memory.checkpointed_keys(),
+            Self::Paged(paged) => paged.checkpointed_keys(),
         }
     }
 }

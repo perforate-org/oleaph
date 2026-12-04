@@ -42,6 +42,51 @@ const MERGE_AT: usize = 8;
 /// Pages changed in memory since the last freeze, by number.
 type Delta = BTreeMap<PageId, Box<Bytes>>;
 
+/// Page `id` as `base` and `overlays` over it hold it.
+fn read_files<'a>(
+    base: Option<&Arc<Numbered<Base>>>,
+    overlays: &[Arc<Numbered<Overlay>>],
+    id: PageId,
+) -> Result<Cow<'a, Bytes>, PagesError> {
+    for overlay in overlays.iter().rev() {
+        if let Some(page) = overlay.file.read(id)? {
+            return Ok(Cow::Owned(page));
+        }
+    }
+    match base {
+        Some(base) => Ok(base
+            .file
+            .read(id)?
+            .map_or(Cow::Borrowed(&ZEROS), Cow::Owned)),
+        None => Ok(Cow::Borrowed(&ZEROS)),
+    }
+}
+
+/// A checkpoint's pages, held open: see [`Pages::pinned`].
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    base: Option<Arc<Numbered<Base>>>,
+    overlays: Vec<Arc<Numbered<Overlay>>>,
+    checkpoint: Checkpoint,
+}
+
+impl Pinned {
+    /// The checkpoint they are.
+    #[must_use]
+    pub const fn checkpoint(&self) -> &Checkpoint {
+        &self.checkpoint
+    }
+
+    /// Page `id` as the checkpoint holds it: zeros when it never wrote it.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read, or the page in it is damaged.
+    pub fn read(&self, id: PageId) -> Result<Cow<'static, Bytes>, PagesError> {
+        read_files(self.base.as_ref(), &self.overlays, id)
+    }
+}
+
 /// A file of the space with its number.
 #[derive(Debug)]
 struct Numbered<T> {
@@ -167,17 +212,18 @@ impl Pages {
 
     /// Page `id` as the files of the newest checkpoint hold it.
     fn read_files(&self, id: PageId) -> Result<Cow<'_, Bytes>, PagesError> {
-        for overlay in self.overlays.iter().rev() {
-            if let Some(page) = overlay.file.read(id)? {
-                return Ok(Cow::Owned(page));
-            }
-        }
-        match &self.base {
-            Some(base) => Ok(base
-                .file
-                .read(id)?
-                .map_or(Cow::Borrowed(&ZEROS), Cow::Owned)),
-            None => Ok(Cow::Borrowed(&ZEROS)),
+        read_files(self.base.as_ref(), &self.overlays, id)
+    }
+
+    /// The newest checkpoint's pages, to read as they are while the space
+    /// goes on changing: what a snapshot of the owner sends. They stay
+    /// readable after a merge removes their files, as long as it is held.
+    #[must_use]
+    pub fn pinned(&self) -> Pinned {
+        Pinned {
+            base: self.base.clone(),
+            overlays: self.overlays.clone(),
+            checkpoint: self.checkpoint.clone(),
         }
     }
 

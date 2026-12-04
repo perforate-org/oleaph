@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use super::{Footprint, Medium, Version, Versions, put_record};
+use super::{Footprint, Keys, Version, Versions, put_record};
 
 /// Where a state's chunks end: about every `target` bytes of records, and
 /// at the latest once a chunk holds `most`.
@@ -115,7 +115,7 @@ pub struct Chunk<'a, M> {
     count: u64,
 }
 
-impl<M: Medium> Chunk<'_, M> {
+impl<M: Keys> Chunk<'_, M> {
     /// Its first key.
     #[must_use]
     pub fn first(&self) -> &[u8] {
@@ -157,7 +157,7 @@ type Kept<'a> = (Cow<'a, [u8]>, Versions);
 
 /// The chunks of a state, in key order.
 #[derive(Debug)]
-pub struct Chunks<'a, M: Medium> {
+pub struct Chunks<'a, M: Keys> {
     medium: &'a M,
     keys: M::Range<'a>,
     /// How many keys are left at most: each chunk takes one or more, so
@@ -168,7 +168,7 @@ pub struct Chunks<'a, M: Medium> {
     cut: Cut,
 }
 
-impl<'a, M: Medium> Chunks<'a, M> {
+impl<'a, M: Keys> Chunks<'a, M> {
     /// The chunks of the keys of `medium` after `after` cut by `cut`, as
     /// they were at `at`; none of the versions it keeps is newer than
     /// `newest`.
@@ -239,7 +239,7 @@ impl<'a, M: Medium> Chunks<'a, M> {
     }
 }
 
-impl<'a, M: Medium> Iterator for Chunks<'a, M> {
+impl<'a, M: Keys> Iterator for Chunks<'a, M> {
     type Item = Result<Chunk<'a, M>, M::Error>;
 
     fn next(&mut self) -> Option<Self::Item> {

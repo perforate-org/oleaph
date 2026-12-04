@@ -21,7 +21,7 @@ use openraft::raft::{
 };
 
 use crate::config::Config;
-use crate::snapshot::{Snapshot, SnapshotBytes};
+use crate::snapshot::{Snapshot, SnapshotData};
 use crate::types::{NodeId, Peer, Vote};
 use chunk::Outgoing;
 use oleaph_shard::ShardId;
@@ -211,7 +211,10 @@ impl<K> Link<K> {
         let mut left = lacks.len();
         for index in lacks {
             left = left.saturating_sub(1);
-            let chunk = outgoing.chunk(index).ok_or_else(mismatched)?;
+            let chunk = outgoing
+                .chunk(index)
+                .map_err(|error| RPCError::Network(NetworkError::new(&error)))?
+                .ok_or_else(mismatched)?;
             let wait = if left == 0 { installing } else { deadline };
             let request = Request::InstallSnapshot { vote, chunk };
             match self.exchange(request, wait, Answer::of).await? {
@@ -227,7 +230,7 @@ impl<K> Link<K> {
 }
 
 impl<C: Config, K: Connection<C>> RaftNetworkV2<C> for Link<K> {
-    type SnapshotData = SnapshotBytes;
+    type SnapshotData = SnapshotData;
 
     async fn append_entries(
         &mut self,
@@ -538,14 +541,14 @@ mod tests {
         }
         let _committed = state.apply(Version::new(1), Command::Kv(batch));
         let meta = SnapshotMeta::default();
-        let snapshot = SnapshotBytes::encode(&meta, &state).unwrap();
+        let snapshot = SnapshotBytes::encode(&meta, &state).unwrap().into();
         Snapshot { meta, snapshot }
     }
 
     /// How many chunks [`snapshot`] has.
     fn chunks() -> u32 {
         let snapshot = snapshot();
-        u32::try_from(snapshot.snapshot.chunks().unwrap().1.len()).unwrap()
+        u32::try_from(snapshot.snapshot.chunks().unwrap().len()).unwrap()
     }
 
     /// Sends [`snapshot`] to a [`Taker`] answering with `answer`, and
@@ -586,7 +589,6 @@ mod tests {
             .snapshot
             .chunks()
             .unwrap()
-            .1
             .iter()
             .map(|chunk| u64::try_from(chunk.len()).unwrap())
             .sum();
@@ -677,7 +679,7 @@ mod tests {
             let mut link = network.new_client(NodeId::new(2), &peer(2)).await;
             let garbage = Snapshot {
                 meta: SnapshotMeta::default(),
-                snapshot: SnapshotBytes::from_vec(vec![7; 10]),
+                snapshot: SnapshotBytes::from_vec(vec![7; 10]).into(),
             };
             let option = RPCOption::new(Duration::from_millis(200));
             let outcome = link

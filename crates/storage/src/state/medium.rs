@@ -6,22 +6,16 @@ use std::collections::{BTreeMap, btree_map};
 use std::convert::Infallible;
 use std::ops::Bound;
 
-use oleaph_tree::Checkpoints;
+use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
 use super::{Version, Versions, is_ordered};
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
 
-/// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
-/// versions of its value it still reads.
-///
-/// The state decides what the versions are; a medium only keeps them, so
-/// that states on different media that apply the same commands hold the
-/// same keys and read alike. [`Memory`] keeps them in memory and never
-/// fails; [`Paged`](super::Paged) keeps them in pages on disk and fails
-/// when the disk does.
-pub trait Medium {
+/// Keys, each with the versions of its value, to read: what a [`Medium`]
+/// keeps, or what a checkpoint of one held.
+pub trait Keys {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -53,7 +47,17 @@ pub trait Medium {
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
+}
 
+/// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
+/// versions of its value it still reads, and changes them.
+///
+/// The state decides what the versions are; a medium only keeps them, so
+/// that states on different media that apply the same commands hold the
+/// same keys and read alike. [`Memory`] keeps them in memory and never
+/// fails; [`Paged`](super::Paged) keeps them in pages on disk and fails
+/// when the disk does.
+pub trait Medium: Keys {
     /// Changes the versions of `key` by `change`, starting from none if it
     /// keeps none, and keeps what `change` leaves.
     ///
@@ -117,6 +121,17 @@ pub trait Medium {
     fn checkpointed(&self) -> Option<&[u8]> {
         None
     }
+
+    /// Its keys as its store's newest checkpoint holds them, to read as
+    /// they were while it goes on changing: `None` in memory, or before
+    /// the first checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint's head cannot be read or does not decode.
+    fn checkpointed_keys(&self) -> Result<Option<CheckpointedTree>, TreeError> {
+        Ok(None)
+    }
 }
 
 /// What sweeping did to a key.
@@ -135,7 +150,7 @@ pub enum Swept {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Memory(BTreeMap<Vec<u8>, Versions>);
 
-impl Medium for Memory {
+impl Keys for Memory {
     type Error = Infallible;
     type Range<'a> = MemoryRange<'a>;
 
@@ -155,7 +170,9 @@ impl Medium for Memory {
     fn count(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
     }
+}
 
+impl Medium for Memory {
     fn write(
         &mut self,
         key: Vec<u8>,

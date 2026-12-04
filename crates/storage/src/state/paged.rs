@@ -5,9 +5,9 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_tree::{Checkpoints, Tree, TreeError};
+use oleaph_tree::{Checkpointed, Checkpoints, Tree, TreeError};
 
-use super::medium::{Medium, Record, Swept};
+use super::medium::{Keys, Medium, Record, Swept};
 use super::{Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
@@ -112,7 +112,18 @@ fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedError> {
     Ok(versions)
 }
 
-impl Medium for Paged {
+/// The versions a tree keeps as `bytes`, if it keeps any, none newer than
+/// `newest`.
+fn versions_in(
+    bytes: Option<Vec<u8>>,
+    newest: Version,
+) -> Result<Option<Cow<'static, Versions>>, PagedError> {
+    bytes
+        .map(|bytes| decode(&bytes, newest).map(Cow::Owned))
+        .transpose()
+}
+
+impl Keys for Paged {
     type Error = PagedError;
     type Range<'a> = PagedRange<'a>;
 
@@ -121,10 +132,7 @@ impl Medium for Paged {
         key: &[u8],
         newest: Version,
     ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
-        self.tree
-            .get(key)?
-            .map(|bytes| decode(&bytes, newest).map(Cow::Owned))
-            .transpose()
+        versions_in(self.tree.get(key)?, newest)
     }
 
     fn range<'a>(
@@ -133,16 +141,64 @@ impl Medium for Paged {
         end: Bound<&[u8]>,
         newest: Version,
     ) -> PagedRange<'a> {
-        PagedRange {
-            entries: super::is_ordered(start, end).then(|| self.tree.range(start, end)),
-            newest,
-        }
+        PagedRange::new(start, end, newest, || self.tree.range(start, end))
     }
 
     fn count(&self) -> u64 {
         self.tree.len()
     }
+}
 
+/// The keys of [`Paged`] as the newest checkpoint of its pages held them.
+///
+/// They read as they were while the keys go on changing: what a snapshot
+/// of them sends. The checkpoint's files stay readable while it is held.
+#[derive(Debug, Clone)]
+pub struct PagedCheckpoint {
+    tree: Checkpointed,
+}
+
+impl PagedCheckpoint {
+    /// The keys `tree` holds.
+    #[must_use]
+    pub const fn new(tree: Checkpointed) -> Self {
+        Self { tree }
+    }
+
+    /// The owner's bytes of the checkpoint.
+    #[must_use]
+    pub fn meta(&self) -> &[u8] {
+        self.tree.meta()
+    }
+}
+
+impl Keys for PagedCheckpoint {
+    type Error = PagedError;
+    type Range<'a> = PagedRange<'a>;
+
+    fn versions(
+        &self,
+        key: &[u8],
+        newest: Version,
+    ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
+        versions_in(self.tree.get(key)?, newest)
+    }
+
+    fn range<'a>(
+        &'a self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+    ) -> PagedRange<'a> {
+        PagedRange::new(start, end, newest, || self.tree.range(start, end))
+    }
+
+    fn count(&self) -> u64 {
+        self.tree.len()
+    }
+}
+
+impl Medium for Paged {
     fn write(
         &mut self,
         key: Vec<u8>,
@@ -205,6 +261,10 @@ impl Medium for Paged {
     fn checkpointed(&self) -> Option<&[u8]> {
         self.tree.checkpointed()
     }
+
+    fn checkpointed_keys(&self) -> Result<Option<Checkpointed>, TreeError> {
+        self.tree.checkpointed_tree()
+    }
 }
 
 /// The keys of [`Paged`] between two bounds.
@@ -213,6 +273,23 @@ pub struct PagedRange<'a> {
     /// `None` for an empty or reversed range.
     entries: Option<oleaph_tree::Range<'a>>,
     newest: Version,
+}
+
+impl<'a> PagedRange<'a> {
+    /// The entries `entries` reads between `start` and `end`, none of
+    /// their versions newer than `newest`: none for an empty or reversed
+    /// range.
+    fn new(
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+        entries: impl FnOnce() -> oleaph_tree::Range<'a>,
+    ) -> Self {
+        Self {
+            entries: super::is_ordered(start, end).then(entries),
+            newest,
+        }
+    }
 }
 
 impl<'a> Iterator for PagedRange<'a> {

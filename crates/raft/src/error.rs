@@ -4,7 +4,8 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
-use oleaph_shard::{Shard, ShardId};
+use oleaph_shard::{Shard, ShardId, Unheld, Unopened};
+use oleaph_storage::{PagedError, PagesError, TreeError};
 use oleaph_wal::Lsn;
 
 use crate::types::{NodeId, Progress};
@@ -28,7 +29,7 @@ pub enum Error {
     Storage(#[from] oleaph_storage::Error),
     /// The medium the shard's keys are kept in failed: the disk did.
     #[error("the shard's keys could not be read or kept: {0}")]
-    Medium(#[source] oleaph_storage::PagedError),
+    Medium(#[source] PagedError),
     /// A Raft log record does not decode.
     #[error("Raft log record {lsn} does not decode: {source}")]
     Record {
@@ -154,6 +155,43 @@ impl From<Error> for oleaph_consensus::Error {
             | Error::NoVoters
             | Error::Raft(_)
             | Error::Stopped(_)) => Self::Failed(Box::new(other)),
+        }
+    }
+}
+
+impl From<TreeError> for Error {
+    fn from(error: TreeError) -> Self {
+        Self::Medium(PagedError::Tree(error))
+    }
+}
+
+impl From<PagesError> for Error {
+    fn from(error: PagesError) -> Self {
+        Self::from(TreeError::Pages(error))
+    }
+}
+
+/// A state that could not be opened from its pages.
+impl From<Unopened<PagedError>> for Error {
+    fn from(unopened: Unopened<PagedError>) -> Self {
+        match unopened {
+            Unopened::Damaged(error) => Self::Medium(PagedError::Damaged(error)),
+            Unopened::Medium(error) => Self::Medium(error),
+            Unopened::Tree(error) => Self::from(error),
+            other => Self::from(io::Error::other(other)),
+        }
+    }
+}
+
+/// A state that could not be taken as a snapshot.
+impl From<Unheld> for Error {
+    fn from(unheld: Unheld) -> Self {
+        match unheld {
+            Unheld::Io(error) => Self::from(error),
+            Unheld::Pages(error) => Self::from(error),
+            Unheld::Tree(error) => Self::from(error),
+            Unheld::Damaged(error) => Self::Medium(PagedError::Damaged(error)),
+            other => Self::from(io::Error::other(other)),
         }
     }
 }
