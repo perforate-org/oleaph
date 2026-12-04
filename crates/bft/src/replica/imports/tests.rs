@@ -37,7 +37,11 @@ pub(crate) fn parcels(pairs: &[(&str, &str)], target: u64) -> Vec<Parcel> {
     let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
     let cut = Cut::new(NonZeroU64::new(target).unwrap(), NonZeroU64::MAX);
     let mut export = Export::new(Span::FULL, Version::new(1), cut);
-    std::iter::from_fn(|| export.next_parcel(&kv).unwrap()).collect()
+    // Each parcel holds a pair at least: a cutter that does not move on
+    // stops here instead of filling memory.
+    std::iter::from_fn(|| export.next_parcel(&kv).unwrap())
+        .take(pairs.len())
+        .collect()
 }
 
 /// `pairs` in one parcel.
@@ -999,7 +1003,9 @@ fn exported(pairs: &[(&str, &[u8])]) -> Vec<Parcel> {
     });
     let _outcome = kv.apply(Version::new(1), Command::Kv(batch));
     let mut export = Export::new(Span::FULL, Version::new(1), Cut::DEFAULT);
-    std::iter::from_fn(|| export.next_parcel(&kv).unwrap()).collect()
+    std::iter::from_fn(|| export.next_parcel(&kv).unwrap())
+        .take(pairs.len())
+        .collect()
 }
 
 #[test]

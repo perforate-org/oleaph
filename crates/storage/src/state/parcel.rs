@@ -275,9 +275,15 @@ mod tests {
         state
     }
 
+    /// More parcels than any test here cuts: a cutter that does not move
+    /// on stops there instead of filling memory.
+    const MOST: usize = 10_000;
+
     fn parcels(state: &KvState, span: &Span, at: Version, cut: Cut) -> Vec<Parcel> {
         let mut export = Export::new(span.clone(), at, cut);
-        std::iter::from_fn(|| export.next_parcel(state).unwrap()).collect()
+        std::iter::from_fn(|| export.next_parcel(state).unwrap())
+            .take(MOST)
+            .collect()
     }
 
     fn joined(parcels: &[Parcel]) -> Entries {
