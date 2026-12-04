@@ -113,6 +113,15 @@ impl Layout {
         Ok(())
     }
 
+    /// Has the replica of `id`, which is not open, keep its keys as its
+    /// seed says: in pages, when the shard it split from kept them so.
+    pub(crate) fn keep_as_sown(&self, id: ShardId) -> Result<()> {
+        if self.seed_dir(id).join(PAGES).is_dir() {
+            self.keep_in_pages(id)?;
+        }
+        Ok(())
+    }
+
     /// The shards that have a home.
     pub(crate) fn shards(&self) -> Result<BTreeSet<ShardId>> {
         Ok(ids(&self.root.join(SHARDS))?)
@@ -217,8 +226,12 @@ impl Home {
     }
 
     /// Writes `seed` as the first snapshot of the new shard `id`, durably,
-    /// for the store to plant.
+    /// for the store to plant. Its replica keeps its keys where this one
+    /// does.
     pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
+        if self.pages().is_dir() {
+            disk::create_dir_all(&self.layout.seed_dir(id).join(PAGES))?;
+        }
         self.layout.sow(id, seed)
     }
 

@@ -362,6 +362,7 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
             drop(self.replicas.lock().remove(&shard));
             replica.shutdown(Stop::Cleanly).await?;
         }
+        self.layout.keep_as_sown(shard)?;
         let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
         if snapshots.load()?.is_none() {
             snapshots.store(seed)?;
