@@ -1,5 +1,6 @@
 //! Transactions being built, before they go into the log.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -71,7 +72,7 @@ impl Draft {
         if let Some(written) = self.written(key) {
             return Ok(written.map(<[u8]>::to_vec));
         }
-        let value = state.view(self.read_at)?.get(key).map(<[u8]>::to_vec);
+        let value = state.view(self.read_at)?.get(key).map(Cow::into_owned);
         self.note_read(key);
         Ok(value)
     }

@@ -234,7 +234,7 @@ impl StateTree {
     pub(crate) fn of(kv: &KvState, receipts: &Receipts, imports: &Imports) -> Self {
         let mut tree = Tree::new();
         for (key, versions) in kv.all_versions() {
-            let _new = tree.insert(&key_label(key), Digest::of(&versions_content(versions)));
+            let _new = tree.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
         for (id, expiry, receipt) in receipts.iter() {
             let _new = tree.insert(
@@ -279,7 +279,7 @@ impl StateTree {
         let _old = match kv.versions(key) {
             Some(versions) => self
                 .tree
-                .insert(&label, Digest::of(&versions_content(versions))),
+                .insert(&label, Digest::of(&versions_content(&versions))),
             None => self.tree.remove(&label),
         };
     }
@@ -330,7 +330,7 @@ impl StateTree {
     /// A proof of what `kv` holds in `span`, or of `key` alone.
     pub(crate) fn prove_keys(&self, summary: Summary, kv: &KvState, span: &Span) -> Proof {
         let (start, end) = span_labels(span);
-        let content = |label: &[u8]| Some(versions_content(kv.versions(label.get(1..)?)?));
+        let content = |label: &[u8]| Some(versions_content(&*kv.versions(label.get(1..)?)?));
         self.prove(
             summary,
             (

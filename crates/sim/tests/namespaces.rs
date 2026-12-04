@@ -60,12 +60,12 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
             let state = holdings.shard(first.id()).expect("every voter holds it");
             assert_eq!(state.shard().namespace(), id, "{node}: its namespace");
             assert_eq!(
-                holdings.get_in(id, b"k"),
+                holdings.get_in(id, b"k").as_deref(),
                 Some(b"again".as_slice()),
                 "{node}: in"
             );
             assert_eq!(
-                holdings.get(b"k"),
+                holdings.get(b"k").as_deref(),
                 Some(b"plain".as_slice()),
                 "{node}: apart"
             );
@@ -253,9 +253,13 @@ fn a_transaction_spans_namespaces_alike_in_assurance() {
         );
         cluster.settle().await.expect("settle");
         for (node, holdings) in cluster.states() {
-            assert_eq!(holdings.get(b"k"), Some(b"here".as_slice()), "{node}: here");
             assert_eq!(
-                holdings.get_in(id, b"k"),
+                holdings.get(b"k").as_deref(),
+                Some(b"here".as_slice()),
+                "{node}: here"
+            );
+            assert_eq!(
+                holdings.get_in(id, b"k").as_deref(),
                 Some(b"there".as_slice()),
                 "{node}: there"
             );

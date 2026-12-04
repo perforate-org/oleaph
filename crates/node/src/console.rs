@@ -788,7 +788,7 @@ async fn get(replica: &Replica, key: &str) -> String {
         .read(|state| {
             state
                 .get(key.as_bytes())
-                .map(|value| String::from_utf8_lossy(value).into_owned())
+                .map(|value| String::from_utf8_lossy(&value).into_owned())
         })
         .await;
     match read {

@@ -1708,5 +1708,9 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
     );
     let right = Ledger::born(right.clone());
     assert_eq!(Some(right.shard()), span(ShardId::new(10)).as_ref());
-    assert_eq!(right.kv().get(b"z"), Some(b"2".as_slice()), "with its keys");
+    assert_eq!(
+        right.kv().get(b"z").as_deref(),
+        Some(b"2".as_slice()),
+        "with its keys"
+    );
 }

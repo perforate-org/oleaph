@@ -222,10 +222,11 @@ impl Export {
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
         for (key, value) in view.range(start, end) {
-            let entry = Footprint::of_entry(key, value);
+            let entry = Footprint::of_entry(&key, &value);
             held = held.saturating_add(entry);
-            entries.push((key.to_vec(), value.to_vec()));
-            if self.cut.ends_after(key, entry, held.bytes()) {
+            let ends = self.cut.ends_after(&key, entry, held.bytes());
+            entries.push((key.into_owned(), value.into_owned()));
+            if ends {
                 break;
             }
         }
@@ -274,9 +275,15 @@ mod tests {
         state
     }
 
+    /// More parcels than any test here cuts: a cutter that does not move
+    /// on stops there instead of filling memory.
+    const MOST: usize = 10_000;
+
     fn parcels(state: &KvState, span: &Span, at: Version, cut: Cut) -> Vec<Parcel> {
         let mut export = Export::new(span.clone(), at, cut);
-        std::iter::from_fn(|| export.next_parcel(state).unwrap()).collect()
+        std::iter::from_fn(|| export.next_parcel(state).unwrap())
+            .take(MOST)
+            .collect()
     }
 
     fn joined(parcels: &[Parcel]) -> Entries {

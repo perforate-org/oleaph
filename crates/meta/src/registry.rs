@@ -178,11 +178,11 @@ impl Registry {
         for (key, value) in kv.range(Bound::Included(NAMESPACES), Bound::Excluded(NAMESPACES_END)) {
             let name = key.strip_prefix(NAMESPACES).ok_or(DecodeError::Invalid)?;
             let name = NamespaceName::from_bytes(name)?;
-            namespaces.add(name, Namespace::decode(value)?)?;
+            namespaces.add(name, Namespace::decode(&value)?)?;
         }
         let mut mixes = BTreeSet::new();
         for (key, _) in kv.range(Bound::Included(MIXES), Bound::Excluded(MIXES_END)) {
-            let _new: bool = mixes.insert(namespaces.mix(Mix::from_key(key)?)?);
+            let _new: bool = mixes.insert(namespaces.mix(Mix::from_key(&key)?)?);
         }
         let mut durabilities = BTreeMap::new();
         let kept = (
@@ -190,14 +190,14 @@ impl Registry {
             Bound::Excluded(DURABILITIES_END),
         );
         for (key, value) in kv.range(kept.0, kept.1) {
-            let durability = Durability::from_record(value)?;
-            let (id, durability) = namespaces.keeps(Durability::namespace(key)?, durability)?;
+            let durability = Durability::from_record(&value)?;
+            let (id, durability) = namespaces.keeps(Durability::namespace(&key)?, durability)?;
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
         let (start, end) = shard_keys();
         let mut placements = BTreeMap::new();
         for (key, value) in kv.range(start, end) {
-            let placement = Placement::decode(value)?;
+            let placement = Placement::decode(&value)?;
             let id = placement.id();
             if key != shard_key(id) {
                 return Err(DecodeError::Invalid);
@@ -212,7 +212,7 @@ impl Registry {
             mixes,
             durabilities,
             placements,
-            next: next_id(kv.get(NEXT))?,
+            next: next_id(kv.get(NEXT).as_deref())?,
         })
     }
 

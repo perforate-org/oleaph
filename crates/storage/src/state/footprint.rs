@@ -69,6 +69,8 @@ fn prefixed(len: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use proptest::prelude::*;
 
     use super::Footprint;
@@ -109,11 +111,19 @@ mod tests {
         assert_eq!(KvState::default().middle(), None, "empty");
         assert_eq!(written(&[(1, Some(9))]).middle(), None, "one key");
         let even = written(&[(1, Some(9)), (2, Some(9)), (3, Some(9)), (4, Some(9))]);
-        assert_eq!(even.middle(), Some([3].as_slice()), "even");
+        assert_eq!(even.middle().as_deref(), Some([3].as_slice()), "even");
         let heavy_last = written(&[(1, Some(1)), (2, Some(1)), (3, Some(90))]);
-        assert_eq!(heavy_last.middle(), Some([3].as_slice()), "the last key");
+        assert_eq!(
+            heavy_last.middle().as_deref(),
+            Some([3].as_slice()),
+            "the last key"
+        );
         let heavy_first = written(&[(1, Some(90)), (2, Some(1)), (3, Some(1))]);
-        assert_eq!(heavy_first.middle(), Some([2].as_slice()), "the first key");
+        assert_eq!(
+            heavy_first.middle().as_deref(),
+            Some([2].as_slice()),
+            "the first key"
+        );
     }
 
     fn writes() -> impl Strategy<Value = Vec<(u8, Option<usize>)>> {
@@ -132,7 +142,7 @@ mod tests {
         #[test]
         fn the_middle_leaves_keys_on_both_sides(writes in writes()) {
             let state = written(&writes);
-            let keys: Vec<&[u8]> = state.keys().collect();
+            let keys: Vec<Cow<'_, [u8]>> = state.keys().collect();
             match state.middle() {
                 None => prop_assert!(keys.len() < 2),
                 Some(middle) => {
@@ -152,14 +162,14 @@ mod tests {
                 let _right = left.split_off(at);
                 left.footprint().bytes()
             };
-            let cut = left(middle);
+            let cut = left(&middle);
             // The left side holds at least half, unless the last key
             // alone holds more; and the key before holds less than half.
             let last = state.keys().last();
-            prop_assert!(cut.saturating_mul(2) >= total || Some(middle) == last);
+            prop_assert!(cut.saturating_mul(2) >= total || Some(&middle) == last.as_ref());
             let before = state.keys().take_while(|key| *key < middle).last();
-            if let Some(before) = before.filter(|key| Some(*key) != state.keys().next()) {
-                prop_assert!(left(before).saturating_mul(2) < total);
+            if let Some(before) = before.filter(|key| Some(key) != state.keys().next().as_ref()) {
+                prop_assert!(left(&before).saturating_mul(2) < total);
             }
         }
     }

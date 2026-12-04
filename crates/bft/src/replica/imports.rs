@@ -945,7 +945,7 @@ impl Imports {
                 }
             }
             Landing::Replace | Landing::Patch => {
-                let gone = present.filter(|(key, _)| !listed.contains(key));
+                let gone = present.filter(|(key, _)| !listed.contains(&**key));
                 for (key, _) in gone {
                     batch = batch.delete(key);
                 }

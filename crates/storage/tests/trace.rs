@@ -40,7 +40,6 @@ use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState, NamespaceId, Outcome,
     Outline, OutlineDigest, Part, PartDigest, Prepare, Primary, Stage, Standing, TxnId, Version,
-    Versions,
 };
 use proptest as _;
 use tempfile as _;
@@ -710,11 +709,15 @@ impl Replay {
             let shard = &self.shards[s];
             let real = |version: i64| shard.versions[&version];
             let versions = shard.state.versions(k.as_bytes());
-            let newest = versions.map_or(Version::ZERO, Versions::newest);
+            let newest = versions
+                .as_ref()
+                .map_or(Version::ZERO, |versions| versions.newest());
             let expected = writes.last().map_or(Version::ZERO, |(last, _)| real(*last));
             assert_eq!(newest, expected, "{at}: the newest write of {k}");
             for (version, by) in writes {
-                let value = versions.and_then(|versions| versions.at(real(*version)));
+                let value = versions
+                    .as_ref()
+                    .and_then(|versions| versions.at(real(*version)));
                 assert_eq!(value, Some(by.as_bytes()), "{at}: {k} at version {version}");
             }
         }

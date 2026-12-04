@@ -352,7 +352,7 @@ mod tests {
             panic!("two shards");
         };
         assert_eq!(
-            settled_right.kv().get(b"y"),
+            settled_right.kv().get(b"y").as_deref(),
             Some(b"t".as_slice()),
             "committed"
         );

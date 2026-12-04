@@ -304,9 +304,9 @@ fn check(seed: u64, run: &Run, flush: Flush) {
     }
     for (key, _) in shards.values().flat_map(|state| state.kv().iter()) {
         assert!(
-            run.acked.contains(key) || run.unknown.contains(key),
+            run.acked.contains(&*key) || run.unknown.contains(&*key),
             "seed {seed}: {} appeared without a write",
-            String::from_utf8_lossy(key)
+            String::from_utf8_lossy(&key)
         );
     }
 }

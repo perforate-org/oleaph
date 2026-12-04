@@ -396,7 +396,7 @@ impl Registry {
     ///
     /// When what `kv` holds is not a count.
     pub fn version(kv: &KvState) -> Result<u64, Refusal> {
-        kv.get(VERSION).map_or(Ok(0), version_of)
+        kv.get(VERSION).as_deref().map_or(Ok(0), version_of)
     }
 
     /// The mutation that made `version` of the registry in `kv`, if it
@@ -407,7 +407,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn recorded(kv: &KvState, version: u64) -> Result<Option<Mutation>, Refusal> {
         kv.get(&record_key(version))
-            .map(|bytes| Mutation::decode(bytes).map_err(Refusal::Unreadable))
+            .map(|bytes| Mutation::decode(&bytes).map_err(Refusal::Unreadable))
             .transpose()
     }
 
@@ -419,7 +419,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn standing(&self, kv: &KvState, shard: ShardId) -> Result<Option<Standing>, Refusal> {
         match kv.get(&shard_key(shard)) {
-            Some(bytes) => Standing::from_bytes(bytes)
+            Some(bytes) => Standing::from_bytes(&bytes)
                 .map(Some)
                 .map_err(Refusal::Unreadable),
             None if shard == self.meta => Ok(Some(self.first.clone())),
@@ -453,7 +453,7 @@ impl Registry {
             .range(Bound::Included(SHARDS), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(SHARDS))
         {
-            let (shard, standing) = shard_of(key, bytes)?;
+            let (shard, standing) = shard_of(&key, &bytes)?;
             drop(shards.insert(shard, standing));
         }
         Ok(shards)
@@ -466,7 +466,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn operator(kv: &KvState, operator: Principal) -> Result<Option<VerifyingKey>, Refusal> {
         kv.get(&operator_key(operator))
-            .map(|bytes| whole(bytes, VerifyingKey::decode))
+            .map(|bytes| whole(&bytes, VerifyingKey::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -478,7 +478,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn node(kv: &KvState, node: NodeId) -> Result<Option<Node>, Refusal> {
         kv.get(&node_key(node))
-            .map(|bytes| whole(bytes, Node::decode))
+            .map(|bytes| whole(&bytes, Node::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -490,7 +490,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn namespace(kv: &KvState, namespace: NamespaceId) -> Result<Option<Holder>, Refusal> {
         kv.get(&namespace_key(namespace))
-            .map(|bytes| whole(bytes, Holder::decode))
+            .map(|bytes| whole(&bytes, Holder::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -502,7 +502,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn named(kv: &KvState, name: &NamespaceName) -> Result<Option<NamespaceId>, Refusal> {
         kv.get(&name_key(name))
-            .map(|bytes| whole(bytes, read_id))
+            .map(|bytes| whole(&bytes, read_id))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -533,7 +533,7 @@ impl Registry {
         let prefix = leaves_key(shard);
         kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| left_of(&prefix, key))
+            .map(|(key, _)| left_of(&prefix, &key))
             .collect()
     }
 
@@ -547,7 +547,7 @@ impl Registry {
         kv.range(Bound::Included(prefix.as_slice()), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(&prefix))
             .map(|(key, bytes)| {
-                feed_of(FEEDS, key, bytes)
+                feed_of(FEEDS, &key, &bytes)
                     .map(|(_, feed)| feed)
                     .ok_or(Refusal::Unreadable(DecodeError::Invalid))
             })
@@ -600,7 +600,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn span(kv: &KvState, shard: ShardId) -> Result<Option<Shard>, Refusal> {
         kv.get(&span_key(shard))
-            .map(|bytes| whole(bytes, Shard::decode))
+            .map(|bytes| whole(&bytes, Shard::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -666,7 +666,7 @@ impl Registry {
             .range(Bound::Included(SHARDS), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(SHARDS))
             .last()
-            .map(|(key, bytes)| shard_of(key, bytes))
+            .map(|(key, bytes)| shard_of(&key, &bytes))
             .transpose()?
             .map_or(0, |(shard, _)| shard.get());
         last.checked_add(1)
@@ -698,7 +698,7 @@ impl Registry {
             .range(Bound::Included(NODES), Bound::Unbounded)
             .take_while(|(key, _)| key.starts_with(NODES))
         {
-            let node = whole(bytes, Node::decode).map_err(Refusal::Unreadable)?;
+            let node = whole(&bytes, Node::decode).map_err(Refusal::Unreadable)?;
             if seated.contains(&node.id()) {
                 continue;
             }
@@ -722,7 +722,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn listening(kv: &KvState, node: NodeId) -> Result<Option<Listening>, Refusal> {
         kv.get(&listening_key(node))
-            .map(|bytes| whole(bytes, Listening::decode))
+            .map(|bytes| whole(&bytes, Listening::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }
@@ -760,7 +760,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn requirements(kv: &KvState) -> Result<Requirements, Refusal> {
         kv.get(REQUIREMENTS)
-            .map(|bytes| whole(bytes, Requirements::decode))
+            .map(|bytes| whole(&bytes, Requirements::decode))
             .transpose()
             .map(|set| set.unwrap_or_else(Requirements::none))
             .map_err(Refusal::Unreadable)
@@ -795,7 +795,7 @@ impl Registry {
     /// When what `kv` holds of it does not read.
     pub fn region(kv: &KvState, operator: Principal) -> Result<Option<Region>, Refusal> {
         kv.get(&region_key(operator))
-            .map(|bytes| whole(bytes, Region::decode))
+            .map(|bytes| whole(&bytes, Region::decode))
             .transpose()
             .map_err(Refusal::Unreadable)
     }

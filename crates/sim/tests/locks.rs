@@ -80,7 +80,7 @@ fn values(cluster: &Cluster) -> Vec<Values> {
         .states()
         .values()
         .map(|holdings| {
-            let get = |key: &[u8]| holdings.get(key).map(<[u8]>::to_vec);
+            let get = |key: &[u8]| holdings.get(key).as_deref().map(<[u8]>::to_vec);
             (get(b"a"), get(b"z"))
         })
         .collect()

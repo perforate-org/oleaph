@@ -1,5 +1,6 @@
 //! What one node holds: its replica of each shard.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use oleaph_shard::{NamespaceId, ShardId, ShardState};
@@ -21,14 +22,14 @@ impl Holdings {
     /// The newest value of `key` of the default namespace, from the shard
     /// whose span holds it.
     #[must_use]
-    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
+    pub fn get(&self, key: &[u8]) -> Option<Cow<'_, [u8]>> {
         self.get_in(NamespaceId::DEFAULT, key)
     }
 
     /// The newest value of `key` of `namespace`, from the shard of the
     /// namespace whose span holds it.
     #[must_use]
-    pub fn get_in(&self, namespace: NamespaceId, key: &[u8]) -> Option<&[u8]> {
+    pub fn get_in(&self, namespace: NamespaceId, key: &[u8]) -> Option<Cow<'_, [u8]>> {
         self.0
             .values()
             .find(|state| {
@@ -40,7 +41,7 @@ impl Holdings {
     }
 
     /// Every entry at the newest version of its shard, shard by shard.
-    pub fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+    pub fn iter(&self) -> impl Iterator<Item = (Cow<'_, [u8]>, Cow<'_, [u8]>)> {
         self.0.values().flat_map(|state| state.kv().iter())
     }
 
@@ -72,8 +73,16 @@ mod tests {
             .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
             .unwrap();
         let holdings = Holdings::new([left, right]);
-        assert_eq!(holdings.get(b"apple"), Some(b"1".as_slice()), "left");
-        assert_eq!(holdings.get(b"melon"), Some(b"2".as_slice()), "right");
+        assert_eq!(
+            holdings.get(b"apple").as_deref(),
+            Some(b"1".as_slice()),
+            "left"
+        );
+        assert_eq!(
+            holdings.get(b"melon").as_deref(),
+            Some(b"2".as_slice()),
+            "right"
+        );
         assert_eq!(holdings.iter().count(), 2, "every entry");
         assert_eq!(holdings.shards().count(), 2, "both shards");
         assert!(holdings.shard(ShardId::new(2)).is_some(), "by id");

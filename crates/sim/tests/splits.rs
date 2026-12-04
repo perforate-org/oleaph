@@ -84,7 +84,7 @@ fn both_halves_keep_their_keys_and_take_writes() {
         for state in held.shards() {
             let span = state.shard().span();
             assert!(
-                state.kv().keys().all(|key| span.contains(key)),
+                state.kv().keys().all(|key| span.contains(&key)),
                 "{} holds only its keys",
                 state.shard()
             );
