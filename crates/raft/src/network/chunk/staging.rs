@@ -4,6 +4,7 @@
 //! its snapshot. The snapshot is never in memory whole.
 
 use std::cell::RefCell;
+use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
@@ -51,7 +52,7 @@ impl Staging {
     /// When `dir` cannot be removed or made.
     pub(crate) fn open(dir: PathBuf, meta: SnapshotMeta) -> Result<Self> {
         match oleaph_wal::disk::remove_dir_all(&dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             Ok(()) | Err(_) => {}
         }
         Ok(Self {

@@ -940,11 +940,15 @@ where
 fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<u8>> {
     let mut chunks = Vec::new();
     let mut after = None;
-    while let Some((bytes, last)) = checkpoint.chunk_after(cut, after.as_deref()).unwrap() {
+    // Bounded, so that cuts that do not go on fail instead of growing.
+    for _ in 0..10_000 {
+        let Some((bytes, last)) = checkpoint.chunk_after(cut, after.as_deref()).unwrap() else {
+            return chunks;
+        };
         chunks.push(bytes);
         after = Some(last);
     }
-    chunks
+    panic!("the chunks do not end")
 }
 
 /// Keys on pages, whichever medium holds them, give their checkpoint.
