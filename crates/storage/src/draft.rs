@@ -23,7 +23,7 @@ pub type KeyValue = (Vec<u8>, Vec<u8>);
 /// read from, so the same draft works on either.
 ///
 /// ```
-/// use oleaph_storage::{Command, Draft, Finished, KvState, Version, WriteBatch};
+/// use oleaph_storage::{Command, Draft, Finished, KvState, Sure as _, Version, WriteBatch};
 ///
 /// let mut state = KvState::default();
 /// let _ = state.apply(Version::new(1), Command::Kv(WriteBatch::new().put("n", "1"))).sure();
