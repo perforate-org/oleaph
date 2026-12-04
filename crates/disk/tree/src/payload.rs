@@ -91,6 +91,15 @@ impl Payload {
         self.held().load(space)
     }
 
+    /// How its bytes order against `key`, as [`Held::cmp`].
+    pub(crate) fn cmp(
+        &self,
+        space: &(impl Source + ?Sized),
+        key: &[u8],
+    ) -> Result<Ordering, TreeError> {
+        self.held().cmp(space, key)
+    }
+
     /// It as a node holds it, borrowed.
     fn held(&self) -> Held<'_> {
         Held {
@@ -126,6 +135,17 @@ impl Payload {
         if let Some(first) = self.overflow {
             out.extend_from_slice(&first.get().to_le_bytes());
         }
+    }
+
+    /// How many bytes [`Payload::encode`] writes.
+    pub(crate) const fn encoded_len(&self) -> usize {
+        let link = match self.overflow {
+            Some(_) => size_of::<u64>(),
+            None => 0,
+        };
+        size_of::<u32>()
+            .saturating_add(self.inline.len())
+            .saturating_add(link)
     }
 
     /// Reads one back, cut as `cut` cuts.

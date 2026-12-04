@@ -932,7 +932,7 @@ where
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let mut checkpoints = state.checkpoints().unwrap();
-    let written = checkpoints.freeze(head).unwrap().write().unwrap();
+    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
 }
 

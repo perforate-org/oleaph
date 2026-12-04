@@ -48,9 +48,7 @@ impl Paged {
 
     /// Keeps `versions` as the versions of `key`.
     fn put(&mut self, key: &[u8], versions: &Versions) -> Result<(), PagedError> {
-        let mut bytes = Vec::new();
-        versions.encode(&mut bytes).map_err(PagedError::Encode)?;
-        let _stored = self.tree.insert(key, &bytes)?;
+        let _stored = self.tree.insert(key, &encode(versions)?)?;
         Ok(())
     }
 
@@ -102,6 +100,13 @@ pub enum PagedError {
     /// A key's versions are too long to encode.
     #[error("a key's versions do not encode: {0}")]
     Encode(std::io::Error),
+}
+
+/// `versions` as [`Versions::encode`] writes them.
+fn encode(versions: &Versions) -> Result<Vec<u8>, PagedError> {
+    let mut bytes = Vec::new();
+    versions.encode(&mut bytes).map_err(PagedError::Encode)?;
+    Ok(bytes)
 }
 
 /// The versions in `bytes`, none newer than `newest`.
@@ -205,12 +210,15 @@ impl Medium for Paged {
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        let mut versions = match self.tree.get(&key)? {
-            Some(bytes) => decode(&bytes, newest)?,
-            None => Versions::default(),
-        };
-        change(&mut versions);
-        self.put(&key, &versions)
+        let _stored = self.tree.update(&key, |bytes| {
+            let mut versions = match bytes {
+                Some(bytes) => decode(bytes, newest)?,
+                None => Versions::default(),
+            };
+            change(&mut versions);
+            encode(&versions)
+        })?;
+        Ok(())
     }
 
     fn sweep(

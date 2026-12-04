@@ -60,7 +60,7 @@ fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
     let mut checkpoints = state.checkpoints().unwrap();
-    let written = checkpoints.freeze(head).unwrap().write().unwrap();
+    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
     if let Some(merging) = checkpoints.merging() {
         checkpoints.install_merge(merging.write().unwrap()).unwrap();
