@@ -1220,7 +1220,37 @@ mod tests {
                 matches!(&held, Response::InstallSnapshot(_)),
                 "its pages hold every chunk: {held:?}"
             );
+            // An older snapshot of the same keys is put in new pages from
+            // the replica's own, and not installed: the pages go.
+            let (_, state) = seed().decode().unwrap();
+            let earlier = LogId::new(meta.last_log_id.unwrap().leader_id, 2);
+            let older = SnapshotMeta {
+                last_log_id: Some(earlier),
+                last_membership: StoredMembership::new(
+                    Some(earlier),
+                    meta.last_membership.membership().clone(),
+                ),
+            };
+            let stale = Outgoing::of(&Snapshot {
+                meta: older.clone(),
+                snapshot: SnapshotBytes::encode(&older, &state).unwrap().into(),
+            })
+            .unwrap();
+            let declined = send(
+                &store,
+                shard,
+                Request::Manifest {
+                    vote: leader,
+                    manifest: stale.manifest().clone(),
+                },
+            )
+            .await;
+            assert!(
+                matches!(&declined, Response::InstallSnapshot(_)),
+                "{declined:?}"
+            );
             let replica = store.replica(shard).await.unwrap().unwrap();
+            assert_eq!(replica.status().snapshot(), meta.last_log_id, "kept");
             assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
             assert_eq!(replica.status().snapshot(), meta.last_log_id);
             drop(replica);
