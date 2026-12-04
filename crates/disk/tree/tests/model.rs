@@ -71,7 +71,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 }
 
 fn reopen(tree: Tree, dir: &Path) -> Tree {
-    let mut pages = tree.into_pages();
+    let mut pages = tree.into_pages().unwrap();
     let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
     pages.install(written).unwrap();
     drop(pages);
@@ -157,7 +157,7 @@ fn removed_pages_are_used_again() {
         for key in &keys {
             assert_eq!(tree.insert(key, &[7; 2000]).unwrap(), Stored::Added);
         }
-        let mut pages = tree.into_pages();
+        let mut pages = tree.into_pages().unwrap();
         let end = *first.get_or_insert_with(|| pages.end());
         assert_eq!(pages.end(), end, "no new pages");
         let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
@@ -190,7 +190,7 @@ fn pages_for(key: usize, value: usize) -> u64 {
         Some(vec![2; value]),
         "reads back"
     );
-    tree.into_pages().end()
+    tree.into_pages().unwrap().end()
 }
 
 /// The head and the root leaf take two pages; what does not stay in the
@@ -259,7 +259,7 @@ fn a_deep_tree_empties_from_either_end() {
 fn checkpoint(tree: &mut Tree) {
     let meta = tree.len().to_le_bytes().to_vec();
     let mut checkpoints = tree.checkpoints();
-    let written = checkpoints.freeze(meta).unwrap().write().unwrap();
+    let written = checkpoints.freeze(meta).unwrap().unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
     if let Some(merging) = checkpoints.merging() {
         checkpoints.install_merge(merging.write().unwrap()).unwrap();

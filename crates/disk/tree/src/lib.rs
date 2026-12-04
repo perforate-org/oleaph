@@ -27,7 +27,7 @@
 //! assert_eq!(all, [(b"a".to_vec(), b"1".to_vec()), (b"b".to_vec(), b"two".to_vec())]);
 //!
 //! // Checkpoint the store, and the tree opens from it again.
-//! let mut pages = tree.into_pages();
+//! let mut pages = tree.into_pages()?;
 //! let written = pages.freeze(Vec::new()).expect("none frozen").write()?;
 //! pages.install(written)?;
 //! drop(pages);
@@ -38,6 +38,7 @@
 
 mod error;
 mod node;
+mod nodes;
 mod payload;
 mod range;
 mod space;

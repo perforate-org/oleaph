@@ -337,7 +337,7 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Start::Held(self.hold()?));
         };
         meta.extend_from_slice(&head);
-        let freezing = checkpoints.freeze(meta).ok_or(PagesError::Stale)?;
+        let freezing = checkpoints.freeze(meta)?.ok_or(PagesError::Stale)?;
         Ok(Start::Frozen(freezing, head))
     }
 

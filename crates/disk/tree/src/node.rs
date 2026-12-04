@@ -50,6 +50,12 @@ impl Entry {
         self.key.encode(out);
         self.value.encode(out);
     }
+
+    const fn encoded_len(&self) -> usize {
+        self.key
+            .encoded_len()
+            .saturating_add(self.value.encoded_len())
+    }
 }
 
 /// A child of a branch and the key its range ends below.
@@ -68,6 +74,10 @@ impl Cell {
         out.extend_from_slice(&self.child.get().to_le_bytes());
         self.key.encode(out);
     }
+
+    const fn encoded_len(&self) -> usize {
+        size_of::<u64>().saturating_add(self.key.encoded_len())
+    }
 }
 
 /// A branch: its cells and its last child.
@@ -84,6 +94,21 @@ impl Branch {
             cells: vec![Cell::new(left, key)],
             last: right,
         }
+    }
+
+    /// Which child holds `key`: the first whose cell's key is above it,
+    /// or the last.
+    pub(crate) fn slot(
+        &self,
+        space: &(impl Source + ?Sized),
+        key: &[u8],
+    ) -> Result<usize, TreeError> {
+        first(self.cells.len(), |index| {
+            let Some(cell) = self.cells.get(index) else {
+                return Ok(true);
+            };
+            Ok(cell.key.cmp(space, key)?.is_gt())
+        })
     }
 
     /// The child at `index`: a cell's, or the last one past them.
@@ -135,8 +160,7 @@ impl Branch {
     /// when it has fewer than two cells.
     pub(crate) fn split(mut self) -> Option<(Self, Payload, Self)> {
         let most = self.cells.len().checked_sub(2)?;
-        let middle = middle(self.cells.iter().map(|cell| size(|out| cell.encode(out))))
-            .clamp(1, most.max(1));
+        let middle = middle(self.cells.iter().map(Cell::encoded_len)).clamp(1, most.max(1));
         let mut right = self.cells.split_off(middle).into_iter();
         let up = right.next()?;
         Some((
@@ -207,8 +231,23 @@ impl Node {
             Self::Leaf(entries) => entries.len(),
             Self::Branch(branch) => branch.cells.len(),
         };
-        let bytes = self.encode();
-        (u16::try_from(cells).is_ok() && bytes.len() <= PAGE).then_some(bytes)
+        (u16::try_from(cells).is_ok() && self.encoded_len() <= PAGE).then(|| self.encode())
+    }
+
+    /// How many bytes [`Node::encode`] writes.
+    fn encoded_len(&self) -> usize {
+        let cells = match self {
+            Self::Leaf(entries) => entries
+                .iter()
+                .map(Entry::encoded_len)
+                .fold(0, usize::saturating_add),
+            Self::Branch(branch) => branch
+                .cells
+                .iter()
+                .map(Cell::encoded_len)
+                .fold(0, usize::saturating_add),
+        };
+        HEADER.saturating_add(cells)
     }
 
     /// Its bytes, without the zeros after them.
@@ -292,7 +331,7 @@ pub(crate) fn descend(
     key: &[u8],
     path: &mut Vec<Step>,
 ) -> Result<(PageId, Vec<Entry>), TreeError> {
-    let leaf = down(space, key, |step| path.push(step))?;
+    let leaf = down(space, space.top(), key, |step| path.push(step))?;
     match Node::load(space, leaf)? {
         Node::Leaf(entries) => Ok((leaf, entries)),
         Node::Branch(_) => Err(TreeError::damaged(leaf)(DecodeError::Invalid)),
@@ -304,7 +343,16 @@ pub(crate) fn lookup(
     space: &(impl Source + ?Sized),
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, TreeError> {
-    let leaf = down(space, key, |_| {})?;
+    lookup_at(space, space.top(), key)
+}
+
+/// The value of `key` below the node on page `start`, read in place.
+pub(crate) fn lookup_at(
+    space: &(impl Source + ?Sized),
+    start: PageId,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, TreeError> {
+    let leaf = down(space, start, key, |_| {})?;
     let page = space.page(leaf)?;
     let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
     for _ in 0..count {
@@ -319,14 +367,16 @@ pub(crate) fn lookup(
     Ok(None)
 }
 
-/// The leaf where `key` belongs, reading each branch on the way in place
-/// and telling `took` which child it took.
+/// The leaf where `key` belongs below the node on page `start`, reading
+/// each branch on the way in place and telling `took` which child it
+/// took.
 fn down(
     space: &(impl Source + ?Sized),
+    start: PageId,
     key: &[u8],
     mut took: impl FnMut(Step),
 ) -> Result<PageId, TreeError> {
-    let mut id = space.top();
+    let mut id = start;
     for _ in 0..=DEPTH {
         let page = space.page(id)?;
         let (kind, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(id))?;
@@ -380,6 +430,9 @@ fn link(page: &[u8]) -> Result<u64, DecodeError> {
 /// a deeper way down is a loop of damaged pages.
 pub(crate) const DEPTH: usize = 64;
 
+/// A node's bytes before its cells: `kind u8 | count u16 | link u64`.
+const HEADER: usize = size_of::<u8>() + size_of::<u16>() + size_of::<u64>();
+
 /// Where `key` is in `entries`, or where it would go.
 pub(crate) fn find(
     space: &(impl Source + ?Sized),
@@ -419,16 +472,9 @@ fn first(
     failed.map_or(Ok(index), Err)
 }
 
-/// How many bytes `encode` writes.
-fn size(encode: impl FnOnce(&mut Vec<u8>)) -> usize {
-    let mut out = Vec::new();
-    encode(&mut out);
-    out.len()
-}
-
 /// Splits a leaf's entries in two, about half of their bytes each.
 pub(crate) fn split_entries(mut entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
-    let middle = middle(entries.iter().map(|entry| size(|out| entry.encode(out)))).max(1);
+    let middle = middle(entries.iter().map(Entry::encoded_len)).max(1);
     let right = entries.split_off(middle.min(entries.len()));
     (entries, right)
 }
@@ -505,6 +551,11 @@ mod tests {
             let mut page = node.encode();
             page.resize(oleaph_pages::PAGE, 0);
             prop_assert_eq!(Node::decode(&page), Ok(node));
+        }
+
+        #[test]
+        fn a_node_is_as_long_as_it_says(node in node()) {
+            prop_assert_eq!(node.encoded_len(), node.encode().len());
         }
 
         #[test]

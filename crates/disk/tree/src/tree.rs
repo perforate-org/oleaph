@@ -1,13 +1,15 @@
 //! The tree: finding, adding and removing keys.
 
+use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::DecodeError;
-use oleaph_pages::{PageId, Pages};
+use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
-    Branch, Entry, Fit, Node, Step, descend, find, load_branch, lookup, split_entries,
+    Branch, DEPTH, Entry, Fit, Node, Step, find, load_branch, lookup, lookup_at, split_entries,
 };
+use crate::nodes::Nodes;
 use crate::payload::{Cut, Payload};
 use crate::space::{Checkpoints, Count, Held, Space};
 use crate::{Range, TreeError};
@@ -79,9 +81,14 @@ impl Checkpointed {
 /// Empty leaves go, and branches left with one child give way to it, but
 /// nodes are not merged when they run low: a tree that shrank keeps some
 /// half-empty pages.
+///
+/// The nodes it last read or wrote stay decoded, so that changing it a
+/// key at a time does not decode the same ones again for every key.
 #[derive(Debug)]
 pub struct Tree {
     space: Space,
+    /// Boxed, so that a tree moves as cheaply as its pages do.
+    nodes: Box<Nodes>,
 }
 
 impl Tree {
@@ -93,12 +100,17 @@ impl Tree {
     pub fn open(pages: Pages) -> Result<Self, TreeError> {
         Ok(Self {
             space: Space::open(pages, &Node::empty().encode())?,
+            nodes: Box::default(),
         })
     }
 
-    /// The store the tree is kept in, to checkpoint it.
-    #[must_use]
-    pub fn into_pages(self) -> Pages {
+    /// The store the tree is kept in, its head written, to checkpoint
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// When the head cannot be written.
+    pub fn into_pages(self) -> Result<Pages, PagesError> {
         self.space.into_pages()
     }
 
@@ -149,7 +161,30 @@ impl Tree {
     ///
     /// When the store fails or a page does not decode.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
-        lookup(&self.space, key)
+        let mut id = self.space.root();
+        for _ in 0..=DEPTH {
+            match self.nodes.get(id) {
+                None => return lookup_at(&self.space, id, key),
+                Some(Node::Branch(branch)) => {
+                    id = branch
+                        .child(branch.slot(&self.space, key)?)
+                        .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
+                }
+                Some(Node::Leaf(entries)) => return self.value_in(entries, key),
+            }
+        }
+        Err(TreeError::damaged(id)(DecodeError::Invalid))
+    }
+
+    /// The value of `key` among a leaf's `entries`.
+    fn value_in(&self, entries: &[Entry], key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+        let Ok(index) = find(&self.space, entries, key)? else {
+            return Ok(None);
+        };
+        entries
+            .get(index)
+            .map(|entry| entry.value().load(&self.space).map(Cow::into_owned))
+            .transpose()
     }
 
     /// Sets `key` to `value`.
@@ -159,23 +194,41 @@ impl Tree {
     /// When the store fails, a page does not decode, or `key` or `value`
     /// is longer than `u32::MAX` bytes.
     pub fn insert(&mut self, key: &[u8], value: &[u8]) -> Result<Stored, TreeError> {
+        self.update(key, |_| Ok::<_, TreeError>(value.to_vec()))
+    }
+
+    /// Sets `key` to what `change` makes of its value, `None` when it has
+    /// none: one way down the tree to read and write it. When `change`
+    /// fails, the tree stays as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::insert`], or what `change` fails with.
+    pub fn update<E: From<TreeError>>(
+        &mut self,
+        key: &[u8],
+        change: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, E>,
+    ) -> Result<Stored, E> {
         let mut path = Vec::new();
-        let (leaf, mut entries) = descend(&self.space, key, &mut path)?;
-        let stored = Payload::store(&mut self.space, value, Cut::Value)?;
+        let (leaf, mut entries) = self.descend(key, &mut path)?;
         match find(&self.space, &entries, key)? {
             Ok(index) => {
                 let entry = entries
                     .get_mut(index)
                     .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
+                let value = change(Some(&entry.value().load(&self.space)?))?;
+                let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 entry.replace(stored).release(&mut self.space)?;
                 // A longer value may not fit where the old one did.
                 self.place_leaf(leaf, entries, path)?;
                 Ok(Stored::Replaced)
             }
             Err(index) => {
+                let value = change(None)?;
+                let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
                 entries.insert(index.min(entries.len()), Entry::new(key, stored));
-                self.space.recount(Count::Added)?;
+                self.space.recount(Count::Added);
                 self.place_leaf(leaf, entries, path)?;
                 Ok(Stored::Added)
             }
@@ -189,7 +242,7 @@ impl Tree {
     /// When the store fails or a page does not decode.
     pub fn remove(&mut self, key: &[u8]) -> Result<Removed, TreeError> {
         let mut path = Vec::new();
-        let (leaf, mut entries) = descend(&self.space, key, &mut path)?;
+        let (leaf, mut entries) = self.descend(key, &mut path)?;
         let Ok(index) = find(&self.space, &entries, key)? else {
             return Ok(Removed::Absent);
         };
@@ -199,19 +252,81 @@ impl Tree {
         let (old_key, old_value) = entries.remove(index).into_parts();
         old_key.release(&mut self.space)?;
         old_value.release(&mut self.space)?;
-        self.space.recount(Count::Removed)?;
+        self.space.recount(Count::Removed);
         match path.pop() {
             Some((parent, slot)) if entries.is_empty() => {
-                let mut branch = load_branch(&self.space, parent)?;
-                self.space.release(leaf)?;
+                let mut branch = self.branch(parent)?;
+                self.free(leaf)?;
                 if let Some(gone) = branch.remove_child(slot) {
                     gone.release(&mut self.space)?;
                 }
                 self.place_parent(parent, branch, path.pop())?;
             }
-            _ => Node::Leaf(entries).store(&mut self.space, leaf)?,
+            _ => self.put(leaf, Node::Leaf(entries))?,
         }
         Ok(Removed::Removed)
+    }
+
+    /// The leaf where `key` belongs, taken out of the nodes kept to be
+    /// changed, with the branches on the way down to it, the root first.
+    fn descend(
+        &mut self,
+        key: &[u8],
+        path: &mut Vec<Step>,
+    ) -> Result<(PageId, Vec<Entry>), TreeError> {
+        let mut id = self.space.root();
+        for _ in 0..=DEPTH {
+            let node = match self.nodes.take(id) {
+                Some(node) => node,
+                None => Node::load(&self.space, id)?,
+            };
+            let branch = match node {
+                Node::Leaf(entries) => return Ok((id, entries)),
+                Node::Branch(branch) => branch,
+            };
+            let slot = branch.slot(&self.space, key);
+            let child = slot.as_ref().ok().and_then(|&slot| branch.child(slot));
+            self.nodes.keep(id, Node::Branch(branch));
+            path.push((id, slot?));
+            id = child.ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
+        }
+        Err(TreeError::damaged(id)(DecodeError::Invalid))
+    }
+
+    /// The branch on page `id`, taken out of the nodes kept to be changed.
+    fn branch(&mut self, id: PageId) -> Result<Branch, TreeError> {
+        match self.nodes.take(id) {
+            Some(Node::Branch(branch)) => Ok(branch),
+            Some(leaf @ Node::Leaf(_)) => {
+                self.nodes.keep(id, leaf);
+                Err(TreeError::damaged(id)(DecodeError::Invalid))
+            }
+            None => load_branch(&self.space, id),
+        }
+    }
+
+    /// Writes `node` to page `id`, the caller having made sure it fits,
+    /// and keeps it.
+    fn put(&mut self, id: PageId, node: Node) -> Result<(), TreeError> {
+        node.store(&mut self.space, id)?;
+        self.nodes.keep(id, node);
+        Ok(())
+    }
+
+    /// Writes `node` to page `id` and keeps it when it fits a page; hands
+    /// it back when it does not.
+    fn put_if_fits(&mut self, id: PageId, node: Node) -> Result<Option<Node>, TreeError> {
+        if node.store_if_fits(&mut self.space, id)? == Fit::Overfull {
+            return Ok(Some(node));
+        }
+        self.nodes.keep(id, node);
+        Ok(None)
+    }
+
+    /// Gives page `id`, which held a node, back.
+    fn free(&mut self, id: PageId) -> Result<(), TreeError> {
+        self.nodes.forget(id);
+        self.space.release(id)
     }
 
     /// Writes leaf `id`, split in two when it does not fit, and the
@@ -222,18 +337,14 @@ impl Tree {
         entries: Vec<Entry>,
         mut path: Vec<Step>,
     ) -> Result<(), TreeError> {
-        let node = Node::Leaf(entries);
-        if node.store_if_fits(&mut self.space, id)? == Fit::Stored {
-            return Ok(());
-        }
-        let Node::Leaf(full) = node else {
+        let Some(Node::Leaf(full)) = self.put_if_fits(id, Node::Leaf(entries))? else {
             return Ok(());
         };
         let (left, right) = split_entries(full);
         let separator = self.separator(&left, &right)?;
         let right_id = self.space.allocate()?;
-        Node::Leaf(left).store(&mut self.space, id)?;
-        Node::Leaf(right).store(&mut self.space, right_id)?;
+        self.put(id, Node::Leaf(left))?;
+        self.put(right_id, Node::Leaf(right))?;
         self.raise(id, separator, right_id, &mut path)
     }
 
@@ -265,24 +376,21 @@ impl Tree {
         loop {
             let Some((id, slot)) = path.pop() else {
                 let root = self.space.allocate()?;
-                Node::Branch(Branch::root(left, key, right)).store(&mut self.space, root)?;
-                return self.space.set_root(root);
-            };
-            let mut branch = load_branch(&self.space, id)?;
-            branch.split_child(slot, key, right);
-            let node = Node::Branch(branch);
-            if node.store_if_fits(&mut self.space, id)? == Fit::Stored {
+                self.put(root, Node::Branch(Branch::root(left, key, right)))?;
+                self.space.set_root(root);
                 return Ok(());
-            }
-            let Node::Branch(full) = node else {
+            };
+            let mut branch = self.branch(id)?;
+            branch.split_child(slot, key, right);
+            let Some(Node::Branch(full)) = self.put_if_fits(id, Node::Branch(branch))? else {
                 return Ok(());
             };
             let (low, up, high) = full
                 .split()
                 .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
             let high_id = self.space.allocate()?;
-            Node::Branch(low).store(&mut self.space, id)?;
-            Node::Branch(high).store(&mut self.space, high_id)?;
+            self.put(id, Node::Branch(low))?;
+            self.put(high_id, Node::Branch(high))?;
             (left, key, right) = (id, up, high_id);
         }
     }
@@ -296,17 +404,16 @@ impl Tree {
         above: Option<Step>,
     ) -> Result<(), TreeError> {
         let Some(only) = branch.only() else {
-            return Node::Branch(branch).store(&mut self.space, id);
+            return self.put(id, Node::Branch(branch));
         };
-        self.space.release(id)?;
-        match above {
-            Some((above_id, slot)) => {
-                let mut above_branch = load_branch(&self.space, above_id)?;
-                above_branch.set_child(slot, only);
-                Node::Branch(above_branch).store(&mut self.space, above_id)
-            }
-            None => self.space.set_root(only),
-        }
+        self.free(id)?;
+        let Some((above_id, slot)) = above else {
+            self.space.set_root(only);
+            return Ok(());
+        };
+        let mut above_branch = self.branch(above_id)?;
+        above_branch.set_child(slot, only);
+        self.put(above_id, Node::Branch(above_branch))
     }
 }
 

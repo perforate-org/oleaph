@@ -49,7 +49,7 @@ impl Kind {
 }
 
 /// What the head page records.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Head {
     /// The root node.
     root: PageId,
@@ -121,10 +121,16 @@ impl Source for Held {
 }
 
 /// The tree's pages.
+///
+/// The head changes with nearly every change to the tree, so it is
+/// written to page 0 only when the pages leave the tree's hands: when
+/// they are frozen for a checkpoint, or given back.
 #[derive(Debug)]
 pub(crate) struct Space {
     pages: Pages,
     head: Head,
+    /// The head page 0 holds.
+    written: Head,
 }
 
 impl Space {
@@ -133,30 +139,38 @@ impl Space {
     pub(crate) fn open(pages: Pages, root: &[u8]) -> Result<Self, TreeError> {
         let first = pages.read(HEAD_PAGE)?;
         if first.iter().all(|&byte| byte == 0) {
+            let head = Head {
+                root: PageId::new(1),
+                free: 0,
+                next: 2,
+                count: 0,
+            };
             let mut space = Self {
                 pages,
-                head: Head {
-                    root: PageId::new(1),
-                    free: 0,
-                    next: 2,
-                    count: 0,
-                },
+                head,
+                written: head,
             };
             space.overwrite(PageId::new(1), root)?;
-            space.save()?;
+            space.write_head()?;
             return Ok(space);
         }
         let head = decode_head(&first).map_err(TreeError::damaged(HEAD_PAGE))?;
-        Ok(Self { pages, head })
+        Ok(Self {
+            pages,
+            head,
+            written: head,
+        })
     }
 
-    pub(crate) fn into_pages(self) -> Pages {
-        self.pages
+    /// The pages, their head written.
+    pub(crate) fn into_pages(mut self) -> Result<Pages, PagesError> {
+        self.save()?;
+        Ok(self.pages)
     }
 
-    /// The checkpoints of the store, which write no page.
+    /// The checkpoints of the store, which change no page of the tree.
     pub(crate) const fn checkpoints(&mut self) -> Checkpoints<'_> {
-        Checkpoints(&mut self.pages)
+        Checkpoints(self)
     }
 
     /// The owner's bytes of the store's newest checkpoint, if it has one.
@@ -173,9 +187,8 @@ impl Space {
         self.head.root
     }
 
-    pub(crate) fn set_root(&mut self, root: PageId) -> Result<(), TreeError> {
+    pub(crate) const fn set_root(&mut self, root: PageId) {
         self.head.root = root;
-        self.save()
     }
 
     pub(crate) const fn count(&self) -> u64 {
@@ -183,12 +196,11 @@ impl Space {
     }
 
     /// Counts one entry more, or one fewer.
-    pub(crate) fn recount(&mut self, change: Count) -> Result<(), TreeError> {
+    pub(crate) const fn recount(&mut self, change: Count) {
         self.head.count = match change {
             Count::Added => self.head.count.saturating_add(1),
             Count::Removed => self.head.count.saturating_sub(1),
         };
-        self.save()
     }
 
     /// Page `id`'s bytes.
@@ -226,7 +238,6 @@ impl Space {
             self.head.free = reader.read().map_err(TreeError::damaged(id))?;
             id
         };
-        self.save()?;
         Ok(id)
     }
 
@@ -236,11 +247,19 @@ impl Space {
         bytes.extend_from_slice(&self.head.free.to_le_bytes());
         self.overwrite(id, &bytes)?;
         self.head.free = id.get();
-        self.save()
+        Ok(())
+    }
+
+    /// Writes the head to page 0, unless it holds it already.
+    fn save(&mut self) -> Result<(), PagesError> {
+        if self.head == self.written {
+            return Ok(());
+        }
+        self.write_head()
     }
 
     /// Writes the head to page 0.
-    fn save(&mut self) -> Result<(), TreeError> {
+    fn write_head(&mut self) -> Result<(), PagesError> {
         let head = self.head;
         let bytes = HEAD
             .write(Vec::new(), |out| {
@@ -250,9 +269,15 @@ impl Space {
                 Ok(())
             })
             .map_err(PagesError::Io)?;
-        let mut page = Vec::new();
-        put_bytes(&mut page, &bytes).map_err(PagesError::Io)?;
-        self.overwrite(HEAD_PAGE, &page)
+        let mut framed = Vec::new();
+        put_bytes(&mut framed, &bytes).map_err(PagesError::Io)?;
+        let page = self.pages.write(HEAD_PAGE)?;
+        page.fill(0);
+        for (to, from) in page.iter_mut().zip(framed) {
+            *to = from;
+        }
+        self.written = head;
+        Ok(())
     }
 }
 
@@ -282,17 +307,23 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
 }
 
 /// The checkpoints of a tree's store: what [`Tree::checkpoints`] lends.
-/// They write no page, so the tree stays as it is.
+/// They change no page of the tree, so the tree stays as it is.
 ///
 /// [`Tree::checkpoints`]: crate::Tree::checkpoints
 #[derive(Debug)]
-pub struct Checkpoints<'t>(&'t mut Pages);
+pub struct Checkpoints<'t>(&'t mut Space);
 
 impl Checkpoints<'_> {
-    /// Sets the pages changed since the last freeze aside, to be written
-    /// as the next checkpoint with `meta`; see [`Pages::freeze`].
-    pub fn freeze(&mut self, meta: Vec<u8>) -> Option<Freezing> {
-        self.0.freeze(meta)
+    /// Sets the pages changed since the last freeze aside, the tree's
+    /// head written among them, to be written as the next checkpoint with
+    /// `meta`; see [`Pages::freeze`].
+    ///
+    /// # Errors
+    ///
+    /// When the head cannot be written.
+    pub fn freeze(&mut self, meta: Vec<u8>) -> Result<Option<Freezing>, PagesError> {
+        self.0.save()?;
+        Ok(self.0.pages.freeze(meta))
     }
 
     /// Makes `written` the newest checkpoint; see [`Pages::install`].
@@ -301,13 +332,13 @@ impl Checkpoints<'_> {
     ///
     /// As [`Pages::install`].
     pub fn install(&mut self, written: Written) -> Result<(), PagesError> {
-        self.0.install(written)
+        self.0.pages.install(written)
     }
 
     /// A merge of the store's files, once enough piled up; see
     /// [`Pages::merging`].
     pub fn merging(&mut self) -> Option<Merging> {
-        self.0.merging()
+        self.0.pages.merging()
     }
 
     /// Installs a merge; see [`Pages::install_merge`].
@@ -316,7 +347,7 @@ impl Checkpoints<'_> {
     ///
     /// As [`Pages::install_merge`].
     pub fn install_merge(&mut self, merged: Merged) -> Result<(), PagesError> {
-        self.0.install_merge(merged)
+        self.0.pages.install_merge(merged)
     }
 }
 
