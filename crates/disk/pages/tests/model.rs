@@ -274,6 +274,39 @@ fn a_merge_folds_the_overlays_into_a_base() {
 }
 
 #[test]
+fn a_pinned_checkpoint_reads_as_it_was_through_later_checkpoints_and_merges() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(1)).unwrap()[0] = 1;
+    let first = pages.freeze(vec![1]).unwrap().write().unwrap();
+    pages.install(first).unwrap();
+    let pinned = pages.pinned();
+    for n in 2..=9_u8 {
+        pages.write(PageId::new(1)).unwrap()[0] = n;
+        pages.write(PageId::new(2)).unwrap()[0] = n;
+        let written = pages.freeze(vec![n]).unwrap().write().unwrap();
+        pages.install(written).unwrap();
+        if let Some(merging) = pages.merging() {
+            pages.install_merge(merging.write().unwrap()).unwrap();
+        }
+    }
+    pages.write(PageId::new(1)).unwrap()[0] = 10;
+    assert_eq!(pages.read(PageId::new(1)).unwrap()[0], 10, "written since");
+    assert_eq!(pinned.read(PageId::new(1)).unwrap()[0], 1, "as pinned");
+    assert_eq!(
+        pinned.read(PageId::new(2)).unwrap()[0],
+        0,
+        "not yet written"
+    );
+    assert_eq!(pinned.checkpoint().meta(), [1], "its meta");
+    assert_eq!(
+        pages.pinned().read(PageId::new(1)).unwrap()[0],
+        9,
+        "the newest"
+    );
+}
+
+#[test]
 fn a_merge_of_another_space_is_stale() {
     let checkpoints = |pages: &mut Pages, count: u8| {
         for n in 0..count {

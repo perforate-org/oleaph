@@ -1170,13 +1170,13 @@ mod tests {
             let (meta, _) = bytes.decode().unwrap();
             let snapshot = Snapshot {
                 meta,
-                snapshot: bytes,
+                snapshot: bytes.into(),
             };
             let outgoing = Outgoing::of(&snapshot).unwrap();
             let leader = Vote::new_committed(2, NodeId::new(2));
             let chunk = |index| Request::InstallSnapshot {
                 vote: leader,
-                chunk: outgoing.chunk(index).unwrap(),
+                chunk: outgoing.chunk(index).unwrap().unwrap(),
             };
 
             let stray = send(&store, shard, chunk(0)).await;
@@ -1234,7 +1234,7 @@ mod tests {
                 shard,
                 Request::InstallSnapshot {
                     vote: deposed,
-                    chunk: outgoing.chunk(0).unwrap(),
+                    chunk: outgoing.chunk(0).unwrap().unwrap(),
                 },
             )
             .await;

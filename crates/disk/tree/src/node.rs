@@ -14,7 +14,7 @@ use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
 use crate::payload::{Cut, Held, Payload};
-use crate::space::{Kind, Space};
+use crate::space::{Kind, Source, Space};
 
 /// A key and its value, in a leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,8 +176,8 @@ impl Node {
     }
 
     /// The node on page `id`.
-    pub(crate) fn load(space: &Space, id: PageId) -> Result<Self, TreeError> {
-        Self::decode(&space.read(id)?[..]).map_err(TreeError::damaged(id))
+    pub(crate) fn load(space: &(impl Source + ?Sized), id: PageId) -> Result<Self, TreeError> {
+        Self::decode(&space.page(id)?[..]).map_err(TreeError::damaged(id))
     }
 
     /// Writes it to page `id`; the caller made sure it fits.
@@ -278,7 +278,7 @@ impl Node {
 pub(crate) type Step = (PageId, usize);
 
 /// The branch on page `id`.
-pub(crate) fn load_branch(space: &Space, id: PageId) -> Result<Branch, TreeError> {
+pub(crate) fn load_branch(space: &(impl Source + ?Sized), id: PageId) -> Result<Branch, TreeError> {
     match Node::load(space, id)? {
         Node::Branch(branch) => Ok(branch),
         Node::Leaf(_) => Err(TreeError::damaged(id)(DecodeError::Invalid)),
@@ -288,7 +288,7 @@ pub(crate) fn load_branch(space: &Space, id: PageId) -> Result<Branch, TreeError
 /// The leaf where `key` belongs and its entries, with the branches on
 /// the way down to it, the root first.
 pub(crate) fn descend(
-    space: &Space,
+    space: &(impl Source + ?Sized),
     key: &[u8],
     path: &mut Vec<Step>,
 ) -> Result<(PageId, Vec<Entry>), TreeError> {
@@ -300,9 +300,12 @@ pub(crate) fn descend(
 }
 
 /// The value of `key`, read in place: no node on the way is copied.
-pub(crate) fn lookup(space: &Space, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+pub(crate) fn lookup(
+    space: &(impl Source + ?Sized),
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, TreeError> {
     let leaf = down(space, key, |_| {})?;
-    let page = space.read(leaf)?;
+    let page = space.page(leaf)?;
     let (_, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(leaf))?;
     for _ in 0..count {
         let held = Held::decode(&mut reader, Cut::Key).map_err(TreeError::damaged(leaf))?;
@@ -318,10 +321,14 @@ pub(crate) fn lookup(space: &Space, key: &[u8]) -> Result<Option<Vec<u8>>, TreeE
 
 /// The leaf where `key` belongs, reading each branch on the way in place
 /// and telling `took` which child it took.
-fn down(space: &Space, key: &[u8], mut took: impl FnMut(Step)) -> Result<PageId, TreeError> {
-    let mut id = space.root();
+fn down(
+    space: &(impl Source + ?Sized),
+    key: &[u8],
+    mut took: impl FnMut(Step),
+) -> Result<PageId, TreeError> {
+    let mut id = space.top();
     for _ in 0..=DEPTH {
-        let page = space.read(id)?;
+        let page = space.page(id)?;
         let (kind, count, mut reader) = header(&page[..]).map_err(TreeError::damaged(id))?;
         if kind == Kind::Leaf {
             return Ok(id);
@@ -375,7 +382,7 @@ pub(crate) const DEPTH: usize = 64;
 
 /// Where `key` is in `entries`, or where it would go.
 pub(crate) fn find(
-    space: &Space,
+    space: &(impl Source + ?Sized),
     entries: &[Entry],
     key: &[u8],
 ) -> Result<Result<usize, usize>, TreeError> {

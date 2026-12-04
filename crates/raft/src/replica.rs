@@ -29,7 +29,7 @@ use crate::layout::Home;
 use crate::network::chunk::{Assembly, Received, SnapshotChunk, SnapshotManifest};
 use crate::network::rpc::{Refusal, Request, Response};
 use crate::proposal::Proposal;
-use crate::snapshot::SnapshotBytes;
+use crate::snapshot::SnapshotData;
 use crate::state_machine::StateMachine;
 use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vote};
 
@@ -170,7 +170,7 @@ impl<C: Config> Replica<C> {
     ) -> Result<Self>
     where
         N: RaftNetworkFactory<C>,
-        N::Network: NetSnapshot<C, SnapshotData = SnapshotBytes>,
+        N::Network: NetSnapshot<C, SnapshotData = SnapshotData>,
     {
         let log = LogStore::open(
             &home.log(),
@@ -614,9 +614,11 @@ impl<C: Config> Replica<C> {
         let chunks = held
             .as_ref()
             .and_then(|held| held.chunks().ok())
-            .map(|(_, chunks)| chunks)
             .unwrap_or_default();
-        let received = self.incoming.lock().begin(vote, manifest, chunks);
+        let received = self
+            .incoming
+            .lock()
+            .begin(vote, manifest, chunks.iter().map(AsRef::as_ref));
         self.take(vote, received).await
     }
 

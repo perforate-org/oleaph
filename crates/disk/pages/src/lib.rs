@@ -40,4 +40,4 @@ mod space;
 
 pub use error::PagesError;
 pub use page::{PAGE, PageId};
-pub use space::{Checkpoint, Freezing, Merged, Merging, Pages, Written};
+pub use space::{Checkpoint, Freezing, Merged, Merging, Pages, Pinned, Written};

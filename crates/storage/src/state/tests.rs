@@ -11,8 +11,8 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged, PagedState,
-    Sure, Versions, View,
+    AnyMedium, Cut, Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
+    PagedCheckpoint, PagedState, Sure, Versions, View,
 };
 use crate::batch::WriteBatch;
 use crate::command::Command;
@@ -922,4 +922,74 @@ fn a_state_on_any_medium_reads_what_it_kept() {
         assert_eq!(everything(&state), expected, "{why}");
         assert_eq!(state.to_memory().unwrap(), copy, "{why}: copied");
     }
+}
+
+/// Checkpoints the pages of `state` with its head as meta.
+fn checkpoint(state: &mut PagedState) {
+    let mut head = Vec::new();
+    state.encode_head(&mut head).unwrap();
+    let mut checkpoints = state.checkpoints().unwrap();
+    let written = checkpoints.freeze(head).unwrap().write().unwrap();
+    checkpoints.install(written).unwrap();
+}
+
+/// The chunks a checkpoint cuts, one after another.
+fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<u8>> {
+    let mut chunks = Vec::new();
+    let mut after = None;
+    while let Some((bytes, last)) = checkpoint.chunk_after(cut, after.as_deref()).unwrap() {
+        chunks.push(bytes);
+        after = Some(last);
+    }
+    chunks
+}
+
+/// A checkpoint of a state on pages cuts the chunks the state cut when it
+/// was taken, however the state goes on.
+#[test]
+fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = paged(dir.path(), 2);
+    assert!(pages.checkpointed_keys().unwrap().is_none(), "none yet");
+    let cut = Cut::new(
+        NonZeroU64::new(256).unwrap(),
+        NonZeroU64::new(1024).unwrap(),
+    );
+    let write = |from: u16, value: u8| {
+        (from..from.saturating_add(300)).fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [value; 9])
+        })
+    };
+    let _put = pages
+        .apply(Version::new(1), Command::Kv(write(0, 1)))
+        .unwrap();
+    let _again = pages
+        .apply(Version::new(2), Command::Kv(write(100, 2)))
+        .unwrap();
+    checkpoint(&mut pages);
+    let then = pages.to_memory().unwrap();
+    let expected: Vec<Vec<u8>> = then
+        .chunks(cut)
+        .map(|chunk| {
+            let mut bytes = Vec::new();
+            chunk.sure().encode(&mut bytes).unwrap();
+            bytes
+        })
+        .collect();
+    assert!(expected.len() > 2, "several chunks");
+    let keys = pages.checkpointed_keys().unwrap().unwrap();
+    let mut head = Vec::new();
+    then.encode_head(&mut head).unwrap();
+    assert_eq!(keys.meta(), head, "the meta it was given");
+    let taken = KvStateOn::reopen(&mut Reader::new(keys.meta()), keys.clone()).unwrap();
+    assert_eq!(taken.version(), Version::new(2), "as of its head");
+    let _later = pages
+        .apply(Version::new(3), Command::Kv(write(50, 3)))
+        .unwrap();
+    checkpoint(&mut pages);
+    assert_eq!(cut_checkpoint(&taken, cut), expected, "as it was");
+    let newer = pages.checkpointed_keys().unwrap().unwrap();
+    let now = KvStateOn::reopen(&mut Reader::new(newer.meta()), newer.clone()).unwrap();
+    assert_eq!(now.version(), Version::new(3), "the newest");
+    assert_ne!(cut_checkpoint(&now, cut), expected, "what changed since");
 }

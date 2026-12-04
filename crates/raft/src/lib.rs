@@ -68,7 +68,7 @@ pub use openraft;
 pub use proposal::Proposal;
 pub use replica::log_store::{Flusher, LogStore};
 pub use replica::{Member, Replica, Status, Txn};
-pub use snapshot::{Snapshot, SnapshotBytes};
+pub use snapshot::{Snapshot, SnapshotBytes, SnapshotData};
 pub use state_machine::StateMachine;
 pub use store::{Inbox, Memberships, Store};
 pub use types::{

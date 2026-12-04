@@ -9,7 +9,7 @@ use crate::node::{
     Branch, Entry, Fit, Node, Step, descend, find, load_branch, lookup, split_entries,
 };
 use crate::payload::{Cut, Payload};
-use crate::space::{Checkpoints, Count, Space};
+use crate::space::{Checkpoints, Count, Held, Space};
 use crate::{Range, TreeError};
 
 /// What [`Tree::insert`] did.
@@ -30,6 +30,48 @@ pub enum Removed {
     Removed,
     /// The key was not in the tree.
     Absent,
+}
+
+/// A tree as a checkpoint of its store holds it: see
+/// [`Tree::checkpointed_tree`]. Its pages stay readable while it is held,
+/// whatever the tree and its store do meanwhile.
+#[derive(Debug, Clone)]
+pub struct Checkpointed {
+    space: Held,
+}
+
+impl Checkpointed {
+    /// The owner's bytes of the checkpoint.
+    #[must_use]
+    pub fn meta(&self) -> &[u8] {
+        self.space.meta()
+    }
+
+    /// How many entries it holds.
+    #[must_use]
+    pub const fn len(&self) -> u64 {
+        self.space.count()
+    }
+
+    /// Whether it holds no entry.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The value of `key`.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, TreeError> {
+        lookup(&self.space, key)
+    }
+
+    /// The entries from `from` up to `to`, in key order.
+    pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
+        Range::new(&self.space, from, to)
+    }
 }
 
 /// A B+tree of byte keys and values, kept in a page store.
@@ -83,6 +125,17 @@ impl Tree {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// The tree as the store's newest checkpoint holds it, to read as it
+    /// is while this one goes on changing: `None` before the first
+    /// checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint's head page cannot be read or does not decode.
+    pub fn checkpointed_tree(&self) -> Result<Option<Checkpointed>, TreeError> {
+        Ok(self.space.held()?.map(|space| Checkpointed { space }))
     }
 
     /// The entries from `from` up to `to`, in key order.

@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
-use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, Written};
+use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, Pinned, Written};
 
 use crate::TreeError;
 
@@ -61,6 +61,65 @@ struct Head {
     count: u64,
 }
 
+/// Where the tree reads its pages from: its store as it changes, or a
+/// checkpoint of it held as it was.
+pub(crate) trait Source: std::fmt::Debug {
+    /// Page `id`'s bytes.
+    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError>;
+
+    /// The root node.
+    fn top(&self) -> PageId;
+}
+
+impl Source for Space {
+    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError> {
+        self.read(id)
+    }
+
+    fn top(&self) -> PageId {
+        self.root()
+    }
+}
+
+/// The tree's pages as a checkpoint of its store holds them.
+#[derive(Debug, Clone)]
+pub(crate) struct Held {
+    pinned: Pinned,
+    head: Head,
+}
+
+impl Held {
+    /// The tree in `pinned`: `None` when the checkpoint holds no tree,
+    /// as a store's before its first checkpoint does not.
+    pub(crate) fn open(pinned: Pinned) -> Result<Option<Self>, TreeError> {
+        let first = pinned.read(HEAD_PAGE)?;
+        if first.iter().all(|&byte| byte == 0) {
+            return Ok(None);
+        }
+        let head = decode_head(&first).map_err(TreeError::damaged(HEAD_PAGE))?;
+        Ok(Some(Self { pinned, head }))
+    }
+
+    pub(crate) const fn count(&self) -> u64 {
+        self.head.count
+    }
+
+    /// The owner's bytes of the checkpoint.
+    pub(crate) fn meta(&self) -> &[u8] {
+        self.pinned.checkpoint().meta()
+    }
+}
+
+impl Source for Held {
+    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError> {
+        Ok(self.pinned.read(id)?)
+    }
+
+    fn top(&self) -> PageId {
+        self.head.root
+    }
+}
+
 /// The tree's pages.
 #[derive(Debug)]
 pub(crate) struct Space {
@@ -103,6 +162,11 @@ impl Space {
     /// The owner's bytes of the store's newest checkpoint, if it has one.
     pub(crate) fn checkpointed(&self) -> Option<&[u8]> {
         self.pages.checkpointed()
+    }
+
+    /// The tree as the store's newest checkpoint holds it.
+    pub(crate) fn held(&self) -> Result<Option<Held>, TreeError> {
+        Held::open(self.pages.pinned())
     }
 
     pub(crate) const fn root(&self) -> PageId {

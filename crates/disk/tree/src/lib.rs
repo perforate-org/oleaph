@@ -46,4 +46,4 @@ mod tree;
 pub use error::TreeError;
 pub use range::Range;
 pub use space::Checkpoints;
-pub use tree::{Removed, Stored, Tree};
+pub use tree::{Checkpointed, Removed, Stored, Tree};

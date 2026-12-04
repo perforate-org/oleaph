@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::space::{Kind, Space};
+use crate::space::{Kind, Source, Space};
 
 /// An overflow page: `kind u8 | next u64 (0 = last) | len u16 | bytes`.
 const OVERFLOW_HEAD: usize = 1 + 8 + 2;
@@ -87,7 +87,7 @@ impl Payload {
     }
 
     /// All of its bytes.
-    pub(crate) fn load(&self, space: &Space) -> Result<Cow<'_, [u8]>, TreeError> {
+    pub(crate) fn load(&self, space: &(impl Source + ?Sized)) -> Result<Cow<'_, [u8]>, TreeError> {
         self.held().load(space)
     }
 
@@ -175,7 +175,7 @@ impl<'a> Held<'a> {
     }
 
     /// All of its bytes.
-    pub(crate) fn load(self, space: &Space) -> Result<Cow<'a, [u8]>, TreeError> {
+    pub(crate) fn load(self, space: &(impl Source + ?Sized)) -> Result<Cow<'a, [u8]>, TreeError> {
         let Some(first) = self.overflow else {
             return Ok(Cow::Borrowed(self.inline));
         };
@@ -183,7 +183,7 @@ impl<'a> Held<'a> {
         let mut bytes = self.inline.to_vec();
         let mut next = Some(first);
         while let Some(id) = next {
-            let page = space.read(id)?;
+            let page = space.page(id)?;
             let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
             bytes.extend_from_slice(chunk);
             next = after;
@@ -200,7 +200,11 @@ impl<'a> Held<'a> {
 
     /// How its bytes order against `key`: from the bytes in the node
     /// alone, unless they are all of `key`'s start.
-    pub(crate) fn cmp(self, space: &Space, key: &[u8]) -> Result<Ordering, TreeError> {
+    pub(crate) fn cmp(
+        self,
+        space: &(impl Source + ?Sized),
+        key: &[u8],
+    ) -> Result<Ordering, TreeError> {
         if self.overflow.is_none() {
             return Ok(self.inline.cmp(key));
         }

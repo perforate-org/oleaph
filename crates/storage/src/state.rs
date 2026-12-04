@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_tree::Checkpoints;
+use oleaph_tree::{Checkpoints, TreeError};
 use oleaph_wal::Lsn;
 
 use crate::across::TxnId;
@@ -30,8 +30,8 @@ pub use self::any::{AnyMedium, AnyRange};
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
-pub use self::medium::{Medium, Memory, MemoryRange, Record, Sure, Swept};
-pub use self::paged::{Paged, PagedError, PagedRange};
+pub use self::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
+pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 
@@ -75,7 +75,7 @@ pub enum Noted<'key> {
 /// Reads hand back keys, values and versions as [`Cow`]s: a state in
 /// memory lends them, and a state kept on disk hands back what it read,
 /// so that callers read either alike. Reads and applies fail only when
-/// the medium does: never in memory, whose [`Medium::Error`] is
+/// the medium does: never in memory, whose [`Keys::Error`] is
 /// [`Infallible`] and whose results [`Sure::sure`] unwraps. A state whose
 /// apply failed may hold part of the command, and is not to be applied
 /// to or read again.
@@ -115,7 +115,7 @@ impl<M: Medium + Default> Default for KvStateOn<M> {
     }
 }
 
-impl<M: Medium> KvStateOn<M> {
+impl<M: Keys> KvStateOn<M> {
     /// An empty state that keeps `retention` versions readable.
     #[must_use]
     pub fn new(retention: Retention) -> Self
@@ -184,7 +184,10 @@ impl<M: Medium> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails: see [`KvStateOn`].
-    pub fn apply(&mut self, version: Version, command: Command) -> Result<Outcome, M::Error> {
+    pub fn apply(&mut self, version: Version, command: Command) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
         self.apply_noting(version, command, |_| {})
     }
 
@@ -203,7 +206,10 @@ impl<M: Medium> KvStateOn<M> {
         version: Version,
         command: Command,
         mut noted: impl FnMut(Noted<'_>),
-    ) -> Result<Outcome, M::Error> {
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
         debug_assert!(version > self.version, "versions only grow");
         let writes = match command {
             Command::Kv(batch) => match self.locks.conflict(&ReadSet::default(), &batch) {
@@ -307,7 +313,10 @@ impl<M: Medium> KvStateOn<M> {
         version: Version,
         writes: WriteBatch,
         noted: &mut impl FnMut(&[u8]),
-    ) -> Result<Outcome, M::Error> {
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
         let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
         let horizon = self.forgetting();
@@ -339,7 +348,10 @@ impl<M: Medium> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails: see [`KvStateOn`].
-    pub fn split_off(&mut self, at: &[u8], into: M) -> Result<Self, M::Error> {
+    pub fn split_off(&mut self, at: &[u8], into: M) -> Result<Self, M::Error>
+    where
+        M: Medium,
+    {
         // The held version's keys are no longer all here.
         self.held = None;
         Ok(Self {
@@ -732,6 +744,24 @@ impl<M: Medium> KvStateOn<M> {
         )
     }
 
+    /// The chunk after the one whose last key is `after`, or the first
+    /// when it is `None`, cut by `cut` and encoded as [`Chunk::encode`]
+    /// writes it, with its last key: `None` past the last. Cut from one
+    /// chunk to the next, they are the chunks [`KvState::chunks`] cuts.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, or a key or value is too long for its
+    /// prefix.
+    pub fn chunk_after(
+        &self,
+        cut: Cut,
+        after: Option<&[u8]>,
+    ) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let after = after.map_or(Bound::Unbounded, Bound::Excluded);
+        cut_after(&self.keys, cut, (self.version, self.version), after)
+    }
+
     /// Writes all of the state but its keys: `retention u64 | version u64
     /// | locks`.
     ///
@@ -752,13 +782,11 @@ impl<M: Medium> KvStateOn<M> {
     ///
     /// When the head does not decode.
     pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
-        let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
-        let version = Version::new(head.read()?);
-        let locks = Locks::decode(head, version)?;
+        let (retention, version, locks) = read_head(head)?;
         Ok(Self {
             keys,
             version,
-            retention: Retention::new(retention),
+            retention,
             locks,
             held: None,
         })
@@ -771,7 +799,10 @@ impl<M: Medium> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails; it may then hold part of either.
-    pub fn refill(&mut self, state: KvState) -> Result<(), M::Error> {
+    pub fn refill(&mut self, state: KvState) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
         self.keys.refill(state.keys, state.version)?;
         self.version = state.version;
         self.retention = state.retention;
@@ -782,14 +813,34 @@ impl<M: Medium> KvStateOn<M> {
 
     /// The checkpoints of the store the keys are kept in, if they are
     /// kept in one; see [`Medium::checkpoints`].
-    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>>
+    where
+        M: Medium,
+    {
         self.keys.checkpoints()
     }
 
     /// The owner's bytes of the newest checkpoint of the store the keys
     /// are kept in, if they are kept in one that has one.
-    pub fn checkpointed(&self) -> Option<&[u8]> {
+    pub fn checkpointed(&self) -> Option<&[u8]>
+    where
+        M: Medium,
+    {
         self.keys.checkpointed()
+    }
+
+    /// The keys as the newest checkpoint of the store they are kept in
+    /// holds them, to read as they were while the state goes on: `None`
+    /// in memory, or before the first checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint's head cannot be read or does not decode.
+    pub fn checkpointed_keys(&self) -> Result<Option<PagedCheckpoint>, TreeError>
+    where
+        M: Medium,
+    {
+        Ok(self.keys.checkpointed_keys()?.map(PagedCheckpoint::new))
     }
 
     /// Puts a state back together from its head, as
@@ -852,6 +903,36 @@ impl<M: Medium> KvStateOn<M> {
     }
 }
 
+/// Reads a head [`KvState::encode_head`] wrote: the retention, the version
+/// and the locks.
+fn read_head(head: &mut Reader<'_>) -> Result<(Retention, Version, Locks), DecodeError> {
+    let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
+    let version = Version::new(head.read()?);
+    let locks = Locks::decode(head, version)?;
+    Ok((Retention::new(retention), version, locks))
+}
+
+/// The chunk of `keys` after `after`, cut by `cut` as they were at `at`,
+/// none of their versions newer than `newest`, encoded as
+/// [`Chunk::encode`] writes it, with its last key: `None` past the last.
+fn cut_after<M: Keys>(
+    keys: &M,
+    cut: Cut,
+    (at, newest): (Version, Version),
+    after: Bound<&[u8]>,
+) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let chunk = Chunks::new(keys, cut, at, newest, after)
+        .next()
+        .transpose()
+        .map_err(io::Error::other)?;
+    let Some(chunk) = chunk else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    chunk.encode(&mut bytes)?;
+    Ok(Some((bytes, chunk.last().to_vec())))
+}
+
 /// Writes one key's record as [`KvState::encode`] writes it: the length
 /// prefixed key, then its versions.
 fn put_record(out: &mut (impl Write + ?Sized), key: &[u8], history: &Versions) -> io::Result<()> {
@@ -902,20 +983,15 @@ impl Held {
             return Err(Uncut::Moved);
         }
         let after = after.as_ref().map(Vec::as_slice);
-        let chunk = Chunks::new(&state.keys, cut, self.at, state.version, after)
-            .next()
-            .transpose()
-            .map_err(io::Error::other)?;
-        let Some(chunk) = chunk else {
+        let Some((bytes, last)) = cut_after(&state.keys, cut, (self.at, state.version), after)?
+        else {
             self.after = None;
             if state.held == Some(self.at) {
                 state.held = None;
             }
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        chunk.encode(&mut bytes)?;
-        self.after = Some(Bound::Excluded(chunk.last().to_vec()));
+        self.after = Some(Bound::Excluded(last));
         Ok(Some(bytes))
     }
 }
@@ -960,7 +1036,7 @@ impl<M> Copy for View<'_, M> {}
 /// A key and its value.
 pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
 
-impl<'a, M: Medium> View<'a, M> {
+impl<'a, M: Keys> View<'a, M> {
     /// The version it shows.
     #[must_use]
     pub const fn at(self) -> Version {

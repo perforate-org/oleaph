@@ -47,8 +47,8 @@ use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Cut, End, Export, KeyValue, KvStateOn, MAX_PARTS, Medium, Outcome, Parcel,
-    ParcelDigest, Span, TxnId, Unreadable, Version,
+    Abort, Command, Cut, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium, Outcome,
+    Parcel, ParcelDigest, Span, TxnId, Unreadable, Version,
 };
 
 const MAP: u8 = 1;
@@ -902,7 +902,7 @@ fn held<R: Replicated, T>(
 
 /// What a read of a replica's state comes to: `T`, unless the state
 /// cannot read the version asked for, or its medium fails.
-type Unread<T, R> = Result<Result<T, Unreadable>, <<R as Replicated>::Medium as Medium>::Error>;
+type Unread<T, R> = Result<Result<T, Unreadable>, <<R as Replicated>::Medium as Keys>::Error>;
 
 /// The digests of the parcels `kv` holds of `span` now, cut by
 /// [`Cut::DEFAULT`]: the first [`MAX_DIGESTS`].
