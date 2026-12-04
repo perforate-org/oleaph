@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 use oleaph_metrics::{Exposition, Histogram, Histograms, Label, Values};
-use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardStateOn, Split};
+use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{
     AnyMedium, Command, Draft, Finished, KeyValue, KvStateOn, Outcome, PagedError, Version,
     WriteBatch,
@@ -36,6 +36,7 @@ use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vot
 use self::amnesia::{Amnesia, Ballot};
 use self::log_store::LogStore;
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
+use oleaph_wal::disk;
 
 /// Who a replica is: its id in the cluster and the secret its keys come
 /// from.
@@ -376,6 +377,19 @@ impl<C: Config> Replica<C> {
         }
     }
 
+    /// A copy in memory of the shard's state as this replica applied it,
+    /// wherever the replica keeps its keys.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Medium`] when the keys cannot be read.
+    pub fn copied(&self) -> Result<ShardState> {
+        self.state.read(|state| {
+            let kv = state.kv().to_memory().map_err(Error::Medium)?;
+            Ok(ShardState::new(state.shard().clone(), kv))
+        })
+    }
+
     /// Runs `read` against the shard's state as this replica applied it,
     /// which may lag the cluster.
     pub fn read_local<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
@@ -568,7 +582,13 @@ impl<C: Config> Replica<C> {
     /// Starts over the replica's home, empty but for its vote and flush,
     /// as one that forgot what it acknowledged. Call it once it stopped.
     pub(crate) fn start_over(&self, home: &Home, key: SigningKey) -> Result<()> {
-        home.replace(|new| self.log.forgotten(&new.log(), key))
+        home.replace(|new| {
+            // It keeps its keys where it kept them, starting with none.
+            if home.pages().is_dir() {
+                disk::create_dir_all(&new.pages())?;
+            }
+            self.log.forgotten(&new.log(), key)
+        })
     }
 
     /// The answer to a candidate while this replica withholds its vote:

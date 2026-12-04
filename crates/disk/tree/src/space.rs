@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
-use oleaph_pages::{PAGE, PageId, Pages};
+use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, Written};
 
 use crate::TreeError;
 
@@ -95,6 +95,16 @@ impl Space {
         self.pages
     }
 
+    /// The checkpoints of the store, which write no page.
+    pub(crate) const fn checkpoints(&mut self) -> Checkpoints<'_> {
+        Checkpoints(&mut self.pages)
+    }
+
+    /// The owner's bytes of the store's newest checkpoint, if it has one.
+    pub(crate) fn checkpointed(&self) -> Option<&[u8]> {
+        self.pages.checkpointed()
+    }
+
     pub(crate) const fn root(&self) -> PageId {
         self.head.root
     }
@@ -175,9 +185,9 @@ impl Space {
                 }
                 Ok(())
             })
-            .map_err(oleaph_pages::PagesError::Io)?;
+            .map_err(PagesError::Io)?;
         let mut page = Vec::new();
-        put_bytes(&mut page, &bytes).map_err(oleaph_pages::PagesError::Io)?;
+        put_bytes(&mut page, &bytes).map_err(PagesError::Io)?;
         self.overwrite(HEAD_PAGE, &page)
     }
 }
@@ -205,6 +215,45 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
         return Err(DecodeError::Invalid);
     }
     Ok(head)
+}
+
+/// The checkpoints of a tree's store: what [`Tree::checkpoints`] lends.
+/// They write no page, so the tree stays as it is.
+///
+/// [`Tree::checkpoints`]: crate::Tree::checkpoints
+#[derive(Debug)]
+pub struct Checkpoints<'t>(&'t mut Pages);
+
+impl Checkpoints<'_> {
+    /// Sets the pages changed since the last freeze aside, to be written
+    /// as the next checkpoint with `meta`; see [`Pages::freeze`].
+    pub fn freeze(&mut self, meta: Vec<u8>) -> Option<Freezing> {
+        self.0.freeze(meta)
+    }
+
+    /// Makes `written` the newest checkpoint; see [`Pages::install`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::install`].
+    pub fn install(&mut self, written: Written) -> Result<(), PagesError> {
+        self.0.install(written)
+    }
+
+    /// A merge of the store's files, once enough piled up; see
+    /// [`Pages::merging`].
+    pub fn merging(&mut self) -> Option<Merging> {
+        self.0.merging()
+    }
+
+    /// Installs a merge; see [`Pages::install_merge`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::install_merge`].
+    pub fn install_merge(&mut self, merged: Merged) -> Result<(), PagesError> {
+        self.0.install_merge(merged)
+    }
 }
 
 #[cfg(test)]

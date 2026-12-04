@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_tree::Checkpoints;
 use oleaph_wal::Lsn;
 
 use crate::across::TxnId;
@@ -743,6 +744,54 @@ impl<M: Medium> KvStateOn<M> {
         self.locks.encode(out)
     }
 
+    /// The state whose head [`KvState::encode_head`] wrote, over `keys`
+    /// as they are: a medium that kept them through a restart, as of that
+    /// head.
+    ///
+    /// # Errors
+    ///
+    /// When the head does not decode.
+    pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
+        let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
+        let version = Version::new(head.read()?);
+        let locks = Locks::decode(head, version)?;
+        Ok(Self {
+            keys,
+            version,
+            retention: Retention::new(retention),
+            locks,
+            held: None,
+        })
+    }
+
+    /// Takes what `state` holds in place of what this one does, on this
+    /// one's medium, which takes keys in memory as they are: a state
+    /// installed from a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails; it may then hold part of either.
+    pub fn refill(&mut self, state: KvState) -> Result<(), M::Error> {
+        self.keys.refill(state.keys, state.version)?;
+        self.version = state.version;
+        self.retention = state.retention;
+        self.locks = state.locks;
+        self.held = None;
+        Ok(())
+    }
+
+    /// The checkpoints of the store the keys are kept in, if they are
+    /// kept in one; see [`Medium::checkpoints`].
+    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        self.keys.checkpoints()
+    }
+
+    /// The owner's bytes of the newest checkpoint of the store the keys
+    /// are kept in, if they are kept in one that has one.
+    pub fn checkpointed(&self) -> Option<&[u8]> {
+        self.keys.checkpointed()
+    }
+
     /// Puts a state back together from its head, as
     /// [`KvState::encode_head`] wrote it, and its chunks in order, as
     /// [`Chunk::encode`] wrote them. Each chunk must be read whole.
@@ -761,14 +810,7 @@ impl<M: Medium> KvStateOn<M> {
     where
         M: Medium<Error = Infallible> + Default,
     {
-        let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
-        let version = Version::new(head.read()?);
-        let locks = Locks::decode(head, version)?;
-        let mut state = Self {
-            locks,
-            ..Self::new(Retention::new(retention))
-        };
-        state.version = version;
+        let mut state = Self::reopen(head, M::default())?;
         let mut last = None;
         for mut chunk in chunks {
             let count = chunk.read::<u64>()?;
@@ -776,7 +818,7 @@ impl<M: Medium> KvStateOn<M> {
                 return Err(DecodeError::Invalid);
             }
             for _ in 0..count {
-                let (key, history) = read_record(&mut chunk, version)?;
+                let (key, history) = read_record(&mut chunk, state.version)?;
                 state.append(&mut last, key, history)?;
             }
             chunk.finish()?;

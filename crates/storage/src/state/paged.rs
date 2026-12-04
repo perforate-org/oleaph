@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_tree::{Tree, TreeError};
+use oleaph_tree::{Checkpoints, Tree, TreeError};
 
 use super::medium::{Medium, Record, Swept};
 use super::{Version, Versions};
@@ -196,6 +196,14 @@ impl Medium for Paged {
             }
         }
         Ok(into)
+    }
+
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        Some(self.tree.checkpoints())
+    }
+
+    fn checkpointed(&self) -> Option<&[u8]> {
+        self.tree.checkpointed()
     }
 }
 

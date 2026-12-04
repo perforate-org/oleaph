@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, btree_map};
 use std::convert::Infallible;
 use std::ops::Bound;
 
+use oleaph_tree::Checkpoints;
+
 use super::{Version, Versions, is_ordered};
 
 /// A key and its versions, as a [`Medium`] reads them.
@@ -88,6 +90,33 @@ pub trait Medium {
     fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, Self::Error>
     where
         Self: Sized;
+
+    /// Keeps `keys`, which are none newer than `newest`, in place of its
+    /// own: a medium in memory takes them as they are.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot keep a key; it may then hold part of either.
+    fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), Self::Error> {
+        self.sweep(newest, |_, _| Swept::Gone)?;
+        for (key, versions) in keys.0 {
+            self.write(key, newest, |kept| *kept = versions)?;
+        }
+        Ok(())
+    }
+
+    /// The checkpoints of the store it keeps its keys in, if it keeps them
+    /// in one: what a checkpoint holds survives a restart. In memory,
+    /// `None`.
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        None
+    }
+
+    /// The owner's bytes of its store's newest checkpoint, if it keeps
+    /// its keys in a store that has one.
+    fn checkpointed(&self) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// What sweeping did to a key.
@@ -149,6 +178,11 @@ impl Medium for Memory {
 
     fn split_off(&mut self, at: &[u8], _: Self, _: Version) -> Result<Self, Infallible> {
         Ok(Self(self.0.split_off(at)))
+    }
+
+    fn refill(&mut self, keys: Self, _: Version) -> Result<(), Infallible> {
+        *self = keys;
+        Ok(())
     }
 }
 

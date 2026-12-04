@@ -132,6 +132,13 @@ impl Pages {
         &self.checkpoint
     }
 
+    /// The owner's bytes of the newest checkpoint, as they were given to
+    /// [`Pages::freeze`]: `None` for a space never checkpointed.
+    #[must_use]
+    pub fn checkpointed(&self) -> Option<&[u8]> {
+        (self.checkpoint.seq > 0).then_some(self.checkpoint.meta.as_slice())
+    }
+
     /// Page `id` as last written: zeros when it never was.
     ///
     /// # Errors

@@ -7,7 +7,7 @@ use oleaph_pages::{PageId, Pages};
 
 use crate::node::{Branch, Entry, Node, Step, descend, find, split_entries};
 use crate::payload::{Cut, Payload};
-use crate::space::{Count, Space};
+use crate::space::{Checkpoints, Count, Space};
 use crate::{Range, TreeError};
 
 /// What [`Tree::insert`] did.
@@ -56,6 +56,19 @@ impl Tree {
     #[must_use]
     pub fn into_pages(self) -> Pages {
         self.space.into_pages()
+    }
+
+    /// The checkpoints of the store the tree is kept in, taken while the
+    /// tree goes on.
+    pub const fn checkpoints(&mut self) -> Checkpoints<'_> {
+        self.space.checkpoints()
+    }
+
+    /// The owner's bytes of the store's newest checkpoint, as of which
+    /// the tree opened: `None` when it has none.
+    #[must_use]
+    pub fn checkpointed(&self) -> Option<&[u8]> {
+        self.space.checkpointed()
     }
 
     /// How many keys the tree holds.

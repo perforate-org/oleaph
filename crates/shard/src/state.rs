@@ -1,12 +1,14 @@
 //! The state of one shard: its keys, and what it is.
 
+use std::convert::Infallible;
 use std::io;
+use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Command, Cut, Held, KvStateOn, Medium, Memory, Noted, Outcome, Sure as _, Uncut, Version,
+    Command, Cut, Freezing, Held, KvStateOn, Medium, Memory, Noted, Outcome, PagesError, Sure as _,
+    Uncut, Version,
 };
-use std::convert::Infallible;
 
 use crate::shard::{Halves, Shard, Split};
 
@@ -38,6 +40,31 @@ pub enum Unsplit {
     Misfit(Shard),
     /// A transaction across shards is prepared and not decided yet.
     Locked,
+}
+
+/// Why a state was not cut while entries went on applying: see
+/// [`ShardStateOn::cut`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unheld {
+    /// A key, value or lock is too long for its prefix.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The pages the keys are kept in were not checkpointed.
+    #[error(transparent)]
+    Pages(#[from] PagesError),
+}
+
+/// Why a state was not opened from its keys: see [`ShardStateOn::open`].
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unopened<E> {
+    /// The medium failed.
+    #[error("the medium failed")]
+    Medium(#[source] E),
+    /// The checkpoint of the keys does not decode.
+    #[error(transparent)]
+    Damaged(#[from] DecodeError),
 }
 
 impl From<Unsplit> for Applied {
@@ -79,27 +106,6 @@ impl<M: Medium> ShardStateOn<M> {
     #[must_use]
     pub const fn new(shard: Shard, kv: KvStateOn<M>) -> Self {
         Self { shard, kv }
-    }
-
-    /// The same state on another medium that takes this one's keys as
-    /// they are.
-    pub fn into_medium<N: From<M>>(self) -> ShardStateOn<N> {
-        ShardStateOn {
-            shard: self.shard,
-            kv: self.kv.into_medium(),
-        }
-    }
-
-    /// A copy of the state in memory, wherever this one keeps its keys.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails to read a key.
-    pub fn to_memory(&self) -> Result<ShardState, M::Error> {
-        Ok(ShardState {
-            shard: self.shard.clone(),
-            kv: self.kv.to_memory()?,
-        })
     }
 
     /// What the shard is.
@@ -194,6 +200,142 @@ impl<M: Medium> ShardStateOn<M> {
         Ok(chunks)
     }
 
+    /// Cuts the state into the chunks [`ShardState::chunks`] cuts while
+    /// entries go on applying: it is held as it is, then cut a chunk at a
+    /// time, each under the lock alone that `lock` takes on what keeps it,
+    /// so entries apply between chunks. When the shard splits or the state
+    /// is replaced meanwhile, it is held and cut again.
+    ///
+    /// `held` runs under the lock each time the state is held. The first
+    /// of what it returns comes back with the chunks; the second begins
+    /// the meta of the checkpoint the keys take as of then, when they are
+    /// kept in pages, and the head of the chunks ends it, as
+    /// [`ShardStateOn::open`] reads it. The checkpoint is written outside
+    /// the lock and made the newest before the chunks are cut.
+    ///
+    /// # Errors
+    ///
+    /// When a key, a value or a lock is too long for its prefix, or the
+    /// pages fail to be checkpointed: one that failed to be written stays
+    /// frozen, and no later one counts until the keys are opened again.
+    pub fn cut<G, T>(
+        mut lock: impl FnMut() -> G,
+        mut held: impl FnMut(&G::Target) -> (T, Vec<u8>),
+    ) -> Result<(T, Vec<Vec<u8>>), Unheld>
+    where
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        'held: loop {
+            let (kept, mut cursor, freezing) = {
+                let mut guard = lock();
+                let (kept, meta) = held(&guard);
+                let state = guard.as_mut();
+                let cursor = state.hold()?;
+                let freezing = state.freeze(meta, &cursor)?;
+                drop(guard);
+                (kept, cursor, freezing)
+            };
+            if let Some(freezing) = freezing {
+                Self::checkpoint(&mut lock, freezing)?;
+            }
+            let mut chunks = Vec::new();
+            loop {
+                match cursor.next_chunk(lock().as_mut()) {
+                    Ok(Some(chunk)) => chunks.push(chunk),
+                    Ok(None) => return Ok((kept, chunks)),
+                    Err(Uncut::Moved) => continue 'held,
+                    Err(error) => return Err(io::Error::from(error).into()),
+                }
+            }
+        }
+    }
+
+    /// Sets the pages of the keys aside, if they are kept in pages, as a
+    /// checkpoint whose meta is `meta` then the head `cursor` holds.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`] when the last checkpoint frozen was never
+    /// made the newest.
+    fn freeze(&mut self, mut meta: Vec<u8>, cursor: &Cursor) -> Result<Option<Freezing>, Unheld> {
+        let Some(mut checkpoints) = self.kv.checkpoints() else {
+            return Ok(None);
+        };
+        meta.extend_from_slice(cursor.head.as_deref().unwrap_or_default());
+        let freezing = checkpoints.freeze(meta).ok_or(PagesError::Stale)?;
+        Ok(Some(freezing))
+    }
+
+    /// Writes `freezing` outside the lock and makes it the newest
+    /// checkpoint, durably, under the lock `lock` takes. Folds the pages'
+    /// files once enough piled up.
+    ///
+    /// # Errors
+    ///
+    /// When the pages cannot be written; the last checkpoint then stays
+    /// the newest.
+    fn checkpoint<G>(lock: &mut impl FnMut() -> G, freezing: Freezing) -> Result<(), PagesError>
+    where
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        let written = freezing.write()?;
+        let mut guard = lock();
+        let Some(mut checkpoints) = guard.as_mut().kv.checkpoints() else {
+            return Ok(());
+        };
+        checkpoints.install(written)?;
+        let merging = checkpoints.merging();
+        drop(guard);
+        let Some(merging) = merging else {
+            return Ok(());
+        };
+        let merged = merging.write()?;
+        let mut again = lock();
+        if let Some(mut folding) = again.as_mut().kv.checkpoints() {
+            folding.install_merge(merged)?;
+        }
+        drop(again);
+        Ok(())
+    }
+
+    /// The state whose keys are kept in `keys`: as of their checkpoint,
+    /// when they have one and `fresh` finds its meta, as `read` reads it,
+    /// as new as `start`'s; else `start`, put in them.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint does not decode, or `keys` cannot keep `start`.
+    pub fn open<T>(
+        keys: M,
+        start: (T, ShardState),
+        read: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+        fresh: impl FnOnce(&T, &T) -> bool,
+    ) -> Result<(T, Self), Unopened<M::Error>> {
+        let (meta, state) = start;
+        let Some(checkpoint) = keys.checkpointed().map(<[u8]>::to_vec) else {
+            return Self::refilled(keys, meta, state);
+        };
+        let mut head = Reader::new(&checkpoint);
+        let kept = read(&mut head)?;
+        if !fresh(&kept, &meta) {
+            return Self::refilled(keys, meta, state);
+        }
+        let shard = Shard::decode(&mut head)?;
+        let kv = KvStateOn::reopen(&mut head, keys)?;
+        head.finish()?;
+        Ok((kept, Self::new(shard, kv)))
+    }
+
+    /// `state` as of `meta`, its keys kept in `keys`.
+    fn refilled<T>(keys: M, meta: T, state: ShardState) -> Result<(T, Self), Unopened<M::Error>> {
+        let kv = KvStateOn::on(keys, state.kv.retention());
+        let mut kept = Self::new(state.shard.clone(), kv);
+        kept.refill(state).map_err(Unopened::Medium)?;
+        Ok((meta, kept))
+    }
+
     /// Holds the state as it is now, to be cut a chunk at a time by
     /// [`Cursor::next_chunk`] while entries go on applying: the same chunks
     /// [`ShardState::chunks`] cuts now. The state keeps what a read of
@@ -203,7 +345,7 @@ impl<M: Medium> ShardStateOn<M> {
     /// # Errors
     ///
     /// When a lock is too long for its prefix.
-    pub fn hold(&mut self) -> io::Result<Cursor> {
+    fn hold(&mut self) -> io::Result<Cursor> {
         let head = self.head()?;
         Ok(Cursor {
             shard: self.shard.clone(),
@@ -218,6 +360,19 @@ impl<M: Medium> ShardStateOn<M> {
         self.shard.encode(&mut head)?;
         self.kv.encode_head(&mut head)?;
         Ok(head)
+    }
+
+    /// Takes what `state` holds in place of what this one does, on this
+    /// one's medium: a snapshot's state, into a store; see
+    /// [`KvStateOn::refill`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn refill(&mut self, state: ShardState) -> Result<(), M::Error> {
+        self.kv.refill(state.kv)?;
+        self.shard = state.shard;
+        Ok(())
     }
 
     /// Puts a state back together from its chunks in order, as
@@ -245,9 +400,9 @@ impl<M: Medium> ShardStateOn<M> {
 }
 
 /// Where cutting a held state a chunk at a time goes on: see
-/// [`ShardState::hold`].
+/// [`ShardStateOn::hold`].
 #[derive(Debug)]
-pub struct Cursor {
+struct Cursor {
     shard: Shard,
     /// The head, encoded when the state was held, until it is cut.
     head: Option<Vec<u8>>,
@@ -262,7 +417,7 @@ impl Cursor {
     /// [`Uncut::Moved`] when the shard split, or its state was replaced or
     /// held again, since: hold it again. [`Uncut::Io`] when a key or value
     /// is too long for its prefix.
-    pub fn next_chunk<M: Medium>(
+    fn next_chunk<M: Medium>(
         &mut self,
         state: &mut ShardStateOn<M>,
     ) -> Result<Option<Vec<u8>>, Uncut> {
