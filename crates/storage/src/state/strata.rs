@@ -11,7 +11,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError, PagedRange, Shift};
 use super::spans::Spans;
-use super::{Version, Versions};
+use super::{Footprint, Version, Versions};
 use crate::span::{End, Span};
 
 /// Where a medium is to keep its keys, for [`Stratified::restrata`]: the
@@ -387,6 +387,24 @@ impl Keys for Strata {
             .count()
             .saturating_sub(self.shadowed)
             .saturating_add(self.memory.count())
+    }
+
+    /// The pages' tally, less what they hold in resident spans, and what
+    /// memory holds: it walks the resident keys alone.
+    fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
+        let mut shadowed = Footprint::ZERO;
+        for span in self.resident.iter() {
+            let (start, end) = bounds(&span);
+            for record in self.pages.range(start, end, newest) {
+                let (key, versions) = record?;
+                shadowed = shadowed.saturating_add(Footprint::of(&key, &versions));
+            }
+        }
+        Ok(self
+            .pages
+            .footprint(newest)?
+            .saturating_sub(shadowed)
+            .saturating_add(self.memory.footprint(newest).sure()))
     }
 }
 

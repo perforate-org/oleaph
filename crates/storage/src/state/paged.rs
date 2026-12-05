@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tree, TreeError};
 
 use super::medium::{Keys, Medium, Record, Swept};
-use super::{Version, Versions};
+use super::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
 /// [`Versions::encode`] writes them, in a [`Tree`].
@@ -182,6 +182,10 @@ impl Keys for Paged {
     fn count(&self) -> u64 {
         self.tree.len()
     }
+
+    fn footprint(&self, _newest: Version) -> Result<Footprint, PagedError> {
+        Ok(Footprint::of_tally(self.tree.len(), self.tree.bytes()))
+    }
 }
 
 /// The keys of [`Paged`] as the newest checkpoint of its pages held them.
@@ -230,6 +234,10 @@ impl Keys for PagedCheckpoint {
 
     fn count(&self) -> u64 {
         self.tree.len()
+    }
+
+    fn footprint(&self, _newest: Version) -> Result<Footprint, PagedError> {
+        Ok(Footprint::of_tally(self.tree.len(), self.tree.bytes()))
     }
 }
 

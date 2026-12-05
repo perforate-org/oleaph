@@ -8,7 +8,7 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use super::{Version, Versions, is_ordered};
+use super::{Footprint, Version, Versions, is_ordered};
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
@@ -47,6 +47,22 @@ pub trait Keys {
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
+
+    /// The bytes its keys take with their versions, none newer than
+    /// `newest`, as [`Footprint`] counts them. It walks every key unless
+    /// the medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn footprint(&self, newest: Version) -> Result<Footprint, Self::Error> {
+        let mut footprint = Footprint::ZERO;
+        for record in self.range(Bound::Unbounded, Bound::Unbounded, newest) {
+            let (key, versions) = record?;
+            footprint = footprint.saturating_add(Footprint::of(&key, &versions));
+        }
+        Ok(footprint)
+    }
 }
 
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the

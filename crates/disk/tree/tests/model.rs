@@ -78,6 +78,14 @@ fn reopen(tree: Tree, dir: &Path) -> Tree {
     Tree::open(Pages::open(dir).unwrap()).unwrap()
 }
 
+/// How many bytes the keys and values of `model` hold, together.
+fn held_bytes(model: &BTreeMap<Vec<u8>, Vec<u8>>) -> u64 {
+    model
+        .iter()
+        .map(|(key, value)| u64::try_from(key.len().checked_add(value.len()).unwrap()).unwrap())
+        .sum()
+}
+
 fn as_ref(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
     bound.as_ref().map(Vec::as_slice)
 }
@@ -136,6 +144,7 @@ proptest! {
                 Op::Reopen => tree = reopen(tree, dir.path()),
             }
             prop_assert_eq!(tree.len(), u64::try_from(model.len()).unwrap());
+            prop_assert_eq!(tree.bytes(), held_bytes(&model));
             prop_assert_eq!(tree.is_empty(), model.is_empty());
         }
         for (key, value) in &model {
@@ -306,6 +315,7 @@ proptest! {
             let want: Vec<_> = then.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             prop_assert_eq!(read, want);
             prop_assert_eq!(checkpointed.len(), u64::try_from(then.len()).unwrap());
+            prop_assert_eq!(checkpointed.bytes(), held_bytes(then));
             let count = checkpointed.len().to_le_bytes();
             prop_assert_eq!(checkpointed.meta(), count.as_slice(), "its meta");
             prop_assert_eq!(checkpointed.is_empty(), then.is_empty());

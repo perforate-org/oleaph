@@ -628,19 +628,14 @@ impl<M: Keys> KvStateOn<M> {
         self.iter().next().transpose().map(|first| first.is_none())
     }
 
-    /// The bytes the keys take, every kept version included. It walks
-    /// every key.
+    /// The bytes the keys take, every kept version included: in pages, a
+    /// tally the pages keep; in memory, it walks every key.
     ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn footprint(&self) -> Result<Footprint, M::Error> {
-        let mut footprint = Footprint::ZERO;
-        for record in self.all_versions() {
-            let (key, history) = record?;
-            footprint = footprint.saturating_add(Footprint::of(&key, &history));
-        }
-        Ok(footprint)
+        self.keys.footprint(self.version)
     }
 
     /// The key to split the state at so that its footprint is cut in two

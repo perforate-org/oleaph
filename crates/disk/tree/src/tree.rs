@@ -55,6 +55,12 @@ impl Checkpointed {
         self.space.count()
     }
 
+    /// How many bytes its keys and values hold, together.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.space.bytes()
+    }
+
     /// Whether it holds no entry.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -131,6 +137,12 @@ impl Tree {
     #[must_use]
     pub const fn len(&self) -> u64 {
         self.space.count()
+    }
+
+    /// How many bytes its keys and values hold, together.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.space.bytes()
     }
 
     /// Whether the tree holds no keys.
@@ -218,7 +230,13 @@ impl Tree {
                     .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
                 let value = change(Some(&entry.value().load(&self.space)?))?;
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
-                entry.replace(stored).release(&mut self.space)?;
+                let now = stored.len();
+                let was = entry.replace(stored);
+                self.space.recount(Count::Replaced {
+                    was: was.len(),
+                    now,
+                });
+                was.release(&mut self.space)?;
                 // A longer value may not fit where the old one did.
                 self.place_leaf(leaf, entries, path)?;
                 Ok(Stored::Replaced)
@@ -227,8 +245,9 @@ impl Tree {
                 let value = change(None)?;
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
+                self.space
+                    .recount(Count::Added(key.len().saturating_add(stored.len())));
                 entries.insert(index.min(entries.len()), Entry::new(key, stored));
-                self.space.recount(Count::Added);
                 self.place_leaf(leaf, entries, path)?;
                 Ok(Stored::Added)
             }
@@ -250,9 +269,11 @@ impl Tree {
             return Ok(Removed::Absent);
         }
         let (old_key, old_value) = entries.remove(index).into_parts();
+        self.space.recount(Count::Removed(
+            old_key.len().saturating_add(old_value.len()),
+        ));
         old_key.release(&mut self.space)?;
         old_value.release(&mut self.space)?;
-        self.space.recount(Count::Removed);
         match path.pop() {
             Some((parent, slot)) if entries.is_empty() => {
                 let mut branch = self.branch(parent)?;

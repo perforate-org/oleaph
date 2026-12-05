@@ -761,6 +761,7 @@ proptest! {
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
+            prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "footprint at {}", version);
             for read in memory.horizon().get()..=memory.version().get() {
                 let at = Version::new(read);
                 let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(Sure::sure).collect();
@@ -768,7 +769,6 @@ proptest! {
                 prop_assert_eq!(read, expected, "view at {}", at);
             }
         }
-        prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "footprint");
         prop_assert_eq!(pages.middle().unwrap(), memory.middle().sure(), "middle");
         let right_dir = tempfile::tempdir().unwrap();
         let right_tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
@@ -776,6 +776,8 @@ proptest! {
         let right_memory = memory.split_off(&[at], Memory::default()).sure();
         prop_assert_eq!(everything(&pages), everything(&memory), "left half");
         prop_assert_eq!(everything(&right_pages), everything(&right_memory), "right half");
+        prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "left footprint");
+        prop_assert_eq!(right_pages.footprint().unwrap(), right_memory.footprint().sure(), "right footprint");
     }
 }
 

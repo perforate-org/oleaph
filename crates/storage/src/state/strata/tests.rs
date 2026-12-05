@@ -194,6 +194,7 @@ proptest! {
                 Step::Reopen => moving.reopen(),
             }
             prop_assert_eq!(everything(&moving.state), everything(&memory), "state at {}", version);
+            prop_assert_eq!(moving.state.footprint().unwrap(), memory.footprint().sure(), "footprint at {}", version);
             for readable in memory.horizon().get()..=memory.version().get() {
                 let at = Version::new(readable);
                 let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(crate::state::Sure::sure).collect();
@@ -221,6 +222,7 @@ proptest! {
             let mut refilled = KvStateOn::on(keys, retention(kept));
             refilled.refill(memory.clone()).unwrap();
             prop_assert_eq!(everything(&refilled), everything(&memory), "refilled");
+            prop_assert_eq!(refilled.footprint().unwrap(), memory.footprint().sure(), "refilled footprint");
         }
 
         // Splits, into a strata of its own.
@@ -234,6 +236,8 @@ proptest! {
         let right_memory = memory.split_off(&[split], Memory::default()).sure();
         prop_assert_eq!(everything(&moving.state), everything(&memory), "left half");
         prop_assert_eq!(everything(&right), everything(&right_memory), "right half");
+        prop_assert_eq!(moving.state.footprint().unwrap(), memory.footprint().sure(), "left footprint");
+        prop_assert_eq!(right.footprint().unwrap(), right_memory.footprint().sure(), "right footprint");
     }
 }
 

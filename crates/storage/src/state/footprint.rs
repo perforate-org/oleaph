@@ -50,8 +50,18 @@ impl Footprint {
         Self(prefixed(key.len()).saturating_add(prefixed(value.len())))
     }
 
+    /// The footprint of `count` keys whose bytes and encoded versions
+    /// take `bytes`, together: each key adds its length prefix.
+    pub(super) const fn of_tally(count: u64, bytes: u64) -> Self {
+        Self(bytes.saturating_add(count.saturating_mul(COUNT)))
+    }
+
     pub(super) const fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
+    }
+
+    pub(super) const fn saturating_sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
     }
 }
 

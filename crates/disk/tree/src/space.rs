@@ -9,7 +9,7 @@ use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, P
 use crate::TreeError;
 
 /// The head page: `len u32 | framed`, where the framed body is
-/// `root u64 | free u64 | next u64 | count u64`.
+/// `root u64 | free u64 | next u64 | count u64 | bytes u64`.
 const HEAD: Format = Format::new(*b"OLTR", 1);
 
 /// The page the head lives on.
@@ -59,6 +59,8 @@ struct Head {
     next: u64,
     /// How many entries the tree holds.
     count: u64,
+    /// How many bytes their keys and values hold, together.
+    bytes: u64,
 }
 
 /// Where the tree reads its pages from: its store as it changes, or a
@@ -104,6 +106,10 @@ impl Held {
         self.head.count
     }
 
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.head.bytes
+    }
+
     /// The owner's bytes of the checkpoint.
     pub(crate) fn meta(&self) -> &[u8] {
         self.pinned.checkpoint().meta()
@@ -144,6 +150,7 @@ impl Space {
                 free: 0,
                 next: 2,
                 count: 0,
+                bytes: 0,
             };
             let mut space = Self {
                 pages,
@@ -195,12 +202,27 @@ impl Space {
         self.head.count
     }
 
-    /// Counts one entry more, or one fewer.
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.head.bytes
+    }
+
+    /// Counts an entry that came or went, or a value that changed, and
+    /// the bytes it brought or took.
     pub(crate) const fn recount(&mut self, change: Count) {
-        self.head.count = match change {
-            Count::Added => self.head.count.saturating_add(1),
-            Count::Removed => self.head.count.saturating_sub(1),
-        };
+        let head = &mut self.head;
+        match change {
+            Count::Added(bytes) => {
+                head.count = head.count.saturating_add(1);
+                head.bytes = head.bytes.saturating_add(bytes);
+            }
+            Count::Removed(bytes) => {
+                head.count = head.count.saturating_sub(1);
+                head.bytes = head.bytes.saturating_sub(bytes);
+            }
+            Count::Replaced { was, now } => {
+                head.bytes = head.bytes.saturating_sub(was).saturating_add(now);
+            }
+        }
     }
 
     /// Page `id`'s bytes.
@@ -263,7 +285,13 @@ impl Space {
         let head = self.head;
         let bytes = HEAD
             .write(Vec::new(), |out| {
-                for part in [head.root.get(), head.free, head.next, head.count] {
+                for part in [
+                    head.root.get(),
+                    head.free,
+                    head.next,
+                    head.count,
+                    head.bytes,
+                ] {
                     out.write_all(&part.to_le_bytes())?;
                 }
                 Ok(())
@@ -281,11 +309,13 @@ impl Space {
     }
 }
 
-/// One entry more, or one fewer.
+/// An entry that came, of so many bytes of key and value; one that went;
+/// or a value that changed its length.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Count {
-    Added,
-    Removed,
+    Added(u64),
+    Removed(u64),
+    Replaced { was: u64, now: u64 },
 }
 
 /// The head in page 0's bytes.
@@ -297,6 +327,7 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
         free: reader.read()?,
         next: reader.read()?,
         count: reader.read()?,
+        bytes: reader.read()?,
     };
     reader.finish()?;
     let used = 1..head.next;
@@ -364,7 +395,7 @@ mod tests {
         let mut pages = Pages::open(dir).unwrap();
         let framed = HEAD
             .write(Vec::new(), |out| {
-                for part in [root, free, next, 0] {
+                for part in [root, free, next, 0, 0] {
                     out.write_all(&part.to_le_bytes())?;
                 }
                 Ok(())
