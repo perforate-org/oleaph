@@ -419,11 +419,13 @@ impl Pages {
         let before = self.overlays.get(..start).unwrap_or_default();
         let after = self.overlays.get(end..).unwrap_or_default();
         let (base, overlays, replaced) = match merged.made {
-            Made::Base { base, replaced } => {
-                let current = self.base.as_ref().map(|held| held.number);
-                if start != 0 || current != replaced {
+            // A fold of the overlays from the oldest is of the base
+            // they are over: a base folded since took them away.
+            Made::Base(base) => {
+                if start != 0 {
                     return Err(PagesError::Stale);
                 }
+                let replaced = self.base.as_ref().map(|held| held.number);
                 (Some(base), after.to_vec(), replaced)
             }
             Made::Overlay(overlay) => {
@@ -556,13 +558,10 @@ impl Merging {
                 write_file(&self.dir, &path, |file| {
                     Base::fold(file, count, held, &layers)
                 })?;
-                Made::Base {
-                    base: Arc::new(Numbered {
-                        number: self.number,
-                        file: Base::open(&path)?,
-                    }),
-                    replaced: base.as_ref().map(|base| base.number),
-                }
+                Made::Base(Arc::new(Numbered {
+                    number: self.number,
+                    file: Base::open(&path)?,
+                }))
             }
             Into::Overlay => {
                 let path = self.dir.join(overlay_name(self.number));
@@ -591,11 +590,8 @@ pub struct Merged {
 /// The file a merge wrote.
 #[derive(Debug)]
 enum Made {
-    /// A new base, in the place of `replaced`.
-    Base {
-        base: Arc<Numbered<Base>>,
-        replaced: Option<u64>,
-    },
+    /// A new base, in the place of the base and the overlays it folded.
+    Base(Arc<Numbered<Base>>),
     /// An overlay, in the place of those it merged.
     Overlay(Arc<Numbered<Overlay>>),
 }

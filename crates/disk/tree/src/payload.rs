@@ -45,15 +45,9 @@ impl Cut {
     /// value stays whole when it is short enough; else what stays is
     /// what is left over after whole overflow pages, when it is short
     /// enough, so the overflow pages are full; else nothing.
-    const fn inline(self, len: usize) -> usize {
+    fn inline(self, len: usize) -> usize {
         match self {
-            Self::Key => {
-                if len < KEY_INLINE {
-                    len
-                } else {
-                    KEY_INLINE
-                }
-            }
+            Self::Key => len.min(KEY_INLINE),
             Self::Value => {
                 if len <= VALUE_INLINE {
                     return len;
@@ -313,5 +307,22 @@ mod proofs {
         if let Some(input) = bytes.get(..len) {
             let _decoded = Payload::decode(&mut Reader::new(input), cut);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_pages::PageId;
+
+    use super::{Cut, KEY_INLINE, MOST_ENTRY, OVERFLOW, Payload, VALUE_INLINE};
+
+    /// The longest key and value a leaf holds take [`MOST_ENTRY`] bytes:
+    /// both cut short, with links to their overflow pages.
+    #[test]
+    fn the_largest_entry_takes_most_entry_bytes() {
+        let first = PageId::new(9);
+        let key = Payload::spilled(&[1; KEY_INLINE + 1], Cut::Key, first);
+        let value = Payload::spilled(&[2; VALUE_INLINE + OVERFLOW], Cut::Value, first);
+        assert_eq!(key.encoded_len() + value.encoded_len(), MOST_ENTRY);
     }
 }

@@ -107,6 +107,19 @@ mod tests {
         let many = [1_u64; 25];
         assert_eq!(plan(1000, &many), Some(Plan::Squash(21)), "too many");
         assert_eq!(plan(1000, &many[..24]), Some(Plan::Squash(20)), "of a tier");
+        let mut mixed = vec![1_u64; 22];
+        mixed.extend([16, 1, 1, 1]);
+        assert_eq!(
+            plan(1000, &mixed),
+            Some(Plan::Squash(22)),
+            "far too many, mixed"
+        );
+        assert_eq!(
+            plan(1000, &mixed[1..]),
+            Some(Plan::Squash(21)),
+            "too many, mixed"
+        );
+        assert_eq!(plan(1000, &mixed[2..]), None, "not too many, mixed");
         assert_eq!(super::tier(0), 0, "an empty overlay");
         assert_eq!(super::tier(3), 0, "below four");
         assert_eq!(super::tier(4), 1, "four");
