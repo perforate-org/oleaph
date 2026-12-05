@@ -191,6 +191,14 @@ proptest! {
         moving.reopen();
         prop_assert_eq!(everything(&moving.state), everything(&memory), "opened again");
 
+        // Takes a snapshot in place of what it holds, on either medium.
+        let refilled_dir = tempfile::tempdir().unwrap();
+        for keys in [AnyMedium::default(), AnyMedium::from(pages(refilled_dir.path()))] {
+            let mut refilled = KvStateOn::on(keys, retention(kept));
+            refilled.refill(memory.clone()).unwrap();
+            prop_assert_eq!(everything(&refilled), everything(&memory), "refilled");
+        }
+
         // Splits, into a strata of its own.
         let right_dir = tempfile::tempdir().unwrap();
         let into = if moving.dir.path().join("pages").is_dir() {
