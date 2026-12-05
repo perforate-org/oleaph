@@ -10,11 +10,34 @@ use oleaph_client::{Call, Carriage, Client, Reply, Shards as _, Uncarried};
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Carrier, Cluster, Committee, Faults, Outcome, SimClock};
-use oleaph_storage::{Abort, End, Span, WriteBatch};
+use oleaph_storage::{Abort, End, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 
 /// The keys the operator writes, and the values.
 const WRITTEN: [(&[u8], &[u8]); 3] = [(b"apple", b"1"), (b"banana", b"2"), (b"cherry", b"3")];
+
+// A fast check, so that a carrier that routes the committee's shard to
+// the cluster fails here instead of leaving every import to time out.
+#[test]
+fn a_client_reads_the_committee_s_shard() {
+    SimRuntime::with_seed(40).block_on(async {
+        let mut cluster = Cluster::start(40, 3, Faults::default())
+            .await
+            .expect("start");
+        cluster.settle().await.expect("settle");
+        let committee = Committee::charter(&cluster, 40, None)
+            .await
+            .expect("chartered");
+        let client = committee.carrier(&cluster, 40);
+        assert!(client.learn().await, "the client learns");
+        assert_eq!(
+            scan(&client, committee.namespace(), (Version::ZERO, Span::FULL)).await,
+            Some(Reply::Entries(Vec::new())),
+            "it answers, holding nothing yet"
+        );
+        cluster.shutdown().await.expect("shutdown");
+    });
+}
 
 #[test]
 fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
@@ -308,7 +331,7 @@ async fn stops_where_occupied(
 async fn scan(
     client: &Client<Carrier<'_>, SimClock>,
     namespace: NamespaceId,
-    (at, span): (oleaph_storage::Version, Span),
+    (at, span): (Version, Span),
 ) -> Option<Reply> {
     let shard = client.locate(namespace, span.start())?;
     client.call(shard, Call::Scan { at, span }).await

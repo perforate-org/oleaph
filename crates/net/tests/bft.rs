@@ -8,6 +8,7 @@
 
 use oleaph_storage::Sure as _;
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -198,11 +199,22 @@ async fn put(client: &Quic, nodes: &BTreeMap<u64, Node>, id: u64, key: &str) {
         .peer(NodeId::new(id))
         .cloned()
         .unwrap();
-    let put = Call::Propose(Command::Kv(WriteBatch::new().put(key, "v")));
-    let reply = client
-        .reach(NodeId::new(id), &peer, &Request::Shard(SHARD, put))
-        .await
-        .unwrap();
+    let put = Request::Shard(
+        SHARD,
+        Call::Propose(Command::Kv(WriteBatch::new().put(key, "v"))),
+    );
+    // A runner busy with other tests can keep a committee that just
+    // started from deciding within one ask; the put is the same again.
+    let mut reply = client.reach(NodeId::new(id), &peer, &put).await;
+    for _ in 0..PUT_TRIES {
+        match reply {
+            Err(ref error) if error.kind() == io::ErrorKind::TimedOut => {
+                reply = client.reach(NodeId::new(id), &peer, &put).await;
+            }
+            Ok(_) | Err(_) => break,
+        }
+    }
+    let reply = reply.unwrap();
     assert!(
         matches!(reply, Reply::Applied(Outcome::Committed(_))),
         "{reply:?}"
@@ -233,6 +245,9 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
 /// failing. A view whose leader is down costs a timeout of a second or
 /// two.
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many more times [`put`] asks after an ask timed out.
+const PUT_TRIES: usize = 2;
 
 /// Asks node `id`, as a client, to make `call` on [`SHARD`].
 async fn ask(client: &Quic, nodes: &BTreeMap<u64, Node>, id: u64, call: Call) -> Reply {

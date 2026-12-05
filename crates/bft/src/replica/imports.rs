@@ -637,12 +637,8 @@ impl Pending {
         let owner = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         let opening = Opening::decode(reader)?;
         let count = reader.read::<u32>()?;
-        let bytes = usize::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_mul(4));
-        if bytes.is_none_or(|bytes| bytes > reader.remaining()) {
-            return Err(DecodeError::Truncated);
-        }
+        // Nothing is set aside for the count: a count past the bytes left
+        // ends at the first place that is not there.
         let mut places = Vec::new();
         for _ in 0..count {
             let place = reader.read::<u32>()?;
