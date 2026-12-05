@@ -33,7 +33,9 @@ use self::locks::Locks;
 pub use self::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
+pub use self::spans::Spans;
 pub use self::standing::{Stage, Standing};
+pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 
 mod any;
 mod chunks;
@@ -42,7 +44,9 @@ mod locks;
 mod medium;
 mod paged;
 mod parcel;
+mod spans;
 mod standing;
+mod strata;
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -813,11 +817,29 @@ impl<M: Keys> KvStateOn<M> {
 
     /// The checkpoints of the store the keys are kept in, if they are
     /// kept in one; see [`Medium::checkpoints`].
-    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>>
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to keep a key in the store.
+    pub fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, M::Error>
     where
         M: Medium,
     {
         self.keys.checkpoints()
+    }
+
+    /// Moves keys a step towards where `layering` says they go; see
+    /// [`Stratified::restrata`]. What the state holds and how it reads do
+    /// not change.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails; the keys then read as they did.
+    pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error>
+    where
+        M: Stratified,
+    {
+        self.keys.restrata(layering, self.version)
     }
 
     /// The owner's bytes of the newest checkpoint of the store the keys

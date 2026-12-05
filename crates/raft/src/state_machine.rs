@@ -16,7 +16,9 @@ use futures_util::{Stream, TryStreamExt as _};
 use oleaph_shard::{
     Applied, NamespaceId, Opened, Shard, ShardId, ShardState, ShardStateOn, Split, Taken,
 };
-use oleaph_storage::{AnyMedium, KvState, Outcome, Paged, Pages, Tree, Version};
+use oleaph_storage::{
+    AnyMedium, Budget, KvState, Layering, Outcome, Paged, Pages, Restrata, Spans, Tree, Version,
+};
 use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use parking_lot::Mutex;
@@ -177,6 +179,34 @@ impl StateMachine {
             machine.home.incoming(),
             meta.clone(),
         )?)))
+    }
+
+    /// Moves the replica's keys a step towards keeping the keys of the
+    /// spans `paged` in pages and the rest in memory: see
+    /// [`ShardStateOn::restrata`]; only the spans' keys in the shard's
+    /// span count. A replica that keeps its keys in memory
+    /// alone is given pages to put them in, the first time some go into
+    /// pages, and keeps them there from then on: what it opens from.
+    ///
+    /// # Errors
+    ///
+    /// When the pages cannot be made, or the keys cannot be read or kept.
+    pub(crate) fn restrata(&self, paged: &Spans) -> Result<Restrata> {
+        let mut machine = self.machine.lock();
+        // Only the spans' keys in the shard count: a replica given none
+        // stays as it is.
+        let clipped = paged.within(machine.state.shard().span());
+        let step = machine
+            .state
+            .restrata(Layering::new(&clipped, Budget::STEP))
+            .map_err(Error::Medium)?;
+        if step != Restrata::Unpaged {
+            return Ok(step);
+        }
+        let dir = machine.home.fresh_pages()?;
+        let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
+        let layering = Layering::new(&clipped, Budget::STEP).with_pages(Paged::new(tree));
+        machine.state.restrata(layering).map_err(Error::Medium)
     }
 
     /// The last entry applied to the state.
@@ -389,7 +419,7 @@ fn keys_at(home: &Home) -> Result<AnyMedium> {
         return Ok(AnyMedium::default());
     }
     let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
-    Ok(AnyMedium::Paged(Paged::new(tree)))
+    Ok(AnyMedium::from(Paged::new(tree)))
 }
 
 /// The leader a seed's entry is written by: nobody, before the first term.
@@ -489,7 +519,7 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_shard::{ShardId, ShardState};
-    use oleaph_storage::{Command, Version, WriteBatch};
+    use oleaph_storage::{Command, End, Restrata, Span, Spans, Version, WriteBatch};
     use openraft::RaftSnapshotBuilder;
     use openraft::storage::RaftStateMachine;
 
@@ -625,5 +655,62 @@ mod tests {
         };
         assert!(retake(&relabelled).is_err(), "another at the same entry");
         assert!(retake(&meta(8)).is_err(), "a later one");
+    }
+
+    /// A replica that keeps its keys in memory alone is given pages the
+    /// first time a span goes into pages, a step at a time; its snapshots
+    /// are their checkpoints from then on, and it opens from them, every
+    /// key in pages, until it is told again.
+    #[test]
+    fn a_replica_in_memory_moves_a_span_into_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::open(root.path()).unwrap();
+        let shard = ShardId::new(4);
+        std::fs::create_dir_all(layout.home(shard).log()).unwrap();
+        let mut machine = StateMachine::open(layout.home(shard), shard).unwrap();
+        let mut sent = ShardState::default();
+        let write = (0_u8..50).fold(WriteBatch::new(), |batch, key| batch.put([key], [key]));
+        let _put = sent.apply(Version::new(4), Command::Kv(write)).unwrap();
+        let snapshot = meta(7);
+        RaftStateMachine::<Test>::install_snapshot(
+            &mut machine,
+            &snapshot,
+            SnapshotBytes::encode(&snapshot, &sent).unwrap().into(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        let held = |opened: &StateMachine| {
+            opened.read(|state| {
+                ShardState::new(state.shard().clone(), state.kv().to_memory().unwrap())
+            })
+        };
+        let dir = layout.home(shard).pages();
+        assert_eq!(
+            machine.restrata(&Spans::default()).unwrap(),
+            Restrata::Settled,
+            "nothing to page"
+        );
+        assert!(!dir.is_dir(), "no pages yet");
+
+        let paged = Spans::of(&Span::new([10], End::Before(vec![20])).unwrap());
+        let steps = (0..100)
+            .take_while(|_| machine.restrata(&paged).unwrap() == Restrata::Going)
+            .count();
+        assert!(steps > 0, "it moved");
+        assert!(dir.is_dir(), "given pages");
+        assert_eq!(held(&machine), sent, "it reads as it did");
+        let taken = RaftSnapshotBuilder::<Test>::build_snapshot(&mut machine)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(taken.snapshot, SnapshotData::Checkpoint(_)),
+            "its snapshot is its pages' checkpoint"
+        );
+        drop(machine);
+        let again = StateMachine::open(layout.home(shard), shard).unwrap();
+        assert_eq!(held(&again), sent, "opened from its pages");
+        assert_eq!(again.applied(), snapshot.last_log_id, "as of the snapshot");
     }
 }

@@ -21,7 +21,7 @@ use oleaph_raft::{
     Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
-use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, TxnId, WriteBatch};
+use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -155,6 +155,9 @@ pub struct Cluster {
     /// The id of the last transaction across shards it coordinated.
     txns: Mutex<u128>,
 }
+
+/// The most steps [`Cluster::restrata`] takes with one replica at a call.
+const RESTRATA_STEPS: usize = 8;
 
 /// How long a joining node may take to catch up before it gives up.
 const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -780,6 +783,39 @@ impl Cluster {
             }
         }
         Ok(())
+    }
+
+    /// Moves the keys of every replica that is up, of every shard but the
+    /// meta shard, a few steps towards keeping the keys of `paged` in
+    /// pages and the rest in memory, as the node does with the operator's
+    /// moves: where each replica's last step left it, by node and shard.
+    /// It takes no simulated time and draws nothing at random.
+    ///
+    /// # Errors
+    ///
+    /// When a replica's pages cannot be made, or its keys read or kept.
+    pub fn restrata(
+        &self,
+        paged: &Spans,
+    ) -> Result<BTreeMap<(NodeId, ShardId), Restrata>, SimError> {
+        let replicas = self.up.iter().flat_map(|(id, store)| {
+            store
+                .replicas()
+                .into_iter()
+                .filter(|replica| replica.shard_id() != ShardId::META)
+                .map(move |replica| (*id, replica))
+        });
+        let mut placed = BTreeMap::new();
+        for (id, replica) in replicas {
+            let last = (0..RESTRATA_STEPS)
+                .try_fold(Restrata::Going, |last, _| match last {
+                    Restrata::Going => replica.restrata(paged),
+                    settled @ (Restrata::Settled | Restrata::Unpaged | _) => Ok(settled),
+                })
+                .map_err(|source| SimError::Replica { node: id, source })?;
+            let _again: Option<Restrata> = placed.insert((id, replica.shard_id()), last);
+        }
+        Ok(placed)
     }
 
     /// Where each replica of the first shard that is up stands.

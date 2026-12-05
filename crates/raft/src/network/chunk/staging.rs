@@ -110,7 +110,7 @@ impl Staging {
         let state = ShardState::assemble([head]).map_err(damaged)?;
         let pages = Pages::open(&self.dir).map_err(Error::from)?;
         let tree = Tree::open(pages).map_err(Error::from)?;
-        let keys = AnyMedium::Paged(Paged::new(tree));
+        let keys = AnyMedium::from(Paged::new(tree));
         let (_, opened, _) =
             ShardStateOn::open(keys, (self.meta.clone(), state), meta, |_, _| false)
                 .map_err(Error::from)?;

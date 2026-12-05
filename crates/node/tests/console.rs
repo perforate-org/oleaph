@@ -240,6 +240,40 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "ok: move 0: payments a..m to pages, recorded",
         "the operator moves keys"
     );
+    // The node gives the namespace's replica pages to keep the span in,
+    // and it reads as it did.
+    let pages = dir.join("shards").join("3").join("pages");
+    let started = Instant::now();
+    while !pages.is_dir() && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(pages.is_dir(), "the replica keeps the span in pages");
+    assert_eq!(
+        console.ask("get melon in payments", 1),
+        "red",
+        "read as before"
+    );
+    // The meta shard's replica keeps its keys in memory, whatever the
+    // default namespace's moves say.
+    assert_eq!(
+        console.ask("move default n.. to pages", 1),
+        "ok: move 1: default n.. to pages, recorded",
+        "the default namespace's keys"
+    );
+    let shards = dir.join("shards");
+    let placing = Instant::now();
+    while !shards.join("2").join("pages").is_dir() && placing.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        shards.join("2").join("pages").is_dir(),
+        "the default's second shard"
+    );
+    assert!(
+        !shards.join("0").join("pages").exists(),
+        "not the meta shard"
+    );
+    assert_eq!(console.ask("get melon", 1), "green", "read as before");
     assert_eq!(
         console.ask("move payments m.. into ledger", 1),
         "error: there is no namespace ledger",
@@ -250,7 +284,7 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "error: ns0 cft is not byzantine fault tolerant: moves go into a bft one",
         "into a bft one"
     );
-    let moves = console.ask("moves", 2);
+    let moves = console.ask("moves", 3);
     assert!(
         moves.starts_with(&format!(
             "operator {caller}, handover 0\nmove 0: payments a..m to pages by {caller}: ordered"

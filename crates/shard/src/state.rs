@@ -6,8 +6,8 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Command, Cut, Freezing, Held, Keys, KvStateOn, Medium, Memory, Noted, Outcome, PagedCheckpoint,
-    PagesError, Sure as _, TreeError, Uncut, Version,
+    Command, Cut, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome,
+    PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut, Version,
 };
 
 /// A shard's state as the newest checkpoint of the pages its keys are
@@ -333,7 +333,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let head = self.head()?;
-        let Some(mut checkpoints) = self.kv.checkpoints() else {
+        let Some(mut checkpoints) = self.kv.checkpoints().map_err(io::Error::other)? else {
             return Ok(Start::Held(self.hold()?));
         };
         meta.extend_from_slice(&head);
@@ -363,7 +363,10 @@ impl<M: Keys> ShardStateOn<M> {
         let written = freezing.write()?;
         let mut guard = lock();
         let kv = &mut guard.as_mut().kv;
-        let mut checkpoints = kv.checkpoints().ok_or(PagesError::Stale)?;
+        let mut checkpoints = kv
+            .checkpoints()
+            .map_err(io::Error::other)?
+            .ok_or(PagesError::Stale)?;
         checkpoints.install(written)?;
         let merging = checkpoints.merging();
         let keys = kv.checkpointed_keys()?.ok_or(PagesError::Stale)?;
@@ -374,7 +377,7 @@ impl<M: Keys> ShardStateOn<M> {
         };
         let merged = merging.write()?;
         let mut again = lock();
-        if let Some(mut folding) = again.as_mut().kv.checkpoints() {
+        if let Some(mut folding) = again.as_mut().kv.checkpoints().map_err(io::Error::other)? {
             folding.install_merge(merged)?;
         }
         drop(again);
@@ -463,6 +466,19 @@ impl<M: Keys> ShardStateOn<M> {
             head: Some(head),
             held: self.kv.hold(),
         })
+    }
+
+    /// Moves keys a step towards where `layering` says they go, as
+    /// [`KvStateOn::restrata`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails; the keys then read as they did.
+    pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error>
+    where
+        M: Stratified,
+    {
+        self.kv.restrata(layering)
     }
 
     /// The head chunk, the first [`ShardState::chunks`] cuts: `shard | kv

@@ -13,8 +13,8 @@ use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route, Transactio
 use oleaph_metrics::{Exposition, Histogram, Histograms, Label, Values};
 use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{
-    AnyMedium, Command, Draft, Finished, KeyValue, KvStateOn, Outcome, PagedError, Version,
-    WriteBatch,
+    AnyMedium, Command, Draft, Finished, KeyValue, KvStateOn, Outcome, PagedError, Restrata, Spans,
+    Version, WriteBatch,
 };
 use openraft::error::{ClientWriteError, Fatal, InitializeError, LinearizableReadError, RaftError};
 use openraft::network::NetSnapshot;
@@ -495,6 +495,20 @@ impl<C: Config> Replica<C> {
             flush_every_so_often::<C>(&self.log);
         }
         Ok(())
+    }
+
+    /// Moves this replica's keys a step towards keeping the keys of the
+    /// spans `paged` in pages and the rest in memory, as the operator's
+    /// moves of its namespace's keys say: call it again while it says
+    /// [`Restrata::Going`]. Entries apply between steps; where the keys
+    /// are kept changes neither what the replica holds nor how it reads.
+    ///
+    /// # Errors
+    ///
+    /// When the replica's pages cannot be made, or its keys cannot be
+    /// read or kept.
+    pub fn restrata(&self, paged: &Spans) -> Result<Restrata> {
+        self.state.restrata(paged)
     }
 
     /// Whether this replica's log holds every entry it acknowledged.

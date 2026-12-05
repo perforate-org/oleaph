@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_tree::{Checkpointed, Checkpoints, Tree, TreeError};
+use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tree, TreeError};
 
 use super::medium::{Keys, Medium, Record, Swept};
 use super::{Version, Versions};
@@ -52,6 +52,25 @@ impl Paged {
         Ok(())
     }
 
+    /// Keeps `versions` as the versions of `key`, or with `None` keeps
+    /// none: says whether the key came or went.
+    pub(super) fn set(
+        &mut self,
+        key: &[u8],
+        versions: Option<&Versions>,
+    ) -> Result<Shift, PagedError> {
+        Ok(match versions {
+            Some(versions) => match self.tree.insert(key, &encode(versions)?)? {
+                Stored::Added => Shift::Came,
+                Stored::Replaced | _ => Shift::Stayed,
+            },
+            None => match self.tree.remove(key)? {
+                Removed::Removed => Shift::Went,
+                Removed::Absent | _ => Shift::Stayed,
+            },
+        })
+    }
+
     /// Sweeps the keys after `after`, at most [`SWEEP_BATCH`] of them, and
     /// says the last one, or `None` once none is left.
     fn sweep_batch(
@@ -85,6 +104,17 @@ impl Paged {
         }
         Ok(last)
     }
+}
+
+/// What [`Paged::set`] did to a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shift {
+    /// It was not kept, and is now.
+    Came,
+    /// It was kept, and is not now.
+    Went,
+    /// It is kept as it was, or not kept as it was not.
+    Stayed,
 }
 
 /// Why keys kept in pages could not be read or kept.
@@ -262,8 +292,8 @@ impl Medium for Paged {
         Ok(into)
     }
 
-    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
-        Some(self.tree.checkpoints())
+    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
+        Ok(Some(self.tree.checkpoints()))
     }
 
     fn checkpointed(&self) -> Option<&[u8]> {

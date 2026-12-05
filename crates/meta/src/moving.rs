@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
-use oleaph_storage::{KvStateOn, Span};
+use oleaph_storage::{KvStateOn, Span, Spans};
 
 pub use self::run::{advance, moves, operate, order};
 use crate::error::Unread;
@@ -189,6 +189,17 @@ impl Move {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// Its span and the medium it goes to, when it moves keys of the
+    /// namespace so called to a medium.
+    fn keeps(&self, namespace: &NamespaceName) -> Option<(&Span, Medium)> {
+        match &self.to {
+            Destination::Medium(medium) if self.namespace == *namespace => {
+                Some((&self.span, *medium))
+            }
+            Destination::Medium(_) | Destination::Namespace(_) => None,
+        }
     }
 
     /// What the operator signs to give it.
@@ -632,6 +643,15 @@ impl Moving {
         key_of(self.serial())
     }
 
+    /// The span of the namespace so called it keeps in another medium,
+    /// and the medium, unless it was stopped.
+    fn keeps(&self, namespace: &NamespaceName) -> Option<(&Span, Medium)> {
+        if self.stage == Stage::Stopped {
+            return None;
+        }
+        self.order.given.keeps(namespace)
+    }
+
     /// Writes the order, the operator with its length, then the stage.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.order.encode(out)?;
@@ -707,6 +727,26 @@ impl Moves {
     #[must_use]
     pub fn hand_over(&self, to: Option<VerifyingKey>, by: &SigningKey) -> Option<Handover> {
         Handover::after(self.operator.as_ref(), to, by)
+    }
+
+    /// The spans of the namespace so called whose keys its replicas keep
+    /// in pages: those the moves to a medium that were not stopped move
+    /// there, each in turn after the ones before. Every other key is kept
+    /// in memory.
+    #[must_use]
+    pub fn paged(&self, namespace: &NamespaceName) -> Spans {
+        let mut paged = Spans::default();
+        for (span, medium) in self
+            .given
+            .values()
+            .filter_map(|moving| moving.keeps(namespace))
+        {
+            match medium {
+                Medium::Pages => paged.insert(span),
+                Medium::Memory => paged.remove(span),
+            }
+        }
+        paged
     }
 
     /// The next move, of the keys of `span` in the namespace so called to
@@ -1019,6 +1059,50 @@ pub(crate) mod tests {
             open.to_string(),
             "move 0: logs 0x00ff.. to namespace ledger"
         );
+    }
+
+    /// The moves to a medium that were not stopped say, in order, which
+    /// spans of a namespace are kept in pages; other namespaces' moves and
+    /// moves into a namespace say nothing of it.
+    #[test]
+    fn moves_to_a_medium_say_which_spans_are_paged() {
+        let span = |start: &str, end: &str| {
+            Span::new(start, End::Before(end.as_bytes().to_vec())).unwrap()
+        };
+        let moving = |serial, namespace: &str, keys: Span, to, stage| {
+            let given = Move::new(serial, namespace.parse().unwrap(), keys, to);
+            Moving::new(Order::sign(given, &signer(1)), principal(1), stage)
+        };
+        let pages = Destination::Medium(Medium::Pages);
+        let memory = Destination::Medium(Medium::Memory);
+        let given = [
+            moving(0, "logs", span("a", "m"), pages.clone(), Stage::Ordered),
+            moving(1, "logs", span("c", "e"), memory, Stage::Ordered),
+            moving(2, "logs", span("x", "z"), pages.clone(), Stage::Stopped),
+            moving(3, "other", span("p", "q"), pages, Stage::Ordered),
+            moving(
+                4,
+                "logs",
+                span("a", "z"),
+                Destination::Namespace("ledger".parse().unwrap()),
+                Stage::Ordered,
+            ),
+        ];
+        let moves = Moves {
+            operator: None,
+            next: 5,
+            given: given
+                .into_iter()
+                .map(|given| (given.serial(), given))
+                .collect(),
+        };
+        assert_eq!(moves.paged(&logs()).to_string(), "[a, c) [e, m)", "logs");
+        assert_eq!(
+            moves.paged(&"other".parse().unwrap()).to_string(),
+            "[p, q)",
+            "other"
+        );
+        assert!(moves.paged(&"none".parse().unwrap()).is_empty(), "none");
     }
 
     #[test]
