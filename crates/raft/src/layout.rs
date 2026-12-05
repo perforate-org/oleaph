@@ -229,6 +229,17 @@ impl Home {
         self.dir.join(PAGES)
     }
 
+    /// Makes the replica's pages, empty, for it to keep its keys in from
+    /// now on: it keeps them in memory alone until now, so any there are
+    /// left over and go.
+    pub(crate) fn fresh_pages(&self) -> Result<PathBuf> {
+        let pages = self.pages();
+        remove(&pages)?;
+        disk::create_dir_all(&pages)?;
+        sync_dir(&self.dir)?;
+        Ok(pages)
+    }
+
     /// Where pages a snapshot sent to the replica is put in go, until they
     /// take the place of its own.
     pub(crate) fn incoming(&self) -> PathBuf {

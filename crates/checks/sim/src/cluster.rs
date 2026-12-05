@@ -21,7 +21,7 @@ use oleaph_raft::{
     Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
 };
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
-use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, TxnId, WriteBatch};
+use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -155,6 +155,9 @@ pub struct Cluster {
     /// The id of the last transaction across shards it coordinated.
     txns: Mutex<u128>,
 }
+
+/// The most steps [`Cluster::restrata`] takes with one replica at a call.
+const RESTRATA_STEPS: usize = 8;
 
 /// How long a joining node may take to catch up before it gives up.
 const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -777,6 +780,33 @@ impl Cluster {
                 replica
                     .set_flush(flush)
                     .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves the keys of every replica that is up, of every shard but the
+    /// meta shard, a few steps towards keeping the keys of `paged` in
+    /// pages and the rest in memory, as the node does with the operator's
+    /// moves. It takes no simulated time and draws nothing at random.
+    ///
+    /// # Errors
+    ///
+    /// When a replica's pages cannot be made, or its keys read or kept.
+    pub fn restrata(&self, paged: &Spans) -> Result<(), SimError> {
+        let replicas = self.up.iter().flat_map(|(id, store)| {
+            store
+                .replicas()
+                .into_iter()
+                .filter(|replica| replica.shard_id() != ShardId::META)
+                .map(move |replica| (*id, replica))
+        });
+        for (id, replica) in replicas {
+            let stopped = (0..RESTRATA_STEPS)
+                .map(|_| replica.restrata(paged))
+                .find(|step| !matches!(step, Ok(Restrata::Going)));
+            if let Some(Err(source)) = stopped {
+                return Err(SimError::Replica { node: id, source });
             }
         }
         Ok(())

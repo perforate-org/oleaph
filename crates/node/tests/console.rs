@@ -240,6 +240,19 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         "ok: move 0: payments a..m to pages, recorded",
         "the operator moves keys"
     );
+    // The node gives the namespace's replica pages to keep the span in,
+    // and it reads as it did.
+    let pages = dir.join("shards").join("3").join("pages");
+    let started = Instant::now();
+    while !pages.is_dir() && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(pages.is_dir(), "the replica keeps the span in pages");
+    assert_eq!(
+        console.ask("get melon in payments", 1),
+        "red",
+        "read as before"
+    );
     assert_eq!(
         console.ask("move payments m.. into ledger", 1),
         "error: there is no namespace ledger",

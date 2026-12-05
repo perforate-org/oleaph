@@ -111,9 +111,14 @@ pub trait Medium: Keys {
 
     /// The checkpoints of the store it keeps its keys in, if it keeps them
     /// in one: what a checkpoint holds survives a restart. In memory,
-    /// `None`.
-    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
-        None
+    /// `None`. The store holds every key as it is now first, so that a
+    /// checkpoint frozen at once holds them.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot keep a key in the store.
+    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, Self::Error> {
+        Ok(None)
     }
 
     /// The owner's bytes of its store's newest checkpoint, if it keeps
@@ -169,6 +174,18 @@ impl Keys for Memory {
 
     fn count(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+}
+
+impl Memory {
+    /// Takes `key` and its versions out, if it keeps them.
+    pub(super) fn take(&mut self, key: &[u8]) -> Option<Versions> {
+        self.0.remove(key)
+    }
+
+    /// Keeps `versions` as the versions of `key`.
+    pub(super) fn keep(&mut self, key: Vec<u8>, versions: Versions) {
+        let _old = self.0.insert(key, versions);
     }
 }
 

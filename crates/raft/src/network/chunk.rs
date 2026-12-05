@@ -613,7 +613,7 @@ mod tests {
             panic!("encoded");
         };
         let (meta, kept, _) = ShardStateOn::open(
-            AnyMedium::Paged(Paged::new(tree)),
+            AnyMedium::from(Paged::new(tree)),
             bytes.decode().unwrap(),
             crate::codec::meta,
             |_, _| false,
@@ -689,7 +689,7 @@ mod tests {
         assert_eq!(staged.dir(), incoming);
         let tree = Tree::open(Pages::open(&incoming).unwrap()).unwrap();
         let (opened, state, checkpoint) = ShardStateOn::open(
-            AnyMedium::Paged(Paged::new(tree)),
+            AnyMedium::from(Paged::new(tree)),
             (SnapshotMeta::default(), ShardState::default()),
             crate::codec::meta,
             |_, _| true,

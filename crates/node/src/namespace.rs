@@ -10,6 +10,9 @@
 //! writes; every node reads that from its own replica of the meta shard
 //! now and then and has each replica it holds sync its log so, with
 //! [`keep`]. The meta shard itself syncs each write, whatever it records.
+//! So it reads where the operator's moves keep each namespace's keys, in
+//! memory or in pages, and moves each replica's keys there a step at a
+//! time, with [`Placing`].
 //!
 //! The meta shard takes the namespace's id and its first shard's id in
 //! one transaction, which also records the shard on the voters, so that
@@ -34,7 +37,14 @@
 //! Keys are text, as `put` writes them; a span without an end runs to the
 //! last key.
 //!
-//! The meta shard records each move as ordered. A move into a namespace
+//! The meta shard records each move as ordered. A move to a medium every
+//! node carries out on the replicas it holds, each on its own, as it reads
+//! the moves now and then: where a replica keeps its keys is its own
+//! affair, and changes neither what it holds nor how it reads, so no
+//! entry goes through the log for it. A replica that keeps its keys in
+//! memory alone is given pages the first time some go into pages, which
+//! then hold every key as of each checkpoint, those in memory too. A move
+//! into a namespace
 //! the node then carries out at once, as a client signing with its caller
 //! key: it locks the span, imports it into the namespace's shard, which
 //! takes it only where the shard's terms feed the operator from the
@@ -43,6 +53,7 @@
 //! stopped; a move stopped is ordered again to try again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_bft::Landing;
@@ -51,12 +62,13 @@ use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_meta::{
     Advance, Advanced, Assurance, Chartered, Created, Creation, Destination, Durability, Meta,
-    MetaError, Namespace, NamespaceName, Operating, Ordered, Registry, Stage, Unhanded, Unordered,
+    MetaError, Moves, Namespace, NamespaceName, Operating, Ordered, Registry, Stage, Unhanded,
+    Unordered,
 };
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::Span;
+use oleaph_storage::{Restrata, Span, Spans};
 
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -244,6 +256,91 @@ pub fn keep(store: &Store) -> Result<(), Unkept> {
     for replica in held {
         let namespace = replica.read_local(|state| state.shard().namespace());
         replica.set_flush(flush(registry.durability(namespace)))?;
+    }
+    Ok(())
+}
+
+/// Rounds of moving the keys of the replicas a node holds between memory
+/// and pages, as the operator's moves say, each off the node's loop.
+#[derive(Debug, Default)]
+pub struct Placing {
+    round: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Placing {
+    /// Starts the next round, unless the last one goes on: it reads where
+    /// the keys go, and moves them there a step at a time.
+    /// What a round leaves where it was moves in the next.
+    pub fn next(&mut self, store: &Store) {
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| !round.is_finished())
+        {
+            return;
+        }
+        if let Ok(layered) = layered(store) {
+            self.round = Some(tokio::task::spawn_blocking(move || {
+                drop(place(&layered));
+            }));
+        }
+    }
+}
+
+/// The replicas `store` holds, each with the spans of its namespace whose
+/// keys go into pages.
+///
+/// They are as this node's replica of the meta shard last applied the
+/// operator's moves: what [`place`] moves the keys of each to. A replica
+/// that holds no state yet does not know its namespace, and is left to a
+/// later call.
+///
+/// # Errors
+///
+/// [`Unkept::NoMeta`] and [`Unkept::Unread`].
+fn layered(store: &Store) -> Result<Vec<(Arc<Replica>, Spans)>, Unkept> {
+    let meta = store.inbox().replica(ShardId::META).ok_or(Unkept::NoMeta)?;
+    let (registry, moves) = meta.read_local(|state| {
+        Ok::<_, Unkept>((Registry::read(state.kv())?, Moves::read(state.kv())?))
+    })?;
+    let names: BTreeMap<NamespaceId, &NamespaceName> = registry
+        .namespaces()
+        .map(|(name, namespace)| (namespace.id(), name))
+        .collect();
+    Ok(store
+        .replicas()
+        .into_iter()
+        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
+        .map(|replica| {
+            let namespace = replica.read_local(|state| state.shard().namespace());
+            let paged = names
+                .get(&namespace)
+                .map(|name| moves.paged(name))
+                .unwrap_or_default();
+            (replica, paged)
+        })
+        .collect())
+}
+
+/// The most steps [`place`] takes with one replica: what bounds it even
+/// if a replica never settled. What is left goes on at the next call.
+const MOST_STEPS: usize = 1 << 16;
+
+/// Moves the keys of each replica of `layered` a step at a time, as
+/// [`layered`] says, until every key is where it goes: entries apply
+/// between steps. It blocks while it moves them.
+///
+/// # Errors
+///
+/// [`Unkept::Log`] when a replica's pages cannot be made or its keys read
+/// or kept; the replicas before it are placed.
+fn place(layered: &[(Arc<Replica>, Spans)]) -> Result<(), Unkept> {
+    for (replica, paged) in layered {
+        for _ in 0..MOST_STEPS {
+            if replica.restrata(paged)? != Restrata::Going {
+                break;
+            }
+        }
     }
     Ok(())
 }

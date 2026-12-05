@@ -931,7 +931,7 @@ where
 {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
-    let mut checkpoints = state.checkpoints().unwrap();
+    let mut checkpoints = state.checkpoints().unwrap().unwrap();
     let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
 }
@@ -956,7 +956,7 @@ fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<
 fn any_medium_on_pages_gives_its_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap();
-    let mut state = KvStateOn::on(AnyMedium::Paged(Paged::new(tree)), retention(2));
+    let mut state = KvStateOn::on(AnyMedium::from(Paged::new(tree)), retention(2));
     assert!(state.checkpointed_keys().unwrap().is_none(), "none yet");
     let _put = state
         .apply(

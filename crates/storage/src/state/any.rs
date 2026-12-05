@@ -1,5 +1,5 @@
-//! A medium chosen as a shard runs, not as it is built: in memory or in
-//! pages.
+//! A medium chosen as a shard runs, not as it is built: in memory, or in
+//! pages with some spans in memory too.
 
 use std::borrow::Cow;
 use std::ops::Bound;
@@ -7,20 +7,24 @@ use std::ops::Bound;
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
 use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
-use super::paged::{Paged, PagedError, PagedRange};
+use super::paged::{Paged, PagedError};
+use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
 use super::{Version, Versions};
 
-/// Keys in [`Memory`] or in [`Paged`], whichever a shard was given.
+/// Keys in [`Memory`], or in pages with some spans in memory too, in
+/// [`Strata`]: whichever a shard was given, or was moved to.
 ///
 /// It fails as [`Paged`] does; in memory it never fails. Splitting moves
 /// the right half's keys into the medium it is given, of either kind.
+/// Keys in memory alone go into pages when [`Stratified::restrata`] is given
+/// some: see [`Layering::with_pages`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum AnyMedium {
     /// In memory.
     Memory(Memory),
-    /// In pages on disk.
-    Paged(Paged),
+    /// In pages on disk, some spans in memory too.
+    Strata(Box<Strata>),
 }
 
 impl Default for AnyMedium {
@@ -36,8 +40,9 @@ impl From<Memory> for AnyMedium {
 }
 
 impl From<Paged> for AnyMedium {
+    /// Every key in pages.
     fn from(paged: Paged) -> Self {
-        Self::Paged(paged)
+        Self::Strata(Box::new(Strata::from(paged)))
     }
 }
 
@@ -74,7 +79,7 @@ impl Keys for AnyMedium {
     ) -> Result<Option<Cow<'_, Versions>>, PagedError> {
         match self {
             Self::Memory(memory) => Ok(memory.versions(key, newest).sure()),
-            Self::Paged(paged) => paged.versions(key, newest),
+            Self::Strata(paged) => paged.versions(key, newest),
         }
     }
 
@@ -86,14 +91,14 @@ impl Keys for AnyMedium {
     ) -> AnyRange<'a> {
         match self {
             Self::Memory(memory) => AnyRange::Memory(memory.range(start, end, newest)),
-            Self::Paged(paged) => AnyRange::Paged(paged.range(start, end, newest)),
+            Self::Strata(paged) => AnyRange::Strata(paged.range(start, end, newest)),
         }
     }
 
     fn count(&self) -> u64 {
         match self {
             Self::Memory(memory) => memory.count(),
-            Self::Paged(paged) => paged.count(),
+            Self::Strata(paged) => paged.count(),
         }
     }
 }
@@ -110,7 +115,7 @@ impl Medium for AnyMedium {
                 memory.write(key, newest, change).sure();
                 Ok(())
             }
-            Self::Paged(paged) => paged.write(key, newest, change),
+            Self::Strata(paged) => paged.write(key, newest, change),
         }
     }
 
@@ -124,7 +129,7 @@ impl Medium for AnyMedium {
                 memory.sweep(newest, sweep).sure();
                 Ok(())
             }
-            Self::Paged(paged) => paged.sweep(newest, sweep),
+            Self::Strata(paged) => paged.sweep(newest, sweep),
         }
     }
 
@@ -133,8 +138,8 @@ impl Medium for AnyMedium {
             (Self::Memory(memory), Self::Memory(into)) => {
                 Ok(Self::Memory(memory.split_off(at, into, newest).sure()))
             }
-            (Self::Paged(paged), Self::Paged(into)) => {
-                Ok(Self::Paged(paged.split_off(at, into, newest)?))
+            (Self::Strata(paged), Self::Strata(into)) => {
+                Ok(Self::Strata(Box::new(paged.split_off(at, *into, newest)?)))
             }
             (this, into) => this.move_off(at, into, newest),
         }
@@ -146,28 +151,55 @@ impl Medium for AnyMedium {
                 memory.refill(keys, newest).sure();
                 Ok(())
             }
-            Self::Paged(paged) => paged.refill(keys, newest),
+            Self::Strata(paged) => paged.refill(keys, newest),
         }
     }
 
-    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
         match self {
-            Self::Memory(memory) => memory.checkpoints(),
-            Self::Paged(paged) => paged.checkpoints(),
+            Self::Memory(memory) => Ok(memory.checkpoints().sure()),
+            Self::Strata(paged) => paged.checkpoints(),
         }
     }
 
     fn checkpointed(&self) -> Option<&[u8]> {
         match self {
             Self::Memory(memory) => memory.checkpointed(),
-            Self::Paged(paged) => paged.checkpointed(),
+            Self::Strata(paged) => paged.checkpointed(),
         }
     }
 
     fn checkpointed_keys(&self) -> Result<Option<CheckpointedTree>, TreeError> {
         match self {
             Self::Memory(memory) => memory.checkpointed_keys(),
-            Self::Paged(paged) => paged.checkpointed_keys(),
+            Self::Strata(paged) => paged.checkpointed_keys(),
+        }
+    }
+}
+
+impl Stratified for AnyMedium {
+    /// In memory, nothing moves until some keys go into pages; then the
+    /// keys move over the pages `layering` was given, all of them at
+    /// first, or nothing does when it was given none:
+    /// [`Restrata::Unpaged`].
+    fn restrata(
+        &mut self,
+        mut layering: Layering<'_>,
+        newest: Version,
+    ) -> Result<Restrata, PagedError> {
+        match self {
+            Self::Strata(strata) => strata.restrata(layering, newest),
+            Self::Memory(memory) => {
+                if layering.paged().is_empty() {
+                    return Ok(Restrata::Settled);
+                }
+                let Some(pages) = layering.take_pages() else {
+                    return Ok(Restrata::Unpaged);
+                };
+                let memory = std::mem::take(memory);
+                *self = Self::Strata(Box::new(Strata::over(pages, memory)));
+                Ok(Restrata::Going)
+            }
         }
     }
 }
@@ -178,8 +210,8 @@ impl Medium for AnyMedium {
 pub enum AnyRange<'a> {
     /// From memory.
     Memory(MemoryRange<'a>),
-    /// From pages.
-    Paged(PagedRange<'a>),
+    /// From pages, or memory for resident spans.
+    Strata(StrataRange<'a>),
 }
 
 impl<'a> Iterator for AnyRange<'a> {
@@ -188,7 +220,7 @@ impl<'a> Iterator for AnyRange<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Memory(range) => range.next().map(|record| Ok(record.sure())),
-            Self::Paged(range) => range.next(),
+            Self::Strata(range) => range.next(),
         }
     }
 }

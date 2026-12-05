@@ -1,7 +1,8 @@
 //! Clusters under random faults, membership changes, splits and replica
 //! moves: whatever happens, an acknowledged write is never lost, every
 //! replica of a shard ends with the same state, the shards hold every key
-//! once, and the same seed replays the same run.
+//! once, and the same seed replays the same run. Meanwhile spans of keys
+//! move between memory and pages.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -21,7 +22,7 @@ use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
 use oleaph_raft::{Flush, NodeId};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{End, Span, Spans, WriteBatch};
 use openraft_rt_sim::{SimInstant, SimRuntime};
 
 const DEFAULT_SEEDS: u64 = 12;
@@ -101,6 +102,7 @@ fn run(seed: u64, flush: Flush) -> Run {
             // Replicas that opened since the last step start syncing each
             // append.
             cluster.set_flush(flush).unwrap();
+            cluster.restrata(&paged(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
@@ -114,6 +116,22 @@ fn run(seed: u64, flush: Flush) -> Run {
         cluster.shutdown().await.unwrap();
         run
     })
+}
+
+/// The spans whose keys every replica keeps in pages at `step`: none,
+/// some, then others in turn, so that keys move into pages and back while
+/// faults go on. Whatever they are, every replica ends with the same
+/// state.
+fn paged(step: u64) -> Spans {
+    let span = |start: &str, end: Option<&str>| {
+        let end = end.map_or(End::Unbounded, |end| End::Before(end.as_bytes().to_vec()));
+        Span::new(start, end).unwrap()
+    };
+    match step.div_euclid(20) % 3 {
+        0 => Spans::default(),
+        1 => Spans::of(&span("key-2", Some("key-6"))),
+        _ => Spans::of(&span("key-4", None)),
+    }
 }
 
 /// How a node stops.
