@@ -48,16 +48,7 @@ const CONCURRENT: u64 = 4;
 const MAX_GAP_MS: u64 = 200;
 
 fn seeds() -> Vec<u64> {
-    if let Some(seed) = env_u64("OLEAPH_SIM_SEED") {
-        return vec![seed];
-    }
-    (0..env_u64("OLEAPH_SIM_SEEDS").unwrap_or(DEFAULT_SEEDS)).collect()
-}
-
-fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.parse().expect(name))
+    oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap()
 }
 
 fn key(index: u64) -> Vec<u8> {

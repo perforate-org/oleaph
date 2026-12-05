@@ -47,7 +47,7 @@ pub use committee::{Carrier, Committee, Lie};
 pub use holdings::Holdings;
 pub use network::{Endpoint, Faults, Garbled, Network, Wire};
 pub use rng::Rng;
-pub use seeds::each_seed;
+pub use seeds::{BadSeeds, each_seed, seeds};
 
 oleaph_raft::declare_config!(
     /// Replicas on the deterministic simulator.

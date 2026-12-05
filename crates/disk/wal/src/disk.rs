@@ -12,7 +12,10 @@
 //! With the `power-loss` feature, every operation is also recorded for
 //! the directories [`power_loss::watch`] names, and [`power_loss::lose`]
 //! throws away what was not durable yet, as a power loss would: the
-//! simulator's crashes use it.
+//! simulator's crashes use it. In those directories the record alone
+//! decides what is durable, so syncs are recorded but not made: a
+//! simulation that synced for real would spend most of its time waiting
+//! on the disk.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
@@ -34,6 +37,37 @@ use power_loss::note;
 )]
 const fn note(_event: Event<'_>) -> io::Result<()> {
     Ok(())
+}
+
+/// Whether syncs at a path are only recorded.
+#[cfg(feature = "power-loss")]
+use power_loss::watches;
+
+/// Syncs are always made without the `power-loss` feature.
+#[cfg(not(feature = "power-loss"))]
+const fn watches(_path: &Path) -> bool {
+    false
+}
+
+/// How much of a file a sync makes durable.
+#[derive(Debug, Clone, Copy)]
+enum Reach {
+    /// Its data, and its metadata as far as reading the data back needs.
+    Data,
+    /// Its data and all its metadata.
+    All,
+}
+
+/// Syncs `file`, which is at `path`, as far as `reach` says, unless the
+/// power-loss record decides what is durable there.
+fn sync(file: &File, path: &Path, reach: Reach) -> io::Result<()> {
+    if watches(path) {
+        return Ok(());
+    }
+    match reach {
+        Reach::Data => file.sync_data(),
+        Reach::All => file.sync_all(),
+    }
 }
 
 /// One operation on a file or a directory.
@@ -73,7 +107,7 @@ enum Event<'path> {
 ///
 /// When the directory cannot be opened or synced.
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()?;
+    sync(&File::open(dir)?, dir, Reach::All)?;
     note(Event::SyncedDir(dir))
 }
 
@@ -117,7 +151,7 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 pub fn link(from: &Path, to: &Path) -> io::Result<()> {
     if fs::hard_link(from, to).is_err() {
         let _bytes: u64 = fs::copy(from, to)?;
-        File::open(to)?.sync_all()?;
+        sync(&File::open(to)?, to, Reach::All)?;
     }
     note(Event::Linked(from, to))
 }
@@ -164,7 +198,7 @@ where
     note(Event::CreatedFile(temp.path()))?;
     write(temp.as_file_mut())?;
     let file = temp.as_file();
-    file.sync_all()?;
+    sync(file, temp.path(), Reach::All)?;
     note(Event::Synced(temp.path(), file.metadata()?.len()))?;
     note(Event::Renaming(temp.path(), path))?;
     drop(temp.persist(path).map_err(|error| error.error)?);
@@ -222,13 +256,13 @@ impl Appender {
     /// Syncs the file's data, and its metadata as far as reading the data
     /// back needs it.
     pub(crate) fn sync_data(&self) -> io::Result<()> {
-        self.file.sync_data()?;
+        sync(&self.file, &self.path, Reach::Data)?;
         self.synced()
     }
 
     /// Syncs the file's data and metadata.
     pub(crate) fn sync_all(&self) -> io::Result<()> {
-        self.file.sync_all()?;
+        sync(&self.file, &self.path, Reach::All)?;
         self.synced()
     }
 

@@ -84,6 +84,12 @@ pub fn watch(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `path` is in a watched directory. There the record alone
+/// decides what a power loss keeps, so the file system need not sync.
+pub(super) fn watches(path: &Path) -> bool {
+    lock().copies_of(path).is_some()
+}
+
 /// Throws away what was not durable in `dir`, a watched directory.
 ///
 /// It cuts every recorded file to the length it was synced at, then
