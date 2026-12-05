@@ -7,11 +7,13 @@ use oleaph_codec::DecodeError;
 use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
-    Branch, DEPTH, Entry, Fit, Node, Step, find, load_branch, lookup, lookup_at, split_entries,
+    Branch, Child, DEPTH, Entry, Fit, Node, Step, find, leaf_tally, load_branch, lookup, lookup_at,
+    reaching, split_entries,
 };
 use crate::nodes::Nodes;
 use crate::payload::{Cut, Payload};
-use crate::space::{Checkpoints, Count, Held, Space};
+use crate::space::{Checkpoints, Held, Space};
+use crate::tally::{Count, Tally};
 use crate::{Range, TreeError};
 
 /// What [`Tree::insert`] did.
@@ -52,13 +54,14 @@ impl Checkpointed {
     /// How many entries it holds.
     #[must_use]
     pub const fn len(&self) -> u64 {
-        self.space.count()
+        self.space.tally().count()
     }
 
-    /// How many bytes its keys and values hold, together.
+    /// How many entries it holds, and how many bytes their keys and
+    /// values hold together.
     #[must_use]
-    pub const fn bytes(&self) -> u64 {
-        self.space.bytes()
+    pub const fn tally(&self) -> Tally {
+        self.space.tally()
     }
 
     /// Whether it holds no entry.
@@ -79,6 +82,23 @@ impl Checkpointed {
     /// The entries from `from` up to `to`, in key order.
     pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
         Range::new(&self.space, from, to)
+    }
+
+    /// The key of the first entry at which the entries up to it, in key
+    /// order and itself included, weigh at least `target`, as `weight`
+    /// weighs their tally; `None` when all of them together weigh less.
+    /// It reads one way down: `weight` must weigh two tallies together as
+    /// the sum of their weights.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn reaching(
+        &self,
+        weight: impl Fn(Tally) -> u64,
+        target: u64,
+    ) -> Result<Option<Vec<u8>>, TreeError> {
+        reaching(&self.space, weight, target)
     }
 }
 
@@ -136,13 +156,14 @@ impl Tree {
     /// How many keys the tree holds.
     #[must_use]
     pub const fn len(&self) -> u64 {
-        self.space.count()
+        self.space.tally().count()
     }
 
-    /// How many bytes its keys and values hold, together.
+    /// How many entries it holds, and how many bytes their keys and
+    /// values hold together.
     #[must_use]
-    pub const fn bytes(&self) -> u64 {
-        self.space.bytes()
+    pub const fn tally(&self) -> Tally {
+        self.space.tally()
     }
 
     /// Whether the tree holds no keys.
@@ -165,6 +186,23 @@ impl Tree {
     /// The entries from `from` up to `to`, in key order.
     pub fn range(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Range<'_> {
         Range::new(&self.space, from, to)
+    }
+
+    /// The key of the first entry at which the entries up to it, in key
+    /// order and itself included, weigh at least `target`, as `weight`
+    /// weighs their tally; `None` when all of them together weigh less.
+    /// It reads one way down: `weight` must weigh two tallies together as
+    /// the sum of their weights.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn reaching(
+        &self,
+        weight: impl Fn(Tally) -> u64,
+        target: u64,
+    ) -> Result<Option<Vec<u8>>, TreeError> {
+        reaching(&self.space, weight, target)
     }
 
     /// The value of `key`.
@@ -232,10 +270,13 @@ impl Tree {
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let now = stored.len();
                 let was = entry.replace(stored);
-                self.space.recount(Count::Replaced {
-                    was: was.len(),
-                    now,
-                });
+                self.recount(
+                    &path,
+                    Count::Replaced {
+                        was: was.len(),
+                        now,
+                    },
+                )?;
                 was.release(&mut self.space)?;
                 // A longer value may not fit where the old one did.
                 self.place_leaf(leaf, entries, path)?;
@@ -245,8 +286,7 @@ impl Tree {
                 let value = change(None)?;
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
-                self.space
-                    .recount(Count::Added(key.len().saturating_add(stored.len())));
+                self.recount(&path, Count::Added(key.len().saturating_add(stored.len())))?;
                 entries.insert(index.min(entries.len()), Entry::new(key, stored));
                 self.place_leaf(leaf, entries, path)?;
                 Ok(Stored::Added)
@@ -269,9 +309,10 @@ impl Tree {
             return Ok(Removed::Absent);
         }
         let (old_key, old_value) = entries.remove(index).into_parts();
-        self.space.recount(Count::Removed(
-            old_key.len().saturating_add(old_value.len()),
-        ));
+        self.recount(
+            &path,
+            Count::Removed(old_key.len().saturating_add(old_value.len())),
+        )?;
         old_key.release(&mut self.space)?;
         old_value.release(&mut self.space)?;
         match path.pop() {
@@ -286,6 +327,21 @@ impl Tree {
             _ => self.put(leaf, Node::Leaf(entries))?,
         }
         Ok(Removed::Removed)
+    }
+
+    /// Counts `change` in the head and in each branch on `path`, the
+    /// way down to the entry it changed.
+    fn recount(&mut self, path: &[Step], change: Count) -> Result<(), TreeError> {
+        self.space.recount(change);
+        // Only the child's tally changes on each branch: those bytes are
+        // written in place, and the branch kept as it is now.
+        for &(id, slot) in path {
+            let mut branch = self.branch(id)?;
+            let (at, tally) = branch.recount(slot, change);
+            self.nodes.keep(id, Node::Branch(branch));
+            self.space.patch(id, at, &tally)?;
+        }
+        Ok(())
     }
 
     /// The leaf where `key` belongs, taken out of the nodes kept to be
@@ -364,9 +420,15 @@ impl Tree {
         let (left, right) = split_entries(full);
         let separator = self.separator(&left, &right)?;
         let right_id = self.space.allocate()?;
+        let (left_tally, right_tally) = (leaf_tally(&left), leaf_tally(&right));
         self.put(id, Node::Leaf(left))?;
         self.put(right_id, Node::Leaf(right))?;
-        self.raise(id, separator, right_id, &mut path)
+        self.raise(
+            Child::new(id, left_tally),
+            separator,
+            Child::new(right_id, right_tally),
+            &mut path,
+        )
     }
 
     /// The shortest key above every key of `left` and at or below the
@@ -389,9 +451,9 @@ impl Tree {
     /// splits that in turn when it does not fit.
     fn raise(
         &mut self,
-        mut left: PageId,
+        mut left: Child,
         mut key: Payload,
-        mut right: PageId,
+        mut right: Child,
         path: &mut Vec<Step>,
     ) -> Result<(), TreeError> {
         loop {
@@ -402,7 +464,7 @@ impl Tree {
                 return Ok(());
             };
             let mut branch = self.branch(id)?;
-            branch.split_child(slot, key, right);
+            branch.split_child(slot, left.tally(), key, right);
             let Some(Node::Branch(full)) = self.put_if_fits(id, Node::Branch(branch))? else {
                 return Ok(());
             };
@@ -410,9 +472,14 @@ impl Tree {
                 .split()
                 .ok_or_else(|| TreeError::damaged(id)(DecodeError::Invalid))?;
             let high_id = self.space.allocate()?;
+            let (low_tally, high_tally) = (low.tally(), high.tally());
             self.put(id, Node::Branch(low))?;
             self.put(high_id, Node::Branch(high))?;
-            (left, key, right) = (id, up, high_id);
+            (left, key, right) = (
+                Child::new(id, low_tally),
+                up,
+                Child::new(high_id, high_tally),
+            );
         }
     }
 
@@ -446,8 +513,9 @@ mod tests {
 
     use super::Tree;
     use crate::TreeError;
-    use crate::node::{Branch, Node};
+    use crate::node::{Branch, Child, Node};
     use crate::payload::{Cut, Payload};
+    use crate::tally::Tally;
 
     /// Keys that share a long start, so that the separators above them are
     /// long and the branches split too.
@@ -463,9 +531,13 @@ mod tests {
         let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
         let root = tree.space.root();
         let key = Payload::store(&mut tree.space, b"m", Cut::Key).unwrap();
-        Node::Branch(Branch::root(root, key, root))
-            .store(&mut tree.space, root)
-            .unwrap();
+        Node::Branch(Branch::root(
+            Child::new(root, Tally::ZERO),
+            key,
+            Child::new(root, Tally::ZERO),
+        ))
+        .store(&mut tree.space, root)
+        .unwrap();
         assert!(
             matches!(tree.get(b"a"), Err(TreeError::Damaged { .. })),
             "a lookup goes round"

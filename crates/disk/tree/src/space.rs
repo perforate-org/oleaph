@@ -7,6 +7,7 @@ use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, Pinned, Written};
 
 use crate::TreeError;
+use crate::tally::{Count, Tally};
 
 /// The head page: `len u32 | framed`, where the framed body is
 /// `root u64 | free u64 | next u64 | count u64 | bytes u64`.
@@ -57,10 +58,8 @@ struct Head {
     free: u64,
     /// The first page never used.
     next: u64,
-    /// How many entries the tree holds.
-    count: u64,
-    /// How many bytes their keys and values hold, together.
-    bytes: u64,
+    /// How many entries the tree holds, and their bytes.
+    tally: Tally,
 }
 
 /// Where the tree reads its pages from: its store as it changes, or a
@@ -102,12 +101,8 @@ impl Held {
         Ok(Some(Self { pinned, head }))
     }
 
-    pub(crate) const fn count(&self) -> u64 {
-        self.head.count
-    }
-
-    pub(crate) const fn bytes(&self) -> u64 {
-        self.head.bytes
+    pub(crate) const fn tally(&self) -> Tally {
+        self.head.tally
     }
 
     /// The owner's bytes of the checkpoint.
@@ -149,8 +144,7 @@ impl Space {
                 root: PageId::new(1),
                 free: 0,
                 next: 2,
-                count: 0,
-                bytes: 0,
+                tally: Tally::ZERO,
             };
             let mut space = Self {
                 pages,
@@ -198,31 +192,14 @@ impl Space {
         self.head.root = root;
     }
 
-    pub(crate) const fn count(&self) -> u64 {
-        self.head.count
-    }
-
-    pub(crate) const fn bytes(&self) -> u64 {
-        self.head.bytes
+    pub(crate) const fn tally(&self) -> Tally {
+        self.head.tally
     }
 
     /// Counts an entry that came or went, or a value that changed, and
     /// the bytes it brought or took.
     pub(crate) const fn recount(&mut self, change: Count) {
-        let head = &mut self.head;
-        match change {
-            Count::Added(bytes) => {
-                head.count = head.count.saturating_add(1);
-                head.bytes = head.bytes.saturating_add(bytes);
-            }
-            Count::Removed(bytes) => {
-                head.count = head.count.saturating_sub(1);
-                head.bytes = head.bytes.saturating_sub(bytes);
-            }
-            Count::Replaced { was, now } => {
-                head.bytes = head.bytes.saturating_sub(was).saturating_add(now);
-            }
-        }
+        self.head.tally = self.head.tally.recount(change);
     }
 
     /// Page `id`'s bytes.
@@ -240,6 +217,17 @@ impl Space {
         for (to, from) in page.iter_mut().zip(bytes) {
             *to = *from;
         }
+        Ok(())
+    }
+
+    /// Writes `bytes` over page `id`'s from byte `at` on.
+    pub(crate) fn patch(&mut self, id: PageId, at: usize, bytes: &[u8]) -> Result<(), TreeError> {
+        let page = self.pages.write(id)?;
+        let to = at
+            .checked_add(bytes.len())
+            .and_then(|end| page.get_mut(at..end))
+            .ok_or(TreeError::Overfull(id))?;
+        to.copy_from_slice(bytes);
         Ok(())
     }
 
@@ -289,8 +277,8 @@ impl Space {
                     head.root.get(),
                     head.free,
                     head.next,
-                    head.count,
-                    head.bytes,
+                    head.tally.count(),
+                    head.tally.bytes(),
                 ] {
                     out.write_all(&part.to_le_bytes())?;
                 }
@@ -309,15 +297,6 @@ impl Space {
     }
 }
 
-/// An entry that came, of so many bytes of key and value; one that went;
-/// or a value that changed its length.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Count {
-    Added(u64),
-    Removed(u64),
-    Replaced { was: u64, now: u64 },
-}
-
 /// The head in page 0's bytes.
 fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
     let framed = Reader::new(page).bytes()?;
@@ -326,8 +305,7 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
         root: PageId::new(reader.read()?),
         free: reader.read()?,
         next: reader.read()?,
-        count: reader.read()?,
-        bytes: reader.read()?,
+        tally: Tally::new(reader.read()?, reader.read()?),
     };
     reader.finish()?;
     let used = 1..head.next;

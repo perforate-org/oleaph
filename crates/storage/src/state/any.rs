@@ -108,6 +108,13 @@ impl Keys for AnyMedium {
             Self::Strata(paged) => paged.footprint(newest),
         }
     }
+
+    fn middle(&self, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.middle(newest).sure()),
+            Self::Strata(paged) => paged.middle(newest),
+        }
+    }
 }
 
 impl Medium for AnyMedium {

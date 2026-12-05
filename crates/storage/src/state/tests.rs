@@ -762,6 +762,7 @@ proptest! {
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
             prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "footprint at {}", version);
+            prop_assert_eq!(pages.middle().unwrap(), memory.middle().sure(), "middle at {}", version);
             for read in memory.horizon().get()..=memory.version().get() {
                 let at = Version::new(read);
                 let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(Sure::sure).collect();
@@ -769,7 +770,6 @@ proptest! {
                 prop_assert_eq!(read, expected, "view at {}", at);
             }
         }
-        prop_assert_eq!(pages.middle().unwrap(), memory.middle().sure(), "middle");
         let right_dir = tempfile::tempdir().unwrap();
         let right_tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(right_dir.path()).unwrap()).unwrap();
         let right_pages = pages.split_off(&[at], Paged::new(right_tree)).unwrap();
@@ -778,6 +778,8 @@ proptest! {
         prop_assert_eq!(everything(&right_pages), everything(&right_memory), "right half");
         prop_assert_eq!(pages.footprint().unwrap(), memory.footprint().sure(), "left footprint");
         prop_assert_eq!(right_pages.footprint().unwrap(), right_memory.footprint().sure(), "right footprint");
+        prop_assert_eq!(pages.middle().unwrap(), memory.middle().sure(), "left middle");
+        prop_assert_eq!(right_pages.middle().unwrap(), right_memory.middle().sure(), "right middle");
     }
 }
 
@@ -1025,6 +1027,16 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
     taken.encode(&mut encoded).unwrap();
     then.encode(&mut want).unwrap();
     assert_eq!(encoded, want, "it encodes as it was");
+    assert_eq!(
+        taken.footprint().unwrap(),
+        then.footprint().sure(),
+        "its footprint as it was"
+    );
+    assert_eq!(
+        taken.middle().unwrap(),
+        then.middle().sure(),
+        "its middle as it was"
+    );
     for key in [0_u16, 75, 150, 299, 400, 1000] {
         let key = key.to_be_bytes();
         assert_eq!(

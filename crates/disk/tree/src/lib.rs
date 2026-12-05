@@ -42,9 +42,11 @@ mod nodes;
 mod payload;
 mod range;
 mod space;
+mod tally;
 mod tree;
 
 pub use error::TreeError;
 pub use range::Range;
 pub use space::Checkpoints;
+pub use tally::Tally;
 pub use tree::{Checkpointed, Removed, Stored, Tree};

@@ -63,6 +63,48 @@ pub trait Keys {
         }
         Ok(footprint)
     }
+
+    /// The key to split it at so that its footprint, none of its versions
+    /// newer than `newest`, is cut in two halves as nearly even as whole
+    /// keys allow: as [`KvStateOn::middle`](super::KvStateOn::middle) says.
+    /// It walks every key unless the medium keeps a tally of its parts.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn middle(&self, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
+        middle_of_all(self, newest)
+    }
+}
+
+/// The middle of `keys`, as [`Keys::middle`] says, found by walking them
+/// all.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+pub(super) fn middle_of_all<K: Keys + ?Sized>(
+    keys: &K,
+    newest: Version,
+) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
+    // Half rounded up, so an even cut is taken at once.
+    let half = keys.footprint(newest)?.bytes().div_ceil(2);
+    let mut keys = keys.range(Bound::Unbounded, Bound::Unbounded, newest);
+    let Some(first) = keys.next() else {
+        return Ok(None);
+    };
+    let (first, kept) = first?;
+    let mut before = Footprint::of(&first, &kept).bytes();
+    let mut last = None;
+    for record in keys {
+        let (key, history) = record?;
+        if before >= half {
+            return Ok(Some(key));
+        }
+        before = before.saturating_add(Footprint::of(&key, &history).bytes());
+        last = Some(key);
+    }
+    Ok(last)
 }
 
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the

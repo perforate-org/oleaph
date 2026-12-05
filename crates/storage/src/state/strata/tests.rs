@@ -195,6 +195,7 @@ proptest! {
             }
             prop_assert_eq!(everything(&moving.state), everything(&memory), "state at {}", version);
             prop_assert_eq!(moving.state.footprint().unwrap(), memory.footprint().sure(), "footprint at {}", version);
+            prop_assert_eq!(moving.state.middle().unwrap(), memory.middle().sure(), "middle at {}", version);
             for readable in memory.horizon().get()..=memory.version().get() {
                 let at = Version::new(readable);
                 let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(crate::state::Sure::sure).collect();
@@ -213,6 +214,7 @@ proptest! {
         let settled = (0..200).find(|_| moving.step(1) == Restrata::Settled);
         prop_assert!(settled.is_some(), "settles");
         prop_assert_eq!(everything(&moving.state), everything(&memory), "settled");
+        prop_assert_eq!(moving.state.middle().unwrap(), memory.middle().sure(), "settled middle");
         moving.reopen();
         prop_assert_eq!(everything(&moving.state), everything(&memory), "opened again");
 
@@ -223,6 +225,7 @@ proptest! {
             refilled.refill(memory.clone()).unwrap();
             prop_assert_eq!(everything(&refilled), everything(&memory), "refilled");
             prop_assert_eq!(refilled.footprint().unwrap(), memory.footprint().sure(), "refilled footprint");
+            prop_assert_eq!(refilled.middle().unwrap(), memory.middle().sure(), "refilled middle");
         }
 
         // Splits, into a strata of its own.

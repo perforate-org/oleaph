@@ -8,7 +8,7 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_pages::Pages;
-use oleaph_tree::{Removed, Stored, Tree};
+use oleaph_tree::{Removed, Stored, Tally, Tree, TreeError};
 use proptest::prelude::*;
 
 /// Lengths that stay in a node, and ones that spill to overflow pages.
@@ -78,12 +78,47 @@ fn reopen(tree: Tree, dir: &Path) -> Tree {
     Tree::open(Pages::open(dir).unwrap()).unwrap()
 }
 
+/// How many bytes a key and its value hold, together.
+fn entry_len(key: &[u8], value: &[u8]) -> u64 {
+    u64::try_from(key.len().checked_add(value.len()).unwrap()).unwrap()
+}
+
 /// How many bytes the keys and values of `model` hold, together.
 fn held_bytes(model: &BTreeMap<Vec<u8>, Vec<u8>>) -> u64 {
-    model
-        .iter()
-        .map(|(key, value)| u64::try_from(key.len().checked_add(value.len()).unwrap()).unwrap())
-        .sum()
+    model.iter().map(|(key, value)| entry_len(key, value)).sum()
+}
+
+/// Weighs a tally by its bytes, or by its entries.
+const WEIGHTS: [fn(Tally) -> u64; 2] = [Tally::bytes, Tally::count];
+
+/// `reaching` finds, by each of [`WEIGHTS`], the key at which the
+/// entries of `model` up to it reach a weight, at each weight they reach
+/// and one past it, and none past them all.
+fn reaches_as_the_map(
+    model: &BTreeMap<Vec<u8>, Vec<u8>>,
+    reaching: impl Fn(fn(Tally) -> u64, u64) -> Result<Option<Vec<u8>>, TreeError>,
+) -> Result<(), TestCaseError> {
+    let reaching = |weight, target| {
+        reaching(weight, target).map_err(|error| TestCaseError::fail(error.to_string()))
+    };
+    for weight in WEIGHTS {
+        let mut before = 0_u64;
+        for (key, value) in model {
+            let one = weight(Tally::new(1, entry_len(key, value)));
+            let after = before.checked_add(one).unwrap();
+            prop_assert_eq!(reaching(weight, after)?, Some(key.clone()), "at {}", after);
+            if one > 0 {
+                let past = before.checked_add(1).unwrap();
+                prop_assert_eq!(reaching(weight, past)?, Some(key.clone()), "at {}", past);
+            }
+            before = after;
+        }
+        if !model.is_empty() {
+            let past = before.checked_add(1).unwrap();
+            prop_assert_eq!(reaching(weight, past)?, None, "past them all");
+        }
+    }
+    Ok(())
 }
 
 fn as_ref(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {
@@ -144,13 +179,14 @@ proptest! {
                 Op::Reopen => tree = reopen(tree, dir.path()),
             }
             prop_assert_eq!(tree.len(), u64::try_from(model.len()).unwrap());
-            prop_assert_eq!(tree.bytes(), held_bytes(&model));
+            prop_assert_eq!(tree.tally().bytes(), held_bytes(&model));
             prop_assert_eq!(tree.is_empty(), model.is_empty());
         }
         for (key, value) in &model {
             prop_assert_eq!(tree.get(key).unwrap(), Some(value.clone()));
         }
         prop_assert_eq!(tree.get(b"\xff\xff").unwrap(), None);
+        reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
     }
 }
 
@@ -315,10 +351,11 @@ proptest! {
             let want: Vec<_> = then.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             prop_assert_eq!(read, want);
             prop_assert_eq!(checkpointed.len(), u64::try_from(then.len()).unwrap());
-            prop_assert_eq!(checkpointed.bytes(), held_bytes(then));
+            prop_assert_eq!(checkpointed.tally().bytes(), held_bytes(then));
             let count = checkpointed.len().to_le_bytes();
             prop_assert_eq!(checkpointed.meta(), count.as_slice(), "its meta");
             prop_assert_eq!(checkpointed.is_empty(), then.is_empty());
+            reaches_as_the_map(then, |weight, target| checkpointed.reaching(weight, target))?;
             for (key, value) in then {
                 prop_assert_eq!(checkpointed.get(key).unwrap(), Some(value.clone()));
             }
