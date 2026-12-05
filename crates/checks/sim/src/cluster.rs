@@ -996,13 +996,17 @@ impl Cluster {
     }
 
     /// Learns where every shard is from the meta shard, after every
-    /// replica reported where its shard is, as a heartbeat would.
+    /// replica reported where its shard is, as a heartbeat would. Learns
+    /// nothing once the meta shard leaves a report unanswered: it would
+    /// leave the rest unanswered too, each after [`CLIENT_TIMEOUT`].
     async fn learn(&self) {
         for store in self.up.values() {
             let _planted: Result<(), Error> = store.plant().await;
         }
         for placement in self.heartbeats() {
-            self.report(&placement).await;
+            let Some(_reported) = self.report(&placement).await else {
+                return;
+            };
         }
         self.adopt().await;
     }
@@ -1042,19 +1046,19 @@ impl Cluster {
 
     /// Reports `placement` to the meta shard, which keeps it if it is
     /// newer than what it records.
-    async fn report(&self, placement: &Placement) {
-        let _reported: Option<Reported> = self
-            .on_leader(ShardId::META, |meta| async move {
-                oleaph_meta::report(&meta, placement).await
-            })
-            .await;
+    /// `None` when its leader did not answer in time.
+    async fn report(&self, placement: &Placement) -> Option<Reported> {
+        self.on_leader(ShardId::META, |meta| async move {
+            oleaph_meta::report(&meta, placement).await
+        })
+        .await
     }
 
     /// Reports both halves of a split that just applied on `store`.
     async fn report_split(&self, store: &SimStore, halves: &Halves) {
         for shard in [halves.left(), halves.right()] {
             if let Ok(Some(replica)) = store.replica(shard.id()).await {
-                self.report(&Placement::of(&replica)).await;
+                let _reported: Option<Reported> = self.report(&Placement::of(&replica)).await;
             }
         }
     }
