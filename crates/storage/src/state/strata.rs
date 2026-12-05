@@ -8,7 +8,9 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept, middle_of_all};
+use super::medium::{
+    Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept, middle_of_all,
+};
 use super::paged::{Paged, PagedError, PagedRange, Shift};
 use super::spans::Spans;
 use super::{Footprint, Version, Versions};
@@ -380,6 +382,10 @@ impl Keys for Strata {
             pieces: pieces(&self.resident, start, end).into_iter(),
             current: None,
         }
+    }
+
+    fn keeping(&self) -> Keeping {
+        Keeping::InPages
     }
 
     fn count(&self) -> u64 {

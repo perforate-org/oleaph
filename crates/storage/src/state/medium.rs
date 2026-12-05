@@ -13,6 +13,17 @@ use super::{Footprint, Version, Versions, is_ordered};
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
 
+/// Where a medium keeps its keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Keeping {
+    /// In memory alone: a snapshot encodes them all.
+    InMemory,
+    /// In pages on disk, some perhaps in memory too: a snapshot is a
+    /// checkpoint of the pages.
+    InPages,
+}
+
 /// Keys, each with the versions of its value, to read: what a [`Medium`]
 /// keeps, or what a checkpoint of one held.
 pub trait Keys {
@@ -47,6 +58,11 @@ pub trait Keys {
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
+
+    /// Where it keeps its keys.
+    fn keeping(&self) -> Keeping {
+        Keeping::InMemory
+    }
 
     /// The bytes its keys take with their versions, none newer than
     /// `newest`, as [`Footprint`] counts them. It walks every key unless

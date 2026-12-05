@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
+use super::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
 use super::{Footprint, Version, Versions};
@@ -92,6 +92,13 @@ impl Keys for AnyMedium {
         match self {
             Self::Memory(memory) => AnyRange::Memory(memory.range(start, end, newest)),
             Self::Strata(paged) => AnyRange::Strata(paged.range(start, end, newest)),
+        }
+    }
+
+    fn keeping(&self) -> Keeping {
+        match self {
+            Self::Memory(memory) => memory.keeping(),
+            Self::Strata(paged) => paged.keeping(),
         }
     }
 

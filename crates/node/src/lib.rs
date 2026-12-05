@@ -181,7 +181,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = checks.tick() => {
                 // A shard left too large is split on the next check.
-                drop(split::grow(&store, &quic, settings.ceiling()).await);
+                drop(split::grow(&store, &quic, settings.ceilings()).await);
                 continue;
             }
             Some(birth) = born.recv() => {
