@@ -40,7 +40,7 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::states::{Snapshot, States, annals};
+use super::states::{Chunked, Snapshot, States, Writing, annals};
 use crate::block::Block;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, Succession};
 use crate::core::{Effects, Record, Recovered, Safety, Step};
@@ -113,6 +113,25 @@ impl Record {
 pub struct Journal {
     wal: Wal,
     states: States,
+    keeping: Keeping,
+    /// The state of the last checkpoint reached, being written behind.
+    writing: Option<Writing>,
+}
+
+/// Where a replica names, frames and writes the state at a checkpoint its
+/// decided blocks reach, once it cut it into chunks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Keeping {
+    /// Before it goes on: the replica stops until the state is durable.
+    /// Every step then happens at a point its events fix, as a
+    /// deterministic simulation needs.
+    #[default]
+    Inline,
+    /// On a thread of its own, while the replica goes on deciding: it
+    /// shares the checkpoint once the state is durable, which it learns
+    /// at its next event.
+    Behind,
 }
 
 impl Journal {
@@ -140,7 +159,56 @@ impl Journal {
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
             recovered.rest_on(state, annals);
         }
-        Ok((Self { wal, states }, recovered))
+        Ok((
+            Self {
+                wal,
+                states,
+                keeping: Keeping::Inline,
+                writing: None,
+            },
+            recovered,
+        ))
+    }
+
+    /// The same journal, keeping the states of checkpoints as `keeping`
+    /// says.
+    #[must_use]
+    pub fn keeping(self, keeping: Keeping) -> Self {
+        Self { keeping, ..self }
+    }
+
+    /// Keeps `chunked`, the state at a checkpoint the replica reached, as
+    /// its [`Keeping`] says, and returns the checkpoints whose states are
+    /// durable now: this one when kept inline, else the one written
+    /// behind before it, which it waits for first.
+    ///
+    /// # Errors
+    ///
+    /// When a state cannot be written.
+    pub(crate) fn hand(&mut self, chunked: Chunked) -> io::Result<Option<Checkpoint>> {
+        let before = self.written_all().transpose()?;
+        match self.keeping {
+            Keeping::Inline => self.states.keep(&chunked.named()?).map(Some),
+            Keeping::Behind => {
+                self.writing = Some(self.states.keep_behind(chunked)?);
+                Ok(before)
+            }
+        }
+    }
+
+    /// The checkpoint whose state was being written behind, once it is
+    /// durable, without waiting.
+    pub(crate) fn written(&mut self) -> Option<io::Result<Checkpoint>> {
+        if !self.writing.as_ref().is_some_and(Writing::is_done) {
+            return None;
+        }
+        self.written_all()
+    }
+
+    /// The checkpoint whose state was being written behind, waiting for
+    /// it to be durable.
+    pub(crate) fn written_all(&mut self) -> Option<io::Result<Checkpoint>> {
+        self.writing.take().map(Writing::finish)
     }
 
     /// Keeps `snapshot`, the state at a checkpoint the replica reached,
@@ -225,9 +293,9 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::super::states::Snapshot;
     use super::super::states::decode;
-    use super::Journal;
+    use super::super::states::{Chunked, Snapshot, Writing};
+    use super::{Journal, Keeping};
     use crate::block::Block;
     use crate::checkpoint::Height;
     use crate::core::{Annals, Record, Recovered, Safety};
@@ -252,6 +320,34 @@ mod tests {
             annals,
         );
         Snapshot::take(height, last, parts).unwrap()
+    }
+
+    #[test]
+    fn a_state_kept_behind_is_handed_over_once_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, _recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut journal = journal.keeping(Keeping::Behind);
+        assert!(journal.written().is_none(), "nothing written yet");
+        let last = (BlockId::new([1; 32]), View::new(1));
+        let parts = (
+            &ShardState::default(),
+            &Receipts::default(),
+            &Imports::default(),
+            &Terms::first(),
+            &Annals::default(),
+        );
+        let expected = *snapshot(Height::new(2), last, parts.0, parts.4).checkpoint();
+        let chunked = Chunked::take(Height::new(2), last, parts).unwrap();
+        assert_eq!(journal.hand(chunked).unwrap(), None, "kept behind");
+        while !journal.writing.as_ref().is_some_and(Writing::is_done) {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            journal.written().unwrap().unwrap(),
+            expected,
+            "once written"
+        );
+        assert!(journal.written().is_none(), "handed over once");
     }
 
     #[test]

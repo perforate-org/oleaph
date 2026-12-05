@@ -15,7 +15,8 @@
 
 use std::fs;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread::{self, JoinHandle};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardState;
@@ -62,21 +63,60 @@ impl Snapshot {
     /// When the state does not encode, as [`Manifest::of`].
     pub(crate) fn take(
         height: Height,
-        (block, view): (BlockId, View),
+        last: (BlockId, View),
         parts: Parts<'_>,
     ) -> io::Result<Self> {
-        let chunks = chunks(parts)?;
-        let root = Manifest::over(chunks.iter().map(Vec::as_slice)).root();
-        let encoded = Framed::frame(&chunks)?;
-        Ok(Self {
-            checkpoint: Checkpoint::new(height, block, view, root),
-            encoded,
-        })
+        Chunked::take(height, last, parts)?.named()
     }
 
     /// The checkpoint that names it.
     pub(crate) const fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
+    }
+}
+
+/// A replica's state at one of its checkpoints, cut into chunks, not yet
+/// named by its root nor framed: what the replica hands over to be kept
+/// behind its decisions, since cutting is the one part that needs the
+/// state.
+#[derive(Debug)]
+pub(crate) struct Chunked {
+    height: Height,
+    last: (BlockId, View),
+    chunks: Vec<Vec<u8>>,
+}
+
+impl Chunked {
+    /// The state of `parts`, which block `block`, of its view, left at
+    /// `height`, cut.
+    ///
+    /// # Errors
+    ///
+    /// When the state does not encode, as [`Manifest::of`].
+    pub(crate) fn take(
+        height: Height,
+        last: (BlockId, View),
+        parts: Parts<'_>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            height,
+            last,
+            chunks: chunks(parts)?,
+        })
+    }
+
+    /// Named by the root over its chunks, and framed.
+    ///
+    /// # Errors
+    ///
+    /// When it holds more chunks than a frame counts.
+    pub(crate) fn named(self) -> io::Result<Snapshot> {
+        let (block, view) = self.last;
+        let root = Manifest::over(self.chunks.iter().map(Vec::as_slice)).root();
+        Ok(Snapshot {
+            checkpoint: Checkpoint::new(self.height, block, view, root),
+            encoded: Framed::frame(&self.chunks)?,
+        })
     }
 }
 
@@ -168,11 +208,23 @@ impl States {
     /// Writes `snapshot` durably, and returns the checkpoint that names
     /// it.
     pub(crate) fn keep(&self, snapshot: &Snapshot) -> io::Result<Checkpoint> {
-        let path = self.path(snapshot.checkpoint.height());
-        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| {
-            file.write_all(&snapshot.encoded)
-        })?;
-        Ok(snapshot.checkpoint)
+        write(&self.dir, snapshot)
+    }
+
+    /// Names, frames and writes `chunked` durably on a thread of its own,
+    /// while the replica goes on deciding.
+    ///
+    /// # Errors
+    ///
+    /// When the thread cannot be started.
+    pub(crate) fn keep_behind(&self, chunked: Chunked) -> io::Result<Writing> {
+        let dir = self.dir.clone();
+        let thread = thread::Builder::new()
+            .name(format!("oleaph-bft-state-{}", chunked.height.get()))
+            .spawn(move || write(&dir, &chunked.named()?))?;
+        Ok(Writing {
+            thread: Some(thread),
+        })
     }
 
     /// The bytes of the state `certificate` certifies.
@@ -244,7 +296,66 @@ impl States {
     }
 
     fn path(&self, height: Height) -> PathBuf {
-        self.dir.join(format!("{:020}{SUFFIX}", height.get()))
+        path(&self.dir, height)
+    }
+}
+
+/// Writes `snapshot` durably into `dir`, and returns the checkpoint that
+/// names it.
+fn write(dir: &Path, snapshot: &Snapshot) -> io::Result<Checkpoint> {
+    let path = path(dir, snapshot.checkpoint.height());
+    disk::replace(dir, &path, TEMP_PREFIX, |file| {
+        file.write_all(&snapshot.encoded)
+    })?;
+    Ok(snapshot.checkpoint)
+}
+
+/// Where the state at `height` is kept in `dir`.
+fn path(dir: &Path, height: Height) -> PathBuf {
+    dir.join(format!("{:020}{SUFFIX}", height.get()))
+}
+
+/// A state being named, framed and written on a thread of its own: see
+/// [`States::keep_behind`]. Dropping it waits for the thread.
+#[derive(Debug)]
+pub(crate) struct Writing {
+    /// `None` once joined.
+    thread: Option<JoinHandle<io::Result<Checkpoint>>>,
+}
+
+impl Writing {
+    /// Whether the state is written, or failed to be: [`Writing::finish`]
+    /// then waits no longer.
+    pub(crate) fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Waits for the state to be written, and returns the checkpoint that
+    /// names it.
+    ///
+    /// # Errors
+    ///
+    /// When it could not be framed or written, or the thread panicked.
+    pub(crate) fn finish(mut self) -> io::Result<Checkpoint> {
+        self.join()
+    }
+
+    fn join(&mut self) -> io::Result<Checkpoint> {
+        let thread = self
+            .thread
+            .take()
+            .ok_or_else(|| io::Error::other("the state was written already"))?;
+        thread
+            .join()
+            .map_err(|_| io::Error::other("the thread writing the state panicked"))?
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            let _written = self.join();
+        }
     }
 }
 
@@ -264,7 +375,7 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::{Height, Snapshot, States, parse};
+    use super::{Chunked, Height, Snapshot, States, parse};
     use crate::core::Annals;
     use crate::replica::terms::Terms;
     use crate::view::View;
@@ -312,6 +423,36 @@ mod tests {
         }
         assert_eq!(states.chunk(height, 3).unwrap(), None, "no more");
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
+    }
+
+    #[test]
+    fn dropping_a_state_written_behind_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let states = States::open(dir.path().join("states")).unwrap();
+        let mut state = ShardState::default();
+        let mut batch = WriteBatch::new();
+        for key in 0_u32..100_000 {
+            batch = batch.put(key.to_be_bytes(), [7; 64]);
+        }
+        let _applied = state.apply(Version::new(1), Command::Kv(batch));
+        let height = Height::new(5);
+        let parts = (
+            &state,
+            &Receipts::default(),
+            &Imports::default(),
+            &Terms::first(),
+            &Annals::default(),
+        );
+        let last = (BlockId::new([1; 32]), View::new(2));
+        let expected = Snapshot::take(height, last, parts).unwrap();
+        let chunked = Chunked::take(height, last, parts).unwrap();
+        let writing = states.keep_behind(chunked).unwrap();
+        // Framing, writing and syncing megabytes takes the thread far
+        // longer than coming back here.
+        assert!(!writing.is_done(), "still writing");
+        drop(writing);
+        let manifest = states.manifest(height).unwrap();
+        assert_eq!(manifest.root(), expected.checkpoint().root(), "written");
     }
 
     #[test]

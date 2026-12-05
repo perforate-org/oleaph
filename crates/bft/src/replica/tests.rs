@@ -20,8 +20,8 @@ use tempfile::TempDir;
 
 use super::terms::{Amendment, AmendmentCertificate, Granted, Setting, Terms};
 use super::{
-    Certified, Claim, Directory, Disallowed, Host, Journal, Ledger, Listed, Listing, Parted, Peers,
-    Replica, Settled, Unlisted,
+    Certified, Claim, Directory, Disallowed, Host, Journal, Keeping, Ledger, Listed, Listing,
+    Parted, Peers, Replica, Settled, Unlisted,
 };
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval, Succession};
@@ -96,8 +96,21 @@ fn open_on(
     ledger: Ledger,
     interval: Interval,
 ) -> Replica<Loopback> {
+    open_keeping(dir, wire, node, (ledger, interval), Keeping::Inline)
+}
+
+/// Opens node `node`'s replica, starting from `ledger` with a checkpoint
+/// at every `interval`, keeping the states as `keeping` says.
+fn open_keeping(
+    dir: &TempDir,
+    wire: &Wire,
+    node: NodeId,
+    (ledger, interval): (Ledger, Interval),
+    keeping: Keeping,
+) -> Replica<Loopback> {
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
+    let journal = journal.keeping(keeping);
     let ledger = ledger
         .replay(&recovered, vouchers())
         .unwrap()
@@ -659,6 +672,49 @@ fn a_replica_restarts_from_its_certified_state() {
             .read(|kv| kv.get(b"d").sure().as_deref().map(<[u8]>::to_vec)),
     );
     assert_eq!(held.unwrap(), Some(b"1".to_vec()), "and goes on deciding");
+}
+
+#[test]
+fn a_committee_certifies_states_written_behind_and_restarts_from_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let wire = Wire::default();
+    let open = |node| {
+        let ledger = Ledger::new(ShardState::default());
+        open_keeping(&dir, &wire, node, (ledger, every_block()), Keeping::Behind)
+    };
+    let replicas = (1..=4).map(NodeId::new).map(|node| (node, open(node)));
+    let mut cluster = Cluster {
+        replicas: replicas.collect(),
+        wire: Arc::clone(&wire),
+        dir: tempfile::tempdir().unwrap(),
+    };
+    for key in ["a", "b", "c"] {
+        let _put = cluster
+            .run(cluster.replica(1).propose(put(key, "1")))
+            .unwrap();
+    }
+    // The states are shared once written, at the events that follow:
+    // the last block's too, though no checkpoint comes after it.
+    cluster.until(|cluster| {
+        cluster.replicas.values().all(|replica| {
+            let height = replica.inner.lock().ledger.height();
+            height >= Height::new(3)
+                && replica
+                    .checkpoint()
+                    .is_some_and(|certified| certified.height() == height)
+        })
+    });
+    let node = NodeId::new(4);
+    let before = cluster.run(cluster.replica(4).read(Clone::clone)).unwrap();
+    let certified = cluster.replica(4).checkpoint().unwrap();
+    // Dropping the replica waits for what it writes.
+    drop(cluster.replicas.remove(&node));
+    let states = dir.path().join(node.to_string()).join("states");
+    let kept = format!("{:020}.state", certified.height().get());
+    assert!(states.join(kept).exists(), "the certified state is kept");
+    let again = open(node);
+    let after = cluster.run(again.read(Clone::clone)).unwrap();
+    assert_eq!(after, before, "the same state");
 }
 
 #[test]

@@ -12,6 +12,7 @@
 
 use oleaph_storage::Sure as _;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::mem;
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
@@ -51,11 +52,11 @@ pub use self::grounds::{Grounds, Ungrounded};
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use self::journal::Journal;
+pub use self::journal::{Journal, Keeping};
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
-use self::states::Snapshot;
+use self::states::{Chunked, Snapshot};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod catchup;
@@ -219,10 +220,38 @@ impl Inner {
     /// Keeps `snapshot`, the state at a checkpoint the decided blocks
     /// reached, for the core to share and the committee to certify.
     fn reach(&mut self, snapshot: &Snapshot) {
-        let Ok(checkpoint) = self.journal.keep(snapshot) else {
-            self.halt(Health::Stopped);
-            return;
-        };
+        // One written behind comes first.
+        self.collect(Journal::written_all);
+        match self.journal.keep(snapshot) {
+            Ok(checkpoint) => self.reached(checkpoint),
+            Err(_) => self.halt(Health::Stopped),
+        }
+    }
+
+    /// Hands `chunked`, the state at a checkpoint the decided blocks
+    /// reached, to the journal to keep, and takes the checkpoints it
+    /// kept.
+    fn hand(&mut self, chunked: Chunked) {
+        match self.journal.hand(chunked) {
+            Ok(Some(checkpoint)) => self.reached(checkpoint),
+            Ok(None) => {}
+            Err(_) => self.halt(Health::Stopped),
+        }
+    }
+
+    /// Takes the checkpoint whose state the journal wrote behind, if
+    /// `written` hands one over.
+    fn collect(&mut self, written: fn(&mut Journal) -> Option<io::Result<Checkpoint>>) {
+        match written(&mut self.journal) {
+            Some(Ok(checkpoint)) => self.reached(checkpoint),
+            Some(Err(_)) => self.halt(Health::Stopped),
+            None => {}
+        }
+    }
+
+    /// Takes `checkpoint`, whose state is durable, for the core to share
+    /// and the committee to certify.
+    fn reached(&mut self, checkpoint: Checkpoint) {
         self.own.take(checkpoint);
         let _new = self.reached.insert(checkpoint);
         self.judge();
@@ -371,6 +400,8 @@ impl Inner {
         let Ok((snapshot, annals)) = self.ledger.restart(certificate, encoded) else {
             return;
         };
+        // One written behind comes first.
+        self.collect(Journal::written_all);
         let kept = self.journal.keep(&snapshot);
         if !kept.is_ok_and(|checkpoint| certificate.certifies(&checkpoint)) {
             self.halt(Health::Stopped);
@@ -505,8 +536,8 @@ impl<H: Host> Act for Acting<'_, H> {
             self.inner.tell(command, &settled);
         }
         // A state that does not encode never took its keys in.
-        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint(annals) {
-            self.inner.reach(&snapshot);
+        if let Ok(Some(chunked)) = self.inner.ledger.checkpoint(annals) {
+            self.inner.hand(chunked);
         }
     }
 
@@ -722,6 +753,8 @@ impl<H: Host> Replica<H> {
         if inner.health.check().is_err() {
             return;
         }
+        // A state written behind since is shared with the rest.
+        inner.collect(Journal::written);
         inner.core.tick(self.host.now());
         let step = inner.core.handle(event);
         if let Ok(effects) = inner.journal.persist(step) {

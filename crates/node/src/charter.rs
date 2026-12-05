@@ -57,8 +57,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Change, Committee, Config, Core, Domain, Epoch, Journal, Ledger, Setting, Terms, Unfit,
-    Vouchers, Writers,
+    Change, Committee, Config, Core, Domain, Epoch, Journal, Keeping, Ledger, Recovered, Setting,
+    Terms, Unfit, Vouchers, Writers,
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
@@ -523,7 +523,7 @@ impl Seat<'_> {
             trust,
         } = self.charter;
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
-        let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
+        let (journal, recovered) = open_journal(dir)?;
         let namespace = namespace.map_or(NamespaceId::DEFAULT, |(id, _)| id);
         let state = ShardState::new(Shard::whole(namespace, shard), KvState::default());
         let domain = Domain::of(shard, &committee);
@@ -638,7 +638,7 @@ impl Kin {
             committee,
             vouchers.domain(),
         );
-        let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
+        let (journal, recovered) = open_journal(dir)?;
         let ledger = ledger
             .writers(self.writers.clone())
             .trust(self.trust.clone())
@@ -652,6 +652,13 @@ impl Kin {
         let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?;
         Ok(wiring.start(core, journal, ledger, peers))
     }
+}
+
+/// Opens the journal of a replica in `dir`. A node writes the states of
+/// checkpoints behind its decisions, so that a replica never stops to.
+fn open_journal(dir: &Path) -> oleaph_wal::Result<(Journal, Recovered)> {
+    let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
+    Ok((journal.keeping(Keeping::Behind), recovered))
 }
 
 #[cfg(test)]
