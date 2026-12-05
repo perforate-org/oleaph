@@ -27,6 +27,10 @@
 //!                          keep a cft namespace's span of keys in that medium; the operator's node signs it
 //! move <name> <start>..[<end>] into <name>
 //!                          move a cft namespace's span of keys into a bft namespace
+//! move <name> <start>..[<end>] flush <name> [whole] [carry|evict] [every <ms>|above <bytes>]
+//!                          write a cft namespace's span of keys into another cft namespace, now and then
+//! flush <serial>           run a round of a flush now
+//! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
@@ -214,7 +218,8 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | durability <name> sync|interval <ms> \
-                    | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name> | moves \
+                    | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
+                    | flush <serial> | stop <serial> | moves \
                     | status | members | add <id> <addr> <key> | promote <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
@@ -244,7 +249,9 @@ impl Command {
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
             }
-            ["operator" | "move" | "moves", ..] => Self::Region(Region::parse(&words)?),
+            ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
+                Self::Region(Region::parse(&words)?)
+            }
             ["status"] => Self::Status,
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
@@ -1113,6 +1120,8 @@ mod tests {
             ),
             ("list x", None),
             ("moves", Some(Command::Region(Region::Moves))),
+            ("flush 3", Some(Command::Region(Region::Flush(3)))),
+            ("stop 3", Some(Command::Region(Region::Stop(3)))),
             ("quit", Some(Command::Quit)),
             ("backup b", Some(Command::Backup("b".into()))),
             ("backup", None),

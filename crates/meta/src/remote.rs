@@ -15,12 +15,12 @@
 //!        | 5 charter bytes(name) namespace u32 shard u64 nodes
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //!        | 8 operate handover | 9 order order | 10 moves
-//!        | 11 advance serial u64 stage
+//!        | 11 advance serial u64 stage | 12 note serial u64 flushed
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
 //!        | 9 operating operating | 10 ordered ordered | 11 moves moves
-//!        | 12 advanced advanced
+//!        | 12 advanced advanced | 13 noted noted
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
@@ -32,15 +32,18 @@
 //! ordered    = 1 recorded serial u64 | 2 forged | 3 stale next u64
 //!            | 4 unoperated | 5 unknown bytes(name)
 //!            | 6 unmovable bytes(namespace) | 7 unfit bytes(namespace)
+//!            | 8 untrusting bytes(namespace) | 9 looped
 //! stage      = 0 ordered | 1 moved landed u64 cleared u64 | 2 landed u64
 //!            | 3 stopped
 //! advanced   = 1 recorded | 2 unknown serial u64 | 3 settled stage
+//! noted      = 1 recorded | 2 unknown serial u64 | 3 behind round u64
 //! ```
 //!
-//! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`
-//! and `moves` are as [`Placement::encode`], [`Registry::encode`],
-//! [`Shard::encode`], [`Namespace::encode`], [`Handover::encode`],
-//! [`Order::encode`] and [`Moves::encode`] write them.
+//! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`,
+//! `moves` and `flushed` are as [`Placement::encode`],
+//! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
+//! [`Handover::encode`], [`Order::encode`], [`Moves::encode`] and
+//! [`Flushed::encode`] write them.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -56,7 +59,11 @@ use crate::client::{
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
 use crate::mix::Mix;
-use crate::moving::{Advance, Advanced, Moves, Order, Ordered, advance, moves, operate, order};
+#[cfg(doc)]
+use crate::moving::Flushed;
+use crate::moving::{
+    Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
+};
 use crate::namespace::{Namespace, NamespaceName};
 use crate::operator::{Handover, Operating};
 use crate::placement::{Placement, Reported};
@@ -73,6 +80,7 @@ const OPERATE: u8 = 8;
 const ORDER: u8 = 9;
 const MOVES: u8 = 10;
 const ADVANCE: u8 = 11;
+const NOTE: u8 = 12;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -86,6 +94,7 @@ const OPERATING: u8 = 9;
 const ORDERED: u8 = 10;
 const MOVED: u8 = 11;
 const ADVANCED: u8 = 12;
+const NOTED: u8 = 13;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -134,6 +143,8 @@ pub enum Call {
     Moves,
     /// Record how far a move got: [`advance`].
     Advance(Advance),
+    /// Record a round of a flush: [`note`].
+    Note(Note),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -284,6 +295,8 @@ pub enum Answer {
     Moves(Moves),
     /// What [`Call::Advance`] did.
     Advanced(Advanced),
+    /// What [`Call::Note`] did.
+    Noted(Noted),
 }
 
 impl Call {
@@ -334,6 +347,10 @@ impl Call {
                 out.push(ADVANCE);
                 advance.encode(&mut out)?;
             }
+            Self::Note(note) => {
+                out.push(NOTE);
+                note.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -363,6 +380,7 @@ impl Call {
             ORDER => Self::Order(Order::decode(&mut reader)?),
             MOVES => Self::Moves,
             ADVANCE => Self::Advance(Advance::decode(&mut reader)?),
+            NOTE => Self::Note(Note::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -455,6 +473,10 @@ impl Answer {
                 out.push(ADVANCED);
                 advanced.encode(&mut out)?;
             }
+            Self::Noted(noted) => {
+                out.push(NOTED);
+                noted.encode(&mut out);
+            }
         }
         Ok(out)
     }
@@ -507,6 +529,7 @@ impl Answer {
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
             ADVANCED => Self::Advanced(Advanced::decode(&mut reader)?),
+            NOTED => Self::Noted(Noted::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -544,6 +567,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Order(given) => order(meta, given).await.map(Answer::Ordered),
         Call::Moves => moves(meta).await.map(Answer::Moves),
         Call::Advance(given) => advance(meta, *given).await.map(Answer::Advanced),
+        Call::Note(given) => note(meta, given).await.map(Answer::Noted),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -704,6 +728,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
         Ok(advanced)
     }
 
+    /// [`note`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`note`], and as [`Meta::call`].
+    pub async fn note(&self, given: Note) -> Result<Noted> {
+        let answer = self.call(Call::Note(given)).await?;
+        let Answer::Noted(noted) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(noted)
+    }
+
     /// [`moves`] on the meta shard's leader.
     ///
     /// # Errors
@@ -793,7 +830,8 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Operating(_)
         | Answer::Ordered(_)
         | Answer::Moves(_)
-        | Answer::Advanced(_) => MetaError::Mismatch,
+        | Answer::Advanced(_)
+        | Answer::Noted(_) => MetaError::Mismatch,
     }
 }
 
@@ -810,14 +848,15 @@ mod tests {
     use oleaph_shard::NamespaceId;
 
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
-    use oleaph_storage::Span;
+    use oleaph_storage::{ParcelDigest, Span};
 
     use crate::client::{Created, Keeping, Mixing};
     use crate::durability::tests::durabilities;
     use crate::mix::tests::mixes;
     use crate::moving::tests::stages;
     use crate::moving::{
-        Advance, Advanced, Destination, Medium, Move, Moves, Order, Ordered, Unordered,
+        Advance, Advanced, Destination, Flushed, Mark, Medium, Move, Moves, Note, Noted, Order,
+        Ordered, Unordered,
     };
     use crate::namespace::tests::{names, namespaces};
     use crate::operator::tests::{operator, signer};
@@ -898,6 +937,17 @@ mod tests {
             Just(Call::Moves),
             (any::<u64>(), stages())
                 .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
+            (
+                any::<u64>(),
+                proptest::collection::btree_set(proptest::collection::vec(any::<u8>(), 0..4), 0..4)
+            )
+                .prop_map(|(serial, lasts)| {
+                    let marks = lasts
+                        .into_iter()
+                        .map(|last| Mark::new(last, ParcelDigest::new([3; 32])))
+                        .collect();
+                    Call::Note(Note::new(serial, Flushed::default().following(marks)))
+                }),
         ]
     }
 
@@ -934,10 +984,15 @@ mod tests {
             names().prop_map(|name| Answer::Ordered(Ordered::Unknown(name))),
             namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unmovable(namespace))),
             namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Unfit(namespace))),
+            namespaces().prop_map(|namespace| Answer::Ordered(Ordered::Untrusting(namespace))),
+            Just(Answer::Ordered(Ordered::Looped)),
             Just(Answer::Moves(Moves::default())),
             Just(Answer::Advanced(Advanced::Recorded)),
             any::<u64>().prop_map(|serial| Answer::Advanced(Advanced::Unknown(serial))),
             stages().prop_map(|stage| Answer::Advanced(Advanced::Settled(stage))),
+            Just(Answer::Noted(Noted::Recorded)),
+            any::<u64>().prop_map(|serial| Answer::Noted(Noted::Unknown(serial))),
+            any::<u64>().prop_map(|round| Answer::Noted(Noted::Behind(round))),
         ]
     }
 
@@ -1003,13 +1058,14 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[12]), Err(DecodeError::Tag(12)), "call");
+        assert_eq!(Call::decode(&[13]), Err(DecodeError::Tag(13)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 2]),
             Err(DecodeError::Tag(2)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[13]), Err(DecodeError::Tag(13)), "answer");
+        assert_eq!(Answer::decode(&[14]), Err(DecodeError::Tag(14)), "answer");
+        assert_eq!(Answer::decode(&[13, 4]), Err(DecodeError::Tag(4)), "noted");
         assert_eq!(
             Call::decode(&[11, 0, 0, 0, 0, 0, 0, 0, 0, 4]),
             Err(DecodeError::Tag(4)),
@@ -1026,8 +1082,8 @@ mod tests {
             "operating"
         );
         assert_eq!(
-            Answer::decode(&[10, 9]),
-            Err(DecodeError::Tag(9)),
+            Answer::decode(&[10, 10]),
+            Err(DecodeError::Tag(10)),
             "ordered"
         );
         assert_eq!(

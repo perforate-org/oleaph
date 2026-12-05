@@ -1073,6 +1073,7 @@ dependencies = [
  "oleaph-itf",
  "oleaph-shard",
  "oleaph-storage",
+ "parking_lot",
  "proptest",
  "thiserror",
 ]

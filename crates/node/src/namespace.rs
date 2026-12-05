@@ -31,6 +31,11 @@
 //!                                        keep the span's keys in that medium
 //! move <namespace> <start>..[<end>] into <namespace>
 //!                                        move the span's keys into a bft namespace
+//! move <namespace> <start>..[<end>] flush <namespace> [whole] [carry|evict] [every <ms>|above <bytes>]
+//!                                        write the span's keys into another cft namespace,
+//!                                        now and then
+//! flush <serial>                         run a round of the flush now
+//! stop <serial>                          stop a move that is only ordered, or a flush
 //! moves                                  the operator, and every move with how far it got
 //! ```
 //!
@@ -50,25 +55,28 @@
 //! takes it only where the shard's terms feed the operator from the
 //! namespace, and clears it where it came from once the import is
 //! sealed. It records in the meta shard how far the move got, moved or
-//! stopped; a move stopped is ordered again to try again.
+//! stopped; a move stopped is ordered again to try again. A flush runs
+//! in rounds, now and then as its cadence says, on the node that leads
+//! the shard where its span starts, or when asked with `flush`; see
+//! [`Flushes`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oleaph_bft::Landing;
-use oleaph_client::{Carriage, Client, Signer};
+use oleaph_client::{Carriage, Client, Round, Signer, Unflushed};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_meta::{
-    Advance, Advanced, Assurance, Chartered, Created, Creation, Destination, Durability, Meta,
-    MetaError, Moves, Namespace, NamespaceName, Operating, Ordered, Registry, Stage, Unhanded,
-    Unordered,
+    Advance, Advanced, Assurance, Cadence, Chartered, Created, Creation, Destination, Durability,
+    Flow, Flushing, Meta, MetaError, Moves, Namespace, NamespaceName, Noted, Operating, Ordered,
+    Registry, Stage, Unhanded, Unordered,
 };
 use oleaph_net::{Quic, Replica, Store, Wall};
 use oleaph_raft::{Flush, NodeId, Peer};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Restrata, Span, Spans};
+use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
 /// Why a namespace was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -349,6 +357,174 @@ fn place(layered: &[(Arc<Replica>, Spans)]) -> Result<(), Unkept> {
     Ok(())
 }
 
+/// Why a round of a flush did not run, or was not recorded.
+#[derive(Debug, thiserror::Error)]
+enum Unran {
+    /// The client does not know a namespace the flush names.
+    #[error("there is no namespace {0}")]
+    Unknown(NamespaceName),
+    /// The round stopped.
+    #[error(transparent)]
+    Flush(#[from] Unflushed),
+    /// The round ran, but the meta shard did not record it.
+    #[error("flushed, but not recorded: {0}")]
+    Unrecorded(MetaError),
+}
+
+/// Runs a round of `flushing` through `client`, which knows where the
+/// shards are, and records it through `meta`: the round, and how the meta
+/// shard took it.
+///
+/// # Errors
+///
+/// As [`Unran`] says.
+async fn run(
+    client: &Client<Quic, Wall>,
+    meta: &Meta<'_, Replica, Quic>,
+    flushing: &Flushing,
+) -> Result<(Round, Noted), Unran> {
+    let (from, _) = flushing.source();
+    let into = flushing.flow().into();
+    let id = |name: &NamespaceName| {
+        client
+            .namespace(name)
+            .ok_or_else(|| Unran::Unknown(name.clone()))
+    };
+    let round = oleaph_client::flush(client, (id(from)?, id(into)?), flushing).await?;
+    let noted = meta
+        .note(round.note().clone())
+        .await
+        .map_err(Unran::Unrecorded)?;
+    Ok((round, noted))
+}
+
+/// The rounds of the operator's flushes that a node runs on its own, each
+/// by the node that leads the shard where its span starts, as its cadence
+/// says.
+///
+/// The node looks at the flushes its replica of the meta shard records
+/// every [`KEPT_EVERY`]: one that runs every so often is due once that
+/// long passed since this node ran it last, and one that runs above a
+/// size once the shard where its span starts holds more. A round runs off
+/// the node's loop, as a client of the cluster, and the meta shard
+/// records it only after the round it read: of two nodes that ran the
+/// same round, as one took over the shard from the other, only one
+/// records it, and the other's is run again.
+#[derive(Debug, Default)]
+pub struct Flushes {
+    /// When this node last ran a round of each flush, by serial.
+    ran: BTreeMap<u64, Instant>,
+    batch: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Flushes {
+    /// Runs the rounds that are due, unless the last batch goes on: of
+    /// the flushes whose span starts in a shard this node leads.
+    pub async fn next(&mut self, store: &Store, quic: &Quic) {
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|batch| !batch.is_finished())
+        {
+            return;
+        }
+        let Some(meta) = store.inbox().replica(ShardId::META) else {
+            return;
+        };
+        let Ok(flushes) = flushes(&meta) else {
+            return;
+        };
+        let now = Instant::now();
+        // Only the flushes that go on are remembered.
+        let mut ran = BTreeMap::new();
+        let mut due = Vec::new();
+        for (flushing, shard) in flushes {
+            let serial = flushing.serial();
+            let last = self.ran.get(&serial).copied();
+            if is_due(store, &flushing, shard, (last, now)).await {
+                let _new: Option<Instant> = ran.insert(serial, now);
+                due.push(flushing);
+            } else if let Some(last) = last {
+                let _new: Option<Instant> = ran.insert(serial, last);
+            }
+        }
+        self.ran = ran;
+        let Some(client) = (!due.is_empty())
+            .then(|| crate::transacting(store, quic).ok())
+            .flatten()
+        else {
+            return;
+        };
+        let quic = quic.clone();
+        self.batch = Some(tokio::spawn(async move {
+            if !client.learn().await {
+                return;
+            }
+            let meta = Meta::new(meta.as_ref(), &quic);
+            for flushing in due {
+                // A round that did not run is run again when next due.
+                drop(run(&client, &meta, &flushing).await);
+            }
+        }));
+    }
+}
+
+/// Every flush the meta shard's replica `meta` last applied, that runs
+/// on its own, with the shard of its namespace where its span starts, if
+/// the registry names its namespace.
+fn flushes(
+    meta: &Replica,
+) -> Result<Vec<(Flushing, Option<ShardId>)>, oleaph_meta::Unread<oleaph_storage::PagedError>> {
+    meta.read_local(|state| {
+        let registry = Registry::read(state.kv())?;
+        let moves = Moves::read(state.kv())?;
+        Ok(moves
+            .flushes()
+            .into_iter()
+            .filter(|flushing| flushing.flow().cadence() != Cadence::Manual)
+            .map(|flushing| {
+                let (name, span) = flushing.source();
+                let shard = registry
+                    .namespace(name)
+                    .and_then(|namespace| registry.map(namespace.id()))
+                    .map(|map| map.locate(span.start()).id());
+                (flushing, shard)
+            })
+            .collect())
+    })
+}
+
+/// Whether a round of `flushing` is due on this node, which last ran one
+/// at `last`, if it did, and now is `now`: this node leads `shard`, where
+/// the span starts, and the cadence says it is due.
+async fn is_due(
+    store: &Store,
+    flushing: &Flushing,
+    shard: Option<ShardId>,
+    (last, now): (Option<Instant>, Instant),
+) -> bool {
+    let Some(replica) = shard.and_then(|shard| store.inbox().replica(shard)) else {
+        return false;
+    };
+    // A replica that does not lead refuses the read: its leader runs it.
+    let Ok(Ok(footprint)) = replica.read(oleaph_storage::KvStateOn::footprint).await else {
+        return false;
+    };
+    ripe(flushing.flow().cadence(), footprint, (last, now))
+}
+
+/// Whether `cadence` calls for a round when the shard's keys take
+/// `footprint`, a round last ran at `last`, if one did, and now is `now`.
+fn ripe(cadence: Cadence, footprint: Footprint, (last, now): (Option<Instant>, Instant)) -> bool {
+    match cadence {
+        Cadence::Every(period) => {
+            last.is_none_or(|last| now.saturating_duration_since(last) >= period.get())
+        }
+        Cadence::Above(bytes) => footprint > Footprint::new(bytes.get()),
+        Cadence::Manual | _ => false,
+    }
+}
+
 /// How a replica's log syncs to keep writes as durably as `durability`.
 const fn flush(durability: Durability) -> Flush {
     match durability {
@@ -365,17 +541,24 @@ pub enum Region {
     Operator(Option<VerifyingKey>),
     /// Moves a span of a namespace's keys, signed by this node's caller.
     Move(Asked),
+    /// Runs a round of the flush with this serial now.
+    Flush(u64),
+    /// Stops the move with this serial: a flush, or one only ordered.
+    Stop(u64),
     /// Shows the region's operator and every move.
     Moves,
 }
 
 impl Region {
-    /// Reads `operator [<key>]`, `move ...` or `moves`.
+    /// Reads `operator [<key>]`, `move ...`, `flush <serial>`, `stop
+    /// <serial>` or `moves`.
     pub(crate) fn parse(words: &[&str]) -> Option<Self> {
         match words {
             ["operator"] => Some(Self::Operator(None)),
             ["operator", key] => key.parse().ok().map(Some).map(Self::Operator),
             ["move", rest @ ..] => Asked::parse(rest).map(Self::Move),
+            ["flush", serial] => serial.parse().ok().map(Self::Flush),
+            ["stop", serial] => serial.parse().ok().map(Self::Stop),
             ["moves"] => Some(Self::Moves),
             _ => None,
         }
@@ -418,6 +601,8 @@ impl Region {
                     .await;
                 said(&shown, &stage, advanced)
             }
+            Self::Flush(serial) => flush_now(meta, (store, quic), serial).await,
+            Self::Stop(serial) => stop(meta, serial).await,
             Self::Moves => match meta.moves().await {
                 Ok(moves) => moves.to_string(),
                 Err(error) => format!("error: {error}"),
@@ -446,15 +631,16 @@ impl Asked {
         }
     }
 
-    /// Reads `<namespace> <start>..[<end>] to <medium>` or `... into
-    /// <namespace>`.
+    /// Reads `<namespace> <start>..[<end>] to <medium>`, `... into
+    /// <namespace>` or `... flush <flow>`.
     fn parse(words: &[&str]) -> Option<Self> {
-        let [namespace, span, how, to] = words else {
+        let [namespace, span, how, rest @ ..] = words else {
             return None;
         };
-        let to = match *how {
-            "to" => Destination::Medium(to.parse().ok()?),
-            "into" => Destination::Namespace(to.parse().ok()?),
+        let to = match (*how, rest) {
+            ("to", [to]) => Destination::Medium(to.parse().ok()?),
+            ("into", [to]) => Destination::Namespace(to.parse().ok()?),
+            ("flush", flow) => Destination::Flush(Flow::parse(flow)?),
             _ => return None,
         };
         Some(Self::new(
@@ -524,9 +710,69 @@ async fn order(
         Ok(Ordered::Unfit(namespace)) => {
             format!("error: {namespace} is not byzantine fault tolerant: moves go into a bft one")
         }
+        Ok(Ordered::Untrusting(namespace)) => {
+            format!("error: {namespace} is not crash fault tolerant: flushes go into a cft one")
+        }
+        Ok(Ordered::Looped) => "error: a flush writes into another namespace".to_owned(),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     })
+}
+
+/// Runs a round of the flush with `serial` now, through the nodes `store`
+/// knows of, reached through `quic`, and records it through `meta`.
+async fn flush_now(
+    meta: &Meta<'_, Replica, Quic>,
+    (store, quic): (&Store, &Quic),
+    serial: u64,
+) -> String {
+    let flushes = match meta.moves().await {
+        Ok(moves) => moves.flushes(),
+        Err(error) => return format!("error: {error}"),
+    };
+    let Some(flushing) = flushes
+        .into_iter()
+        .find(|flushing| flushing.serial() == serial)
+    else {
+        return format!("error: no flush {serial} goes on");
+    };
+    let client = match crate::transacting(store, quic) {
+        Ok(client) => client,
+        Err(error) => return format!("error: {error}"),
+    };
+    if !client.learn().await {
+        return "error: no node told where the shards are".to_owned();
+    }
+    match run(&client, meta, &flushing).await {
+        Ok((round, noted)) => {
+            let recorded = match noted {
+                Noted::Recorded => String::new(),
+                Noted::Behind(recorded) => {
+                    format!(" (not recorded: round {recorded} was recorded already)")
+                }
+                Noted::Unknown(_) | _ => " (not recorded: the flush stopped)".to_owned(),
+            };
+            format!(
+                "ok: flush {serial}, round {}: {} parcels written, {} unchanged, {} left for the next{recorded}",
+                round.note().flushed().round(),
+                round.written(),
+                round.unchanged(),
+                round.aborted(),
+            )
+        }
+        Err(unran) => format!("error: {unran}"),
+    }
+}
+
+/// Stops the move with `serial`, through `meta`.
+async fn stop(meta: &Meta<'_, Replica, Quic>, serial: u64) -> String {
+    match meta.advance(Advance::new(serial, Stage::Stopped)).await {
+        Ok(Advanced::Recorded) => format!("ok: move {serial} stopped"),
+        Ok(Advanced::Unknown(_)) => format!("error: there is no move {serial}"),
+        Ok(Advanced::Settled(stage)) => format!("error: move {serial} is {stage} already"),
+        Ok(other) => format!("error: unexpected {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
 }
 
 /// What came of carrying a span: the keys moved, landed and stayed too,
@@ -602,13 +848,37 @@ fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>)
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::num::NonZeroU64;
+    use std::time::{Duration, Instant};
 
-    use oleaph_meta::{Destination, Durability, Medium, Period};
+    use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
-    use oleaph_storage::{End, Span};
+    use oleaph_storage::{End, Footprint, Span};
 
-    use super::{Asked, Region, flush};
+    use super::{Asked, Region, flush, ripe};
+
+    #[test]
+    fn a_cadence_says_when_a_round_is_due() {
+        let now = Instant::now();
+        let never = (None, now);
+        let bytes = NonZeroU64::new(100).unwrap();
+        let above = Cadence::Above(bytes);
+        assert!(!ripe(above, Footprint::new(100), never), "at the bound");
+        assert!(ripe(above, Footprint::new(101), never), "above it");
+        let every = Cadence::Every(Period::from_millis(40).unwrap());
+        assert!(ripe(every, Footprint::new(0), never), "never ran");
+        let soon = now.checked_sub(Duration::from_millis(39)).unwrap();
+        assert!(
+            !ripe(every, Footprint::new(0), (Some(soon), now)),
+            "too soon"
+        );
+        let since = now.checked_sub(Duration::from_millis(40)).unwrap();
+        assert!(
+            ripe(every, Footprint::new(0), (Some(since), now)),
+            "a period on"
+        );
+        assert!(!ripe(Cadence::Manual, Footprint::new(101), never), "asked");
+    }
 
     #[test]
     fn a_durability_is_a_flush() {
@@ -654,6 +924,26 @@ mod tests {
             "to or into"
         );
         assert_eq!(Asked::parse(&["logs", "a..", "to"]), None, "where");
+        assert_eq!(
+            Asked::parse(&["logs", "a..", "to", "pages", "now"]),
+            None,
+            "one medium"
+        );
+        let flow = Flow::new("archive".parse().unwrap()).after(After::Evict);
+        assert_eq!(
+            Asked::parse(&["logs", "a..", "flush", "archive", "evict"]),
+            Some(Asked::new(
+                "logs".parse().unwrap(),
+                Span::new("a", End::Unbounded).unwrap(),
+                Destination::Flush(flow)
+            )),
+            "flushed"
+        );
+        assert_eq!(
+            Asked::parse(&["logs", "a..", "flush", "archive", "never"]),
+            None,
+            "as a flow says"
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod across;
 mod agree;
 mod client;
 mod collect;
+mod flush;
 #[cfg(feature = "bft")]
 mod proved;
 mod remote;
@@ -37,6 +38,7 @@ pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted}
 pub use client::{Carriage, Carried, Uncarried};
 pub use client::{Client, Time};
 pub use collect::{Collected, Collector};
+pub use flush::{Round, Unflushed, flush};
 pub use remote::{Call, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};
 pub use shards::{Error, Shards};

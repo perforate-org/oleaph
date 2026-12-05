@@ -27,6 +27,7 @@ thiserror.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 oleaph-itf.workspace = true
+parking_lot.workspace = true
 proptest.workspace = true
 
 [[test]]

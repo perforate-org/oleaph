@@ -36,7 +36,7 @@ pub enum Durability {
 
 /// How long a replica may hold acknowledged writes before it syncs them:
 /// one millisecond at least.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Period(Duration);
 
 impl Period {
@@ -53,7 +53,7 @@ impl Period {
     }
 
     /// Whole milliseconds, as the period was made.
-    fn millis(self) -> u64 {
+    pub(crate) fn millis(self) -> u64 {
         u64::try_from(self.0.as_millis()).unwrap_or(u64::MAX)
     }
 }

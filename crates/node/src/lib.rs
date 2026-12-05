@@ -151,6 +151,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
     let mut placing = namespace::Placing::default();
+    let mut flushes = namespace::Flushes::default();
     loop {
         let line = tokio::select! {
             line = lines.next_line() => line?,
@@ -163,6 +164,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 // A replica left syncing otherwise is kept on the next round.
                 drop(namespace::keep(&store));
                 placing.next(&store);
+                flushes.next(&store, &quic).await;
                 continue;
             }
             _ = sweeps.tick() => {
