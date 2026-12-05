@@ -6,8 +6,9 @@
 //! writes stay until a checkpoint: [`Pages::freeze`] sets the changed
 //! pages aside, [`Freezing::write`] writes them to an overlay file on any
 //! thread while writes go on, and [`Pages::install`] makes the overlay
-//! the newest checkpoint. Overlays pile up over the base file until
-//! [`Pages::merging`] folds them into a new base, again on any thread.
+//! the newest checkpoint. Overlays pile up over the base file, and
+//! [`Pages::merging`] merges them, with each other in tiers or into a new
+//! base once they hold half as many pages, again on any thread.
 //! A read looks at memory first, then the overlays, newest first, then
 //! the base; a page never written reads as zeros.
 //!
@@ -35,6 +36,7 @@
 mod cache;
 mod error;
 mod layer;
+mod merge;
 mod page;
 mod space;
 

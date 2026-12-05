@@ -27,6 +27,7 @@ use oleaph_wal::disk;
 
 use crate::cache::{Cache, DEFAULT_PAGES};
 use crate::layer::{Base, Overlay};
+use crate::merge::{self, Plan};
 use crate::page::{Bytes, ZEROS};
 use crate::{PageId, PagesError};
 
@@ -35,9 +36,6 @@ const CURRENT: &str = "CURRENT";
 const CURRENT_FORMAT: Format = Format::new(*b"OLPC", 1);
 /// What the temporary files of a write start with.
 const TEMPORARY: &str = ".tmp-";
-/// How many overlays [`Pages::merging`] lets pile up before it folds them
-/// into a new base.
-const MERGE_AT: usize = 8;
 
 /// Pages changed in memory since the last freeze, by number.
 type Delta = BTreeMap<PageId, Box<Bytes>>;
@@ -375,46 +373,69 @@ impl Pages {
         Ok(())
     }
 
-    /// A merge of the base and the overlays into a new base, once enough
-    /// overlays piled up: `None` before, and in a fork before its first
-    /// checkpoint, whose files no list names yet.
+    /// The next merge of the overlays: into a new base once they hold
+    /// half as many pages as it, else the newest few of about one size
+    /// into one overlay, so that there are few of them and each page is
+    /// rewritten a few times. `None` while none is due, and in a fork
+    /// before its first checkpoint, whose files no list names yet.
     pub fn merging(&mut self) -> Option<Merging> {
-        if self.overlays.len() < MERGE_AT || self.checkpoint.seq == 0 {
+        if self.checkpoint.seq == 0 {
             return None;
         }
+        let base = self.base.as_ref().map_or(0, |base| base.file.count());
+        let sizes: Vec<u64> = self
+            .overlays
+            .iter()
+            .map(|overlay| overlay.file.count())
+            .collect();
+        let (into, from) = match merge::plan(base, &sizes)? {
+            Plan::Fold => (Into::Base(self.base.clone()), 0),
+            Plan::Squash(from) => (Into::Overlay, from),
+        };
         let number = self.take_number();
         Some(Merging {
             dir: self.dir.clone(),
             number,
-            base: self.base.clone(),
-            overlays: self.overlays.clone(),
+            into,
+            overlays: self.overlays.get(from..).unwrap_or_default().to_vec(),
         })
     }
 
-    /// Replaces the base and the overlays `merged` folded with its new
-    /// base, durably, and removes their files.
+    /// Puts what `merged` wrote in the place of the files it merged,
+    /// durably, and removes them.
     ///
     /// # Errors
     ///
-    /// [`PagesError::Stale`] when the base changed since the merge began,
-    /// or when the files cannot be listed or removed.
+    /// [`PagesError::Stale`] when the files it merged are no longer
+    /// listed as they were, or when the files cannot be listed or
+    /// removed.
     pub fn install_merge(&mut self, merged: Merged) -> Result<(), PagesError> {
-        let current = self.base.as_ref().map(|base| base.number);
-        let folded = merged.folded.len();
-        let still = self.overlays.get(..folded).is_some_and(|ours| {
-            ours.iter()
-                .map(|overlay| overlay.number)
-                .eq(merged.folded.iter().copied())
-        });
-        if current != merged.replaced || !still {
-            return Err(PagesError::Stale);
-        }
-        let overlays = self.overlays.get(folded..).unwrap_or_default().to_vec();
-        self.list(Some(&merged.base), &overlays, &self.checkpoint)?;
-        let old_base = self.base.replace(merged.base);
+        let numbers: Vec<u64> = self.overlays.iter().map(|overlay| overlay.number).collect();
+        let start = numbers
+            .windows(merged.folded.len().max(1))
+            .position(|run| run == merged.folded.as_slice())
+            .ok_or(PagesError::Stale)?;
+        let end = start.saturating_add(merged.folded.len());
+        let before = self.overlays.get(..start).unwrap_or_default();
+        let after = self.overlays.get(end..).unwrap_or_default();
+        let (base, overlays, replaced) = match merged.made {
+            Made::Base { base, replaced } => {
+                let current = self.base.as_ref().map(|held| held.number);
+                if start != 0 || current != replaced {
+                    return Err(PagesError::Stale);
+                }
+                (Some(base), after.to_vec(), replaced)
+            }
+            Made::Overlay(overlay) => {
+                let overlays = [before, &[overlay], after].concat();
+                (self.base.clone(), overlays, None)
+            }
+        };
+        self.list(base.as_ref(), &overlays, &self.checkpoint)?;
+        self.base = base;
         self.overlays = overlays;
-        let old = old_base
-            .map(|base| base_name(base.number))
+        let old = replaced
+            .map(base_name)
             .into_iter()
             .chain(merged.folded.iter().map(|number| overlay_name(*number)));
         for name in old {
@@ -471,9 +492,7 @@ impl Freezing {
     pub fn write(self) -> Result<Written, PagesError> {
         let path = self.dir.join(overlay_name(self.number));
         let changed = self.pages.iter().map(|(page, bytes)| (*page, &**bytes));
-        disk::replace(&self.dir, &path, TEMPORARY, |file| {
-            Overlay::write(file, changed)
-        })?;
+        write_file(&self.dir, &path, |file| Overlay::write(file, changed))?;
         let file = Overlay::open(&path)?;
         Ok(Written {
             overlay: Arc::new(Numbered {
@@ -493,83 +512,116 @@ pub struct Written {
     checkpoint: Checkpoint,
 }
 
-/// A base and overlays to fold into a new base.
+/// Overlays to merge, with each other or with the base.
 #[derive(Debug)]
 #[must_use = "a merge does nothing until it is written and installed"]
 pub struct Merging {
     dir: PathBuf,
     number: u64,
-    base: Option<Arc<Numbered<Base>>>,
+    into: Into,
+    /// Oldest first.
     overlays: Vec<Arc<Numbered<Overlay>>>,
 }
 
+/// What a merge writes.
+#[derive(Debug)]
+enum Into {
+    /// A new base, of this one and the overlays.
+    Base(Option<Arc<Numbered<Base>>>),
+    /// One overlay, of the overlays.
+    Overlay,
+}
+
 impl Merging {
-    /// Writes the new base, durably: on any thread, while the space goes
+    /// Writes the new file, durably: on any thread, while the space goes
     /// on.
     ///
     /// # Errors
     ///
     /// When a file cannot be read or written.
     pub fn write(self) -> Result<Merged, PagesError> {
-        let base_end = self.base.as_ref().map_or(0, |base| base.file.count());
-        let count = self
-            .overlays
-            .iter()
-            .map(|overlay| overlay.file.end())
-            .fold(base_end, u64::max);
-        let page = |id: PageId| self.page(id);
-        let path = self.dir.join(base_name(self.number));
-        disk::replace(&self.dir, &path, TEMPORARY, |file| {
-            Base::write(file, count, page).map_err(|error| match error {
-                PagesError::Io(error) => error,
-                // Carried through the file system's error, and back.
-                other @ (PagesError::Current(_)
-                | PagesError::Header { .. }
-                | PagesError::Damaged { .. }
-                | PagesError::Stale
-                | PagesError::Taken) => io::Error::other(other),
-            })
-        })
-        .map_err(|error| {
-            error
-                .downcast::<PagesError>()
-                .unwrap_or_else(PagesError::Io)
-        })?;
-        let file = Base::open(&path)?;
-        Ok(Merged {
-            base: Arc::new(Numbered {
-                number: self.number,
-                file,
-            }),
-            replaced: self.base.as_ref().map(|base| base.number),
-            folded: self.overlays.iter().map(|overlay| overlay.number).collect(),
-        })
-    }
-
-    /// Page `id` as the base and overlays it folds hold it.
-    fn page(&self, id: PageId) -> Result<Bytes, PagesError> {
-        for overlay in self.overlays.iter().rev() {
-            if let Some(page) = overlay.file.read(id)? {
-                return Ok(page);
+        let folded = self.overlays.iter().map(|overlay| overlay.number).collect();
+        let made = match &self.into {
+            Into::Base(base) => {
+                let path = self.dir.join(base_name(self.number));
+                let base_end = base.as_ref().map_or(0, |base| base.file.count());
+                let count = self
+                    .overlays
+                    .iter()
+                    .map(|overlay| overlay.file.end())
+                    .fold(base_end, u64::max);
+                let layers: Vec<&Overlay> =
+                    self.overlays.iter().map(|overlay| &overlay.file).collect();
+                let held = base.as_ref().map(|base| &base.file);
+                write_file(&self.dir, &path, |file| {
+                    Base::fold(file, count, held, &layers)
+                })?;
+                Made::Base {
+                    base: Arc::new(Numbered {
+                        number: self.number,
+                        file: Base::open(&path)?,
+                    }),
+                    replaced: base.as_ref().map(|base| base.number),
+                }
             }
-        }
-        let in_base = match &self.base {
-            Some(base) => base.file.read(id)?,
-            None => None,
+            Into::Overlay => {
+                let path = self.dir.join(overlay_name(self.number));
+                let squashed: Vec<&Overlay> =
+                    self.overlays.iter().map(|overlay| &overlay.file).collect();
+                write_file(&self.dir, &path, |file| Overlay::squash(file, &squashed))?;
+                Made::Overlay(Arc::new(Numbered {
+                    number: self.number,
+                    file: Overlay::open(&path)?,
+                }))
+            }
         };
-        Ok(in_base.unwrap_or(ZEROS))
+        Ok(Merged { made, folded })
     }
 }
 
-/// A new base written, to be installed.
+/// A merge written, to be installed.
 #[derive(Debug)]
 #[must_use = "a merge counts only once it is installed"]
 pub struct Merged {
-    base: Arc<Numbered<Base>>,
-    /// The base it replaces.
-    replaced: Option<u64>,
-    /// The overlays it folded, oldest first.
+    made: Made,
+    /// The overlays it merged, oldest first.
     folded: Vec<u64>,
+}
+
+/// The file a merge wrote.
+#[derive(Debug)]
+enum Made {
+    /// A new base, in the place of `replaced`.
+    Base {
+        base: Arc<Numbered<Base>>,
+        replaced: Option<u64>,
+    },
+    /// An overlay, in the place of those it merged.
+    Overlay(Arc<Numbered<Overlay>>),
+}
+
+/// Writes the file at `path` in `dir` whole, durably, as `fill` writes it.
+fn write_file(
+    dir: &Path,
+    path: &Path,
+    fill: impl FnOnce(&mut fs::File) -> Result<(), PagesError>,
+) -> Result<(), PagesError> {
+    disk::replace(dir, path, TEMPORARY, |file| {
+        fill(file).map_err(|error| match error {
+            PagesError::Io(error) => error,
+            // Carried through the file system's error, and back.
+            other @ (PagesError::Current(_)
+            | PagesError::Header { .. }
+            | PagesError::Damaged { .. }
+            | PagesError::Stale
+            | PagesError::Taken) => io::Error::other(other),
+        })
+    })
+    .map_err(|error| {
+        error
+            .downcast::<PagesError>()
+            .unwrap_or_else(PagesError::Io)
+    })
 }
 
 /// What `CURRENT` says.

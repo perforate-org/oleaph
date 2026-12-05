@@ -317,7 +317,7 @@ fn a_merge_folds_the_overlays_into_a_base() {
         let written = pages.freeze(vec![checkpoints]).unwrap().write().unwrap();
         pages.install(written).unwrap();
     }
-    assert_eq!(checkpoints, 8, "eight overlays pile up");
+    assert_eq!(checkpoints, 2, "two overlays over no base fold");
     let files = |path: &Path| -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(path)
             .unwrap()
@@ -333,10 +333,10 @@ fn a_merge_folds_the_overlays_into_a_base() {
     pages.install_merge(merged).unwrap();
     assert_eq!(
         files(dir.path()),
-        ["10.base", "CURRENT"],
+        ["4.base", "CURRENT"],
         "the overlays are gone"
     );
-    for page in 1..=8 {
+    for page in 1..=2 {
         assert_eq!(
             pages.read(PageId::new(page)).unwrap()[0],
             u8::try_from(page).unwrap()
@@ -344,7 +344,7 @@ fn a_merge_folds_the_overlays_into_a_base() {
     }
     assert_eq!(
         pages.read(PageId::new(0)).unwrap()[0],
-        8,
+        2,
         "the newest overlay wins"
     );
     assert_eq!(pages.read(PageId::new(20)).unwrap()[0], 20, "written since");
@@ -353,7 +353,7 @@ fn a_merge_folds_the_overlays_into_a_base() {
     let reopened = Pages::open(dir.path()).unwrap();
     assert_eq!(
         reopened.read(PageId::new(0)).unwrap()[0],
-        8,
+        2,
         "after a restart"
     );
     assert_eq!(
@@ -361,8 +361,68 @@ fn a_merge_folds_the_overlays_into_a_base() {
         0,
         "never checkpointed"
     );
-    assert_eq!(reopened.checkpoint().meta(), [8], "the newest checkpoint");
-    assert_eq!(reopened.checkpoint().seq(), 8);
+    assert_eq!(reopened.checkpoint().meta(), [2], "the newest checkpoint");
+    assert_eq!(reopened.checkpoint().seq(), 2);
+}
+
+/// Over a base much larger than they are, overlays are squashed with
+/// each other in tiers instead: the base stays, and so does every page.
+#[test]
+fn small_overlays_squash_in_tiers_over_a_large_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    for page in 0..64 {
+        pages.write(PageId::new(page)).unwrap()[0] = 1;
+    }
+    checkpoint(&mut pages);
+    pages.write(PageId::new(0)).unwrap()[0] = 1;
+    checkpoint(&mut pages);
+    let base = pages.merging().unwrap().write().unwrap();
+    pages.install_merge(base).unwrap();
+    let names = |path: &Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".overlay"))
+            .collect();
+        names.sort();
+        names
+    };
+    let mut squashes = 0;
+    for round in 2..=17_u8 {
+        pages.write(PageId::new(u64::from(round))).unwrap()[0] = round;
+        checkpoint(&mut pages);
+        if let Some(merging) = pages.merging() {
+            pages.install_merge(merging.write().unwrap()).unwrap();
+            squashes += 1;
+        }
+        assert!(
+            names(dir.path()).len() <= 7,
+            "three a tier at most: {:?}",
+            names(dir.path())
+        );
+    }
+    assert_eq!(squashes, 4, "four of each four overlays");
+    assert!(dir.path().join("3.base").exists(), "the base stays");
+    drop(pages);
+    let reopened = Pages::open(dir.path()).unwrap();
+    for page in 2..=17_u8 {
+        assert_eq!(
+            reopened.read(PageId::new(u64::from(page))).unwrap()[0],
+            page
+        );
+    }
+    assert_eq!(
+        reopened.read(PageId::new(40)).unwrap()[0],
+        1,
+        "from the base"
+    );
+}
+
+/// Installs a checkpoint of what `pages` changed.
+fn checkpoint(pages: &mut Pages) {
+    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(written).unwrap();
 }
 
 #[test]
