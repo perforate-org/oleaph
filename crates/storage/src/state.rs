@@ -748,6 +748,14 @@ impl<M: Keys> KvStateOn<M> {
         )
     }
 
+    /// The most chunks its keys cut into, whatever the cut: one a key.
+    /// Whoever cuts them chunk by chunk stops there, should the cuts
+    /// never end.
+    #[must_use]
+    pub fn most_chunks(&self) -> u64 {
+        self.keys.count()
+    }
+
     /// The chunk after the one whose last key is `after`, or the first
     /// when it is `None`, cut by `cut` and encoded as [`Chunk::encode`]
     /// writes it, with its last key: `None` past the last. Cut from one

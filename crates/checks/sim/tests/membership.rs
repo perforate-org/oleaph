@@ -44,6 +44,14 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
     SimRuntime::with_seed(11).block_on(async {
         let mut cluster = Cluster::start(11, 3, Faults::default()).await.unwrap();
         cluster.settle().await.unwrap();
+        // Megabytes first, so the snapshot the learner takes spans several
+        // chunks.
+        for batch in 0..3_u8 {
+            let large = (0..16_u8).fold(WriteBatch::new(), |large, key| {
+                large.put(vec![0xff, batch, key], vec![key; 64 << 10])
+            });
+            assert!(cluster.write(large).await == Outcome::Acked, "large");
+        }
         let mut acked = write_keys(&cluster, 0, 120).await;
 
         // The learner is added and goes down before it receives anything.
@@ -86,7 +94,7 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
             "caught up from a snapshot: {joined:?}"
         );
         assert!(
-            cluster.chunks_kept() > 0,
+            cluster.chunks_kept() > 1,
             "the snapshot went by its chunks: {}",
             cluster.chunks_kept()
         );

@@ -255,9 +255,10 @@ impl<M: Keys> ShardStateOn<M> {
                     Err(error) => Some(Err(error)),
                 },
             );
+        let most = usize::try_from(self.kv.most_chunks()).unwrap_or(usize::MAX);
         head.map(|head| head.map(|head| (head, None)))
             .into_iter()
-            .chain(keys)
+            .chain(keys.take(most))
             .scan(false, |failed, chunk| {
                 (!*failed).then(|| {
                     *failed = chunk.is_err();
@@ -299,6 +300,8 @@ impl<M: Keys> ShardStateOn<M> {
         'held: loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
+            // Its head, then a chunk a key at most, then the end.
+            let most = guard.as_mut().kv.most_chunks().saturating_add(2);
             let start = guard.as_mut().start(meta)?;
             drop(guard);
             let mut cursor = match start {
@@ -309,7 +312,7 @@ impl<M: Keys> ShardStateOn<M> {
                 Start::Held(cursor) => cursor,
             };
             let mut chunks = Vec::new();
-            loop {
+            for _ in 0..most {
                 match cursor.next_chunk(lock().as_mut()) {
                     Ok(Some(chunk)) => chunks.push(chunk),
                     Ok(None) => return Ok((kept, Taken::Chunks(chunks))),
@@ -317,6 +320,7 @@ impl<M: Keys> ShardStateOn<M> {
                     Err(error) => return Err(io::Error::from(error).into()),
                 }
             }
+            return Err(io::Error::other("the chunks of a state did not end").into());
         }
     }
 
@@ -613,7 +617,7 @@ mod tests {
         Span, TxnId, Version, WriteBatch,
     };
 
-    use super::{Applied, Cursor, ShardState, Uncut, Unsplit};
+    use super::{Applied, Cursor, ShardState, Taken, Uncut, Unsplit};
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
 
@@ -635,6 +639,34 @@ mod tests {
         std::iter::from_fn(|| cursor.next_chunk(state).transpose())
             .take(most)
             .collect()
+    }
+
+    /// What keeps a state, as a replica's machine does.
+    struct Machine(ShardState);
+
+    impl AsMut<ShardState> for Machine {
+        fn as_mut(&mut self) -> &mut ShardState {
+            &mut self.0
+        }
+    }
+
+    #[test]
+    fn a_state_of_many_chunks_is_cut_into_them_all() {
+        let mut state = ShardState::default();
+        for (version, key) in (1..).zip(0..48_u8) {
+            let batch = WriteBatch::new().put(vec![key], vec![key; 64 << 10]);
+            let _applied = state
+                .apply(Version::new(version), Command::Kv(batch))
+                .sure();
+        }
+        let chunks = state.chunks().unwrap();
+        assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
+        let machine = std::cell::RefCell::new(Machine(state));
+        let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
+        assert!(
+            matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
+            "cut as it cuts: {taken:?}"
+        );
     }
 
     #[test]
