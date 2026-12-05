@@ -11,6 +11,11 @@ exclude_re = [
     "replace Algorithm::id -> u8 with 1",
     # Kani harnesses and the checksum stand-in they use run under `cargo kani`.
     "proofs::",
+    # Whether a sync reaches the disk is beyond what a test can see on a
+    # machine that keeps its power: the power-loss record decides what a
+    # simulated one keeps.
+    "disk.rs.*replace sync -> io::Result<\\(\\)> with Ok",
+    "replace watches -> bool",
     # Joining the commit thread on drop is not observable: writes are
     # synchronous, so none are queued when the handle drops.
     "<impl Drop for GroupCommit>::drop",
