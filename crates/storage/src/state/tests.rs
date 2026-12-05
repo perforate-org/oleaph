@@ -11,7 +11,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Cut, Entry, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
+    AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
 use crate::batch::WriteBatch;
@@ -953,6 +953,30 @@ fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<
         after = Some(last);
     }
     panic!("the chunks do not end")
+}
+
+/// Each medium tells where it keeps its keys.
+#[test]
+fn media_tell_where_they_keep_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(KvState::default().keeping(), Keeping::InMemory, "memory");
+    assert_eq!(
+        paged(&dir.path().join("paged"), 1).keeping(),
+        Keeping::InPages,
+        "pages"
+    );
+    let any = |keys| KvStateOn::on(keys, retention(1)).keeping();
+    assert_eq!(
+        any(AnyMedium::default()),
+        Keeping::InMemory,
+        "any, in memory"
+    );
+    let tree = oleaph_tree::Tree::open(oleaph_pages::Pages::open(dir.path()).unwrap()).unwrap();
+    assert_eq!(
+        any(AnyMedium::from(Paged::new(tree))),
+        Keeping::InPages,
+        "any, in strata"
+    );
 }
 
 /// Keys on pages, whichever medium holds them, give their checkpoint.

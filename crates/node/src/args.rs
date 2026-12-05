@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--metrics <addr>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! ```
 //!
@@ -18,7 +18,9 @@
 //! at its operator's region meta. Then it needs no `--peer`.
 //!
 //! A node splits a shard it leads once the shard's state takes more than
-//! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given.
+//! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
+//! shard that keeps its keys in pages, `--split-above-in-pages` bytes,
+//! [`Ceiling::PAGED`] unless given.
 //!
 //! `oleaph key` prints the node's transport key, or with `--consensus`
 //! the key it signs BFT votes with, or with `--caller` the principal it
@@ -42,7 +44,7 @@ use oleaph_crypto::{KeyPurpose, VerifyingKey};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer};
 use oleaph_shard::Ceiling;
-use oleaph_storage::{End, Span};
+use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,7 +130,7 @@ pub struct Settings {
     peers: Vec<(NodeId, Peer)>,
     clients: Vec<VerifyingKey>,
     charters: Vec<PathBuf>,
-    ceiling: Ceiling,
+    ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     start: Start,
 }
@@ -186,8 +188,8 @@ impl Settings {
 
     /// How large a shard it leads grows before it splits it.
     #[must_use]
-    pub const fn ceiling(&self) -> Ceiling {
-        self.ceiling
+    pub const fn ceilings(&self) -> Ceilings {
+        self.ceilings
     }
 
     /// Where it serves its metrics, if anywhere.
@@ -264,7 +266,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut clients = Vec::new();
     let mut charters = Vec::new();
-    let mut ceiling = Ceiling::DEFAULT;
+    let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
     let mut metrics = None;
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
@@ -277,7 +279,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--client" => clients.push(read("--client", &value("--client")?, key)?),
             "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--split-above" => {
-                ceiling = read("--split-above", &value("--split-above")?, bytes)?;
+                memory = read("--split-above", &value("--split-above")?, bytes)?;
+            }
+            "--split-above-in-pages" => {
+                let option = "--split-above-in-pages";
+                pages = read(option, &value(option)?, bytes)?;
             }
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--found" => start = Start::Found,
@@ -292,7 +298,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         clients,
         charters,
-        ceiling,
+        ceilings: Ceilings::new(memory, pages),
         metrics,
         start,
     })
@@ -403,6 +409,55 @@ pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
     text.parse().ok()
 }
 
+/// The ceilings of CFT shards: one for those that keep their keys in
+/// memory, one for those that keep them in pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ceilings {
+    memory: Ceiling,
+    pages: Ceiling,
+}
+
+impl Ceilings {
+    /// [`Ceiling::DEFAULT`] in memory, [`Ceiling::PAGED`] in pages.
+    pub const DEFAULT: Self = Self {
+        memory: Ceiling::DEFAULT,
+        pages: Ceiling::PAGED,
+    };
+
+    /// `memory` for shards that keep their keys in memory, `pages` for
+    /// those that keep them in pages.
+    #[must_use]
+    pub const fn new(memory: Ceiling, pages: Ceiling) -> Self {
+        Self { memory, pages }
+    }
+
+    /// The ceiling of a shard that keeps its keys as `keeping` says.
+    #[must_use]
+    pub const fn of(self, keeping: Keeping) -> Ceiling {
+        match keeping {
+            Keeping::InPages => self.pages,
+            Keeping::InMemory | _ => self.memory,
+        }
+    }
+
+    /// Where a shard whose state is `kv` should split, as
+    /// [`Ceiling::split_point`] says under the ceiling of where `kv` keeps
+    /// its keys.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of `kv` fails.
+    pub fn split_point<M: Medium>(self, kv: &KvStateOn<M>) -> Result<Option<Vec<u8>>, M::Error> {
+        self.of(kv.keeping()).split_point(kv)
+    }
+}
+
+impl Default for Ceilings {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -411,10 +466,17 @@ mod tests {
     use oleaph_meta::NamespaceName;
     use oleaph_raft::NodeId;
 
+    use std::num::NonZeroU64;
+
     use oleaph_shard::Ceiling;
+    use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
-    use super::{Invocation, Op, Start, UsageError, key, parse, span};
+    use super::{Ceilings, Invocation, Op, Start, UsageError, key, parse, span};
+
+    fn ceiling(bytes: u64) -> Ceiling {
+        Ceiling::new(NonZeroU64::new(bytes).unwrap())
+    }
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -458,7 +520,7 @@ mod tests {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --metrics 127.0.0.1:9100 --found"
+            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --found"
         );
         let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
             panic!("parses");
@@ -479,7 +541,11 @@ mod tests {
             [PathBuf::from("s40"), PathBuf::from("s41")],
             "charters"
         );
-        assert_eq!(settings.ceiling().bytes().get(), 4096, "ceiling");
+        assert_eq!(
+            settings.ceilings(),
+            Ceilings::new(ceiling(4096), ceiling(8192)),
+            "ceilings"
+        );
         assert_eq!(
             settings.metrics().map(|addr| addr.port()),
             Some(9100),
@@ -503,7 +569,11 @@ mod tests {
         assert!(waiting.peers().is_empty(), "no peers");
         assert!(waiting.clients().is_empty(), "no clients");
         assert!(waiting.charters().is_empty(), "no BFT shards");
-        assert_eq!(waiting.ceiling(), Ceiling::DEFAULT, "the default ceiling");
+        assert_eq!(
+            waiting.ceilings(),
+            Ceilings::DEFAULT,
+            "the default ceilings"
+        );
         assert_eq!(waiting.metrics(), None, "no metrics");
     }
 
@@ -699,5 +769,46 @@ mod tests {
             Err(UsageError::Option("more".to_owned())),
             "nothing after"
         );
+    }
+
+    #[test]
+    fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
+        let mut four = KvState::default();
+        let batch = WriteBatch::new()
+            .put("a", "1")
+            .put("b", "2")
+            .put("c", "3")
+            .put("d", "4");
+        let _put = four.apply(Version::new(1), Command::Kv(batch)).sure();
+        let footprint = four.footprint().sure().bytes();
+        let low = Ceilings::new(ceiling(footprint - 1), ceiling(footprint));
+        assert_eq!(
+            low.split_point(&four).sure(),
+            Some(b"c".to_vec()),
+            "in memory"
+        );
+        let high = Ceilings::new(ceiling(footprint), ceiling(footprint - 1));
+        assert_eq!(
+            high.split_point(&four).sure(),
+            None,
+            "not by the pages' ceiling"
+        );
+        assert_eq!(
+            high.of(Keeping::InPages),
+            ceiling(footprint - 1),
+            "in pages"
+        );
+        assert_eq!(Ceilings::default(), Ceilings::DEFAULT, "default");
+        assert_eq!(
+            Ceilings::DEFAULT.of(Keeping::InPages),
+            Ceiling::PAGED,
+            "8 GiB"
+        );
+        assert_eq!(
+            Ceilings::DEFAULT.of(Keeping::InMemory),
+            Ceiling::DEFAULT,
+            "128 MiB"
+        );
+        assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
     }
 }

@@ -7,7 +7,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tally, Tree, TreeError};
 
-use super::medium::{Keys, Medium, Record, Swept};
+use super::medium::{Keeping, Keys, Medium, Record, Swept};
 use super::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
@@ -181,6 +181,10 @@ impl Keys for Paged {
 
     fn count(&self) -> u64 {
         self.tree.len()
+    }
+
+    fn keeping(&self) -> Keeping {
+        Keeping::InPages
     }
 
     fn footprint(&self, _newest: Version) -> Result<Footprint, PagedError> {

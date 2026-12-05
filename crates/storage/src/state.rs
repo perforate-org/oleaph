@@ -30,7 +30,7 @@ pub use self::any::{AnyMedium, AnyRange};
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
-pub use self::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
+pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::spans::Spans;
@@ -636,6 +636,12 @@ impl<M: Keys> KvStateOn<M> {
     /// When the medium fails.
     pub fn footprint(&self) -> Result<Footprint, M::Error> {
         self.keys.footprint(self.version)
+    }
+
+    /// Where its medium keeps its keys.
+    #[must_use]
+    pub fn keeping(&self) -> Keeping {
+        self.keys.keeping()
     }
 
     /// The key to split the state at so that its footprint is cut in two

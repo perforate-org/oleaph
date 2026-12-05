@@ -18,11 +18,25 @@ use oleaph_storage::{Footprint, KvStateOn, Medium};
 pub struct Ceiling(NonZeroU64);
 
 impl Ceiling {
-    /// 128 MiB, for a CFT shard. Snapshots go in chunks, so their size is
-    /// not bounded by one request's deadline; a shard is held in memory and
-    /// encoded whole for each snapshot, so it stays below what disk-based
-    /// stores split at (`TiKV` 256 MiB, `CockroachDB` 512 MiB).
+    /// 128 MiB, for a CFT shard that keeps its keys in memory. Snapshots
+    /// go in chunks, so their size is not bounded by one request's
+    /// deadline; but such a shard is encoded whole for each snapshot, so it
+    /// stays below what disk-based stores split at (`TiKV` 256 MiB,
+    /// `CockroachDB` 512 MiB).
     pub const DEFAULT: Self = match NonZeroU64::new(128 << 20) {
+        Some(bytes) => Self(bytes),
+        None => Self(NonZeroU64::MIN),
+    };
+
+    /// 8 GiB, for a CFT shard that keeps its keys in pages. Its snapshot
+    /// is a checkpoint of them, cut into chunks a new replica fetches,
+    /// and it splits by forking its pages, so nothing it does at once
+    /// grows with it but the chunks it sends. Measured with 512-byte
+    /// values on four cores: 8 GiB fills in 251 s, takes 9.3 GiB on disk,
+    /// splits in 10 ms, and cuts into chunks in 24 s; a shard of 16 GiB,
+    /// larger than that machine's 15 GiB of memory, applied its writes
+    /// five times slower.
+    pub const PAGED: Self = match NonZeroU64::new(8 << 30) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };

@@ -1,5 +1,5 @@
 //! Splits: by hand from the console, or on their own when a shard this
-//! node leads grows past its [`Ceiling`].
+//! node leads grows past its ceiling of [`Ceilings`].
 //!
 //! A split takes its new shard's id from the meta shard, splits through
 //! the shard's leader on this node, and reports both halves to the meta
@@ -16,7 +16,9 @@ use std::time::Duration;
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::{Meta, MetaError, Placement};
 use oleaph_net::{Quic, Store};
-use oleaph_shard::{Ceiling, Halves, ShardId};
+use oleaph_shard::{Halves, ShardId};
+
+use crate::args::Ceilings;
 
 /// How often a node checks the shards it leads.
 pub const EVERY: Duration = Duration::from_secs(10);
@@ -71,14 +73,15 @@ pub async fn split(
     Ok(halves)
 }
 
-/// Splits every shard but the meta shard that a replica of `store` leads
-/// and whose state is above `ceiling`, each at the key that halves it.
+/// Splits each shard but the meta shard that `store` leads and that grew
+/// past its ceiling of `ceilings`, at the key that halves it.
+///
 /// Returns the splits made; the first failure ends the round.
 ///
 /// # Errors
 ///
 /// As [`split`].
-pub async fn grow(store: &Store, ask: &Quic, ceiling: Ceiling) -> Result<Vec<Halves>, Unsplit> {
+pub async fn grow(store: &Store, ask: &Quic, ceilings: Ceilings) -> Result<Vec<Halves>, Unsplit> {
     let shards = store
         .replicas()
         .into_iter()
@@ -86,7 +89,7 @@ pub async fn grow(store: &Store, ask: &Quic, ceiling: Ceiling) -> Result<Vec<Hal
     let mut made = Vec::new();
     for replica in shards {
         // A replica that does not lead refuses the read: its leader checks.
-        let Ok(Ok(Some(at))) = replica.read(|kv| ceiling.split_point(kv)).await else {
+        let Ok(Ok(Some(at))) = replica.read(|kv| ceilings.split_point(kv)).await else {
             continue;
         };
         made.push(split(store, ask, replica.shard_id(), &at).await?);
