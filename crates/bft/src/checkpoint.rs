@@ -87,10 +87,20 @@ impl fmt::Display for Height {
 pub struct Interval(NonZeroU64);
 
 impl Interval {
-    /// A thousand blocks: often enough that a replica that falls behind
-    /// has little to replay, seldom enough that hashing the state costs
-    /// little next to deciding the blocks.
-    pub const DEFAULT: Self = Self(NonZeroU64::new(1000).unwrap());
+    /// Two thousand blocks.
+    ///
+    /// A checkpoint stops a replica while it cuts, hashes and syncs its
+    /// whole state: about 350 ms for a shard at the 64 MiB split ceiling,
+    /// most of it cutting the chunks, little of it hashing. Spread over
+    /// two thousand blocks that is about 3.5% of a committee in one
+    /// region deciding a block every 5 ms, and a checkpoint every few
+    /// minutes for one around the world deciding one every 100 ms. The
+    /// blocks since the last certified checkpoint are what a replica that
+    /// fell behind can take one by one, at tens of microseconds each,
+    /// rather than the whole state, which costs it seconds to rebuild;
+    /// the longer that stretch, the fewer replicas need the state. A
+    /// restart replays at most that many blocks.
+    pub const DEFAULT: Self = Self(NonZeroU64::new(2000).unwrap());
 
     /// Every `blocks` blocks.
     #[must_use]
@@ -1166,7 +1176,7 @@ mod tests {
         assert_eq!(Height::new(u64::MAX).next(), None, "the last");
         assert_eq!(Height::new(42).get(), 42, "counts blocks");
         assert_eq!(Height::new(3).to_string(), "height 3", "shown");
-        assert_eq!(Interval::DEFAULT, every(1000), "a thousand");
+        assert_eq!(Interval::DEFAULT, every(2000), "two thousand");
     }
 
     #[test]
