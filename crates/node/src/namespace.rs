@@ -435,19 +435,20 @@ impl Flushes {
             return;
         };
         let now = Instant::now();
-        self.ran.retain(|serial, _| {
-            flushes
-                .iter()
-                .any(|(flushing, _)| flushing.serial() == *serial)
-        });
+        // Only the flushes that go on are remembered.
+        let mut ran = BTreeMap::new();
         let mut due = Vec::new();
         for (flushing, shard) in flushes {
-            let last = self.ran.get(&flushing.serial()).copied();
+            let serial = flushing.serial();
+            let last = self.ran.get(&serial).copied();
             if is_due(store, &flushing, shard, (last, now)).await {
-                let _before: Option<Instant> = self.ran.insert(flushing.serial(), now);
+                let _new: Option<Instant> = ran.insert(serial, now);
                 due.push(flushing);
+            } else if let Some(last) = last {
+                let _new: Option<Instant> = ran.insert(serial, last);
             }
         }
+        self.ran = ran;
         let Some(client) = (!due.is_empty())
             .then(|| crate::transacting(store, quic).ok())
             .flatten()
