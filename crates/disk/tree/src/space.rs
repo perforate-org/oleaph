@@ -546,6 +546,34 @@ mod tests {
         pages
     }
 
+    /// Pages dropped whole come back one at a time, more than a page of
+    /// the drop stack holds, the pages of the stack too.
+    #[test]
+    fn dropped_pages_come_back_before_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = Pages::open(dir.path()).unwrap();
+        let mut space = Space::open(pages, &[], |_| Ok(Vec::new())).unwrap();
+        let dropped: Vec<u64> = (0..2_u64 * 600)
+            .map(|n| n + 2)
+            .filter(|n| n % 2 == 0)
+            .collect();
+        // The pages are there, never used: their numbers are below the end.
+        for _ in 0..1200 {
+            let _new = space.allocate().unwrap();
+        }
+        for &id in &dropped {
+            space.drop_whole(PageId::new(id)).unwrap();
+        }
+        let end = space.head.next;
+        let mut back: Vec<u64> = (0..dropped.len() + 2)
+            .map(|_| space.allocate().unwrap().get())
+            .filter(|id| *id < 1202)
+            .collect();
+        back.sort_unstable();
+        assert_eq!(back, dropped, "every dropped page, once");
+        assert!(space.head.next <= end + 2, "and few new ones");
+    }
+
     #[test]
     fn a_head_that_names_pages_past_its_end_is_damaged() {
         for (fields, why) in [

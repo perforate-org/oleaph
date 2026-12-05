@@ -342,29 +342,41 @@ fn a_split_tree_uses_the_pages_it_let_go_of_again() {
         .split_off(&at, Tree::open(Pages::open(&right_dir).unwrap()).unwrap())
         .unwrap();
     let high = model.split_off(&at);
-    uses_its_pages_again(tree, &left_dir, model);
-    uses_its_pages_again(right, &right_dir, high);
+    uses_its_pages_again(tree, &left_dir, model, 700..2000);
+    uses_its_pages_again(right, &right_dir, high, 0..700);
 }
 
 fn spread_key(n: u32) -> Vec<u8> {
     [vec![5; 100], n.to_be_bytes().to_vec()].concat()
 }
 
-/// Values of several lengths, some with overflow pages.
+/// Values of several lengths, some with an overflow page and some with
+/// a chain of them.
 fn spread_value(n: u32) -> Vec<u8> {
-    let len = 600_u32
-        .checked_add((n % 7).checked_mul(300).unwrap())
-        .unwrap();
+    let len = if n % 5 == 4 {
+        9000
+    } else {
+        600_u32
+            .checked_add((n % 7).checked_mul(300).unwrap())
+            .unwrap()
+    };
     vec![u8::try_from(n % 251).unwrap(); usize::try_from(len).unwrap()]
 }
 
 /// The tree `half` of a split, kept in `dir` and holding `held`, takes
-/// no new pages for fewer entries than it let go of.
-fn uses_its_pages_again(half: Tree, dir: &Path, mut held: BTreeMap<Vec<u8>, Vec<u8>>) {
+/// few new pages for as many entries, as long, as it let go of: those
+/// of `let_go`, under other keys.
+fn uses_its_pages_again(
+    half: Tree,
+    dir: &Path,
+    mut held: BTreeMap<Vec<u8>, Vec<u8>>,
+    let_go: std::ops::Range<u32>,
+) {
     let (mut half, before) = end_of(reopen(half, dir));
-    for n in 5000..5500 {
-        let _stored = half.insert(&spread_key(n), &spread_value(n)).unwrap();
-        let _old = held.insert(spread_key(n), spread_value(n));
+    for n in let_go {
+        let key = spread_key(n.checked_add(10_000).unwrap());
+        let _stored = half.insert(&key, &spread_value(n)).unwrap();
+        let _old = held.insert(key, spread_value(n));
     }
     let (half, after) = end_of(reopen(half, dir));
     let read: Vec<_> = half
@@ -375,7 +387,7 @@ fn uses_its_pages_again(half: Tree, dir: &Path, mut held: BTreeMap<Vec<u8>, Vec<
     assert_eq!(read, want, "reads as its half and what was added");
     reaches_as_the_map(&held, |weight, target| half.reaching(weight, target)).unwrap();
     assert!(
-        after <= before.saturating_add(2),
+        after <= before.saturating_add(before >> 6),
         "no new pages: {before} then {after}"
     );
 }
