@@ -175,6 +175,14 @@ impl Pages {
         })
     }
 
+    /// Whether `dir` holds a checkpoint of a space: its list of files is
+    /// written last, once the checkpoint is whole. It opens nothing, so
+    /// it clears nothing that a space still writes there.
+    #[must_use]
+    pub fn is_checkpointed_at(dir: &Path) -> bool {
+        dir.join(CURRENT).is_file()
+    }
+
     /// The newest checkpoint installed: what the space opens at.
     #[must_use]
     pub const fn checkpoint(&self) -> &Checkpoint {

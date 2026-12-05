@@ -10,6 +10,7 @@
 
 use std::io;
 use std::mem;
+use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt as _};
@@ -343,14 +344,6 @@ impl Machine {
     /// new shard's log starts after the entry, so its versions go on from
     /// this shard's.
     fn split(&mut self, log_id: LogId, split: &Split) -> Result<Applied> {
-        let (halves, right) = match self
-            .state
-            .split(split, AnyMedium::default())
-            .map_err(Error::Medium)?
-        {
-            Ok(split) => split,
-            Err(unsplit) => return Ok(unsplit.into()),
-        };
         let seeded = LogId::new(SEED_LEADER, log_id.index);
         let meta = SnapshotMeta {
             last_log_id: Some(seeded),
@@ -359,8 +352,29 @@ impl Machine {
                 self.membership.membership().clone(),
             ),
         };
-        let seed = SnapshotBytes::encode(&meta, &right)?;
-        self.home.sow(halves.right().id(), &seed)?;
+        let layout = self.home.layout().clone();
+        // A replica in pages forks them for the right half, copying no key.
+        let scratch = self
+            .home
+            .pages()
+            .is_dir()
+            .then(|| layout.seed_scratch(split.right()))
+            .transpose()?;
+        let into = match &scratch {
+            Some(dir) => paged_at(dir)?,
+            None => AnyMedium::default(),
+        };
+        let (halves, right) = match self.state.split(split, into).map_err(Error::Medium)? {
+            Ok(split) => split,
+            Err(unsplit) => return Ok(unsplit.into()),
+        };
+        if scratch.is_some() {
+            sow_pages(right, &meta)?;
+            layout.sow_pages(halves.right().id())?;
+        } else {
+            let seed = SnapshotBytes::encode(&meta, &right)?;
+            self.home.sow(halves.right().id(), &seed)?;
+        }
         Ok(Applied::Split(halves))
     }
 
@@ -418,8 +432,51 @@ fn keys_at(home: &Home) -> Result<AnyMedium> {
     if !dir.is_dir() {
         return Ok(AnyMedium::default());
     }
-    let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
+    paged_at(&dir)
+}
+
+/// Keys kept in the pages in `dir`.
+///
+/// # Errors
+///
+/// When the pages cannot be read.
+fn paged_at(dir: &Path) -> Result<AnyMedium> {
+    let tree = Tree::open(Pages::open(dir).map_err(Error::from)?).map_err(Error::from)?;
     Ok(AnyMedium::from(Paged::new(tree)))
+}
+
+/// Checkpoints `right`, the right half of a split in pages, as of
+/// `meta`, the seed's: its pages then open as the new shard's.
+///
+/// # Errors
+///
+/// When the pages cannot be written.
+fn sow_pages(right: ShardStateOn<AnyMedium>, meta: &SnapshotMeta) -> Result<()> {
+    let right = Mutex::new(Sowing(right));
+    let ((), taken) = ShardStateOn::cut(
+        || right.lock(),
+        |_| {
+            let mut checkpoint = Vec::new();
+            put_meta(&mut checkpoint, meta);
+            ((), checkpoint)
+        },
+    )
+    .map_err(Error::from)?;
+    let Taken::Checkpoint(_) = taken else {
+        return Err(Error::from(io::Error::other(
+            "a seed in pages was not cut as a checkpoint",
+        )));
+    };
+    Ok(())
+}
+
+/// The right half of a split in pages, being sown.
+struct Sowing(ShardStateOn<AnyMedium>);
+
+impl AsMut<ShardStateOn<AnyMedium>> for Sowing {
+    fn as_mut(&mut self) -> &mut ShardStateOn<AnyMedium> {
+        &mut self.0
+    }
 }
 
 /// The leader a seed's entry is written by: nobody, before the first term.
@@ -518,13 +575,13 @@ impl<C: Config> RaftStateMachine<C> for StateMachine {
 #[cfg(test)]
 mod tests {
     use futures_util::FutureExt as _;
-    use oleaph_shard::{ShardId, ShardState};
-    use oleaph_storage::{Command, End, Restrata, Span, Spans, Version, WriteBatch};
+    use oleaph_shard::{ShardId, ShardState, Split};
+    use oleaph_storage::{Command, End, Memory, Restrata, Span, Spans, Version, WriteBatch};
     use openraft::RaftSnapshotBuilder;
     use openraft::storage::RaftStateMachine;
 
-    use super::{StateMachine, Stored};
-    use crate::layout::Layout;
+    use super::{SEED_LEADER, StateMachine, Stored};
+    use crate::layout::{Layout, Seed};
     use crate::snapshot::{SnapshotBytes, SnapshotData, SnapshotDir};
     use crate::types::testing::membership;
     use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
@@ -712,5 +769,59 @@ mod tests {
         let again = StateMachine::open(layout.home(shard), shard).unwrap();
         assert_eq!(held(&again), sent, "opened from its pages");
         assert_eq!(again.applied(), snapshot.last_log_id, "as of the snapshot");
+    }
+
+    /// A replica in pages splits by forking them: the right half is sown
+    /// as pages checkpointed as of the split, with no snapshot written,
+    /// and the new shard opens from them once they are planted.
+    #[test]
+    fn a_replica_in_pages_sows_the_right_half_as_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::open(root.path()).unwrap();
+        let shard = ShardId::new(3);
+        layout.keep_in_pages(shard).unwrap();
+        let mut machine = StateMachine::open(layout.home(shard), shard).unwrap();
+        let mut sent = ShardState::default();
+        let write = (0_u8..50).fold(WriteBatch::new(), |batch, key| batch.put([key], [key]));
+        let _put = sent.apply(Version::new(4), Command::Kv(write)).unwrap();
+        let snapshot = meta(7);
+        RaftStateMachine::<Test>::install_snapshot(
+            &mut machine,
+            &snapshot,
+            SnapshotBytes::encode(&snapshot, &sent).unwrap().into(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+
+        let right = ShardId::new(9);
+        let epoch = machine.read(|state| state.shard().epoch());
+        let at = meta(8).last_log_id.unwrap();
+        let split = Split::new([25_u8], right, epoch);
+        let _applied = machine.machine.lock().split(at, &split).unwrap();
+        let seeds = layout.seeds().unwrap();
+        assert_eq!(seeds, [(right, Seed::Paged)], "sown as pages");
+        assert!(
+            !root.path().join("seeds/9/snapshot").exists(),
+            "no snapshot written"
+        );
+        layout.plant_pages(right).unwrap();
+        layout.discard(right).unwrap();
+
+        let held = |opened: &StateMachine| {
+            opened.read(|state| {
+                ShardState::new(state.shard().clone(), state.kv().to_memory().unwrap())
+            })
+        };
+        let mut left = sent.clone();
+        let (_, from) = left.split(&split, Memory::default()).unwrap().unwrap();
+        assert_eq!(held(&machine), left, "the left half stays");
+        let planted = StateMachine::open(layout.home(right), right).unwrap();
+        assert_eq!(
+            planted.applied(),
+            Some(LogId::new(SEED_LEADER, at.index)),
+            "as of the split"
+        );
+        assert_eq!(held(&planted), from, "the right half");
     }
 }

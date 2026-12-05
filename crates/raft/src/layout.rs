@@ -10,6 +10,10 @@
 //! <root>/shards/<id>/pages.old/  the pages that one took the place of
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
 //!                                until the store plants it
+//! <root>/seeds/<id>/pages/       or, when the shard split kept its keys in
+//!                                pages, the new shard's pages, whose
+//!                                newest checkpoint is its first snapshot
+//! <root>/seeds/<id>/pages.new/   those pages, until they are checkpointed
 //! <root>/shards/<id>.new/        a replica's home being replaced
 //! <root>/shards/<id>.old/        the home it replaces
 //! ```
@@ -17,7 +21,10 @@
 //! A split writes its seed, durably, before it finishes applying, so a
 //! crash either replays the split or finds the seed. The store plants each
 //! seed as the new shard's snapshot, unless the shard already holds one,
-//! and only then removes it.
+//! and only then removes it. Seeded pages are not copied: they are
+//! forked from the splitting shard's, and planted by moving them into
+//! the new shard's home. They are checkpointed beside the seed and only
+//! then moved in its place, so a seed in pages is always whole.
 //!
 //! A home is replaced by renaming the old one aside and the new one into
 //! its place. Opening the layout finishes a replacement a crash cut short
@@ -46,6 +53,8 @@ const PAGES: &str = "pages";
 const INCOMING: &str = "pages.new";
 /// The pages incoming ones took the place of, until they are removed.
 const OUTGOING: &str = "pages.old";
+/// Pages a split puts in a seed, until they are checkpointed.
+const SCRATCH: &str = "pages.new";
 
 /// What a home being replaced is, by the suffix of its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,6 +90,15 @@ impl Aside {
 pub(crate) struct Layout {
     root: PathBuf,
     sown: Arc<Mutex<BTreeSet<ShardId>>>,
+}
+
+/// The first state of a shard a split made, as it was sown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Seed {
+    /// A snapshot, to store as the shard's own.
+    Encoded(SnapshotBytes),
+    /// Pages checkpointed as of the split, to take as the shard's own.
+    Paged,
 }
 
 /// The directory of one shard's replica.
@@ -122,15 +140,6 @@ impl Layout {
         Ok(())
     }
 
-    /// Has the replica of `id`, which is not open, keep its keys as its
-    /// seed says: in pages, when the shard it split from kept them so.
-    pub(crate) fn keep_as_sown(&self, id: ShardId) -> Result<()> {
-        if self.seed_dir(id).join(PAGES).is_dir() {
-            self.keep_in_pages(id)?;
-        }
-        Ok(())
-    }
-
     /// The shards that have a home.
     pub(crate) fn shards(&self) -> Result<BTreeSet<ShardId>> {
         Ok(ids(&self.root.join(SHARDS))?)
@@ -152,10 +161,9 @@ impl Layout {
         Ok(())
     }
 
-    /// The seeds written since the last call, by shard, each with the
-    /// snapshot it holds. A seed discarded since it was written is left
-    /// out.
-    pub(crate) fn seeds(&self) -> Result<Vec<(ShardId, SnapshotBytes)>> {
+    /// The seeds written since the last call, by shard. A seed discarded
+    /// since it was written is left out.
+    pub(crate) fn seeds(&self) -> Result<Vec<(ShardId, Seed)>> {
         let sown = std::mem::take(&mut *self.sown.lock());
         let mut seeds = Vec::new();
         for id in sown {
@@ -167,12 +175,55 @@ impl Layout {
     }
 
     /// The seed of shard `id`, if there is one.
-    fn seed(&self, id: ShardId) -> Result<Option<SnapshotBytes>> {
+    fn seed(&self, id: ShardId) -> Result<Option<Seed>> {
         let seed = self.seed_dir(id);
         if !seed.exists() {
             return Ok(None);
         }
-        SnapshotDir::open(&seed)?.load()
+        if seeded_pages(&seed.join(PAGES)) {
+            return Ok(Some(Seed::Paged));
+        }
+        Ok(SnapshotDir::open(&seed)?.load()?.map(Seed::Encoded))
+    }
+
+    /// Where the split that makes shard `id` puts its pages while it
+    /// checkpoints them, cleared of what an earlier try left: they are
+    /// sown by [`Layout::sow_pages`] once checkpointed.
+    pub(crate) fn seed_scratch(&self, id: ShardId) -> Result<PathBuf> {
+        let scratch = self.seed_dir(id).join(SCRATCH);
+        remove(&scratch)?;
+        disk::create_dir_all(&scratch)?;
+        Ok(scratch)
+    }
+
+    /// Sows the pages checkpointed in shard `id`'s scratch as its seed,
+    /// durably, for the store to plant. Pages sown before a crash, by the
+    /// same split as of the same entry, stay, and the scratch goes.
+    pub(crate) fn sow_pages(&self, id: ShardId) -> Result<()> {
+        let seed = self.seed_dir(id);
+        if seeded_pages(&seed.join(PAGES)) {
+            remove(&seed.join(SCRATCH))?;
+        } else {
+            remove(&seed.join(PAGES))?;
+            disk::rename(&seed.join(SCRATCH), &seed.join(PAGES))?;
+        }
+        sync_dir(&seed)?;
+        sync_dir(&self.root.join(SEEDS))?;
+        let _new: bool = self.sown.lock().insert(id);
+        Ok(())
+    }
+
+    /// Moves the pages seeded for shard `id` into its home, as its own,
+    /// durably: the home holds none yet.
+    pub(crate) fn plant_pages(&self, id: ShardId) -> Result<()> {
+        let home = self.home(id);
+        disk::create_dir_all(&home.dir)?;
+        remove(&home.pages())?;
+        let seed = self.seed_dir(id);
+        disk::rename(&seed.join(PAGES), &home.pages())?;
+        sync_dir(&home.dir)?;
+        sync_dir(&seed)?;
+        Ok(())
     }
 
     /// Removes the seed of shard `id`.
@@ -275,13 +326,14 @@ impl Home {
     }
 
     /// Writes `seed` as the first snapshot of the new shard `id`, durably,
-    /// for the store to plant. Its replica keeps its keys where this one
-    /// does.
+    /// for the store to plant.
     pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
-        if self.pages().is_dir() {
-            disk::create_dir_all(&self.layout.seed_dir(id).join(PAGES))?;
-        }
         self.layout.sow(id, seed)
+    }
+
+    /// The layout this home is in.
+    pub(crate) const fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Replaces this home, durably, by a new one that `fill` fills: a
@@ -334,6 +386,12 @@ fn settle(aside: &Path, place: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether seeded pages in `dir` hold a checkpoint, looked at without
+/// opening them, which would clear what a split still writes there.
+fn seeded_pages(dir: &Path) -> bool {
+    oleaph_storage::Pages::is_checkpointed_at(dir)
+}
+
 /// Removes the directory `dir` and what it holds, if it is there.
 fn remove(dir: &Path) -> io::Result<()> {
     match disk::remove_dir_all(dir) {
@@ -359,7 +417,7 @@ fn ids(dir: &Path) -> io::Result<BTreeSet<ShardId>> {
 mod tests {
     use oleaph_shard::{ShardId, ShardState};
 
-    use super::Layout;
+    use super::{Layout, Seed};
     use crate::snapshot::SnapshotBytes;
     use crate::types::SnapshotMeta;
 
@@ -416,7 +474,7 @@ mod tests {
         home.sow(ShardId::new(2), &seed).unwrap();
         assert_eq!(
             layout.seeds().unwrap(),
-            [(ShardId::new(2), seed.clone())],
+            [(ShardId::new(2), Seed::Encoded(seed.clone()))],
             "sown"
         );
         assert!(layout.seeds().unwrap().is_empty(), "taken");
@@ -428,7 +486,7 @@ mod tests {
         let reopened = Layout::open(root.path()).unwrap();
         assert_eq!(
             reopened.seeds().unwrap(),
-            [(ShardId::new(2), seed.clone())],
+            [(ShardId::new(2), Seed::Encoded(seed.clone()))],
             "left from before"
         );
         reopened.discard(ShardId::new(2)).unwrap();

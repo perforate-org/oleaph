@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use crate::backup::Backup;
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::layout::Layout;
+use crate::layout::{Layout, Seed};
 use crate::network::rpc::{Message, Refusal, Response};
 use crate::network::{Network, Transport};
 use crate::replica::{Diverged, Member, Replica, Stop};
@@ -353,7 +353,7 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
     /// replica, unless the replica already holds a state. An empty replica
     /// that a message opened is stopped first, and opened again on the
     /// seed. The caller holds `opening`.
-    async fn plant_one(&self, shard: ShardId, seed: &SnapshotBytes) -> Result<()> {
+    async fn plant_one(&self, shard: ShardId, seed: &Seed) -> Result<()> {
         let open = self.replicas.lock().get(&shard).cloned();
         if let Some(replica) = open {
             if replica.is_initialized() {
@@ -362,10 +362,14 @@ impl<C: Config, T: Transport<C>> Shared<C, T> {
             drop(self.replicas.lock().remove(&shard));
             replica.shutdown(Stop::Cleanly).await?;
         }
-        self.layout.keep_as_sown(shard)?;
-        let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
-        if snapshots.load()?.is_none() {
-            snapshots.store(seed)?;
+        match seed {
+            Seed::Encoded(bytes) => {
+                let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
+                if snapshots.load()?.is_none() {
+                    snapshots.store(bytes)?;
+                }
+            }
+            Seed::Paged => self.layout.plant_pages(shard)?,
         }
         self.layout.discard(shard)?;
         let _replica: Arc<Replica<C>> = self.open(shard).await?;
