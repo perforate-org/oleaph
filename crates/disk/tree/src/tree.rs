@@ -7,8 +7,8 @@ use oleaph_codec::DecodeError;
 use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
-    Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally, load_branch,
-    lookup, lookup_at, reaching, split_entries,
+    Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally,
+    load_branch, lookup, lookup_at, reaching, split_entries,
 };
 use crate::nodes::Nodes;
 use crate::payload::{Cut, Payload};
@@ -279,7 +279,7 @@ impl Tree {
                 )?;
                 was.release(&mut self.space)?;
                 // A longer value may not fit where the old one did.
-                self.place_leaf(leaf, entries, path)?;
+                self.place_leaf(leaf, entries, Added::Among, path)?;
                 Ok(Stored::Replaced)
             }
             Err(index) => {
@@ -287,8 +287,13 @@ impl Tree {
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
                 self.recount(&path, Count::Added(key.len().saturating_add(stored.len())))?;
+                let added = if index >= entries.len() {
+                    Added::Last
+                } else {
+                    Added::Among
+                };
                 entries.insert(index.min(entries.len()), Entry::new(key, stored));
-                self.place_leaf(leaf, entries, path)?;
+                self.place_leaf(leaf, entries, added, path)?;
                 Ok(Stored::Added)
             }
         }
@@ -491,18 +496,20 @@ impl Tree {
         self.space.release(id)
     }
 
-    /// Writes leaf `id`, split in two when it does not fit, and the
-    /// branches above it that the split changes.
+    /// Writes leaf `id`, split in two when it does not fit, as the entry
+    /// `added` last went in, and the branches above it that the split
+    /// changes.
     fn place_leaf(
         &mut self,
         id: PageId,
         entries: Vec<Entry>,
+        added: Added,
         mut path: Vec<Step>,
     ) -> Result<(), TreeError> {
         let Some(Node::Leaf(full)) = self.put_if_fits(id, Node::Leaf(entries))? else {
             return Ok(());
         };
-        let (left, right) = split_entries(full);
+        let (left, right) = split_entries(full, added);
         let separator = self.separator(&left, &right)?;
         let right_id = self.space.allocate()?;
         let (left_tally, right_tally) = (leaf_tally(&left), leaf_tally(&right));

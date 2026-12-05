@@ -26,12 +26,35 @@ pub(crate) enum Cut {
     Value,
 }
 
+/// The most bytes of a key a node holds.
+const KEY_INLINE: usize = 256;
+
+/// The most bytes of a value a node holds: a value of 1 KiB and the few
+/// bytes its owner adds stays whole.
+const VALUE_INLINE: usize = 1080;
+
+/// The most bytes an entry takes in a leaf: its key and value, each with
+/// its length and a link to its overflow pages.
+pub(crate) const MOST_ENTRY: usize =
+    2 * (size_of::<u32>() + size_of::<u64>()) + KEY_INLINE + VALUE_INLINE;
+
 impl Cut {
-    /// How many bytes stay in the node.
-    const fn inline(self) -> usize {
+    /// How many of the `len` bytes of a payload stay in the node.
+    ///
+    /// A key keeps its first bytes, which order it, up to a limit. A
+    /// value stays whole when it is short enough; else what stays is
+    /// what is left over after whole overflow pages, when it is short
+    /// enough, so the overflow pages are full; else nothing.
+    fn inline(self, len: usize) -> usize {
         match self {
-            Self::Key => 256,
-            Self::Value => 736,
+            Self::Key => len.min(KEY_INLINE),
+            Self::Value => {
+                if len <= VALUE_INLINE {
+                    return len;
+                }
+                let left = len % OVERFLOW;
+                if left <= VALUE_INLINE { left } else { 0 }
+            }
         }
     }
 }
@@ -62,7 +85,7 @@ impl Payload {
     /// pages.
     pub(crate) fn store(space: &mut Space, bytes: &[u8], cut: Cut) -> Result<Self, TreeError> {
         let len = u32::try_from(bytes.len()).map_err(|_| TreeError::TooLong(bytes.len()))?;
-        let (inline, rest) = bytes.split_at(bytes.len().min(cut.inline()));
+        let (inline, rest) = bytes.split_at(cut.inline(bytes.len()));
         let mut ids = Vec::new();
         for _ in rest.chunks(OVERFLOW) {
             ids.push(space.allocate()?);
@@ -88,11 +111,11 @@ impl Payload {
     /// starts at page `first`; the overflow pages are not written.
     #[cfg(test)]
     pub(crate) fn spilled(bytes: &[u8], cut: Cut, first: PageId) -> Self {
-        let inline = bytes.get(..cut.inline()).unwrap_or(bytes);
+        let inline = bytes.get(..cut.inline(bytes.len())).unwrap_or(bytes);
         Self {
             len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
             inline: inline.to_vec(),
-            overflow: (bytes.len() > cut.inline()).then_some(first),
+            overflow: (bytes.len() > inline.len()).then_some(first),
         }
     }
 
@@ -187,8 +210,8 @@ impl<'a> Held<'a> {
     pub(crate) fn decode(reader: &mut Reader<'a>, cut: Cut) -> Result<Self, DecodeError> {
         let len: u32 = reader.read()?;
         let whole = usize::try_from(len).map_err(|_| DecodeError::Invalid)?;
-        let inline = reader.take(whole.min(cut.inline()))?;
-        let overflow = if whole > cut.inline() {
+        let inline = reader.take(cut.inline(whole))?;
+        let overflow = if whole > inline.len() {
             let first: u64 = reader.read()?;
             if first == 0 {
                 return Err(DecodeError::Invalid);
@@ -284,5 +307,22 @@ mod proofs {
         if let Some(input) = bytes.get(..len) {
             let _decoded = Payload::decode(&mut Reader::new(input), cut);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_pages::PageId;
+
+    use super::{Cut, KEY_INLINE, MOST_ENTRY, OVERFLOW, Payload, VALUE_INLINE};
+
+    /// The longest key and value a leaf holds take [`MOST_ENTRY`] bytes:
+    /// both cut short, with links to their overflow pages.
+    #[test]
+    fn the_largest_entry_takes_most_entry_bytes() {
+        let first = PageId::new(9);
+        let key = Payload::spilled(&[1; KEY_INLINE + 1], Cut::Key, first);
+        let value = Payload::spilled(&[2; VALUE_INLINE + OVERFLOW], Cut::Value, first);
+        assert_eq!(key.encoded_len() + value.encoded_len(), MOST_ENTRY);
     }
 }

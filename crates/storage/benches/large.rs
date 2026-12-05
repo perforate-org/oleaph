@@ -1,7 +1,8 @@
 //! What a large shard in pages costs at each step its size matters to:
 //! filling it, checkpointing, measuring its footprint, finding its
 //! middle, cutting it into chunks, and splitting it in two. Run with
-//! `OLEAPH_LARGE_MIB` (default 256) for the size of the state.
+//! `OLEAPH_LARGE_MIB` (default 256) for the size of the state, and
+//! `OLEAPH_LARGE_VALUE` (default 512) for the bytes of each value.
 #![expect(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -18,8 +19,6 @@ use proptest as _;
 
 /// Keys per batch.
 const BATCH: u64 = 1024;
-/// Bytes of each value.
-const VALUE: usize = 512;
 /// Batches between checkpoints while filling.
 const CHECKPOINT_EVERY: u64 = 64;
 
@@ -31,17 +30,28 @@ fn pages(dir: &std::path::Path) -> Paged {
     Paged::new(Tree::open(Pages::open(dir).unwrap()).unwrap())
 }
 
-fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
+/// Checkpoints `state`: how long it took to write the checkpoint, and
+/// then to merge.
+fn checkpoint(state: &mut KvStateOn<Paged>) -> (Duration, Duration) {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
     let start = Instant::now();
     let mut checkpoints = state.checkpoints().unwrap().unwrap();
     let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
     checkpoints.install(written).unwrap();
+    let installed = start.elapsed();
     if let Some(merging) = checkpoints.merging() {
         checkpoints.install_merge(merging.write().unwrap()).unwrap();
     }
-    start.elapsed()
+    (installed, start.elapsed().saturating_sub(installed))
+}
+
+/// The bytes of the files in `dir`.
+fn on_disk(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum()
 }
 
 fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
@@ -56,32 +66,39 @@ fn main() {
         .ok()
         .and_then(|mib| mib.parse().ok())
         .unwrap_or(256);
+    let value: usize = std::env::var("OLEAPH_LARGE_VALUE")
+        .ok()
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap_or(512);
     let keys = mib
         .saturating_mul(1 << 20)
-        .checked_div(u64::try_from(VALUE).unwrap())
+        .checked_div(u64::try_from(value).unwrap())
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut state = KvStateOn::on(pages(&dir.path().join("left")), Retention::default());
     let mut version = 0_u64;
-    let mut checkpointing = Duration::ZERO;
+    let (mut checkpointing, mut merging) = (Duration::ZERO, Duration::ZERO);
     timed(&format!("fill {mib} MiB ({keys} keys)"), || {
         for batch in 0..keys.div_ceil(BATCH) {
             let first = batch.saturating_mul(BATCH);
             let writes = (first..first.saturating_add(BATCH).min(keys))
                 .fold(WriteBatch::new(), |writes, index| {
-                    writes.put(key(index), vec![7; VALUE])
+                    writes.put(key(index), vec![7; value])
                 });
             version = version.saturating_add(1);
             let _outcome = state
                 .apply(Version::new(version), Command::Kv(writes))
                 .unwrap();
             if batch % CHECKPOINT_EVERY == CHECKPOINT_EVERY - 1 {
-                checkpointing = checkpointing.saturating_add(checkpoint(&mut state));
+                let (written, merged) = checkpoint(&mut state);
+                checkpointing = checkpointing.saturating_add(written);
+                merging = merging.saturating_add(merged);
             }
         }
     });
-    println!("  of which checkpoints: {checkpointing:.2?}");
+    println!("  of which checkpoints: {checkpointing:.2?}, and merges: {merging:.2?}");
     let _last = timed("last checkpoint", || checkpoint(&mut state));
+    println!("  on disk {} MiB", on_disk(&dir.path().join("left")) >> 20);
     let footprint = timed("footprint", || state.footprint().unwrap());
     println!("  footprint {} MiB", footprint.bytes() >> 20);
     let middle = timed("middle", || state.middle().unwrap().unwrap().into_owned());

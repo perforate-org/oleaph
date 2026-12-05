@@ -19,14 +19,15 @@
 //! Both are read a page at a time at its offset, and each page read is
 //! checked against its checksum.
 
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Read as _, Write};
+use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write};
 use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader};
 
-use crate::page::{Bytes, PAGE, checksum};
+use crate::page::{Bytes, PAGE, ZEROS, checksum};
 use crate::{PageId, PagesError};
 
 const BASE: Format = Format::new(*b"OLPB", 1);
@@ -125,24 +126,94 @@ impl Base {
         Ok(Some(page))
     }
 
-    /// Writes a base of the pages below `count` to `out`, each as `page`
-    /// reads it.
-    pub(crate) fn write(
+    /// Writes to `out` a base of the pages below `count` as `base` and
+    /// `overlays` over it, oldest first, hold them. The runs of pages no
+    /// overlay holds are at the same offsets in both bases, and are
+    /// copied by the file system, which may share them rather than copy
+    /// them; their checksums are carried over.
+    pub(crate) fn fold(
         out: &mut File,
         count: u64,
-        mut page: impl FnMut(PageId) -> Result<Bytes, PagesError>,
+        base: Option<&Self>,
+        overlays: &[&Overlay],
     ) -> Result<(), PagesError> {
-        let mut out = BufWriter::new(out);
+        let newest = newest(overlays);
         let header = BASE.write(Vec::new(), |body| body.write_all(&count.to_le_bytes()))?;
-        write_padded(&mut out, &header)?;
-        let mut sums = Vec::new();
-        for number in 0..count {
-            let bytes = page(PageId::new(number))?;
-            out.write_all(&bytes)?;
-            sums.extend_from_slice(&checksum(&bytes).to_le_bytes());
+        write_padded(out, &header)?;
+        let mut folding = Folding {
+            sums: match base {
+                Some(base) => base.sums()?,
+                None => Vec::new(),
+            },
+            base,
+            out,
+            folded: Vec::new(),
+        };
+        let mut next = 0_u64;
+        for (&page, &(layer, position)) in newest.range(..PageId::new(count)) {
+            folding.copy(next, page.get())?;
+            let overlay = overlays.get(layer).ok_or(PagesError::Stale)?;
+            let (_, crc) = overlay.index.get(position).ok_or(PagesError::Stale)?;
+            folding
+                .out
+                .write_all(&overlay.read(page)?.ok_or(PagesError::Stale)?)?;
+            folding.folded.extend_from_slice(&crc.to_le_bytes());
+            next = page.get().saturating_add(1);
         }
-        out.write_all(&sums)?;
-        out.flush()?;
+        folding.copy(next, count)?;
+        folding.out.write_all(&folding.folded)?;
+        folding.out.flush()?;
+        Ok(())
+    }
+
+    /// The checksums of its pages, in order, as the file holds them.
+    fn sums(&self) -> Result<Vec<u8>, PagesError> {
+        let len = self.count.checked_mul(4).ok_or_else(too_large)?;
+        let mut sums = vec![0; usize::try_from(len).map_err(|_| too_large())?];
+        self.file
+            .read_exact_at(&mut sums, pages(self.count.saturating_add(1))?)?;
+        Ok(sums)
+    }
+}
+
+/// A base being folded into a new one.
+struct Folding<'f> {
+    out: &'f mut File,
+    base: Option<&'f Base>,
+    /// The checksums of the base's pages.
+    sums: Vec<u8>,
+    /// The checksums of the pages written.
+    folded: Vec<u8>,
+}
+
+impl Folding<'_> {
+    /// Writes the pages from `from` up to `to` as the base holds them,
+    /// copied by the file system, and zeros past its end, with their
+    /// checksums.
+    fn copy(&mut self, from: u64, to: u64) -> Result<(), PagesError> {
+        if from >= to {
+            return Ok(());
+        }
+        let held = self.base.map_or(from, |base| base.count.clamp(from, to));
+        if let Some(base) = self.base.filter(|_| held > from) {
+            let mut source = &base.file;
+            let _at: u64 = source.seek(SeekFrom::Start(pages(from.saturating_add(1))?))?;
+            let len = pages(held.saturating_sub(from))?;
+            let copied = io::copy(&mut source.take(len), self.out)?;
+            if copied != len {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            let start = usize::try_from(from.saturating_mul(4)).map_err(|_| too_large())?;
+            let end = usize::try_from(held.saturating_mul(4)).map_err(|_| too_large())?;
+            let sums = self.sums.get(start..end).ok_or(PagesError::Stale)?;
+            self.folded.extend_from_slice(sums);
+        }
+        let zeros = to.saturating_sub(held);
+        let _written: u64 = io::copy(&mut io::repeat(0).take(pages(zeros)?), self.out)?;
+        let zero_sum = checksum(&ZEROS).to_le_bytes();
+        for _ in 0..zeros {
+            self.folded.extend_from_slice(&zero_sum);
+        }
         Ok(())
     }
 }
@@ -217,27 +288,80 @@ impl Overlay {
             .map_or(0, |(page, _)| page.get().saturating_add(1))
     }
 
+    /// How many pages it holds.
+    pub(crate) fn count(&self) -> u64 {
+        u64::try_from(self.index.len()).unwrap_or(u64::MAX)
+    }
+
     /// Writes an overlay of `changed`, ascending, to `out`.
     pub(crate) fn write<'p>(
         out: &mut File,
         changed: impl ExactSizeIterator<Item = (PageId, &'p Bytes)> + Clone,
-    ) -> io::Result<()> {
-        let mut out = BufWriter::new(out);
-        let count = u64::try_from(changed.len()).map_err(|_| too_large())?;
-        let header = OVERLAY.write(Vec::new(), |body| {
-            body.write_all(&count.to_le_bytes())?;
-            for (page, bytes) in changed.clone() {
-                body.write_all(&page.get().to_le_bytes())?;
-                body.write_all(&checksum(bytes).to_le_bytes())?;
-            }
-            Ok(())
-        })?;
-        write_padded(&mut out, &header)?;
-        for (_, bytes) in changed {
-            out.write_all(bytes)?;
-        }
-        out.flush()
+    ) -> Result<(), PagesError> {
+        let index: Vec<(PageId, u32)> = changed
+            .clone()
+            .map(|(page, bytes)| (page, checksum(bytes)))
+            .collect();
+        write_overlay(out, &index, changed.map(|(_, bytes)| Ok(*bytes)))
     }
+
+    /// Writes one overlay of `squashed`, oldest first, to `out`: each
+    /// page as the newest of them that holds it holds it.
+    pub(crate) fn squash(out: &mut File, squashed: &[&Self]) -> Result<(), PagesError> {
+        let newest = newest(squashed);
+        let held = |&(layer, position): &(usize, usize)| {
+            squashed
+                .get(layer)
+                .and_then(|overlay| Some((*overlay, overlay.index.get(position)?)))
+        };
+        let index: Vec<(PageId, u32)> = newest
+            .values()
+            .filter_map(held)
+            .map(|(_, &entry)| entry)
+            .collect();
+        let pages = newest
+            .values()
+            .filter_map(held)
+            .map(|(overlay, &(page, _))| overlay.read(page)?.ok_or(PagesError::Stale));
+        write_overlay(out, &index, pages)
+    }
+}
+
+/// Where each page `overlays`, oldest first, hold is newest: by the
+/// overlay's position in them, and the page's in the overlay.
+fn newest(overlays: &[&Overlay]) -> BTreeMap<PageId, (usize, usize)> {
+    let mut newest = BTreeMap::new();
+    for (layer, overlay) in overlays.iter().enumerate() {
+        for (position, (page, _)) in overlay.index.iter().enumerate() {
+            let _older = newest.insert(*page, (layer, position));
+        }
+    }
+    newest
+}
+
+/// Writes an overlay to `out` of the pages `index` names, ascending, with
+/// their checksums, and then `pages`, in the same order.
+fn write_overlay(
+    out: &mut File,
+    index: &[(PageId, u32)],
+    pages: impl Iterator<Item = Result<Bytes, PagesError>>,
+) -> Result<(), PagesError> {
+    let mut out = BufWriter::new(out);
+    let count = u64::try_from(index.len()).map_err(|_| too_large())?;
+    let header = OVERLAY.write(Vec::new(), |body| {
+        body.write_all(&count.to_le_bytes())?;
+        for (page, crc) in index {
+            body.write_all(&page.get().to_le_bytes())?;
+            body.write_all(&crc.to_le_bytes())?;
+        }
+        Ok(())
+    })?;
+    write_padded(&mut out, &header)?;
+    for page in pages {
+        out.write_all(&page?)?;
+    }
+    out.flush()?;
+    Ok(())
 }
 
 /// The count a header's first bytes name, after checking the magic and
