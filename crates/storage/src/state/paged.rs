@@ -299,29 +299,10 @@ impl Medium for Paged {
         Ok(())
     }
 
-    fn split_off(
-        &mut self,
-        at: &[u8],
-        mut into: Self,
-        newest: Version,
-    ) -> Result<Self, PagedError> {
-        for _ in 0..self.batches() {
-            let moved: Vec<(Vec<u8>, Versions)> = self
-                .range(Bound::Included(at), Bound::Unbounded, newest)
-                .take(SWEEP_BATCH)
-                .map(|record| {
-                    record.map(|(key, versions)| (key.into_owned(), versions.into_owned()))
-                })
-                .collect::<Result<_, _>>()?;
-            if moved.is_empty() {
-                return Ok(into);
-            }
-            for (key, versions) in moved {
-                into.put(&key, &versions)?;
-                let _removed = self.tree.remove(&key)?;
-            }
-        }
-        Ok(into)
+    /// Forks the pages into `into`'s store and cuts each tree at `at`:
+    /// no key is copied; see [`Tree::split_off`].
+    fn split_off(&mut self, at: &[u8], into: Self, _newest: Version) -> Result<Self, PagedError> {
+        Ok(Self::new(self.tree.split_off(at, into.tree)?))
     }
 
     fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {

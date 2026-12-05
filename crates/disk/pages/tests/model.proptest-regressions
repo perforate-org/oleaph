@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b6f92832f9c743e02c408dd8c852d2533d0d91b7a5c970de016a3b9e5d38284e # shrinks to ops = [Checkpoint, Checkpoint, Checkpoint, Checkpoint, Checkpoint, Checkpoint, Write { page: 0, byte: 1 }, Checkpoint, Checkpoint, Fork { byte: 0 }, Merge, Restart]

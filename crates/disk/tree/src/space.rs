@@ -1,5 +1,15 @@
 //! The pages the tree is made of: its head on page 0, the pages it uses,
 //! and the free ones it can use again.
+//!
+//! Free pages are of two kinds. A page given back alone is put on the
+//! free list, a chain through the free pages themselves. A part of the
+//! tree let go whole, as a cut lets go of half of it, is put on the drop
+//! stack by the page it starts from, unread and unwritten: when a page
+//! is wanted and none is on the free list, the page on top of the stack
+//! is taken, and the pages it leads to, which the tree names, go on the
+//! stack in its place. So letting go of a part of any size costs a page
+//! write or so, and its pages are read one at a time as they are used
+//! again.
 
 use std::borrow::Cow;
 
@@ -10,7 +20,7 @@ use crate::TreeError;
 use crate::tally::{Count, Tally};
 
 /// The head page: `len u32 | framed`, where the framed body is
-/// `root u64 | free u64 | next u64 | count u64 | bytes u64`.
+/// `root u64 | free u64 | next u64 | count u64 | bytes u64 | dropped u64`.
 const HEAD: Format = Format::new(*b"OLTR", 1);
 
 /// The page the head lives on.
@@ -26,6 +36,10 @@ pub(crate) enum Kind {
     Branch,
     Overflow,
     Free,
+    /// A page of the drop stack:
+    /// `tag u8 | next u64 | count u16 | page u64 * count`, the page under
+    /// it next, 0 at the bottom.
+    Dropped,
 }
 
 impl Kind {
@@ -35,6 +49,7 @@ impl Kind {
             Self::Branch => 2,
             Self::Overflow => 3,
             Self::Free => 4,
+            Self::Dropped => 5,
         }
     }
 
@@ -44,6 +59,7 @@ impl Kind {
             2 => Ok(Self::Branch),
             3 => Ok(Self::Overflow),
             4 => Ok(Self::Free),
+            5 => Ok(Self::Dropped),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -60,7 +76,19 @@ struct Head {
     next: u64,
     /// How many entries the tree holds, and their bytes.
     tally: Tally,
+    /// The top page of the drop stack, or 0 when it is empty.
+    dropped: u64,
 }
+
+/// The pages a page of the tree leads to, which go on the drop stack when
+/// it is taken from it: what the tree tells its space, which does not
+/// know what its pages hold.
+pub(crate) type Leads = fn(&Bytes) -> Result<Vec<PageId>, DecodeError>;
+
+/// How many pages a page of the drop stack holds.
+const DROPPED: usize = (PAGE - DROPPED_HEAD) >> 3;
+/// The bytes of a page of the drop stack before its pages.
+const DROPPED_HEAD: usize = size_of::<u8>() + size_of::<u64>() + size_of::<u16>();
 
 /// Where the tree reads its pages from: its store as it changes, or a
 /// checkpoint of it held as it was.
@@ -93,6 +121,10 @@ impl Held {
     /// The tree in `pinned`: `None` when the checkpoint holds no tree,
     /// as a store's before its first checkpoint does not.
     pub(crate) fn open(pinned: Pinned) -> Result<Option<Self>, TreeError> {
+        // A fork's checkpoint is its parent's until it takes its own.
+        if pinned.checkpoint().seq() == 0 {
+            return Ok(None);
+        }
         let first = pinned.read(HEAD_PAGE)?;
         if first.iter().all(|&byte| byte == 0) {
             return Ok(None);
@@ -132,12 +164,13 @@ pub(crate) struct Space {
     head: Head,
     /// The head page 0 holds.
     written: Head,
+    leads: Leads,
 }
 
 impl Space {
     /// The tree in `pages`, or a new one when page 0 was never written,
     /// whose root page holds `root`.
-    pub(crate) fn open(pages: Pages, root: &[u8]) -> Result<Self, TreeError> {
+    pub(crate) fn open(pages: Pages, root: &[u8], leads: Leads) -> Result<Self, TreeError> {
         let first = pages.read(HEAD_PAGE)?;
         if first.iter().all(|&byte| byte == 0) {
             let head = Head {
@@ -145,11 +178,13 @@ impl Space {
                 free: 0,
                 next: 2,
                 tally: Tally::ZERO,
+                dropped: 0,
             };
             let mut space = Self {
                 pages,
                 head,
                 written: head,
+                leads,
             };
             space.overwrite(PageId::new(1), root)?;
             space.write_head()?;
@@ -160,7 +195,21 @@ impl Space {
             pages,
             head,
             written: head,
+            leads,
         })
+    }
+
+    /// A space in `into` that holds what this one holds now, and goes on
+    /// apart from it; see [`Pages::fork`].
+    pub(crate) fn fork(&self, into: Pages) -> Result<Self, TreeError> {
+        let mut space = Self {
+            pages: self.pages.fork(into)?,
+            head: self.head,
+            written: self.written,
+            leads: self.leads,
+        };
+        space.write_head()?;
+        Ok(space)
     }
 
     /// The pages, their head written.
@@ -194,6 +243,11 @@ impl Space {
 
     pub(crate) const fn tally(&self) -> Tally {
         self.head.tally
+    }
+
+    /// Sets the tally of the whole tree, which a cut changed.
+    pub(crate) const fn set_tally(&mut self, tally: Tally) {
+        self.head.tally = tally;
     }
 
     /// Counts an entry that came or went, or a value that changed, and
@@ -231,8 +285,100 @@ impl Space {
         Ok(())
     }
 
-    /// A page to use: a free one, or one never used.
+    /// A page to use: one from the free list, else one from the drop
+    /// stack, else one never used.
     pub(crate) fn allocate(&mut self) -> Result<PageId, TreeError> {
+        if self.head.free == 0
+            && let Some(id) = self.undrop()?
+        {
+            return Ok(id);
+        }
+        self.allocate_unstacked()
+    }
+
+    /// The page on top of the drop stack, the pages it leads to put on
+    /// the stack in its place: `None` when the stack is empty.
+    fn undrop(&mut self) -> Result<Option<PageId>, TreeError> {
+        let Some(top) = named(self.head.dropped) else {
+            return Ok(None);
+        };
+        let (next, count) = self.stacked(top)?;
+        let Some(last) = count.checked_sub(1) else {
+            // An empty page of the stack is free itself.
+            self.head.dropped = next;
+            return Ok(Some(top));
+        };
+        let id = {
+            let page = self.read(top)?;
+            let at = DROPPED_HEAD.saturating_add(last.saturating_mul(size_of::<u64>()));
+            let mut reader = Reader::new(page.get(at..).unwrap_or_default());
+            named(reader.read().map_err(TreeError::damaged(top))?)
+                .ok_or_else(|| TreeError::damaged(top)(DecodeError::Invalid))?
+        };
+        let last =
+            u16::try_from(last).map_err(|_| TreeError::damaged(top)(DecodeError::Invalid))?;
+        self.patch(
+            top,
+            size_of::<u8>().saturating_add(size_of::<u64>()),
+            &last.to_le_bytes(),
+        )?;
+        let leads = {
+            let page = self.read(id)?;
+            (self.leads)(&page).map_err(TreeError::damaged(id))?
+        };
+        for lead in leads {
+            self.drop_whole(lead)?;
+        }
+        Ok(Some(id))
+    }
+
+    /// The page under `top` on the drop stack, and how many pages `top`
+    /// holds.
+    fn stacked(&self, top: PageId) -> Result<(u64, usize), TreeError> {
+        let page = self.read(top)?;
+        let mut reader = Reader::new(&page[..]);
+        let damaged = TreeError::damaged(top);
+        if Kind::read(&mut reader).map_err(damaged)? != Kind::Dropped {
+            return Err(TreeError::damaged(top)(DecodeError::Invalid));
+        }
+        let next: u64 = reader.read().map_err(TreeError::damaged(top))?;
+        let count: u16 = reader.read().map_err(TreeError::damaged(top))?;
+        let count = usize::from(count);
+        if count > DROPPED {
+            return Err(TreeError::damaged(top)(DecodeError::Invalid));
+        }
+        Ok((next, count))
+    }
+
+    /// Lets go of page `id` and every page it leads to, as a whole: it
+    /// goes on the drop stack unread.
+    pub(crate) fn drop_whole(&mut self, id: PageId) -> Result<(), TreeError> {
+        if let Some(top) = named(self.head.dropped) {
+            let (_, count) = self.stacked(top)?;
+            if count < DROPPED {
+                let at = DROPPED_HEAD.saturating_add(count.saturating_mul(size_of::<u64>()));
+                self.patch(top, at, &id.get().to_le_bytes())?;
+                let count = u16::try_from(count.saturating_add(1))
+                    .map_err(|_| TreeError::damaged(top)(DecodeError::Invalid))?;
+                return self.patch(
+                    top,
+                    size_of::<u8>().saturating_add(size_of::<u64>()),
+                    &count.to_le_bytes(),
+                );
+            }
+        }
+        let top = self.allocate_unstacked()?;
+        let mut bytes = vec![Kind::Dropped.tag()];
+        bytes.extend_from_slice(&self.head.dropped.to_le_bytes());
+        bytes.extend_from_slice(&1_u16.to_le_bytes());
+        bytes.extend_from_slice(&id.get().to_le_bytes());
+        self.overwrite(top, &bytes)?;
+        self.head.dropped = top.get();
+        Ok(())
+    }
+
+    /// A page from the free list, or one never used.
+    fn allocate_unstacked(&mut self) -> Result<PageId, TreeError> {
         let id = if self.head.free == 0 {
             let id = PageId::new(self.head.next);
             self.head.next = self.head.next.saturating_add(1);
@@ -279,6 +425,7 @@ impl Space {
                     head.next,
                     head.tally.count(),
                     head.tally.bytes(),
+                    head.dropped,
                 ] {
                     out.write_all(&part.to_le_bytes())?;
                 }
@@ -297,6 +444,15 @@ impl Space {
     }
 }
 
+/// Page `number`, unless it is 0, which names none.
+const fn named(number: u64) -> Option<PageId> {
+    if number == 0 {
+        None
+    } else {
+        Some(PageId::new(number))
+    }
+}
+
 /// The head in page 0's bytes.
 fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
     let framed = Reader::new(page).bytes()?;
@@ -306,10 +462,12 @@ fn decode_head(page: &Bytes) -> Result<Head, DecodeError> {
         free: reader.read()?,
         next: reader.read()?,
         tally: Tally::new(reader.read()?, reader.read()?),
+        dropped: reader.read()?,
     };
     reader.finish()?;
     let used = 1..head.next;
-    if !used.contains(&head.root.get()) || (head.free != 0 && !used.contains(&head.free)) {
+    let names = |number: u64| number == 0 || used.contains(&number);
+    if !used.contains(&head.root.get()) || !names(head.free) || !names(head.dropped) {
         return Err(DecodeError::Invalid);
     }
     Ok(head)
@@ -373,7 +531,7 @@ mod tests {
         let mut pages = Pages::open(dir).unwrap();
         let framed = HEAD
             .write(Vec::new(), |out| {
-                for part in [root, free, next, 0, 0] {
+                for part in [root, free, next, 0, 0, 0] {
                     out.write_all(&part.to_le_bytes())?;
                 }
                 Ok(())
@@ -398,7 +556,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             assert!(
                 matches!(
-                    Space::open(headed(dir.path(), fields), &[]),
+                    Space::open(headed(dir.path(), fields), &[], |_| Ok(Vec::new())),
                     Err(TreeError::Damaged { page, .. }) if page == PageId::new(0)
                 ),
                 "{why}"
@@ -406,7 +564,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         assert!(
-            Space::open(headed(dir.path(), [2, 1, 3]), &[]).is_ok(),
+            Space::open(headed(dir.path(), [2, 1, 3]), &[], |_| Ok(Vec::new())).is_ok(),
             "in range"
         );
     }

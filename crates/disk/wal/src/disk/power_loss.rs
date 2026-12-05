@@ -155,6 +155,16 @@ impl Record {
                     let _before: Option<u64> = self.synced.insert(path.to_path_buf(), len);
                 }
             }
+            Event::Linked(from, to) => {
+                if self.copies_of(to).is_some() {
+                    let len = match self.synced.get(from) {
+                        Some(&len) => len,
+                        None => fs::metadata(to)?.len(),
+                    };
+                    let _before: Option<u64> = self.synced.insert(to.to_path_buf(), len);
+                    self.change(to, Undo::Remove(to.to_path_buf()));
+                }
+            }
             Event::SyncedDir(dir) => self.synced_dir(dir)?,
             Event::Removing(path) => self.removing(path)?,
             Event::Renaming(from, to) => self.renaming(from, to)?,
@@ -394,6 +404,26 @@ mod tests {
         assert_eq!(fs::read(&replaced).unwrap(), b"new", "replaced");
         assert_eq!(fs::read(&removed).unwrap(), b"here", "came back");
         assert!(nested.is_dir(), "durable directories");
+    }
+
+    #[test]
+    fn a_link_lasts_once_its_directory_is_synced() {
+        let root = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| root.path().join(name));
+        for dir in [&from, &to] {
+            fs::create_dir_all(dir).unwrap();
+            watch(dir).unwrap();
+        }
+        let file = from.join("file");
+        disk::replace(&from, &file, ".tmp", |out| out.write_all(b"held")).unwrap();
+        let [kept, lost] = ["kept", "lost"].map(|name| to.join(name));
+        disk::link(&file, &kept).unwrap();
+        disk::sync_dir(&to).unwrap();
+        disk::link(&file, &lost).unwrap();
+        lose(&to).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), b"held", "synced in its directory");
+        assert!(!lost.exists(), "not synced");
+        assert_eq!(fs::read(&file).unwrap(), b"held", "the first stays");
     }
 
     #[test]

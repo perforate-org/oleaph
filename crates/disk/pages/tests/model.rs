@@ -12,7 +12,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_pages::{PAGE, PageId, Pages, PagesError};
 use oleaph_wal::disk::power_loss;
@@ -42,6 +42,11 @@ enum Op {
     Restart,
     /// Loses what was not durable, and opens the space again.
     PowerLoss,
+    /// Forks the space into a new directory and goes on with the fork,
+    /// writing `byte` to the space it left, which the fork must not see.
+    Fork {
+        byte: u8,
+    },
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -53,13 +58,17 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Merge),
         1 => Just(Op::Restart),
         1 => Just(Op::PowerLoss),
+        1 => any::<u8>().prop_map(|byte| Op::Fork { byte }),
     ];
     proptest::collection::vec(op, 1..120)
 }
 
 /// The test's space and what it should hold.
 struct Run<'d> {
-    dir: &'d Path,
+    /// Where the directories of the spaces go.
+    root: &'d Path,
+    dir: PathBuf,
+    forks: u32,
     pages: Pages,
     /// The pages as written.
     model: Model,
@@ -71,6 +80,26 @@ struct Run<'d> {
 }
 
 impl Run<'_> {
+    /// Forks the space into a new directory, then writes `byte` to every
+    /// page of the one it left.
+    fn fork(&mut self, byte: u8) -> Result<(), PagesError> {
+        self.forks += 1;
+        let dir = self.root.join(format!("fork{}", self.forks));
+        let into = Pages::open(&dir)?;
+        power_loss::watch(&dir)?;
+        let fork = self.pages.fork(into)?;
+        let mut left = std::mem::replace(&mut self.pages, fork);
+        for page in 0..SPAN {
+            left.write(PageId::new(page))?.fill(byte);
+        }
+        drop(left);
+        self.dir = dir;
+        // The fork has no checkpoint of its own yet.
+        self.frozen = None;
+        self.durable = (Model::new(), Vec::new());
+        Ok(())
+    }
+
     fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
         match *op {
             Op::Write { page, byte } => {
@@ -110,9 +139,10 @@ impl Run<'_> {
             }
             Op::Restart => self.restart()?,
             Op::PowerLoss => {
-                power_loss::lose(self.dir)?;
+                power_loss::lose(&self.dir)?;
                 self.restart()?;
             }
+            Op::Fork { byte } => self.fork(byte)?,
         }
         Ok(())
     }
@@ -120,7 +150,7 @@ impl Run<'_> {
     /// Opens the space again: it holds the newest checkpoint.
     fn restart(&mut self) -> Result<(), PagesError> {
         self.frozen = None;
-        self.pages = Pages::open(self.dir)?;
+        self.pages = Pages::open(&self.dir)?;
         self.model = self.durable.0.clone();
         assert_eq!(self.pages.checkpoint().meta(), self.durable.1, "its meta");
         Ok(())
@@ -155,7 +185,9 @@ proptest! {
         let pages = Pages::open(&path).unwrap();
         power_loss::watch(&path).unwrap();
         let mut run = Run {
-            dir: &path,
+            root: dir.path(),
+            dir: path,
+            forks: 0,
             pages,
             model: Model::new(),
             frozen: None,

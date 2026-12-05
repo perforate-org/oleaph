@@ -7,8 +7,8 @@ use oleaph_codec::DecodeError;
 use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
-    Branch, Child, DEPTH, Entry, Fit, Node, Step, find, leaf_tally, load_branch, lookup, lookup_at,
-    reaching, split_entries,
+    Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally, load_branch,
+    lookup, lookup_at, reaching, split_entries,
 };
 use crate::nodes::Nodes;
 use crate::payload::{Cut, Payload};
@@ -125,7 +125,7 @@ impl Tree {
     /// When the store fails, or its first page is not a tree's.
     pub fn open(pages: Pages) -> Result<Self, TreeError> {
         Ok(Self {
-            space: Space::open(pages, &Node::empty().encode())?,
+            space: Space::open(pages, &Node::empty().encode(), leads)?,
             nodes: Box::default(),
         })
     }
@@ -327,6 +327,91 @@ impl Tree {
             _ => self.put(leaf, Node::Leaf(entries))?,
         }
         Ok(Removed::Removed)
+    }
+
+    /// Moves every entry at or after `at` into a tree in `into`'s store,
+    /// and hands that tree back, without copying them: the store is forked
+    /// as [`Pages::fork`] says, and each tree then lets go of the other's
+    /// half. Letting go reads and writes the nodes on the way down to
+    /// `at`, a few pages; the pages of the half let go of are used again
+    /// as the tree grows. `into` is a tree in a store never checkpointed:
+    /// what it holds is dropped.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails, a page does not decode, or `into`'s store
+    /// was checkpointed.
+    pub fn split_off(&mut self, at: &[u8], into: Self) -> Result<Self, TreeError> {
+        let mut right = Self {
+            space: self.space.fork(into.into_pages()?)?,
+            nodes: Box::default(),
+        };
+        self.cut(at, Keep::Below)?;
+        right.cut(at, Keep::From)?;
+        Ok(right)
+    }
+
+    /// Lets go of the entries on the side of `at` that `keep` does not
+    /// keep.
+    fn cut(&mut self, at: &[u8], keep: Keep) -> Result<(), TreeError> {
+        let mut path = Vec::new();
+        let (leaf, mut entries) = self.descend(at, &mut path)?;
+        let index = find(&self.space, &entries, at)?.unwrap_or_else(|index| index);
+        let high = entries.split_off(index.min(entries.len()));
+        let (kept, gone) = match keep {
+            Keep::Below => (entries, high),
+            Keep::From => (high, entries),
+        };
+        for entry in gone {
+            let (key, value) = entry.into_parts();
+            key.release(&mut self.space)?;
+            value.release(&mut self.space)?;
+        }
+        let mut cut = if kept.is_empty() {
+            self.free(leaf)?;
+            None
+        } else {
+            let tally = leaf_tally(&kept);
+            self.put(leaf, Node::Leaf(kept))?;
+            Some(Child::new(leaf, tally))
+        };
+        while let Some((id, slot)) = path.pop() {
+            let branch = self.branch(id)?;
+            let (left, dropped, keys) = branch.cut(slot, cut, keep);
+            for child in dropped {
+                self.space.drop_whole(child)?;
+            }
+            for key in keys {
+                key.release(&mut self.space)?;
+            }
+            cut = match left {
+                Kept::Nothing => {
+                    self.free(id)?;
+                    None
+                }
+                Kept::Only(child) => {
+                    self.free(id)?;
+                    Some(child)
+                }
+                Kept::Branch(left_branch) => {
+                    let tally = left_branch.tally();
+                    self.put(id, Node::Branch(left_branch))?;
+                    Some(Child::new(id, tally))
+                }
+            };
+        }
+        let (root, tally) = if let Some(child) = cut {
+            (child.id(), child.tally())
+        } else {
+            let root = self.space.allocate()?;
+            self.put(root, Node::empty())?;
+            (root, Tally::ZERO)
+        };
+        self.space.set_root(root);
+        self.space.set_tally(tally);
+        // The nodes let go of may be kept, and their pages used again.
+        *self.nodes = Nodes::default();
+        Ok(())
     }
 
     /// Counts `change` in the head and in each branch on `path`, the

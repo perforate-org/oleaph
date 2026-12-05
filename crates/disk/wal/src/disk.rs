@@ -54,6 +54,9 @@ enum Event<'path> {
     Synced(&'path Path, u64),
     /// A directory was synced.
     SyncedDir(&'path Path),
+    /// A file was linked, or copied, to a new path: what it holds, durable
+    /// at the first, is at the second.
+    Linked(&'path Path, &'path Path),
     /// A file is about to be removed.
     Removing(&'path Path),
     /// A file, or a directory, is about to be renamed over `to`, in the
@@ -100,6 +103,23 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 pub fn remove_file(path: &Path) -> io::Result<()> {
     note(Event::Removing(path))?;
     fs::remove_file(path)
+}
+
+/// Links the file at `from`, durable and never written again, to `to`.
+///
+/// `to` is a path not taken, in another directory or the same one. Where
+/// the file system cannot link it there, it copies the file and syncs the
+/// copy. The new entry is durable once its directory is synced.
+///
+/// # Errors
+///
+/// When the file can be neither linked nor copied.
+pub fn link(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::hard_link(from, to).is_err() {
+        let _bytes: u64 = fs::copy(from, to)?;
+        File::open(to)?.sync_all()?;
+    }
+    note(Event::Linked(from, to))
 }
 
 /// Renames the file or directory at `from` to `to`, in the same
