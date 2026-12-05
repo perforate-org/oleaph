@@ -16,7 +16,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::payload::{Cut, Held, Payload, next_overflow};
+use crate::payload::{Cut, Held, MOST_ENTRY, Payload, next_overflow};
 use crate::space::{Bytes, Kind, Source, Space};
 use crate::tally::{Count, Tally};
 
@@ -672,6 +672,11 @@ pub(crate) const DEPTH: usize = 64;
 /// A node's bytes before its cells: `kind u8 | count u16 | link u64`.
 const HEADER: usize = size_of::<u8>() + size_of::<u16>() + size_of::<u64>();
 
+// An overfull leaf holds at most a page and one more entry; split by
+// bytes, either half holds at most half of that and one more entry. Three
+// of the largest entries fit a page, so either half does.
+const _: () = assert!(3 * MOST_ENTRY <= PAGE - HEADER, "a split leaf's halves fit");
+
 /// The bytes of a tally: `entries u64 | bytes u64`.
 pub(crate) const TALLY: usize = 2 * size_of::<u64>();
 
@@ -744,9 +749,26 @@ pub(crate) fn leaf_tally(entries: &[Entry]) -> Tally {
         .fold(Tally::ZERO, Tally::plus)
 }
 
-/// Splits a leaf's entries in two, about half of their bytes each.
-pub(crate) fn split_entries(mut entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
-    let middle = middle(entries.iter().map(Entry::encoded_len)).max(1);
+/// Where an entry that overfilled a leaf went in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Added {
+    /// Among the others, or in place of one.
+    Among,
+    /// After all of them: as keys added in order are, each after the
+    /// last.
+    Last,
+}
+
+/// Splits a leaf's entries in two: about half of their bytes each, or,
+/// when the entry `added` last went after all the others, those others,
+/// which fitted, and it alone. Keys added in order so fill each leaf
+/// they leave, where halves would leave each half empty for good.
+pub(crate) fn split_entries(mut entries: Vec<Entry>, added: Added) -> (Vec<Entry>, Vec<Entry>) {
+    let middle = match added {
+        Added::Among => middle(entries.iter().map(Entry::encoded_len)),
+        Added::Last => entries.len().saturating_sub(1),
+    }
+    .max(1);
     let right = entries.split_off(middle.min(entries.len()));
     (entries, right)
 }

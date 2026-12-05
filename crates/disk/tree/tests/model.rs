@@ -239,7 +239,7 @@ fn removed_pages_are_used_again() {
 /// Bytes a key or value keeps in its node, and bytes an overflow page
 /// holds.
 const KEY_INLINE: usize = 256;
-const VALUE_INLINE: usize = 736;
+const VALUE_INLINE: usize = 1080;
 const OVERFLOW: usize = 4096 - 11;
 
 /// How many pages a fresh tree uses after it stores one entry.
@@ -273,6 +273,16 @@ fn what_does_not_fit_a_node_fills_overflow_pages() {
         pages_for(KEY_INLINE, VALUE_INLINE + OVERFLOW + 1),
         4,
         "a byte over"
+    );
+    assert_eq!(
+        pages_for(KEY_INLINE, VALUE_INLINE + 1),
+        3,
+        "a byte over all inline: all of it in a page"
+    );
+    assert_eq!(
+        pages_for(KEY_INLINE, 2 * OVERFLOW + 100),
+        4,
+        "what whole pages leave stays inline"
     );
     assert_eq!(pages_for(KEY_INLINE + OVERFLOW, 1), 3, "a long key");
     assert_eq!(
@@ -461,4 +471,26 @@ proptest! {
             }
         }
     }
+}
+
+/// How many pages a fresh tree uses after it stores `keys` entries of
+/// 200 bytes each, their keys in `order`.
+fn pages_after(keys: impl Iterator<Item = u32>) -> u64 {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    for key in keys {
+        let _stored = tree.insert(&key.to_be_bytes(), &[7; 200]).unwrap();
+    }
+    tree.into_pages().unwrap().end()
+}
+
+/// Keys added in order fill the leaves they leave behind; added
+/// backwards, each split leaves a half that no key comes to again.
+#[test]
+fn keys_added_in_order_fill_their_leaves() {
+    // 4000 entries of 4 + 4 + 4 + 200 bytes: 207 full pages.
+    let ascending = pages_after(0..4000);
+    let descending = pages_after((0..4000).rev());
+    assert!(ascending < 230, "in order: {ascending} pages");
+    assert!(descending > 380, "backwards: {descending} pages");
 }
