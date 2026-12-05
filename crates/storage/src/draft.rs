@@ -125,10 +125,37 @@ impl Draft {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
-        let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = view
+        let entries: Vec<KeyValue> = view
             .range(start, end)
             .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
             .collect::<Result<_, _>>()?;
+        Ok(Ok(self.scanned(range, entries)))
+    }
+
+    /// The entries `scanned` between `start` and `end` at its read
+    /// version, from a state it does not hold, with the transaction's own
+    /// writes laid over them, in key order: a client scans a shard
+    /// remotely. It notes the scan as [`Draft::note_range`] does.
+    pub fn scan(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        scanned: impl IntoIterator<Item = KeyValue>,
+    ) -> Vec<KeyValue> {
+        self.scanned(KeyRange::new(start, end), scanned)
+    }
+
+    /// The entries `scanned` of `range`, with the transaction's own writes
+    /// laid over them, once it notes the range as read.
+    fn scanned(
+        &mut self,
+        range: KeyRange,
+        scanned: impl IntoIterator<Item = KeyValue>,
+    ) -> Vec<KeyValue> {
+        let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = scanned
+            .into_iter()
+            .filter(|(key, _)| range.contains(key))
+            .collect();
         for (key, written) in self.writes.iter().filter(|(key, _)| range.contains(key)) {
             match written {
                 Some(value) => drop(entries.insert(key.clone(), value.clone())),
@@ -136,7 +163,7 @@ impl Draft {
             }
         }
         self.reads.add_range(range);
-        Ok(Ok(entries.into_iter().collect()))
+        entries.into_iter().collect()
     }
 
     /// Sets `key` to `value` when the transaction commits.
@@ -280,10 +307,20 @@ mod tests {
         assert_eq!(draft.written(b"b"), Some(Some(b"9".as_slice())), "put");
         assert_eq!(draft.written(b"c"), Some(None), "deleted");
         draft.note_read(b"a");
+        draft.put("e", "5");
+        let scanned = [("b", "2"), ("c", "3"), ("d", "4"), ("f", "6")]
+            .map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec()));
+        assert_eq!(
+            draft.scan(Included(b"b"), Excluded(b"f"), scanned),
+            [("b", "9"), ("d", "4"), ("e", "5")]
+                .map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec())),
+            "a scan with the writes laid over it, in its range"
+        );
         let Finished::Writes(transaction) = draft.finish() else {
             panic!("it writes");
         };
         assert_eq!(transaction.reads().keys().len(), 1, "the read noted");
+        assert_eq!(transaction.reads().ranges().len(), 1, "the scan noted");
     }
 
     #[test]

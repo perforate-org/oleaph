@@ -291,6 +291,7 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         )),
         "{moves}"
     );
+    operator_flushes_keys(console);
     let other = tempfile::tempdir().unwrap();
     let other_key = caller_key_of(other.path());
     assert_eq!(
@@ -307,6 +308,57 @@ fn operator_moves_keys(console: &mut Console, dir: &Path) {
         console.ask("operator", 1),
         "error: only the region's operator hands it over",
         "nor takes it back"
+    );
+}
+
+/// The region's operator flushes a span of `payments` into the default
+/// namespace: each round writes what changed, and carries deletes; once
+/// stopped, a flush runs no more.
+fn operator_flushes_keys(console: &mut Console) {
+    assert_eq!(
+        console.ask("move payments a..m flush payments", 1),
+        "error: a flush writes into another namespace",
+        "not into itself"
+    );
+    assert_eq!(
+        console.ask("move payments a..z flush default carry", 1),
+        "ok: move 2: payments a..z to flush default carry, recorded",
+        "recorded"
+    );
+    assert_eq!(
+        console.ask("flush 2", 1),
+        "ok: flush 2, round 1: 1 parcels written, 0 unchanged, 0 left for the next",
+        "the first round"
+    );
+    assert_eq!(console.ask("get melon", 1), "red", "flushed");
+    assert_eq!(console.ask("get greeting", 1), "(none)", "a delete carried");
+    assert_eq!(
+        console.ask("flush 2", 1),
+        "ok: flush 2, round 2: 0 parcels written, 1 unchanged, 0 left for the next",
+        "nothing changed"
+    );
+    assert_eq!(
+        console.ask("flush 0", 1),
+        "error: no flush 0 goes on",
+        "a move to pages is no flush"
+    );
+    let moves = console.ask("moves", 4);
+    assert!(moves.ends_with(", flushed 2 times"), "{moves}");
+    assert_eq!(console.ask("stop 2", 1), "ok: move 2 stopped", "stopped");
+    assert_eq!(
+        console.ask("stop 2", 1),
+        "error: move 2 is stopped already",
+        "once"
+    );
+    assert_eq!(
+        console.ask("stop 9", 1),
+        "error: there is no move 9",
+        "none"
+    );
+    assert_eq!(
+        console.ask("flush 2", 1),
+        "error: no flush 2 goes on",
+        "a flush stopped runs no more"
     );
 }
 

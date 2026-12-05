@@ -29,11 +29,11 @@ use std::time::Duration;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Draft, Outcome, Outline, Part as Piece,
-    PartDigest, Prepare, Primary, Version,
+    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, Outcome, Outline,
+    Part as Piece, PartDigest, Prepare, Primary, Span, Version,
 };
 
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, Reply, bounds};
 use crate::resolve::{decide, decision, resolve_expired};
 use crate::shards::{Error, Shards};
 
@@ -46,6 +46,9 @@ pub const LOCK_TTL: Duration = Duration::from_secs(5);
 /// shard: a committee may need several views, each up to eight seconds
 /// long while a member is faulty, to decide each step.
 pub const BFT_LOCK_TTL: Duration = Duration::from_secs(60);
+
+/// The most shards [`Across::scan_in`] reads for one span.
+const MOST_SHARDS: usize = 1 << 16;
 
 /// How long a coordinator means to take over a transaction that touches a
 /// shard kept as `assurance` says.
@@ -271,6 +274,59 @@ impl<S: Shards> Across<'_, S> {
     pub async fn delete_in(&mut self, namespace: NamespaceId, key: &[u8]) -> Result<(), Error> {
         self.part(namespace, key).await?.draft.delete(key);
         Ok(())
+    }
+
+    /// The keys of `span` of `namespace` and their values, in key order,
+    /// with the transaction's own writes applied: from each shard the span
+    /// crosses. Any write to the span before the transaction commits, even
+    /// of a key no one held, aborts it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`].
+    pub async fn scan_in(
+        &mut self,
+        namespace: NamespaceId,
+        span: &Span,
+    ) -> Result<Vec<KeyValue>, Error> {
+        let shards = self.coordinator.shards;
+        let mut entries = Vec::new();
+        let mut start = span.start().to_vec();
+        for _ in 0..MOST_SHARDS {
+            // Nothing of the span is left past its end.
+            let Some(rest) = Span::new(start, span.end().clone()) else {
+                break;
+            };
+            start = rest.start().to_vec();
+            let part = self.part(namespace, &start).await?;
+            let held = part.shard.span().end().clone();
+            let end = match (&held, span.end()) {
+                (End::Before(held), End::Before(asked)) => End::Before(held.min(asked).clone()),
+                (End::Before(end), End::Unbounded | _) | (End::Unbounded | _, End::Before(end)) => {
+                    End::Before(end.clone())
+                }
+                (End::Unbounded | _, End::Unbounded | _) => End::Unbounded,
+            };
+            let Some(piece) = Span::new(start, end) else {
+                break;
+            };
+            let call = Call::Scan {
+                at: part.draft.read_at(),
+                span: piece.clone(),
+            };
+            let found = match shards.call(part.shard.id(), call).await {
+                Some(Reply::Entries(found)) => found,
+                Some(other) => return Err(Error::of(other)),
+                None => return Err(Error::Unanswered),
+            };
+            let (from, to) = bounds(&piece);
+            entries.extend(part.draft.scan(from, to, found));
+            match held {
+                End::Before(next) => start = next,
+                End::Unbounded | _ => break,
+            }
+        }
+        Ok(entries)
     }
 
     /// Commits the transaction in two phases, with this client as its

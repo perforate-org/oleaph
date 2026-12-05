@@ -7,8 +7,11 @@
 //! and with a serial no smaller than the next it expects, so that a move
 //! is not played twice, then records it under `move/<serial u64 BE>`.
 //! The replicas that hold the span carry it out from there, and record
-//! how far they got.
+//! how far they got. A move may also be a flush, which copies the span
+//! into another crash fault tolerant namespace now and then, as the
+//! [`flow`](Flow) says, rather than once.
 
+mod flow;
 mod run;
 
 use std::collections::BTreeMap;
@@ -21,7 +24,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::{Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_storage::{KvStateOn, Span, Spans};
 
-pub use self::run::{advance, moves, operate, order};
+pub use self::flow::{After, Cadence, Deletes, Flow, Flushed, Flushing, Mark, Note, Noted, Pick};
+pub use self::run::{advance, moves, note, operate, order};
 use crate::error::Unread;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::operator::{Handover, OPERATOR};
@@ -104,12 +108,17 @@ pub enum Destination {
     /// The same keys of the Byzantine fault tolerant namespace so called,
     /// whose committee takes the operator's word for them.
     Namespace(NamespaceName),
+    /// The same keys of another crash fault tolerant namespace, written
+    /// there now and then as the flow says: a flush.
+    Flush(Flow),
 }
 
 /// The tag of [`Destination::Medium`].
 const TO_MEDIUM: u8 = 0;
 /// The tag of [`Destination::Namespace`].
 const TO_NAMESPACE: u8 = 1;
+/// The tag of [`Destination::Flush`].
+const TO_FLUSH: u8 = 2;
 
 impl Destination {
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -119,6 +128,10 @@ impl Destination {
                 out.write_all(&[TO_NAMESPACE])?;
                 put_bytes(out, name.as_str().as_bytes())
             }
+            Self::Flush(flow) => {
+                out.write_all(&[TO_FLUSH])?;
+                flow.encode(out)
+            }
         }
     }
 
@@ -126,6 +139,7 @@ impl Destination {
         match reader.read::<u8>()? {
             TO_MEDIUM => Medium::from_tag(reader.read()?).map(Self::Medium),
             TO_NAMESPACE => NamespaceName::from_bytes(reader.bytes()?).map(Self::Namespace),
+            TO_FLUSH => Flow::decode(reader).map(Self::Flush),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -136,6 +150,7 @@ impl fmt::Display for Destination {
         match self {
             Self::Medium(medium) => write!(f, "{medium}"),
             Self::Namespace(name) => write!(f, "namespace {name}"),
+            Self::Flush(flow) => write!(f, "flush {flow}"),
         }
     }
 }
@@ -168,8 +183,9 @@ impl Move {
     }
 
     /// Whether the keys may move as it says: out of a crash fault
-    /// tolerant namespace, and into a Byzantine fault tolerant one if into
-    /// any. `namespace` looks a namespace up by its name.
+    /// tolerant namespace, into a Byzantine fault tolerant one if into
+    /// any, and flushed into another crash fault tolerant one if flushed.
+    /// `namespace` looks a namespace up by its name.
     fn fits<E>(
         &self,
         mut namespace: impl FnMut(&NamespaceName) -> Result<Option<Namespace>, E>,
@@ -180,15 +196,24 @@ impl Move {
         if source.assurance() != Assurance::Cft {
             return Ok(Err(Ordered::Unmovable(source)));
         }
-        if let Destination::Namespace(name) = &self.to {
-            let Some(target) = namespace(name)? else {
-                return Ok(Err(Ordered::Unknown(name.clone())));
-            };
-            if target.assurance() != Assurance::Bft {
-                return Ok(Err(Ordered::Unfit(target)));
+        let (name, assurance) = match &self.to {
+            Destination::Medium(_) => return Ok(Ok(())),
+            Destination::Namespace(name) => (name, Assurance::Bft),
+            Destination::Flush(flow) if *flow.into() == self.namespace => {
+                return Ok(Err(Ordered::Looped));
             }
-        }
-        Ok(Ok(()))
+            Destination::Flush(flow) => (flow.into(), Assurance::Cft),
+        };
+        let Some(target) = namespace(name)? else {
+            return Ok(Err(Ordered::Unknown(name.clone())));
+        };
+        Ok(if target.assurance() == assurance {
+            Ok(())
+        } else if assurance == Assurance::Bft {
+            Err(Ordered::Unfit(target))
+        } else {
+            Err(Ordered::Untrusting(target))
+        })
     }
 
     /// Its span and the medium it goes to, when it moves keys of the
@@ -198,6 +223,21 @@ impl Move {
             Destination::Medium(medium) if self.namespace == *namespace => {
                 Some((&self.span, *medium))
             }
+            Destination::Medium(_) | Destination::Namespace(_) | Destination::Flush(_) => None,
+        }
+    }
+
+    /// The flush it is, unless it moves its keys otherwise: its serial,
+    /// the namespace it reads, its span and its flow, with `flushed`, how
+    /// far it got.
+    fn flushing(&self, flushed: Flushed) -> Option<Flushing> {
+        match &self.to {
+            Destination::Flush(flow) => Some(Flushing::new(
+                self.serial,
+                (self.namespace.clone(), self.span.clone()),
+                flow.clone(),
+                flushed,
+            )),
             Destination::Medium(_) | Destination::Namespace(_) => None,
         }
     }
@@ -375,6 +415,12 @@ pub enum Ordered {
     /// The namespace the keys go to is not Byzantine fault tolerant.
     /// Nothing changed.
     Unfit(Namespace),
+    /// The namespace a flush writes into is not crash fault tolerant: keys
+    /// go into a Byzantine fault tolerant one by moving into it, once.
+    /// Nothing changed.
+    Untrusting(Namespace),
+    /// A flush writes into the namespace it reads. Nothing changed.
+    Looped,
 }
 
 /// The tag of [`Ordered::Recorded`].
@@ -391,11 +437,16 @@ const UNKNOWN: u8 = 5;
 const UNMOVABLE: u8 = 6;
 /// The tag of [`Ordered::Unfit`].
 const UNFIT: u8 = 7;
+/// The tag of [`Ordered::Untrusting`].
+const UNTRUSTING: u8 = 8;
+/// The tag of [`Ordered::Looped`].
+const LOOPED: u8 = 9;
 
 impl Ordered {
     /// Writes `1 serial u64` recorded, `2` forged, `3 next u64` stale,
     /// `4` unoperated, `5 bytes(name)` unknown, `6 bytes(namespace)`
-    /// unmovable, or `7 bytes(namespace)` unfit.
+    /// unmovable, `7 bytes(namespace)` unfit, `8 bytes(namespace)`
+    /// untrusting, or `9` looped.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Recorded(serial) => {
@@ -414,6 +465,8 @@ impl Ordered {
             }
             Self::Unmovable(namespace) => put_namespace(out, UNMOVABLE, *namespace)?,
             Self::Unfit(namespace) => put_namespace(out, UNFIT, *namespace)?,
+            Self::Untrusting(namespace) => put_namespace(out, UNTRUSTING, *namespace)?,
+            Self::Looped => out.push(LOOPED),
         }
         Ok(())
     }
@@ -428,6 +481,8 @@ impl Ordered {
             UNKNOWN => NamespaceName::from_bytes(reader.bytes()?).map(Self::Unknown),
             UNMOVABLE => Namespace::decode(reader.bytes()?).map(Self::Unmovable),
             UNFIT => Namespace::decode(reader.bytes()?).map(Self::Unfit),
+            UNTRUSTING => Namespace::decode(reader.bytes()?).map(Self::Untrusting),
+            LOOPED => Ok(Self::Looped),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -652,6 +707,15 @@ impl Moving {
         self.order.given.keeps(namespace)
     }
 
+    /// The flush it is, with `flushed`, how far it got, unless it moves
+    /// its keys otherwise or was stopped.
+    fn flushing(&self, flushed: Flushed) -> Option<Flushing> {
+        if self.stage == Stage::Stopped {
+            return None;
+        }
+        self.order.given.flushing(flushed)
+    }
+
     /// Writes the order, the operator with its length, then the stage.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.order.encode(out)?;
@@ -680,12 +744,14 @@ impl fmt::Display for Moving {
 }
 
 /// What the meta shard records of moves: the region's operator, the
-/// serial the next move must have at least, and every move by serial.
+/// serial the next move must have at least, every move by serial, and how
+/// far each flush got.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Moves {
     operator: Option<Handover>,
     next: u64,
     given: BTreeMap<u64, Moving>,
+    flushed: BTreeMap<u64, Flushed>,
 }
 
 impl Moves {
@@ -693,8 +759,9 @@ impl Moves {
     ///
     /// # Errors
     ///
-    /// When a record does not decode, or a move is stored under another
-    /// serial's key or at one past the next.
+    /// When a record does not decode, a move is stored under another
+    /// serial's key or at one past the next, or a flush's progress under
+    /// a move that is no flush.
     pub fn read<M: oleaph_storage::Medium>(kv: &KvStateOn<M>) -> Result<Self, Unread<M::Error>> {
         let operator = kv
             .get(OPERATOR)
@@ -714,10 +781,16 @@ impl Moves {
             }
             let _earlier: Option<Moving> = moves.insert(moving.order.given.serial, moving);
         }
+        let flushed = flow::read(kv, |serial| {
+            moves
+                .get(&serial)
+                .is_some_and(|moving| matches!(moving.order.given.to, Destination::Flush(_)))
+        })?;
         Ok(Self {
             operator,
             next,
             given: moves,
+            flushed,
         })
     }
 
@@ -749,6 +822,18 @@ impl Moves {
         paged
     }
 
+    /// Every flush that was not stopped, with how far it got, by serial.
+    #[must_use]
+    pub fn flushes(&self) -> Vec<Flushing> {
+        self.given
+            .iter()
+            .filter_map(|(serial, moving)| {
+                let flushed = self.flushed.get(serial).cloned().unwrap_or_default();
+                moving.flushing(flushed)
+            })
+            .collect()
+    }
+
     /// The next move, of the keys of `span` in the namespace so called to
     /// `to`, signed with `by`, the operator's key.
     #[must_use]
@@ -762,8 +847,9 @@ impl Moves {
         Order::sign(Move::new(self.next, namespace, span, to), by)
     }
 
-    /// Writes `option(handover)`, `next u64`, then the count of moves,
-    /// `u32`, and each.
+    /// Writes `option(handover)`, `next u64`, the count of moves, `u32`,
+    /// and each, then the count of flushes' progress, `u32`, and each, its
+    /// serial `u64` and then itself.
     ///
     /// # Errors
     ///
@@ -781,15 +867,23 @@ impl Moves {
         out.write_all(&count.to_le_bytes())?;
         self.given
             .values()
-            .try_for_each(|moving| moving.encode(out))
+            .try_for_each(|moving| moving.encode(out))?;
+        let flushes = u32::try_from(self.flushed.len()).map_err(io::Error::other)?;
+        out.write_all(&flushes.to_le_bytes())?;
+        for (serial, flushed) in &self.flushed {
+            out.write_all(&serial.to_le_bytes())?;
+            flushed.encode(out)?;
+        }
+        Ok(())
     }
 
     /// Reads what [`Moves::encode`] wrote off the front of `reader`.
     ///
     /// # Errors
     ///
-    /// When the bytes are not moves, or two have the same serial, or one
-    /// is past the next.
+    /// When the bytes are not moves, two have the same serial, one is
+    /// past the next, or a flush's progress is not in serial order or
+    /// under a move that is no flush.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let operator = match reader.read::<u8>()? {
             0 => None,
@@ -806,24 +900,44 @@ impl Moves {
                 return Err(DecodeError::Invalid);
             }
         }
+        let mut flushed = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let serial: u64 = reader.read()?;
+            let flush = moves
+                .get(&serial)
+                .is_some_and(|moving| matches!(moving.order.given.to, Destination::Flush(_)));
+            let after = flushed
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < serial);
+            if !(flush && after) {
+                return Err(DecodeError::Invalid);
+            }
+            let _none: Option<Flushed> = flushed.insert(serial, Flushed::decode(reader)?);
+        }
         Ok(Self {
             operator,
             next,
             given: moves,
+            flushed,
         })
     }
 }
 
 impl fmt::Display for Moves {
-    /// The operator, or that there is none, then each move, a line each.
+    /// The operator, or that there is none, then each move, a line each,
+    /// a flush with the rounds it ran.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.operator {
             Some(handover) => write!(f, "{handover}")?,
             None => f.write_str("no operator")?,
         }
-        self.given
-            .values()
-            .try_for_each(|moving| write!(f, "\n{moving}"))
+        for (serial, moving) in &self.given {
+            write!(f, "\n{moving}")?;
+            if let Some(flushed) = self.flushed.get(serial) {
+                write!(f, ", flushed {} times", flushed.round())?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -838,14 +952,15 @@ pub(crate) fn next_move(stored: Option<&[u8]>) -> Result<u64, DecodeError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use oleaph_storage::Sure as _;
+    use std::collections::BTreeMap;
     use std::convert::Infallible;
 
     use oleaph_storage::{End, Span};
     use proptest::prelude::*;
 
     use super::{
-        Advance, Advanced, Destination, Medium, Move, Moves, Moving, Order, Ordered, Stage,
-        Unordered,
+        Advance, Advanced, Destination, Flow, Flushed, Medium, Move, Moves, Moving, Order, Ordered,
+        Stage, Unordered,
     };
     use crate::NamespaceName;
     use crate::namespace::{Assurance, Namespace};
@@ -878,6 +993,10 @@ pub(crate) mod tests {
                 "ledger" => Some(Namespace::new(
                     oleaph_shard::NamespaceId::new(2),
                     Assurance::Bft,
+                )),
+                "archive" => Some(Namespace::new(
+                    oleaph_shard::NamespaceId::new(3),
+                    Assurance::Cft,
                 )),
                 _ => None,
             })
@@ -1095,6 +1214,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|given| (given.serial(), given))
                 .collect(),
+            flushed: BTreeMap::new(),
         };
         assert_eq!(moves.paged(&logs()).to_string(), "[a, c) [e, m)", "logs");
         assert_eq!(
@@ -1103,6 +1223,108 @@ pub(crate) mod tests {
             "other"
         );
         assert!(moves.paged(&"none".parse().unwrap()).is_empty(), "none");
+    }
+
+    /// A flush reads a crash fault tolerant namespace and writes into
+    /// another, which it names.
+    #[test]
+    fn a_flush_writes_into_another_cft_namespace() {
+        let claim = Handover::sign(operator(1, 0), &signer(1));
+        let flush = |into: &str| {
+            let flow = Flow::new(into.parse().unwrap());
+            let given = Move::new(0, logs(), Span::FULL, Destination::Flush(flow));
+            admitted(&Order::sign(given, &signer(1)), Some(&claim), 0)
+        };
+        assert!(flush("archive").is_ok(), "into another cft one");
+        assert_eq!(flush("logs"), Err(Ordered::Looped), "not into itself");
+        assert!(
+            matches!(flush("ledger"), Err(Ordered::Untrusting(_))),
+            "not into a bft one"
+        );
+        assert_eq!(
+            flush("nowhere"),
+            Err(Ordered::Unknown("nowhere".parse().unwrap())),
+            "into one there is"
+        );
+    }
+
+    /// The flushes that go on are listed with how far they got; the meta
+    /// shard reads their progress only under a flush's serial.
+    #[test]
+    fn flushes_are_listed_with_their_progress() {
+        use oleaph_storage::{Command, KvState, Version, WriteBatch};
+
+        let flush = |serial, stage| {
+            let flow = Flow::new("archive".parse().unwrap());
+            let given = Move::new(serial, logs(), Span::FULL, Destination::Flush(flow));
+            Moving::new(Order::sign(given, &signer(1)), principal(1), stage)
+        };
+        let ran = Flushed::default().following(Vec::new());
+        let state = |progress: &[u64]| {
+            let mut write =
+                WriteBatch::new().put(super::NEXT_MOVE.to_vec(), 4_u64.to_le_bytes().to_vec());
+            for given in [
+                Moving::new(
+                    Order::sign(cold(0), &signer(1)),
+                    principal(1),
+                    Stage::Ordered,
+                ),
+                flush(1, Stage::Stopped),
+                flush(2, Stage::Ordered),
+            ] {
+                write = write.put(given.key(), given.record().unwrap());
+            }
+            for serial in progress {
+                write = write.put(super::flow::key_of(*serial), ran.record().unwrap());
+            }
+            let mut kv = KvState::default();
+            let _outcome = kv.apply(Version::new(1), Command::Kv(write)).sure();
+            kv
+        };
+        let moves = Moves::read(&state(&[1, 2])).unwrap();
+        let flushes = moves.flushes();
+        assert_eq!(flushes.len(), 1, "the one that goes on");
+        let first = flushes.first().unwrap();
+        assert_eq!(first.serial(), 2, "the second");
+        assert_eq!(first.flushed(), &ran, "with its progress");
+        assert_eq!(first.source(), (&logs(), &Span::FULL), "its source");
+        assert_eq!(first.flow().into().as_str(), "archive", "its flow");
+        let note = first.noting(Vec::new());
+        assert_eq!(note.serial(), 2, "noted for its serial");
+        assert!(note.flushed().follows(&ran), "the next round");
+        assert!(
+            moves.to_string().contains("to flush archive by "),
+            "{moves}"
+        );
+        assert!(moves.to_string().contains(", flushed 1 times"), "{moves}");
+        assert!(
+            Moves::read(&state(&[0])).is_err(),
+            "not under a move to pages"
+        );
+        assert!(Moves::read(&state(&[3])).is_err(), "not under no move");
+
+        // Encoded, each flush's progress comes once, in serial order, and
+        // under a flush.
+        let mut bytes = Vec::new();
+        Moves::read(&state(&[]))
+            .unwrap()
+            .encode(&mut bytes)
+            .unwrap();
+        let moves_alone = bytes.strip_suffix(&0_u32.to_le_bytes()).unwrap().to_vec();
+        let with = |serials: &[u64]| {
+            let mut tail = moves_alone.clone();
+            let count = u32::try_from(serials.len()).unwrap();
+            tail.extend_from_slice(&count.to_le_bytes());
+            for serial in serials {
+                tail.extend_from_slice(&serial.to_le_bytes());
+                ran.encode(&mut tail).unwrap();
+            }
+            Moves::decode(&mut oleaph_codec::Reader::new(&tail))
+        };
+        assert!(with(&[1, 2]).is_ok(), "in order");
+        assert!(with(&[2, 1]).is_err(), "out of order");
+        assert!(with(&[2, 2]).is_err(), "twice");
+        assert!(with(&[0]).is_err(), "under a move to pages");
     }
 
     #[test]
@@ -1172,6 +1394,8 @@ pub(crate) mod tests {
             Just(Destination::Medium(Medium::Memory)),
             Just(Destination::Medium(Medium::Pages)),
             "[a-z][a-z0-9]{0,8}".prop_map(|name| Destination::Namespace(name.parse().unwrap())),
+            "[a-z][a-z0-9]{0,8}"
+                .prop_map(|name| Destination::Flush(Flow::new(name.parse().unwrap()))),
         ]
     }
 
@@ -1201,10 +1425,17 @@ pub(crate) mod tests {
             moving in proptest::collection::vec(movings(), 0..4),
             claimed in any::<bool>(),
         ) {
+            let given: BTreeMap<u64, Moving> = moving.into_iter().map(|moving| (moving.order.given.serial, moving)).collect();
+            let flushed = given
+                .iter()
+                .filter(|(_, given)| matches!(given.order.given.to, Destination::Flush(_)))
+                .map(|(serial, _)| (*serial, Flushed::default().following(Vec::new())))
+                .collect();
             let moves = Moves {
                 operator: claimed.then(|| Handover::sign(operator(1, 0), &signer(1))),
                 next: u64::MAX,
-                given: moving.into_iter().map(|moving| (moving.order.given.serial, moving)).collect(),
+                given,
+                flushed,
             };
             let mut bytes = Vec::new();
             moves.encode(&mut bytes).unwrap();
