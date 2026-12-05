@@ -22,7 +22,7 @@ use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::{Commands, Disallowed, Rules, Unread};
-use super::states::{Snapshot, decode};
+use super::states::{Chunked, Parts, Snapshot, decode};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId, SignedIngress};
@@ -410,7 +410,7 @@ impl Ledger {
     /// # Errors
     ///
     /// When the state does not encode, as [`ShardState::chunks`].
-    pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Snapshot>> {
+    pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Chunked>> {
         let first = Height::ZERO.next() == Some(self.height);
         let falls = match self.origin {
             Origin::Parted => first || self.interval.at(self.height),
@@ -419,7 +419,7 @@ impl Ledger {
         if !falls {
             return Ok(None);
         }
-        self.snapshot(annals).map(Some)
+        Chunked::take(self.height, self.last, self.parts(annals)).map(Some)
     }
 
     /// The state, with `annals`, at the height it reached.
@@ -428,16 +428,17 @@ impl Ledger {
     ///
     /// As [`Ledger::checkpoint`].
     pub(crate) fn snapshot(&self, annals: &Annals) -> io::Result<Snapshot> {
-        Snapshot::take(
-            self.height,
-            self.last,
-            (
-                &self.state,
-                &self.receipts,
-                &self.imports,
-                &self.terms,
-                annals,
-            ),
+        Snapshot::take(self.height, self.last, self.parts(annals))
+    }
+
+    /// What it keeps at a checkpoint, with `annals`.
+    const fn parts<'kept>(&'kept self, annals: &'kept Annals) -> Parts<'kept> {
+        (
+            &self.state,
+            &self.receipts,
+            &self.imports,
+            &self.terms,
+            annals,
         )
     }
 
@@ -1406,22 +1407,21 @@ mod tests {
     fn a_checkpoint_falls_every_interval() {
         let every = Interval::new(NonZeroU64::new(2).unwrap());
         let mut ledger = Ledger::new(ShardState::default()).every(every);
-        assert_eq!(
-            ledger.checkpoint(&Annals::default()).unwrap(),
-            None,
+        assert!(
+            ledger.checkpoint(&Annals::default()).unwrap().is_none(),
             "nothing decided"
         );
         let first = Block::untimed(View::new(1), Justify::Genesis, vec![put("a", "1")]);
         let _first = ledger.apply(&first, &vouchers());
         assert_eq!(ledger.height(), Height::new(1), "one block");
-        assert_eq!(
-            ledger.checkpoint(&Annals::default()).unwrap(),
-            None,
+        assert!(
+            ledger.checkpoint(&Annals::default()).unwrap().is_none(),
             "between"
         );
         let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
         let _second = ledger.apply(&second, &vouchers());
-        let snapshot = ledger.checkpoint(&Annals::default()).unwrap().unwrap();
+        let chunked = ledger.checkpoint(&Annals::default()).unwrap().unwrap();
+        let snapshot = chunked.named().unwrap();
         let checkpoint = snapshot.checkpoint();
         assert_eq!(checkpoint.height(), Height::new(2), "at two");
         assert_eq!(checkpoint.block(), second.id(), "after the second");

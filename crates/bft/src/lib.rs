@@ -78,8 +78,8 @@ pub use core::{
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
-    Admit, Certified, Claim, Grounds, Host, Journal, Keys, LIFETIME, Ledger, Lookup, Proof,
-    Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
+    Admit, Certified, Claim, Grounds, Host, Journal, Keeping, Keys, LIFETIME, Ledger, Lookup,
+    Proof, Receipt, Replica, Settled, Summary, Txn, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Peers, Setting, Terms,
