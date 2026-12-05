@@ -360,6 +360,41 @@ fn operator_flushes_keys(console: &mut Console) {
         "error: no flush 2 goes on",
         "a flush stopped runs no more"
     );
+    // A flush that runs on its own once its namespace holds more than a
+    // byte, on the node that leads the shard where its span starts; and
+    // one whose namespace never holds that much.
+    assert_eq!(
+        console.ask("move payments a..z flush default above 1", 1),
+        "ok: move 3: payments a..z to flush default above 1, recorded",
+        "on its own"
+    );
+    assert_eq!(
+        console.ask("move payments a..z flush default above 1000000000", 1),
+        "ok: move 4: payments a..z to flush default above 1000000000, recorded",
+        "not yet"
+    );
+    // The first round runs at once, the next a tick later: by then the
+    // other flush would have run too, were it due.
+    let flushed_twice = |listed: &str| {
+        listed
+            .lines()
+            .any(|line| line.starts_with("move 3:") && line.ends_with(", flushed 2 times"))
+    };
+    let started = Instant::now();
+    let mut listed = console.ask("moves", 6);
+    while !flushed_twice(&listed) && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(200));
+        listed = console.ask("moves", 6);
+    }
+    assert!(flushed_twice(&listed), "{listed}");
+    assert!(
+        listed
+            .lines()
+            .any(|line| line.starts_with("move 4:") && line.ends_with(": ordered")),
+        "{listed}"
+    );
+    assert_eq!(console.ask("stop 3", 1), "ok: move 3 stopped", "stopped");
+    assert_eq!(console.ask("stop 4", 1), "ok: move 4 stopped", "stopped");
 }
 
 #[test]

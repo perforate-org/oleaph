@@ -509,7 +509,13 @@ async fn is_due(
     let Ok(Ok(footprint)) = replica.read(oleaph_storage::KvStateOn::footprint).await else {
         return false;
     };
-    match flushing.flow().cadence() {
+    ripe(flushing.flow().cadence(), footprint, (last, now))
+}
+
+/// Whether `cadence` calls for a round when the shard's keys take
+/// `footprint`, a round last ran at `last`, if one did, and now is `now`.
+fn ripe(cadence: Cadence, footprint: Footprint, (last, now): (Option<Instant>, Instant)) -> bool {
+    match cadence {
         Cadence::Every(period) => {
             last.is_none_or(|last| now.saturating_duration_since(last) >= period.get())
         }
@@ -841,13 +847,37 @@ fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>)
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::num::NonZeroU64;
+    use std::time::{Duration, Instant};
 
-    use oleaph_meta::{After, Destination, Durability, Flow, Medium, Period};
+    use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
-    use oleaph_storage::{End, Span};
+    use oleaph_storage::{End, Footprint, Span};
 
-    use super::{Asked, Region, flush};
+    use super::{Asked, Region, flush, ripe};
+
+    #[test]
+    fn a_cadence_says_when_a_round_is_due() {
+        let now = Instant::now();
+        let never = (None, now);
+        let bytes = NonZeroU64::new(100).unwrap();
+        let above = Cadence::Above(bytes);
+        assert!(!ripe(above, Footprint::new(100), never), "at the bound");
+        assert!(ripe(above, Footprint::new(101), never), "above it");
+        let every = Cadence::Every(Period::from_millis(40).unwrap());
+        assert!(ripe(every, Footprint::new(0), never), "never ran");
+        let soon = now.checked_sub(Duration::from_millis(39)).unwrap();
+        assert!(
+            !ripe(every, Footprint::new(0), (Some(soon), now)),
+            "too soon"
+        );
+        let since = now.checked_sub(Duration::from_millis(40)).unwrap();
+        assert!(
+            ripe(every, Footprint::new(0), (Some(since), now)),
+            "a period on"
+        );
+        assert!(!ripe(Cadence::Manual, Footprint::new(101), never), "asked");
+    }
 
     #[test]
     fn a_durability_is_a_flush() {
