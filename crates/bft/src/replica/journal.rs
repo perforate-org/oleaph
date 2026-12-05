@@ -293,9 +293,9 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::super::states::Snapshot;
     use super::super::states::decode;
-    use super::Journal;
+    use super::super::states::{Chunked, Snapshot, Writing};
+    use super::{Journal, Keeping};
     use crate::block::Block;
     use crate::checkpoint::Height;
     use crate::core::{Annals, Record, Recovered, Safety};
@@ -320,6 +320,34 @@ mod tests {
             annals,
         );
         Snapshot::take(height, last, parts).unwrap()
+    }
+
+    #[test]
+    fn a_state_kept_behind_is_handed_over_once_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, _recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut journal = journal.keeping(Keeping::Behind);
+        assert!(journal.written().is_none(), "nothing written yet");
+        let last = (BlockId::new([1; 32]), View::new(1));
+        let parts = (
+            &ShardState::default(),
+            &Receipts::default(),
+            &Imports::default(),
+            &Terms::first(),
+            &Annals::default(),
+        );
+        let expected = *snapshot(Height::new(2), last, parts.0, parts.4).checkpoint();
+        let chunked = Chunked::take(Height::new(2), last, parts).unwrap();
+        assert_eq!(journal.hand(chunked).unwrap(), None, "kept behind");
+        while !journal.writing.as_ref().is_some_and(Writing::is_done) {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            journal.written().unwrap().unwrap(),
+            expected,
+            "once written"
+        );
+        assert!(journal.written().is_none(), "handed over once");
     }
 
     #[test]
