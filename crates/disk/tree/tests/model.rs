@@ -281,6 +281,8 @@ fn a_deep_tree_empties_from_either_end() {
             assert_eq!(tree.insert(key, &[3; 900]).unwrap(), Stored::Added);
             let _old = model.insert(key.clone(), vec![3; 900]);
         }
+        // Its branches split too: their halves tally what is below them.
+        reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target)).unwrap();
         for (step, &index) in order.iter().enumerate() {
             let key = &keys[index];
             assert_eq!(tree.remove(key).unwrap(), Removed::Removed);
@@ -292,6 +294,7 @@ fn a_deep_tree_empties_from_either_end() {
                     .unwrap();
                 let want: Vec<_> = model.clone().into_iter().collect();
                 assert_eq!(read, want, "after {step} removals");
+                reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target)).unwrap();
             }
             assert_eq!(tree.get(key).unwrap(), None, "removed");
         }
