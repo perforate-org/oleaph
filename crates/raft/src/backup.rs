@@ -253,6 +253,16 @@ mod tests {
 
     use super::Backup;
     use crate::error::{Error, SnapshotDamage};
+    use crate::layout::Seed;
+    use crate::snapshot::SnapshotBytes;
+
+    /// The snapshot a backup sows: a backup never forks pages.
+    fn encoded(seed: &Seed) -> &SnapshotBytes {
+        match seed {
+            Seed::Encoded(bytes) => bytes,
+            Seed::Paged => panic!("a backup sows snapshots"),
+        }
+    }
     use crate::layout::Layout;
     use crate::types::NodeId;
     use crate::types::testing::peer;
@@ -392,14 +402,14 @@ mod tests {
         let layout = Layout::open(root.path()).unwrap();
         let seeds = layout.seeds().unwrap();
         assert_eq!(seeds.len(), 2, "a seed a shard");
-        let (meta, state) = seeds[1].1.decode().unwrap();
+        let (meta, state) = encoded(&seeds[1].1).decode().unwrap();
         assert_eq!(state.shard(), &shard, "the shard");
         assert_eq!(
             meta.last_log_id.map(|id| id.index),
             Some(5),
             "after the old log"
         );
-        let (first, _) = seeds[0].1.decode().unwrap();
+        let (first, _) = encoded(&seeds[0].1).decode().unwrap();
         assert_eq!(
             first.last_log_id.map(|id| id.index),
             Some(2),
