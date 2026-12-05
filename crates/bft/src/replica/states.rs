@@ -446,7 +446,11 @@ mod tests {
         let last = (BlockId::new([1; 32]), View::new(2));
         let expected = Snapshot::take(height, last, parts).unwrap();
         let chunked = Chunked::take(height, last, parts).unwrap();
-        drop(states.keep_behind(chunked).unwrap());
+        let writing = states.keep_behind(chunked).unwrap();
+        // Framing, writing and syncing megabytes takes the thread far
+        // longer than coming back here.
+        assert!(!writing.is_done(), "still writing");
+        drop(writing);
         let manifest = states.manifest(height).unwrap();
         assert_eq!(manifest.root(), expected.checkpoint().root(), "written");
     }
