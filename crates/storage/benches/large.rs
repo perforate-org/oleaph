@@ -1,0 +1,104 @@
+//! What a large shard in pages costs at each step its size matters to:
+//! filling it, checkpointing, measuring its footprint, finding its
+//! middle, cutting it into chunks, and splitting it in two. Run with
+//! `OLEAPH_LARGE_MIB` (default 256) for the size of the state.
+#![expect(
+    clippy::unwrap_used,
+    clippy::print_stdout,
+    reason = "benchmark: a failure should panic, and it prints its timings"
+)]
+
+use std::time::{Duration, Instant};
+
+use criterion as _;
+use oleaph_codec as _;
+use oleaph_crypto as _;
+use oleaph_storage::{Command, Cut, KvStateOn, Paged, Pages, Retention, Tree, Version, WriteBatch};
+use proptest as _;
+
+/// Keys per batch.
+const BATCH: u64 = 1024;
+/// Bytes of each value.
+const VALUE: usize = 512;
+/// Batches between checkpoints while filling.
+const CHECKPOINT_EVERY: u64 = 64;
+
+fn key(index: u64) -> Vec<u8> {
+    [index.to_be_bytes(), [0; 8]].concat()
+}
+
+fn pages(dir: &std::path::Path) -> Paged {
+    Paged::new(Tree::open(Pages::open(dir).unwrap()).unwrap())
+}
+
+fn checkpoint(state: &mut KvStateOn<Paged>) -> Duration {
+    let mut head = Vec::new();
+    state.encode_head(&mut head).unwrap();
+    let start = Instant::now();
+    let mut checkpoints = state.checkpoints().unwrap().unwrap();
+    let written = checkpoints.freeze(head).unwrap().unwrap().write().unwrap();
+    checkpoints.install(written).unwrap();
+    if let Some(merging) = checkpoints.merging() {
+        checkpoints.install_merge(merging.write().unwrap()).unwrap();
+    }
+    start.elapsed()
+}
+
+fn timed<T>(what: &str, run: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let out = run();
+    println!("{what}: {:.2?}", start.elapsed());
+    out
+}
+
+fn main() {
+    let mib: u64 = std::env::var("OLEAPH_LARGE_MIB")
+        .ok()
+        .and_then(|mib| mib.parse().ok())
+        .unwrap_or(256);
+    let keys = mib
+        .saturating_mul(1 << 20)
+        .checked_div(u64::try_from(VALUE).unwrap())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = KvStateOn::on(pages(&dir.path().join("left")), Retention::default());
+    let mut version = 0_u64;
+    let mut checkpointing = Duration::ZERO;
+    timed(&format!("fill {mib} MiB ({keys} keys)"), || {
+        for batch in 0..keys.div_ceil(BATCH) {
+            let first = batch.saturating_mul(BATCH);
+            let writes = (first..first.saturating_add(BATCH).min(keys))
+                .fold(WriteBatch::new(), |writes, index| {
+                    writes.put(key(index), vec![7; VALUE])
+                });
+            version = version.saturating_add(1);
+            let _outcome = state
+                .apply(Version::new(version), Command::Kv(writes))
+                .unwrap();
+            if batch % CHECKPOINT_EVERY == CHECKPOINT_EVERY - 1 {
+                checkpointing = checkpointing.saturating_add(checkpoint(&mut state));
+            }
+        }
+    });
+    println!("  of which checkpoints: {checkpointing:.2?}");
+    let _last = timed("last checkpoint", || checkpoint(&mut state));
+    let footprint = timed("footprint", || state.footprint().unwrap());
+    println!("  footprint {} MiB", footprint.bytes() >> 20);
+    let middle = timed("middle", || state.middle().unwrap().unwrap().into_owned());
+    let chunks = timed("cut into chunks", || {
+        let mut count = 0_u64;
+        let mut after: Option<Vec<u8>> = None;
+        while let Some((_, end)) = state.chunk_after(Cut::DEFAULT, after.as_deref()).unwrap() {
+            count = count.saturating_add(1);
+            after = Some(end);
+        }
+        count
+    });
+    println!("  {chunks} chunks");
+    let right = timed("split off the right half", || {
+        state
+            .split_off(&middle, pages(&dir.path().join("right")))
+            .unwrap()
+    });
+    drop(right);
+}

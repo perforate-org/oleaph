@@ -48,6 +48,11 @@ pub(crate) struct Payload {
 }
 
 impl Payload {
+    /// All of its length.
+    pub(crate) fn len(&self) -> u64 {
+        u64::from(self.len)
+    }
+
     /// Stores `bytes`, writing what does not stay in the node to overflow
     /// pages.
     pub(crate) fn store(space: &mut Space, bytes: &[u8], cut: Cut) -> Result<Self, TreeError> {

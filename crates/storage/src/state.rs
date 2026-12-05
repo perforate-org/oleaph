@@ -628,19 +628,14 @@ impl<M: Keys> KvStateOn<M> {
         self.iter().next().transpose().map(|first| first.is_none())
     }
 
-    /// The bytes the keys take, every kept version included. It walks
-    /// every key.
+    /// The bytes the keys take, every kept version included: in pages, a
+    /// tally the pages keep; in memory, it walks every key.
     ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn footprint(&self) -> Result<Footprint, M::Error> {
-        let mut footprint = Footprint::ZERO;
-        for record in self.all_versions() {
-            let (key, history) = record?;
-            footprint = footprint.saturating_add(Footprint::of(&key, &history));
-        }
-        Ok(footprint)
+        self.keys.footprint(self.version)
     }
 
     /// The key to split the state at so that its footprint is cut in two
@@ -649,30 +644,14 @@ impl<M: Keys> KvStateOn<M> {
     /// It is the first key past the first whose keys before it take at
     /// least half, or the last key when the last key alone takes more
     /// than half. `None` when the state keeps fewer than two keys, so that
-    /// no split leaves both sides with a key. It walks every key twice.
+    /// no split leaves both sides with a key. In pages, it goes down the
+    /// tree by the tallies of its branches; in memory, it walks every key.
     ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn middle(&self) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
-        // Half rounded up, so an even cut is taken at once.
-        let half = self.footprint()?.bytes().div_ceil(2);
-        let mut keys = self.all_versions();
-        let Some(first) = keys.next() else {
-            return Ok(None);
-        };
-        let (first, kept) = first?;
-        let mut before = Footprint::of(&first, &kept).bytes();
-        let mut last = None;
-        for record in keys {
-            let (key, history) = record?;
-            if before >= half {
-                return Ok(Some(key));
-            }
-            before = before.saturating_add(Footprint::of(&key, &history).bytes());
-            last = Some(key);
-        }
-        Ok(last)
+        self.keys.middle(self.version)
     }
 
     /// The keys between `start` and `end` with their histories. An empty or

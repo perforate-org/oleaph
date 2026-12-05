@@ -5,10 +5,10 @@ use std::borrow::Cow;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tree, TreeError};
+use oleaph_tree::{Checkpointed, Checkpoints, Removed, Stored, Tally, Tree, TreeError};
 
 use super::medium::{Keys, Medium, Record, Swept};
-use super::{Version, Versions};
+use super::{Footprint, Version, Versions};
 
 /// Keys kept in pages: each key's [`Versions`] as
 /// [`Versions::encode`] writes them, in a [`Tree`].
@@ -182,6 +182,22 @@ impl Keys for Paged {
     fn count(&self) -> u64 {
         self.tree.len()
     }
+
+    fn footprint(&self, _newest: Version) -> Result<Footprint, PagedError> {
+        Ok(Footprint::of_tally(self.tree.tally()))
+    }
+
+    fn middle(&self, _newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        middle_of(
+            self.tree.tally(),
+            |half| self.tree.reaching(weigh, half),
+            |key| {
+                self.tree
+                    .range(Bound::Excluded(key), Bound::Unbounded)
+                    .next()
+            },
+        )
+    }
 }
 
 /// The keys of [`Paged`] as the newest checkpoint of its pages held them.
@@ -230,6 +246,22 @@ impl Keys for PagedCheckpoint {
 
     fn count(&self) -> u64 {
         self.tree.len()
+    }
+
+    fn footprint(&self, _newest: Version) -> Result<Footprint, PagedError> {
+        Ok(Footprint::of_tally(self.tree.tally()))
+    }
+
+    fn middle(&self, _newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        middle_of(
+            self.tree.tally(),
+            |half| self.tree.reaching(weigh, half),
+            |key| {
+                self.tree
+                    .range(Bound::Excluded(key), Bound::Unbounded)
+                    .next()
+            },
+        )
     }
 }
 
@@ -303,6 +335,33 @@ impl Medium for Paged {
     fn checkpointed_keys(&self) -> Result<Option<Checkpointed>, TreeError> {
         self.tree.checkpointed_tree()
     }
+}
+
+/// Weighs a tally of a tree's entries as their [`Footprint`].
+const fn weigh(tally: Tally) -> u64 {
+    Footprint::of_tally(tally).bytes()
+}
+
+/// The middle of a tree's keys, as [`Keys::middle`] says, from the tally
+/// of them all: the key after the one at which the keys up to it, by
+/// `reaching`, weigh half, which `after` finds, or that one when it is the
+/// last.
+fn middle_of(
+    tally: Tally,
+    reaching: impl FnOnce(u64) -> Result<Option<Vec<u8>>, TreeError>,
+    after: impl FnOnce(&[u8]) -> Option<Result<(Vec<u8>, Vec<u8>), TreeError>>,
+) -> Result<Option<Cow<'static, [u8]>>, PagedError> {
+    if tally.count() < 2 {
+        return Ok(None);
+    }
+    // Half rounded up, so an even cut is taken at once.
+    let Some(reached) = reaching(weigh(tally).div_ceil(2))? else {
+        return Ok(None);
+    };
+    Ok(Some(Cow::Owned(match after(&reached).transpose()? {
+        Some((next, _)) => next,
+        None => reached,
+    })))
 }
 
 /// The keys of [`Paged`] between two bounds.

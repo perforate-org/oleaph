@@ -1,6 +1,8 @@
 //! How much a state's keys take: what decides when a shard splits, and
 //! where.
 
+use oleaph_tree::Tally;
+
 use super::Versions;
 
 /// The bytes a state's keys take as [`KvState::encode`] writes them.
@@ -50,8 +52,22 @@ impl Footprint {
         Self(prefixed(key.len()).saturating_add(prefixed(value.len())))
     }
 
+    /// The footprint of keys whose bytes and encoded versions `tally`
+    /// counts: each key adds its length prefix.
+    pub(super) const fn of_tally(tally: Tally) -> Self {
+        Self(
+            tally
+                .bytes()
+                .saturating_add(tally.count().saturating_mul(COUNT)),
+        )
+    }
+
     pub(super) const fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
+    }
+
+    pub(super) const fn saturating_sub(self, other: Self) -> Self {
+        Self(self.0.saturating_sub(other.0))
     }
 }
 

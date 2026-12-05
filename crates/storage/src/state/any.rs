@@ -9,7 +9,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 use super::medium::{Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept};
 use super::paged::{Paged, PagedError};
 use super::strata::{Layering, Restrata, Strata, StrataRange, Stratified};
-use super::{Version, Versions};
+use super::{Footprint, Version, Versions};
 
 /// Keys in [`Memory`], or in pages with some spans in memory too, in
 /// [`Strata`]: whichever a shard was given, or was moved to.
@@ -99,6 +99,20 @@ impl Keys for AnyMedium {
         match self {
             Self::Memory(memory) => memory.count(),
             Self::Strata(paged) => paged.count(),
+        }
+    }
+
+    fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.footprint(newest).sure()),
+            Self::Strata(paged) => paged.footprint(newest),
+        }
+    }
+
+    fn middle(&self, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.middle(newest).sure()),
+            Self::Strata(paged) => paged.middle(newest),
         }
     }
 }
