@@ -29,6 +29,12 @@ enum Op {
     },
     /// Checkpoints the store and opens the tree from it again.
     Reopen,
+    /// Splits the tree at `at` into a new store, and goes on with the
+    /// half above it, or the half below.
+    Split {
+        at: Vec<u8>,
+        above: bool,
+    },
 }
 
 fn bytes(first: u8, len: usize, fill: u8) -> Vec<u8> {
@@ -66,6 +72,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         5 => key().prop_map(|key| Op::Remove { key }),
         2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
         1 => Just(Op::Reopen),
+        1 => (key(), any::<bool>()).prop_map(|(at, above)| Op::Split { at, above }),
     ];
     proptest::collection::vec(op, 1..300)
 }
@@ -135,8 +142,10 @@ proptest! {
     #[test]
     fn the_tree_reads_as_the_map(ops in ops()) {
         let dir = tempfile::tempdir().unwrap();
-        let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+        let mut path = dir.path().join("0");
+        let mut tree = Tree::open(Pages::open(&path).unwrap()).unwrap();
         let mut model = BTreeMap::new();
+        let mut splits = 0_u32;
         for op in ops {
             match op {
                 Op::Insert { key, value } => {
@@ -176,7 +185,19 @@ proptest! {
                     };
                     prop_assert_eq!(read, want);
                 }
-                Op::Reopen => tree = reopen(tree, dir.path()),
+                Op::Reopen => tree = reopen(tree, &path),
+                Op::Split { at, above } => {
+                    splits = splits.checked_add(1).unwrap();
+                    let into = dir.path().join(splits.to_string());
+                    let right = tree.split_off(&at, Tree::open(Pages::open(&into).unwrap()).unwrap()).unwrap();
+                    let high = model.split_off(&at);
+                    reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
+                    prop_assert_eq!(tree.tally().count(), u64::try_from(model.len()).unwrap(), "below");
+                    prop_assert_eq!(right.tally().count(), u64::try_from(high.len()).unwrap(), "above");
+                    if above {
+                        (tree, model, path) = (right, high, into);
+                    }
+                }
             }
             prop_assert_eq!(tree.len(), u64::try_from(model.len()).unwrap());
             prop_assert_eq!(tree.tally().bytes(), held_bytes(&model));
@@ -302,6 +323,82 @@ fn a_deep_tree_empties_from_either_end() {
     }
 }
 
+/// A split copies no entry, and each half uses the pages of the half it
+/// let go of again before it takes new ones, through checkpoints and
+/// reopenings.
+#[test]
+fn a_split_tree_uses_the_pages_it_let_go_of_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let [left_dir, right_dir] = ["left", "right"].map(|name| dir.path().join(name));
+    let mut tree = Tree::open(Pages::open(&left_dir).unwrap()).unwrap();
+    let mut model = BTreeMap::new();
+    for n in 0..2000 {
+        let _stored = tree.insert(&spread_key(n), &spread_value(n)).unwrap();
+        let _old = model.insert(spread_key(n), spread_value(n));
+    }
+    checkpoint(&mut tree);
+    let at = spread_key(700);
+    let right = tree
+        .split_off(&at, Tree::open(Pages::open(&right_dir).unwrap()).unwrap())
+        .unwrap();
+    let high = model.split_off(&at);
+    uses_its_pages_again(tree, &left_dir, model, 700..2000);
+    uses_its_pages_again(right, &right_dir, high, 0..700);
+}
+
+fn spread_key(n: u32) -> Vec<u8> {
+    [vec![5; 100], n.to_be_bytes().to_vec()].concat()
+}
+
+/// Values of several lengths, some with an overflow page and some with
+/// a chain of them.
+fn spread_value(n: u32) -> Vec<u8> {
+    let len = if n % 5 == 4 {
+        9000
+    } else {
+        600_u32
+            .checked_add((n % 7).checked_mul(300).unwrap())
+            .unwrap()
+    };
+    vec![u8::try_from(n % 251).unwrap(); usize::try_from(len).unwrap()]
+}
+
+/// The tree `half` of a split, kept in `dir` and holding `held`, takes
+/// few new pages for as many entries, as long, as it let go of: those
+/// of `let_go`, under other keys.
+fn uses_its_pages_again(
+    half: Tree,
+    dir: &Path,
+    mut held: BTreeMap<Vec<u8>, Vec<u8>>,
+    let_go: std::ops::Range<u32>,
+) {
+    let (mut half, before) = end_of(reopen(half, dir));
+    for n in let_go {
+        let key = spread_key(n.checked_add(10_000).unwrap());
+        let _stored = half.insert(&key, &spread_value(n)).unwrap();
+        let _old = held.insert(key, spread_value(n));
+    }
+    let (half, after) = end_of(reopen(half, dir));
+    let read: Vec<_> = half
+        .range(Bound::Unbounded, Bound::Unbounded)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let want: Vec<_> = held.clone().into_iter().collect();
+    assert_eq!(read, want, "reads as its half and what was added");
+    reaches_as_the_map(&held, |weight, target| half.reaching(weight, target)).unwrap();
+    assert!(
+        after <= before.saturating_add(before >> 6),
+        "no new pages: {before} then {after}"
+    );
+}
+
+/// `tree` again, and one past the highest page its store wrote.
+fn end_of(tree: Tree) -> (Tree, u64) {
+    let pages = tree.into_pages().unwrap();
+    let end = pages.end();
+    (Tree::open(pages).unwrap(), end)
+}
+
 /// Checkpoints `tree`'s store in place, with how many keys it holds as
 /// its meta, folding its files when enough piled up.
 fn checkpoint(tree: &mut Tree) {
@@ -340,7 +437,7 @@ proptest! {
                     let _removed = tree.remove(&key).unwrap();
                     let _old = model.remove(&key);
                 }
-                Op::Range { .. } | Op::Reopen => {
+                Op::Range { .. } | Op::Reopen | Op::Split { .. } => {
                     checkpoint(&mut tree);
                     held.push((tree.checkpointed_tree().unwrap().unwrap(), model.clone()));
                 }

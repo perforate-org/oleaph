@@ -261,6 +261,70 @@ impl Pages {
             .unwrap_or(0)
     }
 
+    /// A space in `into`'s directory that reads as this one does now, and
+    /// goes on apart from it: its checkpoint's files are linked there, not
+    /// copied, and its pages changed since, frozen or not, are copied in
+    /// memory. `into` is a space never checkpointed; what it holds in
+    /// memory is dropped.
+    ///
+    /// The fork names none of the files until its first checkpoint is
+    /// installed: until then it has no checkpoint of its own, and a crash
+    /// leaves `into`'s directory as empty as it was.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Taken`] when `into` was checkpointed; or when a file
+    /// cannot be linked or opened.
+    pub fn fork(&self, into: Self) -> Result<Self, PagesError> {
+        if into.checkpoint.seq != 0 || into.base.is_some() || !into.overlays.is_empty() {
+            return Err(PagesError::Taken);
+        }
+        let dir = into.dir;
+        let base = self
+            .base
+            .as_ref()
+            .map(|base| -> Result<_, PagesError> {
+                let name = base_name(base.number);
+                disk::link(&self.dir.join(&name), &dir.join(&name))?;
+                let file = Base::open(&dir.join(&name))?;
+                Ok(Arc::new(Numbered {
+                    number: base.number,
+                    file,
+                }))
+            })
+            .transpose()?;
+        let overlays = self
+            .overlays
+            .iter()
+            .map(|overlay| -> Result<_, PagesError> {
+                let name = overlay_name(overlay.number);
+                disk::link(&self.dir.join(&name), &dir.join(&name))?;
+                let file = Overlay::open(&dir.join(&name))?;
+                Ok(Arc::new(Numbered {
+                    number: overlay.number,
+                    file,
+                }))
+            })
+            .collect::<Result<_, _>>()?;
+        disk::sync_dir(&dir)?;
+        let mut delta = self
+            .frozen
+            .as_ref()
+            .map(|(_, frozen)| Delta::clone(frozen))
+            .unwrap_or_default();
+        delta.extend(self.delta.iter().map(|(id, page)| (*id, page.clone())));
+        Ok(Self {
+            dir,
+            base,
+            overlays,
+            frozen: None,
+            delta,
+            checkpoint: Checkpoint::default(),
+            next: self.next,
+            cache: Cache::new(DEFAULT_PAGES),
+        })
+    }
+
     /// Sets the pages changed since the last freeze aside, to be written
     /// as the next checkpoint with `meta`, while writes go on. `None`
     /// while the last one frozen is not installed yet.
@@ -304,9 +368,10 @@ impl Pages {
     }
 
     /// A merge of the base and the overlays into a new base, once enough
-    /// overlays piled up: `None` before.
+    /// overlays piled up: `None` before, and in a fork before its first
+    /// checkpoint, whose files no list names yet.
     pub fn merging(&mut self) -> Option<Merging> {
-        if self.overlays.len() < MERGE_AT {
+        if self.overlays.len() < MERGE_AT || self.checkpoint.seq == 0 {
             return None;
         }
         let number = self.take_number();
@@ -453,7 +518,8 @@ impl Merging {
                 other @ (PagesError::Current(_)
                 | PagesError::Header { .. }
                 | PagesError::Damaged { .. }
-                | PagesError::Stale) => io::Error::other(other),
+                | PagesError::Stale
+                | PagesError::Taken) => io::Error::other(other),
             })
         })
         .map_err(|error| {

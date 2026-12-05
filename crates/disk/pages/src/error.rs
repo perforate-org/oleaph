@@ -36,4 +36,7 @@ pub enum PagesError {
     /// What was written is not for the checkpoint this space waits for.
     #[error("the overlay written is not the one this space froze")]
     Stale,
+    /// The space to fork into was checkpointed already.
+    #[error("the space to fork into holds a checkpoint of its own")]
+    Taken,
 }

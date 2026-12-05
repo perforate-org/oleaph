@@ -12,7 +12,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oleaph_pages::{PAGE, PageId, Pages, PagesError};
 use oleaph_wal::disk::power_loss;
@@ -42,6 +42,11 @@ enum Op {
     Restart,
     /// Loses what was not durable, and opens the space again.
     PowerLoss,
+    /// Forks the space into a new directory and goes on with the fork,
+    /// writing `byte` to the space it left, which the fork must not see.
+    Fork {
+        byte: u8,
+    },
 }
 
 fn ops() -> impl Strategy<Value = Vec<Op>> {
@@ -53,13 +58,17 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Merge),
         1 => Just(Op::Restart),
         1 => Just(Op::PowerLoss),
+        1 => any::<u8>().prop_map(|byte| Op::Fork { byte }),
     ];
     proptest::collection::vec(op, 1..120)
 }
 
 /// The test's space and what it should hold.
 struct Run<'d> {
-    dir: &'d Path,
+    /// Where the directories of the spaces go.
+    root: &'d Path,
+    dir: PathBuf,
+    forks: u32,
     pages: Pages,
     /// The pages as written.
     model: Model,
@@ -71,6 +80,26 @@ struct Run<'d> {
 }
 
 impl Run<'_> {
+    /// Forks the space into a new directory, then writes `byte` to every
+    /// page of the one it left.
+    fn fork(&mut self, byte: u8) -> Result<(), PagesError> {
+        self.forks += 1;
+        let dir = self.root.join(format!("fork{}", self.forks));
+        let into = Pages::open(&dir)?;
+        power_loss::watch(&dir)?;
+        let fork = self.pages.fork(into)?;
+        let mut left = std::mem::replace(&mut self.pages, fork);
+        for page in 0..SPAN {
+            left.write(PageId::new(page))?.fill(byte);
+        }
+        drop(left);
+        self.dir = dir;
+        // The fork has no checkpoint of its own yet.
+        self.frozen = None;
+        self.durable = (Model::new(), Vec::new());
+        Ok(())
+    }
+
     fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
         match *op {
             Op::Write { page, byte } => {
@@ -110,9 +139,10 @@ impl Run<'_> {
             }
             Op::Restart => self.restart()?,
             Op::PowerLoss => {
-                power_loss::lose(self.dir)?;
+                power_loss::lose(&self.dir)?;
                 self.restart()?;
             }
+            Op::Fork { byte } => self.fork(byte)?,
         }
         Ok(())
     }
@@ -120,7 +150,7 @@ impl Run<'_> {
     /// Opens the space again: it holds the newest checkpoint.
     fn restart(&mut self) -> Result<(), PagesError> {
         self.frozen = None;
-        self.pages = Pages::open(self.dir)?;
+        self.pages = Pages::open(&self.dir)?;
         self.model = self.durable.0.clone();
         assert_eq!(self.pages.checkpoint().meta(), self.durable.1, "its meta");
         Ok(())
@@ -155,7 +185,9 @@ proptest! {
         let pages = Pages::open(&path).unwrap();
         power_loss::watch(&path).unwrap();
         let mut run = Run {
-            dir: &path,
+            root: dir.path(),
+            dir: path,
+            forks: 0,
             pages,
             model: Model::new(),
             frozen: None,
@@ -167,6 +199,66 @@ proptest! {
             run.check()?;
         }
     }
+}
+
+/// A space forks only into one never checkpointed: not into one that
+/// lists files of its own, whatever its overlays.
+#[test]
+fn a_fork_goes_only_into_a_space_never_checkpointed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(&dir.path().join("from")).unwrap();
+    pages.write(PageId::new(1)).unwrap()[0] = 1;
+    let checkpointed = |name: &str| {
+        let mut taken = Pages::open(&dir.path().join(name)).unwrap();
+        taken.write(PageId::new(2)).unwrap()[0] = 2;
+        let written = taken.freeze(Vec::new()).unwrap().write().unwrap();
+        taken.install(written).unwrap();
+        taken
+    };
+    assert!(
+        matches!(pages.fork(checkpointed("one")), Err(PagesError::Taken)),
+        "an overlay and a checkpoint of its own"
+    );
+    let merged = merged_alone(&dir.path().join("merged"));
+    assert!(
+        matches!(pages.fork(merged), Err(PagesError::Taken)),
+        "a base and a checkpoint of its own"
+    );
+    // A fork has no checkpoint of its own yet, but holds files: of
+    // overlays alone, or of a base alone.
+    let overlaid = checkpointed("overlaid");
+    let forked = overlaid
+        .fork(Pages::open(&dir.path().join("forked")).unwrap())
+        .unwrap();
+    assert!(
+        matches!(pages.fork(forked), Err(PagesError::Taken)),
+        "a fork of overlays"
+    );
+    let based = merged_alone(&dir.path().join("based"));
+    let forked_base = based
+        .fork(Pages::open(&dir.path().join("forked base")).unwrap())
+        .unwrap();
+    assert!(
+        matches!(pages.fork(forked_base), Err(PagesError::Taken)),
+        "a fork of a base"
+    );
+    let fork = pages
+        .fork(Pages::open(&dir.path().join("fresh")).unwrap())
+        .unwrap();
+    assert_eq!(fork.read(PageId::new(1)).unwrap()[0], 1, "into a fresh one");
+}
+
+/// A space in `dir` whose checkpoint is a base alone.
+fn merged_alone(dir: &Path) -> Pages {
+    let mut pages = Pages::open(dir).unwrap();
+    for _ in 0..8 {
+        pages.write(PageId::new(2)).unwrap()[0] = 3;
+        let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+        pages.install(written).unwrap();
+    }
+    let merging = pages.merging().unwrap().write().unwrap();
+    pages.install_merge(merging).unwrap();
+    pages
 }
 
 #[test]

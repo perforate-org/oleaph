@@ -16,8 +16,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_pages::{PAGE, PageId};
 
 use crate::TreeError;
-use crate::payload::{Cut, Held, Payload};
-use crate::space::{Kind, Source, Space};
+use crate::payload::{Cut, Held, Payload, next_overflow};
+use crate::space::{Bytes, Kind, Source, Space};
 use crate::tally::{Count, Tally};
 
 /// A key and its value, in a leaf.
@@ -104,6 +104,10 @@ pub(crate) struct Child {
 impl Child {
     pub(crate) const fn new(id: PageId, tally: Tally) -> Self {
         Self { id, tally }
+    }
+
+    pub(crate) const fn id(self) -> PageId {
+        self.id
     }
 
     pub(crate) const fn tally(self) -> Tally {
@@ -251,6 +255,54 @@ impl Branch {
         self.cells.is_empty().then_some(self.last.id)
     }
 
+    /// Cuts it on the side `keep` says of the child at `slot`, which is
+    /// `cut` now: `None` when nothing of it is left. Hands back what is
+    /// left, the children let go of whole, and the keys no cell holds any
+    /// more.
+    pub(crate) fn cut(
+        self,
+        slot: usize,
+        cut: Option<Child>,
+        keep: Keep,
+    ) -> (Kept, Vec<PageId>, Vec<Payload>) {
+        let mut items: Vec<(Child, Option<Payload>)> = self
+            .cells
+            .into_iter()
+            .map(|cell| (Child::new(cell.child, cell.tally), Some(cell.key)))
+            .chain([(self.last, None)])
+            .collect();
+        let rest = items.split_off(slot.saturating_add(1).min(items.len()));
+        let at = items.pop();
+        let (gone, mut kept): (Vec<_>, Vec<_>) = match keep {
+            Keep::Below => (rest, items),
+            Keep::From => (items, rest),
+        };
+        let mut keys: Vec<Payload> = Vec::new();
+        let mut dropped = Vec::new();
+        for (child, key) in gone {
+            dropped.push(child.id);
+            keys.extend(key);
+        }
+        let bound = at.and_then(|(_, key)| key);
+        match (keep, cut) {
+            (Keep::Below, Some(child)) => kept.push((child, bound)),
+            (Keep::From, Some(child)) => kept.insert(0, (child, bound)),
+            (Keep::Below | Keep::From, None) => keys.extend(bound),
+        }
+        let Some((last, unbound)) = kept.pop() else {
+            return (Kept::Nothing, dropped, keys);
+        };
+        keys.extend(unbound);
+        if kept.is_empty() {
+            return (Kept::Only(last), dropped, keys);
+        }
+        let cells = kept
+            .into_iter()
+            .filter_map(|(child, above)| above.map(|key| Cell::new(child.id, child.tally, key)))
+            .collect();
+        (Kept::Branch(Self { cells, last }), dropped, keys)
+    }
+
     /// Splits it in two around its middle cell, whose key goes up; `None`
     /// when it has fewer than two cells.
     pub(crate) fn split(mut self) -> Option<(Self, Payload, Self)> {
@@ -273,6 +325,26 @@ impl Branch {
             },
         ))
     }
+}
+
+/// Which side of a key a cut keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// The keys below it.
+    Below,
+    /// The keys at or above it.
+    From,
+}
+
+/// What is left of a branch after a cut.
+#[derive(Debug)]
+pub(crate) enum Kept {
+    /// Nothing: every child it kept was empty.
+    Nothing,
+    /// One child, which takes its place.
+    Only(Child),
+    /// A branch of two children or more.
+    Branch(Branch),
 }
 
 /// Whether a node fitted its page.
@@ -409,13 +481,39 @@ impl Node {
                 }
                 Self::Branch(Branch { cells, last })
             }
-            Kind::Overflow | Kind::Free => return Err(DecodeError::Tag(kind.tag())),
+            Kind::Overflow | Kind::Free | Kind::Dropped => {
+                return Err(DecodeError::Tag(kind.tag()));
+            }
         };
         if reader.rest().iter().any(|&byte| byte != 0) {
             return Err(DecodeError::Trailing);
         }
         Ok(node)
     }
+}
+
+/// The pages a page of the tree leads to: a node's children and the
+/// overflow pages its keys and values start, or the overflow page after
+/// an overflow page.
+pub(crate) fn leads(page: &Bytes) -> Result<Vec<PageId>, DecodeError> {
+    let kind = Kind::read(&mut Reader::new(&page[..]))?;
+    if kind == Kind::Overflow {
+        return Ok(next_overflow(&page[..])?.into_iter().collect());
+    }
+    Ok(match Node::decode(&page[..])? {
+        Node::Leaf(entries) => entries
+            .iter()
+            .flat_map(|entry| [entry.key.first_overflow(), entry.value.first_overflow()])
+            .flatten()
+            .collect(),
+        Node::Branch(branch) => branch
+            .cells
+            .iter()
+            .flat_map(|cell| [Some(cell.child), cell.key.first_overflow()])
+            .flatten()
+            .chain([branch.last.id])
+            .collect(),
+    })
 }
 
 /// A branch on the way down, and which of its children the way took.
@@ -552,7 +650,7 @@ fn header(page: &[u8]) -> Result<(Kind, u16, Reader<'_>), DecodeError> {
     let kind = Kind::read(&mut reader)?;
     match kind {
         Kind::Leaf | Kind::Branch => {}
-        Kind::Overflow | Kind::Free => return Err(DecodeError::Tag(kind.tag())),
+        Kind::Overflow | Kind::Free | Kind::Dropped => return Err(DecodeError::Tag(kind.tag())),
     }
     let count: u16 = reader.read()?;
     let _link: u64 = reader.read()?;

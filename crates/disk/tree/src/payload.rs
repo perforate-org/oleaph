@@ -49,6 +49,11 @@ pub(crate) struct Payload {
 
 impl Payload {
     /// All of its length.
+    /// The first of its overflow pages, if it has any.
+    pub(crate) const fn first_overflow(&self) -> Option<PageId> {
+        self.overflow
+    }
+
     pub(crate) fn len(&self) -> u64 {
         u64::from(self.len)
     }
@@ -242,6 +247,11 @@ impl<'a> Held<'a> {
 }
 
 /// An overflow page's bytes and the page after it.
+/// The overflow page after the one whose bytes `page` are, if any.
+pub(crate) fn next_overflow(page: &[u8]) -> Result<Option<PageId>, DecodeError> {
+    overflow(page).map(|(_, next)| next)
+}
+
 fn overflow(page: &[u8]) -> Result<(&[u8], Option<PageId>), DecodeError> {
     let mut reader = Reader::new(page);
     if Kind::read(&mut reader)? != Kind::Overflow {
