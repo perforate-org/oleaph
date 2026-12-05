@@ -22,7 +22,7 @@ use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
 use oleaph_raft::{Flush, NodeId};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
-use oleaph_storage::{End, Span, Spans, WriteBatch};
+use oleaph_storage::{End, Restrata, Span, Spans, WriteBatch};
 use openraft_rt_sim::{SimInstant, SimRuntime};
 
 const DEFAULT_SEEDS: u64 = 12;
@@ -102,7 +102,7 @@ fn run(seed: u64, flush: Flush) -> Run {
             // Replicas that opened since the last step start syncing each
             // append.
             cluster.set_flush(flush).unwrap();
-            cluster.restrata(&paged(step)).unwrap();
+            let _placed = cluster.restrata(&paged(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
@@ -111,6 +111,15 @@ fn run(seed: u64, flush: Flush) -> Run {
             .settle()
             .await
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        // A call's steps take every replica where its keys go: the next
+        // finds each settled.
+        let last = paged(STEPS.saturating_sub(1));
+        let _placing = cluster.restrata(&last).unwrap();
+        let placed = cluster.restrata(&last).unwrap();
+        assert!(
+            !placed.is_empty() && placed.values().all(|place| *place == Restrata::Settled),
+            "seed {seed}: every replica keeps its keys where they go: {placed:?}"
+        );
         run.states = cluster.states().unwrap();
         run.trace.push(format!("settled: {:?}", cluster.statuses()));
         cluster.shutdown().await.unwrap();

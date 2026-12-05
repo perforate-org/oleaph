@@ -499,80 +499,45 @@ enum Source {
 /// A piece of a range, read from one place.
 #[derive(Debug)]
 struct Piece {
-    start: Vec<u8>,
-    end: Bound<Vec<u8>>,
+    keys: Span,
     from: Source,
 }
 
-/// Whether `key` comes before `end`.
-fn within(key: &[u8], end: Bound<&[u8]>) -> bool {
-    match end {
-        Bound::Unbounded => true,
-        Bound::Included(end) => key <= end,
-        Bound::Excluded(end) => key < end,
-    }
-}
-
-/// The nearer of `end` and the end of a span, `limit`.
-fn nearer(end: Bound<&[u8]>, limit: &End) -> Bound<Vec<u8>> {
-    match (end, limit) {
-        (_, End::Unbounded) => end.map(<[u8]>::to_vec),
-        (Bound::Included(key), End::Before(limit)) if key < limit.as_slice() => {
-            Bound::Included(key.to_vec())
-        }
-        (Bound::Excluded(key), End::Before(limit)) if key <= limit.as_slice() => {
-            Bound::Excluded(key.to_vec())
-        }
-        (Bound::Unbounded | Bound::Included(_) | Bound::Excluded(_), End::Before(limit)) => {
-            Bound::Excluded(limit.clone())
-        }
-    }
+/// The keys between `start` and `end` as a span, unless there are none.
+fn span_of(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Option<Span> {
+    let start = match start {
+        Bound::Unbounded => Vec::new(),
+        Bound::Included(key) => key.to_vec(),
+        Bound::Excluded(key) => successor(key),
+    };
+    let end = match end {
+        Bound::Unbounded => End::Unbounded,
+        Bound::Included(key) => End::Before(successor(key)),
+        Bound::Excluded(key) => End::Before(key.to_vec()),
+    };
+    Span::new(start, end)
 }
 
 /// The keys between `start` and `end`, in pieces each read from memory,
 /// in the spans of `resident`, or from pages, in key order.
 fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece> {
-    if !super::is_ordered(start, end) {
+    let Some(range) = span_of(start, end) else {
         return Vec::new();
-    }
-    let mut lower = match start {
-        Bound::Unbounded => Vec::new(),
-        Bound::Included(key) => key.to_vec(),
-        Bound::Excluded(key) => successor(key),
     };
-    let mut pieces = Vec::new();
-    for span in resident.iter() {
-        if let End::Before(limit) = span.end()
-            && limit.as_slice() <= lower.as_slice()
-        {
-            continue;
-        }
-        if !within(span.start(), end) {
-            break;
-        }
-        if lower.as_slice() < span.start() {
-            pieces.push(Piece {
-                start: lower.clone(),
-                end: Bound::Excluded(span.start().to_vec()),
-                from: Source::Pages,
-            });
-            lower = span.start().to_vec();
-        }
-        pieces.push(Piece {
-            start: lower.clone(),
-            end: nearer(end, span.end()),
+    let memory = resident.within(&range);
+    let pages = Spans::of(&range).without(resident);
+    let mut pieces: Vec<Piece> = memory
+        .iter()
+        .map(|keys| Piece {
+            keys,
             from: Source::Memory,
-        });
-        match span.end() {
-            End::Before(limit) if within(limit, end) => lower.clone_from(limit),
-            End::Before(_) | End::Unbounded => return pieces,
-        }
-    }
-    pieces.push(Piece {
-        start: lower,
-        end: end.map(<[u8]>::to_vec),
-        from: Source::Pages,
-    });
+        })
+        .chain(pages.iter().map(|keys| Piece {
+            keys,
+            from: Source::Pages,
+        }))
+        .collect();
+    pieces.sort_by(|one, other| one.keys.start().cmp(other.keys.start()));
     pieces
 }
 
@@ -606,10 +571,11 @@ impl<'a> Iterator for StrataRange<'a> {
                 return record;
             }
             let piece = self.pieces.next()?;
-            let (start, end) = (
-                Bound::Included(piece.start.as_slice()),
-                piece.end.as_ref().map(Vec::as_slice),
-            );
+            let start = Bound::Included(piece.keys.start());
+            let end = match piece.keys.end() {
+                End::Before(end) => Bound::Excluded(end.as_slice()),
+                End::Unbounded => Bound::Unbounded,
+            };
             self.current = Some(match piece.from {
                 Source::Memory => Layer::Memory(self.strata.memory.range(start, end, self.newest)),
                 Source::Pages => Layer::Pages(self.strata.pages.range(start, end, self.newest)),

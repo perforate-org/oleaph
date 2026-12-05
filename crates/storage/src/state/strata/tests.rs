@@ -82,6 +82,22 @@ fn steps() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// A bound of a range read: none, or a key with or without it.
+type Edge = Option<(bool, Vec<u8>)>;
+
+fn bounds() -> impl Strategy<Value = Edge> {
+    proptest::option::of((any::<bool>(), proptest::collection::vec(0..17_u8, 1..3)))
+}
+
+/// `edge` as a range's bound: a key included or excluded, or none.
+fn bound(edge: &Edge) -> std::ops::Bound<&[u8]> {
+    match edge {
+        None => Unbounded,
+        Some((true, key)) => std::ops::Bound::Included(key),
+        Some((false, key)) => std::ops::Bound::Excluded(key),
+    }
+}
+
 fn batch(writes: &[(u8, Option<u8>)]) -> WriteBatch {
     writes
         .iter()
@@ -152,6 +168,7 @@ proptest! {
         kept in 1..4_u64,
         script in proptest::collection::vec(steps(), 1..40),
         split in 0..17_u8,
+        ranges in proptest::collection::vec((bounds(), bounds()), 1..4),
     ) {
         let mut memory = KvState::new(retention(kept));
         let mut moving = Moving::new(kept);
@@ -182,6 +199,13 @@ proptest! {
                 let expected: Vec<Entry<'_>> = memory.view(at).unwrap().range(Unbounded, Unbounded).map(crate::state::Sure::sure).collect();
                 let read: Vec<Entry<'_>> = moving.state.view(at).unwrap().range(Unbounded, Unbounded).map(Result::unwrap).collect();
                 prop_assert_eq!(read, expected, "view at {}", at);
+            }
+            let newest = memory.version();
+            for (start, end) in &ranges {
+                let (start, end) = (bound(start), bound(end));
+                let expected: Vec<Entry<'_>> = memory.view(newest).unwrap().range(start, end).map(crate::state::Sure::sure).collect();
+                let read: Vec<Entry<'_>> = moving.state.view(newest).unwrap().range(start, end).map(Result::unwrap).collect();
+                prop_assert_eq!(read, expected, "range {:?}..{:?} at {}", start, end, newest);
             }
         }
         // It settles, at most a step per key and span besides.

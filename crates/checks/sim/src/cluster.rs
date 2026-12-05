@@ -788,12 +788,16 @@ impl Cluster {
     /// Moves the keys of every replica that is up, of every shard but the
     /// meta shard, a few steps towards keeping the keys of `paged` in
     /// pages and the rest in memory, as the node does with the operator's
-    /// moves. It takes no simulated time and draws nothing at random.
+    /// moves: where each replica's last step left it, by node and shard.
+    /// It takes no simulated time and draws nothing at random.
     ///
     /// # Errors
     ///
     /// When a replica's pages cannot be made, or its keys read or kept.
-    pub fn restrata(&self, paged: &Spans) -> Result<(), SimError> {
+    pub fn restrata(
+        &self,
+        paged: &Spans,
+    ) -> Result<BTreeMap<(NodeId, ShardId), Restrata>, SimError> {
         let replicas = self.up.iter().flat_map(|(id, store)| {
             store
                 .replicas()
@@ -801,15 +805,17 @@ impl Cluster {
                 .filter(|replica| replica.shard_id() != ShardId::META)
                 .map(move |replica| (*id, replica))
         });
+        let mut placed = BTreeMap::new();
         for (id, replica) in replicas {
-            let stopped = (0..RESTRATA_STEPS)
-                .map(|_| replica.restrata(paged))
-                .find(|step| !matches!(step, Ok(Restrata::Going)));
-            if let Some(Err(source)) = stopped {
-                return Err(SimError::Replica { node: id, source });
-            }
+            let last = (0..RESTRATA_STEPS)
+                .try_fold(Restrata::Going, |last, _| match last {
+                    Restrata::Going => replica.restrata(paged),
+                    settled @ (Restrata::Settled | Restrata::Unpaged | _) => Ok(settled),
+                })
+                .map_err(|source| SimError::Replica { node: id, source })?;
+            let _again: Option<Restrata> = placed.insert((id, replica.shard_id()), last);
         }
-        Ok(())
+        Ok(placed)
     }
 
     /// Where each replica of the first shard that is up stands.

@@ -249,15 +249,22 @@ pub enum Unkept {
 pub fn keep(store: &Store) -> Result<(), Unkept> {
     let meta = store.inbox().replica(ShardId::META).ok_or(Unkept::NoMeta)?;
     let registry = meta.read_local(|state| Registry::read(state.kv()))?;
-    let held = store
-        .replicas()
-        .into_iter()
-        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized());
-    for replica in held {
+    for replica in held(store) {
         let namespace = replica.read_local(|state| state.shard().namespace());
         replica.set_flush(flush(registry.durability(namespace)))?;
     }
     Ok(())
+}
+
+/// The replicas `store` holds that hold state, of every shard but the meta
+/// shard: those a namespace's records apply to. The meta shard's own
+/// replica always syncs each write and keeps its keys in memory, whatever
+/// the default namespace's records say.
+fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
+    store
+        .replicas()
+        .into_iter()
+        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
 }
 
 /// Rounds of moving the keys of the replicas a node holds between memory
@@ -307,10 +314,7 @@ fn layered(store: &Store) -> Result<Vec<(Arc<Replica>, Spans)>, Unkept> {
         .namespaces()
         .map(|(name, namespace)| (namespace.id(), name))
         .collect();
-    Ok(store
-        .replicas()
-        .into_iter()
-        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
+    Ok(held(store)
         .map(|replica| {
             let namespace = replica.read_local(|state| state.shard().namespace());
             let paged = names

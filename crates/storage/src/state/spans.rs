@@ -108,9 +108,7 @@ impl Spans {
         let mut end = span.end().clone();
         for (met, met_end) in self.meeting(span) {
             let _gone = self.ends.remove(&met);
-            if met < start {
-                start = met;
-            }
+            start = start.min(met);
             if ends_after(&met_end, &end) {
                 end = met_end;
             }
