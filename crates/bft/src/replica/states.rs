@@ -375,7 +375,7 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::{Height, Snapshot, States, parse};
+    use super::{Chunked, Height, Snapshot, States, parse};
     use crate::core::Annals;
     use crate::replica::terms::Terms;
     use crate::view::View;
@@ -423,6 +423,32 @@ mod tests {
         }
         assert_eq!(states.chunk(height, 3).unwrap(), None, "no more");
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
+    }
+
+    #[test]
+    fn dropping_a_state_written_behind_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let states = States::open(dir.path().join("states")).unwrap();
+        let mut state = ShardState::default();
+        let mut batch = WriteBatch::new();
+        for key in 0_u32..100_000 {
+            batch = batch.put(key.to_be_bytes(), [7; 64]);
+        }
+        let _applied = state.apply(Version::new(1), Command::Kv(batch));
+        let height = Height::new(5);
+        let parts = (
+            &state,
+            &Receipts::default(),
+            &Imports::default(),
+            &Terms::first(),
+            &Annals::default(),
+        );
+        let last = (BlockId::new([1; 32]), View::new(2));
+        let expected = Snapshot::take(height, last, parts).unwrap();
+        let chunked = Chunked::take(height, last, parts).unwrap();
+        drop(states.keep_behind(chunked).unwrap());
+        let manifest = states.manifest(height).unwrap();
+        assert_eq!(manifest.root(), expected.checkpoint().root(), "written");
     }
 
     #[test]

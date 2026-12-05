@@ -693,12 +693,15 @@ fn a_committee_certifies_states_written_behind_and_restarts_from_them() {
             .run(cluster.replica(1).propose(put(key, "1")))
             .unwrap();
     }
-    // The states are shared once written, at the events that follow.
+    // The states are shared once written, at the events that follow:
+    // the last block's too, though no checkpoint comes after it.
     cluster.until(|cluster| {
         cluster.replicas.values().all(|replica| {
-            replica
-                .checkpoint()
-                .is_some_and(|certified| certified.height() >= Height::new(3))
+            let height = replica.inner.lock().ledger.height();
+            height >= Height::new(3)
+                && replica
+                    .checkpoint()
+                    .is_some_and(|certified| certified.height() == height)
         })
     });
     let node = NodeId::new(4);
