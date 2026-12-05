@@ -130,9 +130,15 @@ jobs:
           QUINT_SAMPLES: 3000
 
   simulation:
-    name: simulation, 500 seeds
+    name: simulation, 500 seeds (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Each job runs the seeds that leave its shard divided by four: one
+    # job ran past twenty minutes, too near its limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -145,6 +151,7 @@ jobs:
       - run: cargo test -p oleaph-sim --release --locked -- --skip a_lying_member
         env:
           OLEAPH_SIM_SEEDS: 500
+          OLEAPH_SIM_SHARD: ${{ matrix.shard }}/4
 
   byzantine:
     name: Byzantine simulation, 200 seeds

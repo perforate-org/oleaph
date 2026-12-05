@@ -1,5 +1,10 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # The simulation's seeds come from the environment of a CI job, which
+    # no test sets; the choice they lead to is tested apart.
+    "Chosen::from_env",
+    "seeds::var",
+    "replace seeds -> Result<Vec<u64>, BadSeeds>",
     # While Ed25519 is the only algorithm, its id is the constant 1, so
     # returning 1 is the same function. A second algorithm makes it
     # observable through the round-trip test.

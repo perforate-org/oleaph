@@ -55,13 +55,7 @@ const MIN_NODES: usize = 3;
 const MAX_NODES: usize = 5;
 
 fn seeds() -> Vec<u64> {
-    if let Some(seed) = env_u64("OLEAPH_SIM_SEED") {
-        return vec![seed];
-    }
-    let count = env_u64("OLEAPH_SIM_SEEDS").unwrap_or(DEFAULT_SEEDS);
-    let mut seeds: Vec<u64> = (0..count).collect();
-    seeds.extend(REGRESSIONS.iter().filter(|seed| **seed >= count));
-    seeds
+    oleaph_sim::seeds(DEFAULT_SEEDS, &REGRESSIONS).unwrap()
 }
 
 /// Seeds that once failed, run every time:
@@ -70,12 +64,6 @@ fn seeds() -> Vec<u64> {
 /// - 205: a split whose outcome was unknown applied after settle first
 ///   looked.
 const REGRESSIONS: [u64; 2] = [16, 205];
-
-fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.parse().expect(name))
-}
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {

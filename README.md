@@ -94,7 +94,8 @@ OleaphDB はそのデータベース本体を指す。
 [Verus](https://github.com/verus-lang/verus) がすべての入力について証明する(詳細は `verus/README.md`)。
 
 シミュレーションは既定で 12 シード。`OLEAPH_SIM_SEEDS=500 cargo test -p oleaph-sim --release`
-で増やし、失敗したシードは `OLEAPH_SIM_SEED=<seed>` で再現する。シードはコアの数だけ並べて回す(`oleaph_sim::each_seed`)。
+で増やし、`OLEAPH_SIM_SHARD=k/n` でシードを n で割った余りが k のものだけに絞る(CI は4ジョブに分ける)。
+失敗したシードは `OLEAPH_SIM_SEED=<seed>` で再現する。シードはコアの数だけ並べて回す(`oleaph_sim::each_seed`)。
 
 ## トランザクションの分離性
 

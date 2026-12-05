@@ -14,7 +14,6 @@
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::panic,
     reason = "test code: a failure should panic with context"
 )]
@@ -46,16 +45,7 @@ const LAST_TRIES: u32 = 10;
 const LIES: [Lie; 4] = [Lie::Values, Lie::Results, Lie::Impersonation, Lie::Silence];
 
 fn seeds() -> Vec<u64> {
-    if let Some(seed) = env_u64("OLEAPH_SIM_SEED") {
-        return vec![seed];
-    }
-    (0..env_u64("OLEAPH_SIM_SEEDS").unwrap_or(DEFAULT_SEEDS)).collect()
-}
-
-fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.parse().expect(name))
+    oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap()
 }
 
 fn key(index: u64) -> Vec<u8> {
