@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 067e7cf9e890970bd21139c695e5afbfbebb5a979e4a28118384cfd844b84d1c # shrinks to changes = [(true, Span { start: [], end: Unbounded }), (false, Span { start: [2], end: Unbounded }), (false, Span { start: [], end: Before([2]) })]

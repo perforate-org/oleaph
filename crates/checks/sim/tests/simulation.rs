@@ -108,6 +108,10 @@ fn run(seed: u64, flush: Flush) -> Run {
             !placed.is_empty() && placed.values().all(|place| *place == Restrata::Settled),
             "seed {seed}: every replica keeps its keys where they go: {placed:?}"
         );
+        assert!(
+            placed.keys().all(|(_, shard)| *shard != ShardId::META),
+            "seed {seed}: the meta shard keeps its keys in memory: {placed:?}"
+        );
         run.states = cluster.states().unwrap();
         run.trace.push(format!("settled: {:?}", cluster.statuses()));
         cluster.shutdown().await.unwrap();
