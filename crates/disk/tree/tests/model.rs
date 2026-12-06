@@ -494,3 +494,14 @@ fn keys_added_in_order_fill_their_leaves() {
     assert!(ascending < 230, "in order: {ascending} pages");
     assert!(descending > 380, "backwards: {descending} pages");
 }
+
+/// A store checkpointed before a tree wrote to it holds no tree.
+#[test]
+fn a_checkpoint_from_before_the_tree_holds_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+    pages.install(written).unwrap();
+    let tree = Tree::open(pages).unwrap();
+    assert!(tree.checkpointed_tree().unwrap().is_none());
+}

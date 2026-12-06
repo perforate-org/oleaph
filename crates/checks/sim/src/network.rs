@@ -366,9 +366,30 @@ fn lost(why: &str) -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_raft::NodeId;
+    use std::time::Duration;
 
-    use super::{Faults, Network};
+    use oleaph_raft::NodeId;
+    use oleaph_raft::openraft::AsyncRuntime as _;
+    use openraft_rt_sim::SimRuntime;
+
+    use super::{ECHO_LAG, Faults, Network};
+
+    #[test]
+    fn a_few_messages_arrive_twice() {
+        let faults = Faults::default();
+        let network = Network::new(1, faults);
+        let [one, two] = [1, 2].map(NodeId::new);
+        SimRuntime::with_seed(1).block_on(async {
+            (0..10_000).for_each(|_| network.echo(one, two, || async {}));
+            let lag = faults
+                .max_delay
+                .saturating_mul(u32::try_from(ECHO_LAG).unwrap());
+            SimRuntime::sleep(lag.saturating_add(Duration::from_secs(1))).await;
+        });
+        // Ten in a thousand, give or take.
+        let echoes = network.echoes();
+        assert!((50..200).contains(&echoes), "{echoes} echoes");
+    }
 
     #[test]
     fn healing_restores_every_cut_link() {

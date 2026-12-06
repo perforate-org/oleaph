@@ -229,6 +229,12 @@ mod tests {
                 }
                 prop_assert_eq!(held(&spans), model.clone(), "keys");
                 let listed: Vec<Span> = spans.iter().collect();
+                // Empty spans would hide from the keys and from the list.
+                let rebuilt = listed.iter().fold(Spans::default(), |mut gathered, each| {
+                    gathered.insert(each);
+                    gathered
+                });
+                prop_assert_eq!(&rebuilt, &spans, "only its spans");
                 for pair in listed.windows(2) {
                     let (one, next) = (&pair[0], &pair[1]);
                     let End::Before(end) = one.end() else {
