@@ -57,7 +57,7 @@ mod store;
 mod types;
 
 pub use backup::Backup;
-pub use config::{Clock, Config, Entry, MembershipEdit, Payload, wall};
+pub use config::{Clock, Config, Entry, MembershipEdit, Payload, settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
 pub use network::chunk::SnapshotChunk;
 pub use network::rpc::{Message, Refusal, Request, Response};

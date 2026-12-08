@@ -33,6 +33,20 @@ pub fn wall() -> Deadline {
     Deadline::of(SystemTime::now())
 }
 
+/// The `OpenRaft` settings a replica runs with: the library's defaults,
+/// and reads that a leader's lease covers checked without a turn of the
+/// Raft core's queue.
+///
+/// A replica reads by lease whatever the settings: this only saves the
+/// queue's turn while the lease holds.
+#[must_use]
+pub fn settings() -> openraft::Config {
+    openraft::Config {
+        enable_local_lease_read: Some(true),
+        ..openraft::Config::default()
+    }
+}
+
 /// The `OpenRaft` type configurations a replica works with: every type is
 /// fixed except the async runtime and the wall clock.
 ///
@@ -118,4 +132,16 @@ macro_rules! declare_config {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings;
+
+    #[test]
+    fn replicas_check_leases_outside_the_core() {
+        let settings = settings();
+        assert_eq!(settings.enable_local_lease_read, Some(true), "lease reads");
+        assert!(settings.validate().is_ok(), "valid");
+    }
 }

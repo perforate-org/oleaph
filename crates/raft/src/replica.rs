@@ -21,7 +21,7 @@ use openraft::network::NetSnapshot;
 use openraft::raft::ClientWriteResponse;
 use openraft::type_config::TypeConfigExt as _;
 use openraft::type_config::async_runtime::WatchReceiver as _;
-use openraft::{Raft, RaftNetworkFactory, ReadPolicy, ServerState};
+use openraft::{LinearizerOption, Raft, RaftNetworkFactory, ServerState};
 
 use crate::config::{Config, MembershipEdit};
 use crate::error::{Error, Result};
@@ -94,6 +94,8 @@ pub struct Replica<C: Config> {
     /// Whether it may have forgotten entries it acknowledged, and so
     /// withholds its vote.
     amnesia: Amnesia,
+    /// How a read makes sure this replica still leads (see `read`).
+    lease: LinearizerOption,
     /// How long each proposal took from this replica, as the leader, to
     /// being committed and applied. Proposals that failed are not counted.
     commits: Histogram,
@@ -180,6 +182,7 @@ impl<C: Config> Replica<C> {
         // A forgetful replica waits this many longest election timeouts
         // for a leader before it takes part in elections again.
         let wait = Duration::from_millis(config.election_timeout_max.saturating_mul(3));
+        let lease = lease(&config);
         let config = Amnesia::config(log.recall(), &config);
         let raft = Raft::new(member.id, config, network, log.clone(), state.clone())
             .await
@@ -193,6 +196,7 @@ impl<C: Config> Replica<C> {
             state,
             log,
             amnesia,
+            lease,
             commits: Histogram::default(),
             incoming: parking_lot::Mutex::default(),
         })
@@ -885,9 +889,13 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Runs `read` against a state that reflects every write that returned
-    /// before this call: the leader confirms with a quorum that it still
-    /// leads, and waits until it applied everything committed by then. The
-    /// state holds the keys of the shard's span only.
+    /// before this call: the leader makes sure it still leads, and waits
+    /// until it applied everything committed by then. The state holds the
+    /// keys of the shard's span only.
+    ///
+    /// The leader leads while its lease holds (`lease`): then it reads
+    /// with no message to the others. Once the lease runs out it asks a
+    /// quorum at once, and reads when they answer.
     ///
     /// # Errors
     ///
@@ -896,9 +904,9 @@ impl<C: Config> Replicated for Replica<C> {
         &self,
         read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> oleaph_consensus::Result<R> {
-        let _read_from = self
+        let linearizer = self
             .raft
-            .ensure_linearizable(ReadPolicy::ReadIndex)
+            .get_local_read_linearizer(self.lease.clone())
             .await
             .map_err(|error| match error {
                 RaftError::APIError(LinearizableReadError::ForwardToLeader(forward)) => {
@@ -909,6 +917,7 @@ impl<C: Config> Replicated for Replica<C> {
                 RaftError::APIError(other) => Error::Raft(Box::new(other)),
                 RaftError::Fatal(fatal) => stopped(fatal),
             })?;
+        let _ready = linearizer.await_ready(&self.raft).await.map_err(stopped)?;
         Ok(self.state.read(|state| read(state.kv())))
     }
 
@@ -1039,6 +1048,21 @@ const COMMITS: Histograms = Histograms::new(
     "oleaph_commit_seconds",
     "How long each proposal this replica made as the leader took to commit and apply.",
 );
+
+/// How a read under `config` makes sure its replica still leads: by a
+/// quorum's answer to a message sent less than the shortest election
+/// timeout ago, or else by a heartbeat sent at once.
+///
+/// A follower that answered a leader grants no vote for the longest
+/// election timeout after (the leader's lease), and a leader counts that
+/// time from when it sent the message, before the follower got it: so no
+/// other leader is elected while a read relies on the answer. Reads trust
+/// the answer for the shortest timeout only, which leaves the rest for
+/// clocks that run at slightly different rates.
+fn lease(config: &openraft::Config) -> LinearizerOption {
+    let trusted = Duration::from_millis(config.election_timeout_min);
+    LinearizerOption::new(Some(trusted), true)
+}
 
 #[cfg(test)]
 mod tests {

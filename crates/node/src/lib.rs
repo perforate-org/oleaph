@@ -334,7 +334,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    let config = Arc::new(oleaph_raft::openraft::Config::default().validate()?);
+    let config = Arc::new(oleaph_raft::settings().validate()?);
     if let Start::Restore(from) = settings.start() {
         restore(from, settings.dir(), settings.id(), me.clone())?;
     }
