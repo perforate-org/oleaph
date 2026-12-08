@@ -521,7 +521,49 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     let (refused, said) = client(&["--dir", stranger, "--peer", &peer, "get", "a"]);
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
+    redis_clients_read_and_write(dir, &peer);
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Serves the default namespace to Redis clients through `oleaph redis`
+/// with the client key in `dir`, and talks RESP to it.
+fn redis_clients_read_and_write(dir: &str, peer: &str) {
+    let mut gateway = Command::new(OLEAPH)
+        .args([
+            "redis",
+            "--dir",
+            dir,
+            "--peer",
+            peer,
+            "--listen",
+            "127.0.0.1:0",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    let _read = BufReader::new(gateway.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let addr = ready
+        .trim()
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {ready:?}"))
+        .to_owned();
+    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    stream.write_all(b"GET a\r\nSET r v\r\nGET r\r\n").unwrap();
+    let expected = "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n";
+    let mut answered = Vec::new();
+    let mut buffer = [0_u8; 64];
+    while answered.len() < expected.len() {
+        let length = std::io::Read::read(&mut stream, &mut buffer).unwrap();
+        assert!(length > 0, "closed early: {answered:?}");
+        answered.extend_from_slice(buffer.get(..length).unwrap());
+    }
+    assert_eq!(String::from_utf8(answered).unwrap(), expected, "answered");
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
 }
 
 #[test]

@@ -322,7 +322,7 @@ fn closed(word: Vec<u8>, rest: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MAX_LINE, Malformed, Parsed, Request, number, parse, words};
+    use super::{MAX_ARGS, MAX_LINE, Malformed, Parsed, Request, number, parse, words};
 
     fn args(words: &[&str]) -> Vec<Vec<u8>> {
         words.iter().map(|word| word.as_bytes().to_vec()).collect()
@@ -387,6 +387,16 @@ mod tests {
         for (bytes, malformed) in cases {
             assert_eq!(parse(bytes), Err(malformed), "{bytes:?}");
         }
+    }
+
+    #[test]
+    fn the_most_arguments_are_taken() {
+        let most = format!("*{MAX_ARGS}\r\n");
+        assert_eq!(
+            parse(most.as_bytes()),
+            Ok(Parsed::Partial),
+            "waits for them"
+        );
     }
 
     #[test]

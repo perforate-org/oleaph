@@ -104,6 +104,13 @@ impl Quic {
         }
     }
 
+    /// How many nodes a connection is kept open to, for the requests of
+    /// a client.
+    #[must_use]
+    pub fn kept_connections(&self) -> usize {
+        self.reached.lock().len()
+    }
+
     /// A link to `node`, reached as `peer`, over the connection kept for
     /// a client's requests to it, if one is kept and still open.
     fn reaching(&self, node: NodeId, peer: &Peer) -> QuicLink {
