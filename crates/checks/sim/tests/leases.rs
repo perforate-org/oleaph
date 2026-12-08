@@ -56,6 +56,15 @@ struct Reads {
 /// and reads on it, keeping the keys acknowledged in `written`.
 async fn cut_off(cluster: &Cluster, round: u64, written: &mut Vec<Vec<u8>>, reads: &mut Reads) {
     let cut = cluster.leader().expect("a leader");
+    // Only the leader reads, each replica answering for itself.
+    for id in cluster.ids() {
+        let read = reads_all(cluster, id, written).await;
+        assert_eq!(
+            read.is_some(),
+            id == cut,
+            "round {round}: {id} read {read:?}"
+        );
+    }
     cluster.isolate(cut);
     for step in 0..STEPS {
         SimRuntime::sleep(GAP).await;
