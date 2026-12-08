@@ -83,7 +83,7 @@ fn clients_are_answered_over_tcp_until_they_quit() {
         .expect("runtime");
     // A server that answers nothing must fail the test, not hang it.
     let served = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(Duration::from_secs(2), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
             let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
