@@ -20,7 +20,7 @@ use crate::reply::Reply;
 /// has no file descriptors left, before it tries again.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
-/// How much a connection reads at once, at least.
+/// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
 
 /// Answers each client that connects to `listener` with the keys of
@@ -53,22 +53,22 @@ async fn answer<K: Keyspace>(
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let mut connection = Connection::new(keyspace, cursors, id);
-    let mut arrived: Vec<u8> = Vec::with_capacity(READ_SIZE);
+    let mut arrived: Vec<u8> = Vec::new();
+    let mut read = [0_u8; READ_SIZE];
     let mut replies = Vec::new();
     loop {
         let (taken, after) = run(&mut connection, &arrived, &mut replies).await;
         drop(arrived.drain(..taken));
-        if !replies.is_empty() {
-            stream.write_all(&replies).await?;
-            replies.clear();
-        }
+        stream.write_all(&replies).await?;
+        replies.clear();
         if after == After::Close {
             return Ok(());
         }
-        arrived.reserve(READ_SIZE);
-        if stream.read_buf(&mut arrived).await? == 0 {
+        let length = stream.read(&mut read).await?;
+        let Some(bytes) = read.get(..length).filter(|bytes| !bytes.is_empty()) else {
             return Ok(());
-        }
+        };
+        arrived.extend_from_slice(bytes);
     }
 }
 
