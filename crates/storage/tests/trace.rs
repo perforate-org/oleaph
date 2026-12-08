@@ -43,7 +43,7 @@ use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState,
     NamespaceId, Outcome, Outline, OutlineDigest, Part, PartDigest, Prepare, Primary, Script,
-    Stage, Standing, TxnId, Version, When,
+    Stage, Standing, Stored, TxnId, Version, When,
 };
 use proptest as _;
 use tempfile as _;
@@ -801,7 +801,9 @@ impl Replay {
             for (version, by) in writes {
                 let value = versions
                     .as_ref()
-                    .and_then(|versions| versions.at(real(*version)));
+                    .and_then(|versions| versions.at(real(*version)))
+                    .and_then(Stored::read)
+                    .map(Stored::value);
                 assert_eq!(value, Some(by.as_bytes()), "{at}: {k} at version {version}");
             }
         }

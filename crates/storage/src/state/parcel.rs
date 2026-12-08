@@ -5,9 +5,11 @@
 //! parcel  entries u64 | (key | value)*
 //! ```
 //!
-//! A parcel holds only values: no older versions, no removals and no
-//! locks, for versions number the commands of one shard and mean nothing
-//! in another. Its keys ascend strictly and it is never empty.
+//! A parcel holds only values that are there, as the state stores them,
+//! with their lifetimes: no older versions, no removals, no values whose
+//! deadline passed and no locks, for versions number the commands of one
+//! shard and mean nothing in another. Its keys ascend strictly and it is
+//! never empty.
 //!
 //! An [`Export`] cuts a span into parcels as [`Cut`] cuts a state into
 //! chunks: a parcel ends after a key when that key's draw says so, with a
@@ -25,6 +27,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::{Cut, Footprint, KvStateOn, Medium};
+use crate::lifetime::{Lifetime, Stored};
 use crate::span::Span;
 use crate::version::{Unreadable, Version};
 
@@ -34,12 +37,14 @@ const DIGEST_CONTEXT: &str = "oleaph 2026-12 parcel";
 /// The values of keys next to each other in a span at one version, as an
 /// [`Export`] cuts them, written as `entries u64 | (key | value)*`.
 ///
-/// It holds only values: no older versions, no removals and no locks,
-/// for versions number the commands of one shard and mean nothing in
-/// another. Its keys ascend strictly and it is never empty.
+/// It holds only values, each as the state stores it, with its lifetime:
+/// no older versions, no removals and no locks, for versions number the
+/// commands of one shard and mean nothing in another. Its keys ascend
+/// strictly and it is never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parcel {
-    /// Never empty, keys strictly ascending.
+    /// Never empty, keys strictly ascending, values as [`Stored`] reads
+    /// them.
     entries: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -56,12 +61,14 @@ impl Parcel {
         self.entries.last().map_or(&[], |(key, _)| key.as_slice())
     }
 
-    /// Its keys and values, in key order.
+    /// Its keys and values, with their lifetimes, in key order.
     #[must_use = "iterators do nothing unless consumed"]
-    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&[u8], &[u8])> {
-        self.entries
-            .iter()
-            .map(|(key, value)| (key.as_slice(), value.as_slice()))
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (&[u8], Stored<'_>)> {
+        self.entries.iter().map(|(key, stored)| {
+            // Every value read as stored when it entered the parcel.
+            let stored = Stored::read(stored).unwrap_or(Stored::new(&[], Lifetime::Lasting));
+            (key.as_slice(), stored)
+        })
     }
 
     /// The bytes of its keys and values.
@@ -95,7 +102,8 @@ impl Parcel {
     /// # Errors
     ///
     /// When the input is cut short, and [`DecodeError::Invalid`] when the
-    /// parcel is empty or its keys do not ascend strictly.
+    /// parcel is empty, its keys do not ascend strictly or a value does
+    /// not read as stored.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = reader.read::<u64>()?;
         if count == 0 {
@@ -114,7 +122,7 @@ impl Parcel {
         for _ in 0..count {
             let key = reader.bytes()?;
             let value = reader.bytes()?;
-            if previous.is_some_and(|previous| previous >= key) {
+            if previous.is_some_and(|previous| previous >= key) || Stored::read(value).is_none() {
                 return Err(DecodeError::Invalid);
             }
             previous = Some(key);
@@ -227,8 +235,14 @@ impl Export {
             .clip(after.as_ref().map(Vec::as_slice), Bound::Unbounded);
         let mut entries = Vec::new();
         let mut held = Footprint::ZERO;
-        for record in view.range(start, end) {
+        let alive = |stored: &[u8]| {
+            Stored::read(stored).is_some_and(|stored| stored.at(view.moment()).is_some())
+        };
+        for record in view.stored_range(start, end) {
             let (key, value) = record?;
+            if !alive(&value) {
+                continue;
+            }
             let entry = Footprint::of_entry(&key, &value);
             held = held.saturating_add(entry);
             let ends = self.cut.ends_after(&key, entry, held.bytes());
@@ -298,7 +312,7 @@ mod tests {
         parcels
             .iter()
             .flat_map(Parcel::entries)
-            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
             .collect()
     }
 
@@ -316,7 +330,11 @@ mod tests {
         ]);
         let all = parcels(&state(&entries), &Span::FULL, Version::new(1), Cut::DEFAULT);
         let weights: Vec<u64> = all.iter().map(Parcel::weight).collect();
-        assert_eq!(weights, [7], "one parcel of 1 + 1 + 2 + 3 bytes");
+        assert_eq!(
+            weights,
+            [9],
+            "one parcel of 1 + 1 + 2 + 3 bytes, the values stored lasting"
+        );
     }
 
     fn decoded(bytes: &[u8]) -> Result<Parcel, DecodeError> {

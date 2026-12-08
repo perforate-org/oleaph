@@ -7,6 +7,7 @@ use std::ops::Bound;
 use crate::command::batch::WriteBatch;
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
+use crate::lifetime::Lifetime;
 use crate::span::NamespaceId;
 use crate::state::{KvStateOn, Medium};
 use crate::version::Unreadable;
@@ -42,7 +43,7 @@ pub type KeyValue = (Vec<u8>, Vec<u8>);
 pub struct Draft {
     read_at: Version,
     reads: ReadSet,
-    writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Lifetime)>>,
 }
 
 impl Draft {
@@ -90,7 +91,9 @@ impl Draft {
     /// when it removes the key. A read of a key it wrote needs no state.
     #[must_use]
     pub fn written(&self, key: &[u8]) -> Option<Option<&[u8]>> {
-        self.writes.get(key).map(Option::as_deref)
+        self.writes
+            .get(key)
+            .map(|written| written.as_ref().map(|(value, _)| value.as_slice()))
     }
 
     /// Notes that the transaction read `key` at its read version, from a
@@ -158,7 +161,7 @@ impl Draft {
             .collect();
         for (key, written) in self.writes.iter().filter(|(key, _)| range.contains(key)) {
             match written {
-                Some(value) => drop(entries.insert(key.clone(), value.clone())),
+                Some((value, _)) => drop(entries.insert(key.clone(), value.clone())),
                 None => drop(entries.remove(key)),
             }
         }
@@ -166,9 +169,20 @@ impl Draft {
         entries.into_iter().collect()
     }
 
-    /// Sets `key` to `value` when the transaction commits.
+    /// Sets `key` to `value`, lasting, when the transaction commits.
     pub fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        drop(self.writes.insert(key.into(), Some(value.into())));
+        self.put_for(key, value, Lifetime::Lasting);
+    }
+
+    /// Sets `key` to `value`, living for `lifetime`, when the transaction
+    /// commits.
+    pub fn put_for(
+        &mut self,
+        key: impl Into<Vec<u8>>,
+        value: impl Into<Vec<u8>>,
+        lifetime: Lifetime,
+    ) {
+        drop(self.writes.insert(key.into(), Some((value.into(), lifetime))));
     }
 
     /// Removes `key` when the transaction commits.
@@ -224,11 +238,11 @@ pub enum Finished {
 }
 
 /// `writes`, each a value or a removal, as one batch.
-fn batch(writes: BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> WriteBatch {
+fn batch(writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Lifetime)>>) -> WriteBatch {
     writes
         .into_iter()
         .fold(WriteBatch::new(), |batch, (key, value)| match value {
-            Some(value) => batch.put(key, value),
+            Some((value, lifetime)) => batch.put_for(key, value, lifetime),
             None => batch.delete(key),
         })
 }

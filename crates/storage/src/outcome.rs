@@ -21,6 +21,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::lifetime::Lifetime;
 use crate::version::{Unreadable, Version};
 
 const COMMITTED: u8 = 1;
@@ -30,6 +31,7 @@ const RAN: u8 = 4;
 
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
+const LIFETIME: u8 = 3;
 const NONE: u8 = 0;
 const SOME: u8 = 1;
 
@@ -137,8 +139,16 @@ impl Outcome {
 pub enum Answer {
     /// A key's value, or that it held none.
     Value(Option<Vec<u8>>),
-    /// A number: a sum, or a length.
+    /// A number: a sum, a length, or whether it acted, 1 or 0.
     Integer(i64),
+    /// How long a key's value lives, `None` when it held none, and the
+    /// moment the script ran at: the time it has left is the span between.
+    Lifetime {
+        /// The value's lifetime.
+        lifetime: Option<Lifetime>,
+        /// When the script ran.
+        now: Deadline,
+    },
 }
 
 /// Why a [`Script`](crate::Script) wrote nothing: an operation could not
@@ -362,6 +372,17 @@ fn put_answer(out: &mut Vec<u8>, answer: &Answer) -> io::Result<()> {
             out.push(INTEGER);
             out.extend_from_slice(&number.to_le_bytes());
         }
+        Answer::Lifetime { lifetime, now } => {
+            out.push(LIFETIME);
+            match lifetime {
+                None => out.push(NONE),
+                Some(lifetime) => {
+                    out.push(SOME);
+                    lifetime.encode(out);
+                }
+            }
+            now.encode(out);
+        }
     }
     Ok(())
 }
@@ -374,6 +395,17 @@ fn read_answer(reader: &mut Reader<'_>) -> Result<Answer, DecodeError> {
             other => Err(DecodeError::Tag(other)),
         },
         INTEGER => Ok(Answer::Integer(reader.read::<u64>()?.cast_signed())),
+        LIFETIME => {
+            let lifetime = match reader.read::<u8>()? {
+                NONE => None,
+                SOME => Some(Lifetime::decode(reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            };
+            Ok(Answer::Lifetime {
+                lifetime,
+                now: Deadline::decode(reader)?,
+            })
+        }
         other => Err(DecodeError::Tag(other)),
     }
 }
@@ -385,6 +417,7 @@ mod tests {
 
     use super::{Abort, Answer, Failure, Outcome};
     use crate::across::{Deadline, Primary, TxnId};
+    use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
     use crate::version::Unreadable;
     use crate::version::Version;
@@ -444,6 +477,14 @@ mod tests {
             proptest::option::of(proptest::collection::vec(any::<u8>(), 0..8))
                 .prop_map(Answer::Value),
             any::<i64>().prop_map(Answer::Integer),
+            (proptest::option::of(proptest::option::of(any::<u64>())), any::<u64>()).prop_map(
+                |(lifetime, now)| Answer::Lifetime {
+                    lifetime: lifetime.map(|deadline| {
+                        deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at)))
+                    }),
+                    now: Deadline::new(now),
+                }
+            ),
         ]
     }
 

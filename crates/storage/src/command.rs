@@ -200,6 +200,7 @@ mod tests {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::batch::{KvOp, WriteBatch};
     use crate::command::script::Script;
+    use crate::lifetime::Lifetime;
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
     use crate::command::txn::{KeyRange, ReadSet, Transaction};
     use crate::error::Error;
@@ -244,14 +245,25 @@ mod tests {
     fn batch(ops: Vec<KvOp>) -> WriteBatch {
         ops.into_iter()
             .fold(WriteBatch::new(), |batch, op| match op {
-                KvOp::Put { key, value } => batch.put(key, value),
+                KvOp::Put {
+                    key,
+                    value,
+                    lifetime,
+                } => batch.put_for(key, value, lifetime),
                 KvOp::Delete { key } => batch.delete(key),
             })
     }
 
     fn op() -> impl Strategy<Value = KvOp> {
         prop_oneof![
-            (bytes(), bytes()).prop_map(|(key, value)| KvOp::Put { key, value }),
+            (bytes(), bytes(), proptest::option::of(any::<u64>())).prop_map(
+                |(key, value, deadline)| KvOp::Put {
+                    key,
+                    value,
+                    lifetime: deadline
+                        .map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at))),
+                }
+            ),
             bytes().prop_map(|key| KvOp::Delete { key }),
         ]
     }
@@ -333,8 +345,9 @@ mod tests {
 
     #[test]
     fn a_batch_may_fill_a_whole_record() {
-        // version, kind, count, op tag, key length, "k", value length
-        let overhead = 1 + 1 + 4 + 1 + 4 + 1 + 4;
+        // version, kind, count, op tag, key length, "k", lifetime, value
+        // length
+        let overhead = 1 + 1 + 4 + 1 + 4 + 1 + 1 + 4;
         let value = vec![0; oleaph_wal::MAX_PAYLOAD_LEN - overhead];
         let encoded = Command::Kv(WriteBatch::new().put("k", value))
             .encode()

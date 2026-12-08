@@ -14,6 +14,7 @@ use super::{
     AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
+use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
 use crate::command::script::{Script, When};
@@ -380,6 +381,8 @@ fn malformed_states_are_rejected() {
         let mut out = Vec::new();
         out.extend_from_slice(&retention.to_le_bytes());
         out.extend_from_slice(&version.to_le_bytes());
+        // A clock at its start, without marks.
+        out.extend_from_slice(&[0; 12]);
         out.extend_from_slice(&u64::try_from(keys.len()).unwrap().to_le_bytes());
         for (key, versions) in keys {
             oleaph_codec::put_bytes(&mut out, key).unwrap();
@@ -551,7 +554,7 @@ proptest! {
             };
             let before: Vec<Option<Versions>> = (0..5_u8).map(|key| state.versions(&[key]).sure().map(Cow::into_owned)).collect();
             let mut noted = BTreeSet::new();
-            let outcome = state.apply_noting(Version::new(version), command, |change| {
+            let outcome = state.apply_noting(Version::new(version), Deadline::new(0), command, |change| {
                 if let Noted::Key(key) = change {
                     let _new = noted.insert(key.to_vec());
                 }
@@ -707,7 +710,7 @@ fn a_script_runs_on_the_newest_values_and_answers() {
         .put("b", "new", When::Absent);
     let mut touched = Vec::new();
     let outcome = state
-        .apply_noting(Version::new(3), Command::Script(script), |noted| {
+        .apply_noting(Version::new(3), Deadline::new(0), Command::Script(script), |noted| {
             if let Noted::Key(key) = noted {
                 touched.push(key.to_vec());
             }
@@ -868,8 +871,8 @@ proptest! {
                 }
             };
             let (mut in_memory, mut on_pages) = (Vec::new(), Vec::new());
-            let expected = memory.apply_noting(Version::new(version), command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
-            let outcome = pages.apply_noting(Version::new(version), command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
+            let expected = memory.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| in_memory.push(format!("{noted:?}"))).sure();
+            let outcome = pages.apply_noting(Version::new(version), Deadline::new(0), command, |noted| on_pages.push(format!("{noted:?}"))).unwrap();
             prop_assert_eq!(outcome, expected, "decision at {}", version);
             prop_assert_eq!(on_pages, in_memory, "noted at {}", version);
             prop_assert_eq!(everything(&pages), everything(&memory), "state at {}", version);
@@ -1186,3 +1189,5 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
     assert_eq!(now.version(), Version::new(3), "the newest");
     assert_ne!(cut_checkpoint(&now, cut), expected, "what changed since");
 }
+
+mod expiry;
