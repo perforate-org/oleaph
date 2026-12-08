@@ -12,12 +12,13 @@ use oleaph_tree::{Checkpoints, TreeError};
 use oleaph_wal::Lsn;
 
 use crate::across::TxnId;
-use crate::batch::{KvOp, WriteBatch};
 use crate::command::Command;
+use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::script::Script;
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
+use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
-use crate::two_phase::{Collect, Decide, Decided, Decision, Prepare};
-use crate::txn::{ReadOnly, ReadSet, Transaction};
 use crate::version::{Retention, Unreadable, Version};
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
@@ -237,9 +238,43 @@ impl<M: Keys> KvStateOn<M> {
                 }
             }
             Command::Collect(step) => return Ok(self.collect(version, step, &mut noted)),
+            Command::Script(script) => {
+                let mut key = |key: &[u8]| noted(Noted::Key(key));
+                return self.run(version, &script, &mut key);
+            }
         };
         let mut key = |key: &[u8]| noted(Noted::Key(key));
         self.write(version, writes, &mut key)
+    }
+
+    /// Runs `script` at `version` on the newest values: its writes apply
+    /// unless a prepared transaction holds one of its keys, or an
+    /// operation fails. A held key comes first: the script waits for the
+    /// transaction even when it would fail on the value before it.
+    fn run(
+        &mut self,
+        version: Version,
+        script: &Script,
+        noted: &mut impl FnMut(&[u8]),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let effect = script.run(|key| Ok(self.get(key)?.map(Cow::into_owned)))?;
+        let nothing = WriteBatch::new();
+        let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
+        if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
+            return Ok(Outcome::Aborted(abort));
+        }
+        let (batch, answers) = match effect {
+            Ok(effect) => effect,
+            Err(failure) => return Ok(Outcome::Aborted(Abort::Failed(failure))),
+        };
+        let _committed: Outcome = self.write(version, batch, noted)?;
+        Ok(Outcome::Ran {
+            at: version,
+            answers,
+        })
     }
 
     /// Prepares `prepare` at `version`, unless its transaction was decided

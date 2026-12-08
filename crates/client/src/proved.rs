@@ -202,8 +202,12 @@ impl Provers {
     /// Notes that `shard` replied `reply`: a write that applied raises the
     /// floor.
     pub(crate) fn wrote(&mut self, shard: ShardId, reply: &Reply) {
-        let (Reply::Applied(Outcome::Committed(at) | Outcome::Prepared(at))
-        | Reply::Status(Status::Applied(Outcome::Committed(at) | Outcome::Prepared(at)))) = reply
+        let (Reply::Applied(
+            Outcome::Committed(at) | Outcome::Prepared(at) | Outcome::Ran { at, .. },
+        )
+        | Reply::Status(Status::Applied(
+            Outcome::Committed(at) | Outcome::Prepared(at) | Outcome::Ran { at, .. },
+        ))) = reply
         else {
             return;
         };

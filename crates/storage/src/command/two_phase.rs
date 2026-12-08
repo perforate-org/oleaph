@@ -52,9 +52,9 @@ use std::fmt;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::span::{NamespaceId, Span};
-use crate::txn::Transaction;
 use crate::version::Version;
 
 /// The first phase on one shard: its part of the transaction, to check and
@@ -576,9 +576,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{MAX_PARTS, Outline, OutlineDigest, Part, PartDigest};
-    use crate::batch::WriteBatch;
+    use crate::command::batch::WriteBatch;
+    use crate::command::txn::{ReadSet, Transaction};
     use crate::span::NamespaceId;
-    use crate::txn::{ReadSet, Transaction};
     use crate::version::Version;
 
     fn part(namespace: u32, key: &str) -> Part {

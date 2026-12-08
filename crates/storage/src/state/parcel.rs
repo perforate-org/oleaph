@@ -256,8 +256,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Export, Parcel};
-    use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::command::batch::WriteBatch;
     use crate::span::{End, Span};
     use crate::state::{Cut, KvState};
     use crate::version::{Retention, Unreadable, Version};

@@ -503,7 +503,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{End, NamespaceId, Span};
-    use crate::txn::KeyRange;
+    use crate::command::txn::KeyRange;
     use oleaph_codec::{DecodeError, Reader};
 
     fn span(start: &[u8], end: Option<&[u8]>) -> Span {

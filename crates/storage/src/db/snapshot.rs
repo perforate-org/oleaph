@@ -128,8 +128,8 @@ mod tests {
     use oleaph_codec::DecodeError;
 
     use super::Snapshots;
-    use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::command::batch::WriteBatch;
     use crate::error::{Error, SnapshotDamage};
     use crate::state::LoggedState;
     use oleaph_wal::Lsn;

@@ -13,9 +13,11 @@
 //! - [`serve`] answers clients over TCP.
 //!
 //! Every value is a string. Commands that read and then write, such as
-//! `INCR` and `SET NX`, commit only if the key did not change between,
-//! and try again otherwise. `DEL` of several keys removes each on its
-//! own; `MSET` writes all its keys or none.
+//! `INCR` and `SET NX`, go to the shard as a script that it runs as it
+//! applies it, on the value the key holds then: one round trip and one
+//! round of replication, and no other write comes between. `DEL` of
+//! several keys removes them at once when one shard holds them all, and
+//! each on its own otherwise; `MSET` writes all its keys or none.
 
 pub mod frame;
 

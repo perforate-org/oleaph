@@ -316,13 +316,13 @@ mod tests {
 
     use super::{Chunk, Chunks, Cut, draw};
     use crate::across::{Deadline, Primary, TxnId};
-    use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::command::batch::WriteBatch;
+    use crate::command::two_phase::Prepare;
     use crate::draft::Draft;
     use crate::outcome::Outcome;
     use crate::span::NamespaceId;
     use crate::state::{KvState, Uncut};
-    use crate::two_phase::Prepare;
     use crate::version::{Retention, Version};
 
     fn cut(target: u64, most: u64) -> Cut {

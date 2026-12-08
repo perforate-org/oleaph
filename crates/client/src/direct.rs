@@ -1,5 +1,6 @@
 //! Commands that each touch one shard, without two phases: a read at the
-//! newest version a shard's leader applied, a write batch, and a change
+//! newest version a shard's leader applied, a write batch, a script the
+//! shard runs on the values its keys hold as it applies it, and a change
 //! of one key that commits only if the key did not change since it was
 //! read. Each write is one command in the shard's log, so it costs one
 //! round of replication where a transaction across shards costs two.
@@ -19,8 +20,8 @@ use std::time::Duration;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Parcel, Span, Version,
-    WriteBatch,
+    Abort, Answer, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Parcel, Script, Span,
+    Version, WriteBatch,
 };
 
 use crate::across::{Coordinator, Transacted};
@@ -209,12 +210,48 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Direct::get`].
     pub async fn write(self, namespace: NamespaceId, batch: WriteBatch) -> Result<Version, Error> {
         let mut pauses = pauses();
+        let keys = || batch.ops().iter().map(KvOp::key);
         loop {
-            let Some(shard) = self.one_shard(namespace, &batch)? else {
+            let Some(shard) = self.one_shard(namespace, keys())? else {
                 return self.across(namespace, &batch).await;
             };
-            let error = match self.propose(shard, Command::Kv(batch.clone())).await {
+            let error = match self
+                .propose(shard, Command::Kv(batch.clone()), committed)
+                .await
+            {
                 Ok(Ok(version)) => return Ok(version),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Runs `script` on `namespace`, on the shard that holds all its keys,
+    /// as one command: the shard runs its operations as it applies it, on
+    /// the values the keys hold then, so it takes one round trip and one
+    /// round of replication. What each operation answered, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scattered`] when its keys lie on several shards,
+    /// [`Error::Refused`] with [`Abort::Failed`] when an operation could
+    /// not run on what its key held, and as [`Direct::write`].
+    pub async fn run(self, namespace: NamespaceId, script: Script) -> Result<Vec<Answer>, Error> {
+        let keys = || script.ops().iter().map(oleaph_storage::Op::key);
+        let mut pauses = pauses();
+        loop {
+            let Some(shard) = self.one_shard(namespace, keys())? else {
+                return Err(Error::Scattered);
+            };
+            let error = match self
+                .propose(shard, Command::Script(script.clone()), ran)
+                .await
+            {
+                Ok(Ok(answers)) => return Ok(answers),
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
@@ -257,7 +294,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let Finished::Writes(transaction) = draft.finish() else {
                 return Ok(answer);
             };
-            let error = match self.propose(held.id(), Command::Txn(transaction)).await {
+            let error = match self
+                .propose(held.id(), Command::Txn(transaction), committed)
+                .await
+            {
                 Ok(Ok(_)) => return Ok(answer),
                 Ok(Err(abort)) => self.refused(held.id(), abort).await?,
                 Err(error) => misrouted(error)?,
@@ -338,16 +378,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(value)
     }
 
-    /// What became of `command` on `shard`: the version it applied at,
-    /// or why it wrote nothing.
-    async fn propose(
+    /// What became of `command` on `shard`: what `settled` takes from the
+    /// outcome, or why it wrote nothing.
+    async fn propose<T>(
         self,
         shard: ShardId,
         command: Command,
-    ) -> Result<Result<Version, Abort>, Error> {
+        settled: fn(Outcome) -> Result<T, Outcome>,
+    ) -> Result<Result<T, Abort>, Error> {
         match self.shards.call(shard, Call::Propose(command)).await {
-            Some(Reply::Applied(Outcome::Committed(version))) => Ok(Ok(version)),
             Some(Reply::Applied(Outcome::Aborted(abort))) => Ok(Err(abort)),
+            Some(Reply::Applied(outcome)) => match settled(outcome) {
+                Ok(settled) => Ok(Ok(settled)),
+                Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
+            },
             // A new leader dropped it from the log: it may have applied
             // elsewhere, as may one that never answered.
             Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
@@ -367,19 +411,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .ok_or(Error::Unmapped(namespace))
     }
 
-    /// The one shard that holds every key of `batch`, or `None` when
-    /// they lie on several.
-    fn one_shard(
+    /// The one shard that holds every one of `keys` of `namespace`, or
+    /// `None` when they lie on several.
+    fn one_shard<'key>(
         self,
         namespace: NamespaceId,
-        batch: &WriteBatch,
+        keys: impl Iterator<Item = &'key [u8]>,
     ) -> Result<Option<ShardId>, Error> {
-        let mut shards = batch
-            .ops()
-            .iter()
-            .map(|op| self.locate(namespace, op.key()));
+        let mut shards = keys.map(|key| self.locate(namespace, key));
         let Some(first) = shards.next().transpose()? else {
-            return Err(Error::Failed("an empty batch".to_owned()));
+            return Err(Error::Failed("nothing to do".to_owned()));
         };
         for shard in shards {
             if shard? != first {
@@ -411,6 +452,26 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(Error::Contended);
             };
             self.shards.pause(pause).await;
+        }
+    }
+}
+
+/// The version a write batch or transaction applied at.
+fn committed(outcome: Outcome) -> Result<Version, Outcome> {
+    match outcome {
+        Outcome::Committed(version) => Ok(version),
+        other @ (Outcome::Prepared(_) | Outcome::Aborted(_) | Outcome::Ran { .. } | _) => {
+            Err(other)
+        }
+    }
+}
+
+/// What the operations of a script answered.
+fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
+    match outcome {
+        Outcome::Ran { answers, .. } => Ok(answers),
+        other @ (Outcome::Committed(_) | Outcome::Prepared(_) | Outcome::Aborted(_) | _) => {
+            Err(other)
         }
     }
 }

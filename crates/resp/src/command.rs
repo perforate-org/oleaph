@@ -1,20 +1,10 @@
 //! Commands: what each request asks, typed. [`crate::grammar`] reads
 //! them from a request's words.
 
+pub use oleaph_storage::When;
+
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
-
-/// When `SET` writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum When {
-    /// Always.
-    Always,
-    /// Only when the key is not there: `NX`.
-    Absent,
-    /// Only when the key is there: `XX`.
-    Present,
-}
 
 /// What `SET` answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +81,8 @@ pub enum Command {
         key: Vec<u8>,
         /// Its new value.
         value: Vec<u8>,
-        /// When to write.
+        /// When to write: `NX` is [`When::Absent`], `XX`
+        /// [`When::Present`].
         when: When,
         /// What to answer.
         answer: Answer,

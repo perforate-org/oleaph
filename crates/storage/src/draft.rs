@@ -4,11 +4,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use crate::batch::WriteBatch;
+use crate::command::batch::WriteBatch;
+use crate::command::two_phase::Part;
+use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::span::NamespaceId;
 use crate::state::{KvStateOn, Medium};
-use crate::two_phase::Part;
-use crate::txn::{KeyRange, ReadOnly, ReadSet, Transaction};
 use crate::version::Unreadable;
 use crate::version::Version;
 
@@ -240,12 +240,12 @@ mod tests {
 
     use super::{Draft, Finished};
     use crate::across::{Deadline, Primary, TxnId};
-    use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::command::batch::WriteBatch;
+    use crate::command::two_phase::Prepare;
     use crate::outcome::{Abort, Outcome};
     use crate::span::NamespaceId;
     use crate::state::KvState;
-    use crate::two_phase::Prepare;
     use crate::version::Version;
 
     fn state() -> KvState {

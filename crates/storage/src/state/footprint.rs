@@ -91,8 +91,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Footprint;
-    use crate::batch::WriteBatch;
     use crate::command::Command;
+    use crate::command::batch::WriteBatch;
     use crate::state::KvState;
     use crate::version::Version;
 

@@ -8,7 +8,10 @@ use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Command, Deadline, Outcome, Parcel, TxnId, Version, WriteBatch};
+use oleaph_storage::{
+    Abort, Answer, Command, Deadline, Failure, Outcome, Parcel, Primary, Script, TxnId, Version,
+    WriteBatch,
+};
 use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
@@ -20,6 +23,8 @@ use crate::shards::{Error, Shards};
 #[derive(Default)]
 struct Scripted {
     assurance: Option<Assurance>,
+    /// Where a second shard starts, if there is one.
+    second: Option<&'static [u8]>,
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
     pauses: Mutex<Vec<Duration>>,
@@ -35,8 +40,11 @@ impl Scripted {
 }
 
 impl Shards for Scripted {
-    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
-        Some(ShardId::FIRST)
+    fn locate(&self, _namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        match self.second {
+            Some(start) if key >= start => Some(ShardId::new(2)),
+            Some(_) | None => Some(ShardId::FIRST),
+        }
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
@@ -100,6 +108,108 @@ fn a_batch_on_one_shard_is_one_command() {
         *shards.calls.lock(),
         [Call::Propose(Command::Kv(batch))],
         "one call"
+    );
+}
+
+fn ran(answers: Vec<Answer>) -> Reply {
+    Reply::Applied(Outcome::Ran {
+        at: Version::new(5),
+        answers,
+    })
+}
+
+fn run(shards: &Scripted, script: Script) -> Result<Vec<Answer>, Error> {
+    Direct::new(shards)
+        .run(NamespaceId::DEFAULT, script)
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_script_on_one_shard_is_one_command() {
+    let shards = Scripted::new([ran(vec![Answer::Integer(1)])]);
+    let script = Script::new().add("k", 1);
+    assert_eq!(
+        run(&shards, script.clone()),
+        Ok(vec![Answer::Integer(1)]),
+        "answers"
+    );
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Propose(Command::Script(script))],
+        "one call"
+    );
+}
+
+#[test]
+fn a_script_across_shards_is_refused() {
+    let shards = Scripted {
+        second: Some(b"m"),
+        ..Scripted::default()
+    };
+    assert_eq!(
+        run(&shards, Script::new().get("a").get("z")),
+        Err(Error::Scattered),
+        "scattered"
+    );
+    assert!(shards.calls.lock().is_empty(), "nothing sent");
+    assert!(
+        matches!(run(&shards, Script::new()), Err(Error::Failed(_))),
+        "an empty script"
+    );
+}
+
+#[test]
+fn a_script_that_failed_is_not_tried_again() {
+    let failed = Abort::Failed(Failure::NotInteger(b"k".to_vec()));
+    let shards = Scripted::new([Reply::Applied(Outcome::Aborted(failed.clone()))]);
+    assert_eq!(
+        run(&shards, Script::new().add("k", 1)),
+        Err(Error::Refused(failed)),
+        "refused"
+    );
+    assert_eq!(shards.calls.lock().len(), 1, "one try");
+}
+
+#[test]
+fn a_script_tries_again_past_a_lock_and_a_split() {
+    let locked = Reply::Applied(Outcome::Aborted(Abort::Locked {
+        key: b"k".to_vec(),
+        by: TxnId::new(9),
+        primary: Primary::new(NamespaceId::DEFAULT, "k"),
+        deadline: Deadline::new(1_000),
+    }));
+    let answer = vec![Answer::Value(None)];
+    let shards = Scripted::new([locked, begun(), misrouted(), ran(answer.clone())]);
+    assert_eq!(run(&shards, Script::new().get("k")), Ok(answer), "ran");
+    assert_eq!(
+        *shards.pauses.lock(),
+        [Duration::from_millis(1), Duration::from_millis(2)],
+        "a pause before each try again"
+    );
+}
+
+#[test]
+fn a_script_that_settles_otherwise_fails() {
+    let committed = Scripted::new([Reply::Applied(Outcome::Committed(Version::new(5)))]);
+    assert!(
+        matches!(
+            run(&committed, Script::new().get("k")),
+            Err(Error::Failed(_))
+        ),
+        "a script answers"
+    );
+    let answered = Scripted::new([ran(Vec::new())]);
+    let written = Direct::new(&answered)
+        .write(NamespaceId::DEFAULT, WriteBatch::new().put("k", "v"))
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(written, Err(Error::Failed(_))), "a batch commits");
+    let silent = Scripted::new([]);
+    assert_eq!(
+        run(&silent, Script::new().get("k")),
+        Err(Error::Uncertain),
+        "no answer"
     );
 }
 

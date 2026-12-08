@@ -22,8 +22,9 @@ if runs run; then
   step "scenarios of byzantine"
   quint test "${backend[@]}" --main byzantine "$spec"
 
-  # Transactions on one shard that write as one command, among those
-  # across shards: a stale read or a lock makes them write nothing.
+  # Transactions on one shard that write as one command, and scripts
+  # that read as they apply, among those across shards: a stale read or a
+  # lock makes the first write nothing, a lock the second.
   step "scenarios of one"
   quint test "${backend[@]}" --main one "$spec"
 
@@ -36,7 +37,9 @@ if runs run; then
     "read-only commits unconfirmed|s/val confirmed = not\(conflict\(s, t\)\)/val confirmed = true/"
     "a one-shard command ignores conflicts|s/val commits = not\(conflict\(s, t\)\)/val commits = true/"
     "prepare ignores changed reads|s/val changed = reads\.exists/val changed = false and reads.exists/"
-    "prepare ignores locks|s/val locked = shards/val locked = false and shards/"
+    "prepare ignores locks|s/val locked = lockedOn/val locked = false and lockedOn/"
+    "a script ignores locks|s/val runs = not\(lockedOn\(s, t\)\)/val runs = true/"
+    "a script reads what it read before|s/valueAt\(k, shards\.get\(s\)\.version\)/coords.get(t).seen.get(k)/"
     "resolve ignores the primary|s/val verdict = decides\(shownOf\(atPrimary\.shard, p, t\)/val verdict = Abort; val unused = decides(shownOf(atPrimary.shard, p, t)/"
     "commits before every prepare|s/c\.prepared == shardsOf\(t\)/c.prepared.size() > 0/"
     "the primary commits on no grounds|s/else if \(s == p\) d == Abort or o\.forall/else if (s == p) true or o.forall/"

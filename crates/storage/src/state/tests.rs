@@ -14,11 +14,13 @@ use super::{
     AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
-use crate::batch::WriteBatch;
 use crate::command::Command;
+use crate::command::batch::WriteBatch;
+use crate::command::script::{Script, When};
+use crate::command::txn::{KeyRange, ReadSet, Transaction};
 use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Answer, Failure};
 use crate::span::NamespaceId;
-use crate::txn::{KeyRange, ReadSet, Transaction};
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_wal::Lsn;
@@ -685,6 +687,116 @@ fn commands_fit_a_span_by_every_key_they_touch() {
         !txn(&[b"c"], vec![inside()], WriteBatch::new().put("z", "1"))
             .fits(NamespaceId::DEFAULT, &span),
         "a write outside"
+    );
+    assert!(
+        Command::Script(Script::new().get("b").add("l", 1)).fits(NamespaceId::DEFAULT, &span),
+        "a script inside"
+    );
+    assert!(
+        !Command::Script(Script::new().get("b").add("m", 1)).fits(NamespaceId::DEFAULT, &span),
+        "a script outside"
+    );
+}
+
+#[test]
+fn a_script_runs_on_the_newest_values_and_answers() {
+    let mut state = state();
+    let script = Script::new()
+        .add("a", 1)
+        .get("a")
+        .put("b", "new", When::Absent);
+    let mut touched = Vec::new();
+    let outcome = state
+        .apply_noting(Version::new(3), Command::Script(script), |noted| {
+            if let Noted::Key(key) = noted {
+                touched.push(key.to_vec());
+            }
+        })
+        .sure();
+    assert_eq!(
+        outcome,
+        Outcome::Ran {
+            at: Version::new(3),
+            answers: vec![
+                Answer::Integer(10),
+                Answer::Value(Some(b"10".to_vec())),
+                Answer::Value(None),
+            ],
+        },
+        "answers"
+    );
+    assert_eq!(touched, [b"a".to_vec(), b"b".to_vec()], "the keys it wrote");
+    assert_eq!(state.version(), Version::new(3), "applied");
+    assert_eq!(
+        state.get(b"a").sure().as_deref(),
+        Some(b"10".as_slice()),
+        "sum"
+    );
+    assert_eq!(
+        state.get(b"b").sure().as_deref(),
+        Some(b"new".as_slice()),
+        "put"
+    );
+}
+
+#[test]
+fn a_script_that_fails_writes_nothing() {
+    let mut state = state();
+    let script = Script::new()
+        .put("z", "1", When::Always)
+        .append("c", "!")
+        .add("c", 1);
+    assert_eq!(
+        state.apply(Version::new(3), Command::Script(script)).sure(),
+        Outcome::Aborted(Abort::Failed(Failure::NotInteger(b"c".to_vec()))),
+        "failed"
+    );
+    assert_eq!(state.version(), Version::new(2), "not applied");
+    assert_eq!(state.get(b"z").sure(), None, "no write");
+}
+
+#[test]
+fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::two_phase::{Part, Prepare};
+
+    let mut state = state();
+    let writes_c = Transaction::new(
+        Version::new(2),
+        ReadSet::default(),
+        WriteBatch::new().put("c", "x"),
+    );
+    let part = Part::new(NamespaceId::DEFAULT, writes_c);
+    let primary = Primary::new(NamespaceId::DEFAULT, "c");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    assert_eq!(
+        state
+            .apply(Version::new(3), Command::Prepare(prepare))
+            .sure(),
+        Outcome::Prepared(Version::new(3)),
+        "prepared"
+    );
+    for (version, script) in [
+        (4, Script::new().get("c")),
+        (5, Script::new().append("c", "!").add("c", 1)),
+    ] {
+        let outcome = state
+            .apply(Version::new(version), Command::Script(script))
+            .sure();
+        assert!(
+            matches!(outcome, Outcome::Aborted(Abort::Locked { ref key, .. }) if key == b"c"),
+            "{version}: held, even a read and even one that would fail: {outcome:?}"
+        );
+    }
+    assert_eq!(
+        state
+            .apply(Version::new(6), Command::Script(Script::new().add("a", 1)))
+            .sure(),
+        Outcome::Ran {
+            at: Version::new(6),
+            answers: vec![Answer::Integer(10)],
+        },
+        "another key"
     );
 }
 

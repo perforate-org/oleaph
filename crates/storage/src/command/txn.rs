@@ -23,7 +23,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use crate::batch::WriteBatch;
+use crate::command::batch::WriteBatch;
 use crate::error::{Error, Result};
 use crate::span::Span;
 use crate::version::Version;

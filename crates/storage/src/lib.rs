@@ -39,7 +39,6 @@
 //! ```
 
 mod across;
-mod batch;
 mod command;
 mod db;
 mod draft;
@@ -47,12 +46,16 @@ mod error;
 mod outcome;
 mod span;
 mod state;
-mod two_phase;
-mod txn;
 mod version;
 
 pub use across::{Deadline, Primary, TxnId};
-pub use batch::{KvOp, WriteBatch};
+pub use command::batch::{KvOp, WriteBatch};
+pub use command::script::{Op, Script, When, integer};
+pub use command::two_phase::{
+    Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
+    Prepare,
+};
+pub use command::txn::{ReadOnly, Transaction};
 pub use command::{Command, Encoded};
 pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
@@ -61,7 +64,7 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Freezing, Merged, Merging, Pages, PagesError, Written};
 pub use oleaph_tree::{Checkpoints, Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Outcome};
+pub use outcome::{Abort, Answer, Failure, Outcome};
 pub use span::{End, NamespaceId, Span};
 pub use state::{
     AnyMedium, AnyRange, Budget, Chunk, Chunks, Cut, Entry, Export, Footprint, Held, Keeping, Keys,
@@ -69,9 +72,4 @@ pub use state::{
     PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record, Restrata, Spans, Stage,
     Standing, Strata, StrataRange, Stratified, Sure, Swept, Uncut, Versions, View,
 };
-pub use two_phase::{
-    Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
-    Prepare,
-};
-pub use txn::{ReadOnly, Transaction};
 pub use version::{Retention, Unreadable, Version};

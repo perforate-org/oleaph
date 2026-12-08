@@ -9,8 +9,9 @@
 //! [`Prepare`] with the outline the action names, a [`Decide`] with the
 //! decision the primary's [`Standing`] gives (`tell`, `resolve`) or the
 //! one a lying coordinator picked, a read, a confirmation of a
-//! transaction that only read, or the one command of a transaction on
-//! one shard that writes. After every step it checks, on every
+//! transaction that only read, the one command of a transaction on
+//! one shard that writes, or a [`Script`] that gets each key a
+//! transaction reads and puts each it writes. After every step it checks, on every
 //! shard, which parts are locked, with which outline, how each was
 //! decided, and what every key held at every version the model wrote it,
 //! and, for each coordinator, what it read, which shards it heard prepared
@@ -40,8 +41,9 @@ use std::path::Path;
 use criterion as _;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState, NamespaceId, Outcome,
-    Outline, OutlineDigest, Part, PartDigest, Prepare, Primary, Stage, Standing, TxnId, Version,
+    Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState,
+    NamespaceId, Outcome, Outline, OutlineDigest, Part, PartDigest, Prepare, Primary, Script,
+    Stage, Standing, TxnId, Version, When,
 };
 use proptest as _;
 use tempfile as _;
@@ -106,14 +108,22 @@ impl Instance {
                     ("T2", vec!["x"]),
                     ("D", vec!["x"]),
                     ("W", vec![]),
+                    ("S", vec!["x"]),
                 ]),
                 writes: BTreeMap::from([
                     ("T1", vec!["x", "z"]),
                     ("T2", vec!["x"]),
                     ("D", vec!["x"]),
                     ("W", vec!["z"]),
+                    ("S", vec!["x"]),
                 ]),
-                primary: BTreeMap::from([("T1", "A"), ("T2", "A"), ("D", "A"), ("W", "B")]),
+                primary: BTreeMap::from([
+                    ("T1", "A"),
+                    ("T2", "A"),
+                    ("D", "A"),
+                    ("W", "B"),
+                    ("S", "A"),
+                ]),
             },
             other => panic!("{name}: no instance {other} of txn.qnt"),
         }
@@ -240,7 +250,7 @@ impl Phase {
 
     /// How a coordinator comes out of `outcome`.
     const fn of(outcome: &Outcome) -> Self {
-        if matches!(outcome, Outcome::Committed(_)) {
+        if matches!(outcome, Outcome::Committed(_) | Outcome::Ran { .. }) {
             Self::Committed
         } else {
             Self::Aborted
@@ -296,6 +306,9 @@ enum Action {
     CommitOne {
         t: String,
     },
+    RunScript {
+        t: String,
+    },
 }
 
 impl Action {
@@ -342,6 +355,7 @@ impl Action {
             "resolve" => Self::Resolve { t: t(), s: s() },
             "confirm" => Self::Confirm { t: t() },
             "commitOne" => Self::CommitOne { t: t() },
+            "runScript" => Self::RunScript { t: t() },
             other => panic!("unknown action {other}"),
         }
     }
@@ -507,6 +521,22 @@ fn outline_of(standing: Option<&Standing>) -> Option<OutlineDigest> {
     }
 }
 
+/// Who wrote `value`, as the model names a value: [`INITIAL`] for none.
+fn writer(value: Option<Vec<u8>>) -> String {
+    value.map_or_else(
+        || INITIAL.to_owned(),
+        |value| String::from_utf8(value).unwrap(),
+    )
+}
+
+/// Who wrote the value a get of a script answered.
+fn got(answer: &ScriptAnswer) -> String {
+    let ScriptAnswer::Value(value) = answer else {
+        panic!("a get answers a value, not {answer:?}");
+    };
+    writer(value.clone())
+}
+
 /// One trace being replayed.
 #[derive(Debug)]
 struct Replay {
@@ -644,7 +674,27 @@ impl Replay {
             }
             Action::Confirm { t } => self.confirm(t),
             Action::CommitOne { t } => self.commit_one(t),
+            Action::RunScript { t } => self.run_script(t),
         }
+    }
+
+    /// `runScript`: `t`, on one shard, gets each key it reads and puts
+    /// each it writes, as the shard applies it.
+    fn run_script(&mut self, t: String) {
+        let reads = self.instance.reads[t.as_str()].clone();
+        let writes = self.instance.writes[t.as_str()].clone();
+        let s = self.instance.shard_of[reads.iter().chain(&writes).next().unwrap()];
+        let script = writes.iter().fold(
+            reads.iter().fold(Script::new(), |script, k| script.get(*k)),
+            |script, k| script.put(*k, t.as_str(), When::Always),
+        );
+        let outcome = self.shard(s).apply(Command::Script(script));
+        if let Outcome::Ran { answers, .. } = &outcome {
+            for (k, answer) in reads.iter().zip(answers) {
+                drop(self.seen.insert((t.clone(), (*k).to_owned()), got(answer)));
+            }
+        }
+        let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
     }
 
     /// `commitOne`: `t`, on one shard, commits there as one command.
@@ -667,11 +717,7 @@ impl Replay {
         let state = &self.shards[s].state;
         let draft = self.drafts.get_mut(&(t.clone(), s.to_owned())).unwrap();
         let value = draft.get(state, k.as_bytes()).sure().unwrap();
-        let shown = value.map_or_else(
-            || INITIAL.to_owned(),
-            |value| String::from_utf8(value).unwrap(),
-        );
-        drop(self.seen.insert((t, k), shown));
+        drop(self.seen.insert((t, k), writer(value)));
     }
 
     /// `prepareWith` and `redeliver`: `t`'s part on `s`, with the outline

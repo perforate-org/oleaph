@@ -1192,6 +1192,37 @@ mod tests {
     }
 
     #[test]
+    fn a_script_answers_in_its_receipt() {
+        let script = oleaph_storage::Script::new().add("n", 2).get("n");
+        let bytes = Command::Script(script).encode().unwrap().payload().to_vec();
+        let sent = ingress(2, 1, bytes);
+        let block = Block::new(
+            View::new(1),
+            Justify::Genesis,
+            Time::new(1),
+            vec![order(&sent)],
+        );
+        let mut ledger = Ledger::new(ShardState::default());
+        let ran = Outcome::Ran {
+            at: Version::new(1),
+            answers: vec![
+                oleaph_storage::Answer::Integer(2),
+                oleaph_storage::Answer::Value(Some(b"2".to_vec())),
+            ],
+        };
+        assert_eq!(
+            ledger.apply(&block, &vouchers()),
+            vec![Settled::Applied(Applied::Data(ran.clone()))],
+            "ran"
+        );
+        assert_eq!(
+            ledger.lookup(&sent),
+            Lookup::Settled(Receipt::Data(ran)),
+            "its receipt holds the answers"
+        );
+    }
+
+    #[test]
     fn only_a_writer_writes_and_a_forgery_leaves_no_trace() {
         let command = Command::Kv(WriteBatch::new().put("a", "1")).encode();
         let bytes = command.unwrap().payload().to_vec();
