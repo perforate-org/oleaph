@@ -362,7 +362,6 @@ impl Ledger {
                     height,
                     last,
                     origin: self.origin.taken(),
-                    recut: Recut::default(),
                     ..self
                 }
             }

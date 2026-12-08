@@ -398,6 +398,46 @@ mod tests {
     }
 
     #[test]
+    fn chunks_forgotten_while_a_state_is_written_behind_go_once_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, _recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut journal = journal.keeping(Keeping::Behind);
+        let chunks = || {
+            std::fs::read_dir(dir.path().join("states/chunks"))
+                .unwrap()
+                .count()
+        };
+        let last = (BlockId::new([1; 32]), View::new(1));
+        let state = |value: &str| {
+            let mut state = ShardState::default();
+            let _applied = state.apply(
+                Version::new(1),
+                Command::Kv(WriteBatch::new().put("k", value)),
+            );
+            state
+        };
+        let annals = Annals::default();
+        let _first = journal
+            .keep(&snapshot(Height::new(1), last, &state("1"), &annals))
+            .unwrap();
+        let second = journal
+            .keep(&snapshot(Height::new(2), last, &state("2"), &annals))
+            .unwrap();
+        let third = snapshot(Height::new(3), last, &state("3"), &annals);
+        assert_eq!(journal.hand(third).unwrap(), None, "kept behind");
+        while !journal.writing.as_ref().is_some_and(Writing::is_done) {
+            std::thread::yield_now();
+        }
+        let named = chunks();
+        journal.compact(&certify(second), &[]).unwrap();
+        assert_eq!(chunks(), named, "nothing swept while a state is written");
+        assert!(journal.written_all().unwrap().is_ok(), "written");
+        assert!(chunks() < named, "the first state's chunks go then");
+        journal.compact(&certify(second), &[]).unwrap();
+        assert!(journal.written_all().is_none(), "nothing written behind");
+    }
+
+    #[test]
     fn records_round_trip_and_damage_is_refused() {
         let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
         let records = [

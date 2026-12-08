@@ -1272,7 +1272,22 @@ mod tests {
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);
-        assert_eq!(Manifest::decode(&mut reader), Ok(manifest), "roundtrip");
+        assert_eq!(
+            Manifest::decode(&mut reader),
+            Ok(manifest.clone()),
+            "roundtrip"
+        );
+        let mut followed = encoded.clone();
+        followed.extend_from_slice(b"more");
+        let mut after = Reader::new(&followed);
+        assert_eq!(Manifest::decode(&mut after), Ok(manifest), "followed");
+        let mut lying = encoded.clone();
+        lying[0] = 3;
+        assert_eq!(
+            Manifest::decode(&mut Reader::new(&lying)),
+            Err(DecodeError::Truncated),
+            "more hashes than bytes"
+        );
         let none = 0_u32.to_le_bytes();
         assert_eq!(
             Manifest::decode(&mut Reader::new(&none)),

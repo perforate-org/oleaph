@@ -649,6 +649,21 @@ mod tests {
     }
 
     #[test]
+    fn opening_removes_what_a_crash_left_half_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("states");
+        let _states = States::open(root.clone()).unwrap();
+        let left = [root.join(".state-cut"), root.join("chunks/.state-cut")];
+        for path in &left {
+            std::fs::write(path, b"half").unwrap();
+        }
+        let _reopened = States::open(root).unwrap();
+        for path in &left {
+            assert!(!path.exists(), "{} removed", path.display());
+        }
+    }
+
+    #[test]
     fn a_state_that_keeps_a_chunk_the_store_lacks_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let states = States::open(dir.path().join("states")).unwrap();
