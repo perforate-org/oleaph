@@ -81,36 +81,42 @@ fn clients_are_answered_over_tcp_until_they_quit() {
         .enable_time()
         .build()
         .expect("runtime");
-    runtime.block_on(async {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
-        let mut first = TcpStream::connect(addr).await.expect("connect");
-        first
-            .write_all(b"SET k v\r\nGET k\r\n")
-            .await
-            .expect("write");
-        let set_and_got = "+OK\r\n$1\r\nv\r\n";
-        assert_eq!(
-            read_to(&mut first, set_and_got).await,
-            set_and_got,
-            "pipelined"
-        );
-        let mut second = TcpStream::connect(addr).await.expect("connect");
-        second.write_all(b"GET k\r\nQUIT\r\n").await.expect("write");
-        let got_and_quit = "$1\r\nv\r\n+OK\r\n";
-        assert_eq!(
-            read_to(&mut second, got_and_quit).await,
-            got_and_quit,
-            "the same keys"
-        );
-        let mut rest = Vec::new();
-        let closed = tokio::time::timeout(Duration::from_secs(5), second.read_to_end(&mut rest));
-        assert_eq!(
-            closed.await.expect("in time").expect("read"),
-            0,
-            "closed after QUIT"
-        );
-        server.abort();
+    // A server that answers nothing must fail the test, not hang it.
+    let served = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
+            let mut first = TcpStream::connect(addr).await.expect("connect");
+            first
+                .write_all(b"SET k v\r\nGET k\r\n")
+                .await
+                .expect("write");
+            let set_and_got = "+OK\r\n$1\r\nv\r\n";
+            assert_eq!(
+                read_to(&mut first, set_and_got).await,
+                set_and_got,
+                "pipelined"
+            );
+            let mut second = TcpStream::connect(addr).await.expect("connect");
+            second.write_all(b"GET k\r\nQUIT\r\n").await.expect("write");
+            let got_and_quit = "$1\r\nv\r\n+OK\r\n";
+            assert_eq!(
+                read_to(&mut second, got_and_quit).await,
+                got_and_quit,
+                "the same keys"
+            );
+            let mut rest = Vec::new();
+            let closed =
+                tokio::time::timeout(Duration::from_secs(5), second.read_to_end(&mut rest));
+            assert_eq!(
+                closed.await.expect("in time").expect("read"),
+                0,
+                "closed after QUIT"
+            );
+            server.abort();
+        })
+        .await
     });
+    assert!(served.is_ok(), "answered in time");
 }
