@@ -256,7 +256,8 @@ impl<M: Keys> KvStateOn<M> {
         debug_assert!(version > self.version, "versions only grow");
         let stamped = self.clock.stamp(moment);
         let outcome = self.apply_stamped(version, command, &mut noted)?;
-        if stamped == Stamped::Ahead && self.version < version {
+        // The command made `version` already, or wrote nothing.
+        if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
         }
         Ok(outcome)
