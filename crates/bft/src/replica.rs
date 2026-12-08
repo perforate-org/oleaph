@@ -56,7 +56,7 @@ pub use self::journal::{Journal, Keeping};
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
-use self::states::{Chunked, Snapshot};
+use self::states::Snapshot;
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod catchup;
@@ -68,6 +68,7 @@ mod journal;
 mod ledger;
 mod listing;
 mod receipts;
+mod recut;
 mod rules;
 mod states;
 mod terms;
@@ -228,11 +229,11 @@ impl Inner {
         }
     }
 
-    /// Hands `chunked`, the state at a checkpoint the decided blocks
+    /// Hands `snapshot`, the state at a checkpoint the decided blocks
     /// reached, to the journal to keep, and takes the checkpoints it
     /// kept.
-    fn hand(&mut self, chunked: Chunked) {
-        match self.journal.hand(chunked) {
+    fn hand(&mut self, snapshot: Snapshot) {
+        match self.journal.hand(snapshot) {
             Ok(Some(checkpoint)) => self.reached(checkpoint),
             Ok(None) => {}
             Err(_) => self.halt(Health::Stopped),
@@ -369,11 +370,25 @@ impl Inner {
             .map_or_else(|| self.core.committee(), |leap| leap.change().committee())
     }
 
-    /// Takes in the manifest of the state it catches up to.
+    /// Takes in the manifest of the state it catches up to, and the
+    /// chunks of it that the states it kept hold already, and moves on to
+    /// that state if those are all.
     fn take_manifest(&mut self, height: Height, manifest: Manifest) {
-        if let Some(catchup) = self.catchup.as_mut() {
-            let _named = catchup.manifest(height, manifest);
+        let Some(mut catchup) = self.catchup.take() else {
+            return;
+        };
+        if catchup.manifest(height, manifest) {
+            // One it cannot read it takes from the others.
+            let held: Vec<(u32, Vec<u8>)> = catchup
+                .lacking()
+                .into_iter()
+                .filter_map(|(index, hash)| Some((index, self.journal.held(&hash).ok()??)))
+                .collect();
+            for (index, bytes) in held {
+                let _named = catchup.chunk(height, index, bytes);
+            }
         }
+        self.advance(catchup);
     }
 
     /// Takes in a chunk of the state it catches up to, and moves on to
@@ -383,6 +398,12 @@ impl Inner {
             return;
         };
         let _named = catchup.chunk(height, index, bytes);
+        self.advance(catchup);
+    }
+
+    /// Moves on to the state `catchup` took, once it has every chunk, or
+    /// goes on taking it.
+    fn advance(&mut self, catchup: Catchup) {
         match catchup.finish() {
             Ok((certificate, encoded)) => self.install(&certificate, &encoded),
             Err(catchup) => self.catchup = Some(*catchup),
@@ -536,19 +557,19 @@ impl<H: Host> Act for Acting<'_, H> {
             self.inner.tell(command, &settled);
         }
         // A state that does not encode never took its keys in.
-        if let Ok(Some(chunked)) = self.inner.ledger.checkpoint(annals) {
-            self.inner.hand(chunked);
+        if let Ok(Some(snapshot)) = self.inner.ledger.checkpoint(annals) {
+            self.inner.hand(snapshot);
         }
     }
 
     fn end(&mut self, block: BlockId, annals: &Annals) {
+        // The state is at the block that ends the epoch, decided first.
+        if self.inner.ledger.last() != block {
+            return;
+        }
         let Ok(snapshot) = self.inner.ledger.snapshot(annals) else {
             return;
         };
-        // The state is at the block that ends the epoch, decided first.
-        if snapshot.checkpoint().block() != block {
-            return;
-        }
         self.inner.reach(&snapshot);
     }
 

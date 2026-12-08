@@ -27,6 +27,7 @@ use vstd::prelude::*;
 use vstd::view::View as _;
 
 pub use self::any::{AnyMedium, AnyRange};
+use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
@@ -964,27 +965,6 @@ fn read_head(head: &mut Reader<'_>) -> Result<(Retention, Version, Locks), Decod
     let version = Version::new(head.read()?);
     let locks = Locks::decode(head, version)?;
     Ok((Retention::new(retention), version, locks))
-}
-
-/// The chunk of `keys` after `after`, cut by `cut` as they were at `at`,
-/// none of their versions newer than `newest`, encoded as
-/// [`Chunk::encode`] writes it, with its last key: `None` past the last.
-fn cut_after<M: Keys>(
-    keys: &M,
-    cut: Cut,
-    (at, newest): (Version, Version),
-    after: Bound<&[u8]>,
-) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    let chunk = Chunks::new(keys, cut, at, newest, after)
-        .next()
-        .transpose()
-        .map_err(io::Error::other)?;
-    let Some(chunk) = chunk else {
-        return Ok(None);
-    };
-    let mut bytes = Vec::new();
-    chunk.encode(&mut bytes)?;
-    Ok(Some((bytes, chunk.last().to_vec())))
 }
 
 /// Writes one key's record as [`KvState::encode`] writes it: the length

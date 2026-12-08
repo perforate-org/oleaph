@@ -21,8 +21,9 @@ use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
+use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
-use super::states::{Chunked, Parts, Snapshot, decode};
+use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
 use crate::block::{Forgery, Ingress, IngressId, SignedIngress};
@@ -179,6 +180,9 @@ pub struct Ledger {
     commands: Commands,
     directing: Directing,
     origin: Origin,
+    /// The chunks of keys at its last checkpoint, and the keys written
+    /// since.
+    recut: Recut,
 }
 
 /// Where a ledger's state comes from, which says where its checkpoints
@@ -227,6 +231,7 @@ impl Ledger {
             commands: Commands::KeyValue,
             directing: Directing::Unread,
             origin: Origin::Chartered,
+            recut: Recut::default(),
         }
     }
 
@@ -357,6 +362,7 @@ impl Ledger {
                     height,
                     last,
                     origin: self.origin.taken(),
+                    recut: Recut::default(),
                     ..self
                 }
             }
@@ -409,8 +415,8 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// When the state does not encode, as [`ShardState::chunks`].
-    pub(crate) fn checkpoint(&self, annals: &Annals) -> io::Result<Option<Chunked>> {
+    /// As [`Ledger::snapshot`].
+    pub(crate) fn checkpoint(&mut self, annals: &Annals) -> io::Result<Option<Snapshot>> {
         let first = Height::ZERO.next() == Some(self.height);
         let falls = match self.origin {
             Origin::Parted => first || self.interval.at(self.height),
@@ -419,27 +425,44 @@ impl Ledger {
         if !falls {
             return Ok(None);
         }
-        Chunked::take(self.height, self.last, self.parts(annals)).map(Some)
+        self.snapshot(annals).map(Some)
     }
 
-    /// The state, with `annals`, at the height it reached.
+    /// The state, with `annals`, at the height it reached, for the replica
+    /// to keep: the chunks of keys the blocks since its last one did not
+    /// write are those it kept then.
     ///
     /// # Errors
     ///
-    /// As [`Ledger::checkpoint`].
-    pub(crate) fn snapshot(&self, annals: &Annals) -> io::Result<Snapshot> {
-        Snapshot::take(self.height, self.last, self.parts(annals))
+    /// When the state does not encode, as [`ShardState::chunks`].
+    pub(crate) fn snapshot(&mut self, annals: &Annals) -> io::Result<Snapshot> {
+        let own = (&self.receipts, &self.imports, &self.terms, annals);
+        let mut pieces: Vec<Piece> = leading(own)?.into_iter().map(Piece::fresh).collect();
+        let state = &self.state;
+        // The chunks from the first begin with the head, which goes apart:
+        // it changes with every block.
+        let (head, _none) = state
+            .chunks_after(None)
+            .next()
+            .transpose()?
+            .ok_or_else(|| io::Error::other("a state without a head"))?;
+        pieces.push(Piece::fresh(head));
+        pieces.extend(self.recut.cut(|after| {
+            state
+                .chunks_after(after)
+                .find_map(|chunk| {
+                    chunk
+                        .map(|(bytes, last)| last.map(|last| (bytes, last)))
+                        .transpose()
+                })
+                .transpose()
+        })?);
+        Ok(Snapshot::of(self.height, self.last, pieces))
     }
 
-    /// What it keeps at a checkpoint, with `annals`.
-    const fn parts<'kept>(&'kept self, annals: &'kept Annals) -> Parts<'kept> {
-        (
-            &self.state,
-            &self.receipts,
-            &self.imports,
-            &self.terms,
-            annals,
-        )
+    /// The last block it applied.
+    pub(crate) const fn last(&self) -> BlockId {
+        self.last.0
     }
 
     /// Starts again from `encoded`, the state that `certificate`
@@ -464,8 +487,7 @@ impl Ledger {
         let (state, receipts, imports, terms, annals) = decode(encoded).map_err(undecodable)?;
         let height = certificate.height();
         let last = (certificate.block(), certificate.view());
-        let parts = (&state, &receipts, &imports, &terms, &annals);
-        let snapshot = Snapshot::take(height, last, parts)?;
+        let snapshot = Snapshot::framed(height, last, encoded).map_err(undecodable)?;
         self.tree = StateTree::of(state.kv(), &receipts, &imports);
         self.state = state;
         self.receipts = receipts;
@@ -474,6 +496,7 @@ impl Ledger {
         self.height = height;
         self.last = last;
         self.origin = self.origin.taken();
+        self.recut = Recut::default();
         Ok((snapshot, annals))
     }
 
@@ -612,6 +635,7 @@ impl Ledger {
             tree,
             terms,
             imports,
+            recut,
             ..
         } = self;
         let mut parted = Vec::new();
@@ -623,7 +647,7 @@ impl Ledger {
             if !imports.is_empty() {
                 return Err(Unlisted::Importing);
             }
-            part(state, tree, split)
+            part(state, (tree, recut), split)
                 .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
         })?;
         Ok((version, parted))
@@ -837,6 +861,7 @@ impl Ledger {
             .sure();
         for key in &keys {
             self.tree.key(self.state.kv(), key);
+            self.recut.write(key);
         }
         for txn in txns {
             self.tree.txn(self.state.kv(), txn);
@@ -936,17 +961,18 @@ impl Parted {
 }
 
 /// Splits `state` as `split` says, if its span is in the split's epoch,
-/// with `tree` kept to match, and returns the keys it hands on; a split
+/// with `tree` and `recut` kept to match, and returns the keys it hands on; a split
 /// made already, or not of this shard, changes nothing.
 fn part(
     state: &mut ShardState,
-    tree: &mut StateTree,
+    (tree, recut): (&mut StateTree, &mut Recut),
     split: &Split,
 ) -> Result<Option<ShardState>, Unlisted> {
     match state.split(split, Memory::default()).sure() {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions().map(Sure::sure) {
                 tree.key(state.kv(), &key);
+                recut.write(&key);
             }
             Ok(Some(right))
         }
@@ -1420,8 +1446,7 @@ mod tests {
         );
         let second = Block::untimed(View::new(2), Justify::Genesis, Vec::new());
         let _second = ledger.apply(&second, &vouchers());
-        let chunked = ledger.checkpoint(&Annals::default()).unwrap().unwrap();
-        let snapshot = chunked.named().unwrap();
+        let snapshot = ledger.checkpoint(&Annals::default()).unwrap().unwrap();
         let checkpoint = snapshot.checkpoint();
         assert_eq!(checkpoint.height(), Height::new(2), "at two");
         assert_eq!(checkpoint.block(), second.id(), "after the second");
@@ -1430,6 +1455,40 @@ mod tests {
             Manifest::of_framed(&ledger.encoded()).unwrap().root(),
             "of the state"
         );
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_the_chunks_no_block_wrote() {
+        let every = Interval::new(NonZeroU64::new(1).unwrap());
+        let big = (0_u32..20_000).fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [9; 128])
+        });
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), Command::Kv(big));
+        let mut ledger = Ledger::new(state).every(every);
+        let annals = Annals::default();
+        let decide = |deciding: &mut Ledger, view: u64, commands: Vec<Vec<u8>>| {
+            let block = Block::untimed(View::new(view), Justify::Genesis, commands);
+            let _settled = deciding.apply(&block, &vouchers());
+            let snapshot = deciding.checkpoint(&annals).unwrap().unwrap();
+            assert_eq!(
+                snapshot.checkpoint().root(),
+                Manifest::of_framed(&deciding.encoded()).unwrap().root(),
+                "as the whole state cut afresh, at {view}"
+            );
+            snapshot
+        };
+        let first = decide(&mut ledger, 1, Vec::new());
+        assert!(first.fresh().len() > 3, "several chunks, all fresh");
+        let second = decide(&mut ledger, 2, Vec::new());
+        assert_eq!(second.fresh().len(), 2, "its own and the shard's head");
+        let third = decide(&mut ledger, 3, vec![put("a", "1")]);
+        assert_eq!(third.fresh().len(), 3, "and the chunk written");
+        let mut restarted = ledger.clone();
+        restarted.recut = super::Recut::default();
+        let _fourth = decide(&mut ledger, 4, Vec::new());
+        let again = decide(&mut restarted, 4, Vec::new());
+        assert_eq!(again.fresh().len(), first.fresh().len(), "all afresh");
     }
 
     #[test]

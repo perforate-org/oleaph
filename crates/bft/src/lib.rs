@@ -64,8 +64,8 @@ mod wire;
 pub use attest::{Attestation, StateCertificate};
 pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedIngress};
 pub use checkpoint::{
-    Boundary, Checkpoint, CheckpointCertificate, Height, Interval, Manifest, Share, StateRoot,
-    Succession,
+    Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Share,
+    StateRoot, Succession,
 };
 pub use committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Signatures,

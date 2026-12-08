@@ -3,15 +3,16 @@
 //! those blocks go once they kept the state.
 //!
 //! It asks for the [`Manifest`] first, which it checks against the
-//! certificate's root, then for the chunks, a few at a time, which it
-//! checks against the manifest. It asks each member in turn, so that one
+//! certificate's root, then for the chunks it lacks, a few at a time,
+//! which it checks against the manifest: those the states it kept hold
+//! already, it reads there. It asks each member in turn, so that one
 //! that does not answer, or answers wrong, only slows it down.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use crate::checkpoint::{CheckpointCertificate, Framed, Height, Manifest, Part};
+use crate::checkpoint::{CheckpointCertificate, ChunkHash, Framed, Height, Manifest, Part};
 use crate::message::Message;
 
 /// How many chunks it asks for at once.
@@ -92,6 +93,16 @@ impl Catchup {
             self.manifest = Some(manifest);
         }
         named
+    }
+
+    /// The chunks it still lacks, by index, with their hashes, once it has
+    /// the manifest.
+    pub(crate) fn lacking(&self) -> Vec<(u32, ChunkHash)> {
+        self.manifest
+            .iter()
+            .flat_map(|manifest| (0_u32..).zip(manifest.chunks().iter().copied()))
+            .filter(|(index, _)| !self.chunks.contains_key(index))
+            .collect()
     }
 
     /// Takes in `bytes`, if they are chunk `index` of the state at
