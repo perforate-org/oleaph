@@ -1,6 +1,7 @@
-//! What a checkpoint costs a replica: cutting its whole state into chunks
-//! and hashing them into a manifest, by key count. Every replica does it once an
-//! interval of blocks, holding the state.
+//! What a checkpoint costs a replica whose blocks wrote all over its
+//! state: cutting all of it into chunks and hashing them into a manifest,
+//! by key count. A replica cuts only the chunks its blocks wrote since the
+//! last checkpoint, holding the state.
 #![expect(
     clippy::unwrap_used,
     reason = "benchmark setup: a failure should panic"

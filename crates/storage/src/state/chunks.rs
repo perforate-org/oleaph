@@ -23,7 +23,7 @@ use std::io::{self, Write};
 use std::num::NonZeroU64;
 use std::ops::Bound;
 
-use super::{Footprint, Keys, Version, Versions, put_record};
+use super::{Footprint, Keys, Record, Version, Versions, put_record};
 
 /// Where a state's chunks end: about every `target` bytes of records, and
 /// at the latest once a chunk holds `most`.
@@ -152,9 +152,6 @@ impl<M: Keys> Chunk<'_, M> {
     }
 }
 
-/// A key and the versions of it a chunk keeps.
-type Kept<'a> = (Cow<'a, [u8]>, Versions);
-
 /// The chunks of a state, in key order.
 #[derive(Debug)]
 pub struct Chunks<'a, M: Keys> {
@@ -179,13 +176,9 @@ impl<'a, M: Keys> Chunks<'a, M> {
         newest: Version,
         after: Bound<&[u8]>,
     ) -> Self {
-        let after = match after {
-            Bound::Included(key) | Bound::Excluded(key) => Bound::Excluded(key),
-            Bound::Unbounded => Bound::Unbounded,
-        };
         Self {
             medium,
-            keys: medium.range(after, Bound::Unbounded, newest),
+            keys: medium.range(excluded(after), Bound::Unbounded, newest),
             left: medium.count(),
             at,
             newest,
@@ -193,50 +186,114 @@ impl<'a, M: Keys> Chunks<'a, M> {
         }
     }
 
-    /// The next key with a version at or before the chunks' version, and
-    /// its versions then.
-    fn next_record(&mut self) -> Result<Option<Kept<'a>>, M::Error> {
-        let at = self.at;
-        for record in self.keys.by_ref() {
-            let (key, history) = record?;
-            if let Some(history) = history.as_of(at) {
-                return Ok(Some((key, history.into_owned())));
-            }
-        }
-        Ok(None)
-    }
-
     /// The next chunk, or `None` past the last.
     fn cut_next(&mut self) -> Result<Option<Chunk<'a, M>>, M::Error> {
         if self.left == 0 {
             return Ok(None);
         }
-        let Some((first, history)) = self.next_record()? else {
+        let Some(ends) = cut_from(&mut self.keys, self.cut, self.at, |_, _| {})? else {
             return Ok(None);
         };
-        let mut record = Footprint::of(&first, &history);
-        let mut held = record.bytes();
-        let mut count = 1_u64;
-        let mut last = first.clone();
-        while !self.cut.ends_after(&last, record, held) {
-            let Some((key, versions)) = self.next_record()? else {
-                break;
-            };
-            record = Footprint::of(&key, &versions);
-            held = held.saturating_add(record.bytes());
-            count = count.saturating_add(1);
-            last = key;
-        }
-        self.left = self.left.saturating_sub(count);
+        self.left = self.left.saturating_sub(ends.count);
         Ok(Some(Chunk {
             medium: self.medium,
-            first,
-            last,
+            first: ends.first,
+            last: ends.last,
             at: self.at,
             newest: self.newest,
-            count,
+            count: ends.count,
         }))
     }
+}
+
+/// The bound past `after`: the keys after it.
+const fn excluded(after: Bound<&[u8]>) -> Bound<&[u8]> {
+    match after {
+        Bound::Included(key) | Bound::Excluded(key) => Bound::Excluded(key),
+        Bound::Unbounded => Bound::Unbounded,
+    }
+}
+
+/// Where a chunk begins and ends, and how many keys it holds.
+struct Ends<'a> {
+    first: Cow<'a, [u8]>,
+    last: Cow<'a, [u8]>,
+    count: u64,
+}
+
+/// Takes the keys of the next chunk off `records`, those with a version at
+/// or before `at`, cut by `cut`, handing each to `take` with its versions
+/// then, and says where the chunk begins and ends: `None` when no key is
+/// left. The one rule every cut follows.
+fn cut_from<'a, E>(
+    records: &mut impl Iterator<Item = Result<Record<'a>, E>>,
+    cut: Cut,
+    at: Version,
+    mut take: impl FnMut(&[u8], &Versions),
+) -> Result<Option<Ends<'a>>, E> {
+    let mut ends: Option<Ends<'a>> = None;
+    let mut held = 0_u64;
+    for record in records {
+        let (key, history) = record?;
+        let Some(history) = history.as_of(at) else {
+            continue;
+        };
+        let footprint = Footprint::of(&key, &history);
+        take(&key, &history);
+        held = held.saturating_add(footprint.bytes());
+        let done = cut.ends_after(&key, footprint, held);
+        match ends.as_mut() {
+            Some(ends) => {
+                ends.last = key;
+                ends.count = ends.count.saturating_add(1);
+            }
+            None => {
+                ends = Some(Ends {
+                    first: key.clone(),
+                    last: key,
+                    count: 1,
+                });
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(ends)
+}
+
+/// The chunk of the keys of `medium` after `after`, as [`Chunks`] cuts it
+/// at `at`, none of the versions newer than `newest`, encoded as
+/// [`Chunk::encode`] writes it while it is cut, in one pass over its keys,
+/// with its last key: `None` past the last.
+///
+/// # Errors
+///
+/// When the medium fails, or a key or value is too long for its prefix.
+pub(super) fn cut_after<M: Keys>(
+    medium: &M,
+    cut: Cut,
+    (at, newest): (Version, Version),
+    after: Bound<&[u8]>,
+) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let mut keys = medium.range(excluded(after), Bound::Unbounded, newest);
+    // The count goes first, once known.
+    let mut bytes = vec![0; 8];
+    let mut failed = Ok(());
+    let ends = cut_from(&mut keys, cut, at, |key, history| {
+        if failed.is_ok() {
+            failed = put_record(&mut bytes, key, history);
+        }
+    })
+    .map_err(io::Error::other)?;
+    failed?;
+    let Some(ends) = ends else {
+        return Ok(None);
+    };
+    if let Some(count) = bytes.get_mut(..8) {
+        count.copy_from_slice(&ends.count.to_le_bytes());
+    }
+    Ok(Some((bytes, ends.last.into_owned())))
 }
 
 impl<'a, M: Keys> Iterator for Chunks<'a, M> {

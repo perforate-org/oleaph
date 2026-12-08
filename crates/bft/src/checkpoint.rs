@@ -19,7 +19,10 @@
 //! no other far from it. Every replica holding the same state cuts it
 //! byte for byte alike. Each chunk is named by its hash, and the state by
 //! the root over its chunks' hashes, its [`Manifest`], so that a replica
-//! catching up can take each chunk from anyone and check it.
+//! catching up can take each chunk from anyone and check it. A chunk the
+//! blocks since the last checkpoint did not write is the one that
+//! checkpoint named: a replica cuts and keeps only the chunks they wrote,
+//! and one catching up takes only those its own states lack.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -89,12 +92,12 @@ pub struct Interval(NonZeroU64);
 impl Interval {
     /// Two thousand blocks.
     ///
-    /// A checkpoint stops a replica while it cuts, hashes and syncs its
-    /// whole state: about 350 ms for a shard at the 64 MiB split ceiling,
-    /// most of it cutting the chunks, little of it hashing. Spread over
-    /// two thousand blocks that is about 3.5% of a committee in one
-    /// region deciding a block every 5 ms, and a checkpoint every few
-    /// minutes for one around the world deciding one every 100 ms. The
+    /// A checkpoint stops a replica while it cuts and hashes the chunks
+    /// the blocks since the last one wrote, a millisecond or so a chunk;
+    /// writing them goes on behind. Writes spread over the whole state
+    /// make every chunk new: about 190 ms for a shard at the 128 MiB split
+    /// ceiling, which spread over two thousand blocks is about 2% of a
+    /// committee in one region deciding a block every 5 ms. The
     /// blocks since the last certified checkpoint are what a replica that
     /// fell behind can take one by one, at tens of microseconds each,
     /// rather than the whole state, which costs it seconds to rebuild;
@@ -715,12 +718,27 @@ pub enum Part {
     Chunk(u32),
 }
 
-/// The hash of one chunk of a state.
-fn chunk_hash(chunk: &[u8]) -> [u8; 32] {
-    *blake3::Hasher::new_derive_key(CHUNK_CONTEXT)
-        .update(chunk)
-        .finalize()
-        .as_bytes()
+/// Names one chunk of a state: a hash of its bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChunkHash([u8; 32]);
+
+impl ChunkHash {
+    /// The hash of `chunk`.
+    #[must_use]
+    pub fn of(chunk: &[u8]) -> Self {
+        Self(
+            *blake3::Hasher::new_derive_key(CHUNK_CONTEXT)
+                .update(chunk)
+                .finalize()
+                .as_bytes(),
+        )
+    }
+
+    /// The 32 bytes.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }
 
 /// A state at a checkpoint in chunks, framed as one run of bytes:
@@ -791,24 +809,6 @@ impl<'a> Framed<'a> {
         })
     }
 
-    /// Where chunk `index` lies in a frame whose head, count and lengths,
-    /// is `head`: measured from the start of the frame. `None` when it has
-    /// no chunk of that index.
-    pub(crate) fn locate(head: &[u8], index: u32) -> Option<Range<u64>> {
-        let (_, lengths, _) = Self::split(head).ok()?;
-        let width = u64::try_from(lengths.len()).ok()?.checked_add(4)?;
-        let span = Self::spans(lengths)
-            .nth(usize::try_from(index).ok()?)?
-            .ok()?;
-        Some(span.start.saturating_add(width)..span.end.saturating_add(width))
-    }
-
-    /// How many bytes the count and lengths of a frame of `count` chunks
-    /// take.
-    pub(crate) fn width(count: u32) -> u64 {
-        u64::from(count).saturating_mul(8).saturating_add(4)
-    }
-
     /// The chunks, in order.
     pub(crate) fn chunks(self) -> impl Iterator<Item = &'a [u8]> {
         Self::spans(self.lengths).map(move |span| {
@@ -826,7 +826,7 @@ impl<'a> Framed<'a> {
 /// The hash of each chunk of a shard's state at a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
-    chunks: Vec<[u8; 32]>,
+    chunks: Vec<ChunkHash>,
 }
 
 impl Manifest {
@@ -843,19 +843,23 @@ impl Manifest {
 
     /// The manifest of `chunks`, in order.
     pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> Self {
-        Self {
-            chunks: chunks.into_iter().map(chunk_hash).collect(),
-        }
+        Self::named(chunks.into_iter().map(ChunkHash::of).collect())
+    }
+
+    /// The manifest of the chunks `chunks` name, in order.
+    pub(crate) const fn named(chunks: Vec<ChunkHash>) -> Self {
+        Self { chunks }
     }
 
     /// The manifest of the framed state `framed`.
+    #[cfg(test)]
     pub(crate) fn of_framed(framed: &[u8]) -> Result<Self, DecodeError> {
         Ok(Self::over(Framed::read(framed)?.chunks()))
     }
 
     /// The hash of each chunk, in order.
     #[must_use]
-    pub fn chunks(&self) -> &[[u8; 32]] {
+    pub fn chunks(&self) -> &[ChunkHash] {
         &self.chunks
     }
 
@@ -871,12 +875,14 @@ impl Manifest {
         usize::try_from(index)
             .ok()
             .and_then(|index| self.chunks.get(index))
-            .is_some_and(|hash| *hash == chunk_hash(bytes))
+            .is_some_and(|hash| *hash == ChunkHash::of(bytes))
     }
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.chunks.len())?;
-        self.chunks.iter().try_for_each(|hash| out.write_all(hash))
+        self.chunks
+            .iter()
+            .try_for_each(|hash| out.write_all(hash.as_bytes()))
     }
 
     /// Reads a manifest, which names at least the head.
@@ -885,8 +891,15 @@ impl Manifest {
         if count == 0 {
             return Err(DecodeError::Invalid);
         }
+        // Each hash takes 32 bytes: a count past what is left is a lie.
+        let bytes = usize::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_mul(32));
+        if bytes.is_none_or(|bytes| bytes > reader.remaining()) {
+            return Err(DecodeError::Truncated);
+        }
         let chunks = (0..count)
-            .map(|_| reader.read::<[u8; 32]>())
+            .map(|_| reader.read().map(ChunkHash))
             .collect::<Result<_, _>>()?;
         Ok(Self { chunks })
     }
@@ -898,7 +911,7 @@ impl Manifest {
         let count = u64::try_from(self.chunks.len()).unwrap_or(u64::MAX);
         let _count = hasher.update(&count.to_le_bytes());
         for chunk in &self.chunks {
-            let _chunk = hasher.update(chunk);
+            let _chunk = hasher.update(chunk.as_bytes());
         }
         StateRoot::new(*hasher.finalize().as_bytes())
     }
@@ -1259,7 +1272,22 @@ mod tests {
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);
-        assert_eq!(Manifest::decode(&mut reader), Ok(manifest), "roundtrip");
+        assert_eq!(
+            Manifest::decode(&mut reader),
+            Ok(manifest.clone()),
+            "roundtrip"
+        );
+        let mut followed = encoded.clone();
+        followed.extend_from_slice(b"more");
+        let mut after = Reader::new(&followed);
+        assert_eq!(Manifest::decode(&mut after), Ok(manifest), "followed");
+        let mut lying = encoded.clone();
+        lying[0] = 3;
+        assert_eq!(
+            Manifest::decode(&mut Reader::new(&lying)),
+            Err(DecodeError::Truncated),
+            "more hashes than bytes"
+        );
         let none = 0_u32.to_le_bytes();
         assert_eq!(
             Manifest::decode(&mut Reader::new(&none)),
@@ -1279,13 +1307,6 @@ mod tests {
             Ok(Manifest::over(chunks.iter().map(Vec::as_slice))),
             "its manifest"
         );
-        let width = Framed::width(3);
-        assert_eq!(width, 4 + 3 * 8, "the count and lengths");
-        let head = &framed[..usize::try_from(width).unwrap()];
-        assert_eq!(Framed::locate(head, 0), Some(width..width + 4), "first");
-        assert_eq!(Framed::locate(head, 1), Some(width + 4..width + 4), "empty");
-        assert_eq!(Framed::locate(head, 2), Some(width + 4..width + 8), "last");
-        assert_eq!(Framed::locate(head, 3), None, "past the end");
         let mut long = framed.clone();
         long.push(0);
         assert_eq!(
@@ -1322,11 +1343,32 @@ mod tests {
 
     proptest::proptest! {
         #[test]
-        fn reading_arbitrary_frames_never_panics(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64), index in 0_u32..8) {
+        fn reading_arbitrary_frames_never_panics(bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..64)) {
             if let Ok(framed) = Framed::read(&bytes) {
                 proptest::prop_assert!(framed.chunks().count() >= 1, "a head");
             }
-            let _located = Framed::locate(&bytes, index);
+            let _manifest = Manifest::decode(&mut Reader::new(&bytes));
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use oleaph_codec::Reader;
+
+    use super::Manifest;
+
+    /// Reading a manifest never panics, and one read names at least the
+    /// head and no more chunks than the input holds hashes.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn manifest_decode_is_total() {
+        let buf: [u8; 68] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= buf.len());
+        let mut reader = Reader::new(&buf[..len]);
+        if let Ok(manifest) = Manifest::decode(&mut reader) {
+            assert!(manifest.count() >= 1, "the head at least");
+            assert!(4 + manifest.count() * 32 <= len, "hashes the input holds");
         }
     }
 }

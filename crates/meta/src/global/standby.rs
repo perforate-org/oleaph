@@ -137,6 +137,6 @@ mod tests {
     #[test]
     fn a_registry_that_requires_nothing_yet_splits_bft_shards_above_the_default() {
         let standby = Standby::kept(&KvState::default());
-        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "64 MiB");
+        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "128 MiB");
     }
 }

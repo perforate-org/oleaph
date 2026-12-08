@@ -41,11 +41,14 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
-    /// 64 MiB, for a BFT shard: each member checks a state it receives
-    /// against its committee's certificate before it takes it, and every
-    /// member, not one leader, hashes the whole state at each checkpoint,
-    /// so its shards stay half the size of a CFT shard's.
-    pub const BFT: Self = match NonZeroU64::new(64 << 20) {
+    /// 128 MiB, for a BFT shard: every member, not one leader, cuts and
+    /// hashes at each checkpoint the chunks its blocks wrote, holding the
+    /// state in memory. Writes spread over all of a shard this size make
+    /// every chunk new: measured on four cores, the checkpoint then stops
+    /// a member for about 190 ms, as long as a whole 64 MiB state did
+    /// before checkpoints kept the chunks no block wrote. A member that
+    /// takes the state, or restarts, rebuilds its tree in about 4 s.
+    pub const BFT: Self = match NonZeroU64::new(128 << 20) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };
@@ -176,7 +179,7 @@ mod tests {
         ] {
             assert_eq!(word.parse(), Ok(ceiling(bytes)), "{word}");
         }
-        assert_eq!("64MiB".parse(), Ok(Ceiling::BFT), "the BFT default");
+        assert_eq!("128MiB".parse(), Ok(Ceiling::BFT), "the BFT default");
         for (word, error) in [
             ("0MiB", BadCeiling::Count),
             ("MiB", BadCeiling::Count),

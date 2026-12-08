@@ -30,9 +30,10 @@
 //! The state at each of the replica's checkpoints goes to `states/` as it
 //! is reached. Once the committee certifies one the replica agrees with,
 //! [`Journal::compact`] writes down all the replica still needs in one
-//! batch, the checkpoint last, and purges every segment before it. A
-//! journal that holds a checkpoint is replayed from that state, and the
-//! state is checked against the certificate's root.
+//! batch, the checkpoint last, and purges every segment before it, and
+//! every state before, with the chunks no state kept names. A journal that
+//! holds a checkpoint is replayed from that state, and the state is
+//! checked against the certificate's root.
 
 use std::io;
 use std::path::PathBuf;
@@ -40,9 +41,11 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::states::{Chunked, Snapshot, States, Writing, annals};
+use super::states::{Snapshot, States, Writing, annals};
 use crate::block::Block;
-use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Manifest, Succession};
+use crate::checkpoint::{
+    Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
+};
 use crate::core::{Effects, Record, Recovered, Safety, Step};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{put_view, read_view};
@@ -116,6 +119,18 @@ pub struct Journal {
     keeping: Keeping,
     /// The state of the last checkpoint reached, being written behind.
     writing: Option<Writing>,
+    sweep: Sweep,
+}
+
+/// Whether chunks may wait in the store that no state kept names: those
+/// of the states compaction forgot while a state was written behind,
+/// whose new chunks no state named yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// None wait.
+    Clean,
+    /// Some may: once the state written behind is durable, they go.
+    Due,
 }
 
 /// Where a replica names, frames and writes the state at a checkpoint its
@@ -165,6 +180,7 @@ impl Journal {
                 states,
                 keeping: Keeping::Inline,
                 writing: None,
+                sweep: Sweep::Clean,
             },
             recovered,
         ))
@@ -177,7 +193,7 @@ impl Journal {
         Self { keeping, ..self }
     }
 
-    /// Keeps `chunked`, the state at a checkpoint the replica reached, as
+    /// Keeps `snapshot`, the state at a checkpoint the replica reached, as
     /// its [`Keeping`] says, and returns the checkpoints whose states are
     /// durable now: this one when kept inline, else the one written
     /// behind before it, which it waits for first.
@@ -185,12 +201,12 @@ impl Journal {
     /// # Errors
     ///
     /// When a state cannot be written.
-    pub(crate) fn hand(&mut self, chunked: Chunked) -> io::Result<Option<Checkpoint>> {
+    pub(crate) fn hand(&mut self, snapshot: Snapshot) -> io::Result<Option<Checkpoint>> {
         let before = self.written_all().transpose()?;
         match self.keeping {
-            Keeping::Inline => self.states.keep(&chunked.named()?).map(Some),
+            Keeping::Inline => self.states.keep(&snapshot).map(Some),
             Keeping::Behind => {
-                self.writing = Some(self.states.keep_behind(chunked)?);
+                self.writing = Some(self.states.keep_behind(snapshot)?);
                 Ok(before)
             }
         }
@@ -206,9 +222,19 @@ impl Journal {
     }
 
     /// The checkpoint whose state was being written behind, waiting for
-    /// it to be durable.
+    /// it to be durable; then the chunks that waited for it go.
     pub(crate) fn written_all(&mut self) -> Option<io::Result<Checkpoint>> {
-        self.writing.take().map(Writing::finish)
+        let written = self.writing.take()?.finish();
+        Some(written.and_then(|checkpoint| self.swept().map(|()| checkpoint)))
+    }
+
+    /// Removes the chunks no state kept names, if some may wait.
+    fn swept(&mut self) -> io::Result<()> {
+        if self.sweep == Sweep::Due {
+            self.states.sweep()?;
+            self.sweep = Sweep::Clean;
+        }
+        Ok(())
     }
 
     /// Keeps `snapshot`, the state at a checkpoint the replica reached,
@@ -232,13 +258,30 @@ impl Journal {
     }
 
     /// Chunk `index` of the state kept at `height`, for a replica catching
-    /// up.
+    /// up, if it has one of that index.
     ///
     /// # Errors
     ///
-    /// When none was kept.
+    /// When none was kept, or its chunk cannot be read.
     pub(crate) fn chunk(&self, height: Height, index: u32) -> io::Result<Option<Vec<u8>>> {
-        self.states.chunk(height, index)
+        let manifest = self.states.manifest(height)?;
+        let Some(hash) = usize::try_from(index)
+            .ok()
+            .and_then(|index| manifest.chunks().get(index))
+        else {
+            return Ok(None);
+        };
+        self.states.held(hash)
+    }
+
+    /// The chunk of hash `hash`, if a state the replica kept holds it: one
+    /// it need not take from the others as it catches up.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub(crate) fn held(&self, hash: &ChunkHash) -> io::Result<Option<Vec<u8>>> {
+        self.states.held(hash)
     }
 
     /// Writes `records`, all the replica still needs past `certificate`,
@@ -257,6 +300,10 @@ impl Journal {
         self.append(records)?;
         let _purged = self.wal.purge_through(before)?;
         self.states.forget_below(certificate.height())?;
+        self.sweep = Sweep::Due;
+        if self.writing.is_none() {
+            self.swept()?;
+        }
         Ok(())
     }
 
@@ -294,7 +341,7 @@ mod tests {
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::super::states::decode;
-    use super::super::states::{Chunked, Snapshot, Writing};
+    use super::super::states::{Snapshot, Writing};
     use super::{Journal, Keeping};
     use crate::block::Block;
     use crate::checkpoint::Height;
@@ -337,8 +384,8 @@ mod tests {
             &Annals::default(),
         );
         let expected = *snapshot(Height::new(2), last, parts.0, parts.4).checkpoint();
-        let chunked = Chunked::take(Height::new(2), last, parts).unwrap();
-        assert_eq!(journal.hand(chunked).unwrap(), None, "kept behind");
+        let taken = Snapshot::take(Height::new(2), last, parts).unwrap();
+        assert_eq!(journal.hand(taken).unwrap(), None, "kept behind");
         while !journal.writing.as_ref().is_some_and(Writing::is_done) {
             std::thread::yield_now();
         }
@@ -348,6 +395,46 @@ mod tests {
             "once written"
         );
         assert!(journal.written().is_none(), "handed over once");
+    }
+
+    #[test]
+    fn chunks_forgotten_while_a_state_is_written_behind_go_once_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, _recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut journal = journal.keeping(Keeping::Behind);
+        let chunks = || {
+            std::fs::read_dir(dir.path().join("states/chunks"))
+                .unwrap()
+                .count()
+        };
+        let last = (BlockId::new([1; 32]), View::new(1));
+        let state = |value: &str| {
+            let mut state = ShardState::default();
+            let _applied = state.apply(
+                Version::new(1),
+                Command::Kv(WriteBatch::new().put("k", value)),
+            );
+            state
+        };
+        let annals = Annals::default();
+        let _first = journal
+            .keep(&snapshot(Height::new(1), last, &state("1"), &annals))
+            .unwrap();
+        let second = journal
+            .keep(&snapshot(Height::new(2), last, &state("2"), &annals))
+            .unwrap();
+        let third = snapshot(Height::new(3), last, &state("3"), &annals);
+        assert_eq!(journal.hand(third).unwrap(), None, "kept behind");
+        while !journal.writing.as_ref().is_some_and(Writing::is_done) {
+            std::thread::yield_now();
+        }
+        let named = chunks();
+        journal.compact(&certify(second), &[]).unwrap();
+        assert_eq!(chunks(), named, "nothing swept while a state is written");
+        assert!(journal.written_all().unwrap().is_ok(), "written");
+        assert!(chunks() < named, "the first state's chunks go then");
+        journal.compact(&certify(second), &[]).unwrap();
+        assert!(journal.written_all().is_none(), "nothing written behind");
     }
 
     #[test]
@@ -489,7 +576,10 @@ mod tests {
         assert!(segments(dir.path()) < before, "purged");
         let states = dir.path().join("states");
         assert_eq!(
-            std::fs::read_dir(&states).unwrap().count(),
+            std::fs::read_dir(&states)
+                .unwrap()
+                .filter(|entry| entry.as_ref().unwrap().path().is_file())
+                .count(),
             1,
             "the newest state only"
         );
@@ -528,10 +618,9 @@ mod tests {
         // A state that is not the certified one is refused.
         let file = std::fs::read_dir(&states)
             .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_file())
+            .unwrap();
         std::fs::write(&file, b"another").unwrap();
         assert!(Journal::open(dir.path(), options).is_err(), "refused");
     }

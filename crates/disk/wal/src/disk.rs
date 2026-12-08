@@ -179,18 +179,33 @@ pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
 }
 
 /// Replaces the file at `path`, in `dir`, durably, with what `write`
-/// writes.
+/// writes: [`place`], then `dir` synced.
+///
+/// # Errors
+///
+/// As [`place`], and when `dir` cannot be synced.
+pub fn replace<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
+where
+    F: FnOnce(&mut File) -> io::Result<()>,
+{
+    place(dir, path, prefix, write)?;
+    sync_dir(dir)
+}
+
+/// Puts what `write` writes at `path`, in `dir`, in place of any file
+/// there, whole or not at all: durable once `dir` is synced, so that a
+/// store placing many files syncs it once.
 ///
 /// It writes to a temporary file in `dir` whose name starts with
-/// `prefix`, syncs it, renames it over `path`, and syncs `dir`. A crash leaves the
-/// old file or the new one, and perhaps the temporary file, which the
-/// store removes when it opens.
+/// `prefix`, syncs it, and renames it over `path`. A crash leaves the old
+/// file or the new one, and perhaps the temporary file, which the store
+/// removes when it opens.
 ///
 /// # Errors
 ///
 /// When the file cannot be written, synced or renamed, or when `write`
 /// fails.
-pub fn replace<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
+pub fn place<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
     F: FnOnce(&mut File) -> io::Result<()>,
 {
@@ -202,7 +217,7 @@ where
     note(Event::Synced(temp.path(), file.metadata()?.len()))?;
     note(Event::Renaming(temp.path(), path))?;
     drop(temp.persist(path).map_err(|error| error.error)?);
-    sync_dir(dir)
+    Ok(())
 }
 
 /// A file a store appends to, such as a log segment.

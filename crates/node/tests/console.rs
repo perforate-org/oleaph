@@ -1388,7 +1388,7 @@ fn split_ledger(console: &mut Console, dir: &Path, file: &str) {
     amend(console, dir, 1, "follow 90");
     let followed = awaited(console, "terms", 2, |terms| terms.contains("follow s90"));
     assert!(followed.contains("follow s90"), "{followed}");
-    assert_eq!(console.ask("divide 40", 1), "none to split", "64 MiB");
+    assert_eq!(console.ask("divide 40", 1), "none to split", "128 MiB");
     let requirements = "registry 90\nrequirements 1 0 0 0 any any 50 8 3 1B\n";
     std::fs::write(file, requirements).unwrap();
     let vouch = console.ask(&format!("vouch {file}"), 1);

@@ -24,7 +24,7 @@ use super::{
     Parted, Peers, Replica, Settled, Unlisted,
 };
 use crate::block::Order;
-use crate::checkpoint::{Height, Interval, Succession};
+use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::{Division, Vouchers};
 use crate::core::{Config, Core};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
@@ -642,7 +642,10 @@ fn a_replica_restarts_from_its_certified_state() {
     drop(cluster.replicas.remove(&node));
     let states = cluster.dir.path().join(node.to_string()).join("states");
     assert_eq!(
-        std::fs::read_dir(&states).unwrap().count(),
+        std::fs::read_dir(&states)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().is_file())
+            .count(),
         1,
         "the certified state only"
     );
@@ -772,6 +775,63 @@ fn a_replica_far_behind_takes_the_certified_state_from_the_others() {
     );
     let after = cluster.run(again.read(Clone::clone)).unwrap();
     assert_eq!(after, before, "it restarts from the state it took");
+}
+
+#[test]
+fn a_replica_behind_takes_only_the_chunks_its_kept_states_lack() {
+    let big = |_| {
+        let mut state = ShardState::default();
+        let batch = (0_u32..40_000).fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [3; 128])
+        });
+        let _applied = state.apply(Version::new(1), Command::Kv(batch));
+        state
+    };
+    let mut cluster = Cluster::starting(big, every_block());
+    let _first = cluster
+        .run(cluster.replica(1).propose(put("a", "1")))
+        .unwrap();
+    cluster.pump(2000);
+    let node = NodeId::new(4);
+    let kept = cluster.replica(4).checkpoint().unwrap();
+    let away = cluster.replicas.remove(&node).unwrap();
+    for key in ["b", "c"] {
+        let _away = cluster
+            .run(cluster.replica(1).propose(put(key, "1")))
+            .unwrap();
+    }
+    cluster.pump(2000);
+    let certified = cluster.replica(1).checkpoint().unwrap();
+    assert!(certified.height() > kept.height(), "certified past it");
+    drop(cluster.replicas.insert(node, away));
+    let _back = cluster
+        .run(cluster.replica(2).propose(put("d", "1")))
+        .unwrap();
+    let mut asked = std::collections::BTreeSet::new();
+    for _ in 0..20 {
+        for _ in 0..2000 {
+            let Some((from, to, message)) = cluster.wire.lock().pop_front() else {
+                break;
+            };
+            if let Message::Want(_, Part::Chunk(index)) = &message
+                && from == node
+            {
+                let _new = asked.insert(*index);
+            }
+            if let Some(replica) = cluster.replicas.get(&to) {
+                replica.receive(from, message);
+            }
+        }
+        cluster.expire();
+    }
+    let theirs = cluster.run(cluster.replica(1).read(Clone::clone)).unwrap();
+    let mine = cluster.run(cluster.replica(4).read(Clone::clone)).unwrap();
+    assert_eq!(mine, theirs, "the same state");
+    assert!(!asked.is_empty(), "it took the state from the others");
+    assert!(
+        asked.len() <= 3,
+        "its own chunk, the shard's head and the chunk written: {asked:?}"
+    );
 }
 
 /// How many parts of a checkpoint's state `node` asked for, in flight.
