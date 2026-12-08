@@ -524,14 +524,15 @@ mod proofs {
 
     use super::Parcel;
 
-    /// The bytes of a parcel of one-byte keys and values, the count first.
+    /// The bytes of a parcel of one-byte keys and values, the count first,
+    /// each value stored to last.
     fn encoded<const N: usize>(pairs: [(u8, u8); N]) -> Vec<u8> {
         let mut buf = (N as u64).to_le_bytes().to_vec();
         for (key, value) in pairs {
-            for byte in [key, value] {
-                buf.extend_from_slice(&1_u32.to_le_bytes());
-                buf.push(byte);
-            }
+            buf.extend_from_slice(&1_u32.to_le_bytes());
+            buf.push(key);
+            buf.extend_from_slice(&2_u32.to_le_bytes());
+            buf.extend_from_slice(&[0, value]);
         }
         buf
     }
