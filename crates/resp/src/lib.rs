@@ -18,6 +18,13 @@
 //! round of replication, and no other write comes between. `DEL` of
 //! several keys removes them at once when one shard holds them all, and
 //! each on its own otherwise; `MSET` writes all its keys or none.
+//!
+//! A value may expire, as `SET EX`, `EXPIRE` and their kin ask. The
+//! deadline is part of the value, in the version that writes it, and is
+//! judged by the clock the shard's commands carry: a relative expiry runs
+//! from the moment its command applies, and reads at the newest version
+//! judge it by the leader's clock. `INCR` and `APPEND` keep a value's
+//! lifetime and `SET` without `KEEPTTL` ends it, as in Redis.
 
 pub mod frame;
 
@@ -32,7 +39,7 @@ mod refusal;
 mod reply;
 mod serve;
 
-pub use command::{Answer, Catalog, Command, Control, When};
+pub use command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
 pub use connection::{After, Connection, Cursors};
 pub use grammar::read;
 pub use keyspace::{Keyspace, Namespaced};

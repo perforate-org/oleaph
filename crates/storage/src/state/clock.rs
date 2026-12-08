@@ -114,7 +114,7 @@ impl Clock {
         // versions from the horizon to that one applied at it.
         let stale = self
             .marks
-            .partition_point(|&(marked, _)| marked <= horizon)
+            .partition_point(|&(at, _)| at <= horizon)
             .saturating_sub(1);
         for (forgot, _) in self.marks.drain(..stale) {
             noted(forgot);
@@ -163,9 +163,10 @@ impl Clock {
         let mut last: Option<(Version, Deadline)> = None;
         for _ in 0..reader.read::<u32>()? {
             let mark = (Version::new(reader.read()?), Deadline::new(reader.read()?));
-            let grows = last.map_or(mark.1 > Deadline::new(0), |last| {
-                last.0 < mark.0 && last.1 < mark.1
-            });
+            let grows = last.map_or_else(
+                || mark.1 > Deadline::new(0),
+                |last| last.0 < mark.0 && last.1 < mark.1,
+            );
             if !grows || mark.0 > newest || mark.1 > now {
                 return Err(DecodeError::Invalid);
             }
@@ -290,10 +291,10 @@ mod tests {
             let mut version = 0_u64;
             let mut horizon = 0_u64;
             for (step, moment, behind) in steps {
-                version += step;
+                version = version.checked_add(step).unwrap();
                 horizon = horizon.max(version.saturating_sub(behind));
                 let _made = make(&mut clock, version, moment, horizon);
-                let now = model.last().map_or(0, |&(_, moment)| moment).max(moment);
+                let now = model.last().map_or(0, |&(_, then)| then).max(moment);
                 model.push((version, now));
                 prop_assert_eq!(clock.now().millis(), now);
                 for read in horizon..=version {
@@ -301,7 +302,7 @@ mod tests {
                         .iter()
                         .rev()
                         .find(|&&(at, _)| at <= read)
-                        .map_or(0, |&(_, moment)| moment);
+                        .map_or(0, |&(_, then)| then);
                     prop_assert_eq!(at(&clock, read), expected);
                 }
                 let mut out = Vec::new();

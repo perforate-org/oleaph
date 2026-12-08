@@ -48,6 +48,7 @@ const RENEW_LASTING: u8 = 2;
 const RENEW_EXPIRING: u8 = 3;
 const RENEW_LATER: u8 = 4;
 const RENEW_SOONER: u8 = 5;
+const RENEW_EXPIRING_SOONER: u8 = 6;
 
 /// The longest integer an [`Op::Add`] reads: `-9223372036854775808`.
 const MOST_DIGITS: usize = 20;
@@ -137,6 +138,28 @@ pub enum Lives {
     Ending(Ends),
 }
 
+impl Lives {
+    /// Appends `0` for as before, or `1` and the end.
+    fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::AsBefore => out.push(LIVES_AS_BEFORE),
+            Self::Ending(ends) => {
+                out.push(LIVES_ENDING);
+                ends.encode(out);
+            }
+        }
+    }
+
+    /// Reads what [`Lives::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            LIVES_AS_BEFORE => Ok(Self::AsBefore),
+            LIVES_ENDING => Ok(Self::Ending(Ends::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// When an [`Op::Expire`] gives a key a new lifetime, by the one it has.
 /// A lasting key counts as living longer than any deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +175,8 @@ pub enum Renew {
     Later,
     /// Only if the new lifetime is shorter.
     Sooner,
+    /// Only if it has a deadline and the new lifetime is shorter.
+    ExpiringSooner,
 }
 
 impl Renew {
@@ -170,6 +195,7 @@ impl Renew {
             Self::Expiring => old != Lifetime::Lasting,
             Self::Later => length(new) > length(old),
             Self::Sooner => length(new) < length(old),
+            Self::ExpiringSooner => old != Lifetime::Lasting && length(new) < length(old),
         }
     }
 }
@@ -378,7 +404,7 @@ impl Script {
     pub fn run<E>(
         &self,
         now: Deadline,
-        mut held: impl FnMut(&[u8]) -> Result<Option<Held>, E>,
+        mut holding: impl FnMut(&[u8]) -> Result<Option<Held>, E>,
     ) -> Result<Result<(WriteBatch, Vec<Answer>), Failure>, E> {
         // The values the script wrote so far, which later operations see.
         let mut written: Vec<(Vec<u8>, Option<Held>)> = Vec::new();
@@ -386,8 +412,8 @@ impl Script {
         for op in &self.ops {
             let key = op.key();
             let old = match written.iter().rev().find(|(at, _)| at == key) {
-                Some((_, held)) => held.clone(),
-                None => held(key)?,
+                Some((_, written)) => written.clone(),
+                None => holding(key)?,
             };
             let (answer, new) = match step(op, old.as_ref(), now) {
                 Ok(stepped) => stepped,
@@ -402,7 +428,7 @@ impl Script {
         }
         let batch = written
             .into_iter()
-            .fold(WriteBatch::new(), |batch, (key, held)| match held {
+            .fold(WriteBatch::new(), |batch, (key, left)| match left {
                 Some((value, lifetime)) => batch.put_for(key, value, lifetime),
                 None => batch.delete(key),
             });
@@ -413,7 +439,8 @@ impl Script {
     /// `when u8 | lives | value` (when: always 1, absent 2, present 3;
     /// lives: as before 0, or 1 and an end); take 3; add 4 with
     /// `by i64`; append 5 with `value`; expire 6 with `renew u8 | end`
-    /// (always 1, lasting 2, expiring 3, later 4, sooner 5); lifetime 7;
+    /// (always 1, lasting 2, expiring 3, later 4, sooner 5, expiring and
+    /// sooner 6); lifetime 7;
     /// reap 8. Keys and values are length prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -434,13 +461,7 @@ impl Script {
                         When::Absent => WHEN_ABSENT,
                         When::Present => WHEN_PRESENT,
                     });
-                    match lives {
-                        Lives::AsBefore => out.push(LIVES_AS_BEFORE),
-                        Lives::Ending(ends) => {
-                            out.push(LIVES_ENDING);
-                            ends.encode(out);
-                        }
-                    }
+                    lives.encode(out);
                     put_bytes(out, value).map_err(Error::too_large)?;
                 }
                 Op::Take { key } => put_key(out, OP_TAKE, key)?,
@@ -460,6 +481,7 @@ impl Script {
                         Renew::Expiring => RENEW_EXPIRING,
                         Renew::Later => RENEW_LATER,
                         Renew::Sooner => RENEW_SOONER,
+                        Renew::ExpiringSooner => RENEW_EXPIRING_SOONER,
                     });
                     ends.encode(out);
                 }
@@ -485,11 +507,7 @@ impl Script {
                         WHEN_PRESENT => When::Present,
                         other => return Err(DecodeError::Tag(other)),
                     };
-                    let lives = match reader.read::<u8>()? {
-                        LIVES_AS_BEFORE => Lives::AsBefore,
-                        LIVES_ENDING => Lives::Ending(Ends::decode(reader)?),
-                        other => return Err(DecodeError::Tag(other)),
-                    };
+                    let lives = Lives::decode(reader)?;
                     Op::Put {
                         key,
                         value: reader.bytes()?.to_vec(),
@@ -513,6 +531,7 @@ impl Script {
                         RENEW_EXPIRING => Renew::Expiring,
                         RENEW_LATER => Renew::Later,
                         RENEW_SOONER => Renew::Sooner,
+                        RENEW_EXPIRING_SOONER => Renew::ExpiringSooner,
                         other => return Err(DecodeError::Tag(other)),
                     };
                     Op::Expire {
@@ -581,11 +600,11 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
             (Answer::Value(old.cloned()), new)
         }
         Op::Add { by, .. } => {
-            let held = match old {
+            let was = match old {
                 Some(bytes) => integer(bytes).ok_or_else(|| Failure::NotInteger(key.to_vec()))?,
                 None => 0,
             };
-            let sum = held
+            let sum = was
                 .checked_add(*by)
                 .ok_or_else(|| Failure::Overflow(key.to_vec()))?;
             (
@@ -602,7 +621,7 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
         Op::Expire { ends, when, .. } => {
             let lifetime = ends.from(now);
             match alive {
-                Some((value, old)) if when.admits(*old, lifetime) => {
+                Some((value, had)) if when.admits(*had, lifetime) => {
                     (Answer::Integer(1), Left::set(value.clone(), lifetime, now))
                 }
                 Some(_) | None => (Answer::Integer(0), Left::Untouched),

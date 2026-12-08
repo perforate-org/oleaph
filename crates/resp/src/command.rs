@@ -1,7 +1,7 @@
 //! Commands: what each request asks, typed. [`crate::grammar`] reads
 //! them from a request's words.
 
-pub use oleaph_storage::When;
+pub use oleaph_storage::{Ends, Lives, Renew, When};
 
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
@@ -14,6 +14,21 @@ pub enum Answer {
     Done,
     /// The value the key held before: `GET`.
     Old,
+}
+
+/// What a command that reads a key's lifetime tells of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Told {
+    /// The time it has left, in seconds rounded: `TTL`.
+    SecondsLeft,
+    /// The time it has left, in milliseconds: `PTTL`.
+    MillisLeft,
+    /// When it ends, in seconds since the Unix epoch: `EXPIRETIME`.
+    SecondsAt,
+    /// When it ends, in milliseconds since the Unix epoch:
+    /// `PEXPIRETIME`.
+    MillisAt,
 }
 
 /// What `COMMAND` asks about the commands.
@@ -75,7 +90,8 @@ pub enum Command {
     Control(Control),
     /// `GET key`.
     Get(Vec<u8>),
-    /// `SET key value [NX | XX] [GET]`, and `SETNX`, `GETSET`.
+    /// `SET key value [NX | XX] [GET] [EX s | PX ms | EXAT s | PXAT ms |
+    /// KEEPTTL]`, and `GETSET`, `SETEX`, `PSETEX`.
     Set {
         /// The key.
         key: Vec<u8>,
@@ -86,6 +102,9 @@ pub enum Command {
         when: When,
         /// What to answer.
         answer: Answer,
+        /// How long the value lives: lasting unless an expiry says
+        /// otherwise, `KEEPTTL` as the value before.
+        lives: Lives,
     },
     /// `SETNX key value`: `SET NX`, answering 1 or 0.
     SetNx(Vec<u8>, Vec<u8>),
@@ -118,4 +137,20 @@ pub enum Command {
     },
     /// `KEYS pattern`.
     Keys(Pattern),
+    /// `EXPIRE`, `PEXPIRE`, `EXPIREAT` and `PEXPIREAT`, with `NX`, `XX`,
+    /// `GT` or `LT`; and `PERSIST`, which ends never, for a key that
+    /// expires.
+    Expire {
+        /// The key.
+        key: Vec<u8>,
+        /// When its value's new lifetime ends.
+        ends: Ends,
+        /// When to give it.
+        when: Renew,
+    },
+    /// `TTL`, `PTTL`, `EXPIRETIME` and `PEXPIRETIME`.
+    Lifetime(Vec<u8>, Told),
+    /// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`: the value,
+    /// and a new lifetime if one is given.
+    GetEx(Vec<u8>, Option<Ends>),
 }

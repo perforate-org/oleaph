@@ -435,7 +435,7 @@ impl<M: Keys> KvStateOn<M> {
         }
         if entering {
             self.keys.sweep(version, |key, history| {
-                keeps(key, history, horizon, &mut |key| noted(Noted::Key(key)))
+                keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)))
             })?;
         }
         Ok(Outcome::Committed(version))

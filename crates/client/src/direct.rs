@@ -24,7 +24,7 @@ use oleaph_storage::{
     Version, WriteBatch,
 };
 
-use crate::across::{Coordinator, Transacted};
+use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{Call, Reply};
 use crate::resolve::resolve_expired;
 use crate::shards::{Error, Shards};
@@ -436,19 +436,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let mut txn = Coordinator::new(self.shards).begin(namespace);
-            for op in batch.ops() {
-                match op {
-                    KvOp::Put {
-                        key,
-                        value,
-                        lifetime,
-                    } => {
-                        txn.put_in_for(namespace, key, value.clone(), *lifetime)
-                            .await?;
-                    }
-                    KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
-                }
-            }
+            stage(&mut txn, namespace, batch).await?;
             match txn.commit().await {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
@@ -461,6 +449,28 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             self.shards.pause(pause).await;
         }
     }
+}
+
+/// Writes the operations of `batch` in `txn`.
+async fn stage<S: Shards>(
+    txn: &mut Across<'_, S>,
+    namespace: NamespaceId,
+    batch: &WriteBatch,
+) -> Result<(), Error> {
+    for op in batch.ops() {
+        match op {
+            KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } => {
+                txn.put_in_for(namespace, key, value.clone(), *lifetime)
+                    .await?;
+            }
+            KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
+        }
+    }
+    Ok(())
 }
 
 /// The version a write batch or transaction applied at.

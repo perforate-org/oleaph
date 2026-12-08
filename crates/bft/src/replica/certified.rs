@@ -393,7 +393,7 @@ impl StateTree {
             .last()
             .map_or(Version::ZERO, |(version, _)| version);
         let (first, last) = (moment_label(from), moment_label(at));
-        let content = |label: &[u8]| {
+        let marked = |label: &[u8]| {
             let version = Version::new(u64::from_be_bytes(label.get(1..)?.try_into().ok()?));
             Some(moment_content(kv.moment_of(version)?))
         };
@@ -401,7 +401,7 @@ impl StateTree {
             Bound::Included(first.as_slice()),
             Bound::Included(last.as_slice()),
         );
-        proof.clock = Some((from, self.show(range, content)));
+        proof.clock = Some((from, self.show(range, marked)));
         proof
     }
 
@@ -631,11 +631,12 @@ impl Proof {
             let versions =
                 Versions::decode(&mut reader, summary.version).map_err(|_| Unproved::Content)?;
             reader.finish().map_err(|_| Unproved::Content)?;
-            if let Some(stored) = versions.at(at) {
-                let stored = Stored::read(stored).ok_or(Unproved::Content)?;
-                if let Some(value) = stored.at(now) {
-                    entries.push((key, value.to_vec()));
-                }
+            let stored = versions
+                .at(at)
+                .map(|bytes| Stored::read(bytes).ok_or(Unproved::Content))
+                .transpose()?;
+            if let Some(value) = stored.and_then(|stored| stored.at(now)) {
+                entries.push((key, value.to_vec()));
             }
         }
         Ok(Keys::Read(entries))

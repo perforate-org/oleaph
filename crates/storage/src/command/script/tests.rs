@@ -290,6 +290,7 @@ fn renew() -> impl Strategy<Value = Renew> {
         Just(Renew::Expiring),
         Just(Renew::Later),
         Just(Renew::Sooner),
+        Just(Renew::ExpiringSooner),
     ]
 }
 
@@ -313,7 +314,11 @@ fn op() -> impl Strategy<Value = Op> {
         key().prop_map(|key| Op::Take { key }),
         (key(), any::<i64>()).prop_map(|(key, by)| Op::Add { key, by }),
         (key(), key()).prop_map(|(key, value)| Op::Append { key, value }),
-        (key(), ends(), renew()).prop_map(|(key, ends, when)| Op::Expire { key, ends, when }),
+        (key(), ends(), renew()).prop_map(|(key, ends, renew)| Op::Expire {
+            key,
+            ends,
+            when: renew
+        }),
         key().prop_map(|key| Op::Lifetime { key }),
         key().prop_map(|key| Op::Reap { key }),
     ]
@@ -457,6 +462,9 @@ fn expiring_renews_by_the_old_lifetime() {
         ("b", until(10), Renew::Sooner, false),
         ("b", until(30), Renew::Sooner, false),
         ("a", until(30), Renew::Sooner, true),
+        ("a", until(30), Renew::ExpiringSooner, false),
+        ("b", until(9), Renew::ExpiringSooner, true),
+        ("b", until(10), Renew::ExpiringSooner, false),
         ("b", Lifetime::Lasting, Renew::Expiring, true),
         ("c", until(30), Renew::Always, false),
         ("z", until(30), Renew::Always, false),
@@ -480,16 +488,16 @@ fn expiring_renews_by_the_old_lifetime() {
         ends: Ends::After(7),
         when: Renew::Always,
     });
-    let (batch, _answers) = run_at(&after, &living(), 5).unwrap();
+    let (later, _answers) = run_at(&after, &living(), 5).unwrap();
     assert_eq!(
-        ops(batch),
+        ops(later),
         [put_for("b", "1", until(12))],
         "after the moment"
     );
     let past = Script::new().then(expire("b", until(5), Renew::Always));
-    let (batch, answers) = run_at(&past, &living(), 5).unwrap();
-    assert_eq!(answers, [Answer::Integer(1)]);
-    assert_eq!(ops(batch), [KvOp::Delete { key: b"b".to_vec() }], "gone");
+    let (gone, removed) = run_at(&past, &living(), 5).unwrap();
+    assert_eq!(removed, [Answer::Integer(1)]);
+    assert_eq!(ops(gone), [KvOp::Delete { key: b"b".to_vec() }], "gone");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Values with deadlines: what reads and commands see as the clock the
 //! commands carry moves on.
 
+use std::borrow::Cow;
 use std::ops::Bound::Unbounded;
 
 use super::{KvState, Noted, Sure, reading, roundtrip, transaction};
@@ -34,10 +35,7 @@ fn living() -> KvState {
 }
 
 fn get(state: &KvState, key: &str) -> Option<Vec<u8>> {
-    state
-        .get(key.as_bytes())
-        .sure()
-        .map(|value| value.into_owned())
+    state.get(key.as_bytes()).sure().map(Cow::into_owned)
 }
 
 #[test]
@@ -69,8 +67,7 @@ fn reads_hide_values_from_their_deadline_on() {
         Command::Kv(WriteBatch::new().put("c", "3")),
     );
     assert_eq!(get(&state, "b"), None, "after");
-    let entries: Vec<_> = state.iter().map(Sure::sure).collect();
-    assert_eq!(entries.len(), 2, "a and c");
+    assert_eq!(state.iter().map(Sure::sure).count(), 2, "a and c");
     assert_eq!(state.len().sure(), 2);
     let old = state.view(Version::new(1)).unwrap();
     assert_eq!(old.moment(), Deadline::new(10), "the moment it was made at");
@@ -138,12 +135,12 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
             (Version::new(3), Deadline::new(15))
         ]
     );
-    let stale = transaction(
+    let behind = transaction(
         1,
         reading(&[b"c"], Vec::new()),
         WriteBatch::new().put("x", "1"),
     );
-    let unmoved = at(&mut state, 4, 15, stale);
+    let unmoved = at(&mut state, 4, 15, behind);
     assert!(matches!(unmoved, Outcome::Aborted(Abort::Conflict { .. })));
     assert_eq!(state.version(), Version::new(3), "nothing to make");
     assert_eq!(roundtrip(&state), Some(state), "the clock encodes");

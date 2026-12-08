@@ -4,10 +4,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use oleaph_storage::{Answer as Said, Script, WriteBatch};
+use oleaph_storage::{Answer as Said, Deadline, Lifetime, Op, Script, WriteBatch};
 use parking_lot::Mutex;
 
-use crate::command::{Answer, Catalog, Command, Control, When};
+use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
 use crate::keyspace::Keyspace;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -114,7 +114,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 value,
                 when,
                 answer,
-            } => self.set(&key, value, when, answer).await,
+                lives,
+            } => self.set(key, value, (when, lives), answer).await,
             Command::SetNx(key, value) => self.set_nx(&key, value).await,
             Command::GetDel(key) => self.get_del(&key).await,
             Command::Del(keys) => self.del(&keys).await,
@@ -131,6 +132,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Command::Keys(pattern) => self.keys(&pattern).await,
+            Command::Expire { key, ends, when } => self.expire(key, ends, when).await,
+            Command::Lifetime(key, told) => self.lifetime(key, told).await,
+            Command::GetEx(key, ends) => self.get_ex(key, ends).await,
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -194,18 +198,25 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 
     async fn set(
         &self,
-        key: &[u8],
+        key: Vec<u8>,
         value: Vec<u8>,
-        when: When,
+        (when, lives): (When, Lives),
         answer: Answer,
     ) -> Result<Reply, Refusal> {
-        if (when, answer) == (When::Always, Answer::Done) {
+        let lasting = Lives::Ending(Ends::Never);
+        if (when, answer, lives) == (When::Always, Answer::Done, lasting) {
             self.keyspace
                 .write(WriteBatch::new().put(key, value))
                 .await?;
             return Ok(Reply::OK);
         }
-        let old = self.old(Script::new().put(key, value, when)).await?;
+        let put = Op::Put {
+            key,
+            value,
+            when,
+            lives,
+        };
+        let old = self.old(Script::new().then(put)).await?;
         let reply = match answer {
             Answer::Old => Reply::value(old),
             Answer::Done if when.admits(old.as_deref()) => Reply::OK,
@@ -286,6 +297,44 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         ))
     }
 
+    async fn expire(&self, key: Vec<u8>, ends: Ends, when: Renew) -> Result<Reply, Refusal> {
+        let expire = Op::Expire { key, ends, when };
+        Ok(Reply::Integer(
+            self.integer(Script::new().then(expire)).await?,
+        ))
+    }
+
+    async fn lifetime(&self, key: Vec<u8>, told: Told) -> Result<Reply, Refusal> {
+        match self
+            .keyspace
+            .run(Script::new().then(Op::Lifetime { key }))
+            .await?
+            .pop()
+        {
+            Some(Said::Lifetime { lifetime, now }) => {
+                Ok(Reply::Integer(telling(lifetime, now, told)))
+            }
+            other => Err(unexpected(other.as_ref())),
+        }
+    }
+
+    /// The value of `key`, giving it the lifetime that `ends` if one is
+    /// given.
+    async fn get_ex(&self, key: Vec<u8>, ends: Option<Ends>) -> Result<Reply, Refusal> {
+        let Some(ends) = ends else {
+            return self.get(&key).await;
+        };
+        let script = Script::new().get(key.as_slice()).then(Op::Expire {
+            key,
+            ends,
+            when: Renew::Always,
+        });
+        match self.keyspace.run(script).await?.first() {
+            Some(Said::Value(value)) => Ok(Reply::value(value.clone())),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// The value the one operation of `script` answered.
     async fn old(&self, script: Script) -> Result<Option<Vec<u8>>, Refusal> {
         match self.keyspace.run(script).await?.pop() {
@@ -357,6 +406,26 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
         Err(Refusal::TooManyKeys(MOST_PAGES))
     }
+}
+
+/// What a command that reads a lifetime answers of `lifetime`, read at
+/// `now`, as `told` asks: -2 when the key holds nothing, -1 when it lasts.
+/// The time left in seconds rounds, as Redis rounds it.
+fn telling(lifetime: Option<Lifetime>, now: Deadline, told: Told) -> i64 {
+    let Some(lifetime) = lifetime else {
+        return -2;
+    };
+    let Some(deadline) = lifetime.deadline().map(Deadline::millis) else {
+        return -1;
+    };
+    let left = deadline.saturating_sub(now.millis());
+    let told = match told {
+        Told::SecondsLeft => left.saturating_add(500).div_euclid(1000),
+        Told::MillisLeft => left,
+        Told::SecondsAt => deadline.div_euclid(1000),
+        Told::MillisAt => deadline,
+    };
+    i64::try_from(told).unwrap_or(i64::MAX)
 }
 
 /// That a script answered `answer`, which its operation does not.
