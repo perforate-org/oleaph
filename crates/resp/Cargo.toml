@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-resp"
+description = "OleaphDB's Redis-compatible entry point: the RESP2 and RESP3 protocols, Redis commands on a namespace's keys, and a server that speaks them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-client.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+futures-util.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "time"] }
+
+[lints]
+workspace = true

@@ -65,6 +65,14 @@ pub enum Error {
     /// it, or a lock is in the way.
     #[error("refused: {0}")]
     Refused(Abort),
+    /// A write may or may not have applied: no leader answered once it
+    /// was sent, or a new leader dropped it from the log.
+    #[error("the write may or may not have applied")]
+    Uncertain,
+    /// Other writes to what the command read came first, every time it
+    /// tried.
+    #[error("other writes came first")]
+    Contended,
     /// The shard failed, or answered what the call does not expect.
     #[error("failed: {0}")]
     Failed(String),

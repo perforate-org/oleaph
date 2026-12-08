@@ -1,0 +1,282 @@
+//! What `Direct` sends for each command, against shards that answer from
+//! a script, and how it gives up.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use futures_util::FutureExt as _;
+use oleaph_codec::{Reader, put_bytes};
+use oleaph_meta::Assurance;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{Abort, Command, Deadline, Outcome, Parcel, TxnId, Version, WriteBatch};
+use parking_lot::Mutex;
+
+use super::{Direct, Next, TRIES};
+use crate::remote::{Call, Reply};
+use crate::shards::{Error, Shards};
+
+/// One shard of the default namespace, whose leader answers each call
+/// with the next reply of a script, and nothing once it runs out.
+#[derive(Default)]
+struct Scripted {
+    assurance: Option<Assurance>,
+    replies: Mutex<VecDeque<Reply>>,
+    calls: Mutex<Vec<Call>>,
+    pauses: Mutex<Vec<Duration>>,
+}
+
+impl Scripted {
+    fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+        Self {
+            replies: Mutex::new(replies.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+}
+
+impl Shards for Scripted {
+    fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+        Some(ShardId::FIRST)
+    }
+
+    fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+        Some(self.assurance.unwrap_or(Assurance::Cft))
+    }
+
+    async fn refresh(&self) -> Vec<Shard> {
+        Vec::new()
+    }
+
+    async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        self.calls.lock().push(call);
+        self.replies.lock().pop_front()
+    }
+
+    fn now(&self) -> Deadline {
+        Deadline::new(100)
+    }
+
+    async fn pause(&self, length: Duration) {
+        self.pauses.lock().push(length);
+    }
+
+    fn next_txn(&self) -> TxnId {
+        TxnId::new(1)
+    }
+}
+
+fn shard() -> Shard {
+    Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)
+}
+
+fn begun() -> Reply {
+    Reply::Begun {
+        shard: shard(),
+        at: Version::new(4),
+    }
+}
+
+fn conflict() -> Reply {
+    Reply::Applied(Outcome::Aborted(Abort::Conflict {
+        key: b"k".to_vec(),
+        version: Version::new(5),
+    }))
+}
+
+fn misrouted() -> Reply {
+    Reply::Misrouted(shard())
+}
+
+#[test]
+fn a_batch_on_one_shard_is_one_command() {
+    let shards = Scripted::new([Reply::Applied(Outcome::Committed(Version::new(5)))]);
+    let batch = WriteBatch::new().put("a", "1").delete("b");
+    let written = Direct::new(&shards)
+        .write(NamespaceId::DEFAULT, batch.clone())
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(written, Ok(Version::new(5)), "applied");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Propose(Command::Kv(batch))],
+        "one call"
+    );
+}
+
+#[test]
+fn an_empty_batch_is_refused() {
+    let shards = Scripted::default();
+    let written = Direct::new(&shards)
+        .write(NamespaceId::DEFAULT, WriteBatch::new())
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(written, Err(Error::Failed(_))), "{written:?}");
+    assert!(shards.calls.lock().is_empty(), "nothing sent");
+}
+
+#[test]
+fn a_change_gives_up_after_its_tries_with_doubling_pauses() {
+    let script = (0..TRIES).flat_map(|_| [begun(), Reply::Value(None), conflict()]);
+    let shards = Scripted::new(script);
+    let changed = Direct::new(&shards)
+        .change(NamespaceId::DEFAULT, b"k", |_| {
+            (Next::Put(b"v".to_vec()), ())
+        })
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(changed, Err(Error::Contended), "contended");
+    let expected: Vec<Duration> = (0..TRIES.saturating_sub(1))
+        .map(|tried| Duration::from_millis(1 << tried))
+        .collect();
+    assert_eq!(*shards.pauses.lock(), expected, "a pause between tries");
+    assert!(shards.replies.lock().is_empty(), "every try made");
+}
+
+#[test]
+fn a_change_tries_again_on_the_new_value() {
+    let committed = Reply::Applied(Outcome::Committed(Version::new(6)));
+    let script = [begun(), Reply::Value(None), conflict()]
+        .into_iter()
+        .chain([begun(), Reply::Value(Some(b"1".to_vec())), committed]);
+    let shards = Scripted::new(script);
+    let mut seen = Vec::new();
+    let changed = Direct::new(&shards)
+        .change(NamespaceId::DEFAULT, b"k", |held| {
+            seen.push(held.map(<[u8]>::to_vec));
+            (Next::Delete, held.is_some())
+        })
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(changed, Ok(true), "the second try's answer");
+    assert_eq!(seen, [None, Some(b"1".to_vec())], "each value read");
+}
+
+#[test]
+fn a_read_gives_up_after_its_tries_when_the_shard_keeps_splitting() {
+    let shards = Scripted::new((0..TRIES).map(|_| misrouted()));
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"k")
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
+    assert_eq!(shards.calls.lock().len(), TRIES, "every try");
+}
+
+#[test]
+fn a_read_that_fails_otherwise_is_not_tried_again() {
+    let shards = Scripted::default();
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"k")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Err(Error::Unanswered), "unanswered");
+    assert_eq!(shards.calls.lock().len(), 1, "once");
+}
+
+#[test]
+fn a_page_moves_on_from_a_split() {
+    let shards = Scripted::new([begun(), misrouted(), begun(), Reply::Parcel(None)]);
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"")
+        .now_or_never()
+        .expect("ready")
+        .expect("a page");
+    assert_eq!(
+        page.into_parts(),
+        (Vec::new(), None),
+        "nothing past the end"
+    );
+    assert_eq!(shards.pauses.lock().len(), 1, "one pause");
+}
+
+/// A parcel of `entries`, in key order.
+fn parcel(entries: &[(&str, &str)]) -> Parcel {
+    let mut bytes = u64::try_from(entries.len())
+        .unwrap_or(0)
+        .to_le_bytes()
+        .to_vec();
+    for (key, value) in entries {
+        put_bytes(&mut bytes, key.as_bytes()).expect("short");
+        put_bytes(&mut bytes, value.as_bytes()).expect("short");
+    }
+    Parcel::decode(&mut Reader::new(&bytes)).expect("a parcel")
+}
+
+#[test]
+fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
+    let shards = Scripted::new([
+        begun(),
+        Reply::Parcel(Some(parcel(&[("a", "1"), ("b", "2")]))),
+    ]);
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready")
+        .expect("a page");
+    let entries = vec![
+        (b"a".to_vec(), b"1".to_vec()),
+        (b"b".to_vec(), b"2".to_vec()),
+    ];
+    assert_eq!(
+        page.into_parts(),
+        (entries, Some(b"b\0".to_vec())),
+        "after b"
+    );
+}
+
+#[test]
+fn keys_on_one_shard_are_read_at_one_version() {
+    let shards = Scripted::new([
+        begun(),
+        Reply::Value(Some(b"1".to_vec())),
+        Reply::Value(None),
+    ]);
+    let read = Direct::new(&shards)
+        .get_all(NamespaceId::DEFAULT, &[b"a".to_vec(), b"b".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
+    let at = Version::new(4);
+    let get = |key: &[u8]| Call::Get {
+        at,
+        key: key.to_vec(),
+    };
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Begin, get(b"a"), get(b"b")],
+        "one begin"
+    );
+}
+
+#[test]
+fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Value(Some(b"1".to_vec()))])
+    };
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
+    let get = Call::Get {
+        at: Version::new(4),
+        key: b"a".to_vec(),
+    };
+    assert_eq!(*shards.calls.lock(), [Call::Begin, get], "begin, then get");
+}
+
+#[test]
+fn a_cft_read_is_one_call() {
+    let shards = Scripted::new([Reply::Value(Some(b"1".to_vec()))]);
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(b"a".to_vec())],
+        "latest"
+    );
+}

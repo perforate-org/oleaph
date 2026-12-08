@@ -1,0 +1,440 @@
+//! Commands that each touch one shard, without two phases: a read at the
+//! newest version a shard's leader applied, a write batch, and a change
+//! of one key that commits only if the key did not change since it was
+//! read. Each write is one command in the shard's log, so it costs one
+//! round of replication where a transaction across shards costs two.
+//!
+//! A write batch whose keys lie on several shards is committed as one
+//! transaction across them, so it is still all or nothing.
+//!
+//! A read is not confirmed: it sees what the leader it asked had applied,
+//! which a leader cut off from the others may not know is old. A change
+//! reads the same way, but commits only if what it read is still the
+//! newest, so it never acts on an old value.
+
+use std::collections::BTreeMap;
+use std::iter::{Successors, Take, successors};
+use std::time::Duration;
+
+use oleaph_meta::Assurance;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::{
+    Abort, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Parcel, Span, Version,
+    WriteBatch,
+};
+
+use crate::across::{Coordinator, Transacted};
+use crate::remote::{Call, Reply};
+use crate::resolve::resolve_expired;
+use crate::shards::{Error, Shards};
+
+/// How many times a command is tried before it gives up: a shard that
+/// split, a lock in the way, or, for a change, a write that came first.
+const TRIES: usize = 16;
+
+/// How long a command waits before it tries again, at first; each try
+/// doubles it.
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// What a change does to its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Next {
+    /// Leaves it as it is, and writes nothing.
+    Keep,
+    /// Gives it this value.
+    Put(Vec<u8>),
+    /// Removes it.
+    Delete,
+}
+
+/// The keys of one stretch of a namespace, as [`Direct::page`] reads
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    entries: Vec<KeyValue>,
+    next: Option<Vec<u8>>,
+}
+
+impl Page {
+    /// The page `parcel` holds of `shard`: a page with nothing when
+    /// nothing is left on the shard, after which the next shard starts.
+    fn of(shard: &Shard, parcel: Option<Parcel>) -> Self {
+        let Some(parcel) = parcel else {
+            let next = match shard.span().end() {
+                End::Before(end) => Some(end.clone()),
+                End::Unbounded | _ => None,
+            };
+            return Self::new(Vec::new(), next);
+        };
+        let entries: Vec<KeyValue> = parcel
+            .entries()
+            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect();
+        // The smallest key after the parcel's last.
+        let next = [parcel.last(), &[0]].concat();
+        Self::new(entries, Some(next))
+    }
+
+    /// A page of `entries`, in key order, after which the next starts at
+    /// `next`, or none does.
+    #[must_use]
+    pub const fn new(entries: Vec<KeyValue>, next: Option<Vec<u8>>) -> Self {
+        Self { entries, next }
+    }
+
+    /// Its entries, in key order, and where the next page starts, or
+    /// `None` past the last key.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<KeyValue>, Option<Vec<u8>>) {
+        (self.entries, self.next)
+    }
+}
+
+/// The client as the issuer of commands that each touch one shard.
+#[derive(Debug)]
+pub struct Direct<'shards, S> {
+    shards: &'shards S,
+}
+
+impl<S> Clone for Direct<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for Direct<'_, S> {}
+
+impl<'shards, S: Shards> Direct<'shards, S> {
+    /// Commands on `shards`.
+    #[must_use]
+    pub const fn new(shards: &'shards S) -> Self {
+        Self { shards }
+    }
+
+    /// The value of `key` of `namespace`, as of the newest version its
+    /// shard's leader applied: in one round on a crash fault tolerant
+    /// shard. A Byzantine fault tolerant shard's members agree on a
+    /// version first.
+    ///
+    /// # Errors
+    ///
+    /// When no leader answered, or the shard kept refusing.
+    pub async fn get(self, namespace: NamespaceId, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        match self.shards.assurance(namespace) {
+            Some(Assurance::Cft) => {}
+            Some(Assurance::Bft | _) => return Ok(self.read(namespace, key).await?.1),
+            None => return Err(Error::Unmapped(namespace)),
+        }
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, key)?;
+            let reply = self.call(shard, Call::Latest(key.to_vec())).await?;
+            let error = if let Reply::Value(value) = reply {
+                return Ok(value);
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// The values of `keys` of `namespace`, in their order. The keys that
+    /// one shard holds are read at one version of it; keys on different
+    /// shards at whatever version each had applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn get_all(
+        self,
+        namespace: NamespaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            let shard = self.locate(namespace, key)?;
+            let value = if let Some((held, at)) = versions.get(&shard) {
+                self.value(held, *at, key).await?
+            } else {
+                let (held, at) = self.begin(shard).await?;
+                let value = self.value(&held, at, key).await?;
+                let _earlier = versions.insert(held.id(), (held, at));
+                value
+            };
+            values.push(value);
+        }
+        Ok(values)
+    }
+
+    /// The entries of `namespace` from `start` on: about a megabyte of
+    /// them, all from one shard, read at the newest version its leader
+    /// applied, and where the next page starts.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn page(self, namespace: NamespaceId, start: &[u8]) -> Result<Page, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, start)?;
+            let (held, at) = self.begin(shard).await?;
+            let Some(span) = Span::new(start, held.span().end().clone()) else {
+                return Err(Error::Misrouted(Box::new(held)));
+            };
+            let reply = self.call(held.id(), Call::Parcel { at, span }).await?;
+            let error = if let Reply::Parcel(parcel) = reply {
+                return Ok(Page::of(&held, parcel));
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Applies `batch` to `namespace`: as one command when one shard
+    /// holds all its keys, otherwise as one transaction across the shards
+    /// that do. The version it applied at on the shard that decided.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Uncertain`] when it may or may not have applied, and as
+    /// [`Direct::get`].
+    pub async fn write(self, namespace: NamespaceId, batch: WriteBatch) -> Result<Version, Error> {
+        let mut pauses = pauses();
+        loop {
+            let Some(shard) = self.one_shard(namespace, &batch)? else {
+                return self.across(namespace, &batch).await;
+            };
+            let error = match self.propose(shard, Command::Kv(batch.clone())).await {
+                Ok(Ok(version)) => return Ok(version),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Changes `key` of `namespace` as `change` says given its value: the
+    /// change commits only if no write to the key came between the read
+    /// and it, and is tried again on the new value when one did. What
+    /// `change` answered on the try that stood.
+    ///
+    /// `change` may run several times, so it should depend on its input
+    /// alone.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Contended`] when other writes to the key came first every
+    /// time, and as [`Direct::write`].
+    pub async fn change<T>(
+        self,
+        namespace: NamespaceId,
+        key: &[u8],
+        mut change: impl FnMut(Option<&[u8]>) -> (Next, T),
+    ) -> Result<T, Error> {
+        let mut pauses = pauses();
+        loop {
+            let ((held, at), now) = self.read(namespace, key).await?;
+            let (next, answer) = change(now.as_deref());
+            let mut draft = Draft::new(at);
+            draft.note_read(key);
+            match next {
+                Next::Keep => return Ok(answer),
+                Next::Put(value) => draft.put(key, value),
+                Next::Delete => draft.delete(key),
+            }
+            let Finished::Writes(transaction) = draft.finish() else {
+                return Ok(answer);
+            };
+            let error = match self.propose(held.id(), Command::Txn(transaction)).await {
+                Ok(Ok(_)) => return Ok(answer),
+                Ok(Err(abort)) => self.refused(held.id(), abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// The shard `key` of `namespace` is on, its newest version, and the
+    /// key's value there.
+    async fn read(
+        self,
+        namespace: NamespaceId,
+        key: &[u8],
+    ) -> Result<((Shard, Version), Option<Vec<u8>>), Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, key)?;
+            let (held, at) = self.begin(shard).await?;
+            let error = match self.value(&held, at, key).await {
+                Ok(value) => return Ok(((held, at), value)),
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Whether a write to `shard` that it refused for `abort` could pass
+    /// if tried again, and what the refusal means then: a write came
+    /// first, or a lock is in the way, which is resolved if its deadline
+    /// passed. The error to give back if no try is left, or now if none
+    /// could pass.
+    async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
+        match abort {
+            Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
+            Abort::Locked { .. } => {
+                let (held, _) = self.begin(shard).await?;
+                let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
+                Ok(Error::Refused(abort))
+            }
+            Abort::RolledBack(_)
+            | Abort::Fenced(_)
+            | Abort::Held { .. }
+            | Abort::Unlisted(_)
+            | _ => Err(Error::Refused(abort)),
+        }
+    }
+
+    /// The shard as its leader holds it, and the newest version it
+    /// applied.
+    async fn begin(self, shard: ShardId) -> Result<(Shard, Version), Error> {
+        let reply = self.call(shard, Call::Begin).await?;
+        let Reply::Begun { shard: held, at } = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok((held, at))
+    }
+
+    /// The value of `key` at version `at` of `shard`.
+    async fn value(self, shard: &Shard, at: Version, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        if !shard.span().contains(key) {
+            return Err(Error::Misrouted(Box::new(shard.clone())));
+        }
+        let call = Call::Get {
+            at,
+            key: key.to_vec(),
+        };
+        let reply = self.call(shard.id(), call).await?;
+        let Reply::Value(value) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(value)
+    }
+
+    /// What became of `command` on `shard`: the version it applied at,
+    /// or why it wrote nothing.
+    async fn propose(
+        self,
+        shard: ShardId,
+        command: Command,
+    ) -> Result<Result<Version, Abort>, Error> {
+        match self.shards.call(shard, Call::Propose(command)).await {
+            Some(Reply::Applied(Outcome::Committed(version))) => Ok(Ok(version)),
+            Some(Reply::Applied(Outcome::Aborted(abort))) => Ok(Err(abort)),
+            // A new leader dropped it from the log: it may have applied
+            // elsewhere, as may one that never answered.
+            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
+            Some(other) => Err(Error::of(other)),
+        }
+    }
+
+    /// `call` on `shard`'s leader.
+    async fn call(self, shard: ShardId, call: Call) -> Result<Reply, Error> {
+        self.shards.call(shard, call).await.ok_or(Error::Unanswered)
+    }
+
+    /// The shard that holds `key` of `namespace`.
+    fn locate(self, namespace: NamespaceId, key: &[u8]) -> Result<ShardId, Error> {
+        self.shards
+            .locate(namespace, key)
+            .ok_or(Error::Unmapped(namespace))
+    }
+
+    /// The one shard that holds every key of `batch`, or `None` when
+    /// they lie on several.
+    fn one_shard(
+        self,
+        namespace: NamespaceId,
+        batch: &WriteBatch,
+    ) -> Result<Option<ShardId>, Error> {
+        let mut shards = batch
+            .ops()
+            .iter()
+            .map(|op| self.locate(namespace, op.key()));
+        let Some(first) = shards.next().transpose()? else {
+            return Err(Error::Failed("an empty batch".to_owned()));
+        };
+        for shard in shards {
+            if shard? != first {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
+    }
+
+    /// Applies `batch` as one transaction across the shards that hold its
+    /// keys.
+    async fn across(self, namespace: NamespaceId, batch: &WriteBatch) -> Result<Version, Error> {
+        let mut pauses = pauses();
+        loop {
+            let mut txn = Coordinator::new(self.shards).begin(namespace);
+            for op in batch.ops() {
+                match op {
+                    KvOp::Put { key, value } => txn.put(key, value.clone()).await?,
+                    KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
+                }
+            }
+            match txn.commit().await {
+                Transacted::Committed(version) => return Ok(version),
+                Transacted::Rejected => return Err(Error::Unanswered),
+                Transacted::Aborted => {}
+                Transacted::Unknown => return Err(Error::Uncertain),
+            }
+            let Some(pause) = pauses.next() else {
+                return Err(Error::Contended);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+}
+
+/// The pauses between the tries of one command, each twice the last:
+/// one fewer than the tries. A command stops trying when they run out,
+/// so the bound lies in the iterator, not in a test a change could flip.
+type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
+
+/// The pauses of a new command.
+fn pauses() -> Pauses {
+    let doubled: fn(&Duration) -> Option<Duration> = |pause| pause.checked_mul(2);
+    successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
+}
+
+/// `error`, if trying again could pass it: the shard split, and the
+/// client learned the shards afresh as it heard so.
+const fn misrouted(error: Error) -> Result<Error, Error> {
+    if matches!(error, Error::Misrouted(_)) {
+        Ok(error)
+    } else {
+        Err(error)
+    }
+}
+
+#[cfg(test)]
+mod tests;

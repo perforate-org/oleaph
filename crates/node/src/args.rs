@@ -4,6 +4,7 @@
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
+//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -11,6 +12,12 @@
 //! `--namespace`, or else of `default`. Namespaces of different
 //! assurances mix only where the meta shard gives them leave (the
 //! console's `mix`).
+//!
+//! `oleaph redis` joins the cluster as a client does, and serves the keys
+//! of `--namespace`, or else of `default`, to Redis clients at
+//! `--listen`, `127.0.0.1:6379` unless given: see [`oleaph_resp`]. It
+//! writes to Byzantine fault tolerant shards as its own client, signing
+//! with its caller key, so it is run by whoever owns the writes.
 //!
 //! With `--registry`, a client also finds a namespace that no `--peer`
 //! maps by its name, in the global registry the charter names, believing
@@ -60,20 +67,21 @@ pub enum Invocation {
     Run(Settings),
     /// Run operations on a cluster as a client.
     Client(Session),
+    /// Serve a namespace of a cluster to Redis clients.
+    Redis(Gateway),
 }
 
-/// What a client does: who it is, where it first asks, the namespace it
-/// works in, and the operations of its transaction.
+/// How a client joins a cluster: who it is, where it first asks, and the
+/// namespace it works in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Session {
+pub struct Joining {
     dir: PathBuf,
     peers: Vec<(NodeId, Peer)>,
     registry: Option<PathBuf>,
     namespace: NamespaceName,
-    ops: Vec<(Op, Option<NamespaceName>)>,
 }
 
-impl Session {
+impl Joining {
     /// Where the client keeps its secret.
     #[must_use]
     pub const fn dir(&self) -> &PathBuf {
@@ -93,11 +101,79 @@ impl Session {
         self.registry.as_ref()
     }
 
-    /// The namespace whose keys the operations name, unless one names
-    /// its own.
+    /// The namespace it works in, unless told another.
     #[must_use]
     pub const fn namespace(&self) -> &NamespaceName {
         &self.namespace
+    }
+}
+
+/// The options of [`Joining`], read one at a time, as `client` and
+/// `redis` share them.
+#[derive(Debug, Default)]
+struct Joins {
+    dir: Option<PathBuf>,
+    peers: Vec<(NodeId, Peer)>,
+    registry: Option<PathBuf>,
+    namespace: Option<NamespaceName>,
+}
+
+/// Whether an argument was one of [`Joins`]'s options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Taken,
+    Other,
+}
+
+impl Joins {
+    /// Takes `arg`, with its value from `args`, if it is one of the
+    /// options.
+    fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<Taken, UsageError> {
+        let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
+        match arg {
+            "--dir" => self.dir = Some(PathBuf::from(value("--dir")?)),
+            "--peer" => self.peers.push(read("--peer", &value("--peer")?, peer)?),
+            "--namespace" => {
+                self.namespace = Some(namespace("--namespace", &value("--namespace")?)?);
+            }
+            "--registry" => self.registry = Some(PathBuf::from(value("--registry")?)),
+            _ => return Ok(Taken::Other),
+        }
+        Ok(Taken::Taken)
+    }
+
+    /// The joining the options describe: a directory, and a peer or a
+    /// registry.
+    fn joining(self) -> Result<Joining, UsageError> {
+        if self.peers.is_empty() && self.registry.is_none() {
+            return Err(UsageError::Missing("--peer"));
+        }
+        Ok(Joining {
+            dir: self.dir.ok_or(UsageError::Missing("--dir"))?,
+            peers: self.peers,
+            registry: self.registry,
+            namespace: self.namespace.unwrap_or_else(NamespaceName::default_name),
+        })
+    }
+}
+
+/// What a client does: how it joins its cluster, and the operations of
+/// its transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    joining: Joining,
+    ops: Vec<(Op, Option<NamespaceName>)>,
+}
+
+impl Session {
+    /// How the client joins its cluster.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
     }
 
     /// The operations, in order, each with the namespace whose key it
@@ -105,7 +181,34 @@ impl Session {
     pub fn ops(&self) -> impl Iterator<Item = (&NamespaceName, &Op)> {
         self.ops
             .iter()
-            .map(|(op, within)| (within.as_ref().unwrap_or(&self.namespace), op))
+            .map(|(op, within)| (within.as_ref().unwrap_or(&self.joining.namespace), op))
+    }
+}
+
+/// A gateway that serves one namespace of a cluster to Redis clients:
+/// how it joins the cluster, and where it listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gateway {
+    joining: Joining,
+    listen: SocketAddr,
+}
+
+impl Gateway {
+    /// Where Redis listens unless told otherwise: its own port, on this
+    /// host alone.
+    pub const DEFAULT_LISTEN: SocketAddr =
+        SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 6379);
+
+    /// How the gateway joins its cluster, and the namespace it serves.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// Where it takes Redis clients.
+    #[must_use]
+    pub const fn listen(&self) -> SocketAddr {
+        self.listen
     }
 }
 
@@ -211,7 +314,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...` or `client --dir <dir> --peer ... <op>...`"
+        "expected `key <dir> [--consensus | --caller | --caller-key]`, `run --id <n> --dir <dir> --listen <addr> ...`, `client --dir <dir> --peer ... <op>...` or `redis --dir <dir> --peer ... [--listen <addr>]`"
     )]
     Command,
     /// A client with nothing to do.
@@ -255,6 +358,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         }
         Some("run") => run(args).map(Invocation::Run),
         Some("client") => client(args).map(Invocation::Client),
+        Some("redis") => redis(args).map(Invocation::Redis),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -306,31 +410,14 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
 
 fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
     let mut args = args.peekable();
-    let mut dir = None;
-    let mut peers = Vec::new();
-    let mut registry = None;
-    let mut namespace = NamespaceName::default_name();
+    let mut joins = Joins::default();
     let mut ops = Vec::new();
-    let name = |option, text: &str| read(option, text, |name| name.parse().ok());
     while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? == Taken::Taken {
+            continue;
+        }
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
         let op = match arg.as_str() {
-            "--dir" => {
-                dir = Some(PathBuf::from(value("--dir")?));
-                continue;
-            }
-            "--peer" => {
-                peers.push(read("--peer", &value("--peer")?, peer)?);
-                continue;
-            }
-            "--namespace" => {
-                namespace = name("--namespace", &value("--namespace")?)?;
-                continue;
-            }
-            "--registry" => {
-                registry = Some(PathBuf::from(value("--registry")?));
-                continue;
-            }
             "get" => Op::Get(value("get")?.into_bytes()),
             "put" => {
                 let key = value("put")?.into_bytes();
@@ -340,24 +427,45 @@ fn client(args: impl Iterator<Item = String>) -> Result<Session, UsageError> {
             _ => return Err(UsageError::Option(arg)),
         };
         let within = match args.next_if(|next| next == "in") {
-            Some(_) => Some(name("in", &args.next().ok_or(UsageError::Missing("in"))?)?),
+            Some(_) => Some(namespace(
+                "in",
+                &args.next().ok_or(UsageError::Missing("in"))?,
+            )?),
             None => None,
         };
         ops.push((op, within));
     }
-    if peers.is_empty() && registry.is_none() {
-        return Err(UsageError::Missing("--peer"));
-    }
+    let joining = joins.joining()?;
     if ops.is_empty() {
         return Err(UsageError::Nothing);
     }
-    Ok(Session {
-        dir: dir.ok_or(UsageError::Missing("--dir"))?,
-        peers,
-        registry,
-        namespace,
-        ops,
+    Ok(Session { joining, ops })
+}
+
+fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> {
+    let mut joins = Joins::default();
+    let mut listen = Gateway::DEFAULT_LISTEN;
+    while let Some(arg) = args.next() {
+        if joins.take(&arg, &mut args)? == Taken::Taken {
+            continue;
+        }
+        match arg.as_str() {
+            "--listen" => {
+                let text = args.next().ok_or(UsageError::Missing("--listen"))?;
+                listen = read("--listen", &text, addr)?;
+            }
+            _ => return Err(UsageError::Option(arg)),
+        }
+    }
+    Ok(Gateway {
+        joining: joins.joining()?,
+        listen,
     })
+}
+
+/// A namespace's name, the value of `option`.
+fn namespace(option: &'static str, text: &str) -> Result<NamespaceName, UsageError> {
+    read(option, text, |name| name.parse().ok())
 }
 
 fn read<T>(
@@ -472,7 +580,7 @@ mod tests {
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
-    use super::{Ceilings, Invocation, Op, Start, UsageError, key, parse, span};
+    use super::{Ceilings, Gateway, Invocation, Op, Start, UsageError, key, parse, span};
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())
@@ -584,8 +692,8 @@ mod tests {
         };
         assert_eq!(
             (
-                found.peers().len(),
-                found.registry().and_then(|r| r.to_str())
+                found.joining().peers().len(),
+                found.joining().registry().and_then(|r| r.to_str())
             ),
             (0, Some("r")),
             "a registry and no peer"
@@ -599,8 +707,8 @@ mod tests {
         let Ok(Invocation::Client(session)) = parse(args(&line)) else {
             panic!("parses");
         };
-        assert_eq!(session.dir().to_str(), Some("c"), "dir");
-        assert_eq!(session.peers().len(), 1, "peer");
+        assert_eq!(session.joining().dir().to_str(), Some("c"), "dir");
+        assert_eq!(session.joining().peers().len(), 1, "peer");
         let default = NamespaceName::default_name();
         let ops = [
             Op::Get(b"a".to_vec()),
@@ -611,13 +719,21 @@ mod tests {
             session.ops().eq(ops.iter().map(|op| (&default, op))),
             "ops in order"
         );
-        assert_eq!(session.namespace(), &default, "the default namespace");
+        assert_eq!(
+            session.joining().namespace(),
+            &default,
+            "the default namespace"
+        );
         let named =
             format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a");
         let Ok(Invocation::Client(named)) = parse(args(&named)) else {
             panic!("parses");
         };
-        assert_eq!(named.namespace().as_str(), "payments", "a namespace");
+        assert_eq!(
+            named.joining().namespace().as_str(),
+            "payments",
+            "a namespace"
+        );
         let within = format!(
             "client --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace payments get a in ledger put b 1"
         );
@@ -683,6 +799,54 @@ mod tests {
             ),
         ] {
             assert_eq!(parse(args(&bad)), Err(error), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_redis_line_parses() {
+        let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+        let line = format!(
+            "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --namespace cache --listen 127.0.0.1:6380"
+        );
+        let Ok(Invocation::Redis(gateway)) = parse(args(&line)) else {
+            panic!("parses");
+        };
+        assert_eq!(gateway.joining().namespace().as_str(), "cache", "namespace");
+        assert_eq!(gateway.joining().peers().len(), 1, "peer");
+        assert_eq!(
+            gateway.listen(),
+            "127.0.0.1:6380".parse().unwrap(),
+            "listen"
+        );
+        let Ok(Invocation::Redis(plain)) = parse(args("redis --dir c --registry r")) else {
+            panic!("parses");
+        };
+        assert_eq!(plain.listen(), Gateway::DEFAULT_LISTEN, "the default port");
+        assert_eq!(
+            plain.joining().namespace(),
+            &NamespaceName::default_name(),
+            "the default namespace"
+        );
+        for (bad, error) in [
+            ("redis --dir c", UsageError::Missing("--peer")),
+            ("redis --registry r", UsageError::Missing("--dir")),
+            (
+                "redis --dir c --registry r --listen",
+                UsageError::Missing("--listen"),
+            ),
+            (
+                "redis --dir c --registry r --listen x",
+                UsageError::Value {
+                    option: "--listen",
+                    value: "x".to_owned(),
+                },
+            ),
+            (
+                "redis --dir c --registry r get",
+                UsageError::Option("get".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(args(bad)), Err(error), "{bad:?}");
         }
     }
 

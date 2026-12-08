@@ -1,0 +1,252 @@
+//! Commands that each touch one shard (`Direct`), under faults: counters
+//! that clients add to at once while replicas crash, restart and get cut
+//! off, over two shards. Whatever happens, no increment applies twice or
+//! is lost once a client was told it applied, and every replica ends
+//! with the same state. A batch that spans both shards applies whole,
+//! and pages read every key once. Redis commands on the namespace do the
+//! same through `oleaph-resp`.
+//!
+//! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
+//! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test code: a failure should panic with context"
+)]
+
+use std::time::Duration;
+
+use futures_util::future::join;
+use oleaph_client::{Direct, Error, Next};
+use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_resp::frame::Request;
+use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
+use oleaph_shard::NamespaceId;
+use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
+use oleaph_storage::WriteBatch;
+use openraft_rt_sim::SimRuntime;
+
+const DEFAULT_SEEDS: u64 = 8;
+const STEPS: u64 = 60;
+const COUNTERS: u64 = 4;
+/// The counter the second shard starts at.
+const SPLIT_AT: u64 = 2;
+/// The longest gap between two steps, in milliseconds of simulated time.
+const MAX_GAP_MS: u64 = 200;
+
+fn counter(index: u64) -> Vec<u8> {
+    format!("counter/{index}").into_bytes()
+}
+
+fn count(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes.try_into().expect("a count"))
+}
+
+/// How the increments of one counter ended, as their clients were told.
+#[derive(Debug, Default, Clone, Copy)]
+struct Told {
+    applied: u64,
+    uncertain: u64,
+    refused: u64,
+}
+
+/// Adds one to counter `index`.
+async fn increment(cluster: &Cluster, index: u64) -> Result<u64, Error> {
+    Direct::new(cluster)
+        .change(NamespaceId::DEFAULT, &counter(index), |held| {
+            let next = held.map_or(0, count).checked_add(1).unwrap();
+            (Next::Put(next.to_le_bytes().to_vec()), next)
+        })
+        .await
+}
+
+fn tell(told: &mut [Told], index: u64, outcome: &Result<u64, Error>) {
+    let told = &mut told[usize::try_from(index).unwrap()];
+    match outcome {
+        Ok(_) => told.applied += 1,
+        Err(Error::Uncertain) => told.uncertain += 1,
+        Err(_) => told.refused += 1,
+    }
+}
+
+/// Two increments at once, often of the same counter.
+async fn increments(cluster: &Cluster, rng: &mut Rng, told: &mut [Told]) {
+    let (first, second) = (rng.below(COUNTERS), rng.below(COUNTERS));
+    let (one, other) = join(increment(cluster, first), increment(cluster, second)).await;
+    tell(told, first, &one);
+    tell(told, second, &other);
+}
+
+async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
+    if let Some(id) = rng.pick(&cluster.up()).copied() {
+        cluster.crash(id).await.unwrap();
+    }
+}
+
+async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
+    if let Some(id) = rng.pick(&cluster.down()).copied() {
+        cluster.restart(id).await.unwrap();
+    }
+}
+
+fn run(seed: u64) -> Vec<Told> {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut rng = Rng::new(seed);
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&counter(SPLIT_AT)).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let mut told = vec![Told::default(); usize::try_from(COUNTERS).unwrap()];
+        for _ in 0..STEPS {
+            match rng.below(100) {
+                0..70 => increments(&cluster, &mut rng, &mut told).await,
+                70..78 => crash_one(&mut cluster, &mut rng).await,
+                78..90 => restart_one(&mut cluster, &mut rng).await,
+                90..95 => cluster
+                    .leader()
+                    .into_iter()
+                    .for_each(|id| cluster.isolate(id)),
+                _ => cluster.heal(),
+            }
+            SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
+        }
+        cluster
+            .settle()
+            .await
+            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        let states = cluster.states().unwrap();
+        let first: &Holdings = states.values().next().expect("a replica");
+        for (id, state) in &states {
+            assert_eq!(state, first, "seed {seed}: {id} agrees");
+        }
+        for (index, heard) in (0..COUNTERS).zip(&told) {
+            let held = first.get(&counter(index)).map_or(0, |bytes| count(&bytes));
+            assert!(
+                (heard.applied..=heard.applied + heard.uncertain).contains(&held),
+                "seed {seed}: counter {index} holds {held}, told {heard:?}"
+            );
+        }
+        cluster.shutdown().await.unwrap();
+        told
+    })
+}
+
+#[test]
+fn concurrent_increments_apply_once_each() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let runs = each_seed(&seeds, run).expect("every seed's run");
+    let applied: u64 = runs.iter().flatten().map(|told| told.applied).sum();
+    assert!(applied > 0, "increments apply: {runs:?}");
+}
+
+#[test]
+fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
+    SimRuntime::with_seed(1).block_on(async {
+        let mut cluster = Cluster::start(1, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&counter(SPLIT_AT)).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let direct = Direct::new(&cluster);
+        let keys: Vec<Vec<u8>> = (0..COUNTERS).map(counter).collect();
+        let batch = keys.iter().fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.clone(), key.clone())
+        });
+        let _version = direct.write(NamespaceId::DEFAULT, batch).await.unwrap();
+        let read = direct.get_all(NamespaceId::DEFAULT, &keys).await.unwrap();
+        assert_eq!(
+            read,
+            keys.iter().cloned().map(Some).collect::<Vec<_>>(),
+            "every key"
+        );
+        let one = direct.get(NamespaceId::DEFAULT, &keys[3]).await.unwrap();
+        assert_eq!(one, Some(keys[3].clone()), "one key");
+        let mut paged = Vec::new();
+        let mut start = Vec::new();
+        for _ in 0..16 {
+            let (entries, next) = direct
+                .page(NamespaceId::DEFAULT, &start)
+                .await
+                .unwrap()
+                .into_parts();
+            paged.extend(entries.into_iter().map(|(key, _)| key));
+            match next {
+                Some(next) => start = next,
+                None => break,
+            }
+        }
+        assert_eq!(paged, keys, "each key once, in order");
+        let removed = direct
+            .write(
+                NamespaceId::DEFAULT,
+                WriteBatch::new().delete(keys[0].clone()),
+            )
+            .await;
+        assert!(removed.is_ok(), "removed: {removed:?}");
+        let gone = direct.get(NamespaceId::DEFAULT, &keys[0]).await.unwrap();
+        assert_eq!(gone, None, "gone");
+        cluster.shutdown().await.unwrap();
+    });
+}
+
+/// Runs `line` on `connection`, and shows its reply as RESP2.
+async fn redis<S: oleaph_client::Shards>(
+    connection: &mut Connection<'_, Namespaced<S>>,
+    line: &str,
+) -> String {
+    let words = line
+        .split(' ')
+        .map(|word| word.as_bytes().to_vec())
+        .collect();
+    let command = oleaph_resp::read(Request::new(words)).unwrap();
+    let (reply, _) = connection.run(command).await;
+    let mut out = Vec::new();
+    reply.encode(Protocol::Resp2, &mut out);
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn redis_commands_reach_keys_on_both_shards() {
+    SimRuntime::with_seed(2).block_on(async {
+        let mut cluster = Cluster::start(2, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&counter(SPLIT_AT)).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        let cursors = Cursors::default();
+        let mut connection = Connection::new(&keyspace, &cursors, 1);
+        let lines = [
+            ("GET counter/0", "$-1\r\n"),
+            ("MSET counter/0 a counter/3 b", "+OK\r\n"),
+            ("GET counter/3", "$1\r\nb\r\n"),
+            (
+                "MGET counter/0 counter/1 counter/3",
+                "*3\r\n$1\r\na\r\n$-1\r\n$1\r\nb\r\n",
+            ),
+            ("EXISTS counter/0 counter/1 counter/3", ":2\r\n"),
+            ("INCR counter/2", ":1\r\n"),
+            ("SET counter/0 c XX GET", "$1\r\na\r\n"),
+            (
+                "KEYS *",
+                "*3\r\n$9\r\ncounter/0\r\n$9\r\ncounter/2\r\n$9\r\ncounter/3\r\n",
+            ),
+            ("DEL counter/0 counter/3 counter/1", ":2\r\n"),
+            ("GET counter/0", "$-1\r\n"),
+            // The first shard has nothing left: an empty page.
+            ("SCAN 0", "*2\r\n$1\r\n1\r\n*0\r\n"),
+            ("SCAN 1", "*2\r\n$1\r\n2\r\n*1\r\n$9\r\ncounter/2\r\n"),
+            // Pages end where a parcel did, so the last one is empty.
+            ("SCAN 2", "*2\r\n$1\r\n0\r\n*0\r\n"),
+        ];
+        for (line, expected) in lines {
+            assert_eq!(redis(&mut connection, line).await, expected, "{line}");
+        }
+        drop(connection);
+        keyspace.into_shards().shutdown().await.unwrap();
+    });
+}

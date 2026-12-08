@@ -13,6 +13,8 @@
 //! - [`Client`] finds the shards and their leaders over the network. It
 //!   believes a Byzantine fault tolerant shard's reads only when enough of
 //!   its committee answer alike.
+//! - [`Direct`] reads, writes and changes keys one shard at a time, each
+//!   write one command in the shard's log.
 //! - [`Coordinator`] runs transactions across shards in two phases, and
 //!   [`Collector`] forgets their decisions once no one can ask about
 //!   them. Both reach the shards through [`Shards`], so a simulation
@@ -22,6 +24,7 @@ mod across;
 mod agree;
 mod client;
 mod collect;
+mod direct;
 mod flush;
 #[cfg(feature = "bft")]
 mod proved;
@@ -38,6 +41,7 @@ pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted}
 pub use client::{Carriage, Carried, Uncarried};
 pub use client::{Client, Time};
 pub use collect::{Collected, Collector};
+pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
 pub use remote::{Call, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};

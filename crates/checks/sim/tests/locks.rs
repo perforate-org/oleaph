@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use oleaph_client::{Call, Collected, Collector, Coordinator, Reply, Shards as _, Transacted};
+use oleaph_client::{
+    Call, Collected, Collector, Coordinator, Direct, Next, Reply, Shards as _, Transacted,
+};
 use oleaph_consensus::Transaction as _;
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
@@ -148,6 +150,35 @@ fn whoever_runs_into_a_lock_past_its_deadline_resolves_it() {
         let three = (Some(b"3".to_vec()), Some(b"1".to_vec()));
         for value in values(&cluster) {
             assert_eq!(value, three, "only the write after the deadline");
+        }
+        cluster.shutdown().await.expect("shutdown");
+    });
+}
+
+#[test]
+fn a_command_on_one_shard_waits_a_lock_out_and_resolves_it() {
+    SimRuntime::with_seed(34).block_on(async {
+        let mut cluster = cluster(34).await;
+        abandon(&cluster).await;
+        let direct = Direct::new(&cluster);
+        let written = direct
+            .write(NamespaceId::DEFAULT, WriteBatch::new().put("a", "3"))
+            .await;
+        assert!(written.is_ok(), "a write waits it out: {written:?}");
+        assert!(cluster.unlocked(), "and resolves it");
+
+        abandon(&cluster).await;
+        let changed = direct
+            .change(NamespaceId::DEFAULT, b"a", |held| {
+                (Next::Put(b"4".to_vec()), held.map(<[u8]>::to_vec))
+            })
+            .await;
+        assert_eq!(changed, Ok(Some(b"3".to_vec())), "a change waits it out");
+        assert!(cluster.unlocked(), "and resolves it");
+        cluster.settle().await.expect("settle");
+        let four = (Some(b"4".to_vec()), Some(b"1".to_vec()));
+        for value in values(&cluster) {
+            assert_eq!(value, four, "only the commands' writes");
         }
         cluster.shutdown().await.expect("shutdown");
     });

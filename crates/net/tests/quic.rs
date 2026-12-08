@@ -468,6 +468,24 @@ async fn mapped(client: &Quic, node: NodeId, peer: &Peer) -> (Registry, BTreeMap
     panic!("no map from {node:?}");
 }
 
+/// The connection kept for node 1 serves only node 1 as reached at that
+/// peer: one that names another key there is reached afresh, and fails
+/// the handshake.
+async fn a_kept_connection_serves_one_peer(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let first = NodeId::new(1);
+    let mistaken = Peer::new(nodes[&1].peer.addr(), nodes[&2].peer.key().clone());
+    // Node 1 answered the map, and maybe others as leaders.
+    let kept = client.kept_connections();
+    assert!(kept >= 1, "kept, to node 1 at least");
+    let mistook = client.reach(first, &mistaken, &ClientRequest::Map).await;
+    assert!(mistook.is_err(), "another key: {mistook:?}");
+    assert_eq!(
+        client.kept_connections(),
+        kept.saturating_sub(1),
+        "the failed one forgotten"
+    );
+}
+
 async fn client_requests() {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
@@ -552,6 +570,8 @@ async fn client_requests() {
         Reply::NoReplica,
         "no replica"
     );
+
+    a_kept_connection_serves_one_peer(&client, &nodes).await;
 
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);

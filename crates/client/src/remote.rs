@@ -69,6 +69,7 @@ const SUCCEED: u8 = 12;
 const DIVIDE: u8 = 13;
 const PARCEL: u8 = 14;
 const DIGESTS: u8 = 15;
+const LATEST: u8 = 16;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -147,6 +148,11 @@ pub enum Call {
         /// The key.
         key: Vec<u8>,
     },
+    /// The value of a key as of the newest version the replica applied:
+    /// [`Call::Get`] at the version [`Call::Begin`] gives, in one round.
+    /// A [`Reply::Value`]. Members of a committee may each have applied
+    /// another version, so a client reads such a shard with the other two.
+    Latest(Vec<u8>),
     /// The entries in a span at a version, in key order.
     Scan {
         /// The version to read.
@@ -360,6 +366,10 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 put_bytes(out, key)?;
             }
+            Self::Latest(key) => {
+                out.push(LATEST);
+                put_bytes(out, key)?;
+            }
             Self::Scan { at, span } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -434,6 +444,7 @@ impl Call {
                 at: Version::new(reader.read()?),
                 key: reader.bytes()?.to_vec(),
             }),
+            LATEST => Ok(Self::Latest(reader.bytes()?.to_vec())),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -819,6 +830,18 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 .read(|kv| {
                     Ok(match kv.view(at) {
                         Ok(view) => Ok(view.get(&key)?.as_deref().map(<[u8]>::to_vec)),
+                        Err(unreadable) => Err(unreadable),
+                    })
+                })
+                .await;
+            held(replica, |span| span.contains(&key), read, Reply::Value)
+        }
+        Call::Latest(key) => {
+            let read = replica
+                .read(|kv| {
+                    let value = kv.view(kv.version()).map(|view| view.get(&key));
+                    Ok(match value {
+                        Ok(value) => Ok(value?.as_deref().map(<[u8]>::to_vec)),
                         Err(unreadable) => Err(unreadable),
                     })
                 })
@@ -1247,6 +1270,7 @@ mod tests {
                 at: Version::new(at),
                 key
             }),
+            bytes().prop_map(Call::Latest),
             any::<u64>().prop_map(|at| Call::Scan {
                 at: Version::new(at),
                 span: left().span().clone()

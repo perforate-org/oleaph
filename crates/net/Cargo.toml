@@ -13,7 +13,7 @@ categories.workspace = true
 [features]
 # BFT replicas on the same transport. Off by default: a Raft-only build
 # does not depend on the BFT crate.
-bft = ["dep:oleaph-bft", "dep:parking_lot", "oleaph-client/bft"]
+bft = ["dep:oleaph-bft", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
@@ -25,7 +25,7 @@ oleaph-raft.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 openraft-rt-tokio.workspace = true
-parking_lot = { workspace = true, optional = true }
+parking_lot.workspace = true
 quinn.workspace = true
 rustls.workspace = true
 thiserror.workspace = true

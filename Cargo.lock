@@ -1122,6 +1122,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
+ "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
@@ -1165,6 +1166,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-resp"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "oleaph-client",
+ "oleaph-shard",
+ "oleaph-storage",
+ "parking_lot",
+ "proptest",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
@@ -1187,6 +1202,7 @@ dependencies = [
  "oleaph-history",
  "oleaph-meta",
  "oleaph-raft",
+ "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

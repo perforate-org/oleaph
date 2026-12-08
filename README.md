@@ -80,7 +80,8 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/shard` | シャード記述子(ID・範囲・エポック)、分割、`ShardMap`、シャードの状態 |
 | `crates/consensus` | 合意層の境界(BFT 委員会で何台が揃えばよいかを数える `Tolerance` を含む。Verus がすべての委員会の大きさについて証明する): `Replicated`・`Transaction`(上位層が見るレプリカ)、`NodeId`・`Peer`・`Role`・`Members`。今は Raft が実装し、将来は BFT に差し替える |
 | `crates/meta` | メタシャード: シャード ID の割り当て、配置の登録簿 `Registry`、配置の報告。合意層には `Replicated` 越しにだけ触れる |
-| `crates/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
+| `crates/client` | クライアント: 通信形式(`Request`・`Call`・`Reply`)とノード側の `answer`、シャード地図とリーダー追従で経路を決める `Client`、1 シャードで済む読み書きを二相コミットなしで送る `Direct`(書き込みはログに 1 コマンド)、シャード横断トランザクションの調整役 `Coordinator` と決定の回収 `Collector`(`Shards` 越しに動くので sim も同じコードを使う) |
+| `crates/resp` | Redis 互換の入口: RESP2/RESP3 の読み書き、型付きのコマンド、1 つの名前空間のキーに `Direct` で実行する `Connection`、TCP の `serve` |
 | `crates/bft` | BFT 合意の試作: 2 段階確定の HotStuff(ビューごとにリーダー交代、タイムアウト証明)を、時計も I/O も持たない決定論的な状態機械 `Core` として実装。投票は、そのステップの記録(ブロック・安全性の状態・確定位置)を `Journal` が WAL に書いてからでないと送れず、再起動時は `Core::recover` で同じビューに二度投票しない。確定したブロックのコマンドは `Ledger` が `ShardState` に適用する。`Replica` がこれらをまとめて `Replicated` を実装する(送受信とタイマーは `Host` トレイトの裏)。コマンドは受けたレプリカから次に提案するリーダーへ転送し、決めることがないあいだリーダーは提案しない(空ブロックで回り続けない)。1000 ブロックごとに状態を 1 MiB のチャンクに分けたマニフェストのルートで名づけ、各レプリカが合意鍵で署名したものがクォーラム集まるとチェックポイントの証明になる(自分の状態だけ違うレプリカは止まる)。各レプリカはチェックポイントの状態を `<journal>/states/` に書き、証明されたらそれより前のジャーナルとブロックを捨て、再起動時はその状態から再生する。ブロックを捨てられて追いつけないレプリカは、証明済みチェックポイントの状態をほかのメンバーからマニフェスト、1 MiB のチャンクの順に取り寄せ(どれもハッシュで検査)、その続きから決める。悪意あるノード(沈黙・二重提案・二重投票・なりすまし)と、同期前の書き込みを失うクラッシュを含むシミュレーションで検査 |
 | `crates/raft` | Raft ログストア・状態機械・スナップショット・`Replica`、シャードごとのレプリカを束ねる `Store` |
 | `crates/checks/history` | 実行履歴の検査器(Elle の list-append 方式): 記録したトランザクションの読みと追記から依存グラフを作り、直列化可能性を破る異常(G0・G1a・G1b・G1c・G-single・G2 など)を報告する |
@@ -213,6 +214,26 @@ $K client --dir client --peer $P1 get apple get melon
 
 シャード横断トランザクションの決定は、期限から 10 分経つとメタシャードのリーダーが
 1 分ごとに回収して忘れる。コンソールの `collect` で今すぐ回収もできる。
+
+### Redis クライアントから使う
+
+`oleaph redis` はクライアントとしてクラスタに参加し、1 つの名前空間のキーを Redis の
+プロトコル(RESP2/RESP3)で配る。`redis-cli` や各言語の Redis クライアントがそのまま繋がる。
+
+```sh
+$K redis --dir client --peer $P1 --namespace default --listen 127.0.0.1:6379 &
+redis-cli set apple red
+redis-cli get apple
+```
+
+使えるのは文字列のコマンド(`GET`・`SET [NX|XX] [GET]`・`SETNX`・`GETSET`・`GETDEL`・
+`DEL`・`UNLINK`・`EXISTS`・`MGET`・`MSET`・`INCR`・`INCRBY`・`DECR`・`DECRBY`・`APPEND`・
+`STRLEN`・`TYPE`・`SCAN`・`KEYS`)と接続まわり(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・
+`COMMAND`・`INFO`・`QUIT`・`RESET`)。期限(`EXPIRE`・`SET ... EX`)はまだない。
+1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
+シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
+読んだ後に誰も書いていなければ確定し、書かれていれば読み直してやり直す。複数キーの `DEL` は
+キーごとに消す。BFT の名前空間への書き込みはゲートウェイの caller 鍵で署名する。
 
 ## BFT シャードを動かす(試作)
 
