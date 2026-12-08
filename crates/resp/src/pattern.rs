@@ -96,7 +96,15 @@ impl Pattern {
         let mut step = 0_usize;
         let mut at = 0_usize;
         let mut star: Option<(usize, usize)> = None;
-        loop {
+        // Each turn takes a token or a byte, or moves the last `*` on by
+        // one byte, after which the steps it took are taken again: at
+        // most this many turns in all.
+        let turns = self
+            .tokens
+            .len()
+            .saturating_add(2)
+            .saturating_mul(key.len().saturating_add(2));
+        for _ in 0..turns {
             let token = self.tokens.get(step);
             let byte = key.get(at).copied();
             match (token, byte) {
@@ -121,6 +129,7 @@ impl Pattern {
                 },
             }
         }
+        false
     }
 }
 
@@ -189,6 +198,9 @@ mod tests {
             ("h[a-b]llo", "hcllo", false),
             ("h[a-c]llo", "hbllo", true),
             ("h[c-a]llo", "hbllo", true),
+            ("*a*a*a*b", "aaaaaaaaaaaaaaaa", false),
+            ("*a*a*a*b", "aaaaaaaaaaaaaaab", true),
+            ("a*b*c", "aXbYbZc", true),
             ("h\\*llo", "h*llo", true),
             ("h\\*llo", "hello", false),
             ("user:*:name", "user:42:name", true),

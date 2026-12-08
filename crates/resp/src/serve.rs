@@ -81,7 +81,8 @@ async fn run<K: Keyspace>(
     replies: &mut Vec<u8>,
 ) -> (usize, After) {
     let mut taken = 0_usize;
-    loop {
+    // Each request takes at least a byte, so the loop ends by its count.
+    for _ in 0..=arrived.len() {
         let rest = arrived.get(taken..).unwrap_or_default();
         let (request, length) = match frame::parse(rest) {
             Ok(Parsed::Request(request, length)) => (request, length),
@@ -104,6 +105,7 @@ async fn run<K: Keyspace>(
             return (taken, after);
         }
     }
+    (taken, After::Open)
 }
 
 #[cfg(test)]

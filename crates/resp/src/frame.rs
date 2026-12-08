@@ -222,7 +222,9 @@ enum Sign {
 pub(crate) fn words(text: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut words = Vec::new();
     let mut rest = text;
-    loop {
+    // Each word takes at least a byte of the line, so the loop ends by
+    // its count, whatever the helpers return.
+    for _ in 0..=text.len() {
         rest = trim_start(rest);
         let Some((first, tail)) = rest.split_first() else {
             return Some(words);
@@ -242,6 +244,7 @@ pub(crate) fn words(text: &[u8]) -> Option<Vec<Vec<u8>>> {
         words.push(word);
         rest = after;
     }
+    None
 }
 
 /// `bytes` without the spaces at its start.
