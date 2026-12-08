@@ -86,7 +86,7 @@
 //!   committee's 75th percentile by more than `margin %`, and has
 //!   plainly stopped after `stop turns` missed in a row. A last word, if
 //!   any, is how large a shard grows before its committee splits it, a
-//!   count and a unit such as `64MiB`, which it is unless given. It
+//!   count and a unit such as `128MiB`, which it is unless given. It
 //!   needs a
 //!   quorum of the registry's committee of today, whose `vouch` lines
 //!   sign it, and each set has a greater serial than the one before it.

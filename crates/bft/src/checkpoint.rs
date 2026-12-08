@@ -95,8 +95,8 @@ impl Interval {
     /// A checkpoint stops a replica while it cuts and hashes the chunks
     /// the blocks since the last one wrote, a millisecond or so a chunk;
     /// writing them goes on behind. Writes spread over the whole state
-    /// make every chunk new: about 90 ms for a shard at the 64 MiB split
-    /// ceiling, which spread over two thousand blocks is about 1% of a
+    /// make every chunk new: about 190 ms for a shard at the 128 MiB split
+    /// ceiling, which spread over two thousand blocks is about 2% of a
     /// committee in one region deciding a block every 5 ms. The
     /// blocks since the last certified checkpoint are what a replica that
     /// fell behind can take one by one, at tens of microseconds each,
