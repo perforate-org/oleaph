@@ -1,6 +1,7 @@
 //! What names a transaction across shards, where it is decided, and
 //! until when its coordinator may be at work on it.
 
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, io};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -66,6 +67,14 @@ impl Deadline {
     #[must_use]
     pub const fn millis(self) -> u64 {
         self.0
+    }
+
+    /// The moment `time` is on the wall clock, which the shared clock is:
+    /// milliseconds since the Unix epoch, none before it.
+    #[must_use]
+    pub fn of(time: SystemTime) -> Self {
+        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
     }
 
     /// Whether the deadline has passed at `now`.

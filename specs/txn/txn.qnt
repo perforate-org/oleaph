@@ -11,9 +11,10 @@
 /// by `Direct::change` in `crates/client/src/direct.rs`), scripts that
 /// read and write as their shard applies them (`Command::Script`, run by
 /// `Script::run` in `crates/storage/src/command/script.rs` and sent by
-/// `Direct::run`), and the
+/// `Direct::run`), the
 /// grounds a BFT shard needs before it decides a part
-/// (`crates/bft/src/replica/grounds.rs`).
+/// (`crates/bft/src/replica/grounds.rs`), and values with deadlines
+/// (`crates/storage/src/lifetime.rs`, `crates/storage/src/state/clock.rs`).
 ///
 /// The model is at the level of the protocol:
 ///
@@ -35,7 +36,21 @@
 ///   then decides a part it holds only on grounds, a proof of some
 ///   standing of the transaction that a shard held at some time
 ///   (`proved`): a proof stays true once made, however old.
+/// - A transaction's writes live until a deadline, a moment on its
+///   shard's clock, or for ever. The clock moves on only with a command
+///   its leader stamps later (`tick`), which makes a version; each version
+///   reads at the moment it was made at, and a value past its deadline
+///   then reads as nothing (`View::get`). The leader reaps a value past
+///   its deadline (`Op::Reap`). The ghost's serial order sees a value
+///   expire as its shard's clock passes the deadline.
+module lifetimes {
+  /// The deadline of a value that lasts.
+  pure val Forever: int = 1000
+}
+
 module txn {
+  import lifetimes.*
+
   // ------------------------------------------------------------------
   // Parameters
   // ------------------------------------------------------------------
@@ -56,6 +71,8 @@ module txn {
   /// Scripts on one shard: one command in its log, which reads as the
   /// shard applies it.
   const Scripts: Set[str]
+  /// The deadline each transaction's writes live until, or `Forever`.
+  const Lasts: str -> int
   /// The shards whose committees decide a part only on grounds.
   const Bft: Set[str]
   /// The transactions whose coordinator cannot be trusted.
@@ -70,6 +87,10 @@ module txn {
   pure val Unread: str = ""
   /// A shard not begun yet.
   pure val NotBegun: int = -1
+  /// The last moment a shard's clock reaches.
+  pure val Latest: int = 3
+  /// What a key holds before anyone writes it.
+  pure val Unwritten: Write = { at: 0, by: Initial, until: Forever }
 
   pure def shardsOf(t: str): Set[str] = Reads.get(t).union(Writes.get(t)).map(k => ShardOf.get(k))
   pure def on(ks: Set[str], s: str): Set[str] = ks.filter(k => ShardOf.get(k) == s)
@@ -90,14 +111,20 @@ module txn {
     outline: str -> Set[str],
     // How it decided each transaction it was told about.
     decided: str -> Decision,
+    // Its clock's moment, and each version it moved on at, with the
+    // moment (`Clock`): a version reads at the moment of the last mark
+    // at or before it.
+    moment: int,
+    marks: List[{ at: int, moment: int }],
   }
 
   /// Where a transaction stands on a shard, as a proof of the shard's
   /// state shows it (`Standing`).
   type Shown = { shard: str, txn: str, locked: bool, outline: Set[str], decided: Decision }
 
-  /// A write of a key: at which version of its shard, by whom.
-  type Write = { at: int, by: str }
+  /// A write of a key: at which version of its shard, by whom, and until
+  /// which moment it lives. A removal is a write by `Initial`.
+  type Write = { at: int, by: str, until: int }
 
   /// How far a transaction got, as its client sees it.
   type Phase = Running | Refusing | Committed | Aborted
@@ -113,8 +140,8 @@ module txn {
   }
 
   type Ghost = {
-    // Each key's value, the transactions applied in commit order.
-    serial: str -> str,
+    // Each key's write, the transactions applied in commit order.
+    serial: str -> Write,
     // The committed transactions whose reads were not current at their
     // commit point.
     stale: Set[str],
@@ -138,22 +165,49 @@ module txn {
   // A shard's state, read
   // ------------------------------------------------------------------
 
-  /// The value of `k` at version `v` of its shard (`View::get`).
-  def valueAt(k: str, v: int): str =
-    kv.get(k).foldl(Initial, (value, w) => if (w.at <= v) w.by else value)
+  /// The write `k` holds at version `v` of its shard.
+  def writeAt(k: str, v: int): Write =
+    kv.get(k).foldl(Unwritten, (held, w) => if (w.at <= v) w else held)
+
+  /// The moment version `v` of shard `s` reads at (`Clock::at`).
+  def momentAt(s: str, v: int): int =
+    shards.get(s).marks.foldl(0, (m, mark) => if (mark.at <= v) mark.moment else m)
+
+  /// What `w` reads as at moment `m`: nothing past its deadline.
+  pure def visible(w: Write, m: int): str = if (w.until > m) w.by else Initial
+
+  /// The value of `k` at version `v` of its shard, at the moment of the
+  /// version (`View::get`).
+  def valueAt(k: str, v: int): str = visible(writeAt(k, v), momentAt(ShardOf.get(k), v))
 
   /// The version of the newest write of `k`.
   def newest(k: str): int = kv.get(k).foldl(0, (_, w) => w.at)
 
   /// `KvState::check` on shard `s` for `t`'s part there: something it read
-  /// was written after its read version, or another prepared transaction
-  /// holds a key it touches (`Locks::conflict`).
+  /// was written after its read version, or expired since, alive at the
+  /// moment of the read version and gone at the clock's
+  /// (`KvState::validate`), or another prepared transaction holds a key
+  /// it touches (`Locks::conflict`).
   def conflict(s: str, t: str): bool = {
     val reads = on(Reads.get(t), s)
-    val changed = reads.exists(k => newest(k) > coords.get(t).readAt.get(s))
+    val at = coords.get(t).readAt.get(s)
+    val changed = reads.exists(k => newest(k) > at)
+    val expired = reads.exists(k => {
+      val w = writeAt(k, at)
+      w.until > momentAt(s, at) and w.until <= shards.get(s).moment
+    })
     val locked = lockedOn(s, t)
-    changed or locked
+    changed or expired or locked
   }
+
+  /// `KvState::expiring`: whether `t` read on `s` a key whose value,
+  /// alive now, has a deadline. A part that held it could see it expire
+  /// before it is decided, so it is not prepared.
+  def expiringOn(s: str, t: str): bool =
+    on(Reads.get(t), s).exists(k => {
+      val w = writeAt(k, shards.get(s).version)
+      w.until > shards.get(s).moment and w.until < Forever
+    })
 
   /// Whether a prepared transaction other than `t` holds a key `t`
   /// touches on shard `s`: one `t` writes, which it reads or writes, or
@@ -191,7 +245,7 @@ module txn {
       val written = on(Writes.get(t), s)
       {
         shard: { ...held, version: v, locks: held.locks.exclude(Set(t)), decided: held.decided.set(t, result) },
-        store: if (commits) store.keys().mapBy(k => if (written.contains(k)) store.get(k).append({ at: v, by: t }) else store.get(k)) else store,
+        store: if (commits) store.keys().mapBy(k => if (written.contains(k)) store.get(k).append({ at: v, by: t, until: Lasts.get(t) }) else store.get(k)) else store,
         result: result,
       }
     }
@@ -209,9 +263,9 @@ module txn {
   def commitPointSeeing(t: str, o: Set[str], seen: str -> str): Ghost = {
     val reads = Reads.get(t).filter(k => o.contains(ShardOf.get(k)))
     val writes = Writes.get(t).filter(k => o.contains(ShardOf.get(k)))
-    val current = reads.forall(k => seen.get(k) == ghost.serial.get(k))
+    val current = reads.forall(k => seen.get(k) == visible(ghost.serial.get(k), shards.get(ShardOf.get(k)).moment))
     {
-      serial: ghost.serial.keys().mapBy(k => if (writes.contains(k)) t else ghost.serial.get(k)),
+      serial: ghost.serial.keys().mapBy(k => if (writes.contains(k)) { at: 0, by: t, until: Lasts.get(t) } else ghost.serial.get(k)),
       stale: if (current) ghost.stale else ghost.stale.union(Set(t)),
     }
   }
@@ -258,7 +312,7 @@ module txn {
   // ------------------------------------------------------------------
 
   action init = all {
-    shards' = Shards.mapBy(_ => { version: 0, locks: Set(), outline: Txns.mapBy(_ => Set()), decided: Txns.mapBy(_ => Undecided) }),
+    shards' = Shards.mapBy(_ => { version: 0, locks: Set(), outline: Txns.mapBy(_ => Set()), decided: Txns.mapBy(_ => Undecided), moment: 0, marks: List() }),
     kv' = Keys.mapBy(_ => List()),
     coords' = Txns.mapBy(_ => {
       readAt: Shards.mapBy(_ => NotBegun),
@@ -266,7 +320,7 @@ module txn {
       prepared: Set(),
       phase: Running,
     }),
-    ghost' = { serial: Keys.mapBy(_ => Initial), stale: Set() },
+    ghost' = { serial: Keys.mapBy(_ => Unwritten), stale: Set() },
     proved' = tuples(Shards, Txns).map(st => { shard: st._1, txn: st._2, locked: false, outline: Set(), decided: Undecided }),
     sent' = Set(),
   }
@@ -302,7 +356,7 @@ module txn {
     val held = shards.get(s)
     if (held.decided.get(t) != Undecided) { shard: held, refused: true }
     else if (held.locks.contains(t)) { shard: held, refused: false }
-    else if (not(o.contains(s)) or conflict(s, t)) { shard: held, refused: true }
+    else if (not(o.contains(s)) or conflict(s, t) or expiringOn(s, t)) { shard: held, refused: true }
     else {
       shard: { ...held, version: held.version + 1, locks: held.locks.union(Set(t)), outline: held.outline.set(t, o) },
       refused: false,
@@ -475,7 +529,7 @@ module txn {
       c.readAt.get(s) != NotBegun,
       readAll(t),
       shards' = if (commits) shards.setBy(s, held => { ...held, version: v }) else shards,
-      kv' = if (commits) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t }) else kv.get(k)) else kv,
+      kv' = if (commits) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t, until: Lasts.get(t) }) else kv.get(k)) else kv,
       coords' = coords.set(t, { ...c, phase: if (commits) Committed else Aborted }),
       ghost' = if (commits) commitPoint(t, Shards) else ghost,
       proved' = proved, sent' = sent,
@@ -497,10 +551,43 @@ module txn {
       Scripts.contains(t),
       c.phase == Running,
       shards' = if (runs) shards.setBy(s, held => { ...held, version: v }) else shards,
-      kv' = if (runs) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t }) else kv.get(k)) else kv,
+      kv' = if (runs) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t, until: Lasts.get(t) }) else kv.get(k)) else kv,
       coords' = coords.set(t, if (runs) { ...c, seen: now, phase: Committed } else { ...c, phase: Aborted }),
       ghost' = if (runs) commitPointSeeing(t, Shards, now) else ghost,
       proved' = proved, sent' = sent,
+    }
+  }
+
+  /// The leader of `s` stamps a command with a later moment: its clock
+  /// moves on, which makes a version (`Clock::stamp`). Only where some
+  /// value has a deadline, and only so far, to keep runs short.
+  action tick(s: str): bool = {
+    val held = shards.get(s)
+    val v = held.version + 1
+    all {
+      Txns.exists(t => Lasts.get(t) < Forever),
+      held.moment < Latest,
+      shards' = shards.set(s, { ...held, version: v, moment: held.moment + 1, marks: held.marks.append({ at: v, moment: held.moment + 1 }) }),
+      kv' = kv, coords' = coords, ghost' = ghost, proved' = proved, sent' = sent,
+    }
+  }
+
+  /// `Op::Reap`: the leader of `k`'s shard removes its value, past its
+  /// deadline, unless a prepared transaction holds `k`; what reads see
+  /// does not change.
+  action reap(k: str): bool = {
+    val s = ShardOf.get(k)
+    val held = shards.get(s)
+    val w = writeAt(k, held.version)
+    val v = held.version + 1
+    val free = not(held.locks.exists(u => Reads.get(u).contains(k) or Writes.get(u).contains(k)))
+    all {
+      w.by != Initial,
+      w.until <= held.moment,
+      free,
+      shards' = shards.set(s, { ...held, version: v }),
+      kv' = kv.setBy(k, ws => ws.append({ at: v, by: Initial, until: Forever })),
+      coords' = coords, ghost' = ghost, proved' = proved, sent' = sent,
     }
   }
 
@@ -531,6 +618,8 @@ module txn {
       commitOne(t),
       runScript(t),
       lie(t, s),
+      tick(s),
+      reap(k),
     },
   }
 
@@ -589,11 +678,13 @@ module txn {
 /// - T3 and T4 both read `x` and write it, deciding on A.
 /// - R reads `y` and `z` on B alone, and writes nothing.
 module two {
+  import lifetimes.*
   import txn(
     ShardOf = Map("x" -> "A", "y" -> "B", "z" -> "B"),
     Reads = Map("T1" -> Set(), "T2" -> Set("x"), "T3" -> Set("x"), "T4" -> Set("x"), "R" -> Set("y", "z")),
     Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("y"), "T3" -> Set("x"), "T4" -> Set("x"), "R" -> Set()),
     Primary = Map("T1" -> "A", "T2" -> "B", "T3" -> "A", "T4" -> "A", "R" -> "B"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever, "T3" -> Forever, "T4" -> Forever, "R" -> Forever),
     Across = Set("T1", "T2", "T3", "T4"),
     Local = Set("R"),
     One = Set(),
@@ -679,7 +770,7 @@ module two {
       .then(prepare("T1", "B"))
       .then(decidePrimary("T1"))
       .then(resolve("T1", "B"))
-      .expect(shards.get("B").decided.get("T1") == Commit and kv.get("z") == List({ at: 2, by: "T1" }) and safety)
+      .expect(shards.get("B").decided.get("T1") == Commit and kv.get("z") == List({ at: 2, by: "T1", until: Forever }) and safety)
 
   /// T1's coordinator stops before the commit point; a resolver aborts
   /// it at the primary, and the coordinator, if it comes back, learns so.
@@ -718,7 +809,7 @@ module two {
       .expect(shards.get("B").locks == Set("T1") and shards.get("B").version == 1)
       .then(decidePrimary("T1"))
       .then(tell("T1", "B"))
-      .expect(kv.get("z") == List({ at: 2, by: "T1" }) and safety)
+      .expect(kv.get("z") == List({ at: 2, by: "T1", until: Forever }) and safety)
 
   /// T4's prepare is refused by T3's lock, which a resolver then aborts.
   /// A late copy of T4's prepare finds no conflict any more and locks,
@@ -756,11 +847,13 @@ module two {
 /// - T2 reads `x` and writes `z`, deciding on B.
 /// - R reads `z` on B alone, and writes nothing.
 module byzantine {
+  import lifetimes.*
   import txn(
     ShardOf = Map("x" -> "A", "z" -> "B"),
     Reads = Map("T1" -> Set(), "T2" -> Set("x"), "R" -> Set("z")),
     Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("z"), "R" -> Set()),
     Primary = Map("T1" -> "A", "T2" -> "B", "R" -> "B"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever, "R" -> Forever),
     Across = Set("T1", "T2"),
     Local = Set("R"),
     One = Set(),
@@ -860,11 +953,13 @@ module byzantine {
 /// they let the namespaces mix: `safety` is not checked here, and the
 /// scenario shows what that agreement gives up.
 module mixed {
+  import lifetimes.*
   import txn(
     ShardOf = Map("x" -> "A", "z" -> "B"),
     Reads = Map("T1" -> Set(), "R" -> Set("z")),
     Writes = Map("T1" -> Set("x", "z"), "R" -> Set()),
     Primary = Map("T1" -> "A", "R" -> "B"),
+    Lasts = Map("T1" -> Forever, "R" -> Forever),
     Across = Set("T1"),
     Local = Set("R"),
     One = Set(),
@@ -894,11 +989,13 @@ module mixed {
 /// - W writes `z` on B, reading nothing, as one command: a `SET`.
 /// - S reads `x` and writes it on A, as a script: an `INCR`.
 module one {
+  import lifetimes.*
   import txn(
     ShardOf = Map("x" -> "A", "z" -> "B"),
     Reads = Map("T1" -> Set(), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set(), "S" -> Set("x")),
     Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set("z"), "S" -> Set("x")),
     Primary = Map("T1" -> "A", "T2" -> "A", "D" -> "A", "W" -> "B", "S" -> "A"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever, "D" -> Forever, "W" -> Forever, "S" -> Forever),
     Across = Set("T1", "T2"),
     Local = Set(),
     One = Set("D", "W"),
@@ -913,7 +1010,7 @@ module one {
       .then(begin("D", "A"))
       .then(read("D", "x"))
       .then(commitOne("D"))
-      .expect(coords.get("D").phase == Committed and kv.get("x") == List({ at: 1, by: "D" }) and safety)
+      .expect(coords.get("D").phase == Committed and kv.get("x") == List({ at: 1, by: "D", until: Forever }) and safety)
 
   /// T2 commits `x` after D read it: D's command finds the read changed,
   /// and writes nothing.
@@ -926,7 +1023,7 @@ module one {
       .then(prepare("T2", "A"))
       .then(decidePrimary("T2"))
       .then(commitOne("D"))
-      .expect(coords.get("D").phase == Aborted and kv.get("x") == List({ at: 2, by: "T2" }) and safety)
+      .expect(coords.get("D").phase == Aborted and kv.get("x") == List({ at: 2, by: "T2", until: Forever }) and safety)
 
   /// T1 holds `x` locked on A, prepared but not decided: D's command
   /// waits for it by writing nothing.
@@ -953,7 +1050,7 @@ module one {
       .expect(coords.get("W").phase == Aborted and safety)
       .then(decidePrimary("T1"))
       .then(tell("T1", "B"))
-      .expect(kv.get("z") == List({ at: 2, by: "T1" }) and safety)
+      .expect(kv.get("z") == List({ at: 2, by: "T1", until: Forever }) and safety)
 
   /// T2 commits `x` first: S, a script, reads T2's `x` as it applies,
   /// where D's change, which read before, would write nothing.
@@ -964,7 +1061,7 @@ module one {
       .then(prepare("T2", "A"))
       .then(decidePrimary("T2"))
       .then(runScript("S"))
-      .expect(coords.get("S").phase == Committed and coords.get("S").seen.get("x") == "T2" and kv.get("x") == List({ at: 2, by: "T2" }, { at: 3, by: "S" }) and safety)
+      .expect(coords.get("S").phase == Committed and coords.get("S").seen.get("x") == "T2" and kv.get("x") == List({ at: 2, by: "T2", until: Forever }, { at: 3, by: "S", until: Forever }) and safety)
 
   /// T1 holds `x` locked on A: S writes nothing, even though it would
   /// read nothing stale.
@@ -975,4 +1072,108 @@ module one {
       .then(prepare("T1", "A"))
       .then(runScript("S"))
       .expect(coords.get("S").phase == Aborted and kv.get("x") == List() and safety)
+}
+
+/// Values with deadlines: `x` on A, `y` on B.
+///
+/// - V writes `x` on A as one command, living until moment 2: a `SET` with
+///   an expiry.
+/// - T1 reads `x` and writes `y`, deciding on B.
+/// - S reads `x` and writes it on A, as a script, for ever.
+/// - R reads `x` on A alone, and writes nothing.
+module expiry {
+  import lifetimes.*
+  import txn(
+    ShardOf = Map("x" -> "A", "y" -> "B"),
+    Reads = Map("V" -> Set(), "T1" -> Set("x"), "S" -> Set("x"), "R" -> Set("x")),
+    Writes = Map("V" -> Set("x"), "T1" -> Set("y"), "S" -> Set("x"), "R" -> Set()),
+    Primary = Map("V" -> "A", "T1" -> "B", "S" -> "A", "R" -> "A"),
+    Lasts = Map("V" -> 2, "T1" -> Forever, "S" -> Forever, "R" -> Forever),
+    Across = Set("T1"),
+    Local = Set("R"),
+    One = Set("V"),
+    Scripts = Set("S"),
+    Bft = Set(),
+    Untrusted = Set(),
+  ).*
+
+  /// V's `x` at moment 0.
+  action written = init
+    .then(begin("V", "A"))
+    .then(commitOne("V"))
+
+  /// R reads V's `x`, which expires before R commits: R's read would
+  /// differ at the newest version, so it aborts.
+  run anExpiredReadAbortsTest =
+    written
+      .then(begin("R", "A"))
+      .then(read("R", "x"))
+      .expect(coords.get("R").seen.get("x") == "V")
+      .then(tick("A"))
+      .then(tick("A"))
+      .then(confirm("R"))
+      .expect(coords.get("R").phase == Aborted and safety)
+
+  /// Read once it expired, `x` holds nothing, and the read commits.
+  run anExpiredValueReadsAsNothingTest =
+    written
+      .then(tick("A"))
+      .then(begin("R", "A"))
+      .then(read("R", "x"))
+      .expect(coords.get("R").seen.get("x") == "V")
+      .then(tick("A"))
+      .then(begin("S", "A"))
+      .then(runScript("S"))
+      .expect(coords.get("S").seen.get("x") == "init" and safety)
+
+  /// T1 read `x` while it lives: its part on A would hold a value that
+  /// may expire before T1 is decided, so A does not prepare it.
+  run aPartDoesNotHoldAValueThatExpiresTest =
+    written
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(read("T1", "x"))
+      .then(prepare("T1", "A"))
+      .expect(coords.get("T1").phase == Refusing and shards.get("A").locks == Set())
+      .then(decidePrimary("T1"))
+      .expect(coords.get("T1").phase == Aborted and safety)
+
+  /// Once `x` expired, T1 reads nothing there, prepares, and commits.
+  run aPartHoldsAnExpiredValueTest =
+    written
+      .then(tick("A"))
+      .then(tick("A"))
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(read("T1", "x"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(decidePrimary("T1"))
+      .expect(coords.get("T1").phase == Committed and coords.get("T1").seen.get("x") == "init" and safety)
+
+  /// The leader reaps `x` once it expired, and not before.
+  run theLeaderReapsTest =
+    written
+      .then(tick("A"))
+      .then(tick("A"))
+      .then(reap("x"))
+      .expect(writeAt("x", shards.get("A").version).by == Initial and safety)
+
+  run noReapBeforeTheDeadlineTest =
+    written
+      .then(tick("A"))
+      .then(reap("x"))
+      .fail()
+
+  /// Nor while a prepared transaction holds `x`.
+  run noReapUnderALockTest =
+    written
+      .then(tick("A"))
+      .then(tick("A"))
+      .then(begin("T1", "A"))
+      .then(read("T1", "x"))
+      .then(prepare("T1", "A"))
+      .expect(shards.get("A").locks == Set("T1"))
+      .then(reap("x"))
+      .fail()
 }

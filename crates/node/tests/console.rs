@@ -522,6 +522,15 @@ fn a_trusted_client_runs_a_transaction_across_shards() {
     assert!(!refused, "a stranger is not served");
     assert_eq!(said, "oleaph: no node answered", "and is told so");
     redis_clients_read_and_write(dir, &peer);
+    // The node reaps the value that expired now and then on its own, so
+    // this pass may find it gone already; the next finds nothing.
+    std::thread::sleep(Duration::from_millis(5));
+    let reaped = console.ask("reap", 1);
+    assert!(
+        ["ok: reaped 0", "ok: reaped 1"].contains(&reaped.as_str()),
+        "{reaped}"
+    );
+    assert_eq!(console.ask("reap", 1), "ok: reaped 0", "reaped");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -552,8 +561,10 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .to_owned();
     let mut stream = std::net::TcpStream::connect(&addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
-    stream.write_all(b"GET a\r\nSET r v\r\nGET r\r\n").unwrap();
-    let expected = "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n";
+    stream
+        .write_all(b"GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\n")
+        .unwrap();
+    let expected = "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n";
     let mut answered = Vec::new();
     let mut buffer = [0_u8; 64];
     while answered.len() < expected.len() {

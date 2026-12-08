@@ -33,6 +33,12 @@ if runs run; then
   step "scenarios of mixed"
   quint test "${backend[@]}" --main mixed "$spec"
 
+  # Values with deadlines: a read of one that expired since aborts, a
+  # part across shards does not hold one that may expire, and the leader
+  # reaps one only past its deadline and under no lock.
+  step "scenarios of expiry"
+  quint test "${backend[@]}" --main expiry "$spec"
+
   mutants=(
     "read-only commits unconfirmed|s/val confirmed = not\(conflict\(s, t\)\)/val confirmed = true/"
     "a one-shard command ignores conflicts|s/val commits = not\(conflict\(s, t\)\)/val commits = true/"
@@ -50,17 +56,22 @@ if runs run; then
     "asks a mixed primary for grounds|s/ or not\(Bft\.contains\(p\)\)//"
     "a late prepare locks after the decision|s/if \(held\.decided\.get\(t\) != Undecided\)/if (false)/"
     "a duplicate prepare is taken for a new one|s/else if \(held\.locks\.contains\(t\)\)/else if (false)/"
+    "a part holds a value that expires|s/ or conflict\(s, t\) or expiringOn\(s, t\)\)/ or conflict(s, t))/"
+    "a read sees a value past its deadline|s/if \(w\.until > m\) w\.by else Initial/w.by/"
+    "a read that expired since commits|s/changed or expired or locked/changed or locked/"
+    "the leader reaps under a lock|s/val free = not\(/val free = true or not(/"
+    "the leader reaps before the deadline|s/      w\.until <= held\.moment,/      true,/"
   )
-  check_mutants "$spec" two byzantine mixed one
+  check_mutants "$spec" two byzantine mixed one expiry
 
-  simulate "$spec" two byzantine one
+  simulate "$spec" two byzantine one expiry
 fi
 
 if runs replay; then
   # Trace validation: runs of the model, replayed step by step against
   # the shards' state (crates/storage/tests/trace.rs), which must do what
   # the model did.
-  record_traces "$spec" two byzantine one
+  record_traces "$spec" two byzantine one expiry
   # Random runs seldom split a transaction by its outline: a lying
   # coordinator prepares one part with an outline that leaves the other
   # out, the primary commits, and the other part aborts as the primary's
@@ -73,12 +84,21 @@ if runs replay; then
     echo "no run splits T1 by its outline: the model no longer reaches it"
     exit 1
   fi
-  step "trace validation: $traces runs of $trace_steps steps of two, of byzantine and of one, and one that splits a transaction by its outline, replayed against crates/storage"
+  # Nor do they often have T1 read `x` while it lives and prepare before
+  # it expires, which a part must refuse.
+  quint run "${backend[@]}" --main expiry --mbt --max-samples 100000 --max-steps "$trace_steps" \
+    --invariant 'not(coords.get("T1").seen.get("x") == "V" and coords.get("T1").phase == Refusing and shards.get("A").moment < 2)' \
+    --out-itf "$replayed/expiry-refused.itf.json" "$spec" > /dev/null 2>&1 || true
+  if [ ! -f "$replayed/expiry-refused.itf.json" ]; then
+    echo "no run has a part refuse a value that expires: the model no longer reaches it"
+    exit 1
+  fi
+  step "trace validation: $traces runs of $trace_steps steps of two, of byzantine, of one and of expiry, one that splits a transaction by its outline and one whose part refuses a value that expires, replayed against crates/storage"
   OLEAPH_TXN_TRACES="$replayed" cargo test --locked -q -p oleaph-storage --test trace
 fi
 
 if runs verify; then
-  for main in two byzantine one; do
+  for main in two byzantine one expiry; do
     step "model checking of $main: safety in every run of $depth steps"
     quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
   done

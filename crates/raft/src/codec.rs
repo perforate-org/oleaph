@@ -309,10 +309,10 @@ fn put_payload(out: &mut Vec<u8>, payload: &EntryPayload<Proposal, Membership>) 
         EntryPayload::Blank => out.push(BLANK),
         EntryPayload::Normal(proposal) => {
             out.push(match proposal.body() {
-                Body::Command(_) => NORMAL,
+                Body::Command(..) => NORMAL,
                 Body::Split(..) => SPLIT,
             });
-            out.extend_from_slice(proposal.body().payload());
+            proposal.body().put(out);
         }
         EntryPayload::Membership(membership) => {
             out.push(MEMBERSHIP);
@@ -324,7 +324,7 @@ fn put_payload(out: &mut Vec<u8>, payload: &EntryPayload<Proposal, Membership>) 
 fn payload(reader: &mut Reader<'_>) -> Result<EntryPayload<Proposal, Membership>, DecodeError> {
     match reader.read::<u8>()? {
         BLANK => Ok(EntryPayload::Blank),
-        NORMAL => Proposal::decode_command(reader.rest().to_vec()).map(EntryPayload::Normal),
+        NORMAL => Proposal::decode_command(reader).map(EntryPayload::Normal),
         SPLIT => Proposal::decode_split(reader.rest().to_vec()).map(EntryPayload::Normal),
         MEMBERSHIP => membership(reader).map(EntryPayload::Membership),
         other => Err(DecodeError::Tag(other)),
@@ -379,7 +379,11 @@ mod tests {
     }
 
     fn proposal(key: &[u8], value: &[u8]) -> Proposal {
-        Proposal::new(Command::Kv(WriteBatch::new().put(key, value))).unwrap()
+        Proposal::new(
+            Command::Kv(WriteBatch::new().put(key, value)),
+            oleaph_storage::Deadline::new(0),
+        )
+        .unwrap()
     }
 
     fn record() -> impl Strategy<Value = Record> {
@@ -437,7 +441,7 @@ mod tests {
         }));
         assert_eq!(
             entry.encode().len(),
-            proposal.body().payload().len() + ENTRY_OVERHEAD,
+            proposal.body().len() + ENTRY_OVERHEAD,
             "overhead"
         );
     }

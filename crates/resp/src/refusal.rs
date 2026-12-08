@@ -47,9 +47,13 @@ pub enum Refusal {
         "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
     )]
     Password,
-    /// An option this server does not offer yet.
-    #[error("ERR {0} is not supported yet")]
-    Unsupported(&'static str),
+    /// An expiry that is not a time: not positive where it must be, or
+    /// past what milliseconds since the Unix epoch can count.
+    #[error("ERR invalid expire time in '{0}' command")]
+    Expiry(&'static str),
+    /// Options that exclude each other.
+    #[error("ERR {0} options at the same time are not compatible")]
+    Exclusive(&'static str),
     /// `KEYS` would read more than this many pages.
     #[error("ERR KEYS would read more than {0} pages of keys; use SCAN")]
     TooManyKeys(usize),

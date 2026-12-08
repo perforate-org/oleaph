@@ -43,6 +43,7 @@ mod command;
 mod db;
 mod draft;
 mod error;
+mod lifetime;
 mod outcome;
 mod span;
 mod state;
@@ -50,7 +51,7 @@ mod version;
 
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
-pub use command::script::{Op, Script, When, integer};
+pub use command::script::{Ends, Lives, Op, Renew, Script, When, integer};
 pub use command::two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
     Prepare,
@@ -60,6 +61,7 @@ pub use command::{Command, Encoded};
 pub use db::{Db, Options, Txn};
 pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
+pub use lifetime::{Lifetime, Stored};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_pages::{Checkpoint, Freezing, Merged, Merging, Pages, PagesError, Written};
 pub use oleaph_tree::{Checkpoints, Tree, TreeError};
@@ -67,9 +69,9 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Failure, Outcome};
 pub use span::{End, NamespaceId, Span};
 pub use state::{
-    AnyMedium, AnyRange, Budget, Chunk, Chunks, Cut, Entry, Export, Footprint, Held, Keeping, Keys,
-    KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Noted, Paged, PagedCheckpoint,
-    PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record, Restrata, Spans, Stage,
-    Standing, Strata, StrataRange, Stratified, Sure, Swept, Uncut, Versions, View,
+    AnyMedium, AnyRange, Budget, Chunk, Chunks, Cut, Entry, Expired, Export, Footprint, Held,
+    Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Noted, Paged,
+    PagedCheckpoint, PagedError, PagedRange, PagedState, Parcel, ParcelDigest, Record, Restrata,
+    Spans, Stage, Standing, Strata, StrataRange, Stratified, Sure, Swept, Uncut, Versions, View,
 };
 pub use version::{Retention, Unreadable, Version};

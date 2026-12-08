@@ -1,7 +1,9 @@
 //! Reading commands from a request's words: the command each asks, or
 //! why the words ask nothing.
 
-use crate::command::{Answer, Catalog, Command, Control, When};
+use oleaph_storage::Deadline;
+
+use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
 use crate::frame::Request;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -58,6 +60,70 @@ fn integer(word: &[u8]) -> Result<i64, Refusal> {
         .ok_or(Refusal::NotInteger)
 }
 
+/// What an expiry counts in.
+#[derive(Debug, Clone, Copy)]
+enum Unit {
+    Seconds,
+    Millis,
+}
+
+/// What an expiry counts from.
+#[derive(Debug, Clone, Copy)]
+enum Counted {
+    /// The moment the command runs at.
+    After,
+    /// The Unix epoch.
+    At,
+}
+
+/// The expiry options `SET` and `GETEX` take: the word, what it counts
+/// in and from.
+const EXPIRIES: [(&str, Unit, Counted); 4] = [
+    ("ex", Unit::Seconds, Counted::After),
+    ("px", Unit::Millis, Counted::After),
+    ("exat", Unit::Seconds, Counted::At),
+    ("pxat", Unit::Millis, Counted::At),
+];
+
+/// The expiry option `word` names, if it names one.
+fn expiry_named(word: &[u8]) -> Option<(Unit, Counted)> {
+    EXPIRIES
+        .iter()
+        .find(|(name, _, _)| is(word, name))
+        .map(|&(_, unit, counted)| (unit, counted))
+}
+
+/// The milliseconds `word` counts in `unit`, as `name` reads them.
+fn millis(name: &'static str, word: &[u8], unit: Unit) -> Result<i64, Refusal> {
+    let count = integer(word)?;
+    match unit {
+        Unit::Seconds => count.checked_mul(1000).ok_or(Refusal::Expiry(name)),
+        Unit::Millis => Ok(count),
+    }
+}
+
+/// When a value ends `millis` counted from `counted`, a positive span.
+const fn ending(counted: Counted, millis: u64) -> Ends {
+    match counted {
+        Counted::After => Ends::After(millis),
+        Counted::At => Ends::At(Deadline::new(millis)),
+    }
+}
+
+/// The end an expiry of `SET`, `SETEX` or `GETEX` gives: it must be
+/// positive.
+fn expiry(
+    name: &'static str,
+    word: &[u8],
+    (unit, counted): (Unit, Counted),
+) -> Result<Ends, Refusal> {
+    let millis = u64::try_from(millis(name, word, unit)?)
+        .ok()
+        .filter(|millis| *millis > 0)
+        .ok_or(Refusal::Expiry(name))?;
+    Ok(ending(counted, millis))
+}
+
 /// The commands, by name: the name a refusal gives, and how to read the
 /// rest of the words.
 type Reader = fn(Words) -> Result<Command, Refusal>;
@@ -104,8 +170,12 @@ const COMMANDS: &[(&str, Reader)] = &[
             value: words.last()?,
             when: When::Always,
             answer: Answer::Old,
+            lives: Lives::Ending(Ends::Never),
         })
     }),
+    ("setex", |words| set_for(words, Unit::Seconds)),
+    ("psetex", |words| set_for(words, Unit::Millis)),
+    ("getex", get_ex),
     ("getdel", |words| Ok(Command::GetDel(words.last()?))),
     ("del", |words| Ok(Command::Del(words.rest()?))),
     ("unlink", |words| Ok(Command::Del(words.rest()?))),
@@ -136,15 +206,37 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("keys", |words| {
         Ok(Command::Keys(Pattern::new(&words.last()?)))
     }),
-    ("expire", |_| Err(Refusal::Unsupported("EXPIRE"))),
-    ("pexpire", |_| Err(Refusal::Unsupported("PEXPIRE"))),
-    ("expireat", |_| Err(Refusal::Unsupported("EXPIREAT"))),
-    ("pexpireat", |_| Err(Refusal::Unsupported("PEXPIREAT"))),
-    ("ttl", |_| Err(Refusal::Unsupported("TTL"))),
-    ("pttl", |_| Err(Refusal::Unsupported("PTTL"))),
-    ("persist", |_| Err(Refusal::Unsupported("PERSIST"))),
-    ("setex", |_| Err(Refusal::Unsupported("SETEX"))),
-    ("psetex", |_| Err(Refusal::Unsupported("PSETEX"))),
+    ("expire", |words| {
+        expire(words, (Unit::Seconds, Counted::After))
+    }),
+    ("pexpire", |words| {
+        expire(words, (Unit::Millis, Counted::After))
+    }),
+    ("expireat", |words| {
+        expire(words, (Unit::Seconds, Counted::At))
+    }),
+    ("pexpireat", |words| {
+        expire(words, (Unit::Millis, Counted::At))
+    }),
+    ("persist", |words| {
+        Ok(Command::Expire {
+            key: words.last()?,
+            ends: Ends::Never,
+            when: Renew::Expiring,
+        })
+    }),
+    ("ttl", |words| {
+        Ok(Command::Lifetime(words.last()?, Told::SecondsLeft))
+    }),
+    ("pttl", |words| {
+        Ok(Command::Lifetime(words.last()?, Told::MillisLeft))
+    }),
+    ("expiretime", |words| {
+        Ok(Command::Lifetime(words.last()?, Told::SecondsAt))
+    }),
+    ("pexpiretime", |words| {
+        Ok(Command::Lifetime(words.last()?, Told::MillisAt))
+    }),
 ];
 
 /// The command `request` asks for.
@@ -221,18 +313,19 @@ fn set(mut words: Words) -> Result<Command, Refusal> {
     let value = words.next()?;
     let mut when = When::Always;
     let mut answer = Answer::Done;
-    for option in words.words {
+    let mut lives = None;
+    while let Some(option) = words.words.next() {
         if is(&option, "nx") && when == When::Always {
             when = When::Absent;
         } else if is(&option, "xx") && when == When::Always {
             when = When::Present;
         } else if is(&option, "get") {
             answer = Answer::Old;
-        } else if ["ex", "px", "exat", "pxat", "keepttl"]
-            .iter()
-            .any(|expiry| is(&option, expiry))
-        {
-            return Err(Refusal::Unsupported("an expiry"));
+        } else if is(&option, "keepttl") && lives.is_none() {
+            lives = Some(Lives::AsBefore);
+        } else if let Some(named) = expiry_named(&option).filter(|_| lives.is_none()) {
+            let word = words.words.next().ok_or(Refusal::Syntax)?;
+            lives = Some(Lives::Ending(expiry("set", &word, named)?));
         } else {
             return Err(Refusal::Syntax);
         }
@@ -242,7 +335,118 @@ fn set(mut words: Words) -> Result<Command, Refusal> {
         value,
         when,
         answer,
+        lives: lives.unwrap_or(Lives::Ending(Ends::Never)),
     })
+}
+
+/// `SETEX key seconds value` and `PSETEX key millis value`.
+fn set_for(mut words: Words, unit: Unit) -> Result<Command, Refusal> {
+    let name = words.name;
+    let key = words.next()?;
+    let span = words.next()?;
+    let value = words.last()?;
+    Ok(Command::Set {
+        key,
+        value,
+        when: When::Always,
+        answer: Answer::Done,
+        lives: Lives::Ending(expiry(name, &span, (unit, Counted::After))?),
+    })
+}
+
+/// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`.
+fn get_ex(mut words: Words) -> Result<Command, Refusal> {
+    let key = words.next()?;
+    let Some(option) = words.words.next() else {
+        return Ok(Command::GetEx(key, None));
+    };
+    let ends = if is(&option, "persist") {
+        Ends::Never
+    } else {
+        let named = expiry_named(&option).ok_or(Refusal::Syntax)?;
+        let word = words.words.next().ok_or(Refusal::Syntax)?;
+        expiry("getex", &word, named)?
+    };
+    match words.words.next() {
+        None => Ok(Command::GetEx(key, Some(ends))),
+        Some(_) => Err(Refusal::Syntax),
+    }
+}
+
+/// `EXPIRE key span [NX | XX | GT | LT]` and its kin: a span at or
+/// before the moment removes the key.
+fn expire(mut words: Words, (unit, counted): (Unit, Counted)) -> Result<Command, Refusal> {
+    let name = words.name;
+    let key = words.next()?;
+    let millis = millis(name, &words.next()?, unit)?;
+    // A span not past the moment ends the key at once: no moment comes
+    // before the clock's start.
+    let ends = u64::try_from(millis)
+        .ok()
+        .filter(|millis| *millis > 0)
+        .map_or(Ends::At(Deadline::new(0)), |millis| ending(counted, millis));
+    let mut flags = Flags::default();
+    for option in words.words {
+        flags.add(&option)?;
+    }
+    Ok(Command::Expire {
+        key,
+        ends,
+        when: flags.renew()?,
+    })
+}
+
+/// A flag of an `EXPIRE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flag {
+    Nx,
+    Xx,
+    Gt,
+    Lt,
+}
+
+/// The flags, by name.
+const FLAGS: [(&str, Flag); 4] = [
+    ("nx", Flag::Nx),
+    ("xx", Flag::Xx),
+    ("gt", Flag::Gt),
+    ("lt", Flag::Lt),
+];
+
+/// The flags of an `EXPIRE`, as they are given.
+#[derive(Debug, Default)]
+struct Flags(Vec<Flag>);
+
+impl Flags {
+    /// Notes the flag `word` names.
+    fn add(&mut self, word: &[u8]) -> Result<(), Refusal> {
+        let (_, flag) = FLAGS
+            .iter()
+            .find(|(name, _)| is(word, name))
+            .ok_or(Refusal::Syntax)?;
+        self.0.push(*flag);
+        Ok(())
+    }
+
+    /// When the flags renew a lifetime: `NX` with any other, or `GT` with
+    /// `LT`, do not go together.
+    fn renew(&self) -> Result<Renew, Refusal> {
+        let has = |flag: Flag| self.0.contains(&flag);
+        Ok(
+            match (has(Flag::Nx), has(Flag::Xx), has(Flag::Gt), has(Flag::Lt)) {
+                (false, false, false, false) => Renew::Always,
+                (true, false, false, false) => Renew::Lasting,
+                (false, true, false, false) => Renew::Expiring,
+                // A lasting key lives longer than any deadline: GT renews
+                // only a key that expires.
+                (false, _, true, false) => Renew::Later,
+                (false, false, false, true) => Renew::Sooner,
+                (false, true, false, true) => Renew::ExpiringSooner,
+                (true, _, _, _) => return Err(Refusal::Exclusive("NX and XX, GT or LT")),
+                (false, _, true, true) => return Err(Refusal::Exclusive("GT and LT")),
+            },
+        )
+    }
 }
 
 fn mset(words: Words) -> Result<Command, Refusal> {
@@ -291,7 +495,9 @@ fn scan(mut words: Words) -> Result<Command, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use crate::command::{Answer, Catalog, Command, Control, When};
+    use oleaph_storage::Deadline;
+
+    use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
     use crate::frame::Request;
     use crate::pattern::Pattern;
     use crate::refusal::Refusal;
@@ -324,6 +530,7 @@ mod tests {
                 value: bytes("v"),
                 when: When::Absent,
                 answer: Answer::Old,
+                lives: Lives::Ending(Ends::Never),
             }),
             "NX GET"
         );
@@ -333,12 +540,160 @@ mod tests {
             Err(Refusal::Syntax),
             "both, other order"
         );
-        assert_eq!(
-            read("SET k v EX 10"),
-            Err(Refusal::Unsupported("an expiry")),
-            "expiry"
-        );
         assert_eq!(read("SET k"), Err(Refusal::Arity("set")), "no value");
+    }
+
+    /// The lifetime a `SET` with `options` gives.
+    fn lives(options: &str) -> Result<Option<Lives>, Refusal> {
+        let Command::Set { lives, .. } = read(&format!("SET k v {options}"))? else {
+            return Ok(None);
+        };
+        Ok(Some(lives))
+    }
+
+    #[test]
+    fn set_takes_an_expiry() {
+        let cases = [
+            ("EX 10", Lives::Ending(Ends::After(10_000))),
+            ("PX 10", Lives::Ending(Ends::After(10))),
+            ("EXAT 10", Lives::Ending(Ends::At(Deadline::new(10_000)))),
+            ("pxat 10", Lives::Ending(Ends::At(Deadline::new(10)))),
+            ("KEEPTTL", Lives::AsBefore),
+            ("NX KEEPTTL GET", Lives::AsBefore),
+        ];
+        for (options, expected) in cases {
+            assert_eq!(lives(options), Ok(Some(expected)), "{options}");
+        }
+        let refused = [
+            ("EX 0", Refusal::Expiry("set")),
+            ("PX -1", Refusal::Expiry("set")),
+            ("EX 9223372036854775807", Refusal::Expiry("set")),
+            ("EX x", Refusal::NotInteger),
+            ("EX", Refusal::Syntax),
+            ("EX 1 PX 1", Refusal::Syntax),
+            ("EX 1 KEEPTTL", Refusal::Syntax),
+            ("KEEPTTL KEEPTTL", Refusal::Syntax),
+        ];
+        for (options, refusal) in refused {
+            assert_eq!(lives(options), Err(refusal), "{options}");
+        }
+    }
+
+    #[test]
+    fn setex_and_getex_read() {
+        let set = |lives| Command::Set {
+            key: bytes("k"),
+            value: bytes("v"),
+            when: When::Always,
+            answer: Answer::Done,
+            lives,
+        };
+        assert_eq!(
+            read("SETEX k 2 v"),
+            Ok(set(Lives::Ending(Ends::After(2000)))),
+            "setex"
+        );
+        assert_eq!(
+            read("PSETEX k 2 v"),
+            Ok(set(Lives::Ending(Ends::After(2)))),
+            "psetex"
+        );
+        assert_eq!(read("SETEX k 0 v"), Err(Refusal::Expiry("setex")), "zero");
+        assert_eq!(
+            read("PSETEX k -1 v"),
+            Err(Refusal::Expiry("psetex")),
+            "less"
+        );
+        assert_eq!(read("SETEX k 1"), Err(Refusal::Arity("setex")), "no value");
+        let cases = [
+            ("GETEX k", None),
+            ("GETEX k PERSIST", Some(Ends::Never)),
+            ("GETEX k EX 3", Some(Ends::After(3000))),
+            ("GETEX k PXAT 3", Some(Ends::At(Deadline::new(3)))),
+        ];
+        for (line, ends) in cases {
+            assert_eq!(read(line), Ok(Command::GetEx(bytes("k"), ends)), "{line}");
+        }
+        assert_eq!(read("GETEX k EX 0"), Err(Refusal::Expiry("getex")), "zero");
+        assert_eq!(read("GETEX k EX"), Err(Refusal::Syntax), "no span");
+        assert_eq!(read("GETEX k FROB"), Err(Refusal::Syntax), "frob");
+        assert_eq!(read("GETEX k PERSIST EX 1"), Err(Refusal::Syntax), "two");
+    }
+
+    #[test]
+    fn expire_takes_its_flags() {
+        let expire = |ends, when| Command::Expire {
+            key: bytes("k"),
+            ends,
+            when,
+        };
+        let cases = [
+            ("EXPIRE k 2", expire(Ends::After(2000), Renew::Always)),
+            ("PEXPIRE k 2 nx", expire(Ends::After(2), Renew::Lasting)),
+            (
+                "EXPIREAT k 2 XX",
+                expire(Ends::At(Deadline::new(2000)), Renew::Expiring),
+            ),
+            (
+                "PEXPIREAT k 2 GT",
+                expire(Ends::At(Deadline::new(2)), Renew::Later),
+            ),
+            ("EXPIRE k 2 XX GT", expire(Ends::After(2000), Renew::Later)),
+            ("EXPIRE k 2 LT", expire(Ends::After(2000), Renew::Sooner)),
+            (
+                "EXPIRE k 2 LT XX",
+                expire(Ends::After(2000), Renew::ExpiringSooner),
+            ),
+            (
+                "EXPIRE k 0",
+                expire(Ends::At(Deadline::new(0)), Renew::Always),
+            ),
+            (
+                "PEXPIRE k -5",
+                expire(Ends::At(Deadline::new(0)), Renew::Always),
+            ),
+            ("PERSIST k", expire(Ends::Never, Renew::Expiring)),
+        ];
+        for (line, command) in cases {
+            assert_eq!(read(line), Ok(command), "{line}");
+        }
+        let refused = [
+            (
+                "EXPIRE k 1 NX XX",
+                Refusal::Exclusive("NX and XX, GT or LT"),
+            ),
+            (
+                "EXPIRE k 1 GT NX",
+                Refusal::Exclusive("NX and XX, GT or LT"),
+            ),
+            ("EXPIRE k 1 GT LT", Refusal::Exclusive("GT and LT")),
+            ("EXPIRE k 1 FROB", Refusal::Syntax),
+            ("EXPIRE k x", Refusal::NotInteger),
+            ("EXPIRE k 9223372036854775807", Refusal::Expiry("expire")),
+            ("EXPIRE k", Refusal::Arity("expire")),
+            ("PERSIST k j", Refusal::Arity("persist")),
+        ];
+        for (line, refusal) in refused {
+            assert_eq!(read(line), Err(refusal), "{line}");
+        }
+    }
+
+    #[test]
+    fn lifetimes_are_told() {
+        let cases = [
+            ("TTL k", Told::SecondsLeft),
+            ("PTTL k", Told::MillisLeft),
+            ("EXPIRETIME k", Told::SecondsAt),
+            ("PEXPIRETIME k", Told::MillisAt),
+        ];
+        for (line, told) in cases {
+            assert_eq!(
+                read(line),
+                Ok(Command::Lifetime(bytes("k"), told)),
+                "{line}"
+            );
+        }
+        assert_eq!(read("TTL"), Err(Refusal::Arity("ttl")), "no key");
     }
 
     #[test]
@@ -470,17 +825,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_commands_and_expiries_are_refused() {
+    fn unknown_commands_are_refused() {
         assert!(
             matches!(read("FROB a"), Err(Refusal::Unknown { .. })),
             "unknown"
         );
         assert_eq!(read(""), Err(Refusal::unknown(b"", &[])), "nameless");
-        assert_eq!(
-            read("EXPIRE k 1"),
-            Err(Refusal::Unsupported("EXPIRE")),
-            "expire"
-        );
         assert_eq!(read("CLIENT FROB"), Err(Refusal::Syntax), "client");
         assert_eq!(read("CONFIG SET a b"), Err(Refusal::Syntax), "config");
     }

@@ -1,20 +1,26 @@
-//! A keyspace in memory, for tests: no shards, every command at once.
+//! A keyspace in memory, for tests: no shards, every command at once, on
+//! a clock the test moves.
 
 use std::collections::BTreeMap;
 
 use std::convert::Infallible;
 
 use oleaph_client::{Error, Page};
-use oleaph_storage::{Abort, Answer, KvOp, Script, WriteBatch};
+use oleaph_storage::{Abort, Answer, Deadline, KvOp, Lifetime, Script, WriteBatch};
 use parking_lot::Mutex;
 
 use crate::keyspace::Keyspace;
 
-/// Keys in memory, paged two at a time, on one shard or, split at a
-/// key, on two.
+/// A value and how long it lives.
+type Held = (Vec<u8>, Lifetime);
+
+/// Keys in memory, with their lifetimes, paged two at a time, on one
+/// shard or, split at a key, on two.
 #[derive(Default)]
 pub(crate) struct Memory {
-    keys: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+    keys: Mutex<BTreeMap<Vec<u8>, Held>>,
+    /// The moment, in milliseconds, commands run and reads look at.
+    now: Mutex<u64>,
     split: Option<Vec<u8>>,
 }
 
@@ -27,12 +33,26 @@ impl Memory {
         }
     }
 
+    /// Moves the clock on by `millis`.
+    pub(crate) fn wait(&self, millis: u64) {
+        let mut now = self.now.lock();
+        *now = now.saturating_add(millis);
+    }
+
+    fn now(&self) -> Deadline {
+        Deadline::new(*self.now.lock())
+    }
+
     fn apply(&self, batch: &WriteBatch) {
         let mut held = self.keys.lock();
         for op in batch.ops() {
             match op {
-                KvOp::Put { key, value } => {
-                    let _old = held.insert(key.clone(), value.clone());
+                KvOp::Put {
+                    key,
+                    value,
+                    lifetime,
+                } => {
+                    let _old = held.insert(key.clone(), (value.clone(), *lifetime));
                 }
                 KvOp::Delete { key } => {
                     let _old = held.remove(key);
@@ -43,22 +63,26 @@ impl Memory {
         drop(held);
     }
 
-    /// Every key and its value.
+    /// Every key and its value, as they are now.
     pub(crate) fn keys(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
-        self.keys.lock().clone()
+        let now = self.now();
+        self.keys
+            .lock()
+            .iter()
+            .filter(|(_, (_, lifetime))| lifetime.lives_at(now))
+            .map(|(key, (value, _))| (key.clone(), value.clone()))
+            .collect()
     }
 }
 
 impl Keyspace for Memory {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.keys.lock().get(key).cloned())
+        Ok(self.keys().get(key).cloned())
     }
 
     async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        let held = self.keys.lock();
-        let values = keys.iter().map(|key| held.get(key).cloned()).collect();
-        drop(held);
-        Ok(values)
+        let held = self.keys();
+        Ok(keys.iter().map(|key| held.get(key).cloned()).collect())
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
@@ -74,8 +98,8 @@ impl Keyspace for Memory {
         if sides.clone().any(|side| side) && sides.clone().any(|side| !side) {
             return Err(Error::Scattered);
         }
-        let held = self.keys();
-        let ran: Result<_, Infallible> = script.run(|key| Ok(held.get(key).cloned()));
+        let held = self.keys.lock().clone();
+        let ran: Result<_, Infallible> = script.run(self.now(), |key| Ok(held.get(key).cloned()));
         let Ok(ran) = ran;
         let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
         self.apply(&batch);
@@ -84,8 +108,7 @@ impl Keyspace for Memory {
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = self
-            .keys
-            .lock()
+            .keys()
             .range(start.to_vec()..)
             .take(3)
             .map(|(key, value)| (key.clone(), value.clone()))

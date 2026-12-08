@@ -609,9 +609,14 @@ fn a_shard_shows_where_each_transaction_stands() {
     let part = prepare.part().digest().unwrap();
     let mut noted = Vec::new();
     let _prepared = state
-        .apply_noting(Version::new(2), Command::Prepare(prepare), |change| {
-            noted.push(format!("{change:?}"));
-        })
+        .apply_noting(
+            Version::new(2),
+            Deadline::new(0),
+            Command::Prepare(prepare),
+            |change| {
+                noted.push(format!("{change:?}"));
+            },
+        )
         .sure();
     assert_eq!(noted, ["Txn(TxnId(7))"], "the prepare");
     let prepared = Standing::new(primary("a"), DEADLINE, Stage::Prepared { outline, part });
@@ -635,9 +640,14 @@ fn a_shard_shows_where_each_transaction_stands() {
     );
     noted.clear();
     let _committed = state
-        .apply_noting(Version::new(4), decide(7, Decision::Commit), |change| {
-            noted.push(format!("{change:?}"));
-        })
+        .apply_noting(
+            Version::new(4),
+            Deadline::new(0),
+            decide(7, Decision::Commit),
+            |change| {
+                noted.push(format!("{change:?}"));
+            },
+        )
         .sure();
     assert_eq!(
         noted,
@@ -663,6 +673,7 @@ fn a_shard_shows_where_each_transaction_stands() {
     let _forgot = state
         .apply_noting(
             Version::new(6),
+            Deadline::new(0),
             Command::Collect(Collect::Forget(horizon)),
             |change| {
                 noted.push(format!("{change:?}"));

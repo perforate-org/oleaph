@@ -4,8 +4,10 @@ use std::convert::Infallible;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{Op, Script, When, integer};
+use super::{Ends, Lives, Op, Renew, Script, When, integer};
+use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span};
 
@@ -20,7 +22,11 @@ fn held(pairs: &[(&str, &str)]) -> Held {
 
 /// Runs `script` on `held`: its writes and answers, or its failure.
 fn run(script: &Script, held: &Held) -> Result<(WriteBatch, Vec<Answer>), Failure> {
-    let ran: Result<_, Infallible> = script.run(|key| Ok(held.get(key).cloned()));
+    let ran: Result<_, Infallible> = script.run(Deadline::new(0), |key| {
+        Ok(held
+            .get(key)
+            .map(|value| (value.clone(), Lifetime::Lasting)))
+    });
     let Ok(ran) = ran;
     ran
 }
@@ -37,6 +43,7 @@ fn put(key: &str, value: &str) -> KvOp {
     KvOp::Put {
         key: key.as_bytes().to_vec(),
         value: value.as_bytes().to_vec(),
+        lifetime: Lifetime::Lasting,
     }
 }
 
@@ -220,24 +227,42 @@ fn a_script_has_a_fixed_encoding() {
         .put("p", "v", When::Absent)
         .take("t")
         .add("a", -2)
-        .append("x", "y");
+        .append("x", "y")
+        .then(Op::Put {
+            key: b"k".to_vec(),
+            value: b"w".to_vec(),
+            when: When::Always,
+            lives: Lives::AsBefore,
+        })
+        .then(Op::Expire {
+            key: b"e".to_vec(),
+            ends: Ends::After(3),
+            when: Renew::Sooner,
+        })
+        .then(Op::Lifetime { key: b"l".to_vec() })
+        .then(Op::Reap { key: b"r".to_vec() });
     let mut out = Vec::new();
     script.encode(&mut out).unwrap();
     assert_eq!(
         out,
         [
-            &[5, 0, 0, 0][..],
+            &[9, 0, 0, 0][..],
             &[1, 1, 0, 0, 0, b'g'],
-            &[2, 1, 0, 0, 0, b'p', 2, 1, 0, 0, 0, b'v'],
+            &[2, 1, 0, 0, 0, b'p', 2, 1, 0, 1, 0, 0, 0, b'v'],
             &[3, 1, 0, 0, 0, b't'],
             &[4, 1, 0, 0, 0, b'a'],
             &(-2_i64).to_le_bytes(),
             &[5, 1, 0, 0, 0, b'x', 1, 0, 0, 0, b'y'],
+            &[2, 1, 0, 0, 0, b'k', 1, 0, 1, 0, 0, 0, b'w'],
+            &[6, 1, 0, 0, 0, b'e', 5, 2],
+            &3_u64.to_le_bytes(),
+            &[7, 1, 0, 0, 0, b'l'],
+            &[8, 1, 0, 0, 0, b'r'],
         ]
         .concat(),
         "layout"
     );
-    for (at, tag) in [(4, 0), (4, 6), (16, 0), (16, 4)] {
+    for (at, tag) in [(4, 0), (4, 9), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -250,15 +275,52 @@ fn a_script_has_a_fixed_encoding() {
     }
 }
 
+fn ends() -> impl Strategy<Value = Ends> {
+    prop_oneof![
+        Just(Ends::Never),
+        any::<u64>().prop_map(|at| Ends::At(Deadline::new(at))),
+        any::<u64>().prop_map(Ends::After),
+    ]
+}
+
+fn renew() -> impl Strategy<Value = Renew> {
+    prop_oneof![
+        Just(Renew::Always),
+        Just(Renew::Lasting),
+        Just(Renew::Expiring),
+        Just(Renew::Later),
+        Just(Renew::Sooner),
+        Just(Renew::ExpiringSooner),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let key = || proptest::collection::vec(any::<u8>(), 0..6);
     let when = prop_oneof![Just(When::Always), Just(When::Absent), Just(When::Present)];
     prop_oneof![
         key().prop_map(|key| Op::Get { key }),
-        (key(), key(), when).prop_map(|(key, value, when)| Op::Put { key, value, when }),
+        (
+            key(),
+            key(),
+            when,
+            prop_oneof![Just(Lives::AsBefore), ends().prop_map(Lives::Ending)]
+        )
+            .prop_map(|(key, value, when, lives)| Op::Put {
+                key,
+                value,
+                when,
+                lives
+            }),
         key().prop_map(|key| Op::Take { key }),
         (key(), any::<i64>()).prop_map(|(key, by)| Op::Add { key, by }),
         (key(), key()).prop_map(|(key, value)| Op::Append { key, value }),
+        (key(), ends(), renew()).prop_map(|(key, ends, renew)| Op::Expire {
+            key,
+            ends,
+            when: renew
+        }),
+        key().prop_map(|key| Op::Lifetime { key }),
+        key().prop_map(|key| Op::Reap { key }),
     ]
 }
 
@@ -289,4 +351,209 @@ proptest! {
             prop_assert_eq!(number.to_string().into_bytes(), bytes);
         }
     }
+}
+
+/// Keys with values and their lifetimes.
+type Living = BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)>;
+
+fn until(millis: u64) -> Lifetime {
+    Lifetime::Until(Deadline::new(millis))
+}
+
+/// `a` lasting, `b` until 10 and `c` until 5.
+fn living() -> Living {
+    [("a", Lifetime::Lasting), ("b", until(10)), ("c", until(5))]
+        .into_iter()
+        .map(|(key, lifetime)| (key.as_bytes().to_vec(), (b"1".to_vec(), lifetime)))
+        .collect()
+}
+
+/// Runs `script` at `now` on `held`.
+fn run_at(script: &Script, held: &Living, now: u64) -> Result<(WriteBatch, Vec<Answer>), Failure> {
+    let ran: Result<_, Infallible> =
+        script.run(Deadline::new(now), |key| Ok(held.get(key).cloned()));
+    let Ok(ran) = ran;
+    ran
+}
+
+fn put_for(key: &str, value: &str, lifetime: Lifetime) -> KvOp {
+    KvOp::Put {
+        key: key.as_bytes().to_vec(),
+        value: value.as_bytes().to_vec(),
+        lifetime,
+    }
+}
+
+#[test]
+fn a_value_past_its_deadline_is_not_there() {
+    let script = Script::new().get("b").get("c").put("c", "2", When::Absent);
+    let (batch, answers) = run_at(&script, &living(), 5).unwrap();
+    assert_eq!(
+        answers,
+        [value("1"), Answer::Value(None), Answer::Value(None)]
+    );
+    assert_eq!(ops(batch), [put("c", "2")], "written as if absent");
+}
+
+#[test]
+fn puts_give_new_values_their_lifetime_or_the_old_one() {
+    let put = |key: &str, lives| Op::Put {
+        key: key.as_bytes().to_vec(),
+        value: b"2".to_vec(),
+        when: When::Always,
+        lives,
+    };
+    let script = Script::new()
+        .then(put("a", Lives::Ending(Ends::After(15))))
+        .then(put("b", Lives::AsBefore))
+        .then(put("c", Lives::AsBefore))
+        .then(put("d", Lives::Ending(Ends::At(Deadline::new(4)))))
+        .then(put("e", Lives::Ending(Ends::Never)));
+    let (batch, _answers) = run_at(&script, &living(), 5).unwrap();
+    assert_eq!(
+        ops(batch),
+        [
+            put_for("a", "2", until(20)),
+            put_for("b", "2", until(10)),
+            put_for("c", "2", Lifetime::Lasting),
+            KvOp::Delete { key: b"d".to_vec() },
+            put_for("e", "2", Lifetime::Lasting),
+        ],
+        "a value already gone removes its key"
+    );
+}
+
+#[test]
+fn sums_and_appends_keep_the_lifetime() {
+    let script = Script::new().add("b", 1).append("b", "x").add("c", 1);
+    let (batch, answers) = run_at(&script, &living(), 5).unwrap();
+    assert_eq!(
+        answers,
+        [Answer::Integer(2), Answer::Integer(2), Answer::Integer(1)]
+    );
+    assert_eq!(
+        ops(batch),
+        [
+            put_for("b", "2", until(10)),
+            put_for("b", "2x", until(10)),
+            put_for("c", "1", Lifetime::Lasting)
+        ]
+    );
+}
+
+#[test]
+fn expiring_renews_by_the_old_lifetime() {
+    let expire = |key: &str, lifetime: Lifetime, when| Op::Expire {
+        key: key.as_bytes().to_vec(),
+        ends: lifetime.deadline().map_or(Ends::Never, Ends::At),
+        when,
+    };
+    for (key, lifetime, when, renews) in [
+        ("a", until(30), Renew::Always, true),
+        ("a", until(30), Renew::Lasting, true),
+        ("b", until(30), Renew::Lasting, false),
+        ("a", until(30), Renew::Expiring, false),
+        ("b", until(30), Renew::Expiring, true),
+        ("b", until(30), Renew::Later, true),
+        ("b", until(9), Renew::Later, false),
+        ("b", until(10), Renew::Later, false),
+        ("a", until(30), Renew::Later, false),
+        ("b", until(9), Renew::Sooner, true),
+        ("b", until(10), Renew::Sooner, false),
+        ("b", until(30), Renew::Sooner, false),
+        ("a", until(30), Renew::Sooner, true),
+        ("a", until(30), Renew::ExpiringSooner, false),
+        ("b", until(9), Renew::ExpiringSooner, true),
+        ("b", until(10), Renew::ExpiringSooner, false),
+        ("b", Lifetime::Lasting, Renew::Expiring, true),
+        ("c", until(30), Renew::Always, false),
+        ("z", until(30), Renew::Always, false),
+    ] {
+        let script = Script::new().then(expire(key, lifetime, when));
+        let (batch, answers) = run_at(&script, &living(), 5).unwrap();
+        assert_eq!(
+            answers,
+            [Answer::Integer(i64::from(renews))],
+            "{key} {lifetime:?} {when:?}"
+        );
+        let expected = if renews {
+            vec![put_for(key, "1", lifetime)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(ops(batch), expected, "{key} {lifetime:?} {when:?}");
+    }
+    let after = Script::new().then(Op::Expire {
+        key: b"b".to_vec(),
+        ends: Ends::After(7),
+        when: Renew::Always,
+    });
+    let (later, _answers) = run_at(&after, &living(), 5).unwrap();
+    assert_eq!(
+        ops(later),
+        [put_for("b", "1", until(12))],
+        "after the moment"
+    );
+    let past = Script::new().then(expire("b", until(5), Renew::Always));
+    let (gone, removed) = run_at(&past, &living(), 5).unwrap();
+    assert_eq!(removed, [Answer::Integer(1)]);
+    assert_eq!(ops(gone), [KvOp::Delete { key: b"b".to_vec() }], "gone");
+}
+
+#[test]
+fn lifetimes_answer_with_the_moment() {
+    let lifetime = |key: &str| Op::Lifetime {
+        key: key.as_bytes().to_vec(),
+    };
+    let script = Script::new()
+        .then(lifetime("a"))
+        .then(lifetime("b"))
+        .then(lifetime("c"))
+        .then(lifetime("z"));
+    let (batch, answers) = run_at(&script, &living(), 5).unwrap();
+    assert!(batch.is_empty());
+    let now = Deadline::new(5);
+    assert_eq!(
+        answers,
+        [
+            Answer::Lifetime {
+                lifetime: Some(Lifetime::Lasting),
+                now
+            },
+            Answer::Lifetime {
+                lifetime: Some(until(10)),
+                now
+            },
+            Answer::Lifetime {
+                lifetime: None,
+                now
+            },
+            Answer::Lifetime {
+                lifetime: None,
+                now
+            },
+        ]
+    );
+}
+
+#[test]
+fn reaping_removes_only_what_is_gone() {
+    let reap = |key: &str| Op::Reap {
+        key: key.as_bytes().to_vec(),
+    };
+    let script = Script::new()
+        .then(reap("a"))
+        .then(reap("b"))
+        .then(reap("c"))
+        .then(reap("z"));
+    let (batch, answers) = run_at(&script, &living(), 5).unwrap();
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|&answer| *answer == Answer::Integer(1))
+            .count(),
+        1
+    );
+    assert_eq!(answers.get(2), Some(&Answer::Integer(1)));
+    assert_eq!(ops(batch), [KvOp::Delete { key: b"c".to_vec() }]);
 }

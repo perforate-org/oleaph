@@ -64,6 +64,133 @@ fn strings_are_set_and_read() {
     ]);
 }
 
+/// Like [`check`], but a line `WAIT n` moves the clock on by `n`
+/// milliseconds instead of running a command.
+fn check_timed(lines: &[(&str, &str)]) {
+    let memory = Memory::default();
+    for (line, expected) in lines {
+        if let Some(millis) = line.strip_prefix("WAIT ") {
+            memory.wait(millis.parse().unwrap());
+        } else {
+            let answered = session(&memory, &[line]);
+            assert_eq!(answered, [*expected], "{line}");
+        }
+    }
+}
+
+#[test]
+fn values_expire() {
+    check_timed(&[
+        ("SET k v EX 10", "+OK\r\n"),
+        ("TTL k", ":10\r\n"),
+        ("PTTL k", ":10000\r\n"),
+        ("EXPIRETIME k", ":10\r\n"),
+        ("PEXPIRETIME k", ":10000\r\n"),
+        ("WAIT 2500", ""),
+        ("TTL k", ":8\r\n"),
+        ("PTTL k", ":7500\r\n"),
+        ("WAIT 7499", ""),
+        ("GET k", "$1\r\nv\r\n"),
+        ("WAIT 1", ""),
+        ("GET k", "$-1\r\n"),
+        ("EXISTS k", ":0\r\n"),
+        ("TTL k", ":-2\r\n"),
+        ("PEXPIRETIME k", ":-2\r\n"),
+        ("SET k v NX", "+OK\r\n"),
+        ("TTL k", ":-1\r\n"),
+        ("EXPIRETIME k", ":-1\r\n"),
+    ]);
+}
+
+#[test]
+fn writes_keep_or_clear_lifetimes() {
+    check_timed(&[
+        ("SET k v EX 5", "+OK\r\n"),
+        ("SET k w KEEPTTL", "+OK\r\n"),
+        ("TTL k", ":5\r\n"),
+        ("APPEND k x", ":2\r\n"),
+        ("TTL k", ":5\r\n"),
+        ("SET k v", "+OK\r\n"),
+        ("TTL k", ":-1\r\n"),
+        ("SETEX n 3 1", "+OK\r\n"),
+        ("INCR n", ":2\r\n"),
+        ("TTL n", ":3\r\n"),
+        ("PSETEX m 1500 x", "+OK\r\n"),
+        ("PTTL m", ":1500\r\n"),
+        ("SET q v PXAT 4000 GET", "$-1\r\n"),
+        ("PEXPIRETIME q", ":4000\r\n"),
+        ("WAIT 3000", ""),
+        ("MGET n m q", "*3\r\n$-1\r\n$-1\r\n$1\r\nv\r\n"),
+        ("INCR n", ":1\r\n"),
+        ("TTL n", ":-1\r\n"),
+        (
+            "SET k v EX 0",
+            "-ERR invalid expire time in 'set' command\r\n",
+        ),
+        (
+            "SETEX k -1 v",
+            "-ERR invalid expire time in 'setex' command\r\n",
+        ),
+    ]);
+}
+
+#[test]
+fn expire_follows_its_flags() {
+    check_timed(&[
+        ("EXPIRE none 5", ":0\r\n"),
+        ("SET k v", "+OK\r\n"),
+        ("EXPIRE k 5 XX", ":0\r\n"),
+        ("EXPIRE k 5 GT", ":0\r\n"),
+        ("EXPIRE k 5 NX", ":1\r\n"),
+        ("EXPIRE k 9 NX", ":0\r\n"),
+        ("EXPIRE k 3 GT", ":0\r\n"),
+        ("EXPIRE k 9 GT", ":1\r\n"),
+        ("EXPIRE k 20 LT", ":0\r\n"),
+        ("PEXPIRE k 4000 LT XX", ":1\r\n"),
+        ("PTTL k", ":4000\r\n"),
+        ("EXPIREAT k 100", ":1\r\n"),
+        ("EXPIRETIME k", ":100\r\n"),
+        ("PERSIST k", ":1\r\n"),
+        ("PERSIST k", ":0\r\n"),
+        ("TTL k", ":-1\r\n"),
+        ("EXPIRE k 1 LT", ":1\r\n"),
+        ("EXPIRE k 0", ":1\r\n"),
+        ("GET k", "$-1\r\n"),
+        ("SET k v", "+OK\r\n"),
+        ("PEXPIREAT k 0", ":1\r\n"),
+        ("EXISTS k", ":0\r\n"),
+        (
+            "EXPIRE k 1 NX GT",
+            "-ERR NX and XX, GT or LT options at the same time are not compatible\r\n",
+        ),
+        (
+            "EXPIRE k 1 GT LT",
+            "-ERR GT and LT options at the same time are not compatible\r\n",
+        ),
+    ]);
+}
+
+#[test]
+fn getex_reads_and_renews() {
+    check_timed(&[
+        ("GETEX none EX 5", "$-1\r\n"),
+        ("TTL none", ":-2\r\n"),
+        ("SET k v", "+OK\r\n"),
+        ("GETEX k", "$1\r\nv\r\n"),
+        ("TTL k", ":-1\r\n"),
+        ("GETEX k EX 100", "$1\r\nv\r\n"),
+        ("TTL k", ":100\r\n"),
+        ("GETEX k PX 50", "$1\r\nv\r\n"),
+        ("PTTL k", ":50\r\n"),
+        ("GETEX k PERSIST", "$1\r\nv\r\n"),
+        ("TTL k", ":-1\r\n"),
+        ("GETEX k EXAT 1", "$1\r\nv\r\n"),
+        ("PTTL k", ":1000\r\n"),
+        ("WAIT 1000", ""),
+        ("GETEX k", "$-1\r\n"),
+    ]);
+}
+
 #[test]
 fn many_keys_at_once() {
     check(&[

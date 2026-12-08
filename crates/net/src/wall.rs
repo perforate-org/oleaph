@@ -19,10 +19,7 @@ pub struct Wall;
 
 impl Time for Wall {
     fn now(&self) -> Deadline {
-        let since = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
-        Deadline::new(u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        Deadline::of(SystemTime::now())
     }
 
     async fn pause(&self, length: Duration) {

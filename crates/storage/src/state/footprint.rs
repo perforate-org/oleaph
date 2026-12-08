@@ -121,11 +121,12 @@ mod tests {
             Footprint::ZERO,
             "empty"
         );
-        // Key: 4 + 1, count 4, then 8 + 1 + 4 + 3 and 8 + 1 for the removal.
+        // Key: 4 + 1, count 4, then 8 + 1 + 4 + 1 + 3, the value stored
+        // lasting, and 8 + 1 for the removal.
         let state = written(&[(1, Some(3)), (1, None)]);
         assert_eq!(
             state.footprint().sure(),
-            Footprint::new(5 + 4 + 16 + 9),
+            Footprint::new(5 + 4 + 17 + 9),
             "a key"
         );
         assert_eq!(Footprint::new(7).bytes(), 7, "bytes");

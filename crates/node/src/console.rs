@@ -50,6 +50,7 @@
 //! register <registration>  submit the registration to the registry, with the signatures the file holds
 //! registry <id>            every shard the registry that shard <id> keeps records, with its epoch, domain and members, each with where it listens
 //! collect                  forget the decisions on transactions across shards long past their deadline
+//! reap                     remove the expired values among the first keys of each shard this node leads
 //! backup <dir>             write every shard this node holds to <dir>, which must not exist; see `run --restore`
 //! quit
 //! ```
@@ -199,6 +200,9 @@ pub enum Command {
     Find(PathBuf, NamespaceName),
     /// Forgets old decisions on transactions across shards.
     Collect,
+    /// Removes the expired values among the first keys of each shard this
+    /// node leads.
+    Reap,
     /// Backs up every shard the node holds to a new directory.
     Backup(PathBuf),
     /// Stops the node.
@@ -225,7 +229,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> \
-                    | collect | backup <dir> | quit";
+                    | collect | reap | backup <dir> | quit";
 
 impl Command {
     /// Reads one line; `None` when it is not a command.
@@ -274,6 +278,7 @@ impl Command {
             ["registry", id] => Self::Registry(ShardId::new(id.parse().ok()?)),
             ["find", file, name] => Self::Find(PathBuf::from(file), name.parse().ok()?),
             ["collect"] => Self::Collect,
+            ["reap"] => Self::Reap,
             ["backup", dir] => Self::Backup(PathBuf::from(dir)),
             ["quit"] => Self::Quit,
             _ => return None,
@@ -374,19 +379,26 @@ pub async fn execute(
             Collected::Forgotten => "ok: forgotten".to_owned(),
             Collected::Unfinished | _ => "error: a shard did not answer; try again".to_owned(),
         },
-        Command::Backup(dir) => {
-            let written = store.back_up().and_then(|backup| {
-                let shards = backup.shards().count();
-                backup.write(&dir).map(|()| shards)
-            });
-            match written {
-                Ok(shards) => format!("ok: {shards} shards in {}", dir.display()),
-                Err(error) => format!("error: {error}"),
-            }
-        }
+        Command::Reap => format!(
+            "ok: reaped {}",
+            crate::chores::reap::Reaping::default().next(store).await
+        ),
+        Command::Backup(dir) => back_up(store, &dir),
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// Writes every shard the node holds to `dir`.
+fn back_up(store: &Store, dir: &Path) -> String {
+    let written = store.back_up().and_then(|backup| {
+        let shards = backup.shards().count();
+        backup.write(dir).map(|()| shards)
+    });
+    match written {
+        Ok(shards) => format!("ok: {shards} shards in {}", dir.display()),
+        Err(error) => format!("error: {error}"),
+    }
 }
 
 /// The proposal in `file`, and this node's replica of its shard.

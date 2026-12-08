@@ -39,7 +39,7 @@ use tokio::sync::mpsc;
 
 use crate::args::{Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{endorse, follow, report, split, sweep};
+use crate::chores::{endorse, follow, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -150,6 +150,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut follows = tokio::time::interval(follow::EVERY);
     let mut keeps = tokio::time::interval(namespace::KEPT_EVERY);
     let mut replaces = tokio::time::interval(endorse::EVERY);
+    let mut reaps = tokio::time::interval(reap::EVERY);
+    let mut reaping = reap::Reaping::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     loop {
@@ -165,6 +167,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 drop(namespace::keep(&store));
                 placing.next(&store);
                 flushes.next(&store, &quic).await;
+                continue;
+            }
+            _ = reaps.tick() => {
+                // A value left unreaped is found again on the next pass.
+                let _proposed = reaping.next(&store).await;
                 continue;
             }
             _ = sweeps.tick() => {
@@ -207,17 +214,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 continue;
             }
             _ = replaces.tick() => {
-                // A member left unreplaced is looked at on the next round.
-                let committees = replicas.all();
-                for shard in committees.keys() {
-                    drop(endorse::replace(&store, &committees, &quic, *shard).await);
-                    // A shard left too large is looked at on the next round.
-                    drop(endorse::divide(&store, &committees, &quic, *shard).await);
-                    // A registry records the changes it misses on the next round.
-                    drop(chores::record::record(&store, &committees, &quic, *shard).await);
-                    // And the splits its shards' committees endorsed.
-                    drop(chores::record::divide(&store, &committees, &quic, *shard).await);
-                }
+                endorse_all(&store, &replicas, &quic).await;
                 continue;
             }
             _ = records.tick(), if !unrecorded.is_empty() => {
@@ -238,6 +235,22 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     }
     store.shutdown().await?;
     Ok(())
+}
+
+/// Has each BFT shard's committee endorse what it should: members to
+/// replace, splits, and the changes and splits its registry records.
+async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
+    let committees = replicas.all();
+    for shard in committees.keys() {
+        // A member left unreplaced is looked at on the next round.
+        drop(endorse::replace(store, &committees, quic, *shard).await);
+        // A shard left too large is looked at on the next round.
+        drop(endorse::divide(store, &committees, quic, *shard).await);
+        // A registry records the changes it misses on the next round.
+        drop(chores::record::record(store, &committees, quic, *shard).await);
+        // And the splits its shards' committees endorsed.
+        drop(chores::record::divide(store, &committees, quic, *shard).await);
+    }
 }
 
 /// Tells on stderr why a replica of a shard a split made did not start,

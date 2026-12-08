@@ -57,13 +57,14 @@ mod store;
 mod types;
 
 pub use backup::Backup;
-pub use config::{Config, Entry, MembershipEdit, Payload};
+pub use config::{Clock, Config, Entry, MembershipEdit, Payload, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
 pub use network::chunk::SnapshotChunk;
 pub use network::rpc::{Message, Refusal, Request, Response};
 pub use network::{Connection, Failure, Link, Transport};
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
+pub use oleaph_storage::Deadline;
 pub use openraft;
 pub use proposal::Proposal;
 pub use replica::log_store::{Flusher, LogStore};

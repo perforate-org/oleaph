@@ -18,6 +18,12 @@
 //!   the transaction then reads the parcel's keys again, and puts and
 //!   deletes them as it read them, so a key written since aborts it.
 //!
+//! The transaction reads no key the parcel holds with a deadline: a part
+//! that held one alive could see it expire before the transaction is
+//! decided, and is not prepared. It puts such a key as the parcel holds
+//! it, deadline and all, and a flush that evicts leaves it where it came
+//! from, to expire there.
+//!
 //! A parcel whose transaction aborted is written again in the next round.
 //! The round comes to the marks of the parcels it wrote or skipped, which
 //! the meta shard records as the round after the one it read, with
@@ -25,9 +31,9 @@
 
 use oleaph_meta::{After, Deletes, Flushing, Mark, Note, Pick};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Abort, End, KeyValue, Parcel, Span, Version};
+use oleaph_storage::{Abort, End, KeyValue, Lifetime, Parcel, Span, Version};
 
-use crate::across::{Coordinator, Transacted};
+use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -279,28 +285,74 @@ async fn write<S: Shards>(
         return Ok(Wrote::Written);
     };
     let mut txn = Coordinator::new(shards).begin(into);
-    let entries: Vec<KeyValue> = match after {
-        After::Evict => txn.scan_in(from, keys).await?,
+    // The transaction reads no key the parcel holds with a deadline: a
+    // part that read one alive could see it expire before it is decided,
+    // so it would not be prepared (`Abort::Expiring`). Such a key is put
+    // as the parcel holds it, and an evicting flush leaves it where it is
+    // to expire there.
+    let expiring: Vec<&[u8]> = parcel
+        .entries()
+        .filter(|(_, stored)| stored.lifetime() != Lifetime::Lasting)
+        .map(|(key, _)| key)
+        .collect();
+    let pieces = gaps(keys, &expiring);
+    let entries: Vec<(KeyValue, Lifetime)> = match after {
+        After::Evict => scan(&mut txn, from, &pieces)
+            .await?
+            .into_iter()
+            .map(|entry| (entry, Lifetime::Lasting))
+            .collect(),
         After::Keep(_) | _ => parcel
             .entries()
-            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .map(|(key, stored)| ((key.to_vec(), stored.value().to_vec()), stored.lifetime()))
             .collect(),
     };
     if after == After::Keep(Deletes::Carry) {
-        let there = txn.scan_in(into, keys).await?;
-        for (key, _) in there {
-            if entries.binary_search_by(|(at, _)| at.cmp(&key)).is_err() {
+        for (key, _) in scan(&mut txn, into, &pieces).await? {
+            if entries
+                .binary_search_by(|((at, _), _)| at.cmp(&key))
+                .is_err()
+            {
                 txn.delete_in(into, &key).await?;
             }
         }
     }
-    for (key, value) in entries {
-        txn.put_in(into, &key, value).await?;
+    for ((key, value), lifetime) in entries {
+        txn.put_in_for(into, &key, value, lifetime).await?;
         if after == After::Evict {
             txn.delete_in(from, &key).await?;
         }
     }
     decided(txn.commit().await)
+}
+
+/// The keys of `pieces` of `namespace` and their values, read by `txn`.
+async fn scan<S: Shards>(
+    txn: &mut Across<'_, S>,
+    namespace: NamespaceId,
+    pieces: &[Span],
+) -> Result<Vec<KeyValue>, Unflushed> {
+    let mut entries = Vec::new();
+    for piece in pieces {
+        entries.extend(txn.scan_in(namespace, piece).await?);
+    }
+    Ok(entries)
+}
+
+/// The pieces of `keys` between the keys of `around`, which are in key
+/// order: every key of `keys` but those.
+fn gaps(keys: &Span, around: &[&[u8]]) -> Vec<Span> {
+    let mut pieces = Vec::new();
+    let mut start = keys.start().to_vec();
+    for key in around {
+        pieces.extend(Span::new(
+            start,
+            narrower(&End::Before(key.to_vec()), keys.end()),
+        ));
+        start = successor(key);
+    }
+    pieces.extend(Span::new(start, keys.end().clone()));
+    pieces
 }
 
 /// Deletes every key of `keys` the namespace `into` holds, on `shards`.
@@ -355,7 +407,7 @@ mod tests {
 
     use oleaph_meta::{Flow, Flushed, Flushing, NamespaceName};
 
-    use super::{Round, interval, narrower, successor};
+    use super::{Round, gaps, interval, narrower, successor};
 
     fn span(start: &str, end: Option<&str>) -> Span {
         let end = end.map_or(End::Unbounded, |end| End::Before(end.as_bytes().to_vec()));
@@ -408,6 +460,23 @@ mod tests {
             "to no end"
         );
         assert_eq!(successor(b"a"), b"a\0", "the next key");
+        let around: [&[u8]; 2] = [b"c", b"e"];
+        assert_eq!(
+            gaps(&keys, &around),
+            vec![
+                span("b", Some("c")),
+                span("c\0", Some("e")),
+                span("e\0", Some("m"))
+            ],
+            "the keys between"
+        );
+        let edges: [&[u8]; 2] = [b"b", b"l"];
+        assert_eq!(
+            gaps(&span("b", Some("l\0")), &edges),
+            vec![span("b\0", Some("l"))],
+            "none before the first or after the last"
+        );
+        assert_eq!(gaps(&keys, &[]), vec![keys.clone()], "the whole");
         let before = |end: &str| End::Before(end.as_bytes().to_vec());
         assert_eq!(narrower(&before("c"), &before("b")), before("b"), "nearer");
         assert_eq!(

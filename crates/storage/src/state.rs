@@ -11,12 +11,13 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_tree::{Checkpoints, TreeError};
 use oleaph_wal::Lsn;
 
-use crate::across::TxnId;
+use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
+use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
 use crate::version::{Retention, Unreadable, Version};
@@ -30,6 +31,7 @@ use vstd::view::View as _;
 pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
 pub use self::chunks::{Chunk, Chunks, Cut};
+use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
@@ -41,6 +43,7 @@ pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratifi
 
 mod any;
 mod chunks;
+mod clock;
 mod footprint;
 mod locks;
 mod medium;
@@ -59,6 +62,9 @@ pub enum Noted<'key> {
     Key(&'key [u8]),
     /// Where this transaction across shards stands.
     Txn(TxnId),
+    /// The moment this version was made at, which the state marks or
+    /// forgets: see [`KvState::moment_of`].
+    Moment(Version),
 }
 
 /// The key-value state, versioned: each key keeps the values it had at
@@ -90,6 +96,7 @@ pub struct KvStateOn<M> {
     keys: M,
     version: Version,
     retention: Retention,
+    clock: Clock,
     locks: Locks,
     /// The version a reader holds readable past the retention, if one
     /// does: see [`KvState::hold`]. It is not part of the state, and is
@@ -109,6 +116,7 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
         self.keys == other.keys
             && self.version == other.version
             && self.retention == other.retention
+            && self.clock == other.clock
             && self.locks == other.locks
     }
 }
@@ -139,6 +147,7 @@ impl<M: Keys> KvStateOn<M> {
             keys,
             version: Version::ZERO,
             retention,
+            clock: Clock::new(),
             locks: Locks::EMPTY,
             held: None,
         }
@@ -151,6 +160,7 @@ impl<M: Keys> KvStateOn<M> {
             keys: N::from(self.keys),
             version: self.version,
             retention: self.retention,
+            clock: self.clock,
             locks: self.locks,
             held: self.held,
         }
@@ -174,13 +184,15 @@ impl<M: Keys> KvStateOn<M> {
             keys,
             version: self.version,
             retention: self.retention,
+            clock: self.clock.clone(),
             locks: self.locks.clone(),
             held: None,
         })
     }
 
     /// Applies `command` at `version`, which must be above
-    /// [`KvState::version`]. A write batch commits unless a prepared
+    /// [`KvState::version`], at the moment the last command applied at:
+    /// see [`KvState::apply_at`]. A write batch commits unless a prepared
     /// transaction holds a key it writes; a transaction commits unless,
     /// besides, a command after its read version wrote what it read. A
     /// prepare checks its part as a transaction and locks it; a decision
@@ -194,15 +206,39 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        self.apply_noting(version, command, |_| {})
+        self.apply_noting(version, self.clock.now(), command, |_| {})
     }
 
-    /// Applies `command` as [`KvState::apply`] does, telling `noted` of
-    /// every key whose [`Versions`] it changes, by writing it or by
-    /// forgetting versions no read can see any more, and of every
-    /// transaction across shards whose [`Standing`] it changes, possibly
-    /// more than once: so that a structure built over the keys, such as a
-    /// Merkle tree, can follow.
+    /// Applies `command` at `version` as [`KvState::apply`] does, at
+    /// `moment` on the clock the shard's commands carry, or at the moment
+    /// the last command applied at if that is later.
+    ///
+    /// Values whose deadline is at or before the moment are gone for the
+    /// command, and for reads of the versions from this one on. A command
+    /// that moves the clock on makes its version even if it writes
+    /// nothing, so that reads of the newest version see the moment.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: see [`KvStateOn`].
+    pub fn apply_at(
+        &mut self,
+        version: Version,
+        moment: Deadline,
+        command: Command,
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_noting(version, moment, command, |_| {})
+    }
+
+    /// Applies `command` as [`KvState::apply_at`] does, telling `noted`
+    /// of every key whose [`Versions`] it changes, by writing it or by
+    /// forgetting versions no read can see any more, of every transaction
+    /// across shards whose [`Standing`] it changes, and of every version
+    /// whose moment it marks or forgets, possibly more than once: so that
+    /// a structure built over the keys, such as a Merkle tree, can follow.
     ///
     /// # Errors
     ///
@@ -210,6 +246,7 @@ impl<M: Keys> KvStateOn<M> {
     pub fn apply_noting(
         &mut self,
         version: Version,
+        moment: Deadline,
         command: Command,
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
@@ -217,12 +254,31 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         debug_assert!(version > self.version, "versions only grow");
+        let stamped = self.clock.stamp(moment);
+        let outcome = self.apply_stamped(version, command, &mut noted)?;
+        // The command made `version` already, or wrote nothing.
+        if stamped == Stamped::Ahead && self.version != version {
+            let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Applies `command` at `version`, at the clock's moment.
+    fn apply_stamped(
+        &mut self,
+        version: Version,
+        command: Command,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
         let writes = match command {
             Command::Kv(batch) => match self.locks.conflict(&ReadSet::default(), &batch) {
                 None => batch,
                 Some(abort) => return Ok(Outcome::Aborted(abort)),
             },
-            Command::Txn(transaction) => match self.check(&transaction)? {
+            Command::Txn(transaction) => match self.check(version, &transaction)? {
                 Ok(()) => transaction.into_writes(),
                 Err(abort) => return Ok(Outcome::Aborted(abort)),
             },
@@ -237,14 +293,10 @@ impl<M: Keys> KvStateOn<M> {
                     Err(outcome) => return Ok(outcome),
                 }
             }
-            Command::Collect(step) => return Ok(self.collect(version, step, &mut noted)),
-            Command::Script(script) => {
-                let mut key = |key: &[u8]| noted(Noted::Key(key));
-                return self.run(version, &script, &mut key);
-            }
+            Command::Collect(step) => return Ok(self.collect(version, step, noted)),
+            Command::Script(script) => return self.run(version, &script, noted),
         };
-        let mut key = |key: &[u8]| noted(Noted::Key(key));
-        self.write(version, writes, &mut key)
+        self.write(version, writes, noted)
     }
 
     /// Runs `script` at `version` on the newest values: its writes apply
@@ -255,12 +307,12 @@ impl<M: Keys> KvStateOn<M> {
         &mut self,
         version: Version,
         script: &Script,
-        noted: &mut impl FnMut(&[u8]),
+        noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
     where
         M: Medium,
     {
-        let effect = script.run(|key| Ok(self.get(key)?.map(Cow::into_owned)))?;
+        let effect = script.run(self.clock.now(), |key| self.stored(key))?;
         let nothing = WriteBatch::new();
         let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
         if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
@@ -291,8 +343,11 @@ impl<M: Keys> KvStateOn<M> {
             let Some(part) = prepare.listed() else {
                 return Ok(Outcome::Aborted(Abort::Unlisted(prepare.id())));
             };
-            if let Err(abort) = self.check(prepare.transaction())? {
+            if let Err(abort) = self.check(version, prepare.transaction())? {
                 return Ok(Outcome::Aborted(abort));
+            }
+            if let Some(key) = self.expiring(prepare.transaction())? {
+                return Ok(Outcome::Aborted(Abort::Expiring(key)));
             }
             self.locks.lock(prepare, part);
         }
@@ -346,13 +401,14 @@ impl<M: Keys> KvStateOn<M> {
         Outcome::Committed(version)
     }
 
-    /// Applies `writes` at `version`, telling `noted` of each key whose
-    /// versions it changed.
+    /// Applies `writes` at `version`, at the clock's moment, telling
+    /// `noted` of each key whose versions it changed and of each version
+    /// whose moment it marked or forgot.
     fn write(
         &mut self,
         version: Version,
         writes: WriteBatch,
-        noted: &mut impl FnMut(&[u8]),
+        noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
     where
         M: Medium,
@@ -360,12 +416,22 @@ impl<M: Keys> KvStateOn<M> {
         let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
         let horizon = self.forgetting();
+        let _marked = self
+            .clock
+            .mark(version, horizon, |marked| noted(Noted::Moment(marked)));
         for op in writes.into_ops() {
             let (key, value) = match op {
-                KvOp::Put { key, value } => (key, Some(value)),
+                KvOp::Put {
+                    key,
+                    value,
+                    lifetime,
+                } => {
+                    let stored = Stored::new(&value, lifetime).encode();
+                    (key, Some(stored))
+                }
                 KvOp::Delete { key } => (key, None),
             };
-            noted(&key);
+            noted(Noted::Key(&key));
             self.keys.write(key, version, |history| {
                 history.write(version, value);
                 let _forgot = history.forget(horizon);
@@ -373,10 +439,53 @@ impl<M: Keys> KvStateOn<M> {
         }
         if entering {
             self.keys.sweep(version, |key, history| {
-                keeps(key, history, horizon, &mut *noted)
+                keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)))
             })?;
         }
         Ok(Outcome::Committed(version))
+    }
+
+    /// The newest value of `key` and its lifetime, whether or not it is
+    /// still there at the clock's moment.
+    fn stored(&self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        let Some(history) = self.keys.versions(key, self.version)? else {
+            return Ok(None);
+        };
+        Ok(history
+            .at(self.version)
+            .and_then(Stored::read)
+            .map(|stored| (stored.value().to_vec(), stored.lifetime())))
+    }
+
+    /// Among the next `most` keys from `start` on whose newest version is
+    /// a value, the ones whose values have expired by the later of the
+    /// clock's moment and `moment`, for a leader to reap with
+    /// [`Op::Reap`](crate::Op::Reap); and the key to look on from, or
+    /// `None` past the last. A leader passes its own clock's moment: the
+    /// state's moves on only as commands apply.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn expired(
+        &self,
+        start: &[u8],
+        most: usize,
+        moment: Deadline,
+    ) -> Result<Expired, M::Error> {
+        let now = self.clock.now().max(moment);
+        let mut looked = self
+            .latest()
+            .stored_range(Bound::Included(start), Bound::Unbounded);
+        let mut expired = Vec::new();
+        for record in looked.by_ref().take(most) {
+            let (key, stored) = record?;
+            if Stored::read(&stored).is_some_and(|stored| !stored.lifetime().lives_at(now)) {
+                expired.push(key.into_owned());
+            }
+        }
+        let next = looked.next().transpose()?.map(|(key, _)| key.into_owned());
+        Ok((expired, next))
     }
 
     /// Moves every key at or after `at`, with its history, into a new state
@@ -398,6 +507,7 @@ impl<M: Keys> KvStateOn<M> {
             keys: self.keys.split_off(at, into, self.version)?,
             version: self.version,
             retention: self.retention,
+            clock: self.clock.clone(),
             locks: self.locks.split_off(at),
             held: None,
         })
@@ -508,11 +618,19 @@ impl<M: Keys> KvStateOn<M> {
     /// When the medium fails.
     pub fn confirm(&self, read: &ReadOnly) -> Result<Result<Version, Abort>, M::Error> {
         let transaction = read.transaction();
-        Ok(self.check(transaction)?.map(|()| transaction.read_at()))
+        Ok(self
+            .check(self.version, transaction)?
+            .map(|()| transaction.read_at()))
     }
 
-    fn check(&self, transaction: &Transaction) -> Result<Result<(), Abort>, M::Error> {
-        if let Err(abort) = self.validate(transaction)? {
+    /// Whether `transaction` may commit at `version`, at the clock's
+    /// moment.
+    fn check(
+        &self,
+        version: Version,
+        transaction: &Transaction,
+    ) -> Result<Result<(), Abort>, M::Error> {
+        if let Err(abort) = self.validate(version, transaction)? {
             return Ok(Err(abort));
         }
         Ok(self
@@ -521,19 +639,74 @@ impl<M: Keys> KvStateOn<M> {
             .map_or(Ok(()), Err))
     }
 
-    /// Whether `transaction`'s read version is readable and nothing it read
-    /// was written after it.
-    fn validate(&self, transaction: &Transaction) -> Result<Result<(), Abort>, M::Error> {
+    /// A key `transaction` read whose value, alive at the clock's moment,
+    /// has a deadline: a part that held it could see it expire before it
+    /// is decided.
+    fn expiring(&self, transaction: &Transaction) -> Result<Option<Vec<u8>>, M::Error> {
+        let now = self.clock.now();
+        let expires = |stored: &[u8]| {
+            Stored::read(stored).is_some_and(|stored| {
+                let lifetime = stored.lifetime();
+                lifetime.lives_at(now) && lifetime.deadline().is_some()
+            })
+        };
+        let latest = self.latest();
+        let reads = transaction.reads();
+        for key in reads.keys() {
+            let history = self.keys.versions(key, self.version)?;
+            if history.is_some_and(|history| history.at(self.version).is_some_and(expires)) {
+                return Ok(Some(key.clone()));
+            }
+        }
+        let ranged = reads
+            .ranges()
+            .iter()
+            .flat_map(|range| latest.stored_range(range.start(), range.end()));
+        for record in ranged {
+            let (key, stored) = record?;
+            if expires(&stored) {
+                return Ok(Some(key.into_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether `transaction`'s read version is readable, nothing it read
+    /// was written after it, and nothing it may have read alive is gone
+    /// at the clock's moment: a read of it at `version` would differ.
+    ///
+    /// A read at the read version judges deadlines at the moment the
+    /// version was made at: a value alive then and gone now reads
+    /// otherwise at the newest version.
+    fn validate(
+        &self,
+        version: Version,
+        transaction: &Transaction,
+    ) -> Result<Result<(), Abort>, M::Error> {
         let read_at = transaction.read_at();
         if let Err(unreadable) = self.readable(read_at) {
             return Ok(Err(unreadable.into()));
         }
+        let (then, now) = (self.clock.at(read_at), self.clock.now());
         let written_since = |key: &[u8], history: &Versions| {
-            let version = history.newest();
-            (version > read_at).then(|| Abort::Conflict {
-                key: key.to_vec(),
-                version,
-            })
+            let newest = history.newest();
+            let lifetime = history
+                .at(read_at)
+                .and_then(Stored::read)
+                .map(Stored::lifetime);
+            let expired =
+                lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
+            if newest > read_at {
+                Some(Abort::Conflict {
+                    key: key.to_vec(),
+                    version: newest,
+                })
+            } else {
+                expired.then(|| Abort::Conflict {
+                    key: key.to_vec(),
+                    version,
+                })
+            }
         };
         let reads = transaction.reads();
         for key in reads.keys() {
@@ -577,7 +750,8 @@ impl<M: Keys> KvStateOn<M> {
         self.retention.readable(self.version, at)
     }
 
-    /// The state as it was at version `at`.
+    /// The state as it was at version `at`, at the moment the version
+    /// was made at: values whose deadline was past then are gone.
     ///
     /// # Errors
     ///
@@ -585,16 +759,53 @@ impl<M: Keys> KvStateOn<M> {
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
-        Ok(View { state: self, at })
+        Ok(View {
+            state: self,
+            at,
+            moment: self.clock.at(at),
+        })
     }
 
-    /// The state at its newest version.
+    /// The state at its newest version, at the moment the last command
+    /// applied at.
     #[must_use]
-    pub const fn latest(&self) -> View<'_, M> {
+    pub fn latest(&self) -> View<'_, M> {
+        self.latest_by(self.clock.now())
+    }
+
+    /// The state at its newest version, at `moment` or at the moment the
+    /// last command applied at if that is later: the newest version holds
+    /// until the next command, so a read of it may judge deadlines by
+    /// the clock it reads by, such as a leader's.
+    #[must_use]
+    pub fn latest_by(&self, moment: Deadline) -> View<'_, M> {
         View {
             state: self,
             at: self.version,
+            moment: moment.max(self.clock.now()),
         }
+    }
+
+    /// The moment the last command applied at, on the clock the shard's
+    /// commands carry.
+    #[must_use]
+    pub const fn now(&self) -> Deadline {
+        self.clock.now()
+    }
+
+    /// The moment the version `marked` was made at, if the state keeps it
+    /// as a mark: the clock moved on before it, and a read of a version
+    /// still readable may need it. Versions from a mark to the next were
+    /// made at the mark's moment.
+    #[must_use]
+    pub fn moment_of(&self, marked: Version) -> Option<Deadline> {
+        self.clock.mark_of(marked)
+    }
+
+    /// Every version the state keeps the moment of, with the moment,
+    /// oldest first: see [`KvState::moment_of`].
+    pub fn moments(&self) -> impl ExactSizeIterator<Item = (Version, Deadline)> + '_ {
+        self.clock.marks()
     }
 
     /// Every key with the versions of it still readable, in key order.
@@ -705,13 +916,16 @@ impl<M: Keys> KvStateOn<M> {
     /// Writes the state as
     ///
     /// ```text
-    /// retention u64 | version u64 | keys u64
+    /// retention u64 | version u64 | clock | keys u64
     /// (key | versions u32 | (version u64 | tag u8 | value?)*)*
     /// locks
     /// ```
     ///
     /// keys in order and each key's versions oldest first; tag 1 carries a
-    /// length prefixed value, tag 0 marks a removal. The locks are the
+    /// length prefixed value as the state stores it, with its lifetime,
+    /// tag 0 marks a removal. The clock is the moment the last command
+    /// applied at, `u64`, then the marked versions and their moments,
+    /// `count u32 | (version u64 | moment u64)*`. The locks are the
     /// prepared transactions and the decisions.
     ///
     /// # Errors
@@ -721,6 +935,7 @@ impl<M: Keys> KvStateOn<M> {
     pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
+        self.clock.encode(out)?;
         out.write_all(&self.keys.count().to_le_bytes())?;
         for record in self.all_versions() {
             let (key, history) = record.map_err(io::Error::other)?;
@@ -744,9 +959,11 @@ impl<M: Keys> KvStateOn<M> {
     {
         let retention = NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let version = Version::new(reader.read()?);
+        let clock = Clock::decode(reader, version)?;
         let count = reader.read::<u64>()?;
         let mut state = Self::new(Retention::new(retention));
         state.version = version;
+        state.clock = clock;
         let mut last = None;
         for _ in 0..count {
             let (key, history) = read_record(reader, version)?;
@@ -796,7 +1013,7 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Writes all of the state but its keys: `retention u64 | version u64
-    /// | locks`.
+    /// | clock | locks`, as [`KvState::encode`] writes them.
     ///
     /// # Errors
     ///
@@ -804,6 +1021,7 @@ impl<M: Keys> KvStateOn<M> {
     pub fn encode_head(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.version.get().to_le_bytes())?;
+        self.clock.encode(out)?;
         self.locks.encode(out)
     }
 
@@ -815,11 +1033,12 @@ impl<M: Keys> KvStateOn<M> {
     ///
     /// When the head does not decode.
     pub fn reopen(head: &mut Reader<'_>, keys: M) -> Result<Self, DecodeError> {
-        let (retention, version, locks) = read_head(head)?;
+        let (retention, version, clock, locks) = read_head(head)?;
         Ok(Self {
             keys,
             version,
             retention,
+            clock,
             locks,
             held: None,
         })
@@ -839,6 +1058,7 @@ impl<M: Keys> KvStateOn<M> {
         self.keys.refill(state.keys, state.version)?;
         self.version = state.version;
         self.retention = state.retention;
+        self.clock = state.clock;
         self.locks = state.locks;
         self.held = None;
         Ok(())
@@ -993,13 +1213,14 @@ impl<M: Keys> KvStateOn<M> {
     }
 }
 
-/// Reads a head [`KvState::encode_head`] wrote: the retention, the version
-/// and the locks.
-fn read_head(head: &mut Reader<'_>) -> Result<(Retention, Version, Locks), DecodeError> {
+/// Reads a head [`KvState::encode_head`] wrote: the retention, the
+/// version, the clock and the locks.
+fn read_head(head: &mut Reader<'_>) -> Result<(Retention, Version, Clock, Locks), DecodeError> {
     let retention = NonZeroU64::new(head.read()?).ok_or(DecodeError::Invalid)?;
     let version = Version::new(head.read()?);
+    let clock = Clock::decode(head, version)?;
     let locks = Locks::decode(head, version)?;
-    Ok((Retention::new(retention), version, locks))
+    Ok((Retention::new(retention), version, clock, locks))
 }
 
 /// Writes one key's record as [`KvState::encode`] writes it: the length
@@ -1092,6 +1313,8 @@ impl From<Uncut> for io::Error {
 pub struct View<'a, M = Memory> {
     state: &'a KvStateOn<M>,
     at: Version,
+    /// The moment it judges deadlines at.
+    moment: Deadline,
 }
 
 impl<M> Clone for View<'_, M> {
@@ -1105,6 +1328,10 @@ impl<M> Copy for View<'_, M> {}
 /// A key and its value.
 pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
 
+/// The keys [`KvStateOn::expired`] found expired, and the key to look on
+/// from.
+pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
+
 impl<'a, M: Keys> View<'a, M> {
     /// The version it shows.
     #[must_use]
@@ -1112,19 +1339,43 @@ impl<'a, M: Keys> View<'a, M> {
         self.at
     }
 
-    /// The value of `key` at this version.
+    /// The moment it judges deadlines at.
+    #[must_use]
+    pub const fn moment(self) -> Deadline {
+        self.moment
+    }
+
+    /// The value of `key` at this version, if it is there at its moment.
     ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
         let versions = self.state.keys.versions(key, self.state.version)?;
-        Ok(versions.and_then(|versions| value_at(versions, self.at)))
+        Ok(versions
+            .and_then(|versions| value_at(versions, self.at))
+            .and_then(|stored| alive(stored, self.moment)))
     }
 
-    /// The entries with keys between `start` and `end` at this version, in
-    /// key order. An empty or reversed range yields nothing.
+    /// The entries with keys between `start` and `end` at this version
+    /// whose values are there at its moment, in key order. An empty or
+    /// reversed range yields nothing.
     pub fn range(
+        self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        let moment = self.moment;
+        self.stored_range(start, end)
+            .filter_map(move |record| match record {
+                Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
+                Err(error) => Some(Err(error)),
+            })
+    }
+
+    /// The entries as [`View::range`] reads them, but with their values
+    /// as the state stores them, lifetime and all: alive or not.
+    fn stored_range(
         self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
@@ -1517,6 +1768,17 @@ fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
     match history {
         Cow::Borrowed(history) => history.at(at).map(Cow::Borrowed),
         Cow::Owned(history) => history.at(at).map(|value| Cow::Owned(value.to_vec())),
+    }
+}
+
+/// The value `stored` holds, if it is there at `moment`, lent when
+/// `stored` is. A value that does not read as stored is not there.
+fn alive(stored: Cow<'_, [u8]>, moment: Deadline) -> Option<Cow<'_, [u8]>> {
+    match stored {
+        Cow::Borrowed(stored) => Stored::read(stored)?.at(moment).map(Cow::Borrowed),
+        Cow::Owned(stored) => Stored::read(&stored)?
+            .at(moment)
+            .map(|value| Cow::Owned(value.to_vec())),
     }
 }
 

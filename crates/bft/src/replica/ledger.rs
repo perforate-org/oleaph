@@ -544,7 +544,15 @@ impl Ledger {
     /// [`Ledger::attested`].
     #[must_use]
     pub fn prove_keys(&self, span: &Span) -> Proof {
-        self.tree.prove_keys(self.summary(), self.state.kv(), span)
+        self.prove_keys_at(span, self.state.kv().version())
+    }
+
+    /// A proof of what the shard held in `span` at version `at`, against
+    /// [`Ledger::attested`].
+    #[must_use]
+    pub fn prove_keys_at(&self, span: &Span, at: Version) -> Proof {
+        self.tree
+            .prove_keys(self.summary(), self.state.kv(), span, at)
     }
 
     /// A proof of what became of ingress `id`, against
@@ -568,6 +576,7 @@ impl Ledger {
     pub fn prove(&self, claim: &Claim) -> Proof {
         match claim {
             Claim::Keys(span) => self.prove_keys(span),
+            Claim::KeysAt(span, at) => self.prove_keys_at(span, *at),
             Claim::Receipt(id) => self.prove_receipt(*id),
             Claim::Txn(id) => self.prove_txn(*id),
             Claim::State => {
@@ -850,14 +859,20 @@ impl Ledger {
         let next = self.state.kv().version().get().checked_add(1)?;
         let mut keys = BTreeSet::new();
         let mut txns = BTreeSet::new();
+        let mut moments = BTreeSet::new();
+        let now = moment(self.receipts.now());
         let applied = self
             .state
-            .apply_noting(Version::new(next), command, |change| match change {
+            .apply_noting(Version::new(next), now, command, |change| match change {
                 Noted::Key(key) => drop(keys.insert(key.to_vec())),
                 Noted::Txn(txn) => drop(txns.insert(txn)),
+                Noted::Moment(version) => drop(moments.insert(version)),
                 _ => {}
             })
             .sure();
+        for version in moments {
+            self.tree.moment(self.state.kv(), version);
+        }
         for key in &keys {
             self.tree.key(self.state.kv(), key);
             self.recut.write(key);
