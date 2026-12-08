@@ -110,7 +110,7 @@ impl Pattern {
                 }
                 (None, None) => return true,
                 // The last star takes one byte more, if one is left.
-                _ => match star.filter(|(_, from)| *from < key.len()) {
+                _ => match star.filter(|(_, from)| key.get(*from).is_some()) {
                     None => return false,
                     Some((starred, from)) => {
                         let from = from.saturating_add(1);
@@ -187,6 +187,8 @@ mod tests {
             ("h[a-b]llo", "hbllo", true),
             ("h[b-a]llo", "hallo", true),
             ("h[a-b]llo", "hcllo", false),
+            ("h[a-c]llo", "hbllo", true),
+            ("h[c-a]llo", "hbllo", true),
             ("h\\*llo", "h*llo", true),
             ("h\\*llo", "hello", false),
             ("user:*:name", "user:42:name", true),

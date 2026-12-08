@@ -553,6 +553,13 @@ async fn client_requests() {
         "no replica"
     );
 
+    // The connection kept for node 1 serves only node 1 as reached at
+    // that peer: one that names another key there is reached afresh, and
+    // fails the handshake.
+    let mistaken = Peer::new(nodes[&1].peer.addr(), nodes[&2].peer.key().clone());
+    let mistook = client.reach(first, &mistaken, &ClientRequest::Map).await;
+    assert!(mistook.is_err(), "another key: {mistook:?}");
+
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);
     let refused = link

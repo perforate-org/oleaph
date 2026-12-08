@@ -1,0 +1,116 @@
+//! The server's handling of what arrives on a connection: requests run
+//! in order, empty ones skipped, and the connection closed on `QUIT` or
+//! on bytes that are no request.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::FutureExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::{run, serve};
+use crate::connection::{After, Connection, Cursors};
+use crate::memory::Memory;
+
+/// What `arrived` gets on a new connection: the replies, how many bytes
+/// were taken, and whether the connection goes on.
+fn ran(arrived: &[u8]) -> (String, usize, After) {
+    let (memory, cursors) = (Memory::default(), Cursors::default());
+    let mut connection = Connection::new(&memory, &cursors, 1);
+    let mut replies = Vec::new();
+    let (taken, after) = run(&mut connection, arrived, &mut replies)
+        .now_or_never()
+        .expect("ready");
+    (String::from_utf8(replies).expect("text"), taken, after)
+}
+
+#[test]
+fn requests_run_in_order_and_empty_lines_are_skipped() {
+    let arrived = b"SET k v\r\n\r\n*2\r\n$3\r\nGET\r\n$1\r\nk\r\nPING\r\n";
+    let (replies, taken, after) = ran(arrived);
+    assert_eq!(replies, "+OK\r\n$1\r\nv\r\n+PONG\r\n", "replies");
+    assert_eq!(taken, arrived.len(), "all taken");
+    assert_eq!(after, After::Open, "open");
+}
+
+#[test]
+fn a_partial_request_waits_for_the_rest() {
+    let (replies, taken, after) = ran(b"PING\r\n*1\r\n$4\r\nPI");
+    assert_eq!(replies, "+PONG\r\n", "the whole one");
+    assert_eq!(taken, 6, "only it taken");
+    assert_eq!(after, After::Open, "open");
+}
+
+#[test]
+fn quit_closes_before_what_follows() {
+    let (replies, taken, after) = ran(b"QUIT\r\nPING\r\n");
+    assert_eq!(replies, "+OK\r\n", "nothing after QUIT");
+    assert_eq!(taken, 6, "QUIT taken");
+    assert_eq!(after, After::Close, "closed");
+}
+
+#[test]
+fn a_malformed_request_is_refused_and_closes() {
+    let (replies, _, after) = ran(b"PING\r\n*x\r\n");
+    assert!(
+        replies.starts_with("+PONG\r\n-ERR Protocol error"),
+        "{replies:?}"
+    );
+    assert_eq!(after, After::Close, "closed");
+}
+
+/// Reads from `stream` until it has `expected`, or the stream ends.
+async fn read_to(stream: &mut TcpStream, expected: &str) -> String {
+    let mut read = Vec::new();
+    let mut buffer = [0_u8; 256];
+    while read.len() < expected.len() {
+        let length = stream.read(&mut buffer).await.expect("read");
+        let Some(bytes) = buffer.get(..length).filter(|bytes| !bytes.is_empty()) else {
+            break;
+        };
+        read.extend_from_slice(bytes);
+    }
+    String::from_utf8(read).expect("text")
+}
+
+#[test]
+fn clients_are_answered_over_tcp_until_they_quit() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
+        let mut first = TcpStream::connect(addr).await.expect("connect");
+        first
+            .write_all(b"SET k v\r\nGET k\r\n")
+            .await
+            .expect("write");
+        let set_and_got = "+OK\r\n$1\r\nv\r\n";
+        assert_eq!(
+            read_to(&mut first, set_and_got).await,
+            set_and_got,
+            "pipelined"
+        );
+        let mut second = TcpStream::connect(addr).await.expect("connect");
+        second.write_all(b"GET k\r\nQUIT\r\n").await.expect("write");
+        let got_and_quit = "$1\r\nv\r\n+OK\r\n";
+        assert_eq!(
+            read_to(&mut second, got_and_quit).await,
+            got_and_quit,
+            "the same keys"
+        );
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(5), second.read_to_end(&mut rest));
+        assert_eq!(
+            closed.await.expect("in time").expect("read"),
+            0,
+            "closed after QUIT"
+        );
+        server.abort();
+    });
+}

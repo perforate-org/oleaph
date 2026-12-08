@@ -13,12 +13,14 @@
 //! newest, so it never acts on an old value.
 
 use std::collections::BTreeMap;
+use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Span, Version, WriteBatch,
+    Abort, Command, Draft, End, Finished, KeyValue, KvOp, Outcome, Parcel, Span, Version,
+    WriteBatch,
 };
 
 use crate::across::{Coordinator, Transacted};
@@ -28,7 +30,7 @@ use crate::shards::{Error, Shards};
 
 /// How many times a command is tried before it gives up: a shard that
 /// split, a lock in the way, or, for a change, a write that came first.
-const TRIES: u32 = 16;
+const TRIES: usize = 16;
 
 /// How long a command waits before it tries again, at first; each try
 /// doubles it.
@@ -55,6 +57,25 @@ pub struct Page {
 }
 
 impl Page {
+    /// The page `parcel` holds of `shard`: a page with nothing when
+    /// nothing is left on the shard, after which the next shard starts.
+    fn of(shard: &Shard, parcel: Option<Parcel>) -> Self {
+        let Some(parcel) = parcel else {
+            let next = match shard.span().end() {
+                End::Before(end) => Some(end.clone()),
+                End::Unbounded | _ => None,
+            };
+            return Self::new(Vec::new(), next);
+        };
+        let entries: Vec<KeyValue> = parcel
+            .entries()
+            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .collect();
+        // The smallest key after the parcel's last.
+        let next = [parcel.last(), &[0]].concat();
+        Self::new(entries, Some(next))
+    }
+
     /// A page of `entries`, in key order, after which the next starts at
     /// `next`, or none does.
     #[must_use]
@@ -105,15 +126,19 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Some(Assurance::Bft | _) => return Ok(self.read(namespace, key).await?.1),
             None => return Err(Error::Unmapped(namespace)),
         }
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, key)?;
             let reply = self.call(shard, Call::Latest(key.to_vec())).await?;
-            let Reply::Value(value) = reply else {
-                tries.misrouted(Error::of(reply)).await?;
-                continue;
+            let error = if let Reply::Value(value) = reply {
+                return Ok(value);
+            } else {
+                misrouted(Error::of(reply))?
             };
-            return Ok(value);
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
         }
     }
 
@@ -133,14 +158,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut values = Vec::with_capacity(keys.len());
         for key in keys {
             let shard = self.locate(namespace, key)?;
-            let value = match versions.get(&shard) {
-                Some((held, at)) if held.span().contains(key) => self.value(held, *at, key).await?,
-                Some(_) | None => {
-                    let (held, at) = self.begin(shard).await?;
-                    let value = self.value(&held, at, key).await?;
-                    let _earlier = versions.insert(held.id(), (held, at));
-                    value
-                }
+            let value = if let Some((held, at)) = versions.get(&shard) {
+                self.value(held, *at, key).await?
+            } else {
+                let (held, at) = self.begin(shard).await?;
+                let value = self.value(&held, at, key).await?;
+                let _earlier = versions.insert(held.id(), (held, at));
+                value
             };
             values.push(value);
         }
@@ -155,7 +179,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// As [`Direct::get`].
     pub async fn page(self, namespace: NamespaceId, start: &[u8]) -> Result<Page, Error> {
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, start)?;
             let (held, at) = self.begin(shard).await?;
@@ -163,26 +187,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(Error::Misrouted(Box::new(held)));
             };
             let reply = self.call(held.id(), Call::Parcel { at, span }).await?;
-            let Reply::Parcel(parcel) = reply else {
-                tries.misrouted(Error::of(reply)).await?;
-                continue;
+            let error = if let Reply::Parcel(parcel) = reply {
+                return Ok(Page::of(&held, parcel));
+            } else {
+                misrouted(Error::of(reply))?
             };
-            let Some(parcel) = parcel else {
-                // Nothing is left on this shard: the next page starts
-                // on the next one.
-                let next = match held.span().end() {
-                    End::Before(end) => Some(end.clone()),
-                    End::Unbounded | _ => None,
-                };
-                return Ok(Page::new(Vec::new(), next));
+            let Some(pause) = pauses.next() else {
+                return Err(error);
             };
-            let entries: Vec<KeyValue> = parcel
-                .entries()
-                .map(|(key, value)| (key.to_vec(), value.to_vec()))
-                .collect();
-            // The smallest key after the parcel's last.
-            let next = [parcel.last(), &[0]].concat();
-            return Ok(Page::new(entries, Some(next)));
+            self.shards.pause(pause).await;
         }
     }
 
@@ -195,16 +208,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Uncertain`] when it may or may not have applied, and as
     /// [`Direct::get`].
     pub async fn write(self, namespace: NamespaceId, batch: WriteBatch) -> Result<Version, Error> {
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let Some(shard) = self.one_shard(namespace, &batch)? else {
                 return self.across(namespace, &batch).await;
             };
-            match self.propose(shard, Command::Kv(batch.clone())).await {
+            let error = match self.propose(shard, Command::Kv(batch.clone())).await {
                 Ok(Ok(version)) => return Ok(version),
-                Ok(Err(abort)) => self.refused(&mut tries, shard, abort).await?,
-                Err(error) => tries.misrouted(error).await?,
-            }
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
         }
     }
 
@@ -226,7 +243,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         key: &[u8],
         mut change: impl FnMut(Option<&[u8]>) -> (Next, T),
     ) -> Result<T, Error> {
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let ((held, at), now) = self.read(namespace, key).await?;
             let (next, answer) = change(now.as_deref());
@@ -240,11 +257,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let Finished::Writes(transaction) = draft.finish() else {
                 return Ok(answer);
             };
-            match self.propose(held.id(), Command::Txn(transaction)).await {
+            let error = match self.propose(held.id(), Command::Txn(transaction)).await {
                 Ok(Ok(_)) => return Ok(answer),
-                Ok(Err(abort)) => self.refused(&mut tries, held.id(), abort).await?,
-                Err(error) => tries.misrouted(error).await?,
-            }
+                Ok(Err(abort)) => self.refused(held.id(), abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
         }
     }
 
@@ -255,32 +276,33 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         namespace: NamespaceId,
         key: &[u8],
     ) -> Result<((Shard, Version), Option<Vec<u8>>), Error> {
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let shard = self.locate(namespace, key)?;
             let (held, at) = self.begin(shard).await?;
-            match self.value(&held, at, key).await {
+            let error = match self.value(&held, at, key).await {
                 Ok(value) => return Ok(((held, at), value)),
-                Err(error) => tries.misrouted(error).await?,
-            }
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
         }
     }
 
-    /// Waits, with `tries`, to try a write to `shard` again after it
-    /// refused for `abort`, if it could pass then: a write came first, or
-    /// a lock is in the way, which is resolved if its deadline passed.
-    async fn refused(
-        self,
-        tries: &mut Tries<'shards, S>,
-        shard: ShardId,
-        abort: Abort,
-    ) -> Result<(), Error> {
+    /// Whether a write to `shard` that it refused for `abort` could pass
+    /// if tried again, and what the refusal means then: a write came
+    /// first, or a lock is in the way, which is resolved if its deadline
+    /// passed. The error to give back if no try is left, or now if none
+    /// could pass.
+    async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
         match abort {
-            Abort::Conflict { .. } | Abort::Unreadable(_) => tries.wait(Error::Contended).await,
+            Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
             Abort::Locked { .. } => {
                 let (held, _) = self.begin(shard).await?;
                 let _resolved: bool = resolve_expired(self.shards, &held, &abort).await;
-                tries.wait(Error::Refused(abort)).await
+                Ok(Error::Refused(abort))
             }
             Abort::RolledBack(_)
             | Abort::Fenced(_)
@@ -370,7 +392,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Applies `batch` as one transaction across the shards that hold its
     /// keys.
     async fn across(self, namespace: NamespaceId, batch: &WriteBatch) -> Result<Version, Error> {
-        let mut tries = Tries::new(self.shards);
+        let mut pauses = pauses();
         loop {
             let mut txn = Coordinator::new(self.shards).begin(namespace);
             for op in batch.ops() {
@@ -382,50 +404,37 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match txn.commit().await {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::Unanswered),
-                Transacted::Aborted => tries.wait(Error::Contended).await?,
+                Transacted::Aborted => {}
                 Transacted::Unknown => return Err(Error::Uncertain),
             }
+            let Some(pause) = pauses.next() else {
+                return Err(Error::Contended);
+            };
+            self.shards.pause(pause).await;
         }
     }
 }
 
-/// The tries of one command: how many are left, and how long to wait
-/// before the next.
-#[derive(Debug)]
-struct Tries<'shards, S> {
-    shards: &'shards S,
-    left: u32,
-    pause: Duration,
+/// The pauses between the tries of one command, each twice the last:
+/// one fewer than the tries. A command stops trying when they run out,
+/// so the bound lies in the iterator, not in a test a change could flip.
+type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
+
+/// The pauses of a new command.
+fn pauses() -> Pauses {
+    let doubled: fn(&Duration) -> Option<Duration> = |pause| pause.checked_mul(2);
+    successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
 }
 
-impl<'shards, S: Shards> Tries<'shards, S> {
-    const fn new(shards: &'shards S) -> Self {
-        Self {
-            shards,
-            left: TRIES,
-            pause: FIRST_PAUSE,
-        }
-    }
-
-    /// Waits to try again after `error`, or gives it back when no tries
-    /// are left.
-    async fn wait(&mut self, error: Error) -> Result<(), Error> {
-        let Some(left) = self.left.checked_sub(1) else {
-            return Err(error);
-        };
-        self.left = left;
-        self.shards.pause(self.pause).await;
-        self.pause = self.pause.saturating_mul(2);
-        Ok(())
-    }
-
-    /// Waits to try again after `error`, if the shard split: the client
-    /// learned the shards afresh as it heard so.
-    async fn misrouted(&mut self, error: Error) -> Result<(), Error> {
-        if matches!(error, Error::Misrouted(_)) {
-            self.wait(error).await
-        } else {
-            Err(error)
-        }
+/// `error`, if trying again could pass it: the shard split, and the
+/// client learned the shards afresh as it heard so.
+const fn misrouted(error: Error) -> Result<Error, Error> {
+    if matches!(error, Error::Misrouted(_)) {
+        Ok(error)
+    } else {
+        Err(error)
     }
 }
+
+#[cfg(test)]
+mod tests;

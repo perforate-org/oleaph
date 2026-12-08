@@ -414,6 +414,12 @@ mod tests {
         );
         assert_eq!(read("SCAN x"), Err(Refusal::Cursor), "cursor");
         assert_eq!(read("SCAN 0 COUNT 0"), Err(Refusal::Syntax), "count");
+        let least = Command::Scan {
+            cursor: 0,
+            pattern: None,
+            kind: None,
+        };
+        assert_eq!(read("SCAN 0 COUNT 1"), Ok(least), "the least count");
         assert_eq!(read("SCAN 0 MATCH"), Err(Refusal::Syntax), "no pattern");
     }
 

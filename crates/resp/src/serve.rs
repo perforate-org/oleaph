@@ -105,3 +105,6 @@ async fn run<K: Keyspace>(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

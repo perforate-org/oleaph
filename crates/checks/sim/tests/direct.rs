@@ -3,7 +3,8 @@
 //! off, over two shards. Whatever happens, no increment applies twice or
 //! is lost once a client was told it applied, and every replica ends
 //! with the same state. A batch that spans both shards applies whole,
-//! and pages read every key once.
+//! and pages read every key once. Redis commands on the namespace do the
+//! same through `oleaph-resp`.
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -21,6 +22,8 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next};
 use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_resp::frame::Request;
+use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::WriteBatch;
@@ -187,5 +190,63 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
         let gone = direct.get(NamespaceId::DEFAULT, &keys[0]).await.unwrap();
         assert_eq!(gone, None, "gone");
         cluster.shutdown().await.unwrap();
+    });
+}
+
+/// Runs `line` on `connection`, and shows its reply as RESP2.
+async fn redis<S: oleaph_client::Shards>(
+    connection: &mut Connection<'_, Namespaced<S>>,
+    line: &str,
+) -> String {
+    let words = line
+        .split(' ')
+        .map(|word| word.as_bytes().to_vec())
+        .collect();
+    let command = oleaph_resp::read(Request::new(words)).unwrap();
+    let (reply, _) = connection.run(command).await;
+    let mut out = Vec::new();
+    reply.encode(Protocol::Resp2, &mut out);
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn redis_commands_reach_keys_on_both_shards() {
+    SimRuntime::with_seed(2).block_on(async {
+        let mut cluster = Cluster::start(2, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&counter(SPLIT_AT)).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        let cursors = Cursors::default();
+        let mut connection = Connection::new(&keyspace, &cursors, 1);
+        let lines = [
+            ("GET counter/0", "$-1\r\n"),
+            ("MSET counter/0 a counter/3 b", "+OK\r\n"),
+            ("GET counter/3", "$1\r\nb\r\n"),
+            (
+                "MGET counter/0 counter/1 counter/3",
+                "*3\r\n$1\r\na\r\n$-1\r\n$1\r\nb\r\n",
+            ),
+            ("EXISTS counter/0 counter/1 counter/3", ":2\r\n"),
+            ("INCR counter/2", ":1\r\n"),
+            ("SET counter/0 c XX GET", "$1\r\na\r\n"),
+            (
+                "KEYS *",
+                "*3\r\n$9\r\ncounter/0\r\n$9\r\ncounter/2\r\n$9\r\ncounter/3\r\n",
+            ),
+            ("DEL counter/0 counter/3 counter/1", ":2\r\n"),
+            ("GET counter/0", "$-1\r\n"),
+            // The first shard has nothing left: an empty page.
+            ("SCAN 0", "*2\r\n$1\r\n1\r\n*0\r\n"),
+            ("SCAN 1", "*2\r\n$1\r\n2\r\n*1\r\n$9\r\ncounter/2\r\n"),
+            // Pages end where a parcel did, so the last one is empty.
+            ("SCAN 2", "*2\r\n$1\r\n0\r\n*0\r\n"),
+        ];
+        for (line, expected) in lines {
+            assert_eq!(redis(&mut connection, line).await, expected, "{line}");
+        }
+        drop(connection);
+        keyspace.into_shards().shutdown().await.unwrap();
     });
 }

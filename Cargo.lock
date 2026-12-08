@@ -1202,6 +1202,7 @@ dependencies = [
  "oleaph-history",
  "oleaph-meta",
  "oleaph-raft",
+ "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

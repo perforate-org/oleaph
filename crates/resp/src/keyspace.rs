@@ -49,6 +49,12 @@ impl<S: Shards> Namespaced<S> {
         Self { shards, namespace }
     }
 
+    /// The shards, given back.
+    #[must_use]
+    pub fn into_shards(self) -> S {
+        self.shards
+    }
+
     const fn direct(&self) -> Direct<'_, S> {
         Direct::new(&self.shards)
     }

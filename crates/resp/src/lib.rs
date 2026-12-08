@@ -23,6 +23,8 @@ mod command;
 mod connection;
 mod grammar;
 mod keyspace;
+#[cfg(test)]
+mod memory;
 mod pattern;
 mod refusal;
 mod reply;

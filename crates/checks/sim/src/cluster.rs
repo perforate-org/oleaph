@@ -1392,6 +1392,11 @@ impl Shards for Cluster {
         now()
     }
 
+    /// On the simulated clock, as a client on a wall clock waits.
+    async fn pause(&self, length: Duration) {
+        SimRuntime::sleep(length).await;
+    }
+
     /// The next of this cluster's ids.
     fn next_txn(&self) -> TxnId {
         let mut next = self.txns.lock();
