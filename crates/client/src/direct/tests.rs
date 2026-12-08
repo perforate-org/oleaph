@@ -5,9 +5,10 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
+use oleaph_codec::{Reader, put_bytes};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::{Abort, Command, Deadline, Outcome, TxnId, Version, WriteBatch};
+use oleaph_storage::{Abort, Command, Deadline, Outcome, Parcel, TxnId, Version, WriteBatch};
 use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
@@ -18,6 +19,7 @@ use crate::shards::{Error, Shards};
 /// with the next reply of a script, and nothing once it runs out.
 #[derive(Default)]
 struct Scripted {
+    assurance: Option<Assurance>,
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
     pauses: Mutex<Vec<Duration>>,
@@ -38,7 +40,7 @@ impl Shards for Scripted {
     }
 
     fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
-        Some(Assurance::Cft)
+        Some(self.assurance.unwrap_or(Assurance::Cft))
     }
 
     async fn refresh(&self) -> Vec<Shard> {
@@ -185,4 +187,96 @@ fn a_page_moves_on_from_a_split() {
         "nothing past the end"
     );
     assert_eq!(shards.pauses.lock().len(), 1, "one pause");
+}
+
+/// A parcel of `entries`, in key order.
+fn parcel(entries: &[(&str, &str)]) -> Parcel {
+    let mut bytes = u64::try_from(entries.len())
+        .unwrap_or(0)
+        .to_le_bytes()
+        .to_vec();
+    for (key, value) in entries {
+        put_bytes(&mut bytes, key.as_bytes()).expect("short");
+        put_bytes(&mut bytes, value.as_bytes()).expect("short");
+    }
+    Parcel::decode(&mut Reader::new(&bytes)).expect("a parcel")
+}
+
+#[test]
+fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
+    let shards = Scripted::new([
+        begun(),
+        Reply::Parcel(Some(parcel(&[("a", "1"), ("b", "2")]))),
+    ]);
+    let page = Direct::new(&shards)
+        .page(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready")
+        .expect("a page");
+    let entries = vec![
+        (b"a".to_vec(), b"1".to_vec()),
+        (b"b".to_vec(), b"2".to_vec()),
+    ];
+    assert_eq!(
+        page.into_parts(),
+        (entries, Some(b"b\0".to_vec())),
+        "after b"
+    );
+}
+
+#[test]
+fn keys_on_one_shard_are_read_at_one_version() {
+    let shards = Scripted::new([
+        begun(),
+        Reply::Value(Some(b"1".to_vec())),
+        Reply::Value(None),
+    ]);
+    let read = Direct::new(&shards)
+        .get_all(NamespaceId::DEFAULT, &[b"a".to_vec(), b"b".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
+    let at = Version::new(4);
+    let get = |key: &[u8]| Call::Get {
+        at,
+        key: key.to_vec(),
+    };
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Begin, get(b"a"), get(b"b")],
+        "one begin"
+    );
+}
+
+#[test]
+fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Value(Some(b"1".to_vec()))])
+    };
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
+    let get = Call::Get {
+        at: Version::new(4),
+        key: b"a".to_vec(),
+    };
+    assert_eq!(*shards.calls.lock(), [Call::Begin, get], "begin, then get");
+}
+
+#[test]
+fn a_cft_read_is_one_call() {
+    let shards = Scripted::new([Reply::Value(Some(b"1".to_vec()))]);
+    let read = Direct::new(&shards)
+        .get(NamespaceId::DEFAULT, b"a")
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(b"a".to_vec())],
+        "latest"
+    );
 }

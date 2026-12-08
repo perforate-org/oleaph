@@ -18,8 +18,9 @@ use crate::reply::{Protocol, Reply};
 /// The most cursors a server keeps: past them, it forgets the oldest.
 const MOST_CURSORS: usize = 1 << 16;
 
-/// The most pages `KEYS` reads before it gives up on the rest.
-const MOST_PAGES: usize = 1 << 20;
+/// The most pages `KEYS` reads, about a gigabyte of keys and values:
+/// past them it refuses, and the client should page with `SCAN`.
+const MOST_PAGES: usize = 1 << 10;
 
 /// The version of Redis this server answers as, for clients that choose
 /// what to send by it.
@@ -365,12 +366,12 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                     .filter(|key| pattern.matches(key))
                     .map(Reply::Bulk),
             );
-            match next {
-                Some(next) => start = next,
-                None => break,
-            }
+            let Some(next) = next else {
+                return Ok(Reply::Array(keys));
+            };
+            start = next;
         }
-        Ok(Reply::Array(keys))
+        Err(Refusal::TooManyKeys(MOST_PAGES))
     }
 }
 

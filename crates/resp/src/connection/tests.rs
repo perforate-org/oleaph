@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use futures_util::FutureExt as _;
 use proptest::prelude::*;
 
-use super::{After, Connection, Cursors, stored_integer};
+use super::{After, Connection, Cursors, MOST_PAGES, stored_integer};
 use crate::frame::{Request, words};
 use crate::memory::Memory;
 use crate::refusal::Refusal;
@@ -96,6 +97,22 @@ fn stored_integers_are_strict() {
     for text in ["", "-", "-0", "01", " 1", "1 ", "+1", "1.5"] {
         assert_eq!(stored_integer(text.as_bytes()), None, "{text}");
     }
+}
+
+#[test]
+fn keys_reads_a_bounded_number_of_pages() {
+    // The memory keyspace pages two keys at a time.
+    let most = MOST_PAGES.saturating_mul(2);
+    let pairs = (0..most).fold(String::new(), |mut pairs, key| {
+        let _infallible = write!(pairs, " {key:05} v");
+        pairs
+    });
+    let memory = Memory::default();
+    let replies = session(&memory, &[&format!("MSET{pairs}"), "KEYS *"]);
+    assert!(replies[1].starts_with(&format!("*{most}\r\n")), "every key");
+    let more = session(&memory, &["SET 99999 v", "KEYS *"]);
+    let refused = format!("-{}\r\n", Refusal::TooManyKeys(MOST_PAGES));
+    assert_eq!(more[1], refused, "one more page");
 }
 
 #[test]

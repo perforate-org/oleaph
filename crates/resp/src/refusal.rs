@@ -48,6 +48,9 @@ pub enum Refusal {
     /// An option this server does not offer yet.
     #[error("ERR {0} is not supported yet")]
     Unsupported(&'static str),
+    /// `KEYS` would read more than this many pages.
+    #[error("ERR KEYS would read more than {0} pages of keys; use SCAN")]
+    TooManyKeys(usize),
     /// The bytes are not a request.
     #[error("ERR Protocol error: {0}")]
     Malformed(#[from] Malformed),
