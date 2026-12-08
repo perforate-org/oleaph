@@ -88,7 +88,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 `crates/storage/tests/trace.rs` は、モデルの実行(ITF トレース、`bft` と同じく `oleaph-itf` で読む)を 1 ステップずつシャードの
 `KvState` に再生する。再生側が調整役とネットワークを演じ、モデルのシャードごとに `KvState`、
 トランザクションとシャードごとに `Draft` を持ち、行動に当たるコマンドを渡す: 行動が名指す
-outline の `Prepare`、1 シャードのトランザクションの `Command::Txn`、読むキーを `Get`・書くキーを `Put` するスクリプトの `Command::Script`(答えの値を読んだ値として照合する)、プライマリの `Standing::decides` が出す決定(`tell`・`resolve`)か嘘の
+outline の `Prepare`、1 シャードのトランザクションの `Command::Txn`、読むキーを `Get`・
+書くキーを `Put` するスクリプトの `Command::Script`(答えの値を読んだ値として照合する)、
+プライマリの `Standing::decides` が出す決定(`tell`・`resolve`)か嘘の
 調整役が選んだ決定の `Decide`、読み、読むだけのトランザクションの `confirm`。各ステップの後で、
 シャードごとにどのトランザクションがロック中・どの outline で・どう決まったか、キーごとに
 モデルが書いた各版の値、調整役ごとに読んだ値・準備済みと聞いたシャード・結果を確かめる。
