@@ -345,6 +345,9 @@ impl<M: Keys> KvStateOn<M> {
             if let Err(abort) = self.check(version, prepare.transaction())? {
                 return Ok(Outcome::Aborted(abort));
             }
+            if let Some(key) = self.expiring(prepare.transaction())? {
+                return Ok(Outcome::Aborted(Abort::Expiring(key)));
+            }
             self.locks.lock(prepare, part);
         }
         Ok(Outcome::Prepared(version))
@@ -633,6 +636,38 @@ impl<M: Keys> KvStateOn<M> {
             .locks
             .conflict(transaction.reads(), transaction.writes())
             .map_or(Ok(()), Err))
+    }
+
+    /// A key `transaction` read whose value, alive at the clock's moment,
+    /// has a deadline: a part that held it could see it expire before it
+    /// is decided.
+    fn expiring(&self, transaction: &Transaction) -> Result<Option<Vec<u8>>, M::Error> {
+        let now = self.clock.now();
+        let expires = |stored: &[u8]| {
+            Stored::read(stored).is_some_and(|stored| {
+                let lifetime = stored.lifetime();
+                lifetime.lives_at(now) && lifetime.deadline().is_some()
+            })
+        };
+        let latest = self.latest();
+        let reads = transaction.reads();
+        for key in reads.keys() {
+            let history = self.keys.versions(key, self.version)?;
+            if history.is_some_and(|history| history.at(self.version).is_some_and(expires)) {
+                return Ok(Some(key.clone()));
+            }
+        }
+        let ranged = reads
+            .ranges()
+            .iter()
+            .flat_map(|range| latest.stored_range(range.start(), range.end()));
+        for record in ranged {
+            let (key, stored) = record?;
+            if expires(&stored) {
+                return Ok(Some(key.into_owned()));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether `transaction`'s read version is readable, nothing it read

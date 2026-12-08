@@ -1,7 +1,6 @@
 //! Proposals: what a client asks a shard's log to hold.
 
 use std::fmt;
-use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Split;
@@ -33,18 +32,18 @@ pub(crate) enum Body {
 }
 
 impl Proposal {
-    /// Encodes `command` for the log, stamped with the moment now on
-    /// this node's wall clock. Only a leader's proposals reach the log,
-    /// so the moment is the leader's; replicas apply it at that moment,
-    /// or at the last one they applied at if that is later.
+    /// Encodes `command` for the log, stamped with `now`, the moment on
+    /// the proposing node's wall clock ([`Clock`](crate::Clock)). Only a
+    /// leader's proposals reach the log, so the moment is the leader's;
+    /// replicas apply it at that moment, or at the last one they applied
+    /// at if that is later.
     ///
     /// # Errors
     ///
     /// [`Error::Storage`] when the command is empty or too large to encode,
     /// and [`Error::ProposalTooLarge`] when it does not fit one log record
     /// together with its entry header.
-    pub fn new(command: Command) -> Result<Self> {
-        let now = Deadline::of(SystemTime::now());
+    pub fn new(command: Command, now: Deadline) -> Result<Self> {
         Self::fitting(Body::Command(now, command.encode()?))
     }
 
@@ -137,7 +136,11 @@ mod tests {
 
     #[test]
     fn a_proposal_shows_what_it_carries() {
-        let proposal = Proposal::new(Command::Kv(WriteBatch::new().put("k", "v"))).unwrap();
+        let proposal = Proposal::new(
+            Command::Kv(WriteBatch::new().put("k", "v")),
+            oleaph_storage::Deadline::new(0),
+        )
+        .unwrap();
         let len = proposal.body().len();
         assert_eq!(
             proposal.to_string(),

@@ -11,9 +11,12 @@
 //! one a lying coordinator picked, a read, a confirmation of a
 //! transaction that only read, the one command of a transaction on
 //! one shard that writes, or a [`Script`] that gets each key a
-//! transaction reads and puts each it writes. After every step it checks, on every
+//! transaction reads and puts each it writes, each put living until its
+//! transaction's deadline. A `tick` is a command stamped with a later
+//! moment, a `reap` a script that reaps a key. After every step it checks, on every
 //! shard, which parts are locked, with which outline, how each was
-//! decided, and what every key held at every version the model wrote it,
+//! decided, what every key held at every version the model wrote it and
+//! until when,
 //! and, for each coordinator, what it read, which shards it heard prepared
 //! and how it came out.
 //!
@@ -41,9 +44,9 @@ use std::path::Path;
 use criterion as _;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
-    Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Finished, KvState,
-    NamespaceId, Outcome, Outline, OutlineDigest, Part, PartDigest, Prepare, Primary, Script,
-    Stage, Standing, Stored, TxnId, Version, When,
+    Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
+    KvState, Lifetime, Lives, NamespaceId, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
+    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, When, WriteBatch,
 };
 use proptest as _;
 use tempfile as _;
@@ -61,6 +64,9 @@ struct Instance {
     writes: BTreeMap<&'static str, Vec<&'static str>>,
     /// Each transaction's primary shard.
     primary: BTreeMap<&'static str, &'static str>,
+    /// The deadline of each transaction's writes, for those whose writes
+    /// do not last.
+    lasts: BTreeMap<&'static str, u64>,
 }
 
 impl Instance {
@@ -92,6 +98,7 @@ impl Instance {
                     ("T4", "A"),
                     ("R", "B"),
                 ]),
+                lasts: BTreeMap::new(),
             },
             // `module byzantine` in txn.qnt.
             "byzantine" => Self {
@@ -99,6 +106,7 @@ impl Instance {
                 reads: BTreeMap::from([("T1", vec![]), ("T2", vec!["x"]), ("R", vec!["z"])]),
                 writes: BTreeMap::from([("T1", vec!["x", "z"]), ("T2", vec!["z"]), ("R", vec![])]),
                 primary: BTreeMap::from([("T1", "A"), ("T2", "B"), ("R", "B")]),
+                lasts: BTreeMap::new(),
             },
             // `module one` in txn.qnt.
             "one" => Self {
@@ -124,9 +132,35 @@ impl Instance {
                     ("W", "B"),
                     ("S", "A"),
                 ]),
+                lasts: BTreeMap::new(),
+            },
+            // `module expiry` in txn.qnt.
+            "expiry" => Self {
+                shard_of: BTreeMap::from([("x", "A"), ("y", "B")]),
+                reads: BTreeMap::from([
+                    ("V", vec![]),
+                    ("T1", vec!["x"]),
+                    ("S", vec!["x"]),
+                    ("R", vec!["x"]),
+                ]),
+                writes: BTreeMap::from([
+                    ("V", vec!["x"]),
+                    ("T1", vec!["y"]),
+                    ("S", vec!["x"]),
+                    ("R", vec![]),
+                ]),
+                primary: BTreeMap::from([("V", "A"), ("T1", "B"), ("S", "A"), ("R", "A")]),
+                lasts: BTreeMap::from([("V", 2)]),
             },
             other => panic!("{name}: no instance {other} of txn.qnt"),
         }
+    }
+
+    /// How long `t`'s writes live (`Lasts`).
+    fn lifetime(&self, t: &str) -> Lifetime {
+        self.lasts.get(t).map_or(Lifetime::Lasting, |&until| {
+            Lifetime::Until(Deadline::new(until))
+        })
     }
 
     fn shards(&self) -> BTreeSet<&'static str> {
@@ -186,6 +220,9 @@ impl Instance {
 
 /// `Initial`: the value of a key nobody wrote.
 const INITIAL: &str = "init";
+
+/// `Forever`: the deadline of a value that lasts.
+const FOREVER: i64 = 1000;
 
 /// When every coordinator means to decide: the model has no clock, and no
 /// shard is fenced.
@@ -309,6 +346,12 @@ enum Action {
     RunScript {
         t: String,
     },
+    Tick {
+        s: String,
+    },
+    Reap {
+        k: String,
+    },
 }
 
 impl Action {
@@ -356,6 +399,8 @@ impl Action {
             "confirm" => Self::Confirm { t: t() },
             "commitOne" => Self::CommitOne { t: t() },
             "runScript" => Self::RunScript { t: t() },
+            "tick" => Self::Tick { s: s() },
+            "reap" => Self::Reap { k: text(pick("k")) },
             other => panic!("unknown action {other}"),
         }
     }
@@ -397,9 +442,12 @@ struct Held {
 #[derive(Debug)]
 struct State {
     versions: BTreeMap<String, i64>,
+    /// Each shard's clock, `0` in traces from before deadlines.
+    moments: BTreeMap<String, i64>,
     held: BTreeMap<(String, String), Held>,
-    /// Each key's writes: at which version of its shard, by whom.
-    kv: BTreeMap<String, Vec<(i64, String)>>,
+    /// Each key's writes: at which version of its shard, by whom, until
+    /// when.
+    kv: BTreeMap<String, Vec<(i64, String, i64)>>,
     /// What each transaction read of each key, the empty string for
     /// nothing yet.
     seen: BTreeMap<(String, String), String>,
@@ -421,9 +469,14 @@ fn text(term: Term<'_>) -> String {
 impl State {
     fn read(step: Step<'_>) -> Self {
         let mut versions = BTreeMap::new();
+        let mut moments = BTreeMap::new();
         let mut held = BTreeMap::new();
         for (s, shard) in step.var("shards").unwrap().map().unwrap() {
             let s = text(s);
+            let moment = shard
+                .field("moment")
+                .map_or(0, |moment| moment.int().unwrap());
+            let _: Option<i64> = moments.insert(s.clone(), moment);
             let _: Option<i64> =
                 versions.insert(s.clone(), shard.field("version").unwrap().int().unwrap());
             let locks = texts(shard.field("locks").unwrap());
@@ -456,9 +509,14 @@ impl State {
                     .list()
                     .unwrap()
                     .map(|w| {
+                        // Traces from before deadlines hold lasting writes.
+                        let until = w
+                            .field("until")
+                            .map_or(FOREVER, |until| until.int().unwrap());
                         (
                             w.field("at").unwrap().int().unwrap(),
                             text(w.field("by").unwrap()),
+                            until,
                         )
                     })
                     .collect();
@@ -479,6 +537,7 @@ impl State {
         }
         Self {
             versions,
+            moments,
             held,
             kv,
             seen,
@@ -499,12 +558,15 @@ struct Shard {
     /// The code's version at which the model's version was first reached:
     /// the model counts locks and decisions, the code every command.
     versions: BTreeMap<i64, Version>,
+    /// The moment the leader stamps on each command (`moment`).
+    now: u64,
 }
 
 impl Shard {
     fn apply(&mut self, command: Command) -> Outcome {
         self.applied += 1;
-        self.state.apply(Version::new(self.applied), command).sure()
+        let (version, now) = (Version::new(self.applied), Deadline::new(self.now));
+        self.state.apply_at(version, now, command).sure()
     }
 
     fn standing(&self, id: TxnId) -> Option<Standing> {
@@ -518,6 +580,15 @@ fn outline_of(standing: Option<&Standing>) -> Option<OutlineDigest> {
         Stage::Prepared { outline, .. } => Some(outline),
         Stage::Decided { outline, .. } => outline,
         _ => panic!("a stage the replay does not know"),
+    }
+}
+
+/// The lifetime of a write the model has living `until`.
+fn lifetime_until(until: i64) -> Lifetime {
+    if until == FOREVER {
+        Lifetime::Lasting
+    } else {
+        Lifetime::Until(Deadline::new(u64::try_from(until).unwrap()))
     }
 }
 
@@ -604,8 +675,9 @@ impl Replay {
             let shard = &self.shards[q];
             Draft::new(shard.state.version())
         });
+        let lifetime = self.instance.lifetime(t);
         for k in self.instance.on(&self.instance.writes[t], q) {
-            draft.put(k, t);
+            draft.put_for(k, t, lifetime);
         }
         let part = draft.into_part(self.instance.namespace(q));
         drop(self.parts.insert(key, part.clone()));
@@ -675,6 +747,18 @@ impl Replay {
             Action::Confirm { t } => self.confirm(t),
             Action::CommitOne { t } => self.commit_one(t),
             Action::RunScript { t } => self.run_script(t),
+            Action::Tick { s } => {
+                let shard = self.shard(&s);
+                shard.now += 1;
+                let _outcome = shard.apply(Command::Kv(WriteBatch::new()));
+            }
+            Action::Reap { k } => {
+                let s = self.instance.shard_of[k.as_str()];
+                let reap = Script::new().then(Op::Reap {
+                    key: k.into_bytes(),
+                });
+                let _outcome = self.shard(s).apply(Command::Script(reap));
+            }
         }
     }
 
@@ -684,9 +768,20 @@ impl Replay {
         let reads = self.instance.reads[t.as_str()].clone();
         let writes = self.instance.writes[t.as_str()].clone();
         let s = self.instance.shard_of[reads.iter().chain(&writes).next().unwrap()];
+        let lives = match self.instance.lifetime(&t) {
+            Lifetime::Until(deadline) => Lives::Ending(Ends::At(deadline)),
+            Lifetime::Lasting | _ => Lives::Ending(Ends::Never),
+        };
         let script = writes.iter().fold(
             reads.iter().fold(Script::new(), |script, k| script.get(*k)),
-            |script, k| script.put(*k, t.as_str(), When::Always),
+            |script, k| {
+                script.then(Op::Put {
+                    key: k.as_bytes().to_vec(),
+                    value: t.as_bytes().to_vec(),
+                    when: When::Always,
+                    lives,
+                })
+            },
         );
         let outcome = self.shard(s).apply(Command::Script(script));
         if let Outcome::Ran { answers, .. } = &outcome {
@@ -701,8 +796,9 @@ impl Replay {
     fn commit_one(&mut self, t: String) {
         let s = self.instance.shard_of[self.instance.writes[t.as_str()][0]];
         let mut draft = self.drafts[&(t.clone(), s.to_owned())].clone();
+        let lifetime = self.instance.lifetime(&t);
         for k in self.instance.on(&self.instance.writes[t.as_str()], s) {
-            draft.put(k, t.as_str());
+            draft.put_for(k, t.as_str(), lifetime);
         }
         let Finished::Writes(transaction) = draft.finish() else {
             panic!("{}: {t} writes nothing", self.at("commitOne"));
@@ -788,6 +884,14 @@ impl Replay {
                 held.outline
             );
         }
+        for (s, moment) in &model.moments {
+            let now = self.shards[s].state.now().millis();
+            assert_eq!(
+                i64::try_from(now).unwrap(),
+                *moment,
+                "{at}: the clock of {s}"
+            );
+        }
         for (k, writes) in &model.kv {
             let s = self.instance.shard_of[k.as_str()];
             let shard = &self.shards[s];
@@ -796,15 +900,19 @@ impl Replay {
             let newest = versions
                 .as_ref()
                 .map_or(Version::ZERO, |versions| versions.newest());
-            let expected = writes.last().map_or(Version::ZERO, |(last, _)| real(*last));
+            let expected = writes
+                .last()
+                .map_or(Version::ZERO, |(last, ..)| real(*last));
             assert_eq!(newest, expected, "{at}: the newest write of {k}");
-            for (version, by) in writes {
-                let value = versions
+            for (version, by, until) in writes {
+                let stored = versions
                     .as_ref()
                     .and_then(|versions| versions.at(real(*version)))
-                    .and_then(Stored::read)
-                    .map(Stored::value);
-                assert_eq!(value, Some(by.as_bytes()), "{at}: {k} at version {version}");
+                    .and_then(Stored::read);
+                // A reap is a write by `Initial`: a removal.
+                let written = (by != INITIAL).then(|| (by.as_bytes(), lifetime_until(*until)));
+                let held = stored.map(|stored| (stored.value(), stored.lifetime()));
+                assert_eq!(held, written, "{at}: {k} at version {version}");
             }
         }
         for ((t, k), value) in &model.seen {

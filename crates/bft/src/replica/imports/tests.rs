@@ -972,9 +972,10 @@ fn staged_bytes_add_up_and_a_place_is_staged_once() {
 
 #[test]
 fn staging_past_the_bound_is_refused() {
-    // Each key and its value weigh half the bound: two fill it.
+    // Each key and its value, with the byte that says it lasts, weigh
+    // half the bound: two fill it.
     let half = usize::try_from(super::STAGED_BYTES >> 1).unwrap();
-    let value = "v".repeat(half.checked_sub(1).unwrap());
+    let value = "v".repeat(half.checked_sub(2).unwrap());
     let pairs = [("a", value.as_str()), ("b", value.as_str()), ("c", "")];
     let cut = parcels(&pairs, 1);
     assert_eq!(cut.len(), 3, "a parcel each");
@@ -1002,7 +1003,7 @@ fn staging_past_the_bound_is_refused() {
 fn a_parcel_weighs_its_keys_and_values() {
     let cut = parcels(&[("ab", "cde"), ("f", "")], 64);
     let weights: u64 = cut.iter().map(Parcel::weight).sum();
-    assert_eq!(weights, 6);
+    assert_eq!(weights, 8, "with a byte each for the lifetime");
 }
 
 /// `pairs` cut as a crash fault tolerant shard exports them.

@@ -307,3 +307,43 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
         "b lasts"
     );
 }
+
+#[test]
+fn a_part_across_shards_does_not_hold_a_value_that_expires() {
+    use crate::across::{Primary, TxnId};
+    use crate::command::two_phase::{Part, Prepare};
+    use crate::command::txn::{KeyRange, ReadSet, Transaction};
+    use crate::span::NamespaceId;
+
+    let mut state = living();
+    let mut id = 0_u128;
+    let mut prepare = |state: &mut KvState, version: u64, moment: u64, reads: ReadSet| {
+        id = id.saturating_add(1);
+        let read_at = Version::new(1);
+        let writes = WriteBatch::new().put("w", "1");
+        let part = Part::new(
+            NamespaceId::DEFAULT,
+            Transaction::new(read_at, reads, writes),
+        );
+        let primary = Primary::new(NamespaceId::DEFAULT, "w");
+        let prepare = Prepare::alone(TxnId::new(id), primary, Deadline::new(1000), part).unwrap();
+        at(state, version, moment, Command::Prepare(prepare))
+    };
+    let expiring = Outcome::Aborted(Abort::Expiring(b"b".to_vec()));
+    assert_eq!(
+        prepare(&mut state, 2, 10, reading(&[b"b"], Vec::new())),
+        expiring,
+        "b"
+    );
+    let range = reading(&[], vec![KeyRange::new(Unbounded, Unbounded)]);
+    assert_eq!(
+        prepare(&mut state, 3, 10, range),
+        expiring,
+        "a range over b"
+    );
+    assert_eq!(
+        prepare(&mut state, 4, 10, reading(&[b"a", b"z"], Vec::new())),
+        Outcome::Prepared(Version::new(4)),
+        "a lasts, z holds nothing"
+    );
+}

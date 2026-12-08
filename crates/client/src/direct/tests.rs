@@ -9,8 +9,8 @@ use oleaph_codec::{Reader, put_bytes};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, Failure, Outcome, Parcel, Primary, Script, TxnId, Version,
-    WriteBatch,
+    Abort, Answer, Command, Deadline, Failure, Lifetime, Outcome, Parcel, Primary, Script, Stored,
+    TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -299,7 +299,7 @@ fn a_page_moves_on_from_a_split() {
     assert_eq!(shards.pauses.lock().len(), 1, "one pause");
 }
 
-/// A parcel of `entries`, in key order.
+/// A parcel of `entries`, in key order, each lasting.
 fn parcel(entries: &[(&str, &str)]) -> Parcel {
     let mut bytes = u64::try_from(entries.len())
         .unwrap_or(0)
@@ -307,7 +307,8 @@ fn parcel(entries: &[(&str, &str)]) -> Parcel {
         .to_vec();
     for (key, value) in entries {
         put_bytes(&mut bytes, key.as_bytes()).expect("short");
-        put_bytes(&mut bytes, value.as_bytes()).expect("short");
+        let stored = Stored::new(value.as_bytes(), Lifetime::Lasting).encode();
+        put_bytes(&mut bytes, &stored).expect("short");
     }
     Parcel::decode(&mut Reader::new(&bytes)).expect("a parcel")
 }

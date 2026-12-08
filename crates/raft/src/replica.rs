@@ -227,7 +227,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::Misrouted`] when a key is not in the shard: it split
     /// meanwhile. Nothing is written.
     pub async fn write(&self, batch: WriteBatch) -> Result<LogId> {
-        let proposal = Proposal::new(Command::Kv(batch))?;
+        let proposal = Proposal::new(Command::Kv(batch), C::now())?;
         let response = self.replicate(proposal).await?;
         let _version: Version = version(response.data)?;
         Ok(response.log_id)
@@ -913,7 +913,7 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
-        let response = self.replicate(Proposal::new(command)?).await?;
+        let response = self.replicate(Proposal::new(command, C::now())?).await?;
         match response.data {
             Applied::Data(outcome) => Ok(outcome),
             Applied::Misrouted(shard) => Err(misrouted(shard).into()),
@@ -998,7 +998,7 @@ impl<C: Config> Transaction for Txn<'_, C> {
                 return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
             }
         };
-        let proposal = Proposal::new(Command::Txn(transaction))?;
+        let proposal = Proposal::new(Command::Txn(transaction), C::now())?;
         let response = self.replica.replicate(proposal).await?;
         Ok(version(response.data)?)
     }

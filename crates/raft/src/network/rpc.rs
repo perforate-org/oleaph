@@ -510,7 +510,11 @@ mod tests {
             (log_id(), bytes(), bytes()).prop_map(|(log_id, key, value)| Entry {
                 log_id,
                 payload: EntryPayload::Normal(
-                    Proposal::new(Command::Kv(WriteBatch::new().put(key, value))).unwrap()
+                    Proposal::new(
+                        Command::Kv(WriteBatch::new().put(key, value)),
+                        oleaph_storage::Deadline::new(0)
+                    )
+                    .unwrap()
                 ),
             }),
             log_id().prop_map(|log_id| Entry {

@@ -379,7 +379,11 @@ mod tests {
     }
 
     fn proposal(key: &[u8], value: &[u8]) -> Proposal {
-        Proposal::new(Command::Kv(WriteBatch::new().put(key, value))).unwrap()
+        Proposal::new(
+            Command::Kv(WriteBatch::new().put(key, value)),
+            oleaph_storage::Deadline::new(0),
+        )
+        .unwrap()
     }
 
     fn record() -> impl Strategy<Value = Record> {

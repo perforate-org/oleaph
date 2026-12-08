@@ -50,6 +50,7 @@ pub use rng::Rng;
 pub use seeds::{BadSeeds, each_seed, seeds};
 
 oleaph_raft::declare_config!(
-    /// Replicas on the deterministic simulator.
-    pub Sim, openraft_rt_sim::SimRuntime
+    /// Replicas on the deterministic simulator, stamping proposals with
+    /// its clock.
+    pub Sim, openraft_rt_sim::SimRuntime, clock::now
 );

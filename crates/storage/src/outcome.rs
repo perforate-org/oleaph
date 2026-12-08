@@ -5,14 +5,16 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared version | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
-//! answer  = 1 value (0 | 1 bytes) | 2 integer i64
+//! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
 //!         | 3 rolled-back txn | 4 fenced txn
 //!         | 5 held txn primary deadline
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
+//!         | 9 expiring bytes(key)
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
+//! lifetime = 0 | 1 u64(deadline)
 //! version = u64, txn = u128, deadline = u64
 //! ```
 
@@ -43,6 +45,7 @@ const HELD: u8 = 5;
 const UNREADABLE: u8 = 6;
 const UNLISTED: u8 = 7;
 const FAILED: u8 = 8;
+const EXPIRING: u8 = 9;
 
 const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
@@ -228,6 +231,14 @@ pub enum Abort {
     /// changes.
     #[error(transparent)]
     Failed(#[from] Failure),
+    /// A transaction across shards read `key`, whose value has a
+    /// deadline. Its part would hold the key from its prepare to its
+    /// decision, and a value that expired in between would be gone to
+    /// others while the transaction still saw it: so such a part is not
+    /// prepared. Running it again fails the same way while the value has
+    /// a deadline.
+    #[error("{0:?} expires, and a transaction across shards cannot hold it")]
+    Expiring(Vec<u8>),
 }
 
 impl Abort {
@@ -286,6 +297,10 @@ impl Abort {
                 out.push(tag);
                 put_bytes(out, key)?;
             }
+            Self::Expiring(key) => {
+                out.push(EXPIRING);
+                put_bytes(out, key)?;
+            }
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 let (tag, at, other) = match *unreadable {
@@ -319,6 +334,7 @@ impl Abort {
             ROLLED_BACK => Self::RolledBack(TxnId::decode(reader)?),
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
+            EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
                 primary: Primary::decode(reader)?,
@@ -454,7 +470,9 @@ mod tests {
                 .prop_map(|(at, newest)| Abort::Unreadable(Unreadable::Ahead { at, newest })),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::NotInteger(key))),
-            key.prop_map(|key| Abort::Failed(Failure::Overflow(key))),
+            key.clone()
+                .prop_map(|key| Abort::Failed(Failure::Overflow(key))),
+            key.prop_map(Abort::Expiring),
         ]
     }
 

@@ -174,3 +174,26 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::Stored;
+
+    /// Reading any few bytes never panics, and what reads encodes back to
+    /// exactly those bytes: the encoding has one form for each stored
+    /// value. Ten bytes hold a deadline and a byte of value; longer values
+    /// only lengthen the rest, which is copied as it is.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn stored_values_read_totally_and_roundtrip() {
+        let bytes: [u8; 10] = kani::any();
+        let length: usize = kani::any();
+        kani::assume(length <= bytes.len());
+        let Some(input) = bytes.get(..length) else {
+            return;
+        };
+        if let Some(stored) = Stored::read(input) {
+            assert!(stored.encode() == input);
+        }
+    }
+}
