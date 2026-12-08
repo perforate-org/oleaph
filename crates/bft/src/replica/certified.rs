@@ -577,7 +577,8 @@ impl Proof {
 
     /// The moment a read at `at` judges deadlines at, after checking it
     /// against `root`: that of the last version at or before `at` whose
-    /// moment the state keeps, or the clock's start when there is none.
+    /// moment the state keeps, the one version the range shows, or the
+    /// clock's start when there is none.
     /// At the newest version, the summary's clock if it is later: the
     /// newest version holds until the next command.
     fn moment(&self, root: Digest, at: Version) -> Result<Deadline, Unproved> {
@@ -589,14 +590,16 @@ impl Proof {
             Bound::Included(last.as_slice()),
         );
         let leaves = shown.leaves(self.tree, range)?;
-        let marked = match leaves.last() {
-            Some((_, content)) => {
+        // The range starts at the version whose moment holds at `at`, so
+        // it shows that one alone.
+        let marked = match leaves.as_slice() {
+            [(_, content)] => {
                 let millis = (*content).try_into().map_err(|_| Unproved::Content)?;
                 Deadline::new(u64::from_le_bytes(millis))
             }
             // Nothing between: the range must reach back to the start.
-            None if *from == Version::ZERO => Deadline::new(0),
-            None => return Err(Unproved::Content),
+            [] if *from == Version::ZERO => Deadline::new(0),
+            [] | [_, _, ..] => return Err(Unproved::Content),
         };
         Ok(if at == summary.version {
             marked.max(moment(summary.clock))
@@ -863,12 +866,14 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, NamespaceId,
-        Outline, Prepare, Primary, Retention, Span, Stage, Standing, TxnId, Unreadable, Version,
-        WriteBatch,
+        Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime,
+        NamespaceId, Outline, Prepare, Primary, Retention, Span, Stage, Standing, TxnId,
+        Unreadable, Version, WriteBatch,
     };
 
-    use super::{Keys, Proof, StateTree, Unproved};
+    use std::ops::Bound;
+
+    use super::{Keys, Proof, StateTree, Unproved, moment_label};
     use crate::block::Block;
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
@@ -941,6 +946,80 @@ mod tests {
             tree,
             StateTree::of(&KvState::default(), &receipts, &Imports::default()),
             "an empty state"
+        );
+    }
+
+    /// A block at `seconds` seconds after the epoch, of `batches`, each
+    /// a command that expires a second later.
+    fn at_second(view: u64, seconds: u64, batches: Vec<WriteBatch>) -> Block {
+        let nanos = |whole: u64| whole.saturating_mul(1_000_000_000);
+        let commands = batches
+            .into_iter()
+            .zip(0_u8..)
+            .map(|(batch, nonce)| {
+                let encoded = Command::Kv(batch).encode().unwrap();
+                let nonce = nonce.saturating_add(u8::try_from(view).unwrap().saturating_mul(16));
+                let expiry = nanos(seconds.saturating_add(1));
+                order(&ingress(expiry, nonce, encoded.payload().to_vec()))
+            })
+            .collect();
+        Block::new(
+            View::new(view),
+            Justify::Genesis,
+            Time::new(nanos(seconds)),
+            commands,
+        )
+    }
+
+    #[test]
+    fn a_proof_shows_the_moment_its_version_reads_at() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let lifetime = Lifetime::Until(Deadline::new(2_500));
+        let expiring = WriteBatch::new().put("a", "a").put_for("e", "e", lifetime);
+        // Versions 1 and 2 at one second, so the state keeps the moment
+        // of 1 alone; version 3 at two seconds; and a block at three that
+        // makes no version.
+        let first = vec![expiring, WriteBatch::new().put("c", "c")];
+        let _first = ledger.apply(&at_second(1, 1, first), &vouchers());
+        let later = vec![WriteBatch::new().put("b", "b")];
+        let _later = ledger.apply(&at_second(2, 2, later), &vouchers());
+        let _empty = ledger.apply(&at_second(3, 3, Vec::new()), &vouchers());
+        let root = ledger.attested();
+        let (second, newest) = (Version::new(2), Version::new(3));
+        assert_eq!(
+            ledger
+                .prove_keys(&Span::FULL)
+                .keys(root, newest, &Span::FULL),
+            Ok(entries(&["a", "b", "c"])),
+            "the newest version reads at the clock, past the deadline"
+        );
+        let older = ledger.prove_keys_at(&Span::FULL, second);
+        assert_eq!(
+            older.keys(root, second, &Span::FULL),
+            Ok(entries(&["a", "c", "e"])),
+            "an older one at the moment of the version before it"
+        );
+        assert_eq!(
+            round_trip(&older).keys(root, second, &Span::FULL),
+            Ok(entries(&["a", "c", "e"])),
+            "the moment travels with the proof"
+        );
+        // A proof whose range starts at version 2, which has no moment of
+        // its own, shows none, as if no version before it had one.
+        let kv = ledger.kv();
+        let tree = StateTree::of(kv, &Receipts::new(), &Imports::default());
+        let mut forged = tree.prove_keys(older.summary().clone(), kv, &Span::FULL, second);
+        let label = moment_label(second);
+        let range = (
+            Bound::Included(label.as_slice()),
+            Bound::Included(label.as_slice()),
+        );
+        forged.clock = Some((second, tree.show(range, |_| None)));
+        let rebuilt = tree.attested(older.summary());
+        assert_eq!(
+            forged.keys(rebuilt, second, &Span::FULL),
+            Err(Unproved::Content),
+            "a range that skips the version's moment"
         );
     }
 

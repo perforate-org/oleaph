@@ -769,7 +769,7 @@ impl<M: Keys> KvStateOn<M> {
     /// The state at its newest version, at the moment the last command
     /// applied at.
     #[must_use]
-    pub const fn latest(&self) -> View<'_, M> {
+    pub fn latest(&self) -> View<'_, M> {
         self.latest_by(self.clock.now())
     }
 
@@ -778,16 +778,11 @@ impl<M: Keys> KvStateOn<M> {
     /// until the next command, so a read of it may judge deadlines by
     /// the clock it reads by, such as a leader's.
     #[must_use]
-    pub const fn latest_by(&self, moment: Deadline) -> View<'_, M> {
-        let now = self.clock.now();
+    pub fn latest_by(&self, moment: Deadline) -> View<'_, M> {
         View {
             state: self,
             at: self.version,
-            moment: if moment.millis() > now.millis() {
-                moment
-            } else {
-                now
-            },
+            moment: moment.max(self.clock.now()),
         }
     }
 

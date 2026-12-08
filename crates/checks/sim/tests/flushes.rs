@@ -8,13 +8,15 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::time::Duration;
+
 use oleaph_client::{Coordinator, Round, flush};
 use oleaph_meta::{After, Deletes, Flow, Flushed, Flushing, NamespaceName, Pick};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
-use oleaph_storage::{End, KeyValue, Span, WriteBatch};
-use openraft_rt_sim::SimRuntime;
+use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Span, WriteBatch};
+use openraft_rt_sim::{SimInstant, SimRuntime};
 
 /// The span flushed: every key from `a` up to `n`.
 fn span() -> Span {
@@ -34,6 +36,13 @@ fn entries(entries: &[(&str, &str)]) -> Vec<KeyValue> {
         .iter()
         .map(|(key, value)| (key.as_bytes().to_vec(), value.as_bytes().to_vec()))
         .collect()
+}
+
+/// A lifetime that ends a minute from now, on the simulation's clock.
+fn in_a_minute() -> Lifetime {
+    let elapsed = SimInstant::now().elapsed_since_start().as_millis();
+    let now = u64::try_from(elapsed).expect("millis");
+    Lifetime::Until(Deadline::new(now.saturating_add(60_000)))
 }
 
 /// Writes `batch` into the default namespace.
@@ -108,7 +117,11 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
         assert_eq!(again.unchanged(), first.written(), "each skipped");
         assert_eq!(again.note().flushed().round(), 2, "the next round");
 
-        write(&cluster, WriteBatch::new().delete("banana").put("fig", "4")).await;
+        // A key that expires, carried with its deadline.
+        let fig = WriteBatch::new()
+            .delete("banana")
+            .put_for("fig", "4", in_a_minute());
+        write(&cluster, fig).await;
         let changed = round(&cluster, into, &flow, again.note().flushed().clone()).await;
         assert!(changed.written() > 0, "written: {changed:?}");
         assert_eq!(
@@ -120,6 +133,7 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
         let whole = flow.clone().picking(Pick::Whole);
         let all = round(&cluster, into, &whole, changed.note().flushed().clone()).await;
         assert_eq!(all.unchanged(), 0, "every parcel written: {all:?}");
+        assert_eq!(all.aborted(), 0, "not refused for what expires: {all:?}");
 
         // Left: a delete stays where the keys went.
         write(&cluster, WriteBatch::new().delete("apple")).await;
@@ -129,6 +143,14 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
             held(&cluster, into).await,
             entries(&[("apple", "1"), ("cherry", "3"), ("fig", "4")]),
             "the delete left"
+        );
+        SimRuntime::sleep(Duration::from_secs(61)).await;
+        let later = WriteBatch::new().put("grape", "5");
+        assert_eq!(cluster.write_in(into, later).await, Outcome::Acked, "later");
+        assert_eq!(
+            held(&cluster, into).await,
+            entries(&[("apple", "1"), ("cherry", "3"), ("grape", "5")]),
+            "expired there"
         );
         cluster.shutdown().await.expect("shutdown");
     });
@@ -175,6 +197,28 @@ fn a_flush_that_evicts_moves_its_keys() {
             held(&cluster, NamespaceId::DEFAULT).await,
             Vec::new(),
             "evicted again"
+        );
+        // A key that expires stays, to expire where it is; one that
+        // lasts beside it goes.
+        let beside = WriteBatch::new()
+            .put_for("cherry", "3", in_a_minute())
+            .put("date", "4");
+        write(&cluster, beside).await;
+        let expiring = round(&cluster, into, &flow, Flushed::default()).await;
+        assert_eq!(expiring.aborted(), 0, "not refused: {expiring:?}");
+        let lasting = entries(&[("apple", "1"), ("banana", "2"), ("date", "4")]);
+        assert_eq!(held(&cluster, into).await, lasting, "the lasting one moved");
+        assert_eq!(
+            held(&cluster, NamespaceId::DEFAULT).await,
+            entries(&[("cherry", "3")]),
+            "the expiring one stayed"
+        );
+        SimRuntime::sleep(Duration::from_secs(61)).await;
+        write(&cluster, WriteBatch::new().put("zebra", "outside")).await;
+        assert_eq!(
+            held(&cluster, NamespaceId::DEFAULT).await,
+            Vec::new(),
+            "and expired"
         );
         cluster.settle().await.expect("settle");
         for (node, holdings) in cluster.states().expect("states") {
