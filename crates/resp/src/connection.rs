@@ -4,12 +4,10 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use oleaph_client::Next;
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{Answer as Said, Script, WriteBatch};
 use parking_lot::Mutex;
 
 use crate::command::{Answer, Catalog, Command, Control, When};
-use crate::frame;
 use crate::keyspace::Keyspace;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -207,64 +205,52 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 .await?;
             return Ok(Reply::OK);
         }
-        let reply = self
-            .keyspace
-            .change(key, |old| {
-                let writes = match when {
-                    When::Always => true,
-                    When::Absent => old.is_none(),
-                    When::Present => old.is_some(),
-                };
-                let next = if writes {
-                    Next::Put(value.clone())
-                } else {
-                    Next::Keep
-                };
-                let reply = match (answer, writes) {
-                    (Answer::Old, _) => Reply::value(old.map(<[u8]>::to_vec)),
-                    (Answer::Done, true) => Reply::OK,
-                    (Answer::Done, false) => Reply::Nil,
-                };
-                (next, reply)
-            })
-            .await?;
+        let old = self.old(Script::new().put(key, value, when)).await?;
+        let reply = match answer {
+            Answer::Old => Reply::value(old),
+            Answer::Done if when.admits(old.as_deref()) => Reply::OK,
+            Answer::Done => Reply::Nil,
+        };
         Ok(reply)
     }
 
     async fn set_nx(&self, key: &[u8], value: Vec<u8>) -> Result<Reply, Refusal> {
-        let reply = self
-            .keyspace
-            .change(key, |old| match old {
-                None => (Next::Put(value.clone()), Reply::Integer(1)),
-                Some(_) => (Next::Keep, Reply::Integer(0)),
-            })
+        let old = self
+            .old(Script::new().put(key, value, When::Absent))
             .await?;
-        Ok(reply)
+        Ok(Reply::Integer(old.map_or(1, |_| 0)))
     }
 
     async fn get_del(&self, key: &[u8]) -> Result<Reply, Refusal> {
-        let old = self
-            .keyspace
-            .change(key, |old| {
-                let next = old.map_or(Next::Keep, |_| Next::Delete);
-                (next, old.map(<[u8]>::to_vec))
-            })
-            .await?;
-        Ok(Reply::value(old))
+        Ok(Reply::value(self.old(Script::new().take(key)).await?))
     }
 
+    /// Removes `keys`: all at once when one shard holds them, otherwise
+    /// each on its own.
     async fn del(&self, keys: &[Vec<u8>]) -> Result<Reply, Refusal> {
-        let mut removed = 0_usize;
-        for key in keys {
-            let gone = self
-                .keyspace
-                .change(key, |old| match old {
-                    Some(_) => (Next::Delete, 1),
-                    None => (Next::Keep, 0),
-                })
-                .await?;
-            removed = removed.saturating_add(gone);
-        }
+        let take = |script: Script, key: &Vec<u8>| script.take(key.as_slice());
+        let answers = match self
+            .keyspace
+            .run(keys.iter().fold(Script::new(), take))
+            .await
+        {
+            Err(oleaph_client::Error::Scattered) => {
+                let mut answers = Vec::with_capacity(keys.len());
+                for key in keys {
+                    answers.extend(
+                        self.keyspace
+                            .run(Script::new().take(key.as_slice()))
+                            .await?,
+                    );
+                }
+                answers
+            }
+            ran => ran?,
+        };
+        let removed = answers
+            .iter()
+            .filter(|answer| !matches!(answer, Said::Value(None)))
+            .count();
         Ok(Reply::count(removed))
     }
 
@@ -289,33 +275,31 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     }
 
     async fn incr_by(&self, key: &[u8], by: i64) -> Result<Reply, Refusal> {
-        self.keyspace
-            .change(key, |old| {
-                let sum = old
-                    .map_or(Some(0), stored_integer)
-                    .ok_or(Refusal::NotInteger)
-                    .and_then(|old| old.checked_add(by).ok_or(Refusal::Overflow));
-                match sum {
-                    Ok(sum) => (
-                        Next::Put(sum.to_string().into_bytes()),
-                        Ok(Reply::Integer(sum)),
-                    ),
-                    Err(refusal) => (Next::Keep, Err(refusal)),
-                }
-            })
-            .await?
+        Ok(Reply::Integer(
+            self.integer(Script::new().add(key, by)).await?,
+        ))
     }
 
     async fn append(&self, key: &[u8], value: &[u8]) -> Result<Reply, Refusal> {
-        let length = self
-            .keyspace
-            .change(key, |old| {
-                let joined = [old.unwrap_or_default(), value].concat();
-                let length = joined.len();
-                (Next::Put(joined), length)
-            })
-            .await?;
-        Ok(Reply::count(length))
+        Ok(Reply::Integer(
+            self.integer(Script::new().append(key, value)).await?,
+        ))
+    }
+
+    /// The value the one operation of `script` answered.
+    async fn old(&self, script: Script) -> Result<Option<Vec<u8>>, Refusal> {
+        match self.keyspace.run(script).await?.pop() {
+            Some(Said::Value(old)) => Ok(old),
+            other => Err(unexpected(other.as_ref())),
+        }
+    }
+
+    /// The number the one operation of `script` answered.
+    async fn integer(&self, script: Script) -> Result<i64, Refusal> {
+        match self.keyspace.run(script).await?.pop() {
+            Some(Said::Integer(number)) => Ok(number),
+            other => Err(unexpected(other.as_ref())),
+        }
     }
 
     async fn strlen(&self, key: &[u8]) -> Result<Reply, Refusal> {
@@ -375,15 +359,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     }
 }
 
-/// The integer a key holds, as Redis reads one: decimal, with no sign
-/// but `-`, no leading zeros, and no spaces.
-fn stored_integer(value: &[u8]) -> Option<i64> {
-    let digits = value.strip_prefix(b"-").unwrap_or(value);
-    match digits {
-        [b'0'] if digits.len() == value.len() => Some(0),
-        [b'1'..=b'9', ..] => frame::number(value),
-        _ => None,
-    }
+/// That a script answered `answer`, which its operation does not.
+fn unexpected(answer: Option<&Said>) -> Refusal {
+    Refusal::Store(oleaph_client::Error::Failed(format!(
+        "unexpected answer {answer:?}"
+    )))
 }
 
 #[cfg(test)]

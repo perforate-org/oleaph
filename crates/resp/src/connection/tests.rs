@@ -4,7 +4,9 @@ use std::fmt::Write as _;
 use futures_util::FutureExt as _;
 use proptest::prelude::*;
 
-use super::{After, Connection, Cursors, MOST_PAGES, stored_integer};
+use oleaph_storage::integer;
+
+use super::{After, Connection, Cursors, MOST_PAGES};
 use crate::frame::{Request, words};
 use crate::memory::Memory;
 use crate::refusal::Refusal;
@@ -90,13 +92,17 @@ fn numbers_add_up() {
 }
 
 #[test]
-fn stored_integers_are_strict() {
-    for (text, number) in [("0", Some(0)), ("-7", Some(-7)), ("12", Some(12))] {
-        assert_eq!(stored_integer(text.as_bytes()), number, "{text}");
-    }
-    for text in ["", "-", "-0", "01", " 1", "1 ", "+1", "1.5"] {
-        assert_eq!(stored_integer(text.as_bytes()), None, "{text}");
-    }
+fn del_removes_keys_on_several_shards_one_by_one() {
+    let memory = Memory::split(b"m");
+    let replies = session(
+        &memory,
+        &["MSET a 1 b 2 z 3", "DEL a b", "DEL a z q", "EXISTS a b z"],
+    );
+    assert_eq!(
+        replies,
+        ["+OK\r\n", ":2\r\n", ":1\r\n", ":0\r\n"],
+        "removed"
+    );
 }
 
 #[test]
@@ -247,7 +253,7 @@ fn model(held: &mut BTreeMap<Vec<u8>, Vec<u8>>, op: &Op) -> Reply {
         Op::Get(key) => Reply::value(held.get(key).cloned()),
         Op::Del(key) => Reply::count(usize::from(held.remove(key).is_some())),
         Op::Incr(key) => {
-            let old = held.get(key).map_or(Some(0), |old| stored_integer(old));
+            let old = held.get(key).map_or(Some(0), |old| integer(old));
             match old.map(|old| old.checked_add(1)) {
                 Some(Some(new)) => {
                     let _old = held.insert(key.clone(), new.to_string().into_bytes());

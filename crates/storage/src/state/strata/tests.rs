@@ -6,8 +6,8 @@ use oleaph_codec::Reader;
 use proptest::prelude::*;
 
 use super::Strata;
-use crate::batch::WriteBatch;
 use crate::command::Command;
+use crate::command::batch::WriteBatch;
 use crate::span::{End, Span};
 use crate::state::{
     AnyMedium, Budget, Entry, Keys as _, KvState, KvStateOn, Layering, Medium, Memory, Paged,

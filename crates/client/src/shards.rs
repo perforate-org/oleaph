@@ -76,6 +76,10 @@ pub enum Error {
     /// The shard failed, or answered what the call does not expect.
     #[error("failed: {0}")]
     Failed(String),
+    /// The keys of a script lie on several shards, and a script runs on
+    /// one.
+    #[error("the script's keys lie on several shards")]
+    Scattered,
 }
 
 impl Error {

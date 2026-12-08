@@ -7,13 +7,13 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary, TxnId};
-use crate::batch::{KvOp, WriteBatch};
+use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
 use crate::outcome::{Abort, Outcome};
 use crate::span::Span;
-use crate::two_phase::{Decided, OutlineDigest, PartDigest, Prepare};
 
 use super::standing::{Stage, Standing};
-use crate::txn::ReadSet;
+use crate::command::txn::ReadSet;
 use crate::version::Version;
 
 /// The transactions across shards a state took part in.
@@ -375,9 +375,9 @@ mod tests {
 
     use super::{DECIDED_ABORTED, DECIDED_COMMITTED, Locks, UNOUTLINED};
     use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::two_phase::Prepare;
     use crate::draft::Draft;
     use crate::span::NamespaceId;
-    use crate::two_phase::Prepare;
     use crate::version::Version;
 
     /// Locks fenced at `fence` with the transactions `prepared`, then

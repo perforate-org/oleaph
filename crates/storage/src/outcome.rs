@@ -4,11 +4,14 @@
 //!
 //! ```text
 //! outcome = 1 committed version | 2 prepared version | 3 aborted abort
+//!         | 4 ran version u32(count) answer*
+//! answer  = 1 value (0 | 1 bytes) | 2 integer i64
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
 //!         | 3 rolled-back txn | 4 fenced txn
 //!         | 5 held txn primary deadline
-//!         | 6 unreadable unreadable | 7 unlisted txn
+//!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
+//! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! version = u64, txn = u128, deadline = u64
 //! ```
@@ -23,6 +26,12 @@ use crate::version::{Unreadable, Version};
 const COMMITTED: u8 = 1;
 const PREPARED: u8 = 2;
 const ABORTED: u8 = 3;
+const RAN: u8 = 4;
+
+const VALUE: u8 = 1;
+const INTEGER: u8 = 2;
+const NONE: u8 = 0;
+const SOME: u8 = 1;
 
 const CONFLICT: u8 = 1;
 const LOCKED: u8 = 2;
@@ -31,6 +40,10 @@ const FENCED: u8 = 4;
 const HELD: u8 = 5;
 const UNREADABLE: u8 = 6;
 const UNLISTED: u8 = 7;
+const FAILED: u8 = 8;
+
+const NOT_INTEGER: u8 = 1;
+const OVERFLOW: u8 = 2;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -46,6 +59,14 @@ pub enum Outcome {
     Prepared(Version),
     /// It wrote nothing.
     Aborted(Abort),
+    /// A [`Script`](crate::Script) ran: its writes applied at `at`, and
+    /// its operations answered `answers`, in order.
+    Ran {
+        /// The version its writes applied at.
+        at: Version,
+        /// What each operation answered.
+        answers: Vec<Answer>,
+    },
 }
 
 impl Outcome {
@@ -62,6 +83,13 @@ impl Outcome {
                 out.push(ABORTED);
                 abort.encode(out)?;
             }
+            Self::Ran { at, answers } => {
+                put_version(out, RAN, *at);
+                put_count(out, answers.len())?;
+                for answer in answers {
+                    put_answer(out, answer)?;
+                }
+            }
         }
         Ok(())
     }
@@ -76,6 +104,13 @@ impl Outcome {
             COMMITTED => Ok(Self::Committed(read_version(reader)?)),
             PREPARED => Ok(Self::Prepared(read_version(reader)?)),
             ABORTED => Ok(Self::Aborted(Abort::decode(reader)?)),
+            RAN => {
+                let at = read_version(reader)?;
+                let answers = (0..reader.read::<u32>()?)
+                    .map(|_| read_answer(reader))
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::Ran { at, answers })
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -88,10 +123,38 @@ impl Outcome {
     /// The [`Abort`] when the command aborted.
     pub fn into_result(self) -> Result<Version, Abort> {
         match self {
-            Self::Committed(version) | Self::Prepared(version) => Ok(version),
+            Self::Committed(version) | Self::Prepared(version) | Self::Ran { at: version, .. } => {
+                Ok(version)
+            }
             Self::Aborted(abort) => Err(abort),
         }
     }
+}
+
+/// What an operation of a [`Script`](crate::Script) answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Answer {
+    /// A key's value, or that it held none.
+    Value(Option<Vec<u8>>),
+    /// A number: a sum, or a length.
+    Integer(i64),
+}
+
+/// Why a [`Script`](crate::Script) wrote nothing: an operation could not
+/// run on what its key held. Running the script again fails the same way until the key
+/// changes.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Failure {
+    /// [`Op::Add`](crate::Op::Add) found a value that is not an integer in
+    /// decimal.
+    #[error("{0:?} does not hold an integer")]
+    NotInteger(Vec<u8>),
+    /// [`Op::Add`](crate::Op::Add) would pass the bounds of an `i64`, or
+    /// [`Op::Append`](crate::Op::Append) those of a length.
+    #[error("{0:?} would overflow")]
+    Overflow(Vec<u8>),
 }
 
 /// Why a transaction aborted.
@@ -150,6 +213,11 @@ pub enum Abort {
     /// not name this shard's part: the part is not in the transaction.
     #[error("{0} does not name this part")]
     Unlisted(TxnId),
+    /// An operation of a [`Script`](crate::Script) could not run on what
+    /// its key held. Running it again fails the same way until the key
+    /// changes.
+    #[error(transparent)]
+    Failed(#[from] Failure),
 }
 
 impl Abort {
@@ -198,6 +266,15 @@ impl Abort {
             Self::Unlisted(id) => {
                 out.push(UNLISTED);
                 id.encode(out);
+            }
+            Self::Failed(failure) => {
+                out.push(FAILED);
+                let (tag, key) = match failure {
+                    Failure::NotInteger(key) => (NOT_INTEGER, key),
+                    Failure::Overflow(key) => (OVERFLOW, key),
+                };
+                out.push(tag);
+                put_bytes(out, key)?;
             }
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
@@ -248,6 +325,11 @@ impl Abort {
                 },
                 other => return Err(DecodeError::Tag(other)),
             }),
+            FAILED => Self::Failed(match reader.read::<u8>()? {
+                NOT_INTEGER => Failure::NotInteger(reader.bytes()?.to_vec()),
+                OVERFLOW => Failure::Overflow(reader.bytes()?.to_vec()),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(abort)
@@ -263,12 +345,45 @@ fn read_version(reader: &mut Reader<'_>) -> Result<Version, DecodeError> {
     Ok(Version::new(reader.read()?))
 }
 
+fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
+    let count = u32::try_from(count).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    Ok(())
+}
+
+fn put_answer(out: &mut Vec<u8>, answer: &Answer) -> io::Result<()> {
+    match answer {
+        Answer::Value(None) => out.extend_from_slice(&[VALUE, NONE]),
+        Answer::Value(Some(value)) => {
+            out.extend_from_slice(&[VALUE, SOME]);
+            put_bytes(out, value)?;
+        }
+        Answer::Integer(number) => {
+            out.push(INTEGER);
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+fn read_answer(reader: &mut Reader<'_>) -> Result<Answer, DecodeError> {
+    match reader.read::<u8>()? {
+        VALUE => match reader.read::<u8>()? {
+            NONE => Ok(Answer::Value(None)),
+            SOME => Ok(Answer::Value(Some(reader.bytes()?.to_vec()))),
+            other => Err(DecodeError::Tag(other)),
+        },
+        INTEGER => Ok(Answer::Integer(reader.read::<u64>()?.cast_signed())),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Abort, Outcome};
+    use super::{Abort, Answer, Failure, Outcome};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::span::NamespaceId;
     use crate::version::Unreadable;
@@ -284,7 +399,7 @@ mod tests {
         prop_oneof![
             (key.clone(), version.clone())
                 .prop_map(|(key, version)| Abort::Conflict { key, version }),
-            (key, txn.clone(), primary.clone(), deadline.clone()).prop_map(
+            (key.clone(), txn.clone(), primary.clone(), deadline.clone()).prop_map(
                 |(key, by, primary, deadline)| Abort::Locked {
                     key,
                     by,
@@ -304,6 +419,9 @@ mod tests {
                 .prop_map(|(at, horizon)| Abort::Unreadable(Unreadable::Forgotten { at, horizon })),
             (version.clone(), version)
                 .prop_map(|(at, newest)| Abort::Unreadable(Unreadable::Ahead { at, newest })),
+            key.clone()
+                .prop_map(|key| Abort::Failed(Failure::NotInteger(key))),
+            key.prop_map(|key| Abort::Failed(Failure::Overflow(key))),
         ]
     }
 
@@ -312,6 +430,20 @@ mod tests {
             any::<u64>().prop_map(|version| Outcome::Committed(Version::new(version))),
             any::<u64>().prop_map(|version| Outcome::Prepared(Version::new(version))),
             abort().prop_map(Outcome::Aborted),
+            (any::<u64>(), proptest::collection::vec(answer(), 0..4)).prop_map(|(at, answers)| {
+                Outcome::Ran {
+                    at: Version::new(at),
+                    answers,
+                }
+            }),
+        ]
+    }
+
+    fn answer() -> impl Strategy<Value = Answer> {
+        prop_oneof![
+            proptest::option::of(proptest::collection::vec(any::<u8>(), 0..8))
+                .prop_map(Answer::Value),
+            any::<i64>().prop_map(Answer::Integer),
         ]
     }
 
@@ -328,6 +460,44 @@ mod tests {
             .unwrap();
         assert_eq!(out.get(..2), Some([3, 4].as_slice()), "aborted, fenced");
         assert_eq!(out.len(), 2 + 16, "and the id");
+        out.clear();
+        Outcome::Ran {
+            at: Version::new(2),
+            answers: vec![
+                Answer::Value(None),
+                Answer::Value(Some(b"v".to_vec())),
+                Answer::Integer(-1),
+            ],
+        }
+        .encode(&mut out)
+        .unwrap();
+        assert_eq!(
+            out,
+            [
+                &[4, 2, 0, 0, 0, 0, 0, 0, 0][..],
+                &[3, 0, 0, 0],
+                &[1, 0],
+                &[1, 1, 1, 0, 0, 0, b'v'],
+                &[2],
+                &(-1_i64).to_le_bytes(),
+            ]
+            .concat(),
+            "ran"
+        );
+        out.clear();
+        Outcome::Aborted(Abort::Failed(Failure::Overflow(b"k".to_vec())))
+            .encode(&mut out)
+            .unwrap();
+        assert_eq!(out, [3, 8, 2, 1, 0, 0, 0, b'k'], "failed");
+    }
+
+    #[test]
+    fn a_script_that_ran_is_ok_at_its_version() {
+        let ran = Outcome::Ran {
+            at: Version::new(5),
+            answers: Vec::new(),
+        };
+        assert_eq!(ran.into_result(), Ok(Version::new(5)), "ok");
     }
 
     proptest! {

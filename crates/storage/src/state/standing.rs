@@ -4,7 +4,7 @@
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::{Deadline, Primary};
-use crate::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
+use crate::command::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
 use crate::version::Version;
 
 const PREPARED: u8 = 1;
@@ -203,8 +203,8 @@ mod tests {
 
     use super::{Stage, Standing};
     use crate::across::{Deadline, Primary};
+    use crate::command::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
     use crate::span::NamespaceId;
-    use crate::two_phase::{Decided, Decision, OutlineDigest, PartDigest};
     use crate::version::Version;
 
     fn decode(encoded: &[u8]) -> Result<Standing, DecodeError> {

@@ -1,6 +1,7 @@
 //! Commands that each touch one shard (`Direct`), under faults: counters
 //! that clients add to at once while replicas crash, restart and get cut
-//! off, over two shards. Whatever happens, no increment applies twice or
+//! off, over two shards, half of them by a change that reads first and
+//! half by a script the shard runs as it applies it. Whatever happens, no increment applies twice or
 //! is lost once a client was told it applied, and every replica ends
 //! with the same state. A batch that spans both shards applies whole,
 //! and pages read every key once. Redis commands on the namespace do the
@@ -26,7 +27,7 @@ use oleaph_resp::frame::Request;
 use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{Script, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
@@ -41,8 +42,8 @@ fn counter(index: u64) -> Vec<u8> {
     format!("counter/{index}").into_bytes()
 }
 
-fn count(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes(bytes.try_into().expect("a count"))
+fn count(bytes: &[u8]) -> i64 {
+    oleaph_storage::integer(bytes).expect("a count")
 }
 
 /// How the increments of one counter ended, as their clients were told.
@@ -53,20 +54,26 @@ struct Told {
     refused: u64,
 }
 
-/// Adds one to counter `index`.
-async fn increment(cluster: &Cluster, index: u64) -> Result<u64, Error> {
-    Direct::new(cluster)
+/// Adds one to counter `index`: an even one by a change, an odd one by a
+/// script.
+async fn increment(cluster: &Cluster, index: u64) -> Result<(), Error> {
+    let direct = Direct::new(cluster);
+    if index % 2 == 1 {
+        let script = Script::new().add(counter(index), 1);
+        return direct.run(NamespaceId::DEFAULT, script).await.map(drop);
+    }
+    direct
         .change(NamespaceId::DEFAULT, &counter(index), |held| {
             let next = held.map_or(0, count).checked_add(1).unwrap();
-            (Next::Put(next.to_le_bytes().to_vec()), next)
+            (Next::Put(next.to_string().into_bytes()), ())
         })
         .await
 }
 
-fn tell(told: &mut [Told], index: u64, outcome: &Result<u64, Error>) {
+fn tell(told: &mut [Told], index: u64, outcome: &Result<(), Error>) {
     let told = &mut told[usize::try_from(index).unwrap()];
     match outcome {
-        Ok(_) => told.applied += 1,
+        Ok(()) => told.applied += 1,
         Err(Error::Uncertain) => told.uncertain += 1,
         Err(_) => told.refused += 1,
     }
@@ -124,7 +131,9 @@ fn run(seed: u64) -> Vec<Told> {
             assert_eq!(state, first, "seed {seed}: {id} agrees");
         }
         for (index, heard) in (0..COUNTERS).zip(&told) {
-            let held = first.get(&counter(index)).map_or(0, |bytes| count(&bytes));
+            let held = first
+                .get(&counter(index))
+                .map_or(0, |bytes| u64::try_from(count(&bytes)).unwrap());
             assert!(
                 (heard.applied..=heard.applied + heard.uncertain).contains(&held),
                 "seed {seed}: counter {index} holds {held}, told {heard:?}"

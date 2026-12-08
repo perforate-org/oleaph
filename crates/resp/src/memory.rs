@@ -2,19 +2,47 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_client::{Error, Next, Page};
-use oleaph_storage::{KvOp, WriteBatch};
+use std::convert::Infallible;
+
+use oleaph_client::{Error, Page};
+use oleaph_storage::{Abort, Answer, KvOp, Script, WriteBatch};
 use parking_lot::Mutex;
 
 use crate::keyspace::Keyspace;
 
-/// Keys in memory, paged two at a time.
+/// Keys in memory, paged two at a time, on one shard or, split at a
+/// key, on two.
 #[derive(Default)]
 pub(crate) struct Memory {
     keys: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+    split: Option<Vec<u8>>,
 }
 
 impl Memory {
+    /// Keys on two shards, the second from `at` on.
+    pub(crate) fn split(at: &[u8]) -> Self {
+        Self {
+            split: Some(at.to_vec()),
+            ..Self::default()
+        }
+    }
+
+    fn apply(&self, batch: &WriteBatch) {
+        let mut held = self.keys.lock();
+        for op in batch.ops() {
+            match op {
+                KvOp::Put { key, value } => {
+                    let _old = held.insert(key.clone(), value.clone());
+                }
+                KvOp::Delete { key } => {
+                    let _old = held.remove(key);
+                }
+                _ => panic!("no other op"),
+            }
+        }
+        drop(held);
+    }
+
     /// Every key and its value.
     pub(crate) fn keys(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
         self.keys.lock().clone()
@@ -34,41 +62,24 @@ impl Keyspace for Memory {
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
-        let mut held = self.keys.lock();
-        for op in batch.ops() {
-            match op {
-                KvOp::Put { key, value } => {
-                    let _old = held.insert(key.clone(), value.clone());
-                }
-                KvOp::Delete { key } => {
-                    let _old = held.remove(key);
-                }
-                _ => panic!("no other op"),
-            }
-        }
-        drop(held);
+        self.apply(&batch);
         Ok(())
     }
 
-    async fn change<T: Send>(
-        &self,
-        key: &[u8],
-        mut change: impl FnMut(Option<&[u8]>) -> (Next, T) + Send,
-    ) -> Result<T, Error> {
-        let mut held = self.keys.lock();
-        let (next, answer) = change(held.get(key).map(Vec::as_slice));
-        match next {
-            Next::Keep => {}
-            Next::Put(value) => {
-                let _old = held.insert(key.to_vec(), value);
-            }
-            Next::Delete => {
-                let _old = held.remove(key);
-            }
-            _ => panic!("no other change"),
+    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
+        let sides = script
+            .ops()
+            .iter()
+            .map(|op| self.split.as_deref().is_some_and(|at| op.key() >= at));
+        if sides.clone().any(|side| side) && sides.clone().any(|side| !side) {
+            return Err(Error::Scattered);
         }
-        drop(held);
-        Ok(answer)
+        let held = self.keys();
+        let ran: Result<_, Infallible> = script.run(|key| Ok(held.get(key).cloned()));
+        let Ok(ran) = ran;
+        let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
+        self.apply(&batch);
+        Ok(answers)
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {

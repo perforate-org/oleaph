@@ -18,8 +18,8 @@ use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Prepare, Primary,
-    WriteBatch,
+    Answer, Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Prepare,
+    Primary, Script, WriteBatch,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -175,10 +175,17 @@ fn a_command_on_one_shard_waits_a_lock_out_and_resolves_it() {
             .await;
         assert_eq!(changed, Ok(Some(b"3".to_vec())), "a change waits it out");
         assert!(cluster.unlocked(), "and resolves it");
+
+        abandon(&cluster).await;
+        let ran = direct
+            .run(NamespaceId::DEFAULT, Script::new().append("a", "5"))
+            .await;
+        assert_eq!(ran, Ok(vec![Answer::Integer(2)]), "a script waits it out");
+        assert!(cluster.unlocked(), "and resolves it");
         cluster.settle().await.expect("settle");
-        let four = (Some(b"4".to_vec()), Some(b"1".to_vec()));
+        let last = (Some(b"45".to_vec()), Some(b"1".to_vec()));
         for value in values(&cluster) {
-            assert_eq!(value, four, "only the commands' writes");
+            assert_eq!(value, last, "only the commands' writes");
         }
         cluster.shutdown().await.expect("shutdown");
     });

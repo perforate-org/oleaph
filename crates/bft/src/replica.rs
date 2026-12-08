@@ -1404,7 +1404,7 @@ impl<H: Host> Transaction for Txn<'_, H> {
         match self.replica.propose(Command::Txn(transaction)).await? {
             Outcome::Committed(version) | Outcome::Prepared(version) => Ok(version),
             Outcome::Aborted(abort) => Err(oleaph_storage::Error::from(abort).into()),
-            other => Err(Error::Failed(
+            other @ (Outcome::Ran { .. } | _) => Err(Error::Failed(
                 format!("a transaction settled as {other:?}").into(),
             )),
         }

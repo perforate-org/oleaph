@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use oleaph_storage::{Abort, Failure};
+
 use crate::frame::Malformed;
 
 /// Why a request failed. Each is written as an error reply: a code in
@@ -56,7 +58,21 @@ pub enum Refusal {
     Malformed(#[from] Malformed),
     /// The cluster failed the command.
     #[error("ERR {0}")]
-    Store(#[from] oleaph_client::Error),
+    Store(oleaph_client::Error),
+}
+
+impl From<oleaph_client::Error> for Refusal {
+    /// The refusal Redis gives where a script could not run on what its
+    /// key held; otherwise that the cluster failed.
+    fn from(error: oleaph_client::Error) -> Self {
+        let oleaph_client::Error::Refused(Abort::Failed(failure)) = &error else {
+            return Self::Store(error);
+        };
+        match failure {
+            Failure::NotInteger(_) => Self::NotInteger,
+            Failure::Overflow(_) | _ => Self::Overflow,
+        }
+    }
 }
 
 impl Refusal {
@@ -77,6 +93,29 @@ impl Refusal {
 #[cfg(test)]
 mod tests {
     use super::Refusal;
+
+    #[test]
+    fn failed_scripts_are_refused_in_redis_words() {
+        use oleaph_client::Error;
+        use oleaph_storage::{Abort, Failure};
+
+        let failed = |failure| Refusal::from(Error::Refused(Abort::Failed(failure)));
+        assert_eq!(
+            failed(Failure::NotInteger(b"k".to_vec())),
+            Refusal::NotInteger,
+            "text"
+        );
+        assert_eq!(
+            failed(Failure::Overflow(b"k".to_vec())),
+            Refusal::Overflow,
+            "overflow"
+        );
+        assert_eq!(
+            Refusal::from(Error::Contended),
+            Refusal::Store(Error::Contended),
+            "the rest"
+        );
+    }
 
     #[test]
     fn an_unknown_command_names_its_first_arguments() {

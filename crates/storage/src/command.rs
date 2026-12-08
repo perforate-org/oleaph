@@ -1,12 +1,19 @@
-//! Commands, and how they are encoded as log records.
+//! Commands, and how they are encoded as log records: one module for each
+//! kind of command.
+
+pub(crate) mod batch;
+pub(crate) mod script;
+pub(crate) mod two_phase;
+pub(crate) mod txn;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::batch::WriteBatch;
+use crate::command::batch::WriteBatch;
+use crate::command::script::Script;
+use crate::command::two_phase::{Collect, Decide, Prepare};
+use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
 use crate::span::{NamespaceId, Span};
-use crate::two_phase::{Collect, Decide, Prepare};
-use crate::txn::Transaction;
 
 /// Everything that can be written to the log.
 ///
@@ -26,6 +33,9 @@ pub enum Command {
     Decide(Decide),
     /// A step of forgetting the decisions on transactions across shards.
     Collect(Collect),
+    /// Operations on keys, run on the values they hold as the command
+    /// applies.
+    Script(Script),
 }
 
 /// A [`Command`] together with its log payload, ready to be committed.
@@ -76,6 +86,7 @@ const KIND_TXN: u8 = 2;
 const KIND_PREPARE: u8 = 3;
 const KIND_DECIDE: u8 = 4;
 const KIND_COLLECT: u8 = 5;
+const KIND_SCRIPT: u8 = 6;
 
 impl Command {
     /// Whether everything the command reads or writes is in `span` of
@@ -88,6 +99,7 @@ impl Command {
             Self::Kv(batch) => batch.fits(span),
             Self::Txn(transaction) => transaction.fits(span),
             Self::Prepare(prepare) => prepare.fits(namespace, span),
+            Self::Script(script) => script.fits(span),
             Self::Decide(_) | Self::Collect(_) => true,
         }
     }
@@ -95,12 +107,12 @@ impl Command {
     /// Encodes the command as `version u8 | kind u8 | body`: kind 1 is a
     /// write batch, as [`WriteBatch`] encodes it, kind 2 a transaction,
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
-    /// [`Decide`] and kind 5 a step of [`Collect`].
+    /// [`Decide`], kind 5 a step of [`Collect`] and kind 6 a [`Script`].
     ///
     /// # Errors
     ///
     /// [`Error::EmptyBatch`] when a write batch or a transaction writes
-    /// nothing, and [`Error::BatchTooLarge`] when the payload does not fit
+    /// nothing or a script does nothing, and [`Error::BatchTooLarge`] when the payload does not fit
     /// one record.
     pub fn encode(self) -> Result<Encoded> {
         let mut payload = vec![VERSION];
@@ -125,6 +137,13 @@ impl Command {
             Self::Collect(step) => {
                 payload.push(KIND_COLLECT);
                 step.encode(&mut payload);
+            }
+            Self::Script(script) => {
+                if script.is_empty() {
+                    return Err(Error::EmptyBatch);
+                }
+                payload.push(KIND_SCRIPT);
+                script.encode(&mut payload)?;
             }
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
@@ -154,6 +173,7 @@ impl Command {
             KIND_PREPARE => Self::Prepare(Prepare::decode(&mut reader)?),
             KIND_DECIDE => Self::Decide(Decide::decode(&mut reader)?),
             KIND_COLLECT => Self::Collect(Collect::decode(&mut reader)?),
+            KIND_SCRIPT => Self::Script(Script::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -178,11 +198,12 @@ mod tests {
 
     use super::{Command, Encoded};
     use crate::across::{Deadline, Primary, TxnId};
-    use crate::batch::{KvOp, WriteBatch};
+    use crate::command::batch::{KvOp, WriteBatch};
+    use crate::command::script::Script;
+    use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
+    use crate::command::txn::{KeyRange, ReadSet, Transaction};
     use crate::error::Error;
     use crate::span::NamespaceId;
-    use crate::two_phase::{Collect, Decide, Decision, Part, Prepare};
-    use crate::txn::{KeyRange, ReadSet, Transaction};
     use crate::version::Version;
     use oleaph_codec::DecodeError;
 
@@ -248,6 +269,13 @@ mod tests {
         assert!(
             matches!(Command::Txn(reads_only).encode(), Err(Error::EmptyBatch)),
             "a transaction that writes nothing"
+        );
+        assert!(
+            matches!(
+                Command::Script(Script::new()).encode(),
+                Err(Error::EmptyBatch)
+            ),
+            "a script that does nothing"
         );
     }
 
@@ -356,12 +384,13 @@ mod tests {
             commits in any::<bool>(),
         ) {
             let decision = if commits { Decision::Commit } else { Decision::Abort };
-            let primary = Primary::new(NamespaceId::new(namespace), key);
+            let primary = Primary::new(NamespaceId::new(namespace), key.clone());
             for command in [
                 Command::Prepare(Prepare::alone(TxnId::new(id), primary.clone(), Deadline::new(deadline), Part::new(NamespaceId::new(namespace), transaction)).unwrap()),
                 Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
                 Command::Collect(Collect::Fence(Deadline::new(deadline))),
                 Command::Collect(Collect::Forget(Deadline::new(deadline))),
+                Command::Script(Script::new().get(key.clone()).add(key, 1)),
             ] {
                 let encoded = command.clone().encode().unwrap();
                 prop_assert_eq!(Command::decode(encoded.payload()), Ok(command));

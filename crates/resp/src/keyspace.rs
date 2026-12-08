@@ -3,9 +3,9 @@
 
 use std::future::Future;
 
-use oleaph_client::{Direct, Error, Next, Page, Shards};
+use oleaph_client::{Direct, Error, Page, Shards};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{Answer, Script, WriteBatch};
 
 /// The keys of one namespace, as the commands need them. Each method
 /// touches one shard where it can.
@@ -22,13 +22,11 @@ pub trait Keyspace: Sync {
     /// Applies `batch`, all of it or none.
     fn write(&self, batch: WriteBatch) -> impl Future<Output = Result<(), Error>> + Send;
 
-    /// Changes `key` as `change` says given its value, if no other write
-    /// to the key comes between; what `change` answered.
-    fn change<T: Send>(
-        &self,
-        key: &[u8],
-        change: impl FnMut(Option<&[u8]>) -> (Next, T) + Send,
-    ) -> impl Future<Output = Result<T, Error>> + Send;
+    /// Runs `script` where its keys are, on the values they hold then,
+    /// all of it or none: what each operation answered.
+    ///
+    /// [`Error::Scattered`] when its keys are not all on one shard.
+    fn run(&self, script: Script) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
 
     /// The entries from `start` on, a page of them, and where the next
     /// page starts.
@@ -76,12 +74,8 @@ impl<S: Shards> Keyspace for Namespaced<S> {
             .map(|_version| ())
     }
 
-    async fn change<T: Send>(
-        &self,
-        key: &[u8],
-        change: impl FnMut(Option<&[u8]>) -> (Next, T) + Send,
-    ) -> Result<T, Error> {
-        self.direct().change(self.namespace, key, change).await
+    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
+        self.direct().run(self.namespace, script).await
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {
