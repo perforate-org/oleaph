@@ -8,7 +8,7 @@ use super::{KvState, Noted, Sure, reading, roundtrip, transaction};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
-use crate::command::script::Script;
+use crate::command::script::{Op, Script};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::Span;
@@ -190,8 +190,8 @@ fn a_transaction_aborts_when_what_it_read_alive_is_gone() {
 fn a_reaper_removes_only_what_is_gone_and_parcels_skip_it() {
     let mut state = living();
     let reap = Script::new()
-        .then(crate::command::script::Op::Reap { key: b"a".to_vec() })
-        .then(crate::command::script::Op::Reap { key: b"b".to_vec() });
+        .then(Op::Reap { key: b"a".to_vec() })
+        .then(Op::Reap { key: b"b".to_vec() });
     let ran = at(&mut state, 2, 20, Command::Script(reap));
     assert_eq!(
         ran,
@@ -237,5 +237,73 @@ fn a_split_keeps_the_clock_on_both_sides() {
     assert_eq!(
         right.view(Version::new(1)).unwrap().moment(),
         Deadline::new(10)
+    );
+}
+
+#[test]
+fn expired_keys_are_found_a_stretch_at_a_time() {
+    let mut state = KvState::default();
+    let batch = WriteBatch::new()
+        .put_for("a", "1", until(20))
+        .put("b", "2")
+        .put_for("c", "3", until(30))
+        .put_for("d", "4", until(20))
+        .put_for("e", "5", until(40));
+    let _written = at(&mut state, 1, 10, Command::Kv(batch));
+    let _removed = at(
+        &mut state,
+        2,
+        10,
+        Command::Kv(WriteBatch::new().delete("e")),
+    );
+    assert_eq!(
+        state.expired(b"", 9, Deadline::new(0)).sure(),
+        (Vec::new(), None),
+        "none yet"
+    );
+    assert_eq!(
+        state.expired(b"", 9, Deadline::new(25)).sure(),
+        (b"ad".iter().map(|&key| vec![key]).collect(), None),
+        "by a later moment"
+    );
+    let _moved = at(&mut state, 3, 25, Command::Kv(WriteBatch::new()));
+    let keys = |names: &[&str]| -> Vec<Vec<u8>> {
+        names.iter().map(|name| name.as_bytes().to_vec()).collect()
+    };
+    assert_eq!(
+        state.expired(b"", 2, Deadline::new(0)).sure(),
+        (keys(&["a"]), Some(b"c".to_vec())),
+        "the first two"
+    );
+    assert_eq!(
+        state.expired(b"c", 2, Deadline::new(0)).sure(),
+        (keys(&["d"]), None),
+        "from c, removed e not counted"
+    );
+    assert_eq!(
+        state.expired(b"b", 1, Deadline::new(0)).sure(),
+        (Vec::new(), Some(b"c".to_vec())),
+        "one"
+    );
+    let reaped = at(
+        &mut state,
+        4,
+        25,
+        Command::Script(
+            Script::new()
+                .then(Op::Reap { key: b"a".to_vec() })
+                .then(Op::Reap { key: b"b".to_vec() }),
+        ),
+    );
+    assert!(matches!(reaped, Outcome::Ran { .. }), "{reaped:?}");
+    assert_eq!(
+        state.expired(b"", 9, Deadline::new(0)).sure(),
+        (keys(&["d"]), None),
+        "a reaped"
+    );
+    assert_eq!(
+        state.get(b"b").sure().as_deref(),
+        Some(&b"2"[..]),
+        "b lasts"
     );
 }

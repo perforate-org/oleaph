@@ -4,6 +4,7 @@
 
 pub mod endorse;
 pub mod follow;
+pub mod reap;
 pub mod record;
 pub mod report;
 pub mod split;

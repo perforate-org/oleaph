@@ -69,6 +69,11 @@ exclude_re = [
     # collection it starts is tested through the console's `collect`.
     "replace sweep -> Option<Collected> with None",
     "replace != with == in sweep",
+    # Reaping only removes values reads hide already. The node reaps each
+    # second on its own as well, so a test cannot tell which pass removed
+    # a value, nor how many each did; `KvStateOn::expired` and `Op::Reap`
+    # are tested on what they find and remove.
+    "chores/reap\\.rs",
     # Why a replica of a new shard did not start goes to the operator on
     # stderr, which the node's tests do not read.
     "replace tell -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)",

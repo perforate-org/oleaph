@@ -453,6 +453,37 @@ impl<M: Keys> KvStateOn<M> {
             .map(|stored| (stored.value().to_vec(), stored.lifetime())))
     }
 
+    /// Among the next `most` keys from `start` on whose newest version is
+    /// a value, the ones whose values have expired by the later of the
+    /// clock's moment and `moment`, for a leader to reap with
+    /// [`Op::Reap`](crate::Op::Reap); and the key to look on from, or
+    /// `None` past the last. A leader passes its own clock's moment: the
+    /// state's moves on only as commands apply.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn expired(
+        &self,
+        start: &[u8],
+        most: usize,
+        moment: Deadline,
+    ) -> Result<Expired, M::Error> {
+        let now = self.clock.now().max(moment);
+        let mut looked = self
+            .latest()
+            .stored_range(Bound::Included(start), Bound::Unbounded);
+        let mut expired = Vec::new();
+        for record in looked.by_ref().take(most) {
+            let (key, stored) = record?;
+            if Stored::read(&stored).is_some_and(|stored| !stored.lifetime().lives_at(now)) {
+                expired.push(key.into_owned());
+            }
+        }
+        let next = looked.next().transpose()?.map(|(key, _)| key.into_owned());
+        Ok((expired, next))
+    }
+
     /// Moves every key at or after `at`, with its history, into a new state
     /// at the same version and retention; this state keeps the keys before
     /// `at`. Each half reads at every readable version as the whole did
@@ -1265,6 +1296,10 @@ impl<M> Copy for View<'_, M> {}
 
 /// A key and its value.
 pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
+
+/// The keys [`KvStateOn::expired`] found expired, and the key to look on
+/// from.
+pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
 
 impl<'a, M: Keys> View<'a, M> {
     /// The version it shows.
