@@ -214,15 +214,24 @@ mod tests {
             (Stamped::Behind, Marked::Same, vec![]),
             "no mark at the start"
         );
-        assert_eq!(make(&mut clock, 2, 10, 0), (Stamped::Ahead, Marked::Marked, vec![2]));
-        assert_eq!(make(&mut clock, 3, 10, 0), (Stamped::Behind, Marked::Same, vec![]));
+        assert_eq!(
+            make(&mut clock, 2, 10, 0),
+            (Stamped::Ahead, Marked::Marked, vec![2])
+        );
+        assert_eq!(
+            make(&mut clock, 3, 10, 0),
+            (Stamped::Behind, Marked::Same, vec![])
+        );
         assert_eq!(
             make(&mut clock, 5, 7, 0),
             (Stamped::Behind, Marked::Same, vec![]),
             "never back"
         );
         assert_eq!(clock.stamp(Deadline::new(15)), Stamped::Ahead, "unmade");
-        assert_eq!(make(&mut clock, 6, 20, 0), (Stamped::Ahead, Marked::Marked, vec![6]));
+        assert_eq!(
+            make(&mut clock, 6, 20, 0),
+            (Stamped::Ahead, Marked::Marked, vec![6])
+        );
         assert_eq!(clock.now(), Deadline::new(20));
         let moments: Vec<u64> = (0..8).map(|version| at(&clock, version)).collect();
         assert_eq!(moments, [0, 0, 10, 10, 10, 10, 20, 20]);
@@ -243,7 +252,10 @@ mod tests {
         assert_eq!(at(&clock, 3), 30, "the horizon still reads");
         assert_eq!(at(&clock, 4), 40);
         assert_eq!(clock.marks().len(), 3);
-        assert_eq!(make(&mut clock, 9, 50, 8), (Stamped::Behind, Marked::Same, vec![3, 4]));
+        assert_eq!(
+            make(&mut clock, 9, 50, 8),
+            (Stamped::Behind, Marked::Same, vec![3, 4])
+        );
         assert_eq!(at(&clock, 8), 50);
     }
 

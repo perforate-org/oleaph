@@ -30,8 +30,8 @@ use vstd::view::View as _;
 
 pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
-use self::clock::{Clock, Stamped};
 pub use self::chunks::{Chunk, Chunks, Cut};
+use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
@@ -627,9 +627,8 @@ impl<M: Keys> KvStateOn<M> {
                 .at(read_at)
                 .and_then(Stored::read)
                 .map(Stored::lifetime);
-            let expired = lifetime.is_some_and(|lifetime| {
-                lifetime.lives_at(then) && !lifetime.lives_at(now)
-            });
+            let expired =
+                lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
             if newest > read_at {
                 Some(Abort::Conflict {
                     key: key.to_vec(),

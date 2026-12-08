@@ -698,7 +698,11 @@ fn part(shard: &Shard, span: &Span, at: Version, batch: &WriteBatch) -> Result<P
     draft.note_range(start, end);
     for op in batch.ops() {
         match op {
-            KvOp::Put { key, value } => draft.put(key.clone(), value.clone()),
+            KvOp::Put {
+                key,
+                value,
+                lifetime,
+            } => draft.put_for(key.clone(), value.clone(), *lifetime),
             KvOp::Delete { key } => draft.delete(key.clone()),
             // A seal writes nothing else.
             _ => return Err(Unimported::Unfit),
@@ -930,8 +934,8 @@ impl Imports {
         }
         // What the shard held is not written again.
         let staged = pending.staged.values().flat_map(Parcel::entries);
-        let mut batch = staged.fold(WriteBatch::new(), |batch, (key, value)| {
-            batch.put(key, value)
+        let mut batch = staged.fold(WriteBatch::new(), |batch, (key, stored)| {
+            batch.put_for(key, stored.value(), stored.lifetime())
         });
         let (start, end) = opening.span.clip(Bound::Unbounded, Bound::Unbounded);
         let mut present = kv.range(start, end).map(Sure::sure);

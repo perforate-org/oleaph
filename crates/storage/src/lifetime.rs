@@ -153,7 +153,11 @@ mod tests {
         assert_eq!(stored.at(Deadline::new(5)), None, "at");
         assert_eq!(stored.at(Deadline::new(6)), None, "after");
         let lasting = Stored::new(b"v", Lifetime::Lasting);
-        assert_eq!(lasting.at(Deadline::new(u64::MAX)), Some(b"v".as_slice()), "lasting");
+        assert_eq!(
+            lasting.at(Deadline::new(u64::MAX)),
+            Some(b"v".as_slice()),
+            "lasting"
+        );
     }
 
     proptest! {

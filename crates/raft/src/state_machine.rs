@@ -323,9 +323,9 @@ impl Machine {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let applied = match entry.payload {
             EntryPayload::Normal(proposal) => match proposal.into_body() {
-                Body::Command(encoded) => self
+                Body::Command(moment, encoded) => self
                     .state
-                    .apply(Version::new(log_id.index), encoded.into_command())
+                    .apply_at(Version::new(log_id.index), moment, encoded.into_command())
                     .map_err(Error::Medium)?,
                 Body::Split(split, _) => self.split(log_id, &split)?,
             },

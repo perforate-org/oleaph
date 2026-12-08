@@ -6,8 +6,9 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Command, Cut, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory, Noted, Outcome,
-    PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut, Version,
+    Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory, Noted,
+    Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
+    Version,
 };
 
 /// A shard's state as the newest checkpoint of the pages its keys are
@@ -159,11 +160,30 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
-        self.apply_noting(version, command, |_| {})
+        self.apply_noting(version, self.kv.now(), command, |_| {})
     }
 
-    /// Applies `command` as [`ShardState::apply`] does, telling `noted` of
-    /// every key whose versions it changes, as
+    /// Applies `command` as [`ShardState::apply`] does, at `moment` on
+    /// the clock the shard's commands carry, as
+    /// [`oleaph_storage::KvState::apply_at`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_at(
+        &mut self,
+        version: Version,
+        moment: Deadline,
+        command: Command,
+    ) -> Result<Applied, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_noting(version, moment, command, |_| {})
+    }
+
+    /// Applies `command` as [`ShardState::apply_at`] does, telling `noted`
+    /// of every key whose versions it changes, as
     /// [`oleaph_storage::KvState::apply_noting`] does.
     ///
     /// # Errors
@@ -172,6 +192,7 @@ impl<M: Keys> ShardStateOn<M> {
     pub fn apply_noting(
         &mut self,
         version: Version,
+        moment: Deadline,
         command: Command,
         noted: impl FnMut(Noted<'_>),
     ) -> Result<Applied, M::Error>
@@ -182,7 +203,7 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Applied::Misrouted(self.shard.clone()));
         }
         Ok(Applied::Data(
-            self.kv.apply_noting(version, command, noted)?,
+            self.kv.apply_noting(version, moment, command, noted)?,
         ))
     }
 
@@ -753,7 +774,7 @@ mod tests {
             .unwrap();
         let mut noted = Vec::new();
         let applied = state
-            .apply_noting(Version::new(1), put("apple"), |change| {
+            .apply_noting(Version::new(1), Deadline::new(0), put("apple"), |change| {
                 noted.push(change_key(change));
             })
             .sure();
@@ -765,7 +786,7 @@ mod tests {
         assert_eq!(noted, [b"apple".to_vec()], "the key it wrote");
         noted.clear();
         let misrouted = state
-            .apply_noting(Version::new(2), put("melon"), |change| {
+            .apply_noting(Version::new(2), Deadline::new(0), put("melon"), |change| {
                 noted.push(change_key(change));
             })
             .sure();

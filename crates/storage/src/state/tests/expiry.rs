@@ -28,15 +28,16 @@ fn at(state: &mut KvState, version: u64, moment: u64, command: Command) -> Outco
 /// `a` lasting and `b` until 20, written at version 1 and moment 10.
 fn living() -> KvState {
     let mut state = KvState::default();
-    let batch = WriteBatch::new()
-        .put("a", "1")
-        .put_for("b", "2", until(20));
+    let batch = WriteBatch::new().put("a", "1").put_for("b", "2", until(20));
     let _written = at(&mut state, 1, 10, Command::Kv(batch));
     state
 }
 
 fn get(state: &KvState, key: &str) -> Option<Vec<u8>> {
-    state.get(key.as_bytes()).sure().map(|value| value.into_owned())
+    state
+        .get(key.as_bytes())
+        .sure()
+        .map(|value| value.into_owned())
 }
 
 #[test]
@@ -44,7 +45,11 @@ fn reads_hide_values_from_their_deadline_on() {
     let mut state = living();
     assert_eq!(get(&state, "b"), Some(b"2".to_vec()), "before");
     assert_eq!(
-        state.latest_by(Deadline::new(19)).get(b"b").sure().as_deref(),
+        state
+            .latest_by(Deadline::new(19))
+            .get(b"b")
+            .sure()
+            .as_deref(),
         Some(b"2".as_slice())
     );
     assert_eq!(
@@ -57,30 +62,53 @@ fn reads_hide_values_from_their_deadline_on() {
         Deadline::new(10),
         "never before the last command"
     );
-    let _later = at(&mut state, 2, 25, Command::Kv(WriteBatch::new().put("c", "3")));
+    let _later = at(
+        &mut state,
+        2,
+        25,
+        Command::Kv(WriteBatch::new().put("c", "3")),
+    );
     assert_eq!(get(&state, "b"), None, "after");
     let entries: Vec<_> = state.iter().map(Sure::sure).collect();
     assert_eq!(entries.len(), 2, "a and c");
     assert_eq!(state.len().sure(), 2);
     let old = state.view(Version::new(1)).unwrap();
     assert_eq!(old.moment(), Deadline::new(10), "the moment it was made at");
-    assert_eq!(old.get(b"b").sure().as_deref(), Some(b"2".as_slice()), "as it was");
+    assert_eq!(
+        old.get(b"b").sure().as_deref(),
+        Some(b"2".as_slice()),
+        "as it was"
+    );
     assert_eq!(old.range(Unbounded, Unbounded).count(), 2, "a and b");
 }
 
 #[test]
 fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
     let mut state = living();
-    let behind = at(&mut state, 2, 3, Command::Kv(WriteBatch::new().put_for("c", "3", until(15))));
+    let behind = at(
+        &mut state,
+        2,
+        3,
+        Command::Kv(WriteBatch::new().put_for("c", "3", until(15))),
+    );
     assert_eq!(behind, Outcome::Committed(Version::new(2)));
-    assert_eq!(state.now(), Deadline::new(10), "an earlier stamp is the last");
+    assert_eq!(
+        state.now(),
+        Deadline::new(10),
+        "an earlier stamp is the last"
+    );
     assert_eq!(get(&state, "c"), Some(b"3".to_vec()));
     let mut noted = Vec::new();
     let empty = Script::new().get("c");
     let ran = state
-        .apply_noting(Version::new(3), Deadline::new(15), Command::Script(empty), |change| {
-            noted.push(format!("{change:?}"));
-        })
+        .apply_noting(
+            Version::new(3),
+            Deadline::new(15),
+            Command::Script(empty),
+            |change| {
+                noted.push(format!("{change:?}"));
+            },
+        )
         .sure();
     assert_eq!(
         ran,
@@ -90,10 +118,18 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
         },
         "gone at its deadline"
     );
-    assert_eq!(state.version(), Version::new(3), "made though it wrote nothing");
+    assert_eq!(
+        state.version(),
+        Version::new(3),
+        "made though it wrote nothing"
+    );
     assert_eq!(noted, [format!("{:?}", Noted::Moment(Version::new(3)))]);
     assert_eq!(state.moment_of(Version::new(3)), Some(Deadline::new(15)));
-    assert_eq!(state.moment_of(Version::new(2)), None, "the clock did not move");
+    assert_eq!(
+        state.moment_of(Version::new(2)),
+        None,
+        "the clock did not move"
+    );
     let moments: Vec<_> = state.moments().collect();
     assert_eq!(
         moments,
@@ -102,7 +138,11 @@ fn the_clock_never_goes_back_and_moving_it_makes_a_version() {
             (Version::new(3), Deadline::new(15))
         ]
     );
-    let stale = transaction(1, reading(&[b"c"], Vec::new()), WriteBatch::new().put("x", "1"));
+    let stale = transaction(
+        1,
+        reading(&[b"c"], Vec::new()),
+        WriteBatch::new().put("x", "1"),
+    );
     let unmoved = at(&mut state, 4, 15, stale);
     assert!(matches!(unmoved, Outcome::Aborted(Abort::Conflict { .. })));
     assert_eq!(state.version(), Version::new(3), "nothing to make");
@@ -126,13 +166,27 @@ fn a_transaction_aborts_when_what_it_read_alive_is_gone() {
         }),
         "it read b alive"
     );
-    assert_eq!(state.version(), Version::new(2), "the abort moved the clock");
+    assert_eq!(
+        state.version(),
+        Version::new(2),
+        "the abort moved the clock"
+    );
     let again = at(&mut state, 3, 21, transaction(2, reads(), write()));
-    assert_eq!(again, Outcome::Committed(Version::new(3)), "read gone, still gone");
-    let scanned = reading(&[], vec![crate::command::txn::KeyRange::new(Unbounded, Unbounded)]);
+    assert_eq!(
+        again,
+        Outcome::Committed(Version::new(3)),
+        "read gone, still gone"
+    );
+    let scanned = reading(
+        &[],
+        vec![crate::command::txn::KeyRange::new(Unbounded, Unbounded)],
+    );
     let mut state = living();
     let ranged = at(&mut state, 2, 30, transaction(1, scanned, write()));
-    assert!(matches!(ranged, Outcome::Aborted(Abort::Conflict { .. })), "in a range");
+    assert!(
+        matches!(ranged, Outcome::Aborted(Abort::Conflict { .. })),
+        "in a range"
+    );
 }
 
 #[test]
@@ -149,9 +203,17 @@ fn a_reaper_removes_only_what_is_gone_and_parcels_skip_it() {
             answers: vec![Answer::Integer(0), Answer::Integer(1)],
         }
     );
-    assert!(state.versions(b"b").sure().is_some(), "its versions stay readable");
+    assert!(
+        state.versions(b"b").sure().is_some(),
+        "its versions stay readable"
+    );
     let mut state = living();
-    let _later = at(&mut state, 2, 25, Command::Kv(WriteBatch::new().put_for("c", "3", until(40))));
+    let _later = at(
+        &mut state,
+        2,
+        25,
+        Command::Kv(WriteBatch::new().put_for("c", "3", until(40))),
+    );
     let mut export = Export::new(Span::FULL, Version::new(2), Cut::DEFAULT);
     let parcel = export.next_parcel(&state).sure().unwrap().unwrap();
     let entries: Vec<_> = parcel
@@ -171,7 +233,9 @@ fn a_reaper_removes_only_what_is_gone_and_parcels_skip_it() {
 #[test]
 fn a_split_keeps_the_clock_on_both_sides() {
     let mut state = living();
-    let right = state.split_off(b"b", crate::state::Memory::default()).sure();
+    let right = state
+        .split_off(b"b", crate::state::Memory::default())
+        .sure();
     assert_eq!(right.now(), state.now());
     assert_eq!(
         right.view(Version::new(1)).unwrap().moment(),

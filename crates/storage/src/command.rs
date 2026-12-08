@@ -200,10 +200,10 @@ mod tests {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::batch::{KvOp, WriteBatch};
     use crate::command::script::Script;
-    use crate::lifetime::Lifetime;
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
     use crate::command::txn::{KeyRange, ReadSet, Transaction};
     use crate::error::Error;
+    use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
     use crate::version::Version;
     use oleaph_codec::DecodeError;

@@ -41,14 +41,15 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::ops::Bound;
+use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Cut, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium, Outcome,
-    Parcel, ParcelDigest, Span, TxnId, Unreadable, Version,
+    Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
+    Outcome, Parcel, ParcelDigest, Span, TxnId, Unreadable, Version,
 };
 
 const MAP: u8 = 1;
@@ -839,11 +840,11 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         Call::Latest(key) => {
             let read = replica
                 .read(|kv| {
-                    let value = kv.view(kv.version()).map(|view| view.get(&key));
-                    Ok(match value {
-                        Ok(value) => Ok(value?.as_deref().map(<[u8]>::to_vec)),
-                        Err(unreadable) => Err(unreadable),
-                    })
+                    // The leader's clock: nothing applied since the newest
+                    // version, so the read may judge deadlines by it.
+                    let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+                    let value = latest.get(&key)?.as_deref().map(<[u8]>::to_vec);
+                    Ok(Ok::<_, Unreadable>(value))
                 })
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
@@ -1169,7 +1170,10 @@ mod tests {
         let Reply::Parcel(Some(first)) = ask(&replica, parcel("")) else {
             panic!("a parcel");
         };
-        let entries: Vec<_> = first.entries().collect();
+        let entries: Vec<_> = first
+            .entries()
+            .map(|(key, stored)| (key, stored.value()))
+            .collect();
         assert_eq!(entries, vec![(&b"a"[..], &b"1"[..])], "the value then");
         assert_eq!(
             ask(&replica, parcel("a\0")),

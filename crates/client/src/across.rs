@@ -29,8 +29,8 @@ use std::time::Duration;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, Outcome, Outline,
-    Part as Piece, PartDigest, Prepare, Primary, Span, Version,
+    Abort, Command, Deadline, Decide, Decided, Decision, Draft, End, KeyValue, Lifetime, Outcome,
+    Outline, Part as Piece, PartDigest, Prepare, Primary, Span, Version,
 };
 
 use crate::remote::{Call, Reply, bounds};
@@ -262,7 +262,27 @@ impl<S: Shards> Across<'_, S> {
         key: &[u8],
         value: impl Into<Vec<u8>>,
     ) -> Result<(), Error> {
-        self.part(namespace, key).await?.draft.put(key, value);
+        self.put_in_for(namespace, key, value, Lifetime::Lasting)
+            .await
+    }
+
+    /// Sets `key` of `namespace` to `value`, living for `lifetime`, when
+    /// the transaction commits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`].
+    pub async fn put_in_for(
+        &mut self,
+        namespace: NamespaceId,
+        key: &[u8],
+        value: impl Into<Vec<u8>>,
+        lifetime: Lifetime,
+    ) -> Result<(), Error> {
+        self.part(namespace, key)
+            .await?
+            .draft
+            .put_for(key, value, lifetime);
         Ok(())
     }
 
@@ -498,7 +518,8 @@ mod tests {
     use oleaph_meta::{Assurance, Mix};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
-        Abort, Command, Deadline, Decision, End, KvOp, Outcome, Primary, Span, TxnId, Version,
+        Abort, Command, Deadline, Decision, End, KvOp, Lifetime, Outcome, Primary, Span, TxnId,
+        Version,
     };
     use parking_lot::Mutex;
 
@@ -650,6 +671,7 @@ mod tests {
         let put = KvOp::Put {
             key: b"a".to_vec(),
             value: b"1".to_vec(),
+            lifetime: Lifetime::Lasting,
         };
         let delete = KvOp::Delete { key: b"z".to_vec() };
         let expected = [(ShardId::FIRST, vec![put]), (ShardId::new(2), vec![delete])];

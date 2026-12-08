@@ -12,8 +12,8 @@ use crate::remote::{Call, Status};
 pub(crate) fn claim(call: &Call) -> Option<Claim> {
     Some(match call {
         Call::Begin => Claim::State,
-        Call::Get { key, .. } => Claim::Keys(one(key)?),
-        Call::Scan { span, .. } => Claim::Keys(span.clone()),
+        Call::Get { key, at } => Claim::KeysAt(one(key)?, *at),
+        Call::Scan { span, at } => Claim::KeysAt(span.clone(), *at),
         Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
         Call::Txn(id) => Claim::Txn(*id),
         Call::Latest(_)
@@ -106,7 +106,7 @@ mod tests {
         let key = b"a".to_vec();
         assert_eq!(
             claim(&Call::Get { at, key }),
-            Some(Claim::Keys(one(b"a").unwrap())),
+            Some(Claim::KeysAt(one(b"a").unwrap(), at)),
             "get"
         );
         let span = Span::new("b", End::Unbounded).unwrap();
@@ -115,7 +115,7 @@ mod tests {
                 at,
                 span: span.clone()
             }),
-            Some(Claim::Keys(span)),
+            Some(Claim::KeysAt(span, at)),
             "scan"
         );
         let ingress = [7; 32];

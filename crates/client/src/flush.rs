@@ -25,7 +25,7 @@
 
 use oleaph_meta::{After, Deletes, Flushing, Mark, Note, Pick};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Abort, End, KeyValue, Parcel, Span, Version};
+use oleaph_storage::{Abort, End, KeyValue, Lifetime, Parcel, Span, Version};
 
 use crate::across::{Coordinator, Transacted};
 use crate::remote::{Call, Reply};
@@ -279,11 +279,19 @@ async fn write<S: Shards>(
         return Ok(Wrote::Written);
     };
     let mut txn = Coordinator::new(shards).begin(into);
+    // Each key lives as the parcel says: a key the parcel does not hold
+    // was written since it was cut, and lasts.
+    let lifetime = |key: &[u8]| {
+        parcel
+            .entries()
+            .find(|(held, _)| *held == key)
+            .map_or(Lifetime::Lasting, |(_, stored)| stored.lifetime())
+    };
     let entries: Vec<KeyValue> = match after {
         After::Evict => txn.scan_in(from, keys).await?,
         After::Keep(_) | _ => parcel
             .entries()
-            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
             .collect(),
     };
     if after == After::Keep(Deletes::Carry) {
@@ -295,7 +303,7 @@ async fn write<S: Shards>(
         }
     }
     for (key, value) in entries {
-        txn.put_in(into, &key, value).await?;
+        txn.put_in_for(into, &key, value, lifetime(&key)).await?;
         if after == After::Evict {
             txn.delete_in(from, &key).await?;
         }

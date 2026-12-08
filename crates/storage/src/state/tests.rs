@@ -710,11 +710,16 @@ fn a_script_runs_on_the_newest_values_and_answers() {
         .put("b", "new", When::Absent);
     let mut touched = Vec::new();
     let outcome = state
-        .apply_noting(Version::new(3), Deadline::new(0), Command::Script(script), |noted| {
-            if let Noted::Key(key) = noted {
-                touched.push(key.to_vec());
-            }
-        })
+        .apply_noting(
+            Version::new(3),
+            Deadline::new(0),
+            Command::Script(script),
+            |noted| {
+                if let Noted::Key(key) = noted {
+                    touched.push(key.to_vec());
+                }
+            },
+        )
         .sure();
     assert_eq!(
         outcome,

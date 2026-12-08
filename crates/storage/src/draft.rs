@@ -182,7 +182,10 @@ impl Draft {
         value: impl Into<Vec<u8>>,
         lifetime: Lifetime,
     ) {
-        drop(self.writes.insert(key.into(), Some((value.into(), lifetime))));
+        drop(
+            self.writes
+                .insert(key.into(), Some((value.into(), lifetime))),
+        );
     }
 
     /// Removes `key` when the transaction commits.

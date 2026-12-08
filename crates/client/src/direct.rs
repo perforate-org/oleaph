@@ -70,7 +70,7 @@ impl Page {
         };
         let entries: Vec<KeyValue> = parcel
             .entries()
-            .map(|(key, value)| (key.to_vec(), value.to_vec()))
+            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
             .collect();
         // The smallest key after the parcel's last.
         let next = [parcel.last(), &[0]].concat();
@@ -438,7 +438,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let mut txn = Coordinator::new(self.shards).begin(namespace);
             for op in batch.ops() {
                 match op {
-                    KvOp::Put { key, value } => txn.put(key, value.clone()).await?,
+                    KvOp::Put {
+                        key,
+                        value,
+                        lifetime,
+                    } => {
+                        txn.put_in_for(namespace, key, value.clone(), *lifetime)
+                            .await?;
+                    }
                     KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
                 }
             }

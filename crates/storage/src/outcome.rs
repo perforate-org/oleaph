@@ -477,14 +477,16 @@ mod tests {
             proptest::option::of(proptest::collection::vec(any::<u8>(), 0..8))
                 .prop_map(Answer::Value),
             any::<i64>().prop_map(Answer::Integer),
-            (proptest::option::of(proptest::option::of(any::<u64>())), any::<u64>()).prop_map(
-                |(lifetime, now)| Answer::Lifetime {
+            (
+                proptest::option::of(proptest::option::of(any::<u64>())),
+                any::<u64>()
+            )
+                .prop_map(|(lifetime, now)| Answer::Lifetime {
                     lifetime: lifetime.map(|deadline| {
                         deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(Deadline::new(at)))
                     }),
                     now: Deadline::new(now),
-                }
-            ),
+                }),
         ]
     }
 
