@@ -1,18 +1,26 @@
-//! A client's session: one transaction across every shard its operations
-//! touch, run from the command line.
+//! The node binary as a client of a cluster.
+//!
+//! It joins with [`join`], then runs a session, one transaction across
+//! every shard its operations touch, from the command line ([`session`]),
+//! or serves one namespace to Redis clients, answering RESP over TCP
+//! ([`redis`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
 use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Quic, Wall};
+use oleaph_resp::{Namespaced, serve};
 use oleaph_shard::NamespaceId;
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
 
 use crate::NodeError;
-use crate::args::{Op, Session};
+use crate::args::{Gateway, Joining, Op, Session};
 use crate::charter::Charter;
 use crate::secret;
 
@@ -23,29 +31,13 @@ use crate::secret;
 ///
 /// When the secret cannot be read or the endpoint cannot start, no node
 /// tells where the shards are, or an operation fails.
-pub async fn run(session: &Session) -> Result<String, NodeError> {
-    let (secret, _) = secret::load_or_create(session.dir())?;
-    let first = session.peers().first().map(|(_, peer)| peer.addr());
-    let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
-    let entry = session.peers().iter().cloned().collect();
-    // Writes to a Byzantine fault tolerant shard are signed with the
-    // caller key, so that no node can change them or write as this
-    // client.
-    let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
-    let mut client =
-        Client::new(endpoint.transport(), Wall::default(), entry, origin()?).signing(caller);
-    if let Some(registry) = session.registry() {
-        client = Charter::read(registry)?.finding(client);
-    }
-    // A client that finds namespaces in the registry needs no node to map
-    // the shards.
-    if !client.learn().await && session.registry().is_none() {
-        return Err(NodeError::Unreached);
-    }
-    let mut txn = Coordinator::new(&client).begin(id(&client, session, session.namespace()).await?);
+pub async fn session(session: &Session) -> Result<String, NodeError> {
+    let joining = session.joining();
+    let (_endpoint, client) = join(joining).await?;
+    let mut txn = Coordinator::new(&client).begin(id(&client, joining, joining.namespace()).await?);
     let mut steps = Vec::new();
     for (namespace, op) in session.ops() {
-        steps.push((id(&client, session, namespace).await?, op));
+        steps.push((id(&client, joining, namespace).await?, op));
     }
     // Leave the registry gives to mix the namespaces the steps name.
     let named: BTreeSet<NamespaceId> = steps.iter().map(|(namespace, _)| *namespace).collect();
@@ -67,17 +59,74 @@ pub async fn run(session: &Session) -> Result<String, NodeError> {
     Ok(shown)
 }
 
+/// Joins the cluster as `joining` says: the endpoint the client reaches
+/// it through, which must outlive it, and the client, which knows where
+/// the shards are.
+///
+/// # Errors
+///
+/// When the secret cannot be read or the endpoint cannot start, a
+/// charter cannot be read, or no node tells where the shards are.
+pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), NodeError> {
+    let (secret, _) = secret::load_or_create(joining.dir())?;
+    let first = joining.peers().first().map(|(_, peer)| peer.addr());
+    let endpoint = Endpoint::bind(local(first), &secret, BTreeMap::new())?;
+    let entry = joining.peers().iter().cloned().collect();
+    // Writes to a Byzantine fault tolerant shard are signed with the
+    // caller key, so that no node can change them or write as this
+    // client.
+    let caller = Signer::key(secret.signing_key(KeyPurpose::Caller));
+    let mut client =
+        Client::new(endpoint.transport(), Wall::default(), entry, origin()?).signing(caller);
+    if let Some(registry) = joining.registry() {
+        client = Charter::read(registry)?.finding(client);
+    }
+    // A client that finds namespaces in the registry needs no node to map
+    // the shards.
+    if !client.learn().await && joining.registry().is_none() {
+        return Err(NodeError::Unreached);
+    }
+    Ok((endpoint, client))
+}
+
+/// Serves `gateway`'s namespace to Redis clients until the process ends.
+///
+/// # Errors
+///
+/// When the gateway cannot join the cluster, the cluster has no such
+/// namespace, or it cannot listen where it is asked to.
+pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
+    let joining = gateway.joining();
+    let (_endpoint, client) = join(joining).await?;
+    let namespace = id(&client, joining, joining.namespace()).await?;
+    let listener = TcpListener::bind(gateway.listen()).await?;
+    let ready = format!(
+        "serving {} to Redis clients at {}\n",
+        joining.namespace().as_str(),
+        listener.local_addr()?
+    );
+    let mut out = tokio::io::stdout();
+    out.write_all(ready.as_bytes()).await?;
+    out.flush().await?;
+    serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
+    Ok(())
+}
+
 /// The namespace named `name`, as `client` learned the namespaces, or
-/// else as it finds it in the registry `session` names.
-async fn id(
+/// else as it finds it in the registry `joining` names.
+///
+/// # Errors
+///
+/// When the cluster has no namespace of that name.
+pub async fn id(
     client: &Client<Quic, Wall>,
-    session: &Session,
+    joining: &Joining,
     name: &NamespaceName,
 ) -> Result<NamespaceId, NodeError> {
     if let Some(id) = client.namespace(name) {
         return Ok(id);
     }
-    let found = match session.registry() {
+    let found = match joining.registry() {
         Some(_) => client.learn_named(name).await,
         None => None,
     };

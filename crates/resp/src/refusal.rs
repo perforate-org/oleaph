@@ -1,0 +1,87 @@
+//! Why a request failed, in the words Redis uses, so that clients that
+//! match on them behave as they would with Redis.
+
+use std::fmt::Write as _;
+
+use crate::frame::Malformed;
+
+/// Why a request failed. Each is written as an error reply: a code in
+/// capitals, then a message.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// No command of that name.
+    #[error("ERR unknown command '{name}', with args beginning with: {args}")]
+    Unknown {
+        /// The name, as the client gave it.
+        name: String,
+        /// The first arguments, each quoted.
+        args: String,
+    },
+    /// The command takes another number of arguments.
+    #[error("ERR wrong number of arguments for '{0}' command")]
+    Arity(&'static str),
+    /// The arguments do not make sense together.
+    #[error("ERR syntax error")]
+    Syntax,
+    /// A number is not one, or out of range.
+    #[error("ERR value is not an integer or out of range")]
+    NotInteger,
+    /// The key's new number would not fit 64 bits.
+    #[error("ERR increment or decrement would overflow")]
+    Overflow,
+    /// A cursor this server did not give, or forgot.
+    #[error("ERR invalid cursor")]
+    Cursor,
+    /// A database other than the first: a namespace is chosen when the
+    /// server starts.
+    #[error("ERR DB index is out of range")]
+    Database,
+    /// A version of the protocol this server does not speak.
+    #[error("NOPROTO unsupported protocol version")]
+    Protocol,
+    /// A password, which this server does not take.
+    #[error(
+        "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
+    )]
+    Password,
+    /// An option this server does not offer yet.
+    #[error("ERR {0} is not supported yet")]
+    Unsupported(&'static str),
+    /// The bytes are not a request.
+    #[error("ERR Protocol error: {0}")]
+    Malformed(#[from] Malformed),
+    /// The cluster failed the command.
+    #[error("ERR {0}")]
+    Store(#[from] oleaph_client::Error),
+}
+
+impl Refusal {
+    /// That no command is named `name`, given `args`.
+    #[must_use]
+    pub fn unknown(name: &[u8], args: &[Vec<u8>]) -> Self {
+        let args = args.iter().take(8).fold(String::new(), |mut shown, arg| {
+            let _infallible = write!(shown, "'{}' ", String::from_utf8_lossy(arg));
+            shown
+        });
+        Self::Unknown {
+            name: String::from_utf8_lossy(name).into_owned(),
+            args,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Refusal;
+
+    #[test]
+    fn an_unknown_command_names_its_first_arguments() {
+        let refusal = Refusal::unknown(b"FOO", &[b"a".to_vec(), b"b".to_vec()]);
+        assert_eq!(
+            refusal.to_string(),
+            "ERR unknown command 'FOO', with args beginning with: 'a' 'b' ",
+            "as Redis words it"
+        );
+    }
+}

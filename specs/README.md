@@ -33,6 +33,9 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ならない。
 - 1 シャードで読むだけのトランザクション(`Local`)はログに書かず、`confirm`
   (`KvState::confirm`)でコミットする。
+- 1 シャードで書くトランザクション(`One`、`crates/client` の `Direct::change` が出す
+  `Command::Txn`)は二相コミットを通さず、1 回の適用(`commitOne`)でコミットする。
+  読んだ版の後の書き込みや、準備済みのロックと衝突すれば何も変えずにアボートする。
 - `Prepare` は同じものが二度、遅れて届いてよい(`redeliver`)。合意の層が提案し直した
   写しや、ネットワークが遅らせた写しが、最初のものの後、拒まれた後、決定を伝えられた後の
   いつ適用されてもよく、その答えは調整役に届かない。シャードの側の扱いは
@@ -69,7 +72,8 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
   ので実装ではコミットできないが、仕様は CFT シャードの証明もあるものとして扱う。
 - **有限の範囲だけ**: `two` はシャード 2 つ、キー 3 つ、トランザクション 5 つ(書くもの
   4 つ、読むだけのもの 1 つ)、`byzantine` は BFT シャード 2 つ、キー 2 つ、
-  トランザクション 3 つ(うち 1 つの調整役が嘘をつく)で、読み書きするキーは固定。`quint run` はランダムな実行
+  トランザクション 3 つ(うち 1 つの調整役が嘘をつく)、`one` はシャード 2 つ、キー 2 つ、
+シャード横断のトランザクション 2 つと 1 シャードのもの 2 つで、読み書きするキーは固定。`quint run` はランダムな実行
   (既定 3000 本 × 40 ステップ)を見るだけ、`quint verify` は 3 ステップまでの全実行を
   見るだけ。
 - 落とした情報: 期限と時計、決定記録の回収(`Collect` の柵)、分割、範囲読み、
@@ -84,7 +88,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 `crates/storage/tests/trace.rs` は、モデルの実行(ITF トレース、`bft` と同じく `oleaph-itf` で読む)を 1 ステップずつシャードの
 `KvState` に再生する。再生側が調整役とネットワークを演じ、モデルのシャードごとに `KvState`、
 トランザクションとシャードごとに `Draft` を持ち、行動に当たるコマンドを渡す: 行動が名指す
-outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`tell`・`resolve`)か嘘の
+outline の `Prepare`、1 シャードのトランザクションの `Command::Txn`、プライマリの `Standing::decides` が出す決定(`tell`・`resolve`)か嘘の
 調整役が選んだ決定の `Decide`、読み、読むだけのトランザクションの `confirm`。各ステップの後で、
 シャードごとにどのトランザクションがロック中・どの outline で・どう決まったか、キーごとに
 モデルが書いた各版の値、調整役ごとに読んだ値・準備済みと聞いたシャード・結果を確かめる。
@@ -119,6 +123,10 @@ outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`
 | `two::aLatePrepareAfterTheDecisionLocksNothingTest` | 決定を伝えられた後に届いた `Prepare` の写しは、何もロックしない |
 | `two::aDuplicatePrepareKeepsOneLockTest` | ロックを持っている間に届いた写しは、ロックを 1 つのまま保ち、トランザクションは一度だけコミットする |
 | `two::aLatePrepareAfterARefusalIsUndoneTest` | 拒まれた後に届いた写しは、衝突が消えていればロックするが、拒否を聞いた調整役がアボートするとロックは外れる |
+| `one::oneShardCommitTest` | 読んで書く 1 シャードのトランザクションは 1 回の適用でコミットする |
+| `one::oneShardLostUpdateTest` | 読んだ後に二相コミットのトランザクションが書き換えたキーを書く 1 シャードのトランザクションはアボートする |
+| `one::oneShardMeetsALockTest` | 準備済みのロックがあるキーを読んで書く 1 シャードのトランザクションはアボートする |
+| `one::aBlindWriteMeetsALockTest` | 読まずに書くだけでも、準備済みのロックがあればアボートし、ロックを持つトランザクションは決まった後にそのまま書ける |
 | `byzantine::groundedCommitTest` | 正直な実行は根拠をそろえて両方のシャードでコミットする |
 | `byzantine::noCommitBeforeEveryPartTest` | 他の部分の準備が示されるまで、嘘をつく調整役でもプライマリにコミットさせられない |
 | `byzantine::noCommitBeforeThePrimaryTest` | プライマリより先に他のシャードをコミットさせられない |
@@ -145,6 +153,7 @@ outline の `Prepare`、プライマリの `Standing::decides` が出す決定(`
 | prepares a part its outline leaves out | outline に載っていない部分を準備する |
 | follows a commit of another outline | 別の outline でのプライマリのコミットに従ってコミットする |
 | counts a part prepared with another outline | 別の outline で準備した部分を準備済みに数える |
+| a one-shard command ignores conflicts | 1 シャードのトランザクションが衝突やロックを見ずにコミットする |
 
 1 つ目の変種は、このモデルのランダムシミュレーションでも数十本で反例が出る。調整役が
 どこで止まってもよいので、コミット点の直後で止まる筋も自然に生まれるため。一方、

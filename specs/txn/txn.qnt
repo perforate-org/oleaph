@@ -6,7 +6,9 @@
 /// `crates/client/src/across.rs` (`Across::commit`) and resolved by
 /// `crates/client/src/resolve.rs`, together with transactions on one
 /// shard that only read (`KvState::confirm`, used by `Txn::commit` in
-/// `crates/raft/src/replica.rs` and `crates/bft/src/replica.rs`), and the
+/// `crates/raft/src/replica.rs` and `crates/bft/src/replica.rs`), those on
+/// one shard that write as one command in its log (`Command::Txn`, sent
+/// by `Direct::change` in `crates/client/src/direct.rs`), and the
 /// grounds a BFT shard needs before it decides a part
 /// (`crates/bft/src/replica/grounds.rs`).
 ///
@@ -46,6 +48,8 @@ module txn {
   const Across: Set[str]
   /// Transactions on one shard that only read: they log nothing.
   const Local: Set[str]
+  /// Transactions on one shard that write: one command in its log.
+  const One: Set[str]
   /// The shards whose committees decide a part only on grounds.
   const Bft: Set[str]
   /// The transactions whose coordinator cannot be trusted.
@@ -53,7 +57,7 @@ module txn {
 
   pure val Keys: Set[str] = ShardOf.keys()
   pure val Shards: Set[str] = Keys.map(k => ShardOf.get(k))
-  pure val Txns: Set[str] = Across.union(Local)
+  pure val Txns: Set[str] = Across.union(Local).union(One)
   /// The value of a key nobody wrote.
   pure val Initial: str = "init"
   /// A key not read yet.
@@ -438,6 +442,29 @@ module txn {
     }
   }
 
+  /// `Command::Txn`: a transaction on one shard that writes is one
+  /// command in the shard's log (`Direct::change`). It commits at once,
+  /// unless what it read changed since or a prepared transaction holds a
+  /// key it touches; then it writes nothing. `Command::Kv`, a batch that
+  /// read nothing, is the same with no reads.
+  action commitOne(t: str): bool = {
+    val c = coords.get(t)
+    val s = ShardOf.get(Writes.get(t).fold("", (_, k) => k))
+    val v = shards.get(s).version + 1
+    val commits = not(conflict(s, t))
+    all {
+      One.contains(t),
+      c.phase == Running,
+      c.readAt.get(s) != NotBegun,
+      readAll(t),
+      shards' = if (commits) shards.setBy(s, held => { ...held, version: v }) else shards,
+      kv' = if (commits) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t }) else kv.get(k)) else kv,
+      coords' = coords.set(t, { ...c, phase: if (commits) Committed else Aborted }),
+      ghost' = if (commits) commitPoint(t, Shards) else ghost,
+      proved' = proved, sent' = sent,
+    }
+  }
+
   /// Some lie of the coordinator of `t` to `s`, if it cannot be trusted.
   action lie(t: str, s: str): bool = all {
     Untrusted.contains(t),
@@ -462,6 +489,7 @@ module txn {
       tell(t, s),
       resolve(t, s),
       confirm(t),
+      commitOne(t),
       lie(t, s),
     },
   }
@@ -528,6 +556,7 @@ module two {
     Primary = Map("T1" -> "A", "T2" -> "B", "T3" -> "A", "T4" -> "A", "R" -> "B"),
     Across = Set("T1", "T2", "T3", "T4"),
     Local = Set("R"),
+    One = Set(),
     Bft = Set(),
     Untrusted = Set(),
   ).*
@@ -693,6 +722,7 @@ module byzantine {
     Primary = Map("T1" -> "A", "T2" -> "B", "R" -> "B"),
     Across = Set("T1", "T2"),
     Local = Set("R"),
+    One = Set(),
     Bft = Set("A", "B"),
     Untrusted = Set("T1"),
   ).*
@@ -795,6 +825,7 @@ module mixed {
     Primary = Map("T1" -> "A", "R" -> "B"),
     Across = Set("T1"),
     Local = Set("R"),
+    One = Set(),
     Bft = Set("B"),
     Untrusted = Set("T1"),
   ).*
@@ -809,4 +840,73 @@ module mixed {
       .then(prepare("T1", "B"))
       .then(tellLying("T1", "B", Commit))
       .expect(shards.get("B").decided.get("T1") == Commit and shards.get("A").decided.get("T1") == Undecided)
+}
+
+/// Transactions on one shard that write, as `Direct` sends them, among
+/// transactions across shards: `x` on A, `z` on B.
+///
+/// - T1 writes `x` and `z`, deciding on A.
+/// - T2 reads `x` and writes it, on A alone but in two phases.
+/// - D reads `x` and writes it on A, as one command: an `INCR`.
+/// - W writes `z` on B, reading nothing, as one command: a `SET`.
+module one {
+  import txn(
+    ShardOf = Map("x" -> "A", "z" -> "B"),
+    Reads = Map("T1" -> Set(), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set()),
+    Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set("z")),
+    Primary = Map("T1" -> "A", "T2" -> "A", "D" -> "A", "W" -> "B"),
+    Across = Set("T1", "T2"),
+    Local = Set(),
+    One = Set("D", "W"),
+    Bft = Set(),
+    Untrusted = Set(),
+  ).*
+
+  /// D reads `x` and writes it back as one command on A: it commits.
+  run oneShardCommitTest =
+    init
+      .then(begin("D", "A"))
+      .then(read("D", "x"))
+      .then(commitOne("D"))
+      .expect(coords.get("D").phase == Committed and kv.get("x") == List({ at: 1, by: "D" }) and safety)
+
+  /// T2 commits `x` after D read it: D's command finds the read changed,
+  /// and writes nothing.
+  run oneShardLostUpdateTest =
+    init
+      .then(begin("D", "A"))
+      .then(read("D", "x"))
+      .then(begin("T2", "A"))
+      .then(read("T2", "x"))
+      .then(prepare("T2", "A"))
+      .then(decidePrimary("T2"))
+      .then(commitOne("D"))
+      .expect(coords.get("D").phase == Aborted and kv.get("x") == List({ at: 2, by: "T2" }) and safety)
+
+  /// T1 holds `x` locked on A, prepared but not decided: D's command
+  /// waits for it by writing nothing.
+  run oneShardMeetsALockTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(begin("D", "A"))
+      .then(read("D", "x"))
+      .then(commitOne("D"))
+      .expect(coords.get("D").phase == Aborted and kv.get("x") == List() and safety)
+
+  /// T1 holds `z` locked on B: W's blind write waits for it too, and
+  /// once T1 is decided it goes through after T1's write.
+  run aBlindWriteMeetsALockTest =
+    init
+      .then(begin("T1", "A"))
+      .then(begin("T1", "B"))
+      .then(prepare("T1", "A"))
+      .then(prepare("T1", "B"))
+      .then(begin("W", "B"))
+      .then(commitOne("W"))
+      .expect(coords.get("W").phase == Aborted and safety)
+      .then(decidePrimary("T1"))
+      .then(tell("T1", "B"))
+      .expect(kv.get("z") == List({ at: 2, by: "T1" }) and safety)
 }

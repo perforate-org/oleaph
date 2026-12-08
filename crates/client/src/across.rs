@@ -593,6 +593,7 @@ mod tests {
                     })
                 }
                 other @ (Call::Get { .. }
+                | Call::Latest(_)
                 | Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)
@@ -826,7 +827,7 @@ mod tests {
                     shard: shard_of(namespace)?,
                     at: Version::new(1),
                 },
-                Call::Get { .. } => Reply::Value(None),
+                Call::Get { .. } | Call::Latest(_) => Reply::Value(None),
                 Call::Propose(Command::Prepare(_)) => {
                     Reply::Applied(Outcome::Prepared(Version::new(2)))
                 }

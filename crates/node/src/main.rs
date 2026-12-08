@@ -1,4 +1,4 @@
-//! `oleaph`: run a replica, make a node key, or run a client. See [`oleaph_node::args`].
+//! `oleaph`: run a replica, make a node key, run a client, or serve Redis clients. See [`oleaph_node::args`].
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -18,9 +18,13 @@ async fn main() -> ExitCode {
             .await
             .map(|()| None)
             .map_err(|error| error.to_string()),
-        Ok(Invocation::Client(session)) => oleaph_node::session::run(&session)
+        Ok(Invocation::Client(session)) => oleaph_node::client::session(&session)
             .await
             .map(Some)
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::Redis(gateway)) => oleaph_node::client::redis(&gateway)
+            .await
+            .map(|()| None)
             .map_err(|error| error.to_string()),
         Ok(_) => Err("unsupported command".to_owned()),
         Err(usage) => Err(usage.to_string()),

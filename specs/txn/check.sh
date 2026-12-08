@@ -22,6 +22,11 @@ if runs run; then
   step "scenarios of byzantine"
   quint test "${backend[@]}" --main byzantine "$spec"
 
+  # Transactions on one shard that write as one command, among those
+  # across shards: a stale read or a lock makes them write nothing.
+  step "scenarios of one"
+  quint test "${backend[@]}" --main one "$spec"
+
   # A BFT shard whose namespace is let mix with a CFT one takes the
   # coordinator's word for a transaction whose primary is there.
   step "scenarios of mixed"
@@ -29,6 +34,7 @@ if runs run; then
 
   mutants=(
     "read-only commits unconfirmed|s/val confirmed = not\(conflict\(s, t\)\)/val confirmed = true/"
+    "a one-shard command ignores conflicts|s/val commits = not\(conflict\(s, t\)\)/val commits = true/"
     "prepare ignores changed reads|s/val changed = reads\.exists/val changed = false and reads.exists/"
     "prepare ignores locks|s/val locked = shards/val locked = false and shards/"
     "resolve ignores the primary|s/val verdict = decides\(shownOf\(atPrimary\.shard, p, t\)/val verdict = Abort; val unused = decides(shownOf(atPrimary.shard, p, t)/"
@@ -42,16 +48,16 @@ if runs run; then
     "a late prepare locks after the decision|s/if \(held\.decided\.get\(t\) != Undecided\)/if (false)/"
     "a duplicate prepare is taken for a new one|s/else if \(held\.locks\.contains\(t\)\)/else if (false)/"
   )
-  check_mutants "$spec" two byzantine mixed
+  check_mutants "$spec" two byzantine mixed one
 
-  simulate "$spec" two byzantine
+  simulate "$spec" two byzantine one
 fi
 
 if runs replay; then
   # Trace validation: runs of the model, replayed step by step against
   # the shards' state (crates/storage/tests/trace.rs), which must do what
   # the model did.
-  record_traces "$spec" two byzantine
+  record_traces "$spec" two byzantine one
   # Random runs seldom split a transaction by its outline: a lying
   # coordinator prepares one part with an outline that leaves the other
   # out, the primary commits, and the other part aborts as the primary's
@@ -64,12 +70,12 @@ if runs replay; then
     echo "no run splits T1 by its outline: the model no longer reaches it"
     exit 1
   fi
-  step "trace validation: $traces runs of $trace_steps steps of two and of byzantine, and one that splits a transaction by its outline, replayed against crates/storage"
+  step "trace validation: $traces runs of $trace_steps steps of two, of byzantine and of one, and one that splits a transaction by its outline, replayed against crates/storage"
   OLEAPH_TXN_TRACES="$replayed" cargo test --locked -q -p oleaph-storage --test trace
 fi
 
 if runs verify; then
-  for main in two byzantine; do
+  for main in two byzantine one; do
     step "model checking of $main: safety in every run of $depth steps"
     quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
   done

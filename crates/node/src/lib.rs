@@ -13,6 +13,7 @@ pub mod amendment;
 pub mod args;
 pub mod charter;
 pub mod chores;
+pub mod client;
 pub mod console;
 pub mod lineage;
 pub mod metrics;
@@ -20,7 +21,6 @@ pub mod namespace;
 pub mod proposal;
 pub mod registration;
 pub mod secret;
-pub mod session;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -430,7 +430,7 @@ pub(crate) fn transacting(
     store: &Store,
     quic: &Quic,
 ) -> Result<oleaph_client::Client<Quic, oleaph_net::Wall>, NodeError> {
-    Ok(starting(store, quic, session::origin()?))
+    Ok(starting(store, quic, client::origin()?))
 }
 
 /// A client that reaches the nodes `store` knows of through `quic`, and

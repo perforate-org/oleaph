@@ -16,7 +16,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Scan { span, .. } => Claim::Keys(span.clone()),
         Call::Status { ingress, .. } => Claim::Receipt(IngressId::new(*ingress)),
         Call::Txn(id) => Claim::Txn(*id),
-        Call::Propose(_)
+        Call::Latest(_)
+        | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)
         | Call::Certified(_)

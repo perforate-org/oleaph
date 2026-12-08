@@ -13,6 +13,7 @@ members = [
     "crates/net",
     "crates/node",
     "crates/raft",
+    "crates/resp",
     "crates/shard",
     "crates/storage",
     "specs/itf",
@@ -44,6 +45,7 @@ oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
+oleaph-resp = { path = "crates/resp" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
 crc32c = "0.6.9"

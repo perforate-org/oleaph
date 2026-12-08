@@ -8,8 +8,9 @@
 //! on, and hands each shard the command the action stands for: a
 //! [`Prepare`] with the outline the action names, a [`Decide`] with the
 //! decision the primary's [`Standing`] gives (`tell`, `resolve`) or the
-//! one a lying coordinator picked, a read, or a confirmation of a
-//! transaction that only read. After every step it checks, on every
+//! one a lying coordinator picked, a read, a confirmation of a
+//! transaction that only read, or the one command of a transaction on
+//! one shard that writes. After every step it checks, on every
 //! shard, which parts are locked, with which outline, how each was
 //! decided, and what every key held at every version the model wrote it,
 //! and, for each coordinator, what it read, which shards it heard prepared
@@ -96,6 +97,23 @@ impl Instance {
                 reads: BTreeMap::from([("T1", vec![]), ("T2", vec!["x"]), ("R", vec!["z"])]),
                 writes: BTreeMap::from([("T1", vec!["x", "z"]), ("T2", vec!["z"]), ("R", vec![])]),
                 primary: BTreeMap::from([("T1", "A"), ("T2", "B"), ("R", "B")]),
+            },
+            // `module one` in txn.qnt.
+            "one" => Self {
+                shard_of: BTreeMap::from([("x", "A"), ("z", "B")]),
+                reads: BTreeMap::from([
+                    ("T1", vec![]),
+                    ("T2", vec!["x"]),
+                    ("D", vec!["x"]),
+                    ("W", vec![]),
+                ]),
+                writes: BTreeMap::from([
+                    ("T1", vec!["x", "z"]),
+                    ("T2", vec!["x"]),
+                    ("D", vec!["x"]),
+                    ("W", vec!["z"]),
+                ]),
+                primary: BTreeMap::from([("T1", "A"), ("T2", "A"), ("D", "A"), ("W", "B")]),
             },
             other => panic!("{name}: no instance {other} of txn.qnt"),
         }
@@ -275,6 +293,9 @@ enum Action {
     Confirm {
         t: String,
     },
+    CommitOne {
+        t: String,
+    },
 }
 
 impl Action {
@@ -320,6 +341,7 @@ impl Action {
             },
             "resolve" => Self::Resolve { t: t(), s: s() },
             "confirm" => Self::Confirm { t: t() },
+            "commitOne" => Self::CommitOne { t: t() },
             other => panic!("unknown action {other}"),
         }
     }
@@ -621,7 +643,22 @@ impl Replay {
                 }
             }
             Action::Confirm { t } => self.confirm(t),
+            Action::CommitOne { t } => self.commit_one(t),
         }
+    }
+
+    /// `commitOne`: `t`, on one shard, commits there as one command.
+    fn commit_one(&mut self, t: String) {
+        let s = self.instance.shard_of[self.instance.writes[t.as_str()][0]];
+        let mut draft = self.drafts[&(t.clone(), s.to_owned())].clone();
+        for k in self.instance.on(&self.instance.writes[t.as_str()], s) {
+            draft.put(k, t.as_str());
+        }
+        let Finished::Writes(transaction) = draft.finish() else {
+            panic!("{}: {t} writes nothing", self.at("commitOne"));
+        };
+        let outcome = self.shard(s).apply(Command::Txn(transaction));
+        let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
     }
 
     /// `read`: `t` reads `k` through its draft on `k`'s shard.

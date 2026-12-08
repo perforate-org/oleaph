@@ -1,5 +1,6 @@
 //! The client side: one persistent QUIC connection per peer, one
-//! bidirectional stream per request.
+//! bidirectional stream per request. A client's requests to a node share
+//! one connection too, so only the first pays for the handshake.
 //!
 //! A request is written whole and the stream finished; the answer is read
 //! to the end of the stream. Its first byte says what it is: a Raft
@@ -8,6 +9,7 @@
 //! request to a peer for as long as it stays up. A broken connection is
 //! dropped and the next request opens a new one.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use std::time::Duration;
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transport};
+use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 
 use crate::Tokio;
@@ -82,10 +85,13 @@ pub struct Quic {
     endpoint: quinn::Endpoint,
     identity: Identity,
     transport: Arc<quinn::TransportConfig>,
+    /// The connection a client's requests to each node go over, with the
+    /// peer it reached: shared by every clone.
+    reached: Arc<Mutex<BTreeMap<NodeId, (Peer, quinn::Connection)>>>,
 }
 
 impl Quic {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         endpoint: quinn::Endpoint,
         identity: Identity,
         transport: Arc<quinn::TransportConfig>,
@@ -94,6 +100,34 @@ impl Quic {
             endpoint,
             identity,
             transport,
+            reached: Arc::default(),
+        }
+    }
+
+    /// A link to `node`, reached as `peer`, over the connection kept for
+    /// a client's requests to it, if one is kept and still open.
+    fn reaching(&self, node: NodeId, peer: &Peer) -> QuicLink {
+        let mut link = self.connect(node, peer);
+        link.connection = self
+            .reached
+            .lock()
+            .get(&node)
+            .filter(|(reached, open)| reached == peer && open.close_reason().is_none())
+            .map(|(_, open)| open.clone());
+        link
+    }
+
+    /// Keeps `link`'s connection for the next request to `node`, reached
+    /// as `peer`, or forgets the one kept when the request failed.
+    fn kept(&self, node: NodeId, peer: &Peer, link: QuicLink, outcome: Outcome) {
+        let mut reached = self.reached.lock();
+        match (outcome, link.connection) {
+            (Outcome::Answered, Some(open)) => {
+                let _replaced = reached.insert(node, (peer.clone(), open));
+            }
+            (Outcome::Answered, None) | (Outcome::Failed, _) => {
+                let _forgotten = reached.remove(&node);
+            }
         }
     }
 
@@ -216,15 +250,30 @@ impl Ask for Quic {
     }
 }
 
+/// How a request over a kept connection went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Answered,
+    Failed,
+}
+
 impl Reach for Quic {
-    /// Opens a connection of its own for the request, as [`Quic::ask`]
-    /// does.
+    /// Sends the request over the connection kept for `node`, opening
+    /// one if none is: a client that sends many requests, as a gateway
+    /// does, shakes hands once.
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         let request = request.encode()?;
-        let mut link = self.connect(node, peer);
+        let mut link = self.reaching(node, peer);
         let reply = tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Client, &request))
             .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-        Reply::decode(&reply).map_err(io::Error::other)
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+            .and_then(|reply| reply);
+        let outcome = if reply.is_ok() {
+            Outcome::Answered
+        } else {
+            Outcome::Failed
+        };
+        self.kept(node, peer, link, outcome);
+        Reply::decode(&reply?).map_err(io::Error::other)
     }
 }
