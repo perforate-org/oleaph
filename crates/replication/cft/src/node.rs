@@ -53,15 +53,18 @@ use crate::core::{
 use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Recovered};
 use crate::log::{Base, Payload};
+use crate::members::Edit;
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
 use self::answer::Answer;
 pub use self::answer::Ticket;
 use self::disk::{Disk, Restart, Told, Until};
+pub use self::status::Status;
 
 mod answer;
 mod disk;
+mod status;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -297,6 +300,15 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// Makes `edit` to the members as its log names them when the edit
+    /// reaches the core, once the change under way, if any, is over: as
+    /// [`Handle::change`] to those voters and learners.
+    pub fn edit(&self, edit: Edit) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
+        self.0.edit(edit, answer);
+        ticket
+    }
+
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
     /// before the ask, so that a read of it then is linearizable; or
@@ -315,6 +327,12 @@ impl<O> Handle<O> {
     pub fn deliver(&self, from: NodeId, mail: Mail) {
         self.0.deliver(from, mail);
     }
+
+    /// Where it stands now, or `None` once it stopped.
+    #[must_use]
+    pub fn status(&self) -> Option<Status> {
+        self.0.status()
+    }
 }
 
 /// The way an outcome goes back to whoever waits for it.
@@ -325,8 +343,10 @@ trait Inbox<O>: Send + Sync {
     fn propose(&self, command: Vec<u8>, answer: Reply<O>);
     fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<O>);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
+    fn edit(&self, edit: Edit, answer: Reply<O>);
     fn read(&self, answer: Reply<O>);
     fn deliver(&self, from: NodeId, mail: Mail);
+    fn status(&self) -> Option<Status>;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
     /// The first failure that stopped it, if one did.
@@ -431,6 +451,7 @@ struct Threads {
 /// Whoever holds it tells the replica the time and syncs its disk, as a
 /// simulation does with a clock and disks of its own. Every call does its
 /// work before it returns.
+#[derive(Clone)]
 pub struct Pace(Arc<dyn Paced>);
 
 impl std::fmt::Debug for Pace {
@@ -756,6 +777,13 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(|driver| driver.change(voters, learners, answer));
     }
 
+    fn edit(&self, edit: Edit, answer: Reply<M::Output>) {
+        self.work(|driver| {
+            let (voters, learners) = driver.core.members().edited(edit);
+            driver.change(voters, learners, answer)
+        });
+    }
+
     fn read(&self, answer: Reply<M::Output>) {
         self.work(|driver| driver.read(answer));
     }
@@ -769,6 +797,14 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
             }
             Mail::Image(transfer) => self.work(|driver| driver.transfer(from, transfer)),
         }
+    }
+
+    fn status(&self) -> Option<Status> {
+        if self.stopped() {
+            return None;
+        }
+        let driver = lock(&self.driver)?;
+        Some(Status::of(&driver.core, driver.applied))
     }
 
     fn close(&self) {
@@ -1077,6 +1113,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
             Assembled::Ask(want) => {
                 self.link.send(from, &Mail::Image(want));
                 Ok(())
+            }
+            // The machine went past it while the chunks came: it holds it.
+            Assembled::Whole { term, base, .. } if base.last().index() <= self.applied => {
+                let message = Message::Snapshot { term, base };
+                self.step(Event::Received { from, message })
             }
             Assembled::Whole { term, base, stage } => self.restore(from, term, base, stage),
         }

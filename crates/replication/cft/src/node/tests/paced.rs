@@ -14,6 +14,7 @@ use oleaph_wal::Options;
 use super::{Post, Record, Wire, node};
 use crate::core::{Config, Patience, Time};
 use crate::journal::Journal;
+use crate::members::Part;
 use crate::node::{Clock, Handle, Node, Outcome, Pace, Start};
 use crate::position::Index;
 
@@ -224,4 +225,52 @@ fn a_crashed_replica_takes_no_more_work() {
         Poll::Ready(None),
         "a proposal ends at once"
     );
+}
+
+#[test]
+fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
+    let mut paced = Paced::new(3);
+    let before = paced.handle(2).status().unwrap();
+    assert_eq!(before.standing(), crate::core::Standing::Follower);
+    assert_eq!(before.leader(), None, "nobody leads yet");
+    assert!(before.everyone().is_empty(), "it is a member of nothing");
+    assert_eq!(before.matched(node(1)), None, "a follower tracks nobody");
+    assert_eq!(before.changed(), Index::ZERO, "no change named its members");
+    let founding = paced.handle(1).found((1..=3).map(node).collect());
+    assert!(
+        paced.until(&founding, 200).is_some(),
+        "the founding commits"
+    );
+    let proposed = paced.handle(1).propose(b"a".to_vec());
+    let Some(Outcome::Applied(index, ())) = paced.until(&proposed, 200) else {
+        panic!("the founder commits a command");
+    };
+    // The followers apply it once they hear of the commit.
+    for _ in 0..5 {
+        paced.turn();
+    }
+    let leader = paced.handle(1).status().unwrap();
+    assert_eq!(leader.standing(), crate::core::Standing::Leader);
+    assert_eq!(leader.leader(), Some(node(1)));
+    assert!(leader.term().get() >= 1, "it took a term");
+    assert_eq!(leader.commit(), index);
+    assert_eq!(leader.last().index(), index);
+    assert_eq!(leader.applied(), index);
+    assert_eq!(leader.snapshotted(), Index::ZERO);
+    assert_eq!(leader.voters().len(), 3);
+    assert!(leader.settled(), "the founding committed");
+    assert_eq!(leader.part(node(2)), Part::Voter);
+    assert_eq!(leader.part(node(4)), Part::Stranger);
+    assert_eq!(leader.changed(), Index::new(1), "the founding named them");
+    assert_eq!(leader.matched(node(2)), Some(index), "n2's disk holds it");
+    assert_eq!(leader.matched(node(3)), Some(index));
+    assert_eq!(leader.matched(node(1)), None, "it does not track itself");
+    let follower = paced.handle(2).status().unwrap();
+    assert_eq!(follower.leader(), Some(node(1)), "n2 follows n1");
+    assert_eq!(follower.applied(), index, "and applied the command");
+    assert_eq!(follower.matched(node(3)), None);
+    let (stopped, _) = paced.nodes.remove(&node(3)).unwrap();
+    let handle = stopped.handle();
+    stopped.stop().unwrap();
+    assert_eq!(handle.status(), None, "a stopped replica tells nothing");
 }

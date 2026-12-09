@@ -242,7 +242,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
             .map(|replica| {
                 let state = replica.copied()?;
                 // Applied after the state was read, so at least as far.
-                let applied = replica.status().applied().map_or(0, |log_id| log_id.index);
+                let applied = replica.status().applied().unwrap_or_default();
                 Ok((state, applied))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -660,7 +660,7 @@ mod tests {
                 waited(100, Duration::from_millis(10), || replica
                     .status()
                     .snapshot()
-                    .is_some_and(|snapshot| snapshot.index >= 20))
+                    .is_some_and(|snapshot| snapshot >= 20))
                 .await,
                 "it took snapshots"
             );
@@ -672,7 +672,7 @@ mod tests {
                     .unwrap()
             });
             assert_eq!(
-                checkpoint.last_log_id,
+                checkpoint.last_log_id.map(|log_id| log_id.index),
                 replica.status().snapshot(),
                 "its pages are checkpointed as of its snapshot"
             );
@@ -875,11 +875,18 @@ mod tests {
             let store = open(root.path()).await;
             let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
             let replica = leading(&store, &shard).await;
-            let written = replica
+            let index = replica
                 .write(WriteBatch::new().put("lost", "v"))
                 .await
                 .unwrap();
             let held = replica.status().term();
+            let written = LogId::new(
+                LeaderId {
+                    term: held,
+                    node_id: NodeId::new(1),
+                },
+                index,
+            );
             // A leader that agrees where this replica holds entries
             // committed is followed.
             let agrees = send(&store, shard.id(), append(5, written, 0)).await;
@@ -1255,9 +1262,10 @@ mod tests {
                 "{declined:?}"
             );
             let replica = store.replica(shard).await.unwrap().unwrap();
-            assert_eq!(replica.status().snapshot(), meta.last_log_id, "kept");
+            let seeded = meta.last_log_id.map(|log_id| log_id.index);
+            assert_eq!(replica.status().snapshot(), seeded, "kept");
             assert_eq!(replica.shard().span().start(), b"m", "the seed's half");
-            assert_eq!(replica.status().snapshot(), meta.last_log_id);
+            assert_eq!(replica.status().snapshot(), seeded);
             drop(replica);
             store.shutdown().await.unwrap();
             let after = names(root.path());

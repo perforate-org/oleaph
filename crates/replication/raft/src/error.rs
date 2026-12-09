@@ -100,6 +100,10 @@ pub enum Error {
     /// leader.
     #[error("a shard starts with a voter at least")]
     NoVoters,
+    /// The node's [`Member`](crate::Member) names no address, so the
+    /// others could not answer it.
+    #[error("the node's member names no address to be reached at")]
+    Unlocated,
     /// Raft refused the request.
     #[error("Raft refused the request: {0}")]
     Raft(#[source] BoxedError),
@@ -153,6 +157,7 @@ impl From<Error> for oleaph_consensus::Error {
             | Error::NoReplica { .. }
             | Error::Initialized
             | Error::NoVoters
+            | Error::Unlocated
             | Error::Raft(_)
             | Error::Stopped(_)) => Self::Failed(Box::new(other)),
         }

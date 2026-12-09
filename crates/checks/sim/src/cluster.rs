@@ -10,16 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Call, Lock, Reply, Shards, Transacted, answer, resolve_expired};
-use oleaph_consensus::{Duty, Replicated as _, Route, Transaction as _};
+use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
 use oleaph_crypto::NodeSecret;
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
 };
 use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
-use oleaph_raft::{
-    Error, Flush, Member, Membership, NodeId, Peer, Progress, Replica, Role, Status, Store, Txn,
-};
+use oleaph_raft::{Error, Flush, Member, NodeId, Peer, Progress, Role, Status, Txn};
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
@@ -27,6 +25,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
+use crate::backend::{Replica, Store};
 use crate::clock::now;
 use crate::holdings::Holdings;
 use crate::network::{Endpoint, Faults, Garbled, Network};
@@ -55,6 +54,9 @@ pub enum SimError {
     /// The meta shard did not charter a committee's namespace.
     #[error("the meta shard did not charter the committee's namespace")]
     Uncharted,
+    /// The replicas cannot do what the simulation asked.
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
     /// The cluster did not settle in time.
     #[error("the cluster did not settle: {0:?}")]
     Unsettled(BTreeMap<ShardId, Vec<(NodeId, Status)>>),
@@ -501,7 +503,7 @@ impl Cluster {
     pub async fn move_replica(&self, shard: ShardId, from: NodeId, to: NodeId) -> Outcome {
         let held = self
             .leader_replica(shard)
-            .map(|leader| leader.membership().get_node(&to).is_some());
+            .map(|leader| leader.members().peer(to).is_some());
         if held != Some(false) {
             return Outcome::Rejected;
         }
@@ -566,7 +568,14 @@ impl Cluster {
     #[must_use]
     pub fn voters_of(&self, shard: ShardId) -> Option<Vec<NodeId>> {
         let leader = self.leader_replica(shard)?;
-        Some(leader.membership().voter_ids().collect())
+        let members = leader.members();
+        Some(
+            members
+                .peers()
+                .map(|(id, _)| id)
+                .filter(|id| members.votes(*id))
+                .collect(),
+        )
     }
 
     /// Where a learner stands in the first shard, as its leader sees it.
@@ -609,7 +618,7 @@ impl Cluster {
     /// nothing.
     pub async fn transact<F>(&self, body: F) -> Transacted
     where
-        F: FnOnce(&mut Txn<'_, Sim>) -> oleaph_consensus::Result<()> + Send,
+        F: FnOnce(&mut Txn<'_, Replica<Sim>>) -> oleaph_consensus::Result<()> + Send,
     {
         self.transact_in(ShardId::FIRST, body).await
     }
@@ -619,7 +628,7 @@ impl Cluster {
     /// keys of the shard.
     pub async fn transact_in<F>(&self, shard: ShardId, body: F) -> Transacted
     where
-        F: FnOnce(&mut Txn<'_, Sim>) -> oleaph_consensus::Result<()> + Send,
+        F: FnOnce(&mut Txn<'_, Replica<Sim>>) -> oleaph_consensus::Result<()> + Send,
     {
         let Some(replica) = self.leader_replica(shard) else {
             return Transacted::Rejected;
@@ -688,13 +697,14 @@ impl Cluster {
             }
             SimRuntime::sleep(Duration::from_millis(500)).await;
         }
-        self.remove_strays().await;
         for _ in 0..600 {
             if let Some(garbled) = self.network.garbled() {
                 return Err(garbled.into());
             }
-            // A split whose outcome was unknown may apply only now.
+            // A split whose outcome was unknown may apply only now, and
+            // with it a shard that still holds a node the cluster forgot.
             self.learn().await;
+            self.remove_strays().await;
             self.forget_outsiders().await?;
             self.resolve().await;
             if self.converged() && self.unlocked() {
@@ -753,7 +763,7 @@ impl Cluster {
                         && replica.shard_id() != ShardId::META
                         && memberships
                             .get(&replica.shard_id())
-                            .is_some_and(|membership| membership.get_node(id).is_some())
+                            .is_some_and(|membership| membership.peer(*id).is_some())
                 });
                 let states = held
                     .map(|replica| {
@@ -787,7 +797,29 @@ impl Cluster {
     ///
     /// # Errors
     ///
+    /// When a log fails, and [`SimError::Unsupported`] when the replicas
+    /// cannot sync as `flush` says.
+    #[cfg(feature = "cft")]
+    pub const fn set_flush(&self, flush: Flush) -> Result<(), SimError> {
+        // Replicas on oleaph-cft sync each append until they keep the
+        // durability levels.
+        match flush {
+            Flush::EachAppend => Ok(()),
+            Flush::Every(_) | _ => Err(SimError::Unsupported(
+                "replicas on oleaph-cft sync each append",
+            )),
+        }
+    }
+
+    /// Makes every replica that is up, of every shard but the meta shard,
+    /// sync its log as `flush` says. A replica opened later starts as its
+    /// log last said, or syncing each append if it is new: call this
+    /// again after steps that open replicas.
+    ///
+    /// # Errors
+    ///
     /// When a log fails.
+    #[cfg(not(feature = "cft"))]
     pub fn set_flush(&self, flush: Flush) -> Result<(), SimError> {
         for (id, store) in &self.up {
             let replicas = store.replicas().into_iter();
@@ -927,14 +959,10 @@ impl Cluster {
 
     /// The membership of each shard's leader, the meta shard's among them,
     /// once it committed it.
-    fn memberships(&self) -> BTreeMap<ShardId, Membership> {
+    fn memberships(&self) -> BTreeMap<ShardId, Members> {
         self.groups()
             .into_iter()
-            .filter_map(|shard| {
-                let membership = self.leader_replica(shard)?.membership();
-                // Joint configs exist only while a change is in flight.
-                (membership.get_joint_config().len() == 1).then_some((shard, membership))
-            })
+            .filter_map(|shard| Some((shard, self.leader_replica(shard)?.settled_members()?)))
             .collect()
     }
 
@@ -951,7 +979,7 @@ impl Cluster {
             .filter(|id| {
                 memberships
                     .values()
-                    .all(|membership| membership.get_node(id).is_none())
+                    .all(|membership| membership.peer(*id).is_none())
             })
             .collect();
         for id in outsiders {
@@ -978,10 +1006,10 @@ impl Cluster {
             && memberships.iter().all(|(shard, membership)| {
                 let applied: Vec<_> = self
                     .replicas(*shard)
-                    .filter(|(id, _)| membership.get_node(id).is_some())
+                    .filter(|(id, _)| membership.peer(*id).is_some())
                     .map(|(_, replica)| replica.status().applied())
                     .collect();
-                applied.len() == membership.nodes().count()
+                applied.len() == membership.peers().count()
                     && applied.windows(2).all(|pair| pair.first() == pair.last())
             })
     }
@@ -989,7 +1017,7 @@ impl Cluster {
     /// Whether the client's map holds every shard a replica that is up
     /// holds, as that replica holds it. Replicas a membership change left
     /// behind, which no leader updates any more, do not count.
-    fn mapped(&self, memberships: &BTreeMap<ShardId, Membership>) -> bool {
+    fn mapped(&self, memberships: &BTreeMap<ShardId, Members>) -> bool {
         let maps = self.maps.lock();
         self.up.iter().all(|(id, store)| {
             store
@@ -1000,7 +1028,7 @@ impl Cluster {
                         && replica.shard_id() != ShardId::META
                         && memberships
                             .get(&replica.shard_id())
-                            .is_none_or(|membership| membership.get_node(id).is_some())
+                            .is_none_or(|membership| membership.peer(*id).is_some())
                 })
                 .all(|replica| {
                     let shard = replica.shard();
@@ -1165,8 +1193,8 @@ impl Cluster {
             .into_iter()
             .flat_map(|(shard, membership)| {
                 membership
-                    .nodes()
-                    .map(|(id, _)| (shard, *id))
+                    .peers()
+                    .map(|(id, _)| (shard, id))
                     .collect::<Vec<_>>()
             })
             .filter(|(_, id)| !self.members.contains_key(id))
@@ -1194,7 +1222,7 @@ impl Cluster {
         let held = self.groups().into_iter().filter(|shard| {
             memberships
                 .get(shard)
-                .is_none_or(|membership| membership.get_node(&id).is_some())
+                .is_none_or(|membership| membership.peer(id).is_some())
         });
         self.each(held.collect(), op).await
     }
@@ -1362,14 +1390,19 @@ pub(crate) fn secret(id: NodeId) -> NodeSecret {
 
 /// The member `id`, with its [`secret`].
 pub(crate) fn member(id: NodeId) -> Member {
-    Member::new(id, secret(id))
+    Member::new(id, secret(id)).at(addr(id))
 }
 
-/// The peer of `member`. The simulated network routes by id, so the
-/// address only has to be unique.
+/// The peer of `member`.
 pub(crate) fn peer(member: &Member) -> Peer {
-    let port = 7000_u16.saturating_add(u16::try_from(member.id().get()).unwrap_or(u16::MAX));
-    member.peer(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port))
+    member.peer(addr(member.id()))
+}
+
+/// The address of `id`. The simulated network routes by id, so the
+/// address only has to be unique.
+fn addr(id: NodeId) -> SocketAddr {
+    let port = 7000_u16.saturating_add(u16::try_from(id.get()).unwrap_or(u16::MAX));
+    SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)
 }
 
 /// The client reaches each shard's leader directly, answering its calls

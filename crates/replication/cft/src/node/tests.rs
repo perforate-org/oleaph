@@ -1248,6 +1248,31 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
 }
 
 #[test]
+fn an_image_the_machine_went_past_while_its_chunks_came_is_not_restored() {
+    use crate::image::Transfer;
+    let (mut driver, posts) = wired(3);
+    let leader = leaders_image();
+    driver
+        .transfer(node(2), leader.offer(Term::new(4)))
+        .unwrap();
+    assert!(
+        matches!(transfers(&posts).as_slice(), [Transfer::Want { .. }]),
+        "it asks for the chunks"
+    );
+    // Entries the leader sent meanwhile took the machine past the image.
+    driver.applied = Index::new(6);
+    for chunk in leader.chunks(Term::new(4), &[0, 1]).unwrap() {
+        driver.transfer(node(2), chunk).unwrap();
+    }
+    assert_eq!(
+        driver.machine.restores.load(Ordering::SeqCst),
+        0,
+        "the older image does not take the newer state's place"
+    );
+    assert_eq!(driver.applied, Index::new(6));
+}
+
+#[test]
 fn a_replica_sends_chunks_only_of_its_image_in_its_term() {
     use crate::image::Transfer;
     let (mut driver, posts) = wired(4);

@@ -381,6 +381,10 @@ fn random_faults_never_lose_an_acknowledged_write() {
 const PERIOD: Duration = Duration::from_millis(100);
 
 #[test]
+#[cfg_attr(
+    feature = "cft",
+    ignore = "replicas on oleaph-cft sync each append until R4d"
+)]
 fn logs_synced_every_so_often_lose_only_what_a_power_loss_caught() {
     let flush = Flush::Every(PERIOD);
     let runs = each_seed(&seeds(), |seed| {
@@ -539,7 +543,7 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
             assert_eq!(status.term(), term, "one term: {statuses:?}");
             assert_eq!(
                 status.last_log(),
-                status.applied().map(|applied| applied.index),
+                status.applied(),
                 "applied everything logged: {statuses:?}"
             );
         }
@@ -552,6 +556,10 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
 }
 
 #[test]
+#[cfg_attr(
+    feature = "cft",
+    ignore = "replicas on oleaph-cft sync each append until R4d"
+)]
 fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
     SimRuntime::with_seed(4).block_on(async {
         let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();

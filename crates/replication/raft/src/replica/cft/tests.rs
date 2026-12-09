@@ -1,0 +1,410 @@
+//! Replicas on `oleaph-cft` under the deterministic simulator, sending
+//! each other mail through an in-process transport that encodes it as the
+//! network would.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use std::borrow::Cow;
+
+use oleaph_cft::{Index, Members, Standing};
+use oleaph_consensus::Replicated;
+use oleaph_crypto::NodeSecret;
+use oleaph_shard::{Applied, ShardId};
+use oleaph_storage::{Command, WriteBatch};
+use openraft::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
+use parking_lot::Mutex;
+
+use super::machine::Held;
+use super::{Directory, Reach, Replica};
+use crate::error::Error;
+use crate::layout::Layout;
+use crate::network::rpc::{Message, Refusal, Request, Response};
+use crate::network::{Connection, Failure, Transport};
+use crate::replica::{Member, Stop};
+use crate::snapshot::{SnapshotBytes, SnapshotDir};
+use crate::state_machine::empty;
+use crate::types::testing::peer;
+use crate::types::{NodeId, Peer, Progress};
+
+crate::declare_config!(Test, SimRuntime);
+
+const SHARD: ShardId = ShardId::FIRST;
+
+/// The replicas the transport reaches, by node and shard.
+type Reached = BTreeMap<(NodeId, ShardId), Arc<Replica<Test>>>;
+
+#[derive(Debug, Clone, Default)]
+struct Wires(Arc<Mutex<Reached>>);
+
+impl Transport<Test> for Wires {
+    type Connection = Wire;
+
+    fn connect(&self, target: NodeId, _peer: &Peer) -> Wire {
+        Wire {
+            to: target,
+            wires: self.clone(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Wire {
+    to: NodeId,
+    wires: Wires,
+}
+
+impl Connection<Test> for Wire {
+    async fn call(
+        &mut self,
+        message: Message<Test>,
+        _deadline: Duration,
+    ) -> Result<Response<Test>, Failure> {
+        // As the network carries it.
+        let message = Message::<Test>::decode(&message.encode().unwrap()).unwrap();
+        let replica = self
+            .wires
+            .0
+            .lock()
+            .get(&(self.to, message.shard()))
+            .cloned();
+        let Some(replica) = replica else {
+            return Err(Failure::Unreachable(io::Error::other("down")));
+        };
+        Ok(match message.into_request() {
+            Request::Mail { from, peer, mails } => {
+                replica.deliver(from, &peer, mails);
+                Response::Received
+            }
+            Request::AppendEntries(_)
+            | Request::Vote(_)
+            | Request::PreVote(_)
+            | Request::Manifest { .. }
+            | Request::InstallSnapshot { .. } => Response::Refused(Refusal::Malformed),
+        })
+    }
+}
+
+fn id(id: u64) -> NodeId {
+    NodeId::new(id)
+}
+
+fn member(id: u64) -> Member {
+    Member::new(
+        NodeId::new(id),
+        NodeSecret::from_seed([u8::try_from(id).unwrap(); 32]),
+    )
+}
+
+/// Replicas of one shard, each in a directory of its own.
+struct Cluster {
+    root: tempfile::TempDir,
+    wires: Wires,
+    settings: openraft::Config,
+}
+
+impl Cluster {
+    /// The shard founded on n1 with the voters `voters`; nobody runs yet.
+    fn founded(voters: &[u64]) -> Self {
+        let cluster = Self {
+            root: tempfile::tempdir().unwrap(),
+            wires: Wires::default(),
+            settings: openraft::Config {
+                heartbeat_interval: 20,
+                election_timeout_min: 100,
+                election_timeout_max: 200,
+                ..openraft::Config::default()
+            },
+        };
+        let members = Members::new(voters.iter().copied().map(id).collect(), BTreeSet::new());
+        let peers = voters
+            .iter()
+            .map(|&voter| (id(voter), peer(voter)))
+            .collect();
+        let held = Held::founding(Index::new(1), members, peers);
+        let seed = SnapshotBytes::encode(&held, &empty(SHARD)).unwrap();
+        let home = cluster.layout(1).home(SHARD);
+        std::fs::create_dir_all(home.log()).unwrap();
+        SnapshotDir::open(&home.snapshot())
+            .unwrap()
+            .store(&seed)
+            .unwrap();
+        cluster
+    }
+
+    fn layout(&self, node: u64) -> Layout {
+        Layout::open(&self.root.path().join(node.to_string())).unwrap()
+    }
+
+    /// Starts node `node`'s replica.
+    fn start(&self, node: u64) -> Arc<Replica<Test>> {
+        self.start_of(node, SHARD)
+    }
+
+    /// Starts node `node`'s replica of `shard`.
+    fn start_of(&self, node: u64, shard: ShardId) -> Arc<Replica<Test>> {
+        let home = self.layout(node).home(shard);
+        std::fs::create_dir_all(home.log()).unwrap();
+        let reach = Reach::new(self.wires.clone(), Directory::default(), peer(node));
+        let replica =
+            Arc::new(Replica::open(&member(node), shard, &home, &self.settings, reach).unwrap());
+        let _former = self
+            .wires
+            .0
+            .lock()
+            .insert((id(node), shard), Arc::clone(&replica));
+        replica
+    }
+
+    /// Stops node `node`'s replica as `stop` says.
+    fn stop(&self, node: u64, stop: Stop) {
+        let replica = self.wires.0.lock().remove(&(id(node), SHARD)).unwrap();
+        replica.shutdown(stop).unwrap();
+    }
+
+    fn replica(&self, node: u64) -> Arc<Replica<Test>> {
+        Arc::clone(&self.wires.0.lock()[&(id(node), SHARD)])
+    }
+
+    /// The replica that leads, once one does.
+    async fn leader(&self) -> Arc<Replica<Test>> {
+        self.leader_of(SHARD).await
+    }
+
+    /// The replica of `shard` that leads, once one does.
+    async fn leader_of(&self, shard: ShardId) -> Arc<Replica<Test>> {
+        for _ in 0..500 {
+            let leader = self
+                .wires
+                .0
+                .lock()
+                .iter()
+                .filter(|((_, of), _)| *of == shard)
+                .map(|(_, replica)| replica)
+                .find(|replica| {
+                    replica
+                        .core()
+                        .is_ok_and(|status| status.standing() == Standing::Leader)
+                })
+                .cloned();
+            if let Some(leader) = leader {
+                return leader;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("nobody leads");
+    }
+
+    /// Waits until `node` applied up to `index`.
+    async fn applied(&self, node: u64, index: Index) {
+        for _ in 0..500 {
+            if self.replica(node).core().unwrap().applied() >= index {
+                return;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("n{node} did not apply {index}");
+    }
+}
+
+fn put(key: &str) -> Command {
+    Command::Kv(WriteBatch::new().put(key, key))
+}
+
+/// Every key `replica` holds.
+fn keys(replica: &Replica<Test>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    replica.read_local(|state| {
+        state
+            .kv()
+            .range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded)
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.into_owned(), value.into_owned())
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn the_founder_leads_and_the_others_take_the_shard_from_it() {
+    SimRuntime::with_seed(1).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        assert_eq!(leader.id(), id(1), "only the founder can stand");
+        let mut last = Index::ZERO;
+        for key in ["a", "b", "c"] {
+            let (index, applied) = leader.replicate(put(key)).await.unwrap();
+            assert!(matches!(applied, Applied::Data(_)), "{applied:?}");
+            assert!(index > last, "each after the one before");
+            last = index;
+        }
+        for node in 2..=3 {
+            cluster.applied(node, last).await;
+            assert_eq!(
+                keys(&cluster.replica(node)),
+                keys(&leader),
+                "n{node} holds what the leader holds"
+            );
+        }
+        assert_eq!(keys(&leader).len(), 3);
+    });
+}
+
+#[test]
+fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
+    SimRuntime::with_seed(2).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let (index, _) = leader.replicate(put("k")).await.unwrap();
+        let read = Replicated::read(&*leader, |kv| kv.get(b"k").unwrap().map(Cow::into_owned))
+            .await
+            .unwrap();
+        assert_eq!(read, Some(b"k".to_vec()));
+        cluster.applied(2, index).await;
+        let follower = cluster.replica(2);
+        let refused = Replicated::read(&*follower, |_| ()).await.unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                oleaph_consensus::Error::NotLeader { leader: Some(at) } if at == id(1)
+            ),
+            "{refused:?}"
+        );
+        let unwritten = follower.replicate(put("x")).await.unwrap_err();
+        assert!(
+            matches!(unwritten, Error::NotLeader { .. }),
+            "{unwritten:?}"
+        );
+    });
+}
+
+#[test]
+fn a_learner_catches_up_becomes_a_voter_and_leaves() {
+    SimRuntime::with_seed(3).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        for key in ["a", "b"] {
+            let _written = leader.replicate(put(key)).await.unwrap();
+        }
+        assert_eq!(leader.progress(id(4)), Progress::Stranger);
+        let _learner = cluster.start(4);
+        let _added = leader.add_learner(id(4), peer(4)).await.unwrap();
+        for _ in 0..500 {
+            if leader.progress(id(4)) == Progress::CaughtUp {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(leader.progress(id(4)), Progress::CaughtUp);
+        assert_eq!(
+            keys(&cluster.replica(4)),
+            keys(&leader),
+            "it took the shard"
+        );
+        let _promoted = leader.promote(id(4)).await.unwrap();
+        assert_eq!(leader.progress(id(4)), Progress::Voter);
+        let refused = leader.promote(id(4)).await.unwrap_err();
+        assert!(matches!(refused, Error::NotCaughtUp { .. }), "{refused:?}");
+        let _removed = leader.remove(id(4)).await.unwrap();
+        for _ in 0..500 {
+            if leader.progress(id(4)) == Progress::Stranger {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(leader.progress(id(4)), Progress::Stranger, "it left");
+        assert_eq!(cluster.replica(2).progress(id(4)), Progress::Unknown);
+        assert_eq!(leader.core().unwrap().voters().len(), 3);
+        assert_eq!(
+            leader.peer(id(4)),
+            Some(peer(4)),
+            "it still knows where n4 is"
+        );
+    });
+}
+
+#[test]
+fn a_replica_that_crashed_comes_back_from_its_journal() {
+    SimRuntime::with_seed(4).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let (index, _) = leader.replicate(put("a")).await.unwrap();
+        cluster.applied(3, index).await;
+        cluster.stop(3, Stop::AsACrash);
+        let (later, _) = leader.replicate(put("b")).await.unwrap();
+        let back = cluster.start(3);
+        cluster.applied(3, later).await;
+        assert_eq!(keys(&back), keys(&leader));
+        cluster.stop(1, Stop::Cleanly);
+        let next = cluster.leader().await;
+        assert_ne!(next.id(), id(1), "another leads once n1 stopped");
+        let (after, _) = next.replicate(put("c")).await.unwrap();
+        assert!(after > later);
+    });
+}
+
+#[test]
+fn a_split_starts_the_new_shard_on_the_same_members() {
+    SimRuntime::with_seed(5).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        for key in ["a", "k", "p", "z"] {
+            let _written = leader.replicate(put(key)).await.unwrap();
+        }
+        let right = ShardId::new(2);
+        let halves = leader.split(b"m", right).await.unwrap();
+        assert_eq!(halves.right().id(), right);
+        let index = leader.core().unwrap().commit();
+        // Every replica sows the new shard's first state as it applies the
+        // split; each node plants it, as its store does, and starts it.
+        for node in 1..=3 {
+            cluster.applied(node, index).await;
+            let layout = cluster.layout(node);
+            let seeds = layout.seeds().unwrap();
+            let [(sown, crate::layout::Seed::Encoded(seed))] = seeds.as_slice() else {
+                panic!("n{node} sowed one seed: {seeds:?}");
+            };
+            assert_eq!(*sown, right);
+            SnapshotDir::open(&layout.home(right).snapshot())
+                .unwrap()
+                .store(seed)
+                .unwrap();
+            layout.discard(right).unwrap();
+            let _started = cluster.start_of(node, right);
+        }
+        let leads = cluster.leader_of(right).await;
+        let (_, applied) = leads.replicate(put("q")).await.unwrap();
+        assert!(matches!(applied, Applied::Data(_)), "{applied:?}");
+        let (_, misrouted) = leads.replicate(put("b")).await.unwrap();
+        assert!(matches!(misrouted, Applied::Misrouted(_)), "{misrouted:?}");
+        assert_eq!(
+            keys(&leads)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>(),
+            [b"p".to_vec(), b"q".to_vec(), b"z".to_vec()],
+            "the right half, and what it took since"
+        );
+        assert_eq!(keys(&leader).len(), 2, "the left half kept the rest");
+        assert_eq!(leader.shard_id(), SHARD);
+        assert_eq!(leads.shard_id(), right);
+    });
+}

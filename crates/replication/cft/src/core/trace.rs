@@ -325,6 +325,17 @@ impl Driven {
         self.handle(Event::Synced(last));
     }
 
+    /// Starts from a seed: a snapshot whose last entry, the first of the
+    /// log, names `voters`, on disk before it starts.
+    fn seed(&mut self, voters: BTreeSet<NodeId>) {
+        let first = Index::new(1);
+        let members = Members::new(voters, BTreeSet::new());
+        let last = Position::new(first, Term::ZERO);
+        self.base = Base::new(last, Some((first, members.clone())));
+        self.disk = vec![Entry::new(Term::ZERO, Payload::Change(members))];
+        self.crash();
+    }
+
     fn crash(&mut self) {
         self.unsynced.clear();
         self.pace = Pace::Even;
@@ -587,6 +598,7 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 let out = founder.core.found(voters.clone());
                 founder.carry(out.map_err(|error| parted(path, at, &error))?);
             }
+            "seed" => driven.get_mut(&replica()?).unwrap().seed(voters.clone()),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
             "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {

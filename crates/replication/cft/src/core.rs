@@ -467,6 +467,27 @@ impl Core {
         &self.members
     }
 
+    /// The index of the change its members come from, 0 for none.
+    #[must_use]
+    pub const fn changed(&self) -> Index {
+        self.changed
+    }
+
+    /// While it leads, how much of its log each other member's disk
+    /// holds, as far as it heard; otherwise nobody's.
+    #[must_use]
+    pub fn matched(&self) -> BTreeMap<NodeId, Index> {
+        match &self.role {
+            Role::Leader { peers, .. } => peers
+                .iter()
+                .map(|(&peer, progress)| (peer, progress.matched))
+                .collect(),
+            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Candidate { .. } => {
+                BTreeMap::new()
+            }
+        }
+    }
+
     /// The entry at `index`, unless its snapshot holds it.
     #[must_use]
     pub fn entry(&self, index: Index) -> Option<&Entry> {

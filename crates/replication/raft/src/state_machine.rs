@@ -194,20 +194,10 @@ impl StateMachine {
     /// When the pages cannot be made, or the keys cannot be read or kept.
     pub(crate) fn restrata(&self, paged: &Spans) -> Result<Restrata> {
         let mut machine = self.machine.lock();
-        // Only the spans' keys in the shard count: a replica given none
-        // stays as it is.
-        let clipped = paged.within(machine.state.shard().span());
-        let step = machine
-            .state
-            .restrata(Layering::new(&clipped, Budget::STEP))
-            .map_err(Error::Medium)?;
-        if step != Restrata::Unpaged {
-            return Ok(step);
-        }
-        let dir = machine.home.fresh_pages()?;
-        let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
-        let layering = Layering::new(&clipped, Budget::STEP).with_pages(Paged::new(tree));
-        machine.state.restrata(layering).map_err(Error::Medium)
+        let Machine { state, home, .. } = &mut *machine;
+        let restrata = restrata(state, home, paged);
+        drop(machine);
+        restrata
     }
 
     /// The last entry applied to the state.
@@ -299,6 +289,31 @@ impl StateMachine {
         drop(machine);
         stored.keep(&opened, SnapshotData::Checkpoint(checkpoint))
     }
+}
+
+/// Moves `state`'s keys, kept at `home`, a step towards keeping the keys
+/// of the spans `paged` in pages and the rest in memory: see
+/// [`ShardStateOn::restrata`]; only the spans' keys in the shard's span
+/// count. A state in memory alone is given pages to put them in, the
+/// first time some go into pages.
+pub(crate) fn restrata(
+    state: &mut ShardStateOn<AnyMedium>,
+    home: &Home,
+    paged: &Spans,
+) -> Result<Restrata> {
+    // Only the spans' keys in the shard count: a replica given none stays
+    // as it is.
+    let clipped = paged.within(state.shard().span());
+    let step = state
+        .restrata(Layering::new(&clipped, Budget::STEP))
+        .map_err(Error::Medium)?;
+    if step != Restrata::Unpaged {
+        return Ok(step);
+    }
+    let dir = home.fresh_pages()?;
+    let tree = Tree::open(Pages::open(&dir).map_err(Error::from)?).map_err(Error::from)?;
+    let layering = Layering::new(&clipped, Budget::STEP).with_pages(Paged::new(tree));
+    state.restrata(layering).map_err(Error::Medium)
 }
 
 /// The whole of `shard`, empty: the state a replica starts from when it

@@ -30,8 +30,11 @@
 ///   may do anyway.
 /// - A shard starts with one replica, which founds it (`found`): it
 ///   appends the first change of members, of term 0, which names the
-///   voters. Every other replica starts empty, a member of nothing, and
-///   stands for nothing until a leader sent it a change that names it.
+///   voters. Or the replica starts from a seed (`seed`), as a store sows
+///   a shard's first state: a snapshot whose last entry is that change,
+///   committed and on its disk before it starts. Every other replica
+///   starts empty, a member of nothing, and stands for nothing until a
+///   leader sent it a change that names it.
 /// - Membership changes by joint consensus. A change is an entry of the
 ///   log, and a replica takes the members its log's last change names at
 ///   once, committed or not. The leader goes from the members `old` to
@@ -294,14 +297,32 @@ module raft {
   // Actions
   // ------------------------------------------------------------------
 
+  /// Whether no replica holds anything yet: nobody founded the shard.
+  val unfounded: bool = Replicas.forall(q => replicas.get(q).log == [] and replicas.get(q).disk == [])
+
   /// `r` founds the shard: it appends `Founding`, in memory only. One
   /// replica does so, once, before any other holds anything.
   action found(r: str): bool = all {
-    Replicas.forall(q => replicas.get(q).log == [] and replicas.get(q).disk == []),
+    unfounded,
     replicas' = replicas.set(r, { ...replicas.get(r), log: [Founding] }),
     messages' = messages,
     elected' = elected,
     decided' = decided,
+    broken' = broken,
+    now' = now,
+  }
+
+  /// `r` starts the shard from a seed: a snapshot whose last entry is
+  /// `Founding`, committed, on its disk before it starts again. One replica does
+  /// so, once, before any other holds anything; the others take the shard
+  /// from its leader. `Founding` commits in term 0, on one disk.
+  action seed(r: str): bool = all {
+    unfounded,
+    // It starts as after a crash, from what its disk holds.
+    replicas' = replicas.set(r, restarted({ ...replicas.get(r), disk: [Founding], base: 1 }, now)),
+    messages' = messages,
+    elected' = elected,
+    decided' = Map(1 -> (Founding, 0)),
     broken' = broken,
     now' = now,
   }
@@ -812,6 +833,7 @@ module raft {
     nondet learners = Replicas.powerset().oneOf()
     any {
       found(r),
+      seed(r),
       timeout(r),
       propose(r, v),
       change(r, new, learners),
@@ -853,6 +875,7 @@ module raft {
     nondet learners = Replicas.powerset().oneOf()
     any {
       found(r),
+      seed(r),
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
       // A replica that may not stand stops waiting at once: it sends
       // nothing, and until it does it refuses every pre-vote, which an
@@ -924,14 +947,16 @@ module raft {
     membersOf(range(1, decided.keys().size() + 1).foldl([], (l, i) => l.append(decided.get(i)._1)))
 
   /// A majority of the committed log's new voters hold every committed
-  /// entry on disk: no crash loses one.
+  /// entry on disk: no crash loses one. A seed, which commits in term 0,
+  /// is on the disk of the replica that started from it.
   val durability: bool =
-    decided.keys().forall(i =>
-      majority(committedMembers.new, Replicas.filter(r => {
+    decided.keys().forall(i => {
+      val holders = Replicas.filter(r => {
         val d = replicas.get(r).disk
         i <= d.length() and d[i - 1] == decided.get(i)._1
-      }))
-    )
+      })
+      if (decided.get(i)._2 == 0) holders.size() > 0 else majority(committedMembers.new, holders)
+    })
 
   /// A replica's snapshot is committed and on its disk.
   val snapshotted: bool =
@@ -1134,6 +1159,51 @@ module n3 {
   /// The shard is founded once: n2 cannot found it after n1.
   run aShardIsFoundedOnceTest =
     init.then(found("n1")).then(found("n2")).fail()
+
+  /// Nor seeded after it was seeded or founded, nor founded after it was
+  /// seeded.
+  run aShardIsSeededOnceTest =
+    init.then(seed("n1")).then(seed("n2")).fail()
+
+  run aFoundedShardIsNotSeededTest =
+    init.then(found("n1")).then(seed("n2")).fail()
+
+  run aSeededShardIsNotFoundedTest =
+    init.then(seed("n1")).then(found("n2")).fail()
+
+  /// A seeded replica holds its seed committed, on disk, and stands for
+  /// the voters it names.
+  run aSeededReplicaStandsTest =
+    init
+      .then(seed("n2"))
+      .expect(decided.get(1) == (F, 0) and replicas.get("n2").commit == 1 and durability)
+      // It waits as a replica that just started does.
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .expect(replicas.get("n2").role == PreCandidate)
+
+  /// The seeded n1 leads term 1 and commits its blank entry with n2,
+  /// which takes the seed from n1's snapshot.
+  run aSeededShardCommitsTest =
+    init
+      .then(seed("n1"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+      .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 1, state: [F] }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 0, entries: [B1], commit: 1, stamp: 0 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .then(sync("n1"))
+      .then(advanceCommit("n1", 2))
+      .expect(decided.get(2) == (B1, 1) and decided.get(1) == (F, 0) and safety)
 
   /// A replica that stops waiting asks first: its term stays.
   run aPreVoteStartsNoTermTest =

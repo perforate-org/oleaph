@@ -1,7 +1,9 @@
 //! A shard's machine applying orders, and its images going from one
 //! replica to another, in memory and in pages.
 
-use oleaph_cft::{Image as _, Index, Machine as _, Stage as _};
+use std::collections::BTreeSet;
+
+use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Command, Deadline, WriteBatch};
 
@@ -48,7 +50,7 @@ impl Replica {
 
 fn put(key: &[u8]) -> Vec<u8> {
     let command = Command::Kv(WriteBatch::new().put(key, key));
-    Order::Proposal(Proposal::new(command, Deadline::new(1)).unwrap())
+    Order::Command(Proposal::new(command, Deadline::new(1)).unwrap())
         .encode()
         .unwrap()
 }
@@ -98,25 +100,23 @@ fn an_order_that_does_not_decode_fails_but_counts_as_applied() {
     assert_eq!(machine.applied(), Index::new(1), "applied all the same");
 }
 
-#[test]
-fn a_new_namespace_begins_its_shard_empty() {
-    let replica = Replica::new(Keys::InMemory);
-    let mut machine = filled(&replica, 2);
-    let shard = Shard::whole(NamespaceId::new(7), SHARD);
-    let begin = Order::Begin(shard.clone()).encode().unwrap();
-    assert!(machine.apply(Index::new(5), &begin).is_ok());
-    assert_eq!(
-        keys(&machine),
-        ShardState::new(shard, oleaph_storage::KvState::default())
-    );
+/// The members a split names for the new shard.
+fn members() -> Members {
+    let voters: BTreeSet<NodeId> = [1, 2].map(NodeId::new).into();
+    Members::new(voters, BTreeSet::new())
+}
+
+/// A split at key 2 into `right`.
+fn split(right: u64) -> Order {
+    let split = Proposal::split(Split::new([2_u8], ShardId::new(right), Epoch::ZERO)).unwrap();
+    Order::Split(split, members())
 }
 
 #[test]
-fn a_split_sows_the_right_half_with_the_peers() {
+fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 4);
-    let split = Proposal::split(Split::new([2_u8], ShardId::new(9), Epoch::ZERO)).unwrap();
-    let applied = machine.apply(Index::new(7), &Order::Proposal(split).encode().unwrap());
+    let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
     let seeds = replica.layout.seeds().unwrap();
     let [(id, Seed::Encoded(seed))] = seeds.as_slice() else {
@@ -126,6 +126,22 @@ fn a_split_sows_the_right_half_with_the_peers() {
     let (held, right) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
     assert_eq!(held.peers, machine.peers(), "with the shard's peers");
+    let founding = held.founding.unwrap();
+    assert_eq!(
+        founding.last(),
+        Position::new(Index::new(7), Term::ZERO),
+        "its log starts after the split's index"
+    );
+    assert_eq!(
+        founding.change(),
+        Some((Index::new(7), &members())),
+        "with the members the split named"
+    );
+    assert_eq!(
+        machine.founding(),
+        None,
+        "this shard's log started long ago"
+    );
     assert_eq!(right.kv().len(), Ok(2), "the keys from 2 on");
     assert_eq!(keys(&machine).kv().len(), Ok(2), "and this shard the rest");
 }
@@ -206,6 +222,20 @@ fn an_image_is_only_of_where_the_machine_is() {
 }
 
 #[test]
+fn an_image_past_the_last_command_holds_the_log_up_to_there() {
+    for place in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(place);
+        let mut machine = filled(&replica, 2);
+        // Blanks and changes of members came after the last command.
+        let later = Index::new(machine.applied().get() + 2);
+        let _image = machine.image(later).unwrap();
+        assert_eq!(machine.applied(), later, "it holds the log up to there");
+        drop(machine);
+        assert_eq!(replica.open().applied(), later, "and opens there");
+    }
+}
+
+#[test]
 fn a_stage_restores_only_the_index_its_image_holds() {
     let leader = Replica::new(Keys::InMemory);
     let follower = Replica::new(Keys::InMemory);
@@ -233,18 +263,36 @@ fn a_stage_refuses_a_first_chunk_that_is_no_meta() {
 
 #[test]
 fn held_reads_back_as_written() {
-    let held = Held {
+    let peers = [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))];
+    let unfounded = Held {
         applied: Index::new(9),
-        peers: [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))].into(),
+        peers: peers.clone().into(),
+        founding: None,
     };
+    let founded = Held::founding(Index::new(4), members(), peers.into());
+    for held in [unfounded, founded] {
+        let mut out = Vec::new();
+        crate::codec::Meta::put(&held, &mut out);
+        let bytes = SnapshotBytes::of_chunks(&held, &[]).unwrap();
+        assert_eq!(bytes.chunks::<Held>().unwrap().0, held);
+        let mut reader = oleaph_codec::Reader::new(&out);
+        assert_eq!(
+            <Held as crate::codec::Meta>::read(&mut reader).unwrap(),
+            held
+        );
+    }
+}
+
+#[test]
+fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
-    crate::codec::Meta::put(&held, &mut out);
-    let bytes = SnapshotBytes::of_chunks(&held, &[]).unwrap();
-    assert_eq!(bytes.chunks::<Held>().unwrap().0, held);
+    crate::codec::Meta::put(&Held::default(), &mut out);
+    // The mark comes last when no base follows.
+    *out.last_mut().unwrap() = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(
-        <Held as crate::codec::Meta>::read(&mut reader).unwrap(),
-        held
+        <Held as crate::codec::Meta>::read(&mut reader),
+        Err(oleaph_codec::DecodeError::Tag(7))
     );
 }
 

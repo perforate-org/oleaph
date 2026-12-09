@@ -9,12 +9,14 @@
 //! ```text
 //! message   = shard u64 | request
 //! request   = 1 append | 2 vote | 3 pre-vote | 4 snapshot | 5 manifest
+//!           | 6 mail
 //! append    = vote | option(log id) prev | option(log id) commit
 //!             | count u32 bytes(entry)*
 //! vote      = vote | option(log id) last | option(vote) transfer from
 //! pre-vote  = as vote
 //! snapshot  = vote | chunk
 //! manifest  = vote | manifest
+//! mail      = node u64 from | peer | count u32 bytes(cft mail)*
 //!
 //! response  = 0 refusal | 1 appended | 2 voted | 3 pre-voted | 4 installed
 //!           | 5 received | 6 lacks
@@ -30,8 +32,9 @@
 //!
 //! `vote`, `log id`, `option`, `flag`, `entry` and `meta` are as in the
 //! Raft log (see `crate::codec`), `chunk` and `manifest` as in
-//! [`SnapshotChunk`] and [`SnapshotManifest`]; `bytes(x)` is `x` behind a `u32` length,
-//! as `oleaph_codec::put_bytes` writes it.
+//! [`SnapshotChunk`] and [`SnapshotManifest`], `peer` as [`Peer::encode`]
+//! writes it, and `cft mail` as [`oleaph_cft::Mail::encode`]; `bytes(x)`
+//! is `x` behind a `u32` length, as `oleaph_codec::put_bytes` writes it.
 
 use std::fmt;
 
@@ -46,7 +49,7 @@ use crate::codec::{
     entry, flag, log_id, option, put_entry, put_len, put_log_id, put_option, put_vote, vote,
 };
 use crate::config::Config;
-use crate::types::{LogId, NodeId, Vote};
+use crate::types::{LogId, NodeId, Peer, Vote};
 use oleaph_shard::ShardId;
 
 const REFUSED: u8 = 0;
@@ -57,6 +60,7 @@ const SNAPSHOT: u8 = 4;
 const RECEIVED: u8 = 5;
 const MANIFEST: u8 = 5;
 const LACKS: u8 = 6;
+const MAIL: u8 = 6;
 
 const ACCEPTED: u8 = 0;
 const CONFLICT: u8 = 1;
@@ -91,6 +95,19 @@ pub enum Request<C: Config> {
         vote: Vote,
         /// The chunk.
         chunk: SnapshotChunk,
+    },
+    /// What an `oleaph_cft` replica sends another, oldest first: its
+    /// core's messages and its image's transfers. The receiver answers
+    /// [`Response::Received`] and hands them to its replica; whatever
+    /// they call for comes back as mail of its own.
+    Mail {
+        /// The replica it comes from.
+        from: NodeId,
+        /// How the sender is reached, so that the receiver can answer
+        /// before it learns of the sender from its shard's members.
+        peer: Peer,
+        /// The mail.
+        mails: Vec<oleaph_cft::Mail>,
     },
 }
 
@@ -153,6 +170,7 @@ impl<C: Config> Request<C> {
             Self::AppendEntries(request) => &request.vote,
             Self::Vote(request) | Self::PreVote(request) => &request.vote,
             Self::InstallSnapshot { vote, .. } | Self::Manifest { vote, .. } => vote,
+            Self::Mail { from, .. } => return *from,
         };
         vote.leader_id.node_id
     }
@@ -191,6 +209,18 @@ impl<C: Config> Request<C> {
                 put_vote(out, vote);
                 manifest.put(out)?;
             }
+            Self::Mail { from, peer, mails } => {
+                out.push(MAIL);
+                out.extend_from_slice(&from.get().to_le_bytes());
+                peer.encode(out);
+                put_len(out, mails.len());
+                let mut encoded = Vec::new();
+                for mail in mails {
+                    encoded.clear();
+                    mail.encode(&mut encoded)?;
+                    put_bytes(out, &encoded)?;
+                }
+            }
         }
         Ok(())
     }
@@ -225,6 +255,15 @@ impl<C: Config> Request<C> {
                 vote: vote(reader)?,
                 manifest: SnapshotManifest::read(reader)?,
             },
+            MAIL => {
+                let from = NodeId::new(reader.read()?);
+                let peer = Peer::decode(reader)?;
+                let mut mails = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    mails.push(oleaph_cft::Mail::decode(reader.bytes()?)?);
+                }
+                Self::Mail { from, peer, mails }
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(request)
@@ -478,7 +517,7 @@ mod tests {
 
     use crate::network::chunk::{Outgoing, SnapshotChunk, SnapshotManifest};
     use crate::snapshot::{Snapshot, SnapshotBytes};
-    use crate::types::testing::membership;
+    use crate::types::testing::{membership, peer};
     use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership, Vote};
     use oleaph_shard::ShardId;
 
@@ -494,6 +533,35 @@ mod tests {
                 index,
             )
         })
+    }
+
+    fn mail() -> impl Strategy<Value = oleaph_cft::Mail> {
+        use oleaph_cft::{Message as Core, Term, Transfer, Verdict};
+        (
+            any::<u64>(),
+            any::<u32>(),
+            proptest::collection::vec(any::<u8>(), 0..8),
+        )
+            .prop_flat_map(|(term, index, bytes)| {
+                let term = Term::new(term);
+                prop_oneof![
+                    Just(oleaph_cft::Mail::Core(Core::Vote {
+                        term,
+                        verdict: Verdict::Granted,
+                    })),
+                    Just(oleaph_cft::Mail::Image(Transfer::Want {
+                        term,
+                        at: oleaph_cft::Position::new(oleaph_cft::Index::new(7), term),
+                        lacks: vec![index],
+                    })),
+                    Just(oleaph_cft::Mail::Image(Transfer::Chunk {
+                        term,
+                        at: oleaph_cft::Position::new(oleaph_cft::Index::new(7), term),
+                        index,
+                        bytes,
+                    })),
+                ]
+            })
     }
 
     fn vote() -> impl Strategy<Value = Vote> {
@@ -603,6 +671,13 @@ mod tests {
             vote_request().prop_map(Request::PreVote),
             (vote(), chunk()).prop_map(|(vote, chunk)| Request::InstallSnapshot { vote, chunk }),
             (vote(), manifest()).prop_map(|(vote, manifest)| Request::Manifest { vote, manifest }),
+            (1..9_u64, proptest::collection::vec(mail(), 0..3)).prop_map(|(from, mails)| {
+                Request::Mail {
+                    from: NodeId::new(from),
+                    peer: peer(from),
+                    mails,
+                }
+            }),
         ]
     }
 

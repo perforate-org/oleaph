@@ -33,6 +33,7 @@
 //! # Ok::<(), oleaph_sim::SimError>(())
 //! ```
 
+mod backend;
 mod clock;
 mod cluster;
 mod committee;
@@ -48,6 +49,9 @@ pub use holdings::Holdings;
 pub use network::{Endpoint, Faults, Garbled, Network, Wire};
 pub use rng::Rng;
 pub use seeds::{BadSeeds, each_seed, seeds};
+
+/// A transaction on a replica of a simulated cluster.
+pub type SimTxn<'replica> = oleaph_raft::Txn<'replica, backend::Replica<Sim>>;
 
 oleaph_raft::declare_config!(
     /// Replicas on the deterministic simulator, stamping proposals with
