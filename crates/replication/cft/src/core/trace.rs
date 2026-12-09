@@ -108,6 +108,7 @@ struct Model {
     log: Vec<Entry>,
     role: String,
     leader: Option<NodeId>,
+    waits: super::Wait,
     granted: BTreeSet<NodeId>,
     verified: u64,
     matched: BTreeMap<NodeId, u64>,
@@ -124,6 +125,11 @@ impl Model {
             log: entries(term.field("log")?)?,
             role: term.field("role")?.variant()?.0.to_owned(),
             leader: who(term.field("leader")?)?,
+            waits: if term.field("waits")?.boolean()? {
+                super::Wait::Waiting
+            } else {
+                super::Wait::Over
+            },
             granted: term
                 .field("granted")?
                 .set()?
@@ -175,27 +181,29 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
     let term = Term::new(body.field("term")?.nat()?);
     let from = id(body.field("from")?.text()?);
     Ok(match tag {
-        "RequestVote" => {
+        "RequestVote" | "PreVote" => {
             let last = Position::new(
                 Index::new(body.field("lastIndex")?.nat()?),
                 Term::new(body.field("lastTerm")?.nat()?),
             );
-            (
-                from,
-                id(step.pick("voter")?.text()?),
-                Message::RequestVote { term, last },
-            )
+            let message = if tag == "PreVote" {
+                Message::PreVote { term, last }
+            } else {
+                Message::RequestVote { term, last }
+            };
+            (from, id(step.pick("voter")?.text()?), message)
         }
-        "Vote" => {
+        "Vote" | "PreVoted" => {
             let verdict = match body.field("verdict")?.variant()?.0 {
                 "Granted" => Verdict::Granted,
                 _ => Verdict::Refused,
             };
-            (
-                from,
-                id(body.field("to")?.text()?),
-                Message::Vote { term, verdict },
-            )
+            let message = if tag == "PreVoted" {
+                Message::PreVoted { term, verdict }
+            } else {
+                Message::Vote { term, verdict }
+            };
+            (from, id(body.field("to")?.text()?), message)
         }
         "Append" => {
             let prev = Position::new(
@@ -353,9 +361,13 @@ impl Driven {
         );
         match &core.role {
             Role::Follower {
-                leader, verified, ..
+                leader,
+                verified,
+                wait,
+                ..
             } => {
                 check("role", "Follower".to_owned(), model.role.clone());
+                check("waits", format!("{wait:?}"), format!("{:?}", model.waits));
                 check(
                     "leader",
                     format!("{leader:?}"),
@@ -365,6 +377,15 @@ impl Driven {
                     "verified",
                     verified.get().to_string(),
                     model.verified.to_string(),
+                );
+                commits(&mut found, pace, core.commit(), model.commit);
+            }
+            Role::PreCandidate { granted } => {
+                check("role", "PreCandidate".to_owned(), model.role.clone());
+                check(
+                    "granted",
+                    format!("{granted:?}"),
+                    format!("{:?}", model.granted),
                 );
                 commits(&mut found, pace, core.commit(), model.commit);
             }
@@ -573,14 +594,36 @@ fn replay(path: &Path) -> Result<(), Fault> {
 }
 
 /// Brings the code to where `m4`'s `ledInit` starts, by the steps of
-/// `blankCommitted`: n1 leads term 1 with n2's vote and commits its blank
-/// entry with n2. Returns the time it read.
+/// `blankCommitted`: n1 and n2 stop waiting, n2 would vote for n1, n1
+/// leads term 1 with n2's vote and commits its blank entry with n2.
+/// Returns the time it read.
 fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
     let (n1, n2) = (NodeId::new(1), NodeId::new(2));
     let term = Term::new(1);
     let now = 1_000_000;
     let mut at = |to: NodeId, event: Event| driven.get_mut(&to).unwrap().handle(event);
     at(n1, Event::Tick(Time::from_millis(now)));
+    at(n2, Event::Tick(Time::from_millis(now)));
+    at(
+        n2,
+        Event::Received {
+            from: n1,
+            message: Message::PreVote {
+                term,
+                last: Position::ORIGIN,
+            },
+        },
+    );
+    at(
+        n1,
+        Event::Received {
+            from: n2,
+            message: Message::PreVoted {
+                term,
+                verdict: Verdict::Granted,
+            },
+        },
+    );
     at(
         n2,
         Event::Received {

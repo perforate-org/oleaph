@@ -132,6 +132,8 @@ pub enum Event {
 pub enum Standing {
     /// It follows the leader of its term, once it hears from one.
     Follower,
+    /// It asks whether the voters would vote for it in the next term.
+    PreCandidate,
     /// It asks for votes.
     Candidate,
     /// It leads its term.
@@ -245,14 +247,28 @@ enum Prompt {
     Growth,
 }
 
+/// Whether a follower still waits for its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// It heard from its leader or, since it started, may yet: it votes
+    /// for nobody, so that a leader's lease holds.
+    Waiting,
+    /// It stopped waiting itself, or was no follower.
+    Over,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Role {
     Follower {
         leader: Option<NodeId>,
+        wait: Wait,
         /// How much of the log it has from the leader of its term.
         verified: Index,
         /// How much of that it last acknowledged.
         acked: Index,
+    },
+    PreCandidate {
+        granted: BTreeSet<NodeId>,
     },
     Candidate {
         granted: BTreeSet<NodeId>,
@@ -263,9 +279,10 @@ enum Role {
 }
 
 impl Role {
-    const fn follower(leader: Option<NodeId>) -> Self {
+    const fn follower(leader: Option<NodeId>, wait: Wait) -> Self {
         Self::Follower {
             leader,
+            wait,
             verified: Index::ZERO,
             acked: Index::ZERO,
         }
@@ -276,10 +293,15 @@ impl Role {
 /// its own disk holds them.
 ///
 /// - **Elections.** A follower that hears nothing from a leader for its
-///   patience stands in the next term and asks the voters for their
-///   votes. A voter votes once a term, and only for a candidate whose log
-///   is at least as up to date as its own. A quorum of votes makes the
-///   candidate the leader of its term, which appends a blank entry.
+///   patience asks the voters whether they would vote for it in the next
+///   term (pre-vote), and stands in it once a quorum would. A voter votes
+///   once a term, and only for a candidate whose log is at least as up to
+///   date as its own. A quorum of votes makes the candidate the leader of
+///   its term, which appends a blank entry. A follower neither votes nor
+///   would until it stopped waiting for its leader itself, and reads no
+///   request for votes, not even its term: a replica cut off from the
+///   others pushes nobody's term up, and a quorum that heard from a leader
+///   elects no other until each of them waited its patience.
 /// - **Replication.** The leader sends each new entry to its followers at
 ///   once and writes it to its own disk beside them, not before. A
 ///   follower that takes entries acknowledges only what its disk holds.
@@ -341,7 +363,7 @@ impl Core {
             members,
             changed: Index::ZERO,
             disk,
-            role: Role::follower(None),
+            role: Role::follower(None, Wait::Waiting),
             commit,
             now: Time::default(),
             deadline: Time::default(),
@@ -363,6 +385,7 @@ impl Core {
     pub const fn standing(&self) -> Standing {
         match self.role {
             Role::Follower { .. } => Standing::Follower,
+            Role::PreCandidate { .. } => Standing::PreCandidate,
             Role::Candidate { .. } => Standing::Candidate,
             Role::Leader { .. } => Standing::Leader,
         }
@@ -373,7 +396,7 @@ impl Core {
     pub const fn leader(&self) -> Option<NodeId> {
         match self.role {
             Role::Follower { leader, .. } => leader,
-            Role::Candidate { .. } => None,
+            Role::PreCandidate { .. } | Role::Candidate { .. } => None,
             Role::Leader { .. } => Some(self.config.me),
         }
     }
@@ -555,7 +578,7 @@ impl Core {
                 self.replicate_all(&mut step);
                 self.advance();
             } else if !self.members.keeps(self.me()) {
-                self.role = Role::follower(None);
+                self.role = Role::follower(None, Wait::Over);
                 self.wait();
             }
         }
@@ -663,8 +686,13 @@ impl Core {
             self.replicate_all(step);
             self.deadline = self.now.after(self.config.heartbeat);
         } else if self.eligible() {
-            self.stand(step);
+            self.ask(step);
         } else {
+            // It may not stand: it only stops waiting.
+            if let Role::Follower { leader, wait, .. } = &mut self.role {
+                *leader = None;
+                *wait = Wait::Over;
+            }
             self.wait();
         }
     }
@@ -682,6 +710,81 @@ impl Core {
     // ------------------------------------------------------------------
     // Elections
     // ------------------------------------------------------------------
+
+    /// Asks the voters whether they would vote for it in the next term,
+    /// which it stands in once a quorum would.
+    fn ask(&mut self, step: &mut Step) {
+        let Some(term) = self.hard.term().next() else {
+            return;
+        };
+        self.role = Role::PreCandidate {
+            granted: BTreeSet::from([self.config.me]),
+        };
+        self.wait();
+        let last = self.log.last();
+        let me = self.config.me;
+        for voter in self.members.voters().filter(|voter| *voter != me) {
+            step.send(voter, Message::PreVote { term, last });
+        }
+        self.count_pre(step);
+    }
+
+    /// Stands once a quorum would vote for it.
+    fn count_pre(&mut self, step: &mut Step) {
+        let Role::PreCandidate { granted } = &self.role else {
+            return;
+        };
+        if self.members.quorum(granted) {
+            self.stand(step);
+        }
+    }
+
+    /// Answers a pre-candidate, and changes nothing: it would vote for it
+    /// in `term` unless it waits for a leader or leads, its term is `term`
+    /// or later, or its log is more up to date. A refusal carries its own
+    /// term, which a pre-candidate behind it takes.
+    fn pre_vote(&self, from: NodeId, term: Term, last: Position, step: &mut Step) {
+        let grant = self.free() && last.covers(self.log.last()) && term > self.hard.term();
+        let answer = if grant {
+            Message::PreVoted {
+                term,
+                verdict: Verdict::Granted,
+            }
+        } else {
+            Message::PreVoted {
+                term: self.hard.term(),
+                verdict: Verdict::Refused,
+            }
+        };
+        step.send(from, answer);
+    }
+
+    /// Whether it may vote: it neither leads nor waits for a leader.
+    const fn free(&self) -> bool {
+        match self.role {
+            Role::Follower { wait, .. } => matches!(wait, Wait::Over),
+            Role::PreCandidate { .. } | Role::Candidate { .. } => true,
+            Role::Leader { .. } => false,
+        }
+    }
+
+    /// Counts a grant of its pre-vote for `term`, or takes the later term
+    /// of a refusal: asking again in a term the voter has seen would never
+    /// win it.
+    fn pre_voted(&mut self, from: NodeId, term: Term, verdict: Verdict, step: &mut Step) {
+        match verdict {
+            Verdict::Refused => self.observe(term),
+            Verdict::Granted => {
+                if Some(term) != self.hard.term().next() {
+                    return;
+                }
+                if let Role::PreCandidate { granted } = &mut self.role {
+                    let _new: bool = granted.insert(from);
+                    self.count_pre(step);
+                }
+            }
+        }
+    }
 
     /// Stands for election in the next term.
     fn stand(&mut self, step: &mut Step) {
@@ -721,13 +824,19 @@ impl Core {
 
     /// Takes the term of a message: a later term makes it a follower of a
     /// leader it does not know yet, with no vote cast.
+    /// A follower that waits for its leader goes on waiting: it may have
+    /// told its leader it holds entries, which the leader's lease rests on.
     fn observe(&mut self, term: Term) {
         if term > self.hard.term() {
             self.hard = Hard::new(term, None);
-            if !matches!(self.role, Role::Follower { .. }) {
-                self.wait();
-            }
-            self.role = Role::follower(None);
+            let wait = match self.role {
+                Role::Follower { wait, .. } => wait,
+                Role::PreCandidate { .. } | Role::Candidate { .. } | Role::Leader { .. } => {
+                    self.wait();
+                    Wait::Over
+                }
+            };
+            self.role = Role::follower(None, wait);
         }
     }
 
@@ -769,13 +878,42 @@ impl Core {
     /// Takes a message, and returns the snapshot it put in place of its
     /// log, if it did.
     fn receive(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
-        self.observe(message.term());
+        match message {
+            // A pre-vote's term is one nobody started; a refusal's term is
+            // the voter's own.
+            Message::PreVote { term, last } => self.pre_vote(from, term, last, step),
+            Message::PreVoted { term, verdict } => self.pre_voted(from, term, verdict, step),
+            // A follower that waits for its leader reads no request for
+            // votes.
+            Message::RequestVote { .. }
+                if matches!(
+                    self.role,
+                    Role::Follower {
+                        wait: Wait::Waiting,
+                        ..
+                    }
+                ) => {}
+            message @ (Message::RequestVote { .. }
+            | Message::Vote { .. }
+            | Message::Append(_)
+            | Message::Ack { .. }
+            | Message::Snapshot { .. }) => {
+                self.observe(message.term());
+                return self.read(from, message, step);
+            }
+        }
+        None
+    }
+
+    /// Takes a message whose term it observed.
+    fn read(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
         match message {
             Message::RequestVote { term, last } => self.request_vote(from, term, last, step),
             Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
             Message::Append(append) => self.take(from, &append, step),
             Message::Ack { term, answer } => self.acked(from, term, answer, step),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
+            Message::PreVote { .. } | Message::PreVoted { .. } => {}
         }
         None
     }
@@ -862,13 +1000,15 @@ impl Core {
         }
         match &self.role {
             Role::Leader { .. } => return Heard::Stale,
-            Role::Candidate { .. } => self.role = Role::follower(Some(from)),
-            Role::Follower { leader: None, .. } => {
-                if let Role::Follower { leader, .. } = &mut self.role {
-                    *leader = Some(from);
+            Role::PreCandidate { .. } | Role::Candidate { .. } => {
+                self.role = Role::follower(Some(from), Wait::Waiting);
+            }
+            Role::Follower { .. } => {
+                if let Role::Follower { leader, wait, .. } = &mut self.role {
+                    let _known = leader.get_or_insert(from);
+                    *wait = Wait::Waiting;
                 }
             }
-            Role::Follower { .. } => {}
         }
         self.wait();
         Heard::Followed
@@ -957,6 +1097,7 @@ impl Core {
             leader: Some(leader),
             verified,
             acked,
+            ..
         } = &mut self.role
         else {
             return;
@@ -979,7 +1120,7 @@ impl Core {
         match self.role {
             Role::Follower { .. } => self.acknowledge(Prompt::Growth, step),
             Role::Leader { .. } => self.advance(),
-            Role::Candidate { .. } => {}
+            Role::PreCandidate { .. } | Role::Candidate { .. } => {}
         }
     }
 

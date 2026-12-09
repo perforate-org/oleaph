@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -721,6 +721,16 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 - ネットワークはこれまでに送られた全メッセージの集合で、遅延・順不同・消失・重複を含む。
   古い追記はログを切らない。
 - 当選したリーダーは空の項目(`Blank`)を足す。実装の `Payload::Blank` に当たる。
+- 選挙は pre-vote から始まる。タイムアウトしたレプリカは任期を上げずに `PreCandidate` になり、
+  次の任期で投票してくれるかを投票者に聞く(`PreVote`。任期は誰も始めていないものなので、
+  受け取った側は任期を取らない)。過半数が「する」と答えたら任期を上げて立候補する。
+  リーダーを待っているフォロワー(`waits`。起動・再起動のとき、リーダーから追記かスナップショットを
+  受け取ったとき)は pre-vote を断り、投票の依頼は読みもしない(任期も取らない)。
+  待つのをやめるのは自分のタイムアウトのとき(立候補できないレプリカは、リーダーを忘れて待つのを
+  やめるだけ)。これでメンバーから外れたことを知らないレプリカや、つながりの悪いレプリカが任期を
+  上げて健全なリーダーを降ろすことがない。断る答えは断った側の任期を運び、それより前の任期の
+  `PreCandidate` はその任期を取る(取らないと、自分の任期と同じ任期を聞き続けて、ログの新しい
+  レプリカが永遠に当選できないことがある。核のランダムテストで見つけた)。
 - メンバー変更はログの項目(`Change`)で、レプリカはコミット前でもログの最後の変更に従う。
   投票者を変えるときは joint の項目(旧と新の両方の過半数が要る)を経て、それがコミットされたら
   リーダーが新だけの項目を足す(`leave`)。変更を始められるのは前の変更と自分の任期の項目が
@@ -753,7 +763,8 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 `m4`(4 台、うち 3 台が最初の投票者)は `init` からではメンバー変更のコミットまでほぼ届かないので、
 `ledInit`(`blankCommitted` の終わり、つまり n1 が任期 1 で空の項目をコミットした状態。送った
 メッセージは失われたものとする)から 2 倍の手数で走らせる。
-`committedSomething`・`committedInALaterTerm`・`installedSnapshot`(`n3`、最後は 2 倍の手数)・
+`committedSomething`・`committedInALaterTerm`・`installedSnapshot`(`n3`、後の二つは pre-vote と
+選挙の往復が要るので 2 倍の手数)・
 `changedVoters`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。
 
@@ -772,7 +783,7 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 
 ```sh
 quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
-  --mbt --max-samples 20000 --max-steps 60 --out-itf traces/n3-later-term.itf.json raft.qnt
+  --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-later-term.itf.json raft.qnt
 quint run --backend typescript --main m4 --init ledInit --step progress --invariant changedVoters \
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-changed-voters.itf.json raft.qnt
 quint run --backend typescript --main n3 --step progress --invariant installedSnapshot \
@@ -788,6 +799,10 @@ quint run --backend typescript --main n3 --step progress --invariant installedSn
 スナップショットの中から追記を送る、クラッシュがスナップショットのコミットを忘れる)は `n3` の、メンバー変更の変異体(joint の決定に新の
 過半数だけを要る、前の変更のコミット前に変える、自分の任期のコミット前に変える、joint を飛ばす、
 learner が立候補する、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
+pre-vote の変異体(古いログに「する」と答える、待っているフォロワーが投票の依頼を読む・pre-vote に
+「する」と答える、後の任期・クラッシュで待つのをやめる、立候補できないレプリカが待ち続ける、
+聞かずに立候補する、立候補者が pre-vote を数える、後の任期の拒否を取らない、拒否が聞かれた任期を運ぶ)も
+シナリオが捕まえる。
 
 ## 実行
 
