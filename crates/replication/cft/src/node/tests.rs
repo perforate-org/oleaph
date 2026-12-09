@@ -319,6 +319,9 @@ fn first_commit(handle: &Handle, command: &[u8]) {
 #[test]
 fn proposals_go_to_the_core_without_waiting_for_the_clock() {
     // The clock ticks every second: only the first commit waits for it.
+    // Commits that waited for it would take twenty seconds; a slow shared
+    // disk (CI runs tests side by side) may still take tens of
+    // milliseconds a sync, hence the margin.
     let (lone, _dir) = lone(2000, Record(Applied::default()));
     let handle = lone.handle();
     first_commit(&handle, b"first");
@@ -330,7 +333,7 @@ fn proposals_go_to_the_core_without_waiting_for_the_clock() {
         );
     }
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(5),
         "twenty commits took {:?}",
         started.elapsed()
     );
