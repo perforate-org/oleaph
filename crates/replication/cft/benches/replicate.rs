@@ -185,13 +185,7 @@ fn start() -> Cluster {
     let mut handles = BTreeMap::new();
     let mut nodes = Vec::new();
     for (id, listener) in listeners {
-        let config = Config::new(
-            id,
-            ids.iter().copied().collect(),
-            Patience::new(150, 300),
-            50,
-            id.get(),
-        );
+        let config = Config::new(id, Patience::new(150, 300), 50, id.get());
         let key = SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(id.get()).unwrap(); 32]);
         let mut options = Options::default();
         if std::env::var_os("CFT_UNSIGNED").is_none() {
@@ -209,6 +203,12 @@ fn start() -> Cluster {
         let _none = handles.insert(id, node.handle());
         nodes.push(node);
     }
+    // The first replica founds the shard; the others take it from it.
+    let _founding = nodes
+        .first()
+        .unwrap()
+        .handle()
+        .found(ids.iter().copied().collect());
     Cluster {
         handles,
         _nodes: nodes,

@@ -19,6 +19,12 @@
 //! travels beside it as an [`Image`] in chunks, of which a follower fetches
 //! only those it does not hold already.
 //!
+//! One replica founds a shard ([`Core::found`], [`Handle::found`]): the
+//! first entry of its log names the voters. Every other replica starts
+//! empty, a member of nothing, and stands for nothing until a leader sent
+//! it a change that names it, so no replica's configuration can disagree
+//! with the log about who votes.
+//!
 //! The [`Members`] of a shard change by joint consensus: a change of
 //! voters is a joint entry, under which a decision takes a majority of the
 //! old voters and of the new, and the leader leaves it for the new voters
@@ -48,8 +54,8 @@ mod node;
 mod position;
 
 pub use crate::core::{
-    ChangeError, CompactError, Config, Core, Event, Hard, NotLeader, Outgoing, Parts, Patience,
-    Proposed, ReadError, Snapshot, Standing, Step, Time, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, FoundError, Hard, NotLeader, Outgoing, Parts,
+    Patience, Proposed, ReadError, Snapshot, Standing, Step, Time, Write, WriteId,
 };
 pub use crate::image::{Image, Manifest, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};

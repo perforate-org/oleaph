@@ -485,16 +485,20 @@ fn models(step: ItfStep<'_>) -> Result<BTreeMap<String, Model>> {
         .collect()
 }
 
+/// What a run starts with: a core for each replica, the time they read,
+/// and the voters a replica founds the shard with.
+type Start = (BTreeMap<NodeId, Driven>, u64, BTreeSet<NodeId>);
+
 /// A core for each replica of the run in `path`, brought to its first
-/// state `first`, and the time they read.
-fn start(path: &Path, first: ItfStep<'_>) -> Result<(BTreeMap<NodeId, Driven>, u64), Fault> {
+/// state `first`.
+fn start(path: &Path, first: ItfStep<'_>) -> Result<Start, Fault> {
     let names: Vec<String> = models(first)?.into_keys().collect();
     let voters = initial(path, &names);
     let mut driven: BTreeMap<NodeId, Driven> = names
         .iter()
         .map(|n| id(n))
         .map(|me| {
-            let config = Config::new(me, voters.clone(), Patience::new(150, 300), 50, me.get());
+            let config = Config::new(me, Patience::new(150, 300), 50, me.get());
             let driven = Driven {
                 core: Core::new(config.clone()),
                 config,
@@ -511,7 +515,7 @@ fn start(path: &Path, first: ItfStep<'_>) -> Result<(BTreeMap<NodeId, Driven>, u
     let mut now = 0_u64;
     let start = models(first)?;
     if start.values().any(|model| model.role == "Leader") {
-        now = lead_first(&mut driven);
+        now = lead_first(&mut driven, voters.clone());
     }
     for (name, model) in start {
         if let Some(difference) = driven.get_mut(&id(&name)).unwrap().differs(&model) {
@@ -521,7 +525,15 @@ fn start(path: &Path, first: ItfStep<'_>) -> Result<(BTreeMap<NodeId, Driven>, u
             )));
         }
     }
-    Ok((driven, now))
+    Ok((driven, now, voters))
+}
+
+/// The code refused what the model did at step `at` of the run in `path`.
+fn parted(path: &Path, at: usize, error: &dyn std::error::Error) -> Fault {
+    Fault::Parted(format!(
+        "{}: step {at}: the code refuses: {error}",
+        path.display()
+    ))
 }
 
 fn replay(path: &Path) -> Result<(), Fault> {
@@ -530,7 +542,7 @@ fn replay(path: &Path) -> Result<(), Fault> {
     let Some(first) = steps.next() else {
         return Err(Fault::Parted(format!("{}: no states", path.display())));
     };
-    let (mut driven, mut now) = start(path, first)?;
+    let (mut driven, mut now, voters) = start(path, first)?;
     for (at, step) in steps.enumerate() {
         let action = step.action()?;
         let replica = || -> Result<NodeId> { Ok(id(step.pick("r")?.text()?)) };
@@ -570,6 +582,11 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 let out = replica.core.settle();
                 replica.carry(out);
             }
+            "found" => {
+                let founder = driven.get_mut(&replica()?).unwrap();
+                let out = founder.core.found(voters.clone());
+                founder.carry(out.map_err(|error| parted(path, at, &error))?);
+            }
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
             "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {
@@ -585,13 +602,8 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 let who = replica()?;
                 let upto = Index::new(models(step)?[&name(who)].base);
                 let compacting = driven.get_mut(&who).unwrap();
-                let out = compacting.core.compact(upto).map_err(|error| {
-                    Fault::Parted(format!(
-                        "{}: step {at}: the code compacts nothing up to {upto}: {error}",
-                        path.display()
-                    ))
-                })?;
-                compacting.carry(out);
+                let out = compacting.core.compact(upto);
+                compacting.carry(out.map_err(|error| parted(path, at, &error))?);
             }
             // The network carries the model's messages, so a leader's sends
             // and a follower's acknowledgements change no core; the states
@@ -635,10 +647,15 @@ fn replay(path: &Path) -> Result<(), Fault> {
 /// `blankCommitted`: n1 and n2 stop waiting, n2 would vote for n1, n1
 /// leads term 1 with n2's vote and commits its blank entry with n2.
 /// Returns the time it read.
-fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
+fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -> u64 {
     let (n1, n2) = (NodeId::new(1), NodeId::new(2));
     let term = Term::new(1);
     let now = 1_000_000;
+    let founder = driven.get_mut(&n1).unwrap();
+    let step = founder.core.found(voters).unwrap();
+    founder.carry(step);
+    let first = founder.core.entry(Index::new(1)).unwrap().clone();
+    let last = Position::new(Index::new(1), Term::ZERO);
     let mut at = |to: NodeId, event: Event| driven.get_mut(&to).unwrap().handle(event);
     at(n1, Event::Tick(Time::from_millis(now)));
     at(n2, Event::Tick(Time::from_millis(now)));
@@ -646,10 +663,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
         n2,
         Event::Received {
             from: n1,
-            message: Message::PreVote {
-                term,
-                last: Position::ORIGIN,
-            },
+            message: Message::PreVote { term, last },
         },
     );
     at(
@@ -666,10 +680,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
         n2,
         Event::Received {
             from: n1,
-            message: Message::RequestVote {
-                term,
-                last: Position::ORIGIN,
-            },
+            message: Message::RequestVote { term, last },
         },
     );
     at(
@@ -682,12 +693,12 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
             },
         },
     );
-    let blank = vec![Entry::new(term, Payload::Blank)];
+    let entries = vec![first, Entry::new(term, Payload::Blank)];
     at(
         n2,
         Event::Received {
             from: n1,
-            message: Message::Append(Append::new(term, Position::ORIGIN, blank, Index::ZERO)),
+            message: Message::Append(Append::new(term, Position::ORIGIN, entries, Index::ZERO)),
         },
     );
     for replica in [n1, n2] {
@@ -697,7 +708,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
         from: n2,
         message: Message::Ack {
             term,
-            answer: Answer::Holds(Index::new(1)),
+            answer: Answer::Holds(Index::new(2)),
             stamp: Some(Time::from_millis(0)),
         },
     });

@@ -46,30 +46,22 @@ impl Patience {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     me: NodeId,
-    voters: BTreeSet<NodeId>,
     patience: Patience,
     heartbeat: u64,
     seed: u64,
 }
 
 impl Config {
-    /// The replica `me` of a shard whose voters are `voters` until its
-    /// log says otherwise (a replica that joins later is none of them),
-    /// which waits as `patience` says
-    /// for its leader and, as a leader, sends a heartbeat every
-    /// `heartbeat` milliseconds. `seed` draws its waits: a simulation
-    /// that gives each replica its own seed runs the same way each time.
+    /// The replica `me` of a shard, which waits as `patience` says for
+    /// its leader and, as a leader, sends a heartbeat every `heartbeat`
+    /// milliseconds. `seed` draws its waits: a simulation that gives each
+    /// replica its own seed runs the same way each time. Its members are
+    /// those its log names: one replica founds a new shard
+    /// ([`Core::found`]), and every other one takes them from a leader.
     #[must_use]
-    pub const fn new(
-        me: NodeId,
-        voters: BTreeSet<NodeId>,
-        patience: Patience,
-        heartbeat: u64,
-        seed: u64,
-    ) -> Self {
+    pub const fn new(me: NodeId, patience: Patience, heartbeat: u64, seed: u64) -> Self {
         Self {
             me,
-            voters,
             patience,
             heartbeat,
             seed,
@@ -90,11 +82,6 @@ impl Config {
         let min = self.patience.min;
         // An eighth.
         min.saturating_sub(self.heartbeat).saturating_sub(min >> 3)
-    }
-
-    /// The members before any change.
-    fn start(&self) -> Members {
-        Members::new(self.voters.clone(), BTreeSet::new())
     }
 }
 
@@ -204,6 +191,18 @@ pub enum ChangeError {
     /// The members would stay as they are.
     #[error("the members would stay as they are")]
     Unchanged,
+}
+
+/// Why a replica founded no shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FoundError {
+    /// Its log holds entries, or a snapshot, already.
+    #[error("the replica's log holds a shard already")]
+    Founded,
+    /// The shard would have no voter.
+    #[error("a shard must have a voter")]
+    NoVoters,
 }
 
 /// Why a replica put no snapshot in place of its first entries.
@@ -382,7 +381,7 @@ impl Core {
         let log = Log::new(base, entries);
         let disk = Disk::new(log.last_index());
         let draws = config.seed;
-        let members = config.start();
+        let members = Members::none();
         let commit = log.start();
         let mut core = Self {
             config,
@@ -558,6 +557,37 @@ impl Core {
         Ok((proposed, step.close(before, self.hard, self.commit)))
     }
 
+    /// Founds a new shard with the voters `voters`: appends the log's
+    /// first entry, of term 0, the change to them. Call it on one replica
+    /// of the shard, once, before any other holds anything: the others
+    /// start empty, members of nothing, and take the entry from the first
+    /// leader, which only this replica can be, with its blank entry, which
+    /// commits both.
+    ///
+    /// # Errors
+    ///
+    /// [`FoundError::NoVoters`] if `voters` is empty, and
+    /// [`FoundError::Founded`] if its log holds an entry or a snapshot.
+    pub fn found(&mut self, voters: BTreeSet<NodeId>) -> Result<Step, FoundError> {
+        if voters.is_empty() {
+            return Err(FoundError::NoVoters);
+        }
+        if self.log.last_index() != Index::ZERO {
+            return Err(FoundError::Founded);
+        }
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        let first = Entry::new(
+            Term::ZERO,
+            Payload::Change(Members::new(voters, BTreeSet::new())),
+        );
+        let _index = self.log.push(first.clone());
+        self.recount(Index::ZERO);
+        let id = self.disk.write(Index::ZERO, self.log.last_index());
+        step.write(Write::new(id, Index::ZERO, vec![first]));
+        Ok(step.close(before, self.hard, self.commit))
+    }
+
     /// As the leader, starts a change to the voters `voters` and the
     /// learners `learners` (a learner that is also a voter counts as a
     /// voter): a joint entry, or the new members alone when the voters
@@ -684,17 +714,17 @@ impl Core {
                 && self
                     .log
                     .last_change(self.changed.prev())
-                    .map_or_else(|| self.config.start().votes(me), |(_, m)| m.votes(me)))
+                    .is_some_and(|(_, m)| m.votes(me)))
     }
 
     /// Takes the members of the log's last change, once the log is a
     /// snapshot and the entries after it.
     fn rebase(&mut self) {
         let start = self.log.start();
-        (self.changed, self.members) = self.log.last_change(start).map_or_else(
-            || (Index::ZERO, self.config.start()),
-            |(at, m)| (at, m.clone()),
-        );
+        (self.changed, self.members) = self
+            .log
+            .last_change(start)
+            .map_or_else(|| (Index::ZERO, Members::none()), |(at, m)| (at, m.clone()));
         self.recount(start);
         self.track();
     }
@@ -703,10 +733,10 @@ impl Core {
     /// first `keep` entries and took new ones after them.
     fn recount(&mut self, keep: Index) {
         if self.changed > keep {
-            (self.changed, self.members) = self.log.last_change(keep).map_or_else(
-                || (Index::ZERO, self.config.start()),
-                |(at, m)| (at, m.clone()),
-            );
+            (self.changed, self.members) = self
+                .log
+                .last_change(keep)
+                .map_or_else(|| (Index::ZERO, Members::none()), |(at, m)| (at, m.clone()));
         }
         let before = self.changed;
         let mut at = keep.max(self.log.start());

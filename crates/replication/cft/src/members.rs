@@ -39,6 +39,16 @@ impl Members {
         }
     }
 
+    /// Nobody: the members of a log that names none, which only a leader
+    /// can give it, or the replica that founds the shard.
+    pub(crate) const fn none() -> Self {
+        Self {
+            old: BTreeSet::new(),
+            new: BTreeSet::new(),
+            learners: BTreeSet::new(),
+        }
+    }
+
     /// The voters before the change under way, or the voters.
     #[must_use]
     pub const fn old_voters(&self) -> &BTreeSet<NodeId> {
