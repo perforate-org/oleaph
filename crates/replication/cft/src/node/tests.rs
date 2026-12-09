@@ -569,28 +569,27 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
 }
 
 #[test]
-fn a_follower_declines_a_change_and_a_leader_an_empty_one() {
+fn a_follower_refuses_a_change_and_any_replica_an_empty_one() {
     let cluster = Cluster::new();
     let _first = cluster.commit(b"first");
-    let leader = cluster.leader();
     let handles = cluster.handles.lock().unwrap().clone();
-    let follower = after(leader);
-    assert!(
+    // Of three replicas, two follow, whoever leads by the time they hear.
+    let refused = handles.values().any(|handle| {
         matches!(
-            handles[&follower]
+            handle
                 .change((1..=3).map(node).collect(), BTreeSet::new())
                 .settle(),
             Some(Outcome::Refused(_))
-        ),
-        "a follower leads no change"
-    );
-    assert_eq!(
-        handles[&leader]
-            .change(BTreeSet::new(), BTreeSet::new())
-            .settle(),
-        Some(Outcome::Declined(ChangeError::NoVoters)),
-        "a change leaves a voter"
-    );
+        )
+    });
+    assert!(refused, "a follower leads no change");
+    for handle in handles.values() {
+        assert_eq!(
+            handle.change(BTreeSet::new(), BTreeSet::new()).settle(),
+            Some(Outcome::Declined(ChangeError::NoVoters)),
+            "a change leaves a voter, whoever is asked"
+        );
+    }
 }
 
 #[test]

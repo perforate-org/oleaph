@@ -440,20 +440,20 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// [`ChangeError`] if it does not lead, if its last change or an entry
-    /// of its term is not committed yet, or if the change would leave no
-    /// voter or change nothing.
+    /// [`ChangeError`] if the change would leave no voter, if it does not
+    /// lead, if its last change or an entry of its term is not committed
+    /// yet, or if the change would change nothing.
     pub fn change(
         &mut self,
         voters: BTreeSet<NodeId>,
         learners: BTreeSet<NodeId>,
     ) -> Result<(Index, Step), ChangeError> {
+        if voters.is_empty() {
+            return Err(ChangeError::NoVoters);
+        }
         self.leads()?;
         if !self.settled() || self.members.is_joint() {
             return Err(ChangeError::Unsettled);
-        }
-        if voters.is_empty() {
-            return Err(ChangeError::NoVoters);
         }
         let next = self.members.towards(voters, learners);
         if next == self.members {
