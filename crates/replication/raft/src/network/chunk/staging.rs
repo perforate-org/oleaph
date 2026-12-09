@@ -11,10 +11,9 @@ use oleaph_codec::DecodeError;
 use oleaph_shard::{ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError, Pages, Tree};
 
-use crate::codec::{meta, put_meta};
+use crate::codec::Meta;
 use crate::error::{Error, Result};
 use crate::snapshot::Staged;
-use crate::types::SnapshotMeta;
 
 /// How many bytes of chunks the new pages take before they are
 /// checkpointed, so that the pages they hold in memory stay few.
@@ -22,9 +21,9 @@ const SAVE_EVERY: u64 = 64 << 20;
 
 /// New pages a snapshot is being put in.
 #[derive(Debug)]
-pub(crate) struct Staging {
+pub(crate) struct Staging<T> {
     dir: PathBuf,
-    meta: SnapshotMeta,
+    meta: T,
     /// The state, once its head is in.
     state: Option<Taking>,
     /// The last key of the last chunk put in.
@@ -43,14 +42,14 @@ impl AsMut<ShardStateOn<AnyMedium>> for Taking {
     }
 }
 
-impl Staging {
+impl<T: Meta + Clone> Staging<T> {
     /// New pages in `dir`, which go first if they are there, for the
     /// snapshot `meta` names.
     ///
     /// # Errors
     ///
     /// When `dir` cannot be removed or made.
-    pub(crate) fn open(dir: PathBuf, meta: SnapshotMeta) -> Result<Self> {
+    pub(crate) fn open(dir: PathBuf, meta: T) -> Result<Self> {
         match oleaph_wal::disk::remove_dir_all(&dir) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             Ok(()) | Err(_) => {}
@@ -112,7 +111,7 @@ impl Staging {
         let tree = Tree::open(pages).map_err(Error::from)?;
         let keys = AnyMedium::from(Paged::new(tree));
         let (_, opened, _) =
-            ShardStateOn::open(keys, (self.meta.clone(), state), meta, |_, _| false)
+            ShardStateOn::open(keys, (self.meta.clone(), state), T::read, |_, _| false)
                 .map_err(Error::from)?;
         Ok(opened)
     }
@@ -127,7 +126,7 @@ impl Staging {
             || cell.borrow_mut(),
             |_| {
                 let mut prefix = Vec::new();
-                put_meta(&mut prefix, &self.meta);
+                self.meta.put(&mut prefix);
                 ((), prefix)
             },
         )

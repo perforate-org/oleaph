@@ -15,6 +15,7 @@ blake3.workspace = true
 futures-util.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
+oleaph-cft.workspace = true
 oleaph-crypto.workspace = true
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true

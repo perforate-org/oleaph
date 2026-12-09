@@ -16,6 +16,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,9 +25,9 @@ use oleaph_shard::{ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::disk;
 
-use crate::codec::{meta, put_meta, put_state, state, state_chunks};
+use crate::codec::{Meta, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::types::{LeaderId, Membership, SnapshotMeta};
+use crate::types::{LeaderId, Membership};
 
 /// Version 2 added peers to the membership, version 3 the readable
 /// versions of each key, version 4 the shard.
@@ -63,7 +64,9 @@ impl SnapshotData {
     pub(crate) fn chunks(&self) -> io::Result<Vec<Cow<'_, [u8]>>> {
         match self {
             Self::Encoded(bytes) => {
-                let (_, chunks) = bytes.chunks().map_err(io::Error::other)?;
+                let (_, chunks) = bytes
+                    .chunks::<crate::types::SnapshotMeta>()
+                    .map_err(io::Error::other)?;
                 Ok(chunks.into_iter().map(Cow::Borrowed).collect())
             }
             Self::Checkpoint(checkpoint) => {
@@ -71,6 +74,112 @@ impl SnapshotData {
             }
             Self::Staged(_) => Err(unsent()),
         }
+    }
+}
+
+/// A snapshot's state by its chunks, as [`ShardState::chunks`] cuts it,
+/// each taken when it is asked for.
+#[derive(Debug)]
+pub(crate) enum Pieces {
+    /// Its encoded bytes, each chunk a range of them.
+    Encoded {
+        bytes: SnapshotBytes,
+        at: Vec<Range<usize>>,
+    },
+    /// A checkpoint of pages, each chunk cut again after the last key of
+    /// the chunk before it: `None` for the head and the first chunk of
+    /// keys, which follows the head.
+    Checkpoint {
+        checkpoint: Box<ShardCheckpoint>,
+        after: Vec<Option<Vec<u8>>>,
+    },
+}
+
+impl Pieces {
+    /// The chunks of `bytes`, and their meta. `name` sees each chunk, in
+    /// order.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes do not decode.
+    pub(crate) fn encoded<T: Meta>(
+        bytes: &SnapshotBytes,
+        name: &mut impl FnMut(&[u8]),
+    ) -> io::Result<(T, Self)> {
+        let (meta, chunks) = bytes.chunks::<T>().map_err(io::Error::other)?;
+        let start = bytes.as_slice().as_ptr().addr();
+        let mut at = Vec::new();
+        for chunk in &chunks {
+            name(chunk);
+            let from = chunk.as_ptr().addr().saturating_sub(start);
+            at.push(from..from.saturating_add(chunk.len()));
+        }
+        Ok((
+            meta,
+            Self::Encoded {
+                bytes: bytes.clone(),
+                at,
+            },
+        ))
+    }
+
+    /// The chunks of `checkpoint`, read once to find where each begins.
+    /// `name` sees each chunk, in order.
+    ///
+    /// # Errors
+    ///
+    /// When its pages cannot be read.
+    pub(crate) fn checkpoint(
+        checkpoint: &ShardCheckpoint,
+        name: &mut impl FnMut(&[u8]),
+    ) -> io::Result<Self> {
+        let mut after = Vec::new();
+        let mut last = None;
+        for chunk in checkpoint.chunks_after(None) {
+            let (chunk, key) = chunk?;
+            name(&chunk);
+            after.push(std::mem::replace(&mut last, key));
+        }
+        Ok(Self::Checkpoint {
+            checkpoint: Box::new(checkpoint.clone()),
+            after,
+        })
+    }
+
+    /// How many chunks there are.
+    pub(crate) const fn count(&self) -> usize {
+        match self {
+            Self::Encoded { at, .. } => at.len(),
+            Self::Checkpoint { after, .. } => after.len(),
+        }
+    }
+
+    /// The state whole, as it was before it was cut.
+    pub(crate) fn whole(&self) -> SnapshotData {
+        match self {
+            Self::Encoded { bytes, .. } => SnapshotData::Encoded(bytes.clone()),
+            Self::Checkpoint { checkpoint, .. } => SnapshotData::Checkpoint(checkpoint.clone()),
+        }
+    }
+
+    /// The bytes of chunk `index`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint's pages cannot be read.
+    pub(crate) fn part(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
+        Ok(match self {
+            Self::Encoded { bytes, at } => at
+                .get(index)
+                .and_then(|range| bytes.as_slice().get(range.clone()))
+                .map(<[u8]>::to_vec),
+            Self::Checkpoint { checkpoint, after } => match after.get(index) {
+                Some(None) => checkpoint.chunks_after(None).nth(index).transpose()?,
+                Some(Some(after)) => checkpoint.chunks_after(Some(after)).next().transpose()?,
+                None => None,
+            }
+            .map(|(chunk, _)| chunk),
+        })
     }
 }
 
@@ -132,8 +241,8 @@ impl SnapshotBytes {
     }
 
     /// Encodes `state` with `meta`.
-    pub(crate) fn encode<M: Medium>(
-        meta: &SnapshotMeta,
+    pub(crate) fn encode<T: Meta, M: Medium>(
+        meta: &T,
         state: &ShardStateOn<M>,
     ) -> io::Result<Self> {
         Self::of_chunks(meta, &state.chunks()?)
@@ -141,9 +250,9 @@ impl SnapshotBytes {
 
     /// Encodes the state in `chunks`, as [`ShardState::chunks`] cuts it,
     /// with `meta`.
-    pub(crate) fn of_chunks(meta: &SnapshotMeta, chunks: &[Vec<u8>]) -> io::Result<Self> {
+    pub(crate) fn of_chunks<T: Meta>(meta: &T, chunks: &[Vec<u8>]) -> io::Result<Self> {
         let mut head = Vec::new();
-        put_meta(&mut head, meta);
+        meta.put(&mut head);
         let framed = FORMAT.write(Vec::new(), |out| {
             out.write_all(&head)?;
             put_state(out, chunks)
@@ -152,24 +261,24 @@ impl SnapshotBytes {
     }
 
     /// The metadata and the state.
-    pub(crate) fn decode(&self) -> Result<(SnapshotMeta, ShardState), SnapshotDamage> {
+    pub(crate) fn decode<T: Meta>(&self) -> Result<(T, ShardState), SnapshotDamage> {
         decode(&self.0).map_err(SnapshotDamage::Format)
     }
 
     /// The metadata and the state's chunks, as [`ShardState::chunks`] cut
     /// them, without putting the state together.
-    pub(crate) fn chunks(&self) -> Result<(SnapshotMeta, Vec<&[u8]>), DecodeError> {
+    pub(crate) fn chunks<T: Meta>(&self) -> Result<(T, Vec<&[u8]>), DecodeError> {
         let mut reader = FORMAT.read(&self.0)?;
-        let meta = meta(&mut reader)?;
+        let meta = T::read(&mut reader)?;
         let chunks = state_chunks(&mut reader)?;
         reader.finish()?;
         Ok((meta, chunks))
     }
 }
 
-fn decode(framed: &[u8]) -> Result<(SnapshotMeta, ShardState), DecodeError> {
+fn decode<T: Meta>(framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
     let mut reader = FORMAT.read(framed)?;
-    let meta = meta(&mut reader)?;
+    let meta = T::read(&mut reader)?;
     let state = state(&mut reader)?;
     reader.finish()?;
     Ok((meta, state))
@@ -284,7 +393,7 @@ mod tests {
         let empty = SnapshotMeta::default();
         let empty_bytes = SnapshotBytes::encode(&empty, &ShardState::default()).unwrap();
         assert_eq!(
-            empty_bytes.decode(),
+            empty_bytes.decode::<SnapshotMeta>(),
             Ok((empty, ShardState::default())),
             "empty roundtrip"
         );
@@ -296,12 +405,12 @@ mod tests {
         let mut flipped = bytes.as_slice().to_vec();
         flipped[10] ^= 1;
         assert_eq!(
-            SnapshotBytes::from_vec(flipped).decode(),
+            SnapshotBytes::from_vec(flipped).decode::<SnapshotMeta>(),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "bit flip"
         );
         assert_eq!(
-            SnapshotBytes::from_vec(vec![1, 2]).decode(),
+            SnapshotBytes::from_vec(vec![1, 2]).decode::<SnapshotMeta>(),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "too short"
         );
@@ -309,7 +418,7 @@ mod tests {
             .write(Vec::new(), |_| Ok(()))
             .unwrap();
         assert_eq!(
-            SnapshotBytes::from_vec(foreign).decode(),
+            SnapshotBytes::from_vec(foreign).decode::<SnapshotMeta>(),
             Err(SnapshotDamage::Format(DecodeError::Magic)),
             "other magic"
         );

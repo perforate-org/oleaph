@@ -20,14 +20,12 @@
 use std::collections::HashMap;
 use std::io;
 use std::mem;
-use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_shard::ShardCheckpoint;
 
-use crate::codec::{meta, put_meta};
+use crate::codec::Meta as _;
 use crate::error::Result;
-use crate::snapshot::{Snapshot, SnapshotBytes, SnapshotData, unsent};
+use crate::snapshot::{Pieces, Snapshot, SnapshotBytes, SnapshotData, unsent};
 use crate::types::{SnapshotMeta, Vote};
 
 use self::staging::Staging;
@@ -66,7 +64,7 @@ impl SnapshotManifest {
 
     /// Appends the manifest as it goes over the wire.
     pub(crate) fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_meta(out, &self.meta);
+        self.meta.put(out);
         let count = u32::try_from(self.chunks.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (hash, length) in &self.chunks {
@@ -78,7 +76,7 @@ impl SnapshotManifest {
 
     /// Reads a manifest written by [`SnapshotManifest::put`].
     pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let meta = meta(reader)?;
+        let meta = SnapshotMeta::read(reader)?;
         let count = reader.read::<u32>()?;
         let chunks = (0..count)
             .map(|_| Ok((reader.read()?, reader.read()?)))
@@ -98,7 +96,7 @@ pub struct SnapshotChunk {
 impl SnapshotChunk {
     /// Appends the chunk as it goes over the wire.
     pub(crate) fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_meta(out, &self.meta);
+        self.meta.put(out);
         out.extend_from_slice(&self.index.to_le_bytes());
         put_bytes(out, &self.part)
     }
@@ -106,7 +104,7 @@ impl SnapshotChunk {
     /// Reads a chunk written by [`SnapshotChunk::put`].
     pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            meta: meta(reader)?,
+            meta: SnapshotMeta::read(reader)?,
             index: reader.read()?,
             part: reader.bytes()?.to_vec(),
         })
@@ -119,24 +117,7 @@ impl SnapshotChunk {
 #[derive(Debug)]
 pub(crate) struct Outgoing {
     manifest: SnapshotManifest,
-    chunks: Source,
-}
-
-/// Where the chunks of a snapshot come from.
-#[derive(Debug)]
-enum Source {
-    /// Its encoded bytes, each chunk a range of them.
-    Encoded {
-        bytes: SnapshotBytes,
-        at: Vec<Range<usize>>,
-    },
-    /// A checkpoint of pages, each chunk cut again after the last key of
-    /// the chunk before it: `None` for the head and the first chunk of
-    /// keys, which follows the head.
-    Checkpoint {
-        checkpoint: Box<ShardCheckpoint>,
-        after: Vec<Option<Vec<u8>>>,
-    },
+    chunks: Pieces,
 }
 
 impl Outgoing {
@@ -156,35 +137,13 @@ impl Outgoing {
         };
         let chunks = match &snapshot.snapshot {
             SnapshotData::Encoded(bytes) => {
-                let (held, chunks) = bytes.chunks().map_err(io::Error::other)?;
+                let (held, pieces) = Pieces::encoded::<SnapshotMeta>(bytes, &mut name)?;
                 if held != meta {
                     return Err(io::Error::other(DecodeError::Invalid));
                 }
-                let start = bytes.as_slice().as_ptr().addr();
-                let mut at = Vec::new();
-                for chunk in &chunks {
-                    name(chunk);
-                    let from = chunk.as_ptr().addr().saturating_sub(start);
-                    at.push(from..from.saturating_add(chunk.len()));
-                }
-                Source::Encoded {
-                    bytes: bytes.clone(),
-                    at,
-                }
+                pieces
             }
-            SnapshotData::Checkpoint(checkpoint) => {
-                let mut after = Vec::new();
-                let mut last = None;
-                for chunk in checkpoint.chunks_after(None) {
-                    let (chunk, key) = chunk?;
-                    name(&chunk);
-                    after.push(mem::replace(&mut last, key));
-                }
-                Source::Checkpoint {
-                    checkpoint: checkpoint.clone(),
-                    after,
-                }
-            }
+            SnapshotData::Checkpoint(checkpoint) => Pieces::checkpoint(checkpoint, &mut name)?,
             SnapshotData::Staged(_) => return Err(unsent()),
         };
         if u32::try_from(named.len()).is_err() {
@@ -206,10 +165,7 @@ impl Outgoing {
 
     /// The snapshot whole, as it was before it was cut.
     fn whole(&self) -> Snapshot {
-        let snapshot = match &self.chunks {
-            Source::Encoded { bytes, .. } => SnapshotData::Encoded(bytes.clone()),
-            Source::Checkpoint { checkpoint, .. } => SnapshotData::Checkpoint(checkpoint.clone()),
-        };
+        let snapshot = self.chunks.whole();
         Snapshot {
             meta: self.manifest.meta.clone(),
             snapshot,
@@ -225,27 +181,11 @@ impl Outgoing {
         let Ok(at) = usize::try_from(index) else {
             return Ok(None);
         };
-        Ok(self.part(at)?.map(|part| SnapshotChunk {
+        Ok(self.chunks.part(at)?.map(|part| SnapshotChunk {
             meta: self.manifest.meta.clone(),
             index,
             part,
         }))
-    }
-
-    /// The bytes of chunk `index`, if the snapshot has one.
-    fn part(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
-        Ok(match &self.chunks {
-            Source::Encoded { bytes, at } => at
-                .get(index)
-                .and_then(|range| bytes.as_slice().get(range.clone()))
-                .map(<[u8]>::to_vec),
-            Source::Checkpoint { checkpoint, after } => match after.get(index) {
-                Some(None) => checkpoint.chunks_after(None).nth(index).transpose()?,
-                Some(Some(after)) => checkpoint.chunks_after(Some(after)).next().transpose()?,
-                None => None,
-            }
-            .map(|(chunk, _)| chunk),
-        })
     }
 }
 
@@ -275,7 +215,7 @@ pub(crate) enum Sink {
     /// whole is encoded.
     Memory,
     /// Into new pages: each chunk goes in once those before it are.
-    Pages(Box<Staging>),
+    Pages(Box<Staging<SnapshotMeta>>),
 }
 
 /// The snapshot a replica is receiving, chunk by chunk.
@@ -323,7 +263,7 @@ impl Partial {
     fn own(&self, index: usize) -> io::Result<Vec<u8>> {
         self.held
             .as_ref()
-            .map(|held| held.part(index))
+            .map(|held| held.chunks.part(index))
             .transpose()?
             .flatten()
             .ok_or_else(|| io::Error::other(DecodeError::Truncated))
@@ -503,7 +443,6 @@ mod tests {
 
     use super::staging::Staging;
     use super::{Assembly, Outgoing, Received, Sink, SnapshotChunk, SnapshotManifest};
-    use crate::codec::put_meta;
     use crate::snapshot::{Snapshot, SnapshotBytes, SnapshotData};
     use crate::types::testing::membership;
     use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership, Vote};
@@ -615,7 +554,7 @@ mod tests {
         let (meta, kept, _) = ShardStateOn::open(
             AnyMedium::from(Paged::new(tree)),
             bytes.decode().unwrap(),
-            crate::codec::meta,
+            <SnapshotMeta as crate::codec::Meta>::read,
             |_, _| false,
         )
         .unwrap();
@@ -624,7 +563,7 @@ mod tests {
             || lock.lock(),
             |_| {
                 let mut head = Vec::new();
-                put_meta(&mut head, &meta);
+                crate::codec::Meta::put(&meta, &mut head);
                 (meta.clone(), head)
             },
         )
@@ -691,7 +630,7 @@ mod tests {
         let (opened, state, checkpoint) = ShardStateOn::open(
             AnyMedium::from(Paged::new(tree)),
             (SnapshotMeta::default(), ShardState::default()),
-            crate::codec::meta,
+            <SnapshotMeta as crate::codec::Meta>::read,
             |_, _| true,
         )
         .unwrap();
@@ -700,7 +639,7 @@ mod tests {
         let SnapshotData::Encoded(bytes) = &new.snapshot else {
             panic!("encoded");
         };
-        let (_, sent) = bytes.chunks().unwrap();
+        let (_, sent) = bytes.chunks::<SnapshotMeta>().unwrap();
         let put: Vec<Vec<u8>> = state.chunks().unwrap();
         assert_eq!(put.len(), sent.len(), "as many chunks");
         assert!(
