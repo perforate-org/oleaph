@@ -94,6 +94,12 @@ impl Config {
         }
     }
 
+    /// How often a driver tells the core the time: twice a heartbeat, so
+    /// that a leader's heartbeat is never more than half a heartbeat late.
+    pub(crate) fn pulse(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.heartbeat.div_ceil(2).max(1))
+    }
+
     /// How many voters make a quorum: a majority.
     fn quorum(&self) -> usize {
         self.voters
@@ -137,6 +143,38 @@ pub enum Standing {
     Candidate,
     /// It leads its term.
     Leader,
+}
+
+/// Where [`Core::propose`] put a batch of commands.
+///
+/// They went right after `after`, up to `last`, in `term`. A command
+/// commits at its index if the entry committed there is of `term`;
+/// otherwise it was lost with its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proposed {
+    term: Term,
+    after: Index,
+    last: Index,
+}
+
+impl Proposed {
+    /// The term the commands were proposed in.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
+    /// The index before the first command.
+    #[must_use]
+    pub const fn after(&self) -> Index {
+        self.after
+    }
+
+    /// The index of the last command, or `after` for an empty batch.
+    #[must_use]
+    pub const fn last(&self) -> Index {
+        self.last
+    }
 }
 
 /// Why a replica took no command.
@@ -323,23 +361,32 @@ impl Core {
         step.close(before, self.hard, self.commit)
     }
 
-    /// As the leader, appends `command` to the log and sends it to every
-    /// follower. Returns the index the command will commit at, if it
-    /// commits.
+    /// As the leader, appends `commands` to the log, in order and in one
+    /// write, and sends them to every follower in one message each. Returns
+    /// where they went: they commit there, if they commit.
     ///
     /// # Errors
     ///
     /// [`NotLeader`] if it does not lead its term.
-    pub fn propose(&mut self, command: Vec<u8>) -> Result<(Index, Step), NotLeader> {
+    pub fn propose<I>(&mut self, commands: I) -> Result<(Proposed, Step), NotLeader>
+    where
+        I: IntoIterator<Item = Vec<u8>>,
+    {
         if !matches!(self.role, Role::Leader { .. }) {
             return Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows));
         }
         let before = (self.hard, self.commit);
         let mut step = Step::default();
-        let index = self.append(Payload::Command(command), &mut step);
+        let after = self.log.last_index();
+        let last = self.append(commands.into_iter().map(Payload::Command), &mut step);
         self.replicate_all(&mut step);
         self.advance();
-        Ok((index, step.close(before, self.hard, self.commit)))
+        let proposed = Proposed {
+            term: self.hard.term(),
+            after,
+            last,
+        };
+        Ok((proposed, step.close(before, self.hard, self.commit)))
     }
 
     // ------------------------------------------------------------------
@@ -413,7 +460,7 @@ impl Core {
             })
             .collect();
         self.role = Role::Leader { peers };
-        let _blank = self.append(Payload::Blank, step);
+        let _blank = self.append([Payload::Blank], step);
         self.replicate_all(step);
         self.deadline = self.now.after(self.config.heartbeat);
         self.advance();
@@ -476,15 +523,28 @@ impl Core {
         }
     }
 
-    /// Appends `payload` in its own term, in memory, and asks the driver
-    /// to write it.
-    fn append(&mut self, payload: Payload, step: &mut Step) -> Index {
+    /// Appends `payloads` in its own term, in memory, and asks the driver
+    /// to write them in one write. Returns where the log ends.
+    fn append<I>(&mut self, payloads: I, step: &mut Step) -> Index
+    where
+        I: IntoIterator<Item = Payload>,
+    {
         let keep = self.log.last_index();
-        let entry = Entry::new(self.hard.term(), payload);
-        let index = self.log.push(entry.clone());
-        let id = self.disk.write(keep, index);
-        step.write(Write::new(id, keep, vec![entry]));
-        index
+        let term = self.hard.term();
+        let entries: Vec<Entry> = payloads
+            .into_iter()
+            .map(|payload| Entry::new(term, payload))
+            .collect();
+        if entries.is_empty() {
+            return keep;
+        }
+        for entry in &entries {
+            let _index = self.log.push(entry.clone());
+        }
+        let end = self.log.last_index();
+        let id = self.disk.write(keep, end);
+        step.write(Write::new(id, keep, entries));
+        end
     }
 
     /// As the leader, sends every follower what it lacks, or a heartbeat.

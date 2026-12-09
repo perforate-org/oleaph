@@ -174,7 +174,7 @@ impl Cluster {
             .get_mut(&leader)
             .unwrap()
             .core
-            .propose(command)
+            .propose([command])
             .unwrap();
         self.carry(leader, step);
     }
@@ -556,7 +556,7 @@ fn a_step_reports_only_what_changed() {
         Some(Index::new(1)),
         "the blank entry commits"
     );
-    let (_, proposed) = core.propose(b"x".to_vec()).unwrap();
+    let (_, proposed) = core.propose([b"x".to_vec()]).unwrap();
     let [command] = proposed.writes() else {
         panic!("one write: {:?}", proposed.writes());
     };

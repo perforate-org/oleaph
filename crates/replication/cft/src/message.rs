@@ -1,7 +1,22 @@
 //! What replicas send each other.
 
-use crate::log::Entry;
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::log::{Entry, too_long};
 use crate::position::{Index, Position, Term};
+
+const REQUEST_VOTE: u8 = 0;
+const VOTE: u8 = 1;
+const APPEND: u8 = 2;
+const ACK: u8 = 3;
+
+const GRANTED: u8 = 0;
+const REFUSED: u8 = 1;
+
+const HOLDS: u8 = 0;
+const LACKS: u8 = 1;
 
 /// A voter's answer to a request for its vote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +79,110 @@ impl Message {
             Self::Append(append) => append.term,
         }
     }
+
+    /// Appends the message's binary form to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When a command is longer than `u32::MAX` bytes or an append holds
+    /// more than `u32::MAX` entries.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::RequestVote { term, last } => {
+                out.push(REQUEST_VOTE);
+                put_u64s(out, [term.get(), last.index().get(), last.term().get()]);
+            }
+            Self::Vote { term, verdict } => {
+                out.push(VOTE);
+                put_u64s(out, [term.get()]);
+                out.push(match verdict {
+                    Verdict::Granted => GRANTED,
+                    Verdict::Refused => REFUSED,
+                });
+            }
+            Self::Append(append) => {
+                out.push(APPEND);
+                let prev = append.prev();
+                put_u64s(
+                    out,
+                    [
+                        append.term().get(),
+                        prev.index().get(),
+                        prev.term().get(),
+                        append.commit().get(),
+                    ],
+                );
+                let entries = append.entries();
+                let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for entry in entries {
+                    entry.encode(out)?;
+                }
+            }
+            Self::Ack { term, answer } => {
+                out.push(ACK);
+                put_u64s(out, [term.get()]);
+                let (tag, index) = match answer {
+                    Answer::Holds(index) => (HOLDS, index),
+                    Answer::Lacks(index) => (LACKS, index),
+                };
+                out.push(tag);
+                put_u64s(out, [index.get()]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a message that takes up all of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when `bytes` end inside it,
+    /// [`DecodeError::Trailing`] when bytes are left after it, and
+    /// [`DecodeError::Tag`] for an unknown kind of message, verdict,
+    /// answer or payload.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let tag: u8 = reader.read()?;
+        let term = Term::new(reader.read()?);
+        let message = match tag {
+            REQUEST_VOTE => {
+                let last = position(&mut reader)?;
+                Self::RequestVote { term, last }
+            }
+            VOTE => {
+                let verdict = match reader.read::<u8>()? {
+                    GRANTED => Verdict::Granted,
+                    REFUSED => Verdict::Refused,
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Self::Vote { term, verdict }
+            }
+            APPEND => {
+                let prev = position(&mut reader)?;
+                let commit = Index::new(reader.read()?);
+                let count: u32 = reader.read()?;
+                let mut entries = Vec::new();
+                for _ in 0..count {
+                    entries.push(Entry::decode(&mut reader)?);
+                }
+                Self::Append(Append::new(term, prev, entries, commit))
+            }
+            ACK => {
+                let kind: u8 = reader.read()?;
+                let index = Index::new(reader.read()?);
+                let answer = match kind {
+                    HOLDS => Answer::Holds(index),
+                    LACKS => Answer::Lacks(index),
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Self::Ack { term, answer }
+            }
+            other => return Err(DecodeError::Tag(other)),
+        };
+        reader.finish()?;
+        Ok(message)
+    }
 }
 
 /// The leader of `term` sends the entries that follow `prev` in its log,
@@ -122,3 +241,18 @@ impl Append {
             .unwrap_or_else(|| self.prev.index())
     }
 }
+
+fn put_u64s<const N: usize>(out: &mut Vec<u8>, values: [u64; N]) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn position(reader: &mut Reader<'_>) -> Result<Position, DecodeError> {
+    let index = Index::new(reader.read()?);
+    let term = Term::new(reader.read()?);
+    Ok(Position::new(index, term))
+}
+
+#[cfg(test)]
+mod tests;

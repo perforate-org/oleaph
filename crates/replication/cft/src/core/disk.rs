@@ -16,6 +16,12 @@ impl WriteId {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// The id of a core's first write.
+    #[cfg(test)]
+    pub(crate) const fn first() -> Self {
+        Self(0)
+    }
 }
 
 /// The prefix of the log in memory that the disk holds: `durable` in

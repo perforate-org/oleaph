@@ -361,7 +361,7 @@ fn replay(path: &Path) -> Result<(), Fault> {
             "propose" => {
                 let value = step.pick("v")?.text()?.as_bytes().to_vec();
                 let replica = driven.get_mut(&replica()?).unwrap();
-                let (_, out) = replica.core.propose(value).map_err(|not| {
+                let (_, out) = replica.core.propose([value]).map_err(|not| {
                     Fault::Parted(format!(
                         "{}: step {at}: the model's leader does not lead: {not:?}",
                         path.display()
