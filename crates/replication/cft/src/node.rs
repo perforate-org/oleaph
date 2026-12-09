@@ -23,6 +23,7 @@
 //! leader's sync runs beside its followers' syncs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -506,6 +507,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             base: snapshot.base().clone(),
             entries: snapshot.tail().to_vec(),
         });
+        for write in &writes {
+            self.overwritten(write);
+        }
         self.disk.write(hard, restart, writes)?;
         for outgoing in &sends {
             self.link.send(outgoing.to(), outgoing.message());
@@ -517,6 +521,23 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.orphan();
         }
         Ok(())
+    }
+
+    /// Tells the proposals `write` takes out of the log that they are
+    /// lost. Only the leader that proposed an entry writes it, so one the
+    /// write replaces, or cuts off past its end, cannot come back.
+    fn overwritten(&mut self, write: &Write) {
+        let lost: Vec<Index> = self
+            .waiting
+            .range((Bound::Excluded(write.keep()), Bound::Unbounded))
+            .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
+            .map(|(&at, _)| at)
+            .collect();
+        for at in lost {
+            if let Some((_, answer)) = self.waiting.remove(&at) {
+                let _told = answer.send(Outcome::Lost);
+            }
+        }
     }
 
     /// Once it stepped down, left out of the members, it learns of no

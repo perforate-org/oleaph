@@ -10,8 +10,9 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Restart, Ticket};
-use crate::core::{ChangeError, Config, Core, NotLeader, Patience};
+use crate::core::{ChangeError, Config, Core, NotLeader, Patience, Write, WriteId};
 use crate::journal::Journal;
+use crate::log::{Entry, Payload};
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -32,6 +33,13 @@ impl Ticket {
     /// within a while: a test fails rather than hangs.
     fn settle(self) -> Option<Outcome> {
         self.0.recv_timeout(PATIENCE).ok()
+    }
+
+    /// The outcome, or `None` when the replica stopped or nothing came by
+    /// `deadline`.
+    fn settle_by(self, deadline: Instant) -> Option<Outcome> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.0.recv_timeout(left).ok()
     }
 }
 
@@ -231,14 +239,28 @@ fn three_replicas_commit_and_apply_the_same_commands() {
 fn proposals_that_arrive_together_commit_together() {
     let cluster = Cluster::new();
     let _first = cluster.commit(b"warm");
-    let leader = cluster.leader();
-    let handle = cluster.handles.lock().unwrap()[&leader].clone();
-    // Every proposal is in before the first answer is awaited.
-    let mut tickets = Vec::new();
-    for n in 0..200_u8 {
-        tickets.push(handle.propose(vec![n]));
-    }
-    let committed: Vec<_> = tickets.into_iter().map(Ticket::settle).collect();
+    // A busy machine may elect another leader meanwhile, losing the
+    // batch: send it again to the new one.
+    let deadline = patience_ends();
+    let committed = loop {
+        let leader = cluster.leader();
+        let handle = cluster.handles.lock().unwrap()[&leader].clone();
+        // Every proposal is in before the first answer is awaited.
+        let mut tickets = Vec::new();
+        for n in 0..200_u8 {
+            tickets.push(handle.propose(vec![n]));
+        }
+        let outcomes: Vec<_> = tickets
+            .into_iter()
+            .map(|ticket| ticket.settle_by(deadline))
+            .collect();
+        let whole = outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Some(Outcome::Committed(_))));
+        if whole || Instant::now() >= deadline {
+            break outcomes;
+        }
+    };
     assert!(
         committed
             .iter()
@@ -501,9 +523,9 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     );
 }
 
-#[test]
-fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
-    let mut driver = Driver {
+/// A lone driver with no disk, for what it tells waiting proposals.
+fn bare_driver() -> Driver<Wire, Record> {
+    Driver {
         core: Core::new(Config::new(
             node(1),
             std::iter::once(node(1)).collect(),
@@ -520,7 +542,12 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         started: Instant::now(),
-    };
+    }
+}
+
+#[test]
+fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
+    let mut driver = bare_driver();
     let (earlier, earlier_ticket) = mpsc::channel();
     let (other, other_ticket) = mpsc::channel();
     let (own, own_ticket) = mpsc::channel();
@@ -544,6 +571,38 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         own_ticket.recv(),
         Ok(Outcome::Committed(Index::new(3))),
         "its own"
+    );
+}
+
+#[test]
+fn proposals_a_write_takes_out_of_the_log_are_lost() {
+    let mut driver = bare_driver();
+    let term = Term::new;
+    let mut tickets = Vec::new();
+    for at in 1..=4 {
+        let (answer, ticket) = mpsc::channel();
+        let _none = driver.waiting.insert(Index::new(at), (term(1), answer));
+        tickets.push(ticket);
+    }
+    let blank = |of| Entry::new(term(of), Payload::Blank);
+    // A new leader's entries: its own at 2, another term's at 3, none at 4.
+    driver.overwritten(&Write::new(
+        WriteId::first(),
+        Index::new(1),
+        vec![blank(1), blank(2)],
+    ));
+    let told: Vec<_> = tickets
+        .iter()
+        .map(|ticket| ticket.try_recv().ok())
+        .collect();
+    assert_eq!(
+        told,
+        vec![None, None, Some(Outcome::Lost), Some(Outcome::Lost)],
+        "kept below the write and where it puts the proposal's term back"
+    );
+    assert_eq!(
+        driver.waiting.keys().copied().collect::<Vec<_>>(),
+        vec![Index::new(1), Index::new(2)]
     );
 }
 

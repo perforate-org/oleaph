@@ -66,6 +66,14 @@ impl Write {
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
+
+    /// The term of the entry it puts at `at`, if it puts one there.
+    #[must_use]
+    pub fn term_at(&self, at: Index) -> Option<Term> {
+        let offset = at.get().checked_sub(self.keep.get())?.checked_sub(1)?;
+        let offset = usize::try_from(offset).ok()?;
+        self.entries.get(offset).map(Entry::term)
+    }
 }
 
 /// A [`Step`] taken apart, in the order a driver carries it out: the

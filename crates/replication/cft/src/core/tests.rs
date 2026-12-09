@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use super::{CompactError, Config, Core, Event, Hard, Patience, Snapshot, Standing, Time, Write};
+use super::{
+    CompactError, Config, Core, Event, Hard, Patience, Snapshot, Standing, Time, Write, WriteId,
+};
 use crate::log::{Base, Entry, Payload};
 use crate::message::{Answer, Append, Message};
 use crate::position::{Index, Position, Term};
@@ -1124,4 +1126,15 @@ fn a_follower_that_knows_the_snapshot_committed_takes_nothing_of_it() {
     let (core, snapshot) = takes_a_snapshot_of_two(2, Held::Nothing);
     assert_eq!(snapshot, None, "it knew as much");
     assert_eq!(core.last().index(), Index::new(3), "its log stays");
+}
+
+#[test]
+fn a_write_names_the_terms_it_puts_after_what_it_keeps() {
+    let blank = |of| Entry::new(Term::new(of), Payload::Blank);
+    let write = Write::new(WriteId::first(), Index::new(2), vec![blank(1), blank(3)]);
+    let terms: Vec<_> = (1..=5).map(|at| write.term_at(Index::new(at))).collect();
+    assert_eq!(
+        terms,
+        vec![None, None, Some(Term::new(1)), Some(Term::new(3)), None]
+    );
 }
