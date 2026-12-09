@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The checks of txn.qnt, the two-phase commit of crates/storage and
-# crates/client, with the grounds of crates/bft. Run through specs/check.sh, which runs every spec's checks.
+# crates/client, with the grounds of crates/replication/bft. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh

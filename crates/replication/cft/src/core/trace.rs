@@ -1,0 +1,427 @@
+//! Trace validation: replays runs of the Quint model `specs/raft/raft.qnt`
+//! against [`Core`], to find where the model and the code part.
+//!
+//! The replay is the network and the disks. It keeps a `Core` for each
+//! replica and hands it the event each action of the model stands for: a
+//! timeout is a tick past every deadline, a sync makes the writes so far
+//! durable, a crash restarts the replica from its disk, and a delivery
+//! hands over the model's message, whatever the core sent itself. After
+//! every step it checks that each replica's term, vote, part, leader,
+//! votes counted, log, disk, verified prefix, followers' progress and
+//! commit index are the model's. A leader's core commits as far as it may
+//! at once, where the model commits in steps of its own, so a leader's
+//! commit index may run ahead of the model's.
+//!
+//! The traces are `specs/raft/traces/*.itf.json`, or those in the
+//! directory `OLEAPH_CFT_TRACES` names. `specs/check.sh` makes new ones.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use oleaph_consensus::NodeId;
+use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
+
+use super::{Config, Core, Event, Hard, Patience, Role, Time, Write};
+use crate::log::{Entry, Payload};
+use crate::message::{Answer, Append, Message, Verdict};
+use crate::position::{Index, Position, Term};
+
+/// The model's name for no replica, and for the blank entry's value.
+const NOBODY: &str = "";
+
+fn id(name: &str) -> NodeId {
+    let number = name.strip_prefix('n').and_then(|n| n.parse().ok());
+    NodeId::new(number.unwrap_or_else(|| panic!("a replica named {name}")))
+}
+
+fn name(id: NodeId) -> String {
+    format!("n{}", id.get())
+}
+
+fn nat(term: ItfTerm<'_>) -> Result<u64> {
+    term.nat()
+}
+
+fn entry(term: ItfTerm<'_>) -> Result<Entry> {
+    let value = term.field("value")?.text()?;
+    let payload = if value == NOBODY {
+        Payload::Blank
+    } else {
+        Payload::Command(value.as_bytes().to_vec())
+    };
+    Ok(Entry::new(Term::new(term.field("term")?.nat()?), payload))
+}
+
+fn entries(term: ItfTerm<'_>) -> Result<Vec<Entry>> {
+    term.list()?.map(entry).collect()
+}
+
+fn who(term: ItfTerm<'_>) -> Result<Option<NodeId>> {
+    let text = term.text()?;
+    Ok((text != NOBODY).then(|| id(text)))
+}
+
+/// `Replica`: what the model keeps of a replica.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Model {
+    term: u64,
+    voted: Option<NodeId>,
+    disk: Vec<Entry>,
+    log: Vec<Entry>,
+    role: String,
+    leader: Option<NodeId>,
+    granted: BTreeSet<NodeId>,
+    verified: u64,
+    matched: BTreeMap<NodeId, u64>,
+    commit: u64,
+}
+
+impl Model {
+    fn read(term: ItfTerm<'_>) -> Result<Self> {
+        Ok(Self {
+            term: term.field("term")?.nat()?,
+            voted: who(term.field("voted")?)?,
+            disk: entries(term.field("disk")?)?,
+            log: entries(term.field("log")?)?,
+            role: term.field("role")?.variant()?.0.to_owned(),
+            leader: who(term.field("leader")?)?,
+            granted: term
+                .field("granted")?
+                .set()?
+                .map(|voter| voter.text().map(id))
+                .collect::<Result<_>>()?,
+            verified: term.field("verified")?.nat()?,
+            matched: term
+                .field("matched")?
+                .map()?
+                .map(|(peer, index)| Ok((id(peer.text()?), nat(index)?)))
+                .collect::<Result<_>>()?,
+            commit: term.field("commit")?.nat()?,
+        })
+    }
+}
+
+/// A message of the model, and who reads it.
+fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
+    let (tag, body) = step.pick("m")?.variant()?;
+    let term = Term::new(body.field("term")?.nat()?);
+    let from = id(body.field("from")?.text()?);
+    Ok(match tag {
+        "RequestVote" => {
+            let last = Position::new(
+                Index::new(body.field("lastIndex")?.nat()?),
+                Term::new(body.field("lastTerm")?.nat()?),
+            );
+            (
+                from,
+                id(step.pick("voter")?.text()?),
+                Message::RequestVote { term, last },
+            )
+        }
+        "Vote" => {
+            let verdict = match body.field("verdict")?.variant()?.0 {
+                "Granted" => Verdict::Granted,
+                _ => Verdict::Refused,
+            };
+            (
+                from,
+                id(body.field("to")?.text()?),
+                Message::Vote { term, verdict },
+            )
+        }
+        "Append" => {
+            let prev = Position::new(
+                Index::new(body.field("prev")?.nat()?),
+                Term::new(body.field("prevTerm")?.nat()?),
+            );
+            let append = Append::new(
+                term,
+                prev,
+                entries(body.field("entries")?)?,
+                Index::new(body.field("commit")?.nat()?),
+            );
+            (from, id(body.field("to")?.text()?), Message::Append(append))
+        }
+        "Ack" => {
+            let answer = Answer::Holds(Index::new(body.field("index")?.nat()?));
+            (
+                from,
+                id(body.field("to")?.text()?),
+                Message::Ack { term, answer },
+            )
+        }
+        other => return Err(Fault::Parted(format!("a message of kind {other}"))),
+    })
+}
+
+/// Whether a replica's core committed further than the model since it
+/// last started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// It commits as the model does.
+    Even,
+    /// As a leader it committed as far as it might, past where the model
+    /// had got: its commit index may run ahead of the model's until it
+    /// crashes.
+    Ahead,
+}
+
+/// One replica as the replay drives it: its core, its term and vote and
+/// log on disk, and the writes not yet synced.
+struct Driven {
+    core: Core,
+    config: Config,
+    hard: Hard,
+    disk: Vec<Entry>,
+    unsynced: Vec<Write>,
+    pace: Pace,
+}
+
+impl Driven {
+    fn carry(&mut self, step: super::Step) {
+        let (hard, writes, _, _) = step.into_parts();
+        if let Some(hard) = hard {
+            self.hard = hard;
+        }
+        self.unsynced.extend(writes);
+    }
+
+    fn handle(&mut self, event: Event) {
+        let step = self.core.handle(event);
+        self.carry(step);
+    }
+
+    fn sync(&mut self) {
+        let Some(last) = self.unsynced.last().map(Write::id) else {
+            return;
+        };
+        for write in self.unsynced.drain(..) {
+            self.disk
+                .truncate(usize::try_from(write.keep().get()).unwrap());
+            self.disk.extend_from_slice(write.entries());
+        }
+        self.handle(Event::Synced(last));
+    }
+
+    fn crash(&mut self) {
+        self.unsynced.clear();
+        self.pace = Pace::Even;
+        self.core = Core::recover(self.config.clone(), self.hard, self.disk.clone());
+    }
+
+    /// Where the core and the model part, if they do.
+    fn differs(&mut self, model: &Model) -> Option<String> {
+        if matches!(self.core.role, Role::Leader { .. }) && self.core.commit().get() > model.commit
+        {
+            self.pace = Pace::Ahead;
+        }
+        let core = &self.core;
+        let mut found = Vec::new();
+        let pace = self.pace;
+        let mut check = |what: &str, ours: String, theirs: String| {
+            if ours != theirs {
+                found.push(format!("{what}: code {ours}, model {theirs}"));
+            }
+        };
+        check(
+            "term",
+            core.term().get().to_string(),
+            model.term.to_string(),
+        );
+        check(
+            "vote",
+            format!("{:?}", self.hard.vote()),
+            format!("{:?}", model.voted),
+        );
+        check(
+            "log",
+            format!("{:?}", core.log.after(Index::ZERO)),
+            format!("{:?}", model.log),
+        );
+        check(
+            "disk",
+            format!("{:?}", self.disk),
+            format!("{:?}", model.disk),
+        );
+        check(
+            "durable",
+            core.durable().get().to_string(),
+            common(&model.log, &model.disk).to_string(),
+        );
+        match &core.role {
+            Role::Follower {
+                leader, verified, ..
+            } => {
+                check("role", "Follower".to_owned(), model.role.clone());
+                check(
+                    "leader",
+                    format!("{leader:?}"),
+                    format!("{:?}", model.leader),
+                );
+                check(
+                    "verified",
+                    verified.get().to_string(),
+                    model.verified.to_string(),
+                );
+                commits(&mut found, pace, core.commit(), model.commit);
+            }
+            Role::Candidate { granted } => {
+                check("role", "Candidate".to_owned(), model.role.clone());
+                check(
+                    "granted",
+                    format!("{granted:?}"),
+                    format!("{:?}", model.granted),
+                );
+                commits(&mut found, pace, core.commit(), model.commit);
+            }
+            Role::Leader { peers } => {
+                check("role", "Leader".to_owned(), model.role.clone());
+                for (peer, progress) in peers {
+                    let theirs = model.matched.get(peer).copied().unwrap_or_default();
+                    check(
+                        &format!("matched {peer}"),
+                        progress.matched.get().to_string(),
+                        theirs.to_string(),
+                    );
+                }
+                commits(&mut found, Pace::Ahead, core.commit(), model.commit);
+            }
+        }
+        (!found.is_empty()).then(|| found.join("; "))
+    }
+}
+
+/// Checks a commit index: the model's, or, at the pace `Ahead`, at least
+/// the model's.
+fn commits(found: &mut Vec<String>, pace: Pace, ours: Index, theirs: u64) {
+    let fine = match pace {
+        Pace::Even => ours.get() == theirs,
+        Pace::Ahead => ours.get() >= theirs,
+    };
+    if !fine {
+        found.push(format!("commit: code {ours}, model {theirs} ({pace:?})"));
+    }
+}
+
+/// How long a prefix `a` and `b` share.
+fn common(a: &[Entry], b: &[Entry]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+/// Why a run of the model and the code part.
+#[derive(Debug, thiserror::Error)]
+enum Fault {
+    #[error(transparent)]
+    Itf(#[from] oleaph_itf::Error),
+    #[error("{0}")]
+    Parted(String),
+}
+
+fn replay(path: &Path) -> Result<(), Fault> {
+    let trace = Trace::read(path)?;
+    let mut steps = trace.steps();
+    let Some(first) = steps.next() else {
+        return Err(Fault::Parted(format!("{}: no states", path.display())));
+    };
+    let models = |step: ItfStep<'_>| -> Result<BTreeMap<String, Model>> {
+        step.var("replicas")?
+            .map()?
+            .map(|(name, replica)| Ok((name.text()?.to_owned(), Model::read(replica)?)))
+            .collect()
+    };
+    let names: Vec<String> = models(first)?.into_keys().collect();
+    let voters: BTreeSet<NodeId> = names.iter().map(|n| id(n)).collect();
+    let mut driven: BTreeMap<NodeId, Driven> = voters
+        .iter()
+        .map(|&me| {
+            let config = Config::new(me, voters.clone(), Patience::new(150, 300), 50, me.get());
+            let driven = Driven {
+                core: Core::new(config.clone()),
+                config,
+                hard: Hard::default(),
+                disk: Vec::new(),
+                unsynced: Vec::new(),
+                pace: Pace::Even,
+            };
+            (me, driven)
+        })
+        .collect();
+    let mut now = 0_u64;
+    for (at, step) in steps.enumerate() {
+        let action = step.action()?;
+        let replica = || -> Result<NodeId> { Ok(id(step.pick("r")?.text()?)) };
+        match action {
+            "timeout" => {
+                now = now.saturating_add(1_000_000);
+                driven
+                    .get_mut(&replica()?)
+                    .unwrap()
+                    .handle(Event::Tick(Time::from_millis(now)));
+            }
+            "propose" => {
+                let value = step.pick("v")?.text()?.as_bytes().to_vec();
+                let replica = driven.get_mut(&replica()?).unwrap();
+                let (_, out) = replica.core.propose(value).map_err(|not| {
+                    Fault::Parted(format!(
+                        "{}: step {at}: the model's leader does not lead: {not:?}",
+                        path.display()
+                    ))
+                })?;
+                replica.carry(out);
+            }
+            "sync" => driven.get_mut(&replica()?).unwrap().sync(),
+            "crash" => driven.get_mut(&replica()?).unwrap().crash(),
+            "deliver" => {
+                let (from, to, message) = message(step)?;
+                driven
+                    .get_mut(&to)
+                    .unwrap()
+                    .handle(Event::Received { from, message });
+            }
+            // The network carries the model's messages, so a leader's sends
+            // and a follower's acknowledgements change no core; the states
+            // compared below check what they rest on.
+            "sendAppend" | "ack" => {}
+            "advanceCommit" => {
+                let n = step.pick("n")?.nat()?;
+                let commit = driven[&replica()?].core.commit().get();
+                if commit < n {
+                    return Err(Fault::Parted(format!(
+                        "{}: step {at}: the model commits {n}, the code only {commit}",
+                        path.display()
+                    )));
+                }
+            }
+            other => {
+                return Err(Fault::Parted(format!(
+                    "{}: step {at}: an action {other}",
+                    path.display()
+                )));
+            }
+        }
+        for (name, model) in models(step)? {
+            if let Some(difference) = driven.get_mut(&id(&name)).unwrap().differs(&model) {
+                return Err(Fault::Parted(format!(
+                    "{}: step {at} ({action}): {name}: {difference}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_code_follows_the_models_runs() {
+    let default = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs/raft/traces");
+    let paths = oleaph_itf::traces("OLEAPH_CFT_TRACES", &default).expect("the traces");
+    assert!(!paths.is_empty(), "no traces in {}", default.display());
+    for path in paths {
+        replay(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}
+
+#[test]
+fn names_are_the_models() {
+    assert_eq!(name(id("n3")), "n3", "a replica's name round trips");
+}

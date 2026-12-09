@@ -707,7 +707,7 @@ fn other(name: &str) -> NodeId {
 
 #[test]
 fn the_code_follows_the_model() {
-    let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/bft/traces");
+    let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs/bft/traces");
     let paths = oleaph_itf::traces("OLEAPH_BFT_TRACES", &fixed).unwrap();
     assert!(!paths.is_empty(), "no traces to replay");
     for path in paths {

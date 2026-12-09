@@ -1,0 +1,665 @@
+//! One replica of a shard: Raft as a deterministic state machine, which
+//! `specs/raft/raft.qnt` models.
+
+mod disk;
+mod step;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod trace;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_consensus::NodeId;
+
+use self::disk::Disk;
+pub use self::disk::WriteId;
+pub use self::step::{Hard, Outgoing, Step, Write};
+use crate::log::{Entry, Log, Merged, Payload};
+use crate::message::{Answer, Append, Message, Verdict};
+use crate::position::{Index, Position, Term};
+
+/// A point in time, in milliseconds from any origin the driver picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Time(u64);
+
+impl Time {
+    /// `millis` milliseconds after the origin.
+    #[must_use]
+    pub const fn from_millis(millis: u64) -> Self {
+        Self(millis)
+    }
+
+    /// Milliseconds after the origin.
+    #[must_use]
+    pub const fn as_millis(self) -> u64 {
+        self.0
+    }
+
+    const fn after(self, millis: u64) -> Self {
+        Self(self.0.saturating_add(millis))
+    }
+}
+
+/// How long a follower waits for its leader before it stands for
+/// election: a time drawn anew each wait between `min` and `max`
+/// milliseconds, so that two followers seldom stand at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    min: u64,
+    max: u64,
+}
+
+impl Patience {
+    /// Between `min` and `max` milliseconds; `max` below `min` counts as
+    /// `min`.
+    #[must_use]
+    pub fn new(min: u64, max: u64) -> Self {
+        Self {
+            min,
+            max: max.max(min),
+        }
+    }
+}
+
+/// What a replica needs to know to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    me: NodeId,
+    voters: BTreeSet<NodeId>,
+    patience: Patience,
+    heartbeat: u64,
+    seed: u64,
+}
+
+impl Config {
+    /// The replica `me` among `voters`, which waits as `patience` says
+    /// for its leader and, as a leader, sends a heartbeat every
+    /// `heartbeat` milliseconds. `seed` draws its waits: a simulation
+    /// that gives each replica its own seed runs the same way each time.
+    #[must_use]
+    pub const fn new(
+        me: NodeId,
+        voters: BTreeSet<NodeId>,
+        patience: Patience,
+        heartbeat: u64,
+        seed: u64,
+    ) -> Self {
+        Self {
+            me,
+            voters,
+            patience,
+            heartbeat,
+            seed,
+        }
+    }
+
+    /// How many voters make a quorum: a majority.
+    fn quorum(&self) -> usize {
+        self.voters
+            .len()
+            .checked_div(2)
+            .map_or(1, |half| half.saturating_add(1))
+    }
+
+    fn others(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.voters
+            .iter()
+            .copied()
+            .filter(move |voter| *voter != self.me)
+    }
+}
+
+/// What happens to a replica.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// The driver's clock reads this time.
+    Tick(Time),
+    /// A message arrived from `from`, which the transport authenticated.
+    Received {
+        /// The sender.
+        from: NodeId,
+        /// What it sent.
+        message: Message,
+    },
+    /// The disk holds every write up to this one.
+    Synced(WriteId),
+}
+
+/// Which part a replica plays in its term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standing {
+    /// It follows the leader of its term, once it hears from one.
+    Follower,
+    /// It asks for votes.
+    Candidate,
+    /// It leads its term.
+    Leader,
+}
+
+/// Why a replica took no command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum NotLeader {
+    /// It follows this leader.
+    #[error("not the leader; {0} is")]
+    Follows(NodeId),
+    /// It knows no leader of its term.
+    #[error("not the leader, and no leader is known")]
+    Unknown,
+}
+
+/// What a leader knows of one follower.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Progress {
+    /// The index of the next entry to send.
+    next: Index,
+    /// How much of the leader's log the follower's disk holds.
+    matched: Index,
+}
+
+/// Why a follower may acknowledge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    /// The leader sent a heartbeat, which it answers even if it holds no
+    /// more than it said.
+    Heartbeat,
+    /// Its log or its disk may hold more than it said.
+    Growth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Role {
+    Follower {
+        leader: Option<NodeId>,
+        /// How much of the log it has from the leader of its term.
+        verified: Index,
+        /// How much of that it last acknowledged.
+        acked: Index,
+    },
+    Candidate {
+        granted: BTreeSet<NodeId>,
+    },
+    Leader {
+        peers: BTreeMap<NodeId, Progress>,
+    },
+}
+
+impl Role {
+    const fn follower(leader: Option<NodeId>) -> Self {
+        Self::Follower {
+            leader,
+            verified: Index::ZERO,
+            acked: Index::ZERO,
+        }
+    }
+}
+
+/// One replica of a shard: Raft, with a leader that sends entries before
+/// its own disk holds them.
+///
+/// - **Elections.** A follower that hears nothing from a leader for its
+///   patience stands in the next term and asks the voters for their
+///   votes. A voter votes once a term, and only for a candidate whose log
+///   is at least as up to date as its own. A quorum of votes makes the
+///   candidate the leader of its term, which appends a blank entry.
+/// - **Replication.** The leader sends each new entry to its followers at
+///   once and writes it to its own disk beside them, not before. A
+///   follower that takes entries acknowledges only what its disk holds.
+/// - **Commit.** The leader commits an entry of its own term once a
+///   quorum's disks hold it, its own counted only as far as its disk
+///   holds its log, and every entry before it with it.
+///
+/// The core reads no clock and does no I/O: each [`Event`] returns a
+/// [`Step`] for the driver to carry out, which says what to write, what
+/// to send and how far to apply.
+#[derive(Debug)]
+pub struct Core {
+    config: Config,
+    hard: Hard,
+    log: Log,
+    disk: Disk,
+    role: Role,
+    commit: Index,
+    now: Time,
+    deadline: Time,
+    draws: u64,
+}
+
+impl Core {
+    /// A replica that starts with an empty log.
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        Self::recover(config, Hard::default(), Vec::new())
+    }
+
+    /// A replica that starts from what its disk held: its term and vote,
+    /// and its log.
+    #[must_use]
+    pub fn recover(config: Config, hard: Hard, entries: Vec<Entry>) -> Self {
+        let log = Log::new(entries);
+        let disk = Disk::new(log.last_index());
+        let draws = config.seed;
+        let mut core = Self {
+            config,
+            hard,
+            log,
+            disk,
+            role: Role::follower(None),
+            commit: Index::ZERO,
+            now: Time::default(),
+            deadline: Time::default(),
+            draws,
+        };
+        core.wait();
+        core
+    }
+
+    /// Its term.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.hard.term()
+    }
+
+    /// The part it plays in its term.
+    #[must_use]
+    pub const fn standing(&self) -> Standing {
+        match self.role {
+            Role::Follower { .. } => Standing::Follower,
+            Role::Candidate { .. } => Standing::Candidate,
+            Role::Leader { .. } => Standing::Leader,
+        }
+    }
+
+    /// The leader of its term, once known.
+    #[must_use]
+    pub const fn leader(&self) -> Option<NodeId> {
+        match self.role {
+            Role::Follower { leader, .. } => leader,
+            Role::Candidate { .. } => None,
+            Role::Leader { .. } => Some(self.config.me),
+        }
+    }
+
+    /// How far it knows the log is committed.
+    #[must_use]
+    pub const fn commit(&self) -> Index {
+        self.commit
+    }
+
+    /// Where its log ends.
+    #[must_use]
+    pub fn last(&self) -> Position {
+        self.log.last()
+    }
+
+    /// How much of its log its disk holds.
+    #[must_use]
+    pub const fn durable(&self) -> Index {
+        self.disk.durable()
+    }
+
+    /// The entry at `index`.
+    #[must_use]
+    pub fn entry(&self, index: Index) -> Option<&Entry> {
+        self.log.get(index)
+    }
+
+    /// Takes one event.
+    pub fn handle(&mut self, event: Event) -> Step {
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        match event {
+            Event::Tick(now) => self.tick(now, &mut step),
+            Event::Received { from, message } => {
+                if self.config.voters.contains(&from) && from != self.config.me {
+                    self.receive(from, message, &mut step);
+                }
+            }
+            Event::Synced(id) => self.synced(id, &mut step),
+        }
+        step.close(before, self.hard, self.commit)
+    }
+
+    /// As the leader, appends `command` to the log and sends it to every
+    /// follower. Returns the index the command will commit at, if it
+    /// commits.
+    ///
+    /// # Errors
+    ///
+    /// [`NotLeader`] if it does not lead its term.
+    pub fn propose(&mut self, command: Vec<u8>) -> Result<(Index, Step), NotLeader> {
+        if !matches!(self.role, Role::Leader { .. }) {
+            return Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows));
+        }
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        let index = self.append(Payload::Command(command), &mut step);
+        self.replicate_all(&mut step);
+        self.advance();
+        Ok((index, step.close(before, self.hard, self.commit)))
+    }
+
+    // ------------------------------------------------------------------
+    // Time
+    // ------------------------------------------------------------------
+
+    fn tick(&mut self, now: Time, step: &mut Step) {
+        self.now = self.now.max(now);
+        if self.now < self.deadline {
+            return;
+        }
+        if matches!(self.role, Role::Leader { .. }) {
+            self.replicate_all(step);
+            self.deadline = self.now.after(self.config.heartbeat);
+        } else {
+            self.stand(step);
+        }
+    }
+
+    /// Sets the deadline to a fresh draw of the patience.
+    fn wait(&mut self) {
+        let x = xorshift(self.draws.max(1));
+        self.draws = x;
+        let Patience { min, max } = self.config.patience;
+        let spread = max.saturating_sub(min).saturating_add(1);
+        let jitter = x.checked_rem(spread).unwrap_or(0);
+        self.deadline = self.now.after(min.saturating_add(jitter));
+    }
+
+    // ------------------------------------------------------------------
+    // Elections
+    // ------------------------------------------------------------------
+
+    /// Stands for election in the next term.
+    fn stand(&mut self, step: &mut Step) {
+        let Some(term) = self.hard.term().next() else {
+            return;
+        };
+        self.hard = Hard::new(term, Some(self.config.me));
+        self.role = Role::Candidate {
+            granted: BTreeSet::from([self.config.me]),
+        };
+        self.wait();
+        let last = self.log.last();
+        for voter in self.config.others() {
+            step.send(voter, Message::RequestVote { term, last });
+        }
+        self.count(step);
+    }
+
+    /// Becomes the leader once a quorum granted its vote.
+    fn count(&mut self, step: &mut Step) {
+        let Role::Candidate { granted } = &self.role else {
+            return;
+        };
+        if granted.len() < self.config.quorum() {
+            return;
+        }
+        let next = self.log.last_index().next().unwrap_or(Index::ZERO);
+        let peers = self
+            .config
+            .others()
+            .map(|peer| {
+                (
+                    peer,
+                    Progress {
+                        next,
+                        matched: Index::ZERO,
+                    },
+                )
+            })
+            .collect();
+        self.role = Role::Leader { peers };
+        let _blank = self.append(Payload::Blank, step);
+        self.replicate_all(step);
+        self.deadline = self.now.after(self.config.heartbeat);
+        self.advance();
+    }
+
+    /// Takes the term of a message: a later term makes it a follower of a
+    /// leader it does not know yet, with no vote cast.
+    fn observe(&mut self, term: Term) {
+        if term > self.hard.term() {
+            self.hard = Hard::new(term, None);
+            if !matches!(self.role, Role::Follower { .. }) {
+                self.wait();
+            }
+            self.role = Role::follower(None);
+        }
+    }
+
+    fn request_vote(&mut self, from: NodeId, term: Term, last: Position, step: &mut Step) {
+        let free = self.hard.vote().is_none_or(|voted| voted == from);
+        let grant = term == self.hard.term() && free && last.covers(self.log.last());
+        let verdict = if grant {
+            if self.hard.vote().is_none() {
+                self.hard = Hard::new(term, Some(from));
+            }
+            self.wait();
+            Verdict::Granted
+        } else {
+            Verdict::Refused
+        };
+        step.send(
+            from,
+            Message::Vote {
+                term: self.hard.term(),
+                verdict,
+            },
+        );
+    }
+
+    fn vote(&mut self, from: NodeId, term: Term, verdict: Verdict, step: &mut Step) {
+        if term != self.hard.term() || verdict != Verdict::Granted {
+            return;
+        }
+        if let Role::Candidate { granted } = &mut self.role {
+            let _new: bool = granted.insert(from);
+            self.count(step);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Replication
+    // ------------------------------------------------------------------
+
+    fn receive(&mut self, from: NodeId, message: Message, step: &mut Step) {
+        self.observe(message.term());
+        match message {
+            Message::RequestVote { term, last } => self.request_vote(from, term, last, step),
+            Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
+            Message::Append(append) => self.take(from, &append, step),
+            Message::Ack { term, answer } => self.acked(from, term, answer, step),
+        }
+    }
+
+    /// Appends `payload` in its own term, in memory, and asks the driver
+    /// to write it.
+    fn append(&mut self, payload: Payload, step: &mut Step) -> Index {
+        let keep = self.log.last_index();
+        let entry = Entry::new(self.hard.term(), payload);
+        let index = self.log.push(entry.clone());
+        let id = self.disk.write(keep, index);
+        step.write(Write::new(id, keep, vec![entry]));
+        index
+    }
+
+    /// As the leader, sends every follower what it lacks, or a heartbeat.
+    fn replicate_all(&mut self, step: &mut Step) {
+        let peers: Vec<NodeId> = self.config.others().collect();
+        for peer in peers {
+            self.replicate(peer, step);
+        }
+    }
+
+    /// As the leader, sends `peer` the entries from its next index on,
+    /// and takes them as sent.
+    fn replicate(&mut self, peer: NodeId, step: &mut Step) {
+        let term = self.hard.term();
+        let commit = self.commit;
+        let last = self.log.last_index();
+        let Role::Leader { peers } = &mut self.role else {
+            return;
+        };
+        let Some(progress) = peers.get_mut(&peer) else {
+            return;
+        };
+        let after = progress.next.prev();
+        let Some(prev) = self.log.position(after) else {
+            return;
+        };
+        let entries = self.log.after(after).to_vec();
+        progress.next = last.next().unwrap_or(last);
+        step.send(
+            peer,
+            Message::Append(Append::new(term, prev, entries, commit)),
+        );
+    }
+
+    /// As a follower, takes entries from the leader of its term.
+    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) {
+        let term = append.term();
+        let prev = append.prev();
+        let entries = append.entries();
+        if term < self.hard.term() {
+            step.send(
+                from,
+                Message::Ack {
+                    term: self.hard.term(),
+                    answer: Answer::Lacks(self.log.last_index()),
+                },
+            );
+            return;
+        }
+        match &self.role {
+            Role::Leader { .. } => return,
+            Role::Candidate { .. } => self.role = Role::follower(Some(from)),
+            Role::Follower { leader: None, .. } => {
+                if let Role::Follower { leader, .. } = &mut self.role {
+                    *leader = Some(from);
+                }
+            }
+            Role::Follower { .. } => {}
+        }
+        self.wait();
+        if !self.log.holds(prev) {
+            let hint = self.log.last_index().min(prev.index().prev());
+            step.send(
+                from,
+                Message::Ack {
+                    term,
+                    answer: Answer::Lacks(hint),
+                },
+            );
+            return;
+        }
+        if let Merged::Took { keep } = self.log.merge(prev.index(), entries) {
+            let end = self.log.last_index();
+            let id = self.disk.write(keep, end);
+            step.write(Write::new(id, keep, self.log.after(keep).to_vec()));
+        }
+        let last = append.last();
+        let Role::Follower { verified, .. } = &mut self.role else {
+            return;
+        };
+        *verified = (*verified).max(last);
+        let known = append.commit().min(last);
+        self.commit = self.commit.max(known);
+        let prompt = if entries.is_empty() {
+            Prompt::Heartbeat
+        } else {
+            Prompt::Growth
+        };
+        self.acknowledge(prompt, step);
+    }
+
+    /// As a follower, tells its leader how much of the leader's log its
+    /// disk holds, if that grew or the leader sent a heartbeat.
+    fn acknowledge(&mut self, prompt: Prompt, step: &mut Step) {
+        let durable = self.disk.durable();
+        let term = self.hard.term();
+        let Role::Follower {
+            leader: Some(leader),
+            verified,
+            acked,
+        } = &mut self.role
+        else {
+            return;
+        };
+        let holds = (*verified).min(durable);
+        if holds > *acked || prompt == Prompt::Heartbeat {
+            *acked = holds;
+            step.send(
+                *leader,
+                Message::Ack {
+                    term,
+                    answer: Answer::Holds(holds),
+                },
+            );
+        }
+    }
+
+    fn synced(&mut self, id: WriteId, step: &mut Step) {
+        self.disk.synced(id);
+        match self.role {
+            Role::Follower { .. } => self.acknowledge(Prompt::Growth, step),
+            Role::Leader { .. } => self.advance(),
+            Role::Candidate { .. } => {}
+        }
+    }
+
+    fn acked(&mut self, from: NodeId, term: Term, answer: Answer, step: &mut Step) {
+        if term != self.hard.term() {
+            return;
+        }
+        let Role::Leader { peers } = &mut self.role else {
+            return;
+        };
+        let Some(progress) = peers.get_mut(&from) else {
+            return;
+        };
+        match answer {
+            Answer::Holds(index) => {
+                progress.matched = progress.matched.max(index);
+                progress.next = progress.next.max(index.next().unwrap_or(index));
+                self.advance();
+            }
+            Answer::Lacks(end) => {
+                progress.next = progress
+                    .next
+                    .min(end.next().unwrap_or(end))
+                    .max(Index::new(1));
+                self.replicate(from, step);
+            }
+        }
+    }
+
+    /// As the leader, commits as far as a quorum's disks hold its log,
+    /// up to an entry of its own term.
+    fn advance(&mut self) {
+        let Role::Leader { peers } = &self.role else {
+            return;
+        };
+        let mut held: Vec<Index> = peers.values().map(|progress| progress.matched).collect();
+        held.push(self.disk.durable());
+        held.sort_unstable_by(|a, b| b.cmp(a));
+        let Some(&quorum) = held.get(self.config.quorum().saturating_sub(1)) else {
+            return;
+        };
+        if self.log.term_at(quorum) == Some(self.hard.term()) {
+            self.commit = self.commit.max(quorum);
+        }
+    }
+}
+
+/// Marsaglia's xorshift64 with shifts 13, 7 and 17: enough to spread the
+/// replicas' waits apart. `x` must not be 0, which maps to itself.
+const fn xorshift(mut x: u64) -> u64 {
+    x ^= x.wrapping_shl(13);
+    x ^= x.wrapping_shr(7);
+    x ^= x.wrapping_shl(17);
+    x
+}

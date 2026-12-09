@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
 
-/// The BFT consensus of `oleaph-bft` (`crates/bft/src/core.rs`): `HotStuff`
+/// The BFT consensus of `oleaph-bft` (`crates/replication/bft/src/core.rs`): `HotStuff`
 /// with a two-chain commit, as `HotStuff-2` and Jolteon run it, a leader for
 /// each view, and timeouts that a quorum certifies.
 ///

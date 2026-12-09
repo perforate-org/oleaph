@@ -1004,6 +1004,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-cft"
+version = "0.0.1"
+dependencies = [
+ "oleaph-consensus",
+ "oleaph-itf",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-client"
 version = "0.0.1"
 dependencies = [
