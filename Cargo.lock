@@ -1007,9 +1007,13 @@ dependencies = [
 name = "oleaph-cft"
 version = "0.0.1"
 dependencies = [
+ "oleaph-codec",
  "oleaph-consensus",
+ "oleaph-crypto",
  "oleaph-itf",
+ "oleaph-wal",
  "proptest",
+ "tempfile",
  "thiserror",
 ]
 

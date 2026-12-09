@@ -1,0 +1,111 @@
+//! Round trips of the binary form.
+
+use proptest::prelude::*;
+
+use oleaph_codec::DecodeError;
+
+use super::{ACK, APPEND, VOTE};
+use crate::log::{Entry, Payload};
+use crate::message::{Answer, Append, Message, Verdict};
+use crate::position::{Index, Position, Term};
+
+fn entry() -> impl Strategy<Value = Entry> {
+    (
+        any::<u64>(),
+        prop::option::of(prop::collection::vec(any::<u8>(), 0..40)),
+    )
+        .prop_map(|(term, command)| {
+            Entry::new(
+                Term::new(term),
+                command.map_or(Payload::Blank, Payload::Command),
+            )
+        })
+}
+
+fn message() -> impl Strategy<Value = Message> {
+    let term = any::<u64>().prop_map(Term::new);
+    let index = any::<u64>().prop_map(Index::new);
+    let place = (index.clone(), term.clone()).prop_map(|(i, t)| Position::new(i, t));
+    prop_oneof![
+        (term.clone(), place.clone()).prop_map(|(term, last)| Message::RequestVote { term, last }),
+        (term.clone(), any::<bool>()).prop_map(|(term, granted)| Message::Vote {
+            term,
+            verdict: if granted {
+                Verdict::Granted
+            } else {
+                Verdict::Refused
+            },
+        }),
+        (
+            term.clone(),
+            place,
+            prop::collection::vec(entry(), 0..5),
+            index.clone()
+        )
+            .prop_map(|(term, prev, entries, commit)| {
+                Message::Append(Append::new(term, prev, entries, commit))
+            }),
+        (term, index, any::<bool>()).prop_map(|(term, index, holds)| Message::Ack {
+            term,
+            answer: if holds {
+                Answer::Holds(index)
+            } else {
+                Answer::Lacks(index)
+            },
+        }),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn messages_round_trip(message in message()) {
+        let mut out = Vec::new();
+        message.encode(&mut out).unwrap();
+        prop_assert_eq!(Message::decode(&out), Ok(message));
+    }
+
+    #[test]
+    fn a_cut_message_does_not_decode(message in message(), cut in any::<prop::sample::Index>()) {
+        let mut out = Vec::new();
+        message.encode(&mut out).unwrap();
+        let cut = cut.index(out.len());
+        prop_assert_eq!(Message::decode(&out[..cut]), Err(DecodeError::Truncated));
+        out.push(0);
+        prop_assert_eq!(Message::decode(&out), Err(DecodeError::Trailing));
+    }
+
+    #[test]
+    fn any_bytes_decode_or_fail(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+        let _decoded = Message::decode(&bytes);
+    }
+}
+
+#[test]
+fn unknown_tags_are_refused() {
+    let mut bytes = vec![9];
+    bytes.extend_from_slice(&[0; 8]);
+    assert_eq!(Message::decode(&bytes), Err(DecodeError::Tag(9)), "a kind");
+    let mut vote = vec![VOTE];
+    vote.extend_from_slice(&[0; 8]);
+    vote.push(7);
+    assert_eq!(
+        Message::decode(&vote),
+        Err(DecodeError::Tag(7)),
+        "a verdict"
+    );
+    let mut ack = vec![ACK];
+    ack.extend_from_slice(&[0; 8]);
+    ack.push(5);
+    ack.extend_from_slice(&[0; 8]);
+    assert_eq!(Message::decode(&ack), Err(DecodeError::Tag(5)), "an answer");
+    let mut append = vec![APPEND];
+    append.extend_from_slice(&[0; 32]);
+    append.extend_from_slice(&1_u32.to_le_bytes());
+    append.extend_from_slice(&[0; 8]);
+    append.push(4);
+    assert_eq!(
+        Message::decode(&append),
+        Err(DecodeError::Tag(4)),
+        "a payload"
+    );
+}

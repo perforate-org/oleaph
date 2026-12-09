@@ -1,5 +1,9 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # Without them a stopped CFT replica's disk thread never ends, so a test
+    # that stops one waits forever on joining it: a timeout, not a failure.
+    "replace <impl Inbox for Shared<L, M>>::close with \\(\\)",
+    "replace Disk::close with \\(\\)",
     # The simulation's seeds come from the environment of a CI job, which
     # no test sets; the choice they lead to is tested apart.
     "Chosen::from_env",

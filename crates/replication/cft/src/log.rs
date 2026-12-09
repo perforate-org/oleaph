@@ -1,6 +1,18 @@
 //! The entries a replica holds in memory, whatever its disk holds yet.
 
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
 use crate::position::{Index, Position, Term};
+
+const BLANK: u8 = 0;
+const COMMAND: u8 = 1;
+
+/// A command longer than the `u32` length prefix holds.
+pub(crate) fn too_long(len: usize) -> io::Error {
+    io::Error::other(format!("{len} bytes or items are too many to encode"))
+}
 
 /// What an entry carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +49,39 @@ impl Entry {
     #[must_use]
     pub const fn payload(&self) -> &Payload {
         &self.payload
+    }
+
+    /// Appends the entry's binary form to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When its command is longer than `u32::MAX` bytes.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.term().get().to_le_bytes());
+        match self.payload() {
+            Payload::Blank => out.push(BLANK),
+            Payload::Command(command) => {
+                out.push(COMMAND);
+                put_bytes(out, command).map_err(|_| too_long(command.len()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads an entry off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when the input ends inside it and
+    /// [`DecodeError::Tag`] for an unknown kind of payload.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let term = Term::new(reader.read()?);
+        let payload = match reader.read::<u8>()? {
+            BLANK => Payload::Blank,
+            COMMAND => Payload::Command(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(term, payload))
     }
 }
 

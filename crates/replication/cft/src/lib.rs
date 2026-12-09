@@ -12,15 +12,28 @@
 //! [`Event`] and returns a [`Step`] for its driver to carry out. It reads
 //! no clock and does no I/O, so a simulation drives exactly the code a
 //! node runs. `specs/raft/raft.qnt` models it.
+//!
+//! A [`Node`] runs a core: a [`Journal`] keeps its term, vote and log in a
+//! write-ahead log (signed, one signature per sync), a [`Link`] carries
+//! its messages and a [`Machine`] applies what commits. Proposals that
+//! arrive together go out as one batch, and the threads that bring
+//! messages and syncs step the core themselves, so a write waits for the
+//! network and the disks and little else. `benches/replicate.rs` measures
+//! it on three replicas over loopback TCP.
 
 mod core;
+mod journal;
 mod log;
 mod message;
+mod node;
 mod position;
 
 pub use crate::core::{
-    Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Standing, Step, Time, Write, WriteId,
+    Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Proposed, Standing, Step, Time,
+    Write, WriteId,
 };
+pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Entry, Payload};
 pub use crate::message::{Answer, Append, Message, Verdict};
+pub use crate::node::{Handle, Link, Machine, Node, Outcome, Stopped, Ticket};
 pub use crate::position::{Index, Position, Term};

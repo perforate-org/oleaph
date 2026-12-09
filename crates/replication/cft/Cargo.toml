@@ -11,12 +11,22 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
+oleaph-wal.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# A power loss in the journal's directory, for the test of `Journal::sync`.
+oleaph-wal = { workspace = true, features = ["power-loss"] }
+oleaph-crypto.workspace = true
 oleaph-itf.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "replicate"
+harness = false
