@@ -3,17 +3,18 @@
 //! It joins with [`join`], then runs a session, one transaction across
 //! every shard its operations touch, from the command line ([`session`]),
 //! or serves one namespace to Redis clients, answering RESP over TCP
-//! ([`redis`]).
+//! ([`redis`]). A node serves Redis clients itself too ([`Inside`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::NamespaceName;
-use oleaph_net::{Endpoint, Quic, Wall};
+use oleaph_net::{Endpoint, Near, Quic, Wall};
 use oleaph_resp::{Namespaced, serve};
 use oleaph_shard::NamespaceId;
 use tokio::io::AsyncWriteExt as _;
@@ -112,6 +113,77 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     Ok(())
 }
 
+/// How many times a node looks for the namespace it serves to Redis
+/// clients, [`FIND_PAUSE`] apart, before it gives up: a cluster just
+/// founded has no leader to ask for a moment.
+const FINDS: u32 = 120;
+
+/// How long a node waits before it looks for the namespace again.
+const FIND_PAUSE: Duration = Duration::from_millis(500);
+
+/// Serving the default namespace to Redis clients from inside a node.
+///
+/// What the node's own replicas answer goes no further, which saves the
+/// gateway's process and a round through the network. It stops when
+/// dropped.
+#[derive(Debug)]
+pub struct Inside {
+    task: tokio::task::JoinHandle<()>,
+    addr: SocketAddr,
+}
+
+impl Inside {
+    /// Starts answering the Redis clients that connect to `listener`
+    /// through `client`.
+    ///
+    /// # Errors
+    ///
+    /// When the listener has no address.
+    pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
+        let addr = listener.local_addr()?;
+        let task = tokio::spawn(async move {
+            let said = match inside(listener, client).await {
+                Ok(()) => return,
+                Err(error) => format!("not serving Redis clients: {error}\n"),
+            };
+            // Nothing is left to tell when the node cannot write either.
+            drop(tokio::io::stderr().write_all(said.as_bytes()).await);
+        });
+        Ok(Self { task, addr })
+    }
+
+    /// Where it listens.
+    #[must_use]
+    pub const fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for Inside {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Serves the default namespace to the Redis clients of `listener`
+/// through `client`, once the cluster names it.
+async fn inside(listener: TcpListener, client: Client<Near, Wall>) -> Result<(), NodeError> {
+    let name = NamespaceName::default_name();
+    let mut namespace = None;
+    for _ in 0..FINDS {
+        if client.learn().await {
+            namespace = client.namespace(&name);
+        }
+        if namespace.is_some() {
+            break;
+        }
+        tokio::time::sleep(FIND_PAUSE).await;
+    }
+    let namespace = namespace.ok_or(NodeError::NoNamespace(name))?;
+    serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
+    Ok(())
+}
+
 /// The namespace named `name`, as `client` learned the namespaces, or
 /// else as it finds it in the registry `joining` names.
 ///
@@ -179,7 +251,7 @@ pub(crate) fn origin() -> Result<u64, NodeError> {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{local, origin};
+    use super::{Inside, local, origin};
 
     #[test]
     fn a_client_binds_in_the_family_of_its_peer() {
@@ -188,6 +260,36 @@ mod tests {
         assert_eq!(local(Some(v6)), "[::]:0".parse().unwrap(), "v6");
         assert_eq!(local(Some(v4)), "0.0.0.0:0".parse().unwrap(), "v4");
         assert_eq!(local(None), "0.0.0.0:0".parse().unwrap(), "none");
+    }
+
+    /// Whether connecting to `addr` is refused within a second.
+    async fn refused_soon(addr: SocketAddr) -> bool {
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(addr).await.is_err() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn serving_stops_once_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Holds the listener, as serving does, until it is stopped.
+        let task = tokio::spawn(async move {
+            let _held = listener;
+            std::future::pending::<()>().await;
+        });
+        let inside = Inside { task, addr };
+        assert_eq!(inside.addr(), addr, "where it listens");
+        assert!(
+            tokio::net::TcpStream::connect(addr).await.is_ok(),
+            "serving"
+        );
+        drop(inside);
+        assert!(refused_soon(addr).await, "stopped");
     }
 
     #[test]

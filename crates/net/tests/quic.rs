@@ -486,6 +486,28 @@ async fn a_kept_connection_serves_one_peer(client: &Quic, nodes: &BTreeMap<u64, 
     );
 }
 
+/// A client inside node 1 asks node 1 directly, even at a peer the
+/// network would refuse, and the other nodes over QUIC.
+async fn a_node_reaches_itself_without_the_network(nodes: &BTreeMap<u64, Node>) {
+    let first = NodeId::new(1);
+    let near = nodes[&1].server.near(first);
+    // Node 2's address under node 1's key: no handshake gets through.
+    let refused = Peer::new(nodes[&2].peer.addr(), key(1));
+    let itself = near.reach(first, &refused, &ClientRequest::Map).await;
+    assert!(
+        matches!(itself, Ok(Reply::Map { .. })),
+        "itself: {itself:?}"
+    );
+    let second = NodeId::new(2);
+    let other = near
+        .reach(second, &nodes[&2].peer, &ClientRequest::Map)
+        .await;
+    assert!(matches!(other, Ok(Reply::Map { .. })), "another: {other:?}");
+    let mistaken = Peer::new(nodes[&1].peer.addr(), key(2));
+    let over = near.reach(second, &mistaken, &ClientRequest::Map).await;
+    assert!(over.is_err(), "over the network: {over:?}");
+}
+
 async fn client_requests() {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
@@ -572,6 +594,7 @@ async fn client_requests() {
     );
 
     a_kept_connection_serves_one_peer(&client, &nodes).await;
+    a_node_reaches_itself_without_the_network(&nodes).await;
 
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);

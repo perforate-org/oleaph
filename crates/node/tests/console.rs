@@ -559,12 +559,21 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .strip_prefix("serving default to Redis clients at ")
         .unwrap_or_else(|| panic!("serving: {ready:?}"))
         .to_owned();
-    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    talk(
+        &addr,
+        "GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\n",
+        "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n",
+    );
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
+}
+
+/// Sends `asked` to the Redis server at `addr`, and checks that it answers
+/// `expected`.
+fn talk(addr: &str, asked: &str, expected: &str) {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
-    stream
-        .write_all(b"GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\n")
-        .unwrap();
-    let expected = "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n";
+    stream.write_all(asked.as_bytes()).unwrap();
     let mut answered = Vec::new();
     let mut buffer = [0_u8; 64];
     while answered.len() < expected.len() {
@@ -573,8 +582,34 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         answered.extend_from_slice(buffer.get(..length).unwrap());
     }
     assert_eq!(String::from_utf8(answered).unwrap(), expected, "answered");
-    gateway.kill().unwrap();
-    let _status = gateway.wait().unwrap();
+}
+
+#[test]
+fn a_node_serves_redis_clients_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let serving = console.read(1);
+    let addr = serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"));
+    // It answers once the cluster has a leader and names the namespace.
+    talk(
+        addr,
+        "SET k v\r\nGET k\r\nINCR n\r\nMGET k n\r\n",
+        "+OK\r\n$1\r\nv\r\n:1\r\n*2\r\n$1\r\nv\r\n$1\r\n1\r\n",
+    );
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 #[test]

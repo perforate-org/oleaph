@@ -35,6 +35,7 @@ use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Stor
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::args::{Settings, Start};
@@ -111,9 +112,17 @@ pub fn caller(dir: &Path) -> io::Result<Principal> {
 
 /// Tells the console the node is ready, and where it serves its
 /// metrics, if it does.
-async fn announce(out: &mut tokio::io::Stdout, scrapes: &metrics::Endpoint) -> io::Result<()> {
+async fn announce(
+    out: &mut tokio::io::Stdout,
+    scrapes: &metrics::Endpoint,
+    serving: &Serving,
+) -> io::Result<()> {
     out.write_all(b"ready; type a command, or anything else for help\n")
         .await?;
+    if let Some(addr) = serving.redis() {
+        out.write_all(format!("serving default to Redis clients at {addr}\n").as_bytes())
+            .await?;
+    }
     if let Some(addr) = scrapes.local_addr()? {
         out.write_all(format!("metrics at http://{addr}/metrics\n").as_bytes())
             .await?;
@@ -133,7 +142,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let Opened {
         store,
         quic,
-        server: _server,
+        server,
         replicas,
         mut lineage,
         mut born,
@@ -141,7 +150,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     } = open(&settings, secret).await?;
     let mut out = tokio::io::stdout();
     let scrapes = metrics::Endpoint::bind(settings.metrics()).await?;
-    announce(&mut out, &scrapes).await?;
+    announce(&mut out, &scrapes, &server).await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
     let mut sweeps = tokio::time::interval(sweep::EVERY);
@@ -237,6 +246,49 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     Ok(())
 }
 
+/// What keeps a node serving: peers and clients over QUIC, and Redis
+/// clients if it serves them. Dropping it stops both.
+#[derive(Debug)]
+struct Serving {
+    _server: Server,
+    redis: Option<client::Inside>,
+}
+
+impl Serving {
+    /// Where it serves Redis clients, if it does.
+    fn redis(&self) -> Option<std::net::SocketAddr> {
+        self.redis.as_ref().map(client::Inside::addr)
+    }
+}
+
+/// Starts serving Redis clients from inside the node, if `settings` ask
+/// for it.
+async fn redis(
+    settings: &Settings,
+    me: Peer,
+    server: &Server,
+) -> Result<Option<client::Inside>, NodeError> {
+    let Some(addr) = settings.redis() else {
+        return Ok(None);
+    };
+    let entry = settings
+        .peers()
+        .iter()
+        .cloned()
+        .chain([(settings.id(), me)])
+        .collect();
+    let client = oleaph_client::Client::new(
+        server.near(settings.id()),
+        oleaph_net::Wall::default(),
+        entry,
+        client::origin()?,
+    );
+    Ok(Some(client::Inside::start(
+        TcpListener::bind(addr).await?,
+        client,
+    )?))
+}
+
 /// Has each BFT shard's committee endorse what it should: members to
 /// replace, splits, and the changes and splits its registry records.
 async fn endorse_all(store: &Store, replicas: &Replicas, quic: &Quic) {
@@ -292,7 +344,7 @@ async fn record(
 struct Opened {
     store: Store,
     quic: Quic,
-    server: Server,
+    server: Serving,
     /// Its replicas of BFT shards.
     replicas: Replicas,
     /// What starts the replicas of the shards their splits make.
@@ -341,6 +393,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let store = Store::open(member, settings.dir(), config, endpoint.transport()).await?;
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
+    let redis = redis(settings, me.clone(), &server).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings
@@ -359,7 +412,10 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     Ok(Opened {
         store,
         quic,
-        server,
+        server: Serving {
+            _server: server,
+            redis,
+        },
         replicas,
         lineage,
         born,
