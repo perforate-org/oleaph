@@ -42,7 +42,8 @@
 //! arrive together go out as one batch, and the threads that bring
 //! messages and syncs step the core themselves, so a write waits for the
 //! network and the disks and little else. `benches/replicate.rs` measures
-//! it on three replicas over loopback TCP.
+//! it on three replicas over loopback TCP. A simulation runs a node on no
+//! threads of its own instead, pacing its clock and its disk ([`Pace`]).
 
 mod core;
 mod image;
@@ -62,5 +63,8 @@ pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Base, Entry, Payload};
 pub use crate::members::Members;
 pub use crate::message::{Answer, Append, Message, Verdict};
-pub use crate::node::{Compaction, Handle, Link, Machine, Mail, Node, Outcome, Stopped, Ticket};
+pub use crate::node::{
+    Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Stopped, Ticket,
+    Wall,
+};
 pub use crate::position::{Index, Position, Term};

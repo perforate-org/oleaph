@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
+use super::answer::channel;
+use super::disk::{Disk, Job, Restart, Until};
 use super::{
-    Compaction, Disk, Driver, Handle, Link, Machine, Mail, Node, Outcome, Reads, Restart, Ticket,
-    Until,
+    Compaction, Driver, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket, Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
@@ -36,18 +37,17 @@ fn patience_ends() -> Instant {
     Instant::now().checked_add(PATIENCE).unwrap()
 }
 
-impl Ticket {
+impl<T> Ticket<T> {
     /// The outcome, or `None` when the replica stopped or nothing came
     /// within a while: a test fails rather than hangs.
-    fn settle(self) -> Option<Outcome> {
-        self.0.recv_timeout(PATIENCE).ok()
+    fn settle(self) -> Option<T> {
+        self.wait_for(PATIENCE)
     }
 
     /// The outcome, or `None` when the replica stopped or nothing came by
     /// `deadline`.
-    fn settle_by(self, deadline: Instant) -> Option<Outcome> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        self.0.recv_timeout(left).ok()
+    fn settle_by(self, deadline: Instant) -> Option<T> {
+        self.wait_for(deadline.saturating_duration_since(Instant::now()))
     }
 }
 
@@ -120,6 +120,7 @@ impl Record {
 }
 
 impl Machine for Record {
+    type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
 
@@ -261,7 +262,9 @@ impl Cluster {
         };
         // A replica that comes back finds its machine as it left it.
         let machine = self.machines.entry(me).or_default().clone();
-        let started = Node::start(config, opened, wire, machine, self.compaction).unwrap();
+        let started =
+            Node::start(Start::new(config, opened, wire, machine).compaction(self.compaction))
+                .unwrap();
         let _old = self.handles.lock().unwrap().insert(me, started.handle());
         let _former_node = self.nodes.insert(me, started);
     }
@@ -286,7 +289,7 @@ impl Cluster {
                 continue;
             };
             match handle.propose(command.to_vec()).settle() {
-                Some(Outcome::Committed(index)) => {
+                Some(Outcome::Applied(index, ())) => {
                     *self.led.lock().unwrap() = Some(to);
                     return index;
                 }
@@ -297,8 +300,10 @@ impl Cluster {
                     to = after(to);
                 }
                 Some(
-                    outcome
-                    @ (Outcome::Declined(_) | Outcome::NotFounded(_) | Outcome::Readable(_)),
+                    outcome @ (Outcome::Committed(_)
+                    | Outcome::Declined(_)
+                    | Outcome::NotFounded(_)
+                    | Outcome::Readable(_)),
                 ) => {
                     panic!("a proposal came to {outcome:?}")
                 }
@@ -326,6 +331,7 @@ impl Cluster {
                 }
                 Some(
                     outcome @ (Outcome::Committed(_)
+                    | Outcome::Applied(..)
                     | Outcome::Lost
                     | Outcome::Unknown
                     | Outcome::Declined(_)
@@ -431,7 +437,7 @@ fn proposals_that_arrive_together_commit_together() {
             .collect();
         let whole = outcomes
             .iter()
-            .all(|outcome| matches!(outcome, Some(Outcome::Committed(_))));
+            .all(|outcome| matches!(outcome, Some(Outcome::Applied(..))));
         if whole || Instant::now() >= deadline {
             break outcomes;
         }
@@ -441,7 +447,7 @@ fn proposals_that_arrive_together_commit_together() {
     assert!(
         committed
             .iter()
-            .all(|outcome| matches!(outcome, Some(Outcome::Committed(_)))),
+            .all(|outcome| matches!(outcome, Some(Outcome::Applied(..)))),
         "{committed:?}"
     );
 }
@@ -493,20 +499,20 @@ fn another_replica_leads_once_the_leader_stops() {
 }
 
 /// A replica that is its shard's only voter, so that it needs no network.
-fn lone<M: Machine>(heartbeat: u64, machine: M) -> (Node, tempfile::TempDir) {
+fn lone<M: Machine<Output = ()>>(heartbeat: u64, machine: M) -> (Node, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     (lone_in(dir.path(), heartbeat, machine), dir)
 }
 
 /// A lone replica whose journal is in `dir`.
-fn lone_in<M: Machine>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Node {
+fn lone_in<M: Machine<Output = ()>>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Node {
     let config = Config::new(node(1), Patience::new(1, 2), heartbeat, 1);
     let opened = Journal::open(dir, Options::default()).unwrap();
     let wire = Wire {
         me: node(1),
         post: mpsc::channel().0,
     };
-    let started = Node::start(config, opened, wire, machine, Compaction::never()).unwrap();
+    let started = Node::start(Start::new(config, opened, wire, machine)).unwrap();
     // A replica that comes back holds the shard it founded already.
     let _founding = started.handle().found(std::iter::once(node(1)).collect());
     started
@@ -517,7 +523,7 @@ fn lone_in<M: Machine>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Nod
 fn first_commit(handle: &Handle, command: &[u8]) {
     let deadline = patience_ends();
     while Instant::now() < deadline {
-        if let Some(Outcome::Committed(_)) = handle.propose(command.to_vec()).settle() {
+        if let Some(Outcome::Applied(..)) = handle.propose(command.to_vec()).settle() {
             return;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -537,7 +543,7 @@ fn proposals_go_to_the_core_without_waiting_for_the_clock() {
     let started = Instant::now();
     for n in 0..20_u8 {
         assert!(
-            matches!(handle.propose(vec![n]).wait(), Some(Outcome::Committed(_))),
+            matches!(handle.propose(vec![n]).wait(), Some(Outcome::Applied(..))),
             "{n} commits"
         );
     }
@@ -579,6 +585,7 @@ fn handles_name_themselves() {
 struct Fragile(Arc<AtomicBool>);
 
 impl Machine for Fragile {
+    type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
 
@@ -613,8 +620,8 @@ fn a_machine_that_panics_stops_the_replica() {
     first_commit(&handle, b"first");
     let ticket = handle.propose(b"boom".to_vec());
     assert_eq!(
-        ticket.0.recv_timeout(PATIENCE),
-        Err(mpsc::RecvTimeoutError::Disconnected),
+        ticket.settle(),
+        None,
         "its ticket learns that the replica stopped"
     );
     assert!(
@@ -642,13 +649,12 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
             post: post.clone(),
         };
         let broke = Arc::<AtomicBool>::default();
-        let started = Node::start(
+        let started = Node::start(Start::new(
             config,
             opened,
             wire,
             Fragile(Arc::clone(&broke)),
-            Compaction::never(),
-        )
+        ))
         .unwrap();
         let _no_flag = flags.insert(id, broke);
         let _none = handles.lock().unwrap().insert(id, started.handle());
@@ -661,7 +667,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
         leader = nodes.iter().find_map(|(id, started)| {
             matches!(
                 started.handle().propose(b"first".to_vec()).settle(),
-                Some(Outcome::Committed(_))
+                Some(Outcome::Applied(..))
             )
             .then_some(*id)
         });
@@ -691,7 +697,7 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     assert!(
         matches!(
             first.handle().propose(b"b".to_vec()).settle(),
-            Some(Outcome::Committed(_))
+            Some(Outcome::Applied(..))
         ),
         "b commits"
     );
@@ -721,11 +727,11 @@ fn bare(core: Core) -> Driver<Wire, Record> {
             post: mpsc::channel().0,
         },
         machine: Record::default(),
-        disk: Disk { jobs: None },
+        disk: Disk::Thread(None),
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         reads: Reads::default(),
-        started: Instant::now(),
+        clock: Box::new(Wall::new()),
         held: None,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
@@ -743,27 +749,27 @@ fn bare_driver() -> Driver<Wire, Record> {
 #[test]
 fn a_read_waits_until_the_leader_is_sure() {
     let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
-    let mut reads = Reads::default();
-    let (early, early_ticket) = mpsc::channel();
+    let mut reads = Reads::<()>::default();
+    let (early, early_ticket) = channel();
     reads.ask(&core, early);
     assert_eq!(
-        early_ticket.try_recv(),
-        Ok(Outcome::Refused(NotLeader::Unknown)),
+        early_ticket.try_take(),
+        Some(Outcome::Refused(NotLeader::Unknown)),
         "no leader yet"
     );
     let _elected = core.handle(Event::Tick(Time::from_millis(10)));
-    let (answer, ticket) = mpsc::channel();
+    let (answer, ticket) = channel();
     reads.ask(&core, answer);
     reads.retry(&core);
     assert!(
-        ticket.try_recv().is_err(),
+        ticket.try_take().is_none(),
         "its blank entry is not committed"
     );
     let _committed = core.handle(Event::Synced(WriteId::first()));
     reads.retry(&core);
     assert_eq!(
-        ticket.try_recv(),
-        Ok(Outcome::Readable(Index::new(2))),
+        ticket.try_take(),
+        Some(Outcome::Readable(Index::new(2))),
         "once it is"
     );
 }
@@ -771,28 +777,28 @@ fn a_read_waits_until_the_leader_is_sure() {
 #[test]
 fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
     let mut driver = bare_driver();
-    let (earlier, earlier_ticket) = mpsc::channel();
-    let (other, other_ticket) = mpsc::channel();
-    let (own, own_ticket) = mpsc::channel();
+    let (earlier, earlier_ticket) = channel();
+    let (other, other_ticket) = channel();
+    let (own, own_ticket) = channel();
     let term = Term::new;
     let _first = driver.waiting.insert(Index::new(1), (term(1), earlier));
     let _second = driver.waiting.insert(Index::new(2), (term(1), other));
-    driver.decide(Index::new(2), term(2));
+    driver.decide(Index::new(2), term(2), None);
     assert_eq!(
-        earlier_ticket.recv(),
-        Ok(Outcome::Lost),
+        earlier_ticket.try_take(),
+        Some(Outcome::Lost),
         "an earlier index in the same term"
     );
     assert_eq!(
-        other_ticket.recv(),
-        Ok(Outcome::Lost),
+        other_ticket.try_take(),
+        Some(Outcome::Lost),
         "the index, in another term"
     );
     let _third = driver.waiting.insert(Index::new(3), (term(2), own));
-    driver.decide(Index::new(3), term(2));
+    driver.decide(Index::new(3), term(2), Some(()));
     assert_eq!(
-        own_ticket.recv(),
-        Ok(Outcome::Committed(Index::new(3))),
+        own_ticket.try_take(),
+        Some(Outcome::Applied(Index::new(3), ())),
         "its own"
     );
 }
@@ -803,7 +809,7 @@ fn proposals_a_write_takes_out_of_the_log_are_lost() {
     let term = Term::new;
     let mut tickets = Vec::new();
     for at in 1..=4 {
-        let (answer, ticket) = mpsc::channel();
+        let (answer, ticket) = channel();
         let _none = driver.waiting.insert(Index::new(at), (term(1), answer));
         tickets.push(ticket);
     }
@@ -814,10 +820,7 @@ fn proposals_a_write_takes_out_of_the_log_are_lost() {
         Index::new(1),
         vec![blank(1), blank(2)],
     ));
-    let told: Vec<_> = tickets
-        .iter()
-        .map(|ticket| ticket.try_recv().ok())
-        .collect();
+    let told: Vec<_> = tickets.iter().map(Ticket::try_take).collect();
     assert_eq!(
         told,
         vec![None, None, Some(Outcome::Lost), Some(Outcome::Lost)],
@@ -853,7 +856,7 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     let stepping = patience_ends();
     while matches!(
         handle.propose(b"left".to_vec()).settle(),
-        Some(Outcome::Committed(_))
+        Some(Outcome::Applied(..))
     ) {
         assert!(Instant::now() < stepping, "the former leader stepped down");
     }
@@ -894,11 +897,11 @@ fn proposals_of_a_replica_left_out_end_unknown() {
     // n1 is none of the voters: it never led, and no leader sends to it.
     let config = Config::new(node(1), Patience::new(1, 2), 5, 1);
     let mut driver = bare(founded(config, &[2]));
-    let (answer, ticket) = mpsc::channel();
+    let (answer, ticket) = channel();
     let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
     assert_eq!(
-        Ticket(ticket).settle(),
+        ticket.settle(),
         Some(Outcome::Unknown),
         "its outcome is unknown"
     );
@@ -929,7 +932,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     let proposer = {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let (answer, _ticket) = mpsc::channel();
+            let (answer, _ticket) = channel();
             super::Inbox::propose(&*shared, b"a".to_vec(), answer);
             let _told = done.send(super::Inbox::failure(&*shared));
         })
@@ -966,7 +969,7 @@ fn a_replica_drops_a_snapshot_it_has_no_state_for() {
     assert!(
         matches!(
             handle.propose(b"b".to_vec()).settle(),
-            Some(Outcome::Committed(index)) if index == Index::new(4)
+            Some(Outcome::Applied(index, ())) if index == Index::new(4)
         ),
         "it still leads its term, its log as it was"
     );
@@ -974,16 +977,16 @@ fn a_replica_drops_a_snapshot_it_has_no_state_for() {
 
 #[test]
 fn a_restart_is_durable_before_the_write_returns() {
-    let (jobs, queue) = mpsc::channel();
-    let disk = Disk { jobs: Some(jobs) };
+    let (jobs, queue) = mpsc::channel::<Job>();
+    let mut disk = Disk::Thread(Some(jobs));
     let (done, finished) = mpsc::channel();
     let writer = std::thread::spawn(move || {
-        let restart = Restart {
-            hard: crate::core::Hard::default(),
-            base: crate::log::Base::default(),
-            entries: Vec::new(),
-            until: Until::Durable,
-        };
+        let restart = Restart::new(
+            crate::core::Hard::default(),
+            crate::log::Base::default(),
+            Vec::new(),
+            Until::Durable,
+        );
         let written = disk.write(None, Some(restart), Vec::new());
         let _told = done.send(written.is_ok());
     });
@@ -992,7 +995,7 @@ fn a_restart_is_durable_before_the_write_returns() {
         finished.recv_timeout(Duration::from_millis(50)).is_err(),
         "the write waits for the restart"
     );
-    let durable = job.durable.as_ref().unwrap();
+    let durable = job.durable().unwrap();
     durable.send(()).unwrap();
     assert_eq!(
         finished.recv_timeout(PATIENCE),
@@ -1083,7 +1086,7 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     };
     assert!(
         matches!(
-            Node::start(config, opened, wire, Record::default(), Compaction::never()),
+            Node::start(Start::new(config, opened, wire, Record::default())),
             Err(super::Stopped::Behind { machine, snapshot })
                 if machine == Index::ZERO && snapshot > Index::ZERO
         ),
@@ -1115,31 +1118,31 @@ fn mail_goes_over_the_wire_and_back() {
 #[test]
 fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
     // The disk's thread takes one itself, once a sync lets it commit.
-    let (jobs, queue) = mpsc::channel();
-    let disk = Disk { jobs: Some(jobs) };
-    let restart = Restart {
-        hard: crate::core::Hard::default(),
-        base: crate::log::Base::default(),
-        entries: Vec::new(),
-        until: Until::Queued,
-    };
+    let (jobs, queue) = mpsc::channel::<Job>();
+    let mut disk = Disk::Thread(Some(jobs));
+    let restart = Restart::new(
+        crate::core::Hard::default(),
+        crate::log::Base::default(),
+        Vec::new(),
+        Until::Queued,
+    );
     assert!(disk.write(None, Some(restart), Vec::new()).is_ok());
     let job = queue.try_recv().unwrap();
-    assert!(job.restart.is_some(), "the restart is queued");
-    assert!(job.durable.is_none(), "and nobody waits for it");
+    assert!(job.restarts(), "the restart is queued");
+    assert!(job.durable().is_none(), "and nobody waits for it");
 }
 
 /// A disk whose every job is durable at once.
 fn instant_disk() -> Disk {
-    let (jobs, queue) = mpsc::channel::<super::Job>();
+    let (jobs, queue) = mpsc::channel::<Job>();
     let _disk = std::thread::spawn(move || {
         for job in queue {
-            if let Some(durable) = &job.durable {
+            if let Some(durable) = job.durable() {
                 let _told = durable.send(());
             }
         }
     });
-    Disk { jobs: Some(jobs) }
+    Disk::Thread(Some(jobs))
 }
 
 /// A driver of a replica of the voters n1 and n2, in `term`, whose link
@@ -1173,9 +1176,12 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
 
 /// The leader's image of two chunks, at index 5 of term 4.
 fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
+    // n1 stays a voter: its proposals' outcome is unknown because the
+    // image took the place of its state, not because it was left out.
+    let voters = Members::new([node(1), node(2)].into_iter().collect(), BTreeSet::new());
     let base = crate::log::Base::new(
         crate::position::Position::new(Index::new(5), Term::new(4)),
-        None,
+        Some((Index::new(1), voters)),
     );
     let mut leader = Record::default();
     for n in 1..=5 {
@@ -1188,7 +1194,7 @@ fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
 fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
     use crate::image::Transfer;
     let (mut driver, posts) = wired(3);
-    let (answer, ticket) = mpsc::channel();
+    let (answer, ticket) = channel();
     let _waits = driver.waiting.insert(Index::new(1), (Term::new(3), answer));
     let leader = leaders_image();
     let Transfer::Offer { base, manifest, .. } = leader.offer(Term::new(4)) else {
@@ -1235,8 +1241,8 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
     assert_eq!(driver.applied, Index::new(5));
     assert_eq!(driver.machine.applied.lock().unwrap().len(), 5);
     assert_eq!(
-        ticket.try_recv(),
-        Ok(Outcome::Unknown),
+        ticket.try_take(),
+        Some(Outcome::Unknown),
         "a proposal it made learns nothing more"
     );
 }
@@ -1282,9 +1288,11 @@ fn a_replica_offers_the_image_its_machine_holds_at_its_snapshot() {
 #[test]
 fn proposals_of_a_member_stay_waiting() {
     let (mut driver, _posts) = wired(1);
-    let (answer, ticket) = mpsc::channel();
+    let (answer, ticket) = channel();
     let _waits = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
-    assert!(ticket.try_recv().is_err(), "a member learns of commits");
+    assert!(ticket.try_take().is_none(), "a member learns of commits");
     assert_eq!(driver.waiting.len(), 1);
 }
+
+mod paced;

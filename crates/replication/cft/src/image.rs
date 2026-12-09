@@ -20,12 +20,11 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::log::{Base, put_u64s, too_long};
-use crate::position::{Index, Position, Term};
+use crate::position::{Index, Position, Term, Time};
 
 const OFFER: u8 = 16;
 const WANT: u8 = 17;
@@ -37,7 +36,7 @@ const CHUNK_CONTEXT: &str = "oleaph 2026-12 cft image chunk";
 
 /// How long a replica waits for the chunks it asked for before a new
 /// offer of the same image makes it ask again.
-const ASK_AGAIN: Duration = Duration::from_millis(200);
+const ASK_AGAIN: u64 = 200;
 
 /// The hash of a chunk.
 type Hash = [u8; 32];
@@ -374,7 +373,7 @@ struct Partial<S> {
     stage: S,
     /// The first chunk not in the stage yet.
     next: usize,
-    asked: Instant,
+    asked: Time,
 }
 
 impl<S: Stage> Assembly<S> {
@@ -387,13 +386,13 @@ impl<S: Stage> Assembly<S> {
         (term, base, manifest): (Term, Base, Manifest),
         held: Option<&Held<I>>,
         stage: impl FnOnce() -> io::Result<S>,
-        now: Instant,
+        now: Time,
     ) -> io::Result<Assembled<S>> {
         if let Some(partial) = &mut self.partial
             && partial.base == base
             && partial.manifest == manifest
         {
-            if now.saturating_duration_since(partial.asked) < ASK_AGAIN {
+            if now < partial.asked.after(ASK_AGAIN) {
                 return Ok(Assembled::Nothing);
             }
             partial.term = partial.term.max(term);
