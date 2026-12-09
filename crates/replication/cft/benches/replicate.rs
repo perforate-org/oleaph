@@ -26,7 +26,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Config, Handle, Index, Journal, Link, Machine, Message, Node, NotLeader, Outcome, Patience,
+    Compaction, Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
+    Patience,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -61,10 +62,10 @@ impl Tcp {
 }
 
 impl Link for Tcp {
-    fn send(&mut self, to: NodeId, message: &Message) {
+    fn send(&mut self, to: NodeId, mail: &Mail) {
         let mut frame = std::mem::take(&mut self.frame);
         frame.clear();
-        message.encode(&mut frame).unwrap();
+        mail.encode(&mut frame).unwrap();
         let len = u32::try_from(frame.len()).unwrap().to_le_bytes();
         let sent = self.writer(to).is_some_and(|writer| {
             writer
@@ -114,7 +115,7 @@ fn read(stream: TcpStream, handle: &Handle) {
         if reader.read_exact(&mut body).is_err() {
             return;
         }
-        handle.deliver(from, Message::decode(&body).unwrap());
+        handle.deliver(from, Mail::decode(&body).unwrap());
     }
 }
 
@@ -124,13 +125,38 @@ fn take<const N: usize>(reader: &mut impl std::io::Read) -> std::io::Result<[u8;
     Ok(bytes)
 }
 
-/// A map from keys to values, as a SET would leave it.
-struct Kv(HashMap<Vec<u8>, Vec<u8>>);
+/// A map from keys to values, as a SET would leave it, and how far it
+/// holds the log. It never takes a snapshot: its image is empty.
+#[derive(Default)]
+struct Kv {
+    map: HashMap<Vec<u8>, Vec<u8>>,
+    at: Index,
+}
 
 impl Machine for Kv {
-    fn apply(&mut self, _index: Index, command: &[u8]) {
+    type Image = Vec<Vec<u8>>;
+    type Stage = Vec<Vec<u8>>;
+
+    fn apply(&mut self, index: Index, command: &[u8]) {
         let (key, value) = command.split_at(16);
-        let _former = self.0.insert(key.to_vec(), value.to_vec());
+        let _former = self.map.insert(key.to_vec(), value.to_vec());
+        self.at = index;
+    }
+
+    fn applied(&self) -> Index {
+        self.at
+    }
+
+    fn image(&mut self, _at: Index) -> std::io::Result<Vec<Vec<u8>>> {
+        Err(std::io::Error::other("the benchmark takes no snapshots"))
+    }
+
+    fn stage(&mut self) -> std::io::Result<Vec<Vec<u8>>> {
+        Err(std::io::Error::other("the benchmark takes no snapshots"))
+    }
+
+    fn restore(&mut self, _stage: Vec<Vec<u8>>, _at: Index) -> std::io::Result<()> {
+        Err(std::io::Error::other("the benchmark takes no snapshots"))
     }
 }
 
@@ -170,15 +196,14 @@ fn start() -> Cluster {
         if std::env::var_os("CFT_UNSIGNED").is_none() {
             options.integrity = Integrity::Signed(key);
         }
-        let (journal, recovered) =
-            Journal::open(dir.path().join(id.get().to_string()), options).unwrap();
+        let opened = Journal::open(dir.path().join(id.get().to_string()), options).unwrap();
         let link = Tcp {
             me: id,
             peers: addrs.clone(),
             open: BTreeMap::new(),
             frame: Vec::new(),
         };
-        let node = Node::start(config, journal, recovered, link, Kv(HashMap::new()));
+        let node = Node::start(config, opened, link, Kv::default(), Compaction::never()).unwrap();
         accept(listener, node.handle());
         let _none = handles.insert(id, node.handle());
         nodes.push(node);

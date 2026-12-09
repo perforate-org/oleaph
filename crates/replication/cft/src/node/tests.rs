@@ -2,15 +2,19 @@
 //! channels.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Restart, Ticket};
+use super::{
+    Compaction, Disk, Driver, Handle, Link, Machine, Mail, Node, Outcome, Restart, Ticket, Until,
+};
 use crate::core::{ChangeError, Config, Core, NotLeader, Patience, Write, WriteId};
+use crate::image::Assembly;
 use crate::journal::Journal;
 use crate::log::{Entry, Payload};
 use crate::message::Message;
@@ -44,7 +48,7 @@ impl Ticket {
 }
 
 /// A message in flight: to, from, what.
-type Post = (NodeId, NodeId, Message);
+type Post = (NodeId, NodeId, Mail);
 
 /// Posts messages to the network's thread, which delivers them: a link
 /// must not call into a replica itself, since it runs under the sender's
@@ -55,8 +59,8 @@ struct Wire {
 }
 
 impl Link for Wire {
-    fn send(&mut self, to: NodeId, message: &Message) {
-        let _posted = self.post.send((to, self.me, message.clone()));
+    fn send(&mut self, to: NodeId, mail: &Mail) {
+        let _posted = self.post.send((to, self.me, mail.clone()));
     }
 
     fn flush(&mut self) {}
@@ -67,10 +71,10 @@ impl Link for Wire {
 fn network(handles: Handles) -> mpsc::Sender<Post> {
     let (post, posts) = mpsc::channel::<Post>();
     let _network = std::thread::spawn(move || {
-        for (to, from, message) in posts {
+        for (to, from, mail) in posts {
             let handle = handles.lock().unwrap().get(&to).cloned();
             if let Some(handle) = handle {
-                handle.deliver(from, message);
+                handle.deliver(from, mail);
             }
         }
     });
@@ -79,11 +83,88 @@ fn network(handles: Handles) -> mpsc::Sender<Post> {
 
 type Applied = Arc<Mutex<Vec<(Index, Vec<u8>)>>>;
 
-struct Record(Applied);
+/// Notes each command it applies. Clones are the same machine, which
+/// keeps its state across a replica's restarts, as on a disk.
+#[derive(Clone, Default)]
+struct Record {
+    applied: Applied,
+    /// How far its state holds the log.
+    at: Arc<AtomicU64>,
+    /// How many images it took in place of its state.
+    restores: Arc<AtomicU64>,
+}
+
+/// How many commands a chunk of a [`Record`]'s image holds.
+const PER_CHUNK: usize = 4;
+
+impl Record {
+    fn new(applied: Applied) -> Self {
+        let at = applied
+            .lock()
+            .unwrap()
+            .last()
+            .map_or(0, |(index, _)| index.get());
+        Self {
+            applied,
+            at: Arc::new(AtomicU64::new(at)),
+            restores: Arc::default(),
+        }
+    }
+}
 
 impl Machine for Record {
+    type Image = Vec<Vec<u8>>;
+    type Stage = Vec<Vec<u8>>;
+
     fn apply(&mut self, index: Index, command: &[u8]) {
-        self.0.lock().unwrap().push((index, command.to_vec()));
+        self.applied.lock().unwrap().push((index, command.to_vec()));
+        self.at.store(index.get(), Ordering::SeqCst);
+    }
+
+    fn applied(&self) -> Index {
+        Index::new(self.at.load(Ordering::SeqCst))
+    }
+
+    fn image(&mut self, at: Index) -> io::Result<Vec<Vec<u8>>> {
+        self.at.store(at.get(), Ordering::SeqCst);
+        let applied = self
+            .applied
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
+        applied
+            .chunks(PER_CHUNK)
+            .map(|chunk| {
+                let mut bytes = Vec::new();
+                for (index, command) in chunk {
+                    bytes.extend_from_slice(&index.get().to_le_bytes());
+                    oleaph_codec::put_bytes(&mut bytes, command)?;
+                }
+                Ok(bytes)
+            })
+            .collect::<io::Result<_>>()
+    }
+
+    fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    fn restore(&mut self, stage: Vec<Vec<u8>>, at: Index) -> io::Result<()> {
+        let mut applied = Vec::new();
+        for chunk in &stage {
+            let mut reader = oleaph_codec::Reader::new(chunk);
+            while reader.remaining() > 0 {
+                let index = Index::new(reader.read().map_err(io::Error::other)?);
+                let command = reader.bytes().map_err(io::Error::other)?.to_vec();
+                applied.push((index, command));
+            }
+        }
+        *self
+            .applied
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))? = applied;
+        self.at.store(at.get(), Ordering::SeqCst);
+        let _before = self.restores.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -105,19 +186,26 @@ struct Cluster {
     handles: Handles,
     post: mpsc::Sender<Post>,
     nodes: BTreeMap<NodeId, Node>,
-    applied: BTreeMap<NodeId, Applied>,
+    machines: BTreeMap<NodeId, Record>,
+    compaction: Compaction,
     led: Mutex<Option<NodeId>>,
 }
 
 impl Cluster {
     fn new() -> Self {
+        Self::compacting(Compaction::never())
+    }
+
+    /// Three replicas that take snapshots as `compaction` says.
+    fn compacting(compaction: Compaction) -> Self {
         let handles = Handles::default();
         let mut cluster = Self {
             dir: tempfile::tempdir().unwrap(),
             post: network(Arc::clone(&handles)),
             handles,
             nodes: BTreeMap::new(),
-            applied: BTreeMap::new(),
+            machines: BTreeMap::new(),
+            compaction,
             led: Mutex::new(None),
         };
         for id in 1..=3 {
@@ -135,23 +223,16 @@ impl Cluster {
             me.get(),
         );
         let dir = self.dir.path();
-        let (journal, recovered) =
-            Journal::open(dir.join(me.get().to_string()), Options::default()).unwrap();
-        let applied = Applied::default();
+        let opened = Journal::open(dir.join(me.get().to_string()), Options::default()).unwrap();
         let wire = Wire {
             me,
             post: self.post.clone(),
         };
-        let started = Node::start(
-            config,
-            journal,
-            recovered,
-            wire,
-            Record(Arc::clone(&applied)),
-        );
+        // A replica that comes back finds its machine as it left it.
+        let machine = self.machines.entry(me).or_default().clone();
+        let started = Node::start(config, opened, wire, machine, self.compaction).unwrap();
         let _old = self.handles.lock().unwrap().insert(me, started.handle());
         let _former_node = self.nodes.insert(me, started);
-        let _former_record = self.applied.insert(me, applied);
     }
 
     fn stop(&mut self, me: NodeId) {
@@ -194,7 +275,7 @@ impl Cluster {
     fn applies(&self, id: NodeId, command: &[u8]) -> bool {
         let deadline = patience_ends();
         while Instant::now() < deadline {
-            let applied = self.applied[&id].lock().unwrap().clone();
+            let applied = self.machines[&id].applied.lock().unwrap().clone();
             if applied.iter().any(|(_, done)| done == command) {
                 return true;
             }
@@ -207,7 +288,7 @@ impl Cluster {
     fn applied(&self, id: NodeId, count: usize) -> Vec<Vec<u8>> {
         let deadline = patience_ends();
         loop {
-            let applied = self.applied[&id].lock().unwrap().clone();
+            let applied = self.machines[&id].applied.lock().unwrap().clone();
             if applied.len() >= count || Instant::now() > deadline {
                 return applied.into_iter().map(|(_, command)| command).collect();
             }
@@ -260,6 +341,8 @@ fn proposals_that_arrive_together_commit_together() {
         if whole || Instant::now() >= deadline {
             break outcomes;
         }
+        // Find the new leader.
+        let _again = cluster.commit(b"again");
     };
     assert!(
         committed
@@ -330,12 +413,12 @@ fn lone_in<M: Machine>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Nod
         heartbeat,
         1,
     );
-    let (journal, recovered) = Journal::open(dir, Options::default()).unwrap();
+    let opened = Journal::open(dir, Options::default()).unwrap();
     let wire = Wire {
         me: node(1),
         post: mpsc::channel().0,
     };
-    Node::start(config, journal, recovered, wire, machine)
+    Node::start(config, opened, wire, machine, Compaction::never()).unwrap()
 }
 
 /// Proposes `command` to a lone replica until it commits, which takes
@@ -357,7 +440,7 @@ fn proposals_go_to_the_core_without_waiting_for_the_clock() {
     // Commits that waited for it would take twenty seconds; a slow shared
     // disk (CI runs tests side by side) may still take tens of
     // milliseconds a sync, hence the margin.
-    let (lone, _dir) = lone(2000, Record(Applied::default()));
+    let (lone, _dir) = lone(2000, Record::default());
     let handle = lone.handle();
     first_commit(&handle, b"first");
     let started = Instant::now();
@@ -378,14 +461,14 @@ fn proposals_go_to_the_core_without_waiting_for_the_clock() {
 fn a_stopped_replica_takes_no_more_work() {
     let stopped: fn(Node) = |node| node.stop().unwrap();
     for stop in [stopped, drop] {
-        let (lone, _dir) = lone(10, Record(Applied::default()));
+        let (lone, _dir) = lone(10, Record::default());
         let handle = lone.handle();
         first_commit(&handle, b"first");
         stop(lone);
         assert_eq!(handle.propose(b"late".to_vec()).wait(), None, "refused");
     }
     // Not even a replica that would refuse it as no leader answers.
-    let (lone, _dir) = lone(2000, Record(Applied::default()));
+    let (lone, _dir) = lone(2000, Record::default());
     let handle = lone.handle();
     lone.stop().unwrap();
     assert_eq!(handle.propose(b"late".to_vec()).wait(), None, "refused");
@@ -393,7 +476,7 @@ fn a_stopped_replica_takes_no_more_work() {
 
 #[test]
 fn handles_name_themselves() {
-    let (lone, _dir) = lone(10, Record(Applied::default()));
+    let (lone, _dir) = lone(10, Record::default());
     assert_eq!(
         format!("{:?}", lone.handle()),
         "Handle",
@@ -405,11 +488,30 @@ fn handles_name_themselves() {
 struct Fragile(Arc<AtomicBool>);
 
 impl Machine for Fragile {
+    type Image = Vec<Vec<u8>>;
+    type Stage = Vec<Vec<u8>>;
+
     fn apply(&mut self, _index: Index, command: &[u8]) {
         if command == b"boom" {
             self.0.store(true, Ordering::SeqCst);
             panic!("the machine breaks");
         }
+    }
+
+    fn applied(&self) -> Index {
+        Index::ZERO
+    }
+
+    fn image(&mut self, _at: Index) -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    fn restore(&mut self, _stage: Vec<Vec<u8>>, _at: Index) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -448,7 +550,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
             5,
             id.get(),
         );
-        let (journal, recovered) =
+        let opened =
             Journal::open(dir.path().join(id.get().to_string()), Options::default()).unwrap();
         let wire = Wire {
             me: id,
@@ -457,11 +559,12 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
         let broke = Arc::<AtomicBool>::default();
         let started = Node::start(
             config,
-            journal,
-            recovered,
+            opened,
             wire,
             Fragile(Arc::clone(&broke)),
-        );
+            Compaction::never(),
+        )
+        .unwrap();
         let _no_flag = flags.insert(id, broke);
         let _none = handles.lock().unwrap().insert(id, started.handle());
         let _no_node = nodes.insert(id, started);
@@ -497,7 +600,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
 
 #[test]
 fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
-    let (first, dir) = lone(10, Record(Applied::default()));
+    let (first, dir) = lone(10, Record::default());
     first_commit(&first.handle(), b"a");
     assert!(
         matches!(
@@ -508,7 +611,7 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     );
     first.stop().unwrap();
     let applied = Applied::default();
-    let again = lone_in(dir.path(), 10, Record(Arc::clone(&applied)));
+    let again = lone_in(dir.path(), 10, Record::new(Arc::clone(&applied)));
     first_commit(&again.handle(), b"c");
     let commands: Vec<Vec<u8>> = applied
         .lock()
@@ -523,26 +626,34 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     );
 }
 
-/// A lone driver with no disk, for what it tells waiting proposals.
-fn bare_driver() -> Driver<Wire, Record> {
+/// A driver of `core` with no disk and a link to nowhere.
+fn bare(core: Core) -> Driver<Wire, Record> {
     Driver {
-        core: Core::new(Config::new(
-            node(1),
-            std::iter::once(node(1)).collect(),
-            Patience::new(1, 2),
-            1,
-            1,
-        )),
+        core,
         link: Wire {
             me: node(1),
             post: mpsc::channel().0,
         },
-        machine: Record(Applied::default()),
+        machine: Record::default(),
         disk: Disk { jobs: None },
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         started: Instant::now(),
+        held: None,
+        assembly: Assembly::default(),
+        compaction: Compaction::never(),
     }
+}
+
+/// A lone driver with no disk, for what it tells waiting proposals.
+fn bare_driver() -> Driver<Wire, Record> {
+    bare(Core::new(Config::new(
+        node(1),
+        std::iter::once(node(1)).collect(),
+        Patience::new(1, 2),
+        1,
+        1,
+    )))
 }
 
 #[test]
@@ -676,18 +787,7 @@ fn proposals_of_a_replica_left_out_end_unknown() {
         5,
         1,
     );
-    let mut driver = Driver {
-        core: Core::new(config),
-        link: Wire {
-            me: node(1),
-            post: mpsc::channel().0,
-        },
-        machine: Record(Applied::default()),
-        disk: Disk { jobs: None },
-        applied: Index::ZERO,
-        waiting: BTreeMap::new(),
-        started: Instant::now(),
-    };
+    let mut driver = bare(Core::new(config));
     let (answer, ticket) = mpsc::channel();
     let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
@@ -711,18 +811,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         1,
     );
     let shared = Arc::new(super::Shared {
-        driver: Mutex::new(Driver {
-            core: Core::new(config),
-            link: Wire {
-                me: node(1),
-                post: mpsc::channel().0,
-            },
-            machine: Record(Applied::default()),
-            disk: Disk { jobs: None },
-            applied: Index::ZERO,
-            waiting: BTreeMap::new(),
-            started: Instant::now(),
-        }),
+        driver: Mutex::new(bare(Core::new(config))),
         proposals: Mutex::new(Vec::new()),
         synced: Mutex::new(None),
         stopped: AtomicBool::new(false),
@@ -757,7 +846,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
 
 #[test]
 fn a_replica_drops_a_snapshot_it_has_no_state_for() {
-    let (lone, _dir) = lone(10, Record(Applied::default()));
+    let (lone, _dir) = lone(10, Record::default());
     let handle = lone.handle();
     first_commit(&handle, b"a");
     // A snapshot past its log would take its place, without the state
@@ -771,7 +860,8 @@ fn a_replica_drops_a_snapshot_it_has_no_state_for() {
         Message::Snapshot {
             term: Term::new(9),
             base,
-        },
+        }
+        .into(),
     );
     assert!(
         matches!(
@@ -792,6 +882,7 @@ fn a_restart_is_durable_before_the_write_returns() {
             hard: crate::core::Hard::default(),
             base: crate::log::Base::default(),
             entries: Vec::new(),
+            until: Until::Durable,
         };
         let written = disk.write(None, Some(restart), Vec::new());
         let _told = done.send(written.is_ok());
@@ -809,4 +900,297 @@ fn a_restart_is_durable_before_the_write_returns() {
         "and returns once it is durable"
     );
     writer.join().unwrap();
+}
+
+/// The commands `id` applied, once it applied `count`.
+fn caught_up(cluster: &Cluster, id: NodeId, count: usize) -> Vec<Vec<u8>> {
+    let applied = cluster.applied(id, count);
+    assert_eq!(applied.len(), count, "{id} applied every command once");
+    applied
+}
+
+#[test]
+fn a_replica_behind_the_leaders_snapshot_catches_up_from_its_image() {
+    let mut cluster = Cluster::compacting(Compaction::every(4));
+    let mut commands = vec![b"first".to_vec()];
+    let _first = cluster.commit(&commands[0]);
+    let back = after(cluster.leader());
+    assert!(cluster.applies(back, b"first"));
+    cluster.stop(back);
+    for n in 0..30_u8 {
+        let command = vec![b'c', n];
+        let _at = cluster.commit(&command);
+        commands.push(command);
+    }
+    cluster.start(back);
+    let _last = cluster.commit(b"last");
+    commands.push(b"last".to_vec());
+    assert_eq!(
+        caught_up(&cluster, back, commands.len()),
+        commands,
+        "its machine took the leader's image, then what followed it"
+    );
+    assert!(
+        cluster.machines[&back].restores.load(Ordering::SeqCst) > 0,
+        "it was sent the image"
+    );
+}
+
+#[test]
+fn a_replica_restarts_from_its_machine_and_the_entries_after_its_snapshot() {
+    let mut cluster = Cluster::compacting(Compaction::every(3));
+    let commands: Vec<Vec<u8>> = (0..10_u8).map(|n| vec![b'c', n]).collect();
+    for command in &commands {
+        let _at = cluster.commit(command);
+    }
+    let again = after(cluster.leader());
+    assert_eq!(caught_up(&cluster, again, commands.len()), commands);
+    cluster.stop(again);
+    cluster.start(again);
+    let _more = cluster.commit(b"more");
+    let mut all = commands;
+    all.push(b"more".to_vec());
+    assert_eq!(
+        caught_up(&cluster, again, all.len()),
+        all,
+        "it applies none of its snapshot's commands again"
+    );
+}
+
+#[test]
+fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
+    let mut cluster = Cluster::compacting(Compaction::every(2));
+    for n in 0..6_u8 {
+        let _at = cluster.commit(&[n]);
+    }
+    let lost = after(cluster.leader());
+    let _six = caught_up(&cluster, lost, 6);
+    cluster.stop(lost);
+    let config = Config::new(
+        lost,
+        (1..=3).map(node).collect(),
+        Patience::new(30, 60),
+        5,
+        lost.get(),
+    );
+    let opened = Journal::open(
+        cluster.dir.path().join(lost.get().to_string()),
+        Options::default(),
+    )
+    .unwrap();
+    let wire = Wire {
+        me: lost,
+        post: mpsc::channel().0,
+    };
+    assert!(
+        matches!(
+            Node::start(config, opened, wire, Record::default(), Compaction::never()),
+            Err(super::Stopped::Behind { machine, snapshot })
+                if machine == Index::ZERO && snapshot > Index::ZERO
+        ),
+        "its journal dropped the entries its machine lacks"
+    );
+}
+
+#[test]
+fn mail_goes_over_the_wire_and_back() {
+    let base = crate::log::Base::default();
+    for mail in [
+        Mail::from(Message::Snapshot {
+            term: Term::new(2),
+            base: base.clone(),
+        }),
+        Mail::Image(crate::image::Transfer::Want {
+            term: Term::new(2),
+            at: base.last(),
+            lacks: vec![3],
+        }),
+    ] {
+        let mut out = Vec::new();
+        mail.encode(&mut out).unwrap();
+        assert_eq!(Mail::decode(&out), Ok(mail));
+    }
+    assert!(Mail::decode(&[]).is_err(), "nothing");
+}
+
+#[test]
+fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
+    // The disk's thread takes one itself, once a sync lets it commit.
+    let (jobs, queue) = mpsc::channel();
+    let disk = Disk { jobs: Some(jobs) };
+    let restart = Restart {
+        hard: crate::core::Hard::default(),
+        base: crate::log::Base::default(),
+        entries: Vec::new(),
+        until: Until::Queued,
+    };
+    assert!(disk.write(None, Some(restart), Vec::new()).is_ok());
+    let job = queue.try_recv().unwrap();
+    assert!(job.restart.is_some(), "the restart is queued");
+    assert!(job.durable.is_none(), "and nobody waits for it");
+}
+
+/// A disk whose every job is durable at once.
+fn instant_disk() -> Disk {
+    let (jobs, queue) = mpsc::channel::<super::Job>();
+    let _disk = std::thread::spawn(move || {
+        for job in queue {
+            if let Some(durable) = &job.durable {
+                let _told = durable.send(());
+            }
+        }
+    });
+    Disk { jobs: Some(jobs) }
+}
+
+/// A driver of a replica of the voters n1 and n2, in `term`, whose link
+/// posts to the receiver.
+fn wired(term: u64) -> (Driver<Wire, Record>, mpsc::Receiver<Post>) {
+    let config = Config::new(
+        node(1),
+        [node(1), node(2)].into_iter().collect(),
+        Patience::new(1_000, 2_000),
+        500,
+        1,
+    );
+    let hard = crate::core::Hard::new(Term::new(term), None);
+    let mut driver = bare(Core::recover(
+        config,
+        hard,
+        crate::log::Base::default(),
+        Vec::new(),
+    ));
+    let (post, posts) = mpsc::channel();
+    driver.link = Wire { me: node(1), post };
+    driver.disk = instant_disk();
+    (driver, posts)
+}
+
+/// What the driver sent, as image transfers.
+fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
+    posts
+        .try_iter()
+        .filter_map(|(_, _, mail)| match mail {
+            Mail::Image(transfer) => Some(transfer),
+            Mail::Core(_) => None,
+        })
+        .collect()
+}
+
+/// The leader's image of two chunks, at index 5 of term 4.
+fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
+    let base = crate::log::Base::new(
+        crate::position::Position::new(Index::new(5), Term::new(4)),
+        None,
+    );
+    let mut leader = Record::default();
+    for n in 1..=5 {
+        leader.apply(Index::new(n), &[u8::try_from(n).unwrap()]);
+    }
+    crate::image::Held::name(base, leader.image(Index::new(5)).unwrap()).unwrap()
+}
+
+#[test]
+fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
+    use crate::image::Transfer;
+    let (mut driver, posts) = wired(3);
+    let (answer, ticket) = mpsc::channel();
+    let _waits = driver.waiting.insert(Index::new(1), (Term::new(3), answer));
+    let leader = leaders_image();
+    let Transfer::Offer { base, manifest, .. } = leader.offer(Term::new(4)) else {
+        panic!("an offer")
+    };
+    let offer = |term| Transfer::Offer {
+        term: Term::new(term),
+        base: base.clone(),
+        manifest: manifest.clone(),
+    };
+    driver.transfer(node(2), offer(2)).unwrap();
+    assert!(transfers(&posts).is_empty(), "an older term's offer");
+    driver.transfer(node(2), offer(4)).unwrap();
+    let asked = transfers(&posts);
+    assert!(
+        matches!(asked.as_slice(), [Transfer::Want { lacks, .. }] if *lacks == vec![0, 1]),
+        "a later term's offer: {asked:?}"
+    );
+    let chunks = leader.chunks(Term::new(4), &[0, 1]).unwrap();
+    for chunk in chunks.clone() {
+        let Transfer::Chunk {
+            at, index, bytes, ..
+        } = chunk
+        else {
+            panic!("a chunk")
+        };
+        let stale = Transfer::Chunk {
+            term: Term::new(2),
+            at,
+            index,
+            bytes,
+        };
+        driver.transfer(node(2), stale).unwrap();
+    }
+    assert_eq!(
+        driver.machine.restores.load(Ordering::SeqCst),
+        0,
+        "an older term's chunks"
+    );
+    for chunk in chunks {
+        driver.transfer(node(2), chunk).unwrap();
+    }
+    assert_eq!(driver.machine.restores.load(Ordering::SeqCst), 1);
+    assert_eq!(driver.applied, Index::new(5));
+    assert_eq!(driver.machine.applied.lock().unwrap().len(), 5);
+    assert_eq!(
+        ticket.try_recv(),
+        Ok(Outcome::Unknown),
+        "a proposal it made learns nothing more"
+    );
+}
+
+#[test]
+fn a_replica_sends_chunks_only_of_its_image_in_its_term() {
+    use crate::image::Transfer;
+    let (mut driver, posts) = wired(4);
+    driver.held = Some(leaders_image());
+    let at = crate::position::Position::new(Index::new(5), Term::new(4));
+    let elsewhere = crate::position::Position::new(Index::new(6), Term::new(4));
+    let want = |term, image| Transfer::Want {
+        term: Term::new(term),
+        at: image,
+        lacks: vec![1],
+    };
+    driver.transfer(node(2), want(3, at)).unwrap();
+    driver.transfer(node(2), want(4, elsewhere)).unwrap();
+    assert!(transfers(&posts).is_empty(), "another term, another image");
+    driver.transfer(node(2), want(4, at)).unwrap();
+    assert!(matches!(
+        transfers(&posts).as_slice(),
+        [Transfer::Chunk { index: 1, .. }]
+    ));
+}
+
+#[test]
+fn a_replica_offers_the_image_its_machine_holds_at_its_snapshot() {
+    let (mut driver, posts) = wired(4);
+    driver
+        .offer(node(2), Term::new(4), &crate::log::Base::default())
+        .unwrap();
+    assert!(
+        matches!(
+            transfers(&posts).as_slice(),
+            [crate::image::Transfer::Offer { .. }]
+        ),
+        "it takes the image there"
+    );
+    assert!(driver.held.is_some(), "and keeps it");
+}
+
+#[test]
+fn proposals_of_a_member_stay_waiting() {
+    let (mut driver, _posts) = wired(1);
+    let (answer, ticket) = mpsc::channel();
+    let _waits = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
+    driver.orphan();
+    assert!(ticket.try_recv().is_err(), "a member learns of commits");
+    assert_eq!(driver.waiting.len(), 1);
 }
