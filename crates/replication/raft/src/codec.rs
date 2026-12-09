@@ -205,22 +205,38 @@ pub(crate) fn membership(reader: &mut Reader<'_>) -> Result<Membership, DecodeEr
     Membership::new(configs, nodes).map_err(|_| DecodeError::Invalid)
 }
 
-/// Encodes the metadata of a snapshot.
-pub(crate) fn put_meta(out: &mut Vec<u8>, meta: &SnapshotMeta) {
-    put_option(out, meta.last_log_id.as_ref());
-    put_option(out, meta.last_membership.log_id().as_ref());
-    put_membership(out, meta.last_membership.membership());
+/// What a snapshot says of the state it holds, written before the state:
+/// where in the log the state is, and what else a replica keeps with it.
+pub(crate) trait Meta: Sized {
+    /// Appends its encoding to `out`.
+    fn put(&self, out: &mut Vec<u8>);
+
+    /// Reads what [`Meta::put`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `reader` holds no such meta.
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
-/// Decodes what [`put_meta`] wrote.
-pub(crate) fn meta(reader: &mut Reader<'_>) -> Result<SnapshotMeta, DecodeError> {
-    let last_log_id = option(reader)?;
-    let membership_log_id = option(reader)?;
-    let membership = membership(reader)?;
-    Ok(SnapshotMeta {
-        last_log_id,
-        last_membership: StoredMembership::new(membership_log_id, membership),
-    })
+/// A snapshot's meta: the last entry, the membership's entry and the
+/// membership with every peer.
+impl Meta for SnapshotMeta {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_option(out, self.last_log_id.as_ref());
+        put_option(out, self.last_membership.log_id().as_ref());
+        put_membership(out, self.last_membership.membership());
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let last_log_id = option(reader)?;
+        let membership_log_id = option(reader)?;
+        let membership = membership(reader)?;
+        Ok(Self {
+            last_log_id,
+            last_membership: StoredMembership::new(membership_log_id, membership),
+        })
+    }
 }
 
 /// Encodes a shard's state in its chunks, as [`ShardState::chunks`] cuts

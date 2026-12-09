@@ -668,7 +668,8 @@ mod tests {
             assert!(written.iter().all(Option::is_some), "{written:?}");
             let checkpoint = replica.read_local(|state| {
                 let bytes = state.kv().checkpointed().unwrap();
-                crate::codec::meta(&mut oleaph_codec::Reader::new(bytes)).unwrap()
+                <SnapshotMeta as crate::codec::Meta>::read(&mut oleaph_codec::Reader::new(bytes))
+                    .unwrap()
             });
             assert_eq!(
                 checkpoint.last_log_id,
@@ -1184,7 +1185,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let shard = ShardId::new(2);
             let sown = seed();
-            let (meta, _) = sown.decode().unwrap();
+            let (meta, _) = sown.decode::<SnapshotMeta>().unwrap();
             let outgoing = Outgoing::of(&Snapshot {
                 meta: meta.clone(),
                 snapshot: sown.into(),
@@ -1226,7 +1227,7 @@ mod tests {
             );
             // An older snapshot of the same keys is put in new pages from
             // the replica's own, and not installed: the pages go.
-            let (_, halves) = seed().decode().unwrap();
+            let (_, halves) = seed().decode::<SnapshotMeta>().unwrap();
             let earlier = LogId::new(meta.last_log_id.unwrap().leader_id, 2);
             let older = SnapshotMeta {
                 last_log_id: Some(earlier),
@@ -1273,7 +1274,8 @@ mod tests {
             assert!(again.is_initialized(), "opened at the checkpoint");
             let checkpoint = again.read_local(|state| {
                 let bytes = state.kv().checkpointed().unwrap();
-                crate::codec::meta(&mut oleaph_codec::Reader::new(bytes)).unwrap()
+                <SnapshotMeta as crate::codec::Meta>::read(&mut oleaph_codec::Reader::new(bytes))
+                    .unwrap()
             });
             assert_eq!(checkpoint, meta, "the snapshot's checkpoint");
             assert_eq!(again.shard().span().start(), b"m");

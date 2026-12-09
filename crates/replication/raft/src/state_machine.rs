@@ -24,7 +24,7 @@ use openraft::storage::{EntryResponder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend, RaftSnapshotBuilder};
 use parking_lot::Mutex;
 
-use crate::codec::{meta as codec_meta, put_meta};
+use crate::codec::Meta;
 use crate::config::{Config, Entry};
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Home;
@@ -110,14 +110,14 @@ impl StateMachine {
             .load()?
             .map(|bytes| {
                 bytes
-                    .decode()
+                    .decode::<SnapshotMeta>()
                     .map(|(meta, state)| (meta, state, bytes))
                     .map_err(|damage| snapshots.damaged(damage))
             })
             .transpose()?;
         let start = match &current {
             Some((meta, state, _)) => (meta.clone(), state.clone()),
-            None => first(shard),
+            None => (SnapshotMeta::default(), empty(shard)),
         };
         let (opened, state, checkpoint) = open_pages(&home, start)?;
         let machine = Machine {
@@ -234,7 +234,7 @@ impl StateMachine {
             |machine: &Machine| {
                 let meta = machine.meta();
                 let mut checkpoint = Vec::new();
-                put_meta(&mut checkpoint, &meta);
+                meta.put(&mut checkpoint);
                 (meta, checkpoint)
             },
         )
@@ -288,7 +288,8 @@ impl StateMachine {
         stored.current = None;
         drop(mem::take(&mut machine.state));
         home.take_incoming()?;
-        let (opened, state, checkpoint) = open_pages(&home, first(shard))?;
+        let (opened, state, checkpoint) =
+            open_pages(&home, (SnapshotMeta::default(), empty(shard)))?;
         let Some(checkpoint) = checkpoint.filter(|_| &opened == meta) else {
             return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
         };
@@ -300,15 +301,12 @@ impl StateMachine {
     }
 }
 
-/// The state a replica of `shard` starts from when it holds none: the
-/// whole shard, empty, before any entry.
-fn first(shard: ShardId) -> (SnapshotMeta, ShardState) {
-    (
-        SnapshotMeta::default(),
-        ShardState::new(
-            Shard::whole(NamespaceId::DEFAULT, shard),
-            KvState::default(),
-        ),
+/// The whole of `shard`, empty: the state a replica starts from when it
+/// holds none, before any entry.
+pub(crate) fn empty(shard: ShardId) -> ShardState {
+    ShardState::new(
+        Shard::whole(NamespaceId::DEFAULT, shard),
+        KvState::default(),
     )
 }
 
@@ -394,8 +392,10 @@ impl Machine {
         drop(mem::take(&mut self.state));
         let keys = keys_at(&self.home)?;
         let (_, installed, _) =
-            ShardStateOn::open(keys, (meta.clone(), state), codec_meta, |_, _| false)
-                .map_err(Error::from)?;
+            ShardStateOn::open(keys, (meta.clone(), state), SnapshotMeta::read, |_, _| {
+                false
+            })
+            .map_err(Error::from)?;
         self.state = installed;
         self.applied = meta.last_log_id;
         self.membership = meta.last_membership.clone();
@@ -415,9 +415,12 @@ fn open_pages(
     home: &Home,
     start: (SnapshotMeta, ShardState),
 ) -> Result<Opened<SnapshotMeta, AnyMedium>> {
-    ShardStateOn::open(keys_at(home)?, start, codec_meta, |checkpoint, start| {
-        checkpoint.last_log_id >= start.last_log_id
-    })
+    ShardStateOn::open(
+        keys_at(home)?,
+        start,
+        SnapshotMeta::read,
+        |checkpoint, start| checkpoint.last_log_id >= start.last_log_id,
+    )
     .map_err(Error::from)
 }
 
@@ -427,7 +430,7 @@ fn open_pages(
 /// # Errors
 ///
 /// When the pages cannot be read.
-fn keys_at(home: &Home) -> Result<AnyMedium> {
+pub(crate) fn keys_at(home: &Home) -> Result<AnyMedium> {
     let dir = home.pages();
     if !dir.is_dir() {
         return Ok(AnyMedium::default());
@@ -440,7 +443,7 @@ fn keys_at(home: &Home) -> Result<AnyMedium> {
 /// # Errors
 ///
 /// When the pages cannot be read.
-fn paged_at(dir: &Path) -> Result<AnyMedium> {
+pub(crate) fn paged_at(dir: &Path) -> Result<AnyMedium> {
     let tree = Tree::open(Pages::open(dir).map_err(Error::from)?).map_err(Error::from)?;
     Ok(AnyMedium::from(Paged::new(tree)))
 }
@@ -451,13 +454,13 @@ fn paged_at(dir: &Path) -> Result<AnyMedium> {
 /// # Errors
 ///
 /// When the pages cannot be written.
-fn sow_pages(right: ShardStateOn<AnyMedium>, meta: &SnapshotMeta) -> Result<()> {
+pub(crate) fn sow_pages<T: Meta>(right: ShardStateOn<AnyMedium>, meta: &T) -> Result<()> {
     let right = Mutex::new(Sowing(right));
     let ((), taken) = ShardStateOn::cut(
         || right.lock(),
         |_| {
             let mut checkpoint = Vec::new();
-            put_meta(&mut checkpoint, meta);
+            meta.put(&mut checkpoint);
             ((), checkpoint)
         },
     )

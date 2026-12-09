@@ -467,7 +467,7 @@ mod tests {
         let mut encoded = Vec::new();
         chunk.put(&mut encoded).unwrap();
         let mut reader = oleaph_codec::Reader::new(&encoded);
-        let _meta = crate::codec::meta(&mut reader).unwrap();
+        let _meta = <SnapshotMeta as crate::codec::Meta>::read(&mut reader).unwrap();
         reader.read().unwrap()
     }
 

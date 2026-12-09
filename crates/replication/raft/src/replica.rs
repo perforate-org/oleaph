@@ -1,6 +1,7 @@
 //! A replica: one Raft node with its log store and state machine.
 
 mod amnesia;
+mod cft;
 pub(crate) mod log_store;
 
 use std::collections::{BTreeMap, BTreeSet};

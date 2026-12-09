@@ -1184,6 +1184,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "futures-util",
+ "oleaph-cft",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
