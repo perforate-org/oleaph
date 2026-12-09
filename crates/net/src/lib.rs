@@ -67,7 +67,7 @@ mod wall;
 #[cfg(feature = "bft")]
 pub use bft::{BftReplica, Birth, Births, Replicas, Taken, Wire, Wiring};
 pub use connection::{Quic, QuicLink};
-pub use endpoint::{Endpoint, NetError, Server};
+pub use endpoint::{Endpoint, Near, NetError, Server};
 pub use wall::Wall;
 
 oleaph_raft::declare_config!(

@@ -6,10 +6,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{Reply, Request};
+use oleaph_client::{Reach, Reply, Request};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
-use oleaph_raft::{Message, NodeId, Refusal, Response};
+use oleaph_raft::{Message, NodeId, Peer, Refusal, Response};
 use oleaph_shard::ShardId;
 use quinn::crypto::rustls::QuicServerConfig;
 
@@ -153,10 +153,11 @@ impl Endpoint {
             #[cfg(feature = "bft")]
             committees: self.committees,
         };
-        let task = tokio::spawn(accept(self.socket.clone(), roster, serving));
+        let task = tokio::spawn(accept(self.socket.clone(), roster, serving.clone()));
         Ok(Server {
             socket: self.socket,
             task,
+            serving,
         })
     }
 }
@@ -167,6 +168,39 @@ impl Endpoint {
 pub struct Server {
     socket: quinn::Endpoint,
     task: tokio::task::JoinHandle<()>,
+    serving: Serving,
+}
+
+impl Server {
+    /// A way to reach the nodes that answers what is asked of `me`, the
+    /// node this server serves, on its own replicas, without a round
+    /// through the network: for a client running inside the node.
+    #[must_use]
+    pub fn near(&self, me: NodeId) -> Near {
+        Near {
+            me,
+            serving: self.serving.clone(),
+        }
+    }
+}
+
+/// Reaches the node it runs in directly, and the others over QUIC. See
+/// [`Server::near`].
+#[derive(Debug, Clone)]
+pub struct Near {
+    me: NodeId,
+    serving: Serving,
+}
+
+impl Reach for Near {
+    async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
+        if node == self.me {
+            // Boxed: answering may reach other nodes in turn.
+            Ok(Box::pin(answered(request.clone(), &self.serving)).await)
+        } else {
+            self.serving.quic.reach(node, peer, request).await
+        }
+    }
 }
 
 impl Drop for Server {
@@ -288,8 +322,17 @@ async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
 /// encodes the reply. A reply too long to encode is none.
 async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
     let reply = match Request::decode(bytes) {
-        Ok(Request::Map) => map(serving).await,
-        Ok(Request::Shard(shard, call)) => match serving.inbox.replica(shard) {
+        Ok(request) => answered(request, serving).await,
+        Err(error) => Reply::Failed(format!("the request does not decode: {error}")),
+    };
+    reply.encode().unwrap_or_default()
+}
+
+/// Answers the client `request` from this node's replicas.
+async fn answered(request: Request, serving: &Serving) -> Reply {
+    match request {
+        Request::Map => map(serving).await,
+        Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => oleaph_client::answer(&replica, call).await,
             #[cfg(feature = "bft")]
             None => serving
@@ -300,10 +343,8 @@ async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
             #[cfg(not(feature = "bft"))]
             None => Reply::NoReplica,
         },
-        Ok(_) => Reply::Failed("a request this node does not know".to_owned()),
-        Err(error) => Reply::Failed(format!("the request does not decode: {error}")),
-    };
-    reply.encode().unwrap_or_default()
+        _ => Reply::Failed("a request this node does not know".to_owned()),
+    }
 }
 
 /// The registry, from the meta shard's leader wherever it is, and the

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -39,6 +39,10 @@
 //! [charter](crate::charter) names.
 //!
 //! `--metrics` serves the node's metrics over HTTP, at `/metrics`.
+//!
+//! `--redis` serves the default namespace to Redis clients from inside
+//! the node, as `oleaph redis` does from outside: what the node leads it
+//! answers without a round through the network.
 //!
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
@@ -235,6 +239,7 @@ pub struct Settings {
     charters: Vec<PathBuf>,
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
+    redis: Option<SocketAddr>,
     start: Start,
 }
 
@@ -299,6 +304,13 @@ impl Settings {
     #[must_use]
     pub const fn metrics(&self) -> Option<SocketAddr> {
         self.metrics
+    }
+
+    /// Where it serves the default namespace to Redis clients, if
+    /// anywhere.
+    #[must_use]
+    pub const fn redis(&self) -> Option<SocketAddr> {
+        self.redis
     }
 
     /// How it comes into its cluster.
@@ -372,6 +384,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut charters = Vec::new();
     let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
     let mut metrics = None;
+    let mut redis = None;
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
@@ -390,6 +403,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 pages = read(option, &value(option)?, bytes)?;
             }
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
+            "--redis" => redis = Some(read("--redis", &value("--redis")?, addr)?),
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
             _ => return Err(UsageError::Option(arg)),
@@ -404,6 +418,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         charters,
         ceilings: Ceilings::new(memory, pages),
         metrics,
+        redis,
         start,
     })
 }
@@ -628,7 +643,7 @@ mod tests {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --found"
+            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --found"
         );
         let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
             panic!("parses");
@@ -659,6 +674,11 @@ mod tests {
             Some(9100),
             "metrics"
         );
+        assert_eq!(
+            settings.redis().map(|addr| addr.port()),
+            Some(6379),
+            "redis"
+        );
         let Ok(Invocation::Run(waiting)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
         else {
             panic!("parses");
@@ -683,6 +703,7 @@ mod tests {
             "the default ceilings"
         );
         assert_eq!(waiting.metrics(), None, "no metrics");
+        assert_eq!(waiting.redis(), None, "no Redis clients");
     }
 
     #[test]
