@@ -49,7 +49,7 @@
 //!
 //! let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
 //! let endpoint = Endpoint::bind("127.0.0.1:7001".parse()?, member.secret(), BTreeMap::new())?;
-//! let config = Arc::new(oleaph_raft::openraft::Config::default().validate()?);
+//! let config = Arc::new(oleaph_raft::settings().validate()?);
 //! let store = Store::open(member, "n1".as_ref(), config, endpoint.transport()).await?;
 //! let _server = endpoint.serve(store.inbox())?;
 //! # Ok(())

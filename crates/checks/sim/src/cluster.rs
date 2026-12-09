@@ -191,7 +191,7 @@ impl Cluster {
         let config = openraft::Config {
             snapshot_policy: SnapshotPolicy::LogsSinceLast(40),
             max_in_snapshot_log_to_keep: 10,
-            ..openraft::Config::default()
+            ..oleaph_raft::settings()
         }
         .validate()?;
         let members = (1..=size)
@@ -582,6 +582,21 @@ impl Cluster {
         read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
     ) -> Option<R> {
         let replica = self.leader_replica(ShardId::FIRST)?;
+        SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
+            .await
+            .ok()?
+            .ok()
+    }
+
+    /// Reads the first shard through node `id`'s replica with `read`,
+    /// linearizably: `None` when it does not lead, or cannot make sure it
+    /// still does in time.
+    pub async fn read_on<R: Send>(
+        &self,
+        id: NodeId,
+        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
+    ) -> Option<R> {
+        let (_, replica) = self.replicas(ShardId::FIRST).find(|(on, _)| *on == id)?;
         SimRuntime::timeout(CLIENT_TIMEOUT, replica.read(read))
             .await
             .ok()?
