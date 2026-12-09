@@ -1,10 +1,13 @@
 use oleaph_consensus::NodeId;
 use oleaph_wal::{Options, Start, Wal};
 
+use std::collections::BTreeSet;
+
 use super::{Journal, JournalError, Record, Recovered};
 use crate::core::{Hard, Write, WriteId};
-use crate::log::{Entry, Payload};
-use crate::position::{Index, Term};
+use crate::log::{Base, Entry, Payload};
+use crate::members::Members;
+use crate::position::{Index, Position, Term};
 
 fn command(term: u64, byte: u8) -> Entry {
     Entry::new(Term::new(term), Payload::Command(vec![byte; 3]))
@@ -118,4 +121,108 @@ fn a_power_loss_keeps_what_was_synced_and_nothing_after() {
         vec![command(1, 1)],
         "the synced entry, not the one after it"
     );
+}
+
+/// The base of a snapshot of the first `upto` entries, of term 1, whose
+/// last change named the voters 1 and 2 at index 1.
+fn base(upto: u64) -> Base {
+    let members = Members::new(
+        BTreeSet::from([NodeId::new(1), NodeId::new(2)]),
+        BTreeSet::new(),
+    );
+    Base::new(
+        Position::new(Index::new(upto), Term::new(1)),
+        Some((Index::new(1), members)),
+    )
+}
+
+#[test]
+fn a_restart_record_is_all_that_counts_with_the_writes_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let first = write(0, vec![command(1, 1), command(1, 2), command(1, 3)]);
+    journal
+        .write([
+            Record::Hard(Hard::new(Term::new(1), None)),
+            Record::Write(&first),
+        ])
+        .unwrap();
+    let hard = Hard::new(Term::new(2), Some(NodeId::new(1)));
+    let snapshot = base(2);
+    let after = write(3, vec![command(2, 4)]);
+    journal
+        .write([
+            Record::Restart {
+                hard,
+                base: &snapshot,
+                entries: &[command(1, 3)],
+            },
+            Record::Write(&after),
+        ])
+        .unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let recovered = reopen(dir.path());
+    assert_eq!(recovered.hard, hard, "the restart's term and vote");
+    assert_eq!(recovered.base, snapshot, "its snapshot's base");
+    assert_eq!(
+        recovered.entries,
+        vec![command(1, 3), command(2, 4)],
+        "the entries after the snapshot, and the write after the restart"
+    );
+}
+
+#[test]
+fn a_write_that_keeps_less_than_the_snapshot_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let snapshot = base(2);
+    let inside = write(1, vec![command(1, 9)]);
+    journal
+        .write([
+            Record::Restart {
+                hard: Hard::default(),
+                base: &snapshot,
+                entries: &[],
+            },
+            Record::Write(&inside),
+        ])
+        .unwrap();
+    journal.sync().unwrap();
+    drop(journal);
+    let refused = Journal::open(dir.path(), Options::default()).unwrap_err();
+    assert!(
+        matches!(refused, JournalError::Gap { keep, held, .. } if keep == Index::new(1) && held == Index::new(2)),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_synced_restart_lets_the_records_before_it_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = Options::default();
+    options.segment_size = 64;
+    let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
+    for byte in 0..8 {
+        let more = write(u64::from(byte), vec![command(1, byte)]);
+        journal.write([Record::Write(&more)]).unwrap();
+        journal.sync().unwrap();
+    }
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let before = files();
+    let snapshot = base(8);
+    journal
+        .write([Record::Restart {
+            hard: Hard::default(),
+            base: &snapshot,
+            entries: &[],
+        }])
+        .unwrap();
+    assert!(files() >= before, "nothing goes before the sync");
+    journal.sync().unwrap();
+    assert!(files() < before, "the segments before the restart went");
+    drop(journal);
+    let recovered = Journal::open(dir.path(), options).unwrap().1;
+    assert_eq!(recovered.base, snapshot, "the restart");
+    assert!(recovered.entries.is_empty(), "and nothing after it");
 }

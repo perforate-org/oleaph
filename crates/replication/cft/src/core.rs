@@ -14,8 +14,8 @@ use oleaph_consensus::NodeId;
 
 use self::disk::Disk;
 pub use self::disk::WriteId;
-pub use self::step::{Hard, Outgoing, Step, Write};
-use crate::log::{Entry, Log, Merged, Payload};
+pub use self::step::{Hard, Outgoing, Parts, Snapshot, Step, Write};
+use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
@@ -201,6 +201,21 @@ pub enum ChangeError {
     Unchanged,
 }
 
+/// Why a replica put no snapshot in place of its first entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CompactError {
+    /// A snapshot holds the entries up to there already.
+    #[error("a snapshot holds the log up to there already")]
+    Held,
+    /// The log is not known committed up to there.
+    #[error("the log is not known committed up to there")]
+    Uncommitted,
+    /// Its disk does not hold the log up to there yet.
+    #[error("the disk does not hold the log up to there yet")]
+    Undurable,
+}
+
 /// What a leader knows of one follower.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Progress {
@@ -208,6 +223,16 @@ struct Progress {
     next: Index,
     /// How much of the leader's log the follower's disk holds.
     matched: Index,
+}
+
+/// What a replica made of a message from a leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    /// It follows the sender in the sender's term.
+    Followed,
+    /// The sender's term is over, or it is the sender's rival: it takes
+    /// nothing from it.
+    Stale,
 }
 
 /// Why a follower may acknowledge.
@@ -266,6 +291,11 @@ impl Role {
 ///   entry, under which a quorum is a majority of the old voters and of
 ///   the new; once it commits, [`Core::settle`] appends the new voters
 ///   alone, and once that commits, steps down a leader it leaves out.
+/// - **Snapshots.** A replica puts a snapshot of its machine in place of
+///   the entries it has committed and applied ([`Core::compact`]). A
+///   follower that lacks entries its leader no longer holds gets the
+///   leader's snapshot instead, unless its disk holds the snapshot's last
+///   entry, when it learns only that it is committed.
 ///
 /// The core reads no clock and does no I/O: each [`Event`] returns a
 /// [`Step`] for the driver to carry out, which says what to write, what
@@ -291,17 +321,19 @@ impl Core {
     /// A replica that starts with an empty log.
     #[must_use]
     pub fn new(config: Config) -> Self {
-        Self::recover(config, Hard::default(), Vec::new())
+        Self::recover(config, Hard::default(), Base::default(), Vec::new())
     }
 
     /// A replica that starts from what its disk held: its term and vote,
-    /// and its log.
+    /// its snapshot's base and the entries after it. The snapshot is
+    /// committed.
     #[must_use]
-    pub fn recover(config: Config, hard: Hard, entries: Vec<Entry>) -> Self {
-        let log = Log::new(entries);
+    pub fn recover(config: Config, hard: Hard, base: Base, entries: Vec<Entry>) -> Self {
+        let log = Log::new(base, entries);
         let disk = Disk::new(log.last_index());
         let draws = config.seed;
         let members = config.start();
+        let commit = log.start();
         let mut core = Self {
             config,
             hard,
@@ -310,12 +342,12 @@ impl Core {
             changed: Index::ZERO,
             disk,
             role: Role::follower(None),
-            commit: Index::ZERO,
+            commit,
             now: Time::default(),
             deadline: Time::default(),
             draws,
         };
-        core.recount(Index::ZERO);
+        core.rebase();
         core.wait();
         core
     }
@@ -384,10 +416,45 @@ impl Core {
         &self.members
     }
 
-    /// The entry at `index`.
+    /// The entry at `index`, unless its snapshot holds it.
     #[must_use]
     pub fn entry(&self, index: Index) -> Option<&Entry> {
         self.log.get(index)
+    }
+
+    /// Where its snapshot ends.
+    #[must_use]
+    pub fn base(&self) -> Base {
+        self.log.snapshot()
+    }
+
+    /// Its term and vote.
+    #[must_use]
+    pub const fn hard(&self) -> Hard {
+        self.hard
+    }
+
+    /// Puts a snapshot of its machine, which has applied the log up to
+    /// `upto`, in place of those entries. The step's
+    /// [`Snapshot::Taken`] tells the driver to keep the image it took
+    /// there and let the log on disk drop them.
+    ///
+    /// # Errors
+    ///
+    /// [`CompactError`] if a snapshot holds the log up to `upto` already,
+    /// or the log is not known committed up to there, or its disk does
+    /// not hold it.
+    pub fn compact(&mut self, upto: Index) -> Result<Step, CompactError> {
+        if upto > self.commit {
+            return Err(CompactError::Uncommitted);
+        }
+        if upto > self.disk.durable() {
+            return Err(CompactError::Undurable);
+        }
+        let (base, tail) = self.log.compact(upto).ok_or(CompactError::Held)?;
+        let mut step = Step::default();
+        step.put(Snapshot::Taken { base, tail });
+        Ok(step)
     }
 
     /// Takes one event.
@@ -397,8 +464,10 @@ impl Core {
         match event {
             Event::Tick(now) => self.tick(now, &mut step),
             Event::Received { from, message } => {
-                if from != self.config.me {
-                    self.receive(from, message, &mut step);
+                if from != self.config.me
+                    && let Some(snapshot) = self.receive(from, message, &mut step)
+                {
+                    step.put(snapshot);
                 }
             }
             Event::Synced(id) => self.synced(id, &mut step),
@@ -520,6 +589,18 @@ impl Core {
                     .map_or_else(|| self.config.start().votes(me), |(_, m)| m.votes(me)))
     }
 
+    /// Takes the members of the log's last change, once the log is a
+    /// snapshot and the entries after it.
+    fn rebase(&mut self) {
+        let start = self.log.start();
+        (self.changed, self.members) = self.log.last_change(start).map_or_else(
+            || (Index::ZERO, self.config.start()),
+            |(at, m)| (at, m.clone()),
+        );
+        self.recount(start);
+        self.track();
+    }
+
     /// Takes the members of the log's last change, once the log kept its
     /// first `keep` entries and took new ones after them.
     fn recount(&mut self, keep: Index) {
@@ -530,7 +611,7 @@ impl Core {
             );
         }
         let before = self.changed;
-        let mut at = keep;
+        let mut at = keep.max(self.log.start());
         for entry in self.log.after(keep) {
             at = at.next().unwrap_or(at);
             if let Payload::Change(members) = entry.payload() {
@@ -679,14 +760,18 @@ impl Core {
     // Replication
     // ------------------------------------------------------------------
 
-    fn receive(&mut self, from: NodeId, message: Message, step: &mut Step) {
+    /// Takes a message, and returns the snapshot it put in place of its
+    /// log, if it did.
+    fn receive(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
         self.observe(message.term());
         match message {
             Message::RequestVote { term, last } => self.request_vote(from, term, last, step),
             Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
             Message::Append(append) => self.take(from, &append, step),
             Message::Ack { term, answer } => self.acked(from, term, answer, step),
+            Message::Snapshot { term, base } => return self.install(from, term, base, step),
         }
+        None
     }
 
     /// Appends `payloads` in its own term, in memory, and asks the driver
@@ -738,6 +823,13 @@ impl Core {
             return;
         };
         let after = progress.next.prev();
+        let start = self.log.start();
+        if after < start {
+            progress.next = start.next().unwrap_or(start);
+            let base = self.log.snapshot();
+            step.send(peer, Message::Snapshot { term, base });
+            return;
+        }
         let Some(prev) = self.log.position(after) else {
             return;
         };
@@ -749,11 +841,9 @@ impl Core {
         );
     }
 
-    /// As a follower, takes entries from the leader of its term.
-    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) {
-        let term = append.term();
-        let prev = append.prev();
-        let entries = append.entries();
+    /// Hears from `from`, which leads `term`, or led an earlier one. A
+    /// replica that follows it from now on, if it may, returns `Followed`.
+    fn follow(&mut self, from: NodeId, term: Term, step: &mut Step) -> Heard {
         if term < self.hard.term() {
             step.send(
                 from,
@@ -762,10 +852,10 @@ impl Core {
                     answer: Answer::Lacks(self.log.last_index()),
                 },
             );
-            return;
+            return Heard::Stale;
         }
         match &self.role {
-            Role::Leader { .. } => return,
+            Role::Leader { .. } => return Heard::Stale,
             Role::Candidate { .. } => self.role = Role::follower(Some(from)),
             Role::Follower { leader: None, .. } => {
                 if let Role::Follower { leader, .. } = &mut self.role {
@@ -775,6 +865,17 @@ impl Core {
             Role::Follower { .. } => {}
         }
         self.wait();
+        Heard::Followed
+    }
+
+    /// As a follower, takes entries from the leader of its term.
+    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) {
+        let term = append.term();
+        let prev = append.prev();
+        let entries = append.entries();
+        if self.follow(from, term, step) == Heard::Stale {
+            return;
+        }
         if !self.log.holds(prev) {
             let hint = self.log.last_index().min(prev.index().prev());
             step.send(
@@ -805,6 +906,40 @@ impl Core {
             Prompt::Growth
         };
         self.acknowledge(prompt, step);
+    }
+
+    /// As a follower, takes the snapshot `base` from the leader of its
+    /// term, unless it knows as much committed already. If its disk holds
+    /// the snapshot's last entry, it learns only that it is committed and
+    /// keeps its entries, those after it with them: a stale snapshot cuts
+    /// nothing a later message appended. Otherwise the snapshot takes the
+    /// place of its log, on disk before it answers: it returns it.
+    fn install(
+        &mut self,
+        from: NodeId,
+        term: Term,
+        base: Base,
+        step: &mut Step,
+    ) -> Option<Snapshot> {
+        if self.follow(from, term, step) == Heard::Stale {
+            return None;
+        }
+        let last = base.last();
+        let mut received = None;
+        if last.index() > self.commit {
+            if !self.log.holds(last) || self.disk.durable() < last.index() {
+                self.log.reset(base.clone());
+                self.disk.reset(last.index());
+                self.rebase();
+                received = Some(Snapshot::Received(base));
+            }
+            self.commit = last.index();
+        }
+        if let Role::Follower { verified, .. } = &mut self.role {
+            *verified = (*verified).max(last.index());
+        }
+        self.acknowledge(Prompt::Heartbeat, step);
+        received
     }
 
     /// As a follower, tells its leader how much of the leader's log its

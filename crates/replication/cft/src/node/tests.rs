@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Ticket};
-use crate::core::{ChangeError, Config, Core, NotLeader, Patience};
+use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Restart, Ticket};
+use crate::core::{ChangeError, Config, Core, NotLeader, Patience, Write, WriteId};
 use crate::journal::Journal;
+use crate::log::{Entry, Payload};
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -32,6 +33,13 @@ impl Ticket {
     /// within a while: a test fails rather than hangs.
     fn settle(self) -> Option<Outcome> {
         self.0.recv_timeout(PATIENCE).ok()
+    }
+
+    /// The outcome, or `None` when the replica stopped or nothing came by
+    /// `deadline`.
+    fn settle_by(self, deadline: Instant) -> Option<Outcome> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.0.recv_timeout(left).ok()
     }
 }
 
@@ -231,14 +239,28 @@ fn three_replicas_commit_and_apply_the_same_commands() {
 fn proposals_that_arrive_together_commit_together() {
     let cluster = Cluster::new();
     let _first = cluster.commit(b"warm");
-    let leader = cluster.leader();
-    let handle = cluster.handles.lock().unwrap()[&leader].clone();
-    // Every proposal is in before the first answer is awaited.
-    let mut tickets = Vec::new();
-    for n in 0..200_u8 {
-        tickets.push(handle.propose(vec![n]));
-    }
-    let committed: Vec<_> = tickets.into_iter().map(Ticket::settle).collect();
+    // A busy machine may elect another leader meanwhile, losing the
+    // batch: send it again to the new one.
+    let deadline = patience_ends();
+    let committed = loop {
+        let leader = cluster.leader();
+        let handle = cluster.handles.lock().unwrap()[&leader].clone();
+        // Every proposal is in before the first answer is awaited.
+        let mut tickets = Vec::new();
+        for n in 0..200_u8 {
+            tickets.push(handle.propose(vec![n]));
+        }
+        let outcomes: Vec<_> = tickets
+            .into_iter()
+            .map(|ticket| ticket.settle_by(deadline))
+            .collect();
+        let whole = outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Some(Outcome::Committed(_))));
+        if whole || Instant::now() >= deadline {
+            break outcomes;
+        }
+    };
     assert!(
         committed
             .iter()
@@ -501,9 +523,9 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     );
 }
 
-#[test]
-fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
-    let mut driver = Driver {
+/// A lone driver with no disk, for what it tells waiting proposals.
+fn bare_driver() -> Driver<Wire, Record> {
+    Driver {
         core: Core::new(Config::new(
             node(1),
             std::iter::once(node(1)).collect(),
@@ -520,7 +542,12 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         started: Instant::now(),
-    };
+    }
+}
+
+#[test]
+fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
+    let mut driver = bare_driver();
     let (earlier, earlier_ticket) = mpsc::channel();
     let (other, other_ticket) = mpsc::channel();
     let (own, own_ticket) = mpsc::channel();
@@ -544,6 +571,38 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         own_ticket.recv(),
         Ok(Outcome::Committed(Index::new(3))),
         "its own"
+    );
+}
+
+#[test]
+fn proposals_a_write_takes_out_of_the_log_are_lost() {
+    let mut driver = bare_driver();
+    let term = Term::new;
+    let mut tickets = Vec::new();
+    for at in 1..=4 {
+        let (answer, ticket) = mpsc::channel();
+        let _none = driver.waiting.insert(Index::new(at), (term(1), answer));
+        tickets.push(ticket);
+    }
+    let blank = |of| Entry::new(term(of), Payload::Blank);
+    // A new leader's entries: its own at 2, another term's at 3, none at 4.
+    driver.overwritten(&Write::new(
+        WriteId::first(),
+        Index::new(1),
+        vec![blank(1), blank(2)],
+    ));
+    let told: Vec<_> = tickets
+        .iter()
+        .map(|ticket| ticket.try_recv().ok())
+        .collect();
+    assert_eq!(
+        told,
+        vec![None, None, Some(Outcome::Lost), Some(Outcome::Lost)],
+        "kept below the write and where it puts the proposal's term back"
+    );
+    assert_eq!(
+        driver.waiting.keys().copied().collect::<Vec<_>>(),
+        vec![Index::new(1), Index::new(2)]
     );
 }
 
@@ -694,4 +753,60 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         "the proposal returns, and the replica says why it stopped"
     );
     assert!(proposer.join().is_ok(), "the proposer did not break");
+}
+
+#[test]
+fn a_replica_drops_a_snapshot_it_has_no_state_for() {
+    let (lone, _dir) = lone(10, Record(Applied::default()));
+    let handle = lone.handle();
+    first_commit(&handle, b"a");
+    // A snapshot past its log would take its place, without the state
+    // the machine needs.
+    let base = crate::log::Base::new(
+        crate::position::Position::new(Index::new(9), Term::new(9)),
+        None,
+    );
+    handle.deliver(
+        node(2),
+        Message::Snapshot {
+            term: Term::new(9),
+            base,
+        },
+    );
+    assert!(
+        matches!(
+            handle.propose(b"b".to_vec()).settle(),
+            Some(Outcome::Committed(index)) if index == Index::new(3)
+        ),
+        "it still leads its term, its log as it was"
+    );
+}
+
+#[test]
+fn a_restart_is_durable_before_the_write_returns() {
+    let (jobs, queue) = mpsc::channel();
+    let disk = Disk { jobs: Some(jobs) };
+    let (done, finished) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let restart = Restart {
+            hard: crate::core::Hard::default(),
+            base: crate::log::Base::default(),
+            entries: Vec::new(),
+        };
+        let written = disk.write(None, Some(restart), Vec::new());
+        let _told = done.send(written.is_ok());
+    });
+    let job = queue.recv_timeout(PATIENCE).unwrap();
+    assert!(
+        finished.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the write waits for the restart"
+    );
+    let durable = job.durable.as_ref().unwrap();
+    durable.send(()).unwrap();
+    assert_eq!(
+        finished.recv_timeout(PATIENCE),
+        Ok(true),
+        "and returns once it is durable"
+    );
+    writer.join().unwrap();
 }

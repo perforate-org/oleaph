@@ -2,9 +2,10 @@
 //! records of a write-ahead log.
 //!
 //! ```text
-//! hard:   0 | term u64 | 0                  (no vote)
-//!         0 | term u64 | 1 | voter u64
-//! writes: 1 | keep u64 | count u32 | entry...
+//! hard:    0 | term u64 | 0                  (no vote)
+//!          0 | term u64 | 1 | voter u64
+//! writes:  1 | keep u64 | count u32 | entry...
+//! restart: 2 | hard (as above, without its tag) | base | count u32 | entry...
 //! ```
 //!
 //! A `writes` record is one [`Write`]: the log keeps its first `keep`
@@ -12,6 +13,12 @@
 //! is never written on its own: the record that replaces the cut entries
 //! carries it. Opening the journal replays the records in order, the
 //! last `hard` record wins.
+//!
+//! A `restart` record holds everything a replica keeps once a snapshot
+//! takes the place of its first entries: its term and vote, the
+//! snapshot's base and the entries after it. Nothing before it counts, so
+//! once it is synced the journal deletes what it can of the records
+//! before it.
 //!
 //! A journal does no syncing of its own accord: [`Journal::write`] leaves
 //! records in the file and [`Journal::sync`] makes everything written so
@@ -25,11 +32,12 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use crate::core::{Hard, Write};
-use crate::log::Entry;
+use crate::log::{Base, Entry};
 use crate::position::{Index, Term};
 
 const HARD: u8 = 0;
 const WRITES: u8 = 1;
+const RESTART: u8 = 2;
 
 const NOBODY: u8 = 0;
 const VOTED: u8 = 1;
@@ -49,7 +57,8 @@ pub enum JournalError {
         /// Why.
         reason: DecodeError,
     },
-    /// A record keeps more entries than the records before it left.
+    /// A record keeps more entries than the records before it left, or
+    /// fewer than the snapshot before it holds.
     #[error("journal record {lsn} keeps {keep} entries of a log of {held}")]
     Gap {
         /// Its position in the write-ahead log.
@@ -70,7 +79,10 @@ pub enum JournalError {
 pub struct Recovered {
     /// The last term and vote written.
     pub hard: Hard,
-    /// The log.
+    /// Where the snapshot that takes the place of the log's first entries
+    /// ends.
+    pub base: Base,
+    /// The log after the snapshot.
     pub entries: Vec<Entry>,
 }
 
@@ -82,6 +94,16 @@ pub enum Record<'a> {
     Hard(Hard),
     /// A write to the log.
     Write(&'a Write),
+    /// A snapshot in place of the log's first entries: everything the
+    /// replica keeps from now on.
+    Restart {
+        /// The term and vote.
+        hard: Hard,
+        /// Where the snapshot ends.
+        base: &'a Base,
+        /// The log after it.
+        entries: &'a [Entry],
+    },
 }
 
 /// A replica's term, vote and log on disk.
@@ -89,6 +111,8 @@ pub enum Record<'a> {
 pub struct Journal {
     wal: Wal,
     records: Vec<Vec<u8>>,
+    /// The last restart record written and not yet synced.
+    restart: Option<Lsn>,
 }
 
 impl Journal {
@@ -120,6 +144,7 @@ impl Journal {
         let journal = Self {
             wal,
             records: Vec::new(),
+            restart: None,
         };
         Ok((journal, recovered))
     }
@@ -136,29 +161,55 @@ impl Journal {
         records: impl IntoIterator<Item = Record<'a>>,
     ) -> Result<(), JournalError> {
         self.records.clear();
+        let mut restart = None;
         for record in records {
             self.records.push(match record {
                 Record::Hard(hard) => encode_hard(hard),
                 Record::Write(write) => encode_write(write)?,
+                Record::Restart {
+                    hard,
+                    base,
+                    entries,
+                } => {
+                    restart = Some(self.records.len());
+                    encode_restart(hard, base, entries)?
+                }
             });
         }
-        let _range = self.wal.write_batch(&self.records)?;
+        let range = self.wal.write_batch(&self.records)?;
+        if let Some(at) = restart {
+            let first = range.map_or_else(|| self.wal.next_lsn(), oleaph_wal::LsnRange::first);
+            let offset = u64::try_from(at).unwrap_or(u64::MAX);
+            self.restart = Some(Lsn::new(first.get().saturating_add(offset)));
+        }
         Ok(())
     }
 
-    /// Makes everything written so far durable.
+    /// Makes everything written so far durable, and then deletes what it
+    /// can of the records before the last restart record.
     ///
     /// # Errors
     ///
-    /// [`JournalError::Wal`] when the sync fails, after which every call
-    /// fails until the journal is opened again.
+    /// [`JournalError::Wal`] when the sync or a deletion fails, after which
+    /// every call fails until the journal is opened again.
     pub fn sync(&mut self) -> Result<(), JournalError> {
-        Ok(self.wal.sync()?)
+        self.wal.sync()?;
+        if let Some(restart) = self.restart.take()
+            && let Some(before) = restart.get().checked_sub(1)
+        {
+            let _deleted = self.wal.purge_through(Lsn::new(before))?;
+        }
+        Ok(())
     }
 }
 
 fn encode_hard(hard: Hard) -> Vec<u8> {
     let mut out = vec![HARD];
+    put_hard(&mut out, hard);
+    out
+}
+
+fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.extend_from_slice(&hard.term().get().to_le_bytes());
     match hard.vote() {
         None => out.push(NOBODY),
@@ -167,55 +218,75 @@ fn encode_hard(hard: Hard) -> Vec<u8> {
             out.extend_from_slice(&voter.get().to_le_bytes());
         }
     }
-    out
 }
 
 fn encode_write(write: &Write) -> Result<Vec<u8>, JournalError> {
     let mut out = vec![WRITES];
     out.extend_from_slice(&write.keep().get().to_le_bytes());
-    let entries = write.entries();
+    put_entries(&mut out, write.entries())?;
+    Ok(out)
+}
+
+fn encode_restart(hard: Hard, base: &Base, entries: &[Entry]) -> Result<Vec<u8>, JournalError> {
+    let mut out = vec![RESTART];
+    put_hard(&mut out, hard);
+    base.encode(&mut out)?;
+    put_entries(&mut out, entries)?;
+    Ok(out)
+}
+
+fn put_entries(out: &mut Vec<u8>, entries: &[Entry]) -> Result<(), JournalError> {
     let count = u32::try_from(entries.len())
-        .map_err(|_| std::io::Error::other(format!("{} entries in one write", entries.len())))?;
+        .map_err(|_| std::io::Error::other(format!("{} entries in one record", entries.len())))?;
     out.extend_from_slice(&count.to_le_bytes());
     for entry in entries {
-        entry.encode(&mut out)?;
+        entry.encode(out)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 fn replay(recovered: &mut Recovered, lsn: Lsn, payload: &[u8]) -> Result<(), JournalError> {
     let undecodable = |reason| JournalError::Record { lsn, reason };
     let mut reader = Reader::new(payload);
     match reader.read::<u8>().map_err(undecodable)? {
-        HARD => {
-            let term = Term::new(reader.read().map_err(undecodable)?);
-            let vote = match reader.read::<u8>().map_err(undecodable)? {
-                NOBODY => None,
-                VOTED => Some(NodeId::new(reader.read().map_err(undecodable)?)),
-                other => return Err(undecodable(DecodeError::Tag(other))),
-            };
-            recovered.hard = Hard::new(term, vote);
-        }
+        HARD => recovered.hard = read_hard(&mut reader).map_err(undecodable)?,
         WRITES => {
             let keep = Index::new(reader.read().map_err(undecodable)?);
-            let held = Index::ZERO
-                .plus(recovered.entries.len())
-                .unwrap_or(Index::ZERO);
-            let kept = usize::try_from(keep.get())
-                .ok()
-                .filter(|_| keep <= held)
-                .ok_or(JournalError::Gap { lsn, keep, held })?;
-            recovered.entries.truncate(kept);
-            let count: u32 = reader.read().map_err(undecodable)?;
-            for _ in 0..count {
-                recovered
-                    .entries
-                    .push(Entry::decode(&mut reader).map_err(undecodable)?);
+            let start = recovered.base.last().index();
+            let held = start.plus(recovered.entries.len()).unwrap_or(start);
+            if keep < start || keep > held {
+                return Err(JournalError::Gap { lsn, keep, held });
             }
+            recovered.entries.truncate(keep.since(start));
+            read_entries(&mut reader, &mut recovered.entries).map_err(undecodable)?;
+        }
+        RESTART => {
+            recovered.hard = read_hard(&mut reader).map_err(undecodable)?;
+            recovered.base = Base::decode(&mut reader).map_err(undecodable)?;
+            recovered.entries.clear();
+            read_entries(&mut reader, &mut recovered.entries).map_err(undecodable)?;
         }
         other => return Err(undecodable(DecodeError::Tag(other))),
     }
     reader.finish().map_err(undecodable)
+}
+
+fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
+    let term = Term::new(reader.read()?);
+    let vote = match reader.read::<u8>()? {
+        NOBODY => None,
+        VOTED => Some(NodeId::new(reader.read()?)),
+        other => return Err(DecodeError::Tag(other)),
+    };
+    Ok(Hard::new(term, vote))
+}
+
+fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {
+    let count: u32 = reader.read()?;
+    for _ in 0..count {
+        entries.push(Entry::decode(reader)?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

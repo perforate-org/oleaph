@@ -17,8 +17,9 @@ if runs run; then
   # later term that holds an earlier term's entry.
   step "scenarios of n3"
   quint test "${backend[@]}" --main n3 "$spec"
-  # m4's show a change of members commit, and its leader, left out,
-  # step down.
+  # n3's also show a follower catch up from a snapshot, which keeps
+  # the entries after it when it comes late. m4's show a change of
+  # members commit, and its leader, left out, step down.
   step "scenarios of m4"
   quint test "${backend[@]}" --main m4 "$spec"
 
@@ -37,6 +38,12 @@ if runs run; then
     "only the last change's voters stand|s/    lastChange\(s\.log\) > s\.commit and voters/    false and voters/"
     "a learner stands|s/      eligible\(r, s\),\n//"
     "a leader left out keeps leading|s/      replicas' = replicas\.set\(r, \{ \.\.\.s, role: Follower, leader: Nobody \}\),/      replicas' = replicas,/"
+    "a snapshot holds an uncommitted entry|s/      n <= s\.commit,\n/      n <= s.log.length(),\n/"
+    "compacts what its disk lacks|s/      n <= durable\(s\),\n//"
+    "a snapshot received is not on disk|s/log: m\.state, disk: m\.state \}/log: m.state }/"
+    "a late snapshot cuts the entries after it|s/      else if \(holds\)/      else if (false)/"
+    "a leader sends entries from inside its snapshot|s/      s\.base <= prev,\n//"
+    "a crash forgets that the snapshot is committed|s/    commit: s\.base,\n  \}/    commit: 0,\n  }/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -68,6 +75,9 @@ if runs run; then
   witness committedSomething --main n3 --max-steps "$steps"
   witness committedInALaterTerm --main n3 --max-steps "$steps"
   witness changedVoters "${m4[@]}"
+  # A follower replaced its log by the leader's snapshot: the leader must
+  # have compacted while the follower lagged, which takes longer runs.
+  witness installedSnapshot --main n3 --max-steps "$((steps * 2))"
 fi
 
 if runs replay; then
@@ -76,7 +86,9 @@ if runs replay; then
   # The fixed runs in traces/ break a witness: in n3-later-term.itf.json
   # (`committedInALaterTerm`) a leader commits an earlier term's entry
   # with one of its own, in m4-changed-voters.itf.json (`changedVoters`)
-  # a change of voters commits. A change to the model that they no longer
+  # a change of voters commits, in n3-installed-snapshot.itf.json
+  # (`installedSnapshot`) a follower takes the leader's snapshot in place
+  # of its log. A change to the model that they no longer
   # follow needs new ones, made the same way: `quint run --mbt --out-itf`
   # with the witness as the invariant, and m4's options above.
   record_step=progress record_traces "$spec" n3

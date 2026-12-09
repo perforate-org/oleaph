@@ -76,6 +76,11 @@ module raft {
     term: int,
     voted: str,
     disk: List[Entry],
+    // How much of the log a snapshot holds in place of its entries, which
+    // are committed: the replica reads none of them, only the last one's
+    // term and the members they name. The log and the disk keep them so
+    // that the properties can compare logs whole.
+    base: int,
     // In memory.
     log: List[Entry],
     role: Role,
@@ -97,6 +102,9 @@ module raft {
     | Vote({ term: int, from: str, to: str, verdict: Verdict })
     | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int })
     | Ack({ term: int, from: str, to: str, index: int })
+    // The leader's snapshot: the state of the entries up to `base`, which
+    // the model writes as the entries themselves.
+    | Snapshot({ term: int, from: str, to: str, base: int, state: List[Entry] })
 
   // ------------------------------------------------------------------
   // Helpers
@@ -190,7 +198,8 @@ module raft {
     else
       s
 
-  /// A replica after a crash: its disk and nothing else.
+  /// A replica after a crash: its disk and nothing else. Its snapshot is
+  /// committed.
   pure def restarted(s: Replica): Replica = {
     ...s,
     log: s.disk,
@@ -199,7 +208,7 @@ module raft {
     granted: Set(),
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
-    commit: 0,
+    commit: s.base,
   }
 
   // ------------------------------------------------------------------
@@ -318,13 +327,15 @@ module raft {
   }
 
   /// The leader `r` sends `to` its log after the first `prev` entries,
-  /// synced or not.
+  /// synced or not. It reads the term of the entry at `prev`, so `prev`
+  /// is not inside its snapshot.
   action sendAppend(r: str, peer: str, prev: int): bool = {
     val s = replicas.get(r)
     all {
       s.role == Leader,
       r != peer,
       voters(membersOf(s.log)).union(membersOf(s.log).learners).contains(peer),
+      s.base <= prev,
       prev <= s.log.length(),
       messages' = messages.union(Set(Append({
         term: s.term,
@@ -406,6 +417,72 @@ module raft {
         { ...s, matched: s.matched.set(m.from, max(s.matched.get(m.from), m.index)) }
       else
         s),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// `r` puts a snapshot of its log up to `n`, which is committed and on
+  /// its disk, in place of those entries, on disk at once.
+  action compact(r: str, n: int): bool = {
+    val s = replicas.get(r)
+    all {
+      s.base < n,
+      n <= s.commit,
+      n <= durable(s),
+      replicas' = replicas.set(r, { ...s, base: n }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// The leader `r` sends `peer` its snapshot, for a follower whose log
+  /// lacks entries it no longer holds.
+  action sendSnapshot(r: str, peer: str): bool = {
+    val s = replicas.get(r)
+    all {
+      s.role == Leader,
+      r != peer,
+      voters(membersOf(s.log)).union(membersOf(s.log).learners).contains(peer),
+      s.base > 0,
+      messages' = messages.union(Set(Snapshot({
+        term: s.term,
+        from: r,
+        to: peer,
+        base: s.base,
+        state: s.log.slice(0, s.base),
+      }))),
+      replicas' = replicas,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// `r` takes a snapshot from the leader of its term, on disk at once,
+  /// unless it knows as much committed already. A replica whose disk holds
+  /// the snapshot's last entry needs only to learn that it is committed:
+  /// it keeps its entries, those after it with them, so a stale snapshot
+  /// cuts nothing a later message appended and the replica acknowledged.
+  /// Any other log, whose disk holds less than the snapshot and
+  /// acknowledged no more, is replaced by it.
+  action receiveSnapshot(r: str, m: { term: int, from: str, to: str, base: int, state: List[Entry] }): bool = {
+    val s = heard(replicas.get(r), m.term)
+    val follows = { ...s, role: Follower, leader: m.from, granted: Set(), verified: max(s.verified, m.base) }
+    val holds = m.base <= durable(s) and termAt(s.log, m.base) == lastTerm(m.state)
+    all {
+      m.to == r,
+      m.term == s.term,
+      replicas' = replicas.set(r, if (m.base <= s.commit)
+        follows
+      else if (holds)
+        { ...follows, commit: m.base }
+      else
+        { ...follows, base: m.base, commit: m.base, log: m.state, disk: m.state }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -514,6 +591,7 @@ module raft {
       term: 0,
       voted: Nobody,
       disk: [],
+      base: 0,
       log: [],
       role: Follower,
       leader: Nobody,
@@ -536,7 +614,8 @@ module raft {
     val votes = messages.filter(m => match m { | Vote(_) => true | _ => false })
     val appends = messages.filter(m => match m { | Append(_) => true | _ => false })
     val acks = messages.filter(m => match m { | Ack(_) => true | _ => false })
-    nondet kind = Set(requests, votes, appends, acks).filter(k => k != Set()).oneOf()
+    val snapshots = messages.filter(m => match m { | Snapshot(_) => true | _ => false })
+    nondet kind = Set(requests, votes, appends, acks, snapshots).filter(k => k != Set()).oneOf()
     nondet m = kind.oneOf()
     nondet voter = Replicas.oneOf()
     match m {
@@ -544,6 +623,7 @@ module raft {
       | Vote(q) => receiveVote(q.to, q)
       | Append(q) => receiveAppend(q.to, q)
       | Ack(q) => receiveAck(q.to, q)
+      | Snapshot(q) => receiveSnapshot(q.to, q)
     }
   }
 
@@ -562,6 +642,8 @@ module raft {
       leave(r),
       retire(r),
       sendAppend(r, peer, prev),
+      compact(r, n),
+      sendSnapshot(r, peer),
       sync(r),
       ack(r),
       advanceCommit(r, n),
@@ -574,7 +656,9 @@ module raft {
   /// while it knows no leader of its term, a crash, an election or a
   /// proposal is a rare step (proposals fill the log, which leaves no room
   /// for a change of members), a leader sends from an index its log has,
-  /// and it commits as far as it may, as the code does. Random runs of
+  /// and its snapshot only to a follower it knows lacks it, a replica
+  /// compacts all it knows committed, and a leader commits as far as it
+  /// may, as the code does. Random runs of
   /// `step` mostly spend the terms on elections that nobody wins or on
   /// leaders that crash before they send anything; these reach commits,
   /// and commits in later terms, often. Every run of `progress` is a run
@@ -583,7 +667,7 @@ module raft {
     nondet r = Replicas.oneOf()
     nondet peer = Replicas.exclude(Set(r)).oneOf()
     nondet v = Values.oneOf()
-    nondet prev = 0.to(replicas.get(r).log.length()).oneOf()
+    nondet prev = replicas.get(r).base.to(replicas.get(r).log.length()).oneOf()
     // As far as it may commit, as the code does.
     val n = 1.to(MaxLog + 2).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
     nondet rare = 0.to(5).oneOf()
@@ -593,6 +677,8 @@ module raft {
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
       all { rare == 0, crash(r) },
       all { rare == 0, propose(r, v) },
+      all { rare == 0, compact(r, replicas.get(r).commit) },
+      all { replicas.get(r).matched.get(peer) < replicas.get(r).base, sendSnapshot(r, peer) },
       change(r, new, learners),
       leave(r),
       retire(r),
@@ -658,12 +744,20 @@ module raft {
       }))
     )
 
+  /// A replica's snapshot is committed and on its disk.
+  val snapshotted: bool =
+    Replicas.forall(r => {
+      val s = replicas.get(r)
+      s.base <= s.commit and durable(s) >= s.base
+    })
+
   val safety: bool = and {
     electionSafety,
     logMatching,
     stateMachineSafety,
     leaderCompleteness,
     durability,
+    snapshotted,
   }
 
   // Witnesses: states worth reaching, which `quint run` shows reachable by
@@ -672,6 +766,13 @@ module raft {
   val committedSomething: bool = decided.keys().size() == 0
   val committedInALaterTerm: bool = not(decided.keys().exists(i => decided.get(i)._2 >= 2))
   val changedVoters: bool = committedMembers.new == Initial or joint(committedMembers)
+  /// A follower caught up from a snapshot it did not take itself, which
+  /// replaced its log: its snapshot is its whole disk.
+  val installedSnapshot: bool =
+    not(Replicas.exists(r => {
+      val s = replicas.get(r)
+      s.role == Follower and s.base > 0 and s.disk.length() == s.base and s.leader != Nobody and replicas.get(s.leader).base == s.base
+    }))
 }
 
 /// Three voters.
@@ -800,6 +901,64 @@ module n3 {
       .then(crash("n2"))
       .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
+
+  /// n1 commits `a` with n2 and puts it in a snapshot.
+  run n1Compacts =
+    electAndCommitTest.then(compact("n1", 2))
+
+  /// A replica keeps in its snapshot only what it knows committed.
+  run aSnapshotHoldsOnlyTheCommittedTest =
+    n2TakesA.then(sync("n1")).then(compact("n1", 1)).fail()
+
+  /// A leader reads nothing inside its snapshot: it sends n3, whose log is
+  /// empty, the snapshot instead of the entries.
+  run noAppendFromInsideTheSnapshotTest =
+    n1Compacts.then(sendAppend("n1", "n3", 0)).fail()
+
+  /// n3, whose log is empty, takes the snapshot, which is on its disk and
+  /// committed at once, and acknowledges it.
+  run aSnapshotCatchesUpAFollowerTest =
+    n1Compacts
+      .then(sendSnapshot("n1", "n3"))
+      .then(receiveSnapshot("n3", { term: 1, from: "n1", to: "n3", base: 2, state: [B1, A1] }))
+      .expect(and {
+        replicas.get("n3").log == [B1, A1],
+        replicas.get("n3").disk == [B1, A1],
+        replicas.get("n3").commit == 2,
+        replicas.get("n3").base == 2,
+        safety,
+      })
+      .then(ack("n3"))
+      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 2 })))
+
+  /// n2 took `b` after `a` and acknowledged it; the snapshot up to `a`,
+  /// which comes late, keeps `b`.
+  run aLateSnapshotKeepsTheEntriesAfterItTest =
+    n1Compacts
+      .then(sendSnapshot("n1", "n2"))
+      .then(propose("n1", "b"))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0 }))
+      .then(sync("n2"))
+      .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 2, state: [B1, A1] }))
+      .expect(and {
+        replicas.get("n2").log.length() == 3,
+        replicas.get("n2").disk.length() == 3,
+        replicas.get("n2").commit == 2,
+        replicas.get("n2").base == 0,
+        safety,
+      })
+
+  /// n1 commits `a` before its own disk holds it: it keeps the entries
+  /// until its disk does.
+  run aReplicaCompactsOnlyWhatItsDiskHoldsTest =
+    commitBeforeTheLeadersSyncTest.then(compact("n1", 2)).fail()
+
+  /// A crash keeps the snapshot, committed.
+  run aCrashKeepsTheSnapshotTest =
+    n1Compacts
+      .then(crash("n1"))
+      .expect(replicas.get("n1").commit == 2 and replicas.get("n1").base == 2 and safety)
 }
 
 /// Four replicas, three of them voters at first: membership changes.
@@ -825,6 +984,7 @@ module m4 {
     term: 0,
     voted: Nobody,
     disk: [],
+    base: 0,
     log: [],
     role: Follower,
     leader: Nobody,

@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use super::{Config, Core, Event, Hard, Patience, Standing, Time, Write};
-use crate::log::{Entry, Payload};
+use super::{
+    CompactError, Config, Core, Event, Hard, Patience, Snapshot, Standing, Time, Write, WriteId,
+};
+use crate::log::{Base, Entry, Payload};
 use crate::message::{Answer, Append, Message};
 use crate::position::{Index, Position, Term};
 
@@ -50,11 +52,13 @@ impl Draws {
 }
 
 /// One replica with its disk: what a sync made durable, and the writes
-/// not yet synced.
+/// not yet synced. The disk keeps the entries a snapshot holds, so that
+/// the checks can read them.
 struct Replica {
     core: Core,
     config: Config,
     hard: Hard,
+    base: Base,
     disk: Vec<Entry>,
     unsynced: Vec<Write>,
     applied: Index,
@@ -66,6 +70,7 @@ impl Replica {
             core: Core::new(config.clone()),
             config,
             hard: Hard::default(),
+            base: Base::default(),
             disk: Vec::new(),
             unsynced: Vec::new(),
             applied: Index::ZERO,
@@ -109,10 +114,32 @@ impl Cluster {
     /// first, then the writes, kept until a sync, then the messages, then
     /// the commit.
     fn carry(&mut self, id: NodeId, step: super::Step) {
-        let (hard, writes, sends, commit) = step.into_parts();
+        let (hard, snapshot, writes, sends, commit) = step.into_parts();
         let replica = self.replicas.get_mut(&id).unwrap();
         if let Some(hard) = hard {
             replica.hard = hard;
+        }
+        match snapshot {
+            Some(Snapshot::Taken { base, .. }) => replica.base = base,
+            Some(Snapshot::Received(base)) => {
+                // The writes before it reach the disk first, and then the
+                // leader's snapshot takes the place of the whole log.
+                for write in replica.unsynced.drain(..) {
+                    replica
+                        .disk
+                        .truncate(usize::try_from(write.keep().get()).unwrap());
+                    replica.disk.extend_from_slice(write.entries());
+                }
+                let upto = base.last().index();
+                replica.disk = self
+                    .committed
+                    .range(..=upto)
+                    .map(|(_, entry)| entry.clone())
+                    .collect();
+                replica.applied = upto;
+                replica.base = base;
+            }
+            _ => {}
         }
         replica.unsynced.extend(writes);
         for outgoing in sends {
@@ -200,8 +227,15 @@ impl Cluster {
     fn crash(&mut self, id: NodeId) {
         let replica = self.replicas.get_mut(&id).unwrap();
         replica.unsynced.clear();
-        replica.core = Core::recover(replica.config.clone(), replica.hard, replica.disk.clone());
-        replica.applied = Index::ZERO;
+        let base = replica.base.clone();
+        let start = base.last().index();
+        let tail = replica
+            .disk
+            .get(start.since(Index::ZERO)..)
+            .unwrap_or_default();
+        replica.core = Core::recover(replica.config.clone(), replica.hard, base, tail.to_vec());
+        // The machine keeps its snapshot.
+        replica.applied = start;
         let now = self.now;
         self.handle(id, Event::Tick(now));
     }
@@ -287,12 +321,22 @@ impl Cluster {
         }
     }
 
+    /// `id` puts a snapshot in place of the entries it applied, if it
+    /// may.
+    fn compact(&mut self, id: NodeId) {
+        let replica = self.replicas.get_mut(&id).unwrap();
+        let upto = replica.applied;
+        if let Ok(step) = replica.core.compact(upto) {
+            self.carry(id, step);
+        }
+    }
+
     /// One random step: a message delivered, dropped or duplicated, a
-    /// tick, a sync, a proposal, or (if `crashes`) a crash.
+    /// tick, a sync, a proposal, a snapshot, or (if `crashes`) a crash.
     fn step(&mut self, draws: &mut Draws, crashes: Crashes) {
         let ids: Vec<NodeId> = self.replicas.keys().copied().collect();
         let id = ids[draws.below(ids.len())];
-        match draws.below(10) {
+        match draws.below(11) {
             0..=3 if !self.flight.is_empty() => {
                 let at = draws.below(self.flight.len());
                 let (from, to, message) = if draws.chance(5) {
@@ -316,6 +360,7 @@ impl Cluster {
             6 | 7 => self.sync(id),
             8 => self.propose(),
             9 if crashes == Crashes::Some && draws.chance(10) => self.crash(id),
+            10 if draws.chance(20) => self.compact(id),
             _ => {}
         }
     }
@@ -567,8 +612,12 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
     deliver(&mut cluster);
     cluster.sync(node(2));
     // n3 never took the blank entry, and stands in term 2.
-    cluster.replicas.get_mut(&node(3)).unwrap().core =
-        Core::recover(config(3, 3, 3), Hard::new(Term::new(1), None), Vec::new());
+    cluster.replicas.get_mut(&node(3)).unwrap().core = Core::recover(
+        config(3, 3, 3),
+        Hard::new(Term::new(1), None),
+        Base::default(),
+        Vec::new(),
+    );
     cluster.flight.clear();
     cluster.handle(node(3), Event::Tick(Time::from_millis(5000)));
     let request = cluster
@@ -858,5 +907,234 @@ fn a_cut_change_gives_way_to_the_one_before() {
         core.members(),
         &learners,
         "the change before it counts again"
+    );
+}
+
+/// Delivers what is in flight to every replica but n3.
+fn deliver_but_to_n3(cluster: &mut Cluster) {
+    cluster.flight.retain(|(_, to, _)| *to != node(3));
+    deliver(cluster);
+}
+
+/// n1 commits its blank entry and a command with n2, and n3 hears
+/// nothing.
+fn committed_without_n3() -> Cluster {
+    let mut cluster = elected();
+    for _ in 0..2 {
+        deliver_but_to_n3(&mut cluster);
+        cluster.sync(node(1));
+        cluster.sync(node(2));
+        deliver_but_to_n3(&mut cluster);
+        if cluster.replicas[&node(1)].core.commit() == Index::new(1) {
+            cluster.propose();
+        }
+    }
+    assert_eq!(
+        cluster.replicas[&node(1)].core.commit(),
+        Index::new(2),
+        "the blank entry and the command"
+    );
+    cluster
+}
+
+/// n1 puts a snapshot in place of what it committed.
+fn compacted() -> Cluster {
+    let mut cluster = committed_without_n3();
+    let step = cluster
+        .replicas
+        .get_mut(&node(1))
+        .unwrap()
+        .core
+        .compact(Index::new(2))
+        .unwrap();
+    assert!(
+        matches!(step.snapshot(), Some(Snapshot::Taken { base, tail }) if base.last().index() == Index::new(2) && tail.is_empty()),
+        "the driver keeps its image"
+    );
+    cluster.carry(node(1), step);
+    cluster
+}
+
+#[test]
+fn a_replica_compacts_only_what_it_committed_and_its_disk_holds() {
+    let mut cluster = committed_without_n3();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    assert_eq!(
+        core.compact(Index::new(3)).unwrap_err(),
+        CompactError::Uncommitted,
+        "past the commit"
+    );
+    let step = core.compact(Index::new(1)).unwrap();
+    assert_eq!(
+        step.snapshot().map(|snapshot| snapshot.tail().len()),
+        Some(1),
+        "the log keeps the command after the blank entry"
+    );
+    assert_eq!(
+        core.compact(Index::new(1)).unwrap_err(),
+        CompactError::Held,
+        "a snapshot holds it already"
+    );
+    assert_eq!(core.entry(Index::new(1)), None, "the entry is gone");
+    assert!(core.entry(Index::new(2)).is_some(), "the next one is not");
+    let mut early = elected();
+    deliver(&mut early);
+    early.sync(node(2));
+    early.sync(node(3));
+    deliver(&mut early);
+    let leader = &mut early.replicas.get_mut(&node(1)).unwrap().core;
+    assert_eq!(leader.commit(), Index::new(1), "committed by the followers");
+    assert_eq!(
+        leader.compact(Index::new(1)).unwrap_err(),
+        CompactError::Undurable,
+        "before the leader's own disk holds it"
+    );
+}
+
+#[test]
+fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
+    let mut cluster = compacted();
+    cluster.handle(node(1), Event::Tick(Time::from_millis(10_000)));
+    for _ in 0..4 {
+        deliver(&mut cluster);
+    }
+    let follower = &cluster.replicas[&node(3)];
+    assert_eq!(
+        follower.core.base(),
+        cluster.replicas[&node(1)].core.base(),
+        "n3 holds the leader's snapshot"
+    );
+    assert_eq!(follower.core.commit(), Index::new(2), "committed");
+    assert_eq!(follower.core.durable(), Index::new(2), "and durable");
+    assert_eq!(
+        follower.base.last().index(),
+        Index::new(2),
+        "the driver took the leader's state"
+    );
+    let progress = match &cluster.replicas[&node(1)].core.role {
+        super::Role::Leader { peers } => peers[&node(3)],
+        other @ (super::Role::Follower { .. } | super::Role::Candidate { .. }) => {
+            panic!("n1 leads: {other:?}")
+        }
+    };
+    assert_eq!(progress.matched, Index::new(2), "the leader learns it");
+}
+
+#[test]
+fn a_late_snapshot_keeps_the_entries_after_it() {
+    let mut cluster = compacted();
+    cluster.propose();
+    deliver_but_to_n3(&mut cluster);
+    cluster.sync(node(2));
+    let base = cluster.replicas[&node(1)].core.base();
+    let term = cluster.replicas[&node(1)].core.term();
+    cluster.handle(
+        node(2),
+        Event::Received {
+            from: node(1),
+            message: Message::Snapshot { term, base },
+        },
+    );
+    let follower = &cluster.replicas[&node(2)].core;
+    assert_eq!(
+        follower.last().index(),
+        Index::new(3),
+        "it keeps the third entry"
+    );
+    assert_eq!(
+        follower.base().last().index(),
+        Index::ZERO,
+        "and its own entries: no snapshot"
+    );
+    assert_eq!(follower.commit(), Index::new(2), "it learns the commit");
+}
+
+/// How much of the three entries n2 takes its disk holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// None of them.
+    Nothing,
+    /// The first two.
+    Two,
+}
+
+/// n2 takes three entries from n1 in term 1, as known committed up to
+/// `commit`, with its disk holding `held` of them, and then n1's snapshot
+/// of the first two. Returns n2 and the snapshot it put in place of its
+/// log, if it did.
+fn takes_a_snapshot_of_two(commit: u64, held: Held) -> (Core, Option<Snapshot>) {
+    let mut core = Core::new(config(2, 3, 2));
+    let term = Term::new(1);
+    let entry = |byte| Entry::new(term, Payload::Command(vec![byte]));
+    let send = |follower: &mut Core, prev: Position, entries: Vec<Entry>| {
+        let append = Append::new(term, prev, entries, Index::new(commit));
+        follower.handle(Event::Received {
+            from: node(1),
+            message: Message::Append(append),
+        })
+    };
+    match held {
+        Held::Nothing => {
+            let _step = send(
+                &mut core,
+                Position::ORIGIN,
+                vec![entry(1), entry(2), entry(3)],
+            );
+        }
+        Held::Two => {
+            let first = send(&mut core, Position::ORIGIN, vec![entry(1), entry(2)]);
+            let id = first.writes()[0].id();
+            let _synced = core.handle(Event::Synced(id));
+            let second = Position::new(Index::new(2), term);
+            let _step = send(&mut core, second, vec![entry(3)]);
+        }
+    }
+    let base = Base::new(Position::new(Index::new(2), term), None);
+    let step = core.handle(Event::Received {
+        from: node(1),
+        message: Message::Snapshot { term, base },
+    });
+    let snapshot = step.snapshot().cloned();
+    (core, snapshot)
+}
+
+#[test]
+fn a_follower_whose_disk_holds_the_snapshots_end_keeps_its_entries() {
+    let (core, snapshot) = takes_a_snapshot_of_two(0, Held::Two);
+    assert_eq!(snapshot, None, "nothing takes the place of its log");
+    assert_eq!(core.last().index(), Index::new(3), "the third stays");
+    assert_eq!(core.commit(), Index::new(2), "it learns the commit");
+}
+
+#[test]
+fn a_follower_whose_disk_lacks_the_snapshots_end_takes_the_snapshot() {
+    let (core, snapshot) = takes_a_snapshot_of_two(0, Held::Nothing);
+    assert!(
+        matches!(snapshot, Some(Snapshot::Received(base)) if base.last().index() == Index::new(2)),
+        "its memory held the entries, its disk did not"
+    );
+    assert_eq!(
+        core.last().index(),
+        Index::new(2),
+        "the snapshot is its log"
+    );
+    assert_eq!(core.durable(), Index::new(2), "and on its disk");
+}
+
+#[test]
+fn a_follower_that_knows_the_snapshot_committed_takes_nothing_of_it() {
+    let (core, snapshot) = takes_a_snapshot_of_two(2, Held::Nothing);
+    assert_eq!(snapshot, None, "it knew as much");
+    assert_eq!(core.last().index(), Index::new(3), "its log stays");
+}
+
+#[test]
+fn a_write_names_the_terms_it_puts_after_what_it_keeps() {
+    let blank = |of| Entry::new(Term::new(of), Payload::Blank);
+    let write = Write::new(WriteId::first(), Index::new(2), vec![blank(1), blank(3)]);
+    let terms: Vec<_> = (1..=5).map(|at| write.term_at(Index::new(at))).collect();
+    assert_eq!(
+        terms,
+        vec![None, None, Some(Term::new(1)), Some(Term::new(3)), None]
     );
 }

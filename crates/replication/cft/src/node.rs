@@ -23,6 +23,7 @@
 //! leader's sync runs beside its followers' syncs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -35,7 +36,7 @@ use crate::core::{
     ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, Step, Time, Write, WriteId,
 };
 use crate::journal::{Journal, JournalError, Record, Recovered};
-use crate::log::Payload;
+use crate::log::{Base, Entry, Payload};
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -138,7 +139,8 @@ impl Handle {
     }
 
     /// Hands it a message `from` another replica. A stopped replica drops
-    /// it, as the network may.
+    /// it, as the network may. So does every replica a snapshot, which
+    /// needs the state it stands for beside it, until a link carries that.
     pub fn deliver(&self, from: NodeId, message: Message) {
         self.0.deliver(from, message);
     }
@@ -182,13 +184,15 @@ impl Node {
     ) -> Self {
         let (jobs, queue) = mpsc::channel();
         let pulse = config.pulse();
+        // The machine holds the state of the snapshot's entries.
+        let applied = recovered.base.last().index();
         let shared = Arc::new(Shared {
             driver: Mutex::new(Driver {
-                core: Core::recover(config, recovered.hard, recovered.entries),
+                core: Core::recover(config, recovered.hard, recovered.base, recovered.entries),
                 link,
                 machine,
                 disk: Disk { jobs: Some(jobs) },
-                applied: Index::ZERO,
+                applied,
                 waiting: BTreeMap::new(),
                 started: Instant::now(),
             }),
@@ -391,6 +395,9 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
     }
 
     fn deliver(&self, from: NodeId, message: Message) {
+        if matches!(message, Message::Snapshot { .. }) {
+            return;
+        }
         self.work(|driver| driver.step(Event::Received { from, message }));
     }
 
@@ -492,8 +499,18 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// then the commit, after which the core may go on with a change of
     /// members.
     fn carry(&mut self, step: Step) -> Result<(), Stopped> {
-        let (hard, writes, sends, commit) = step.into_parts();
-        self.disk.write(hard, writes)?;
+        let (hard, snapshot, writes, sends, commit) = step.into_parts();
+        // The snapshot is everything the replica keeps from now on, with
+        // its term and vote and the entries after it.
+        let restart = snapshot.map(|snapshot| Restart {
+            hard: self.core.hard(),
+            base: snapshot.base().clone(),
+            entries: snapshot.tail().to_vec(),
+        });
+        for write in &writes {
+            self.overwritten(write);
+        }
+        self.disk.write(hard, restart, writes)?;
         for outgoing in &sends {
             self.link.send(outgoing.to(), outgoing.message());
         }
@@ -504,6 +521,23 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.orphan();
         }
         Ok(())
+    }
+
+    /// Tells the proposals `write` takes out of the log that they are
+    /// lost. Only the leader that proposed an entry writes it, so one the
+    /// write replaces, or cuts off past its end, cannot come back.
+    fn overwritten(&mut self, write: &Write) {
+        let lost: Vec<Index> = self
+            .waiting
+            .range((Bound::Excluded(write.keep()), Bound::Unbounded))
+            .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
+            .map(|(&at, _)| at)
+            .collect();
+        for at in lost {
+            if let Some((_, answer)) = self.waiting.remove(&at) {
+                let _told = answer.send(Outcome::Lost);
+            }
+        }
     }
 
     /// Once it stepped down, left out of the members, it learns of no
@@ -559,29 +593,44 @@ struct Disk {
     jobs: Option<Sender<Job>>,
 }
 
+/// What a journal's restart record holds.
+struct Restart {
+    hard: Hard,
+    base: Base,
+    entries: Vec<Entry>,
+}
+
 struct Job {
     hard: Option<Hard>,
+    restart: Option<Restart>,
     writes: Vec<Write>,
-    /// Told once a new term or vote is durable.
+    /// Told once a new term or vote, or a restart, is durable.
     durable: Option<SyncSender<()>>,
 }
 
 impl Disk {
-    /// Queues `writes`, and `hard` if it changed. Waits only for `hard`.
-    fn write(&self, hard: Option<Hard>, writes: Vec<Write>) -> Result<(), Stopped> {
-        if hard.is_none() && writes.is_empty() {
+    /// Queues `writes`, and `hard` if it changed, after `restart` if a
+    /// snapshot takes the place of the log's first entries. Waits only
+    /// for `hard` and `restart`.
+    fn write(
+        &self,
+        hard: Option<Hard>,
+        restart: Option<Restart>,
+        writes: Vec<Write>,
+    ) -> Result<(), Stopped> {
+        if hard.is_none() && restart.is_none() && writes.is_empty() {
             return Ok(());
         }
         let jobs = self.jobs.as_ref().ok_or(Stopped::DiskLost)?;
-        let (durable, done) = match hard {
-            Some(_) => {
-                let (durable, done) = mpsc::sync_channel(1);
-                (Some(durable), Some(done))
-            }
-            None => (None, None),
+        let (durable, done) = if hard.is_some() || restart.is_some() {
+            let (durable, done) = mpsc::sync_channel(1);
+            (Some(durable), Some(done))
+        } else {
+            (None, None)
         };
         jobs.send(Job {
             hard,
+            restart,
             writes,
             durable,
         })
@@ -646,9 +695,15 @@ fn serve<L: Link, M: Machine>(
 
 impl Job {
     fn records(&self) -> impl Iterator<Item = Record<'_>> {
+        let restart = self.restart.as_ref().map(|restart| Record::Restart {
+            hard: restart.hard,
+            base: &restart.base,
+            entries: &restart.entries,
+        });
         self.hard
             .map(Record::Hard)
             .into_iter()
+            .chain(restart)
             .chain(self.writes.iter().map(Record::Write))
     }
 }
