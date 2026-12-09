@@ -18,29 +18,8 @@ pub use self::step::{Hard, Outgoing, Parts, Snapshot, Step, Write};
 use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
+pub use crate::position::Time;
 use crate::position::{Index, Position, Term};
-
-/// A point in time, in milliseconds from any origin the driver picks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Time(u64);
-
-impl Time {
-    /// `millis` milliseconds after the origin.
-    #[must_use]
-    pub const fn from_millis(millis: u64) -> Self {
-        Self(millis)
-    }
-
-    /// Milliseconds after the origin.
-    #[must_use]
-    pub const fn as_millis(self) -> u64 {
-        self.0
-    }
-
-    const fn after(self, millis: u64) -> Self {
-        Self(self.0.saturating_add(millis))
-    }
-}
 
 /// How long a follower waits for its leader before it stands for
 /// election: a time drawn anew each wait between `min` and `max`
@@ -101,6 +80,16 @@ impl Config {
     /// that a leader's heartbeat is never more than half a heartbeat late.
     pub(crate) fn pulse(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.heartbeat.div_ceil(2).max(1))
+    }
+
+    /// How long after a stamp a leader may count on the follower that
+    /// echoed it to vote for nobody else: the least patience, less a
+    /// heartbeat, since either core may read its clock up to a pulse late,
+    /// and an eighth for clocks that run at different rates.
+    const fn lease(&self) -> u64 {
+        let min = self.patience.min;
+        // An eighth.
+        min.saturating_sub(self.heartbeat).saturating_sub(min >> 3)
     }
 
     /// The members before any change.
@@ -184,6 +173,20 @@ pub enum NotLeader {
     Unknown,
 }
 
+/// Why a replica cannot answer a read from its own state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ReadError {
+    /// It does not lead its term.
+    #[error(transparent)]
+    NotLeader(#[from] NotLeader),
+    /// It leads, but has not committed an entry of its term yet, or has
+    /// not heard lately from a quorum that waits for it: another leader
+    /// may have committed what it does not know.
+    #[error("the leader is not sure yet that it is the only one")]
+    Unsure,
+}
+
 /// Why a leader started no change of members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -225,6 +228,9 @@ struct Progress {
     next: Index,
     /// How much of the leader's log the follower's disk holds.
     matched: Index,
+    /// The latest stamp it echoed: since the leader's clock read it, the
+    /// follower has waited for the leader and voted for nobody.
+    stamp: Option<Time>,
 }
 
 /// What a replica made of a message from a leader.
@@ -235,6 +241,14 @@ enum Heard {
     /// The sender's term is over, or it is the sender's rival: it takes
     /// nothing from it.
     Stale,
+}
+
+/// A follower's answer to an append, as a leader reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ack {
+    term: Term,
+    answer: Answer,
+    stamp: Option<Time>,
 }
 
 /// Why a follower may acknowledge.
@@ -266,6 +280,9 @@ enum Role {
         verified: Index,
         /// How much of that it last acknowledged.
         acked: Index,
+        /// The latest stamp of an append it took from the leader, which it
+        /// echoes.
+        stamp: Option<Time>,
     },
     PreCandidate {
         granted: BTreeSet<NodeId>,
@@ -275,6 +292,8 @@ enum Role {
     },
     Leader {
         peers: BTreeMap<NodeId, Progress>,
+        /// When it took the lead.
+        since: Time,
     },
 }
 
@@ -285,6 +304,7 @@ impl Role {
             wait,
             verified: Index::ZERO,
             acked: Index::ZERO,
+            stamp: None,
         }
     }
 }
@@ -313,6 +333,14 @@ impl Role {
 ///   entry, under which a quorum is a majority of the old voters and of
 ///   the new; once it commits, [`Core::settle`] appends the new voters
 ///   alone, and once that commits, steps down a leader it leaves out.
+/// - **Reads.** A leader stamps each append with its clock, and a
+///   follower echoes the latest stamp it took. While a quorum's stamps
+///   are younger than the least patience, less a heartbeat and an eighth
+///   for clocks read late or running at different rates, none of them
+///   votes for another, so no other leader can commit anything: once it
+///   has committed an entry of its term, the leader answers reads from
+///   its own state ([`Core::read`]). A leader that no quorum heard for
+///   the longest patience steps down.
 /// - **Snapshots.** A replica puts a snapshot of its machine in place of
 ///   the entries it has committed and applied ([`Core::compact`]). A
 ///   follower that lacks entries its leader no longer holds gets the
@@ -585,6 +613,47 @@ impl Core {
         step.close(before, self.hard, self.commit)
     }
 
+    /// As the leader, how far the machine must have applied the log to
+    /// answer a read: no other leader can have committed anything since,
+    /// for a quorum echoed a stamp of its own term recently enough that
+    /// none of them votes yet (a lease), and it has committed an entry of
+    /// its own term, so it knows every entry committed before.
+    ///
+    /// # Errors
+    ///
+    /// [`ReadError::NotLeader`] when it does not lead, and
+    /// [`ReadError::Unsure`] when it holds no lease or has committed no
+    /// entry of its term.
+    pub fn read(&self) -> Result<Index, ReadError> {
+        self.leads()?;
+        let own = self.log.term_at(self.commit) == Some(self.hard.term());
+        if own && self.heard_within(self.config.lease()) {
+            Ok(self.commit)
+        } else {
+            Err(ReadError::Unsure)
+        }
+    }
+
+    /// As the leader, whether a quorum echoed stamps less than `millis`
+    /// old (its own counts as now).
+    fn heard_within(&self, millis: u64) -> bool {
+        let Role::Leader { peers, .. } = &self.role else {
+            return false;
+        };
+        let now = self.now;
+        let mut fresh: BTreeSet<NodeId> = peers
+            .iter()
+            .filter(|(_, progress)| {
+                progress
+                    .stamp
+                    .is_some_and(|stamp| stamp.after(millis) > now)
+            })
+            .map(|(peer, _)| *peer)
+            .collect();
+        let _me = fresh.insert(self.config.me);
+        self.members.quorum(&fresh)
+    }
+
     /// `Ok` if it leads its term.
     fn leads(&self) -> Result<(), NotLeader> {
         if matches!(self.role, Role::Leader { .. }) {
@@ -659,7 +728,7 @@ impl Core {
         let me = self.config.me;
         let next = self.log.last_index().max(Index::new(1));
         let everyone = self.members.everyone();
-        let Role::Leader { peers } = &mut self.role else {
+        let Role::Leader { peers, .. } = &mut self.role else {
             return;
         };
         peers.retain(|peer, _| everyone.contains(peer));
@@ -668,6 +737,7 @@ impl Core {
                 let _progress = peers.entry(peer).or_insert(Progress {
                     next,
                     matched: Index::ZERO,
+                    stamp: None,
                 });
             }
         }
@@ -682,16 +752,32 @@ impl Core {
         if self.now < self.deadline {
             return;
         }
-        if matches!(self.role, Role::Leader { .. }) {
+        if let Role::Leader { since, .. } = self.role {
+            // A leader no quorum heard from for as long as a follower may
+            // wait steps down: the others may have elected another.
+            let max = self.config.patience.max;
+            if self.now >= since.after(max) && !self.heard_within(max) {
+                self.role = Role::follower(None, Wait::Over);
+                self.wait();
+                return;
+            }
             self.replicate_all(step);
             self.deadline = self.now.after(self.config.heartbeat);
         } else if self.eligible() {
             self.ask(step);
         } else {
-            // It may not stand: it only stops waiting.
-            if let Role::Follower { leader, wait, .. } = &mut self.role {
+            // It may not stand: it only stops waiting, and has nothing
+            // more to echo.
+            if let Role::Follower {
+                leader,
+                wait,
+                stamp,
+                ..
+            } = &mut self.role
+            {
                 *leader = None;
                 *wait = Wait::Over;
+                *stamp = None;
             }
             self.wait();
         }
@@ -814,6 +900,7 @@ impl Core {
         }
         self.role = Role::Leader {
             peers: BTreeMap::new(),
+            since: self.now,
         };
         let _blank = self.append([Payload::Blank], step);
         self.track();
@@ -899,19 +986,31 @@ impl Core {
             | Message::Ack { .. }
             | Message::Snapshot { .. }) => {
                 self.observe(message.term());
-                return self.read(from, message, step);
+                return self.heed(from, message, step);
             }
         }
         None
     }
 
     /// Takes a message whose term it observed.
-    fn read(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
+    fn heed(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
         match message {
             Message::RequestVote { term, last } => self.request_vote(from, term, last, step),
             Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
             Message::Append(append) => self.take(from, &append, step),
-            Message::Ack { term, answer } => self.acked(from, term, answer, step),
+            Message::Ack {
+                term,
+                answer,
+                stamp,
+            } => self.acked(
+                from,
+                Ack {
+                    term,
+                    answer,
+                    stamp,
+                },
+                step,
+            ),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
             Message::PreVote { .. } | Message::PreVoted { .. } => {}
         }
@@ -945,7 +1044,7 @@ impl Core {
 
     /// As the leader, sends every follower what it lacks, or a heartbeat.
     fn replicate_all(&mut self, step: &mut Step) {
-        let Role::Leader { peers } = &self.role else {
+        let Role::Leader { peers, .. } = &self.role else {
             return;
         };
         let peers: Vec<NodeId> = peers.keys().copied().collect();
@@ -957,10 +1056,11 @@ impl Core {
     /// As the leader, sends `peer` the entries from its next index on,
     /// and takes them as sent.
     fn replicate(&mut self, peer: NodeId, step: &mut Step) {
+        let now = self.now;
         let term = self.hard.term();
         let commit = self.commit;
         let last = self.log.last_index();
-        let Role::Leader { peers } = &mut self.role else {
+        let Role::Leader { peers, .. } = &mut self.role else {
             return;
         };
         let Some(progress) = peers.get_mut(&peer) else {
@@ -981,19 +1081,22 @@ impl Core {
         progress.next = last.next().unwrap_or(last);
         step.send(
             peer,
-            Message::Append(Append::new(term, prev, entries, commit)),
+            Message::Append(Append::new(term, prev, entries, commit).stamped(now)),
         );
     }
 
     /// Hears from `from`, which leads `term`, or led an earlier one. A
     /// replica that follows it from now on, if it may, returns `Followed`.
-    fn follow(&mut self, from: NodeId, term: Term, step: &mut Step) -> Heard {
+    /// A stamp, if the message has one, is the leader's clock when it
+    /// sent it, which the follower echoes from now on.
+    fn follow(&mut self, from: NodeId, term: Term, stamp: Option<Time>, step: &mut Step) -> Heard {
         if term < self.hard.term() {
             step.send(
                 from,
                 Message::Ack {
                     term: self.hard.term(),
                     answer: Answer::Lacks(self.log.last_index()),
+                    stamp: None,
                 },
             );
             return Heard::Stale;
@@ -1003,12 +1106,18 @@ impl Core {
             Role::PreCandidate { .. } | Role::Candidate { .. } => {
                 self.role = Role::follower(Some(from), Wait::Waiting);
             }
-            Role::Follower { .. } => {
-                if let Role::Follower { leader, wait, .. } = &mut self.role {
-                    let _known = leader.get_or_insert(from);
-                    *wait = Wait::Waiting;
-                }
-            }
+            Role::Follower { .. } => {}
+        }
+        if let Role::Follower {
+            leader,
+            wait,
+            stamp: echoed,
+            ..
+        } = &mut self.role
+        {
+            let _known = leader.get_or_insert(from);
+            *wait = Wait::Waiting;
+            *echoed = (*echoed).max(stamp);
         }
         self.wait();
         Heard::Followed
@@ -1019,7 +1128,7 @@ impl Core {
         let term = append.term();
         let prev = append.prev();
         let entries = append.entries();
-        if self.follow(from, term, step) == Heard::Stale {
+        if self.follow(from, term, Some(append.stamp()), step) == Heard::Stale {
             return;
         }
         if !self.log.holds(prev) {
@@ -1029,6 +1138,7 @@ impl Core {
                 Message::Ack {
                     term,
                     answer: Answer::Lacks(hint),
+                    stamp: Some(append.stamp()),
                 },
             );
             return;
@@ -1067,7 +1177,7 @@ impl Core {
         base: Base,
         step: &mut Step,
     ) -> Option<Snapshot> {
-        if self.follow(from, term, step) == Heard::Stale {
+        if self.follow(from, term, None, step) == Heard::Stale {
             return None;
         }
         let last = base.last();
@@ -1097,6 +1207,7 @@ impl Core {
             leader: Some(leader),
             verified,
             acked,
+            stamp,
             ..
         } = &mut self.role
         else {
@@ -1110,6 +1221,7 @@ impl Core {
                 Message::Ack {
                     term,
                     answer: Answer::Holds(holds),
+                    stamp: *stamp,
                 },
             );
         }
@@ -1124,16 +1236,22 @@ impl Core {
         }
     }
 
-    fn acked(&mut self, from: NodeId, term: Term, answer: Answer, step: &mut Step) {
+    fn acked(&mut self, from: NodeId, ack: Ack, step: &mut Step) {
+        let Ack {
+            term,
+            answer,
+            stamp,
+        } = ack;
         if term != self.hard.term() {
             return;
         }
-        let Role::Leader { peers } = &mut self.role else {
+        let Role::Leader { peers, .. } = &mut self.role else {
             return;
         };
         let Some(progress) = peers.get_mut(&from) else {
             return;
         };
+        progress.stamp = progress.stamp.max(stamp);
         match answer {
             Answer::Holds(index) => {
                 progress.matched = progress.matched.max(index);
@@ -1153,7 +1271,7 @@ impl Core {
     /// As the leader, commits as far as a quorum's disks hold its log,
     /// up to an entry of its own term.
     fn advance(&mut self) {
-        let Role::Leader { peers } = &self.role else {
+        let Role::Leader { peers, .. } = &self.role else {
             return;
         };
         let me = self.config.me;

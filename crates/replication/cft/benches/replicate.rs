@@ -2,7 +2,8 @@
 //! with a signed journal that syncs every write before it counts.
 //!
 //! One writer measures the latency of a write (from the proposal to the
-//! leader applying it), many writers the throughput. Each peer gets one
+//! leader applying it), many writers the throughput. Then the same for
+//! reads under the leader's lease, which ask no other replica. Each peer gets one
 //! connection that stays open; the core's thread writes every message it
 //! has before it flushes. Run with `cargo bench -p oleaph-cft --bench
 //! replicate`; `CFT_SECONDS` sets how long each round runs (default 5)
@@ -238,9 +239,18 @@ impl Cluster {
     }
 }
 
-/// The latencies of the writes `writers` made in `length`, and how many
-/// the leader refused.
-fn round(handle: &Handle, writers: usize, length: Duration) -> (Vec<Duration>, u64) {
+/// What a round asks of the leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Commands to commit.
+    Writes,
+    /// Reads under the leader's lease.
+    Reads,
+}
+
+/// The latencies of what `writers` asked in `length`, and how many the
+/// leader refused.
+fn round(handle: &Handle, writers: usize, length: Duration, work: Work) -> (Vec<Duration>, u64) {
     let stop = Arc::new(AtomicBool::new(false));
     let all = Arc::new(Mutex::new((Vec::new(), 0_u64)));
     let threads: Vec<_> = (0..writers)
@@ -249,7 +259,7 @@ fn round(handle: &Handle, writers: usize, length: Duration) -> (Vec<Duration>, u
             let stop = Arc::clone(&stop);
             let all = Arc::clone(&all);
             thread::spawn(move || {
-                let (latencies, refused) = write(&handle, writer, &stop);
+                let (latencies, refused) = write(&handle, writer, &stop, work);
                 let mut all = all.lock().unwrap();
                 all.0.extend(latencies);
                 all.1 = all.1.saturating_add(refused);
@@ -266,9 +276,9 @@ fn round(handle: &Handle, writers: usize, length: Duration) -> (Vec<Duration>, u
     (latencies, refused)
 }
 
-/// One writer's writes until `stop`: the latency of each committed one,
-/// and how many were not.
-fn write(handle: &Handle, writer: usize, stop: &AtomicBool) -> (Vec<Duration>, u64) {
+/// One writer's writes, or reads, until `stop`: the latency of each one
+/// that committed or was readable, and how many were not.
+fn write(handle: &Handle, writer: usize, stop: &AtomicBool, work: Work) -> (Vec<Duration>, u64) {
     let mut latencies = Vec::new();
     let mut refused: u64 = 0;
     let mut n: u64 = 0;
@@ -278,8 +288,14 @@ fn write(handle: &Handle, writer: usize, stop: &AtomicBool) -> (Vec<Duration>, u
         command[8..16].copy_from_slice(&n.to_le_bytes());
         n = n.wrapping_add(1);
         let started = Instant::now();
-        match handle.propose(command).wait() {
-            Some(Outcome::Committed(_)) => latencies.push(started.elapsed()),
+        let outcome = match work {
+            Work::Writes => handle.propose(command).wait(),
+            Work::Reads => handle.read().wait(),
+        };
+        match outcome {
+            Some(Outcome::Committed(_) | Outcome::Readable(_)) => {
+                latencies.push(started.elapsed());
+            }
             _ => refused = refused.saturating_add(1),
         }
     }
@@ -316,16 +332,19 @@ fn main() {
         return;
     }
     let handle = &cluster.handles[&leader];
-    let _warm = round(handle, 8, Duration::from_secs(1));
-    println!("writers  p50 ms  p99 ms  writes/s  refused");
-    for writers in counts {
-        let length = Duration::from_secs(seconds);
-        let (latencies, refused) = round(handle, writers, length);
-        let rate = f64::from(u32::try_from(latencies.len()).unwrap()) / length.as_secs_f64();
-        println!(
-            "{writers:>7}  {:>6.3}  {:>6.3}  {rate:>8.0}  {refused:>7}",
-            quantile(&latencies, 500).as_secs_f64() * 1e3,
-            quantile(&latencies, 990).as_secs_f64() * 1e3,
-        );
+    let _warm = round(handle, 8, Duration::from_secs(1), Work::Writes);
+    println!("work    clients  p50 ms  p99 ms     ops/s  refused");
+    for work in [Work::Writes, Work::Reads] {
+        for writers in counts.iter().copied() {
+            let length = Duration::from_secs(seconds);
+            let (latencies, refused) = round(handle, writers, length, work);
+            let rate = f64::from(u32::try_from(latencies.len()).unwrap()) / length.as_secs_f64();
+            println!(
+                "{:<6}  {writers:>7}  {:>6.3}  {:>6.3}  {rate:>8.0}  {refused:>7}",
+                format!("{work:?}").to_lowercase(),
+                quantile(&latencies, 500).as_secs_f64() * 1e3,
+                quantile(&latencies, 990).as_secs_f64() * 1e3,
+            );
+        }
     }
 }

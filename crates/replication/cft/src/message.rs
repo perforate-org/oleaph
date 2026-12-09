@@ -5,7 +5,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::log::{Base, Entry, put_u64s, too_long};
-use crate::position::{Index, Position, Term};
+use crate::position::{Index, Position, Term, Time};
 
 const REQUEST_VOTE: u8 = 0;
 const VOTE: u8 = 1;
@@ -20,6 +20,9 @@ const REFUSED: u8 = 1;
 
 const HOLDS: u8 = 0;
 const LACKS: u8 = 1;
+
+const UNSTAMPED: u8 = 0;
+const STAMPED: u8 = 1;
 
 /// A voter's answer to a request for its vote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,9 @@ pub enum Message {
         term: Term,
         /// What it holds.
         answer: Answer,
+        /// The latest stamp of an append from the leader it waits for
+        /// since it took that append, if it took one in this term.
+        stamp: Option<Time>,
     },
     /// The leader's snapshot, for a follower that lacks entries the
     /// leader no longer holds. The state it stands for travels beside it,
@@ -133,6 +139,7 @@ impl Message {
                         prev.index().get(),
                         prev.term().get(),
                         append.commit().get(),
+                        append.stamp().as_millis(),
                     ],
                 );
                 let entries = append.entries();
@@ -142,7 +149,11 @@ impl Message {
                     entry.encode(out)?;
                 }
             }
-            Self::Ack { term, answer } => {
+            Self::Ack {
+                term,
+                answer,
+                stamp,
+            } => {
                 out.push(ACK);
                 put_u64s(out, [term.get()]);
                 let (tag, index) = match answer {
@@ -151,6 +162,13 @@ impl Message {
                 };
                 out.push(tag);
                 put_u64s(out, [index.get()]);
+                match stamp {
+                    Some(stamp) => {
+                        out.push(STAMPED);
+                        put_u64s(out, [stamp.as_millis()]);
+                    }
+                    None => out.push(UNSTAMPED),
+                }
             }
             Self::Snapshot { term, base } => {
                 out.push(SNAPSHOT);
@@ -193,12 +211,13 @@ impl Message {
             APPEND => {
                 let prev = position(&mut reader)?;
                 let commit = Index::new(reader.read()?);
+                let stamp = Time::from_millis(reader.read()?);
                 let count: u32 = reader.read()?;
                 let mut entries = Vec::new();
                 for _ in 0..count {
                     entries.push(Entry::decode(&mut reader)?);
                 }
-                Self::Append(Append::new(term, prev, entries, commit))
+                Self::Append(Append::new(term, prev, entries, commit).stamped(stamp))
             }
             ACK => {
                 let kind: u8 = reader.read()?;
@@ -208,7 +227,16 @@ impl Message {
                     LACKS => Answer::Lacks(index),
                     other => return Err(DecodeError::Tag(other)),
                 };
-                Self::Ack { term, answer }
+                let stamp = match reader.read::<u8>()? {
+                    UNSTAMPED => None,
+                    STAMPED => Some(Time::from_millis(reader.read()?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Self::Ack {
+                    term,
+                    answer,
+                    stamp,
+                }
             }
             SNAPSHOT => Self::Snapshot {
                 term,
@@ -222,18 +250,20 @@ impl Message {
 }
 
 /// The leader of `term` sends the entries that follow `prev` in its log,
-/// and how far it knows the log is committed.
+/// how far it knows the log is committed, and when its clock says it sent
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Append {
     term: Term,
     prev: Position,
     entries: Vec<Entry>,
     commit: Index,
+    stamp: Time,
 }
 
 impl Append {
     /// `entries` after `prev`, from the leader of `term`, which knows the
-    /// log committed up to `commit`.
+    /// log committed up to `commit`, stamped at the origin.
     #[must_use]
     pub const fn new(term: Term, prev: Position, entries: Vec<Entry>, commit: Index) -> Self {
         Self {
@@ -241,7 +271,20 @@ impl Append {
             prev,
             entries,
             commit,
+            stamp: Time::from_millis(0),
         }
+    }
+
+    /// The same, stamped at `stamp` by the leader's clock.
+    #[must_use]
+    pub fn stamped(self, stamp: Time) -> Self {
+        Self { stamp, ..self }
+    }
+
+    /// When the leader's clock says it sent it.
+    #[must_use]
+    pub const fn stamp(&self) -> Time {
+        self.stamp
     }
 
     /// The leader's term.

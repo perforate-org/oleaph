@@ -41,8 +41,8 @@ use oleaph_consensus::NodeId;
 use oleaph_codec::DecodeError;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, Snapshot, Step, Time, Write,
-    WriteId,
+    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, ReadError, Snapshot, Step, Time,
+    Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -191,6 +191,11 @@ pub enum Outcome {
     /// This replica stopped leading, left out of the members, before it
     /// learned what became of it: it may commit or not.
     Unknown,
+    /// A read may go to the machine: when it was asked, this replica led
+    /// and no other leader could have committed anything, and its machine
+    /// has applied the log up to this index, which holds every write
+    /// committed before.
+    Readable(Index),
 }
 
 /// Why a replica stopped.
@@ -265,6 +270,19 @@ impl Handle {
         Ticket(ticket)
     }
 
+    /// Asks to read from this replica's machine. The ticket answers
+    /// [`Outcome::Readable`] once the machine holds every write committed
+    /// before the ask, so that a read of it then is linearizable; or
+    /// [`Outcome::Refused`] when this replica does not lead. A leader that
+    /// is not sure yet that it is the only one (see [`Core::read`]) waits
+    /// until it is, or until it steps down.
+    #[must_use]
+    pub fn read(&self) -> Ticket {
+        let (answer, ticket) = mpsc::channel();
+        self.0.read(answer);
+        Ticket(ticket)
+    }
+
     /// Hands it mail `from` another replica. A stopped replica drops it,
     /// as the network may. So does every replica a bare snapshot, which
     /// comes as its image's offer.
@@ -277,6 +295,7 @@ impl Handle {
 trait Inbox: Send + Sync {
     fn propose(&self, command: Vec<u8>, answer: Answer);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer);
+    fn read(&self, answer: Answer);
     fn deliver(&self, from: NodeId, mail: Mail);
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -332,6 +351,7 @@ impl Node {
                 disk: Disk { jobs: Some(jobs) },
                 applied,
                 waiting: BTreeMap::new(),
+                reads: Reads::default(),
                 started: Instant::now(),
                 held: None,
                 assembly: Assembly::default(),
@@ -426,11 +446,9 @@ impl<L: Link, M: Machine> Shared<L, M> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        self.driver
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .waiting
-            .clear();
+        let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
+        driver.waiting.clear();
+        driver.reads = Reads::default();
     }
 
     fn fail(&self, failure: Stopped) {
@@ -535,6 +553,10 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
         self.work(|driver| driver.change(voters, learners, answer));
     }
 
+    fn read(&self, answer: Answer) {
+        self.work(|driver| driver.read(answer));
+    }
+
     fn deliver(&self, from: NodeId, mail: Mail) {
         match mail {
             // A snapshot comes with its image, as an offer.
@@ -568,6 +590,8 @@ struct Driver<L, M: Machine> {
     applied: Index,
     /// The proposals not yet decided, by index, with their term.
     waiting: BTreeMap<Index, (Term, Answer)>,
+    /// The reads waiting for a lease.
+    reads: Reads,
     started: Instant,
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
@@ -580,7 +604,17 @@ struct Driver<L, M: Machine> {
 impl<L: Link, M: Machine> Driver<L, M> {
     fn step(&mut self, event: Event) -> Result<(), Stopped> {
         let step = self.core.handle(event);
-        self.carry(step)
+        self.carry(step)?;
+        // An answer may have renewed the lease, or a step taken it away.
+        self.reads.retry(&self.core);
+        Ok(())
+    }
+
+    /// Reads the clock, then answers a read, or keeps it for later.
+    fn read(&mut self, answer: Answer) -> Result<(), Stopped> {
+        self.tick()?;
+        self.reads.ask(&self.core, answer);
+        Ok(())
     }
 
     fn tick(&mut self) -> Result<(), Stopped> {
@@ -893,6 +927,35 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Outcome::Lost
             };
             let _told = answer.send(outcome);
+        }
+    }
+}
+
+/// The reads a leader's core was not sure of yet.
+#[derive(Default)]
+struct Reads(Vec<Answer>);
+
+impl Reads {
+    /// Answers a read if `core` can say now whether it may go to the
+    /// machine, or keeps it. A driver applies every commit as it carries
+    /// the step that made it, so the machine holds the log up to the
+    /// read's index already.
+    fn ask(&mut self, core: &Core, answer: Answer) {
+        match core.read() {
+            Ok(index) => {
+                let _told = answer.send(Outcome::Readable(index));
+            }
+            Err(ReadError::Unsure) => self.0.push(answer),
+            Err(ReadError::NotLeader(not)) => {
+                let _told = answer.send(Outcome::Refused(not));
+            }
+        }
+    }
+
+    /// Asks again for every read it keeps.
+    fn retry(&mut self, core: &Core) {
+        for answer in std::mem::take(&mut self.0) {
+            self.ask(core, answer);
         }
     }
 }
