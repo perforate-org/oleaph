@@ -50,27 +50,41 @@ replayed="${QUINT_TRACE_DIR:-$scratch}/$(basename "$PWD")"
 step() { printf '\n== %s\n' "$*"; }
 
 # Runs FUNCTION on each ARG in the background, as many at once as there
-# are cores (quint keeps one busy), and prints each one's output in the
-# order given once its batch is done. Fails if any of them failed.
-# Batches rather than `wait -n`, which macOS's bash 3.2 lacks. FUNCTION
-# finds its position among the ARGs in `side_index`.
+# are cores (quint keeps one busy): a new one starts as soon as one ends,
+# so a long one holds up no others. Prints each one's output in the order
+# given, as soon as it and every one before it are done. Fails if any of
+# them failed. Polls with `kill -0` rather than `wait -n`, which macOS's
+# bash 3.2 lacks. FUNCTION finds its position among the ARGs in
+# `side_index`.
 #
 # Usage: side_by_side FUNCTION ARG...
 side_by_side() {
-  local fn="$1" cores start index failed=0
+  local fn="$1" cores next=0 printed=0 running=0 index failed=0
   shift
-  local -a args=("$@") pids
+  local -a args=("$@") pids done
   cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
-  for ((start = 0; start < ${#args[@]}; start += cores)); do
-    pids=()
-    for ((index = start; index < start + cores && index < ${#args[@]}; index++)); do
-      side_index="$index" "$fn" "${args[index]}" > "$scratch/out-$index" 2>&1 &
-      pids+=("$!")
+  while [ "$printed" -lt "${#args[@]}" ]; do
+    while [ "$running" -lt "$cores" ] && [ "$next" -lt "${#args[@]}" ]; do
+      side_index="$next" "$fn" "${args[next]}" > "$scratch/out-$next" 2>&1 &
+      pids[next]="$!"
+      done[next]=no
+      next=$((next + 1))
+      running=$((running + 1))
     done
-    for ((index = start; index < start + ${#pids[@]}; index++)); do
-      wait "${pids[index - start]}" || failed=1
-      cat "$scratch/out-$index"
+    for ((index = printed; index < next; index++)); do
+      if [ "${done[index]}" = no ] && ! kill -0 "${pids[index]}" 2> /dev/null; then
+        wait "${pids[index]}" || failed=1
+        done[index]=yes
+        running=$((running - 1))
+      fi
     done
+    while [ "$printed" -lt "$next" ] && [ "${done[printed]}" = yes ]; do
+      cat "$scratch/out-$printed"
+      printed=$((printed + 1))
+    done
+    if [ "$printed" -lt "${#args[@]}" ]; then
+      sleep 1
+    fi
   done
   return "$failed"
 }

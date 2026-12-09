@@ -103,23 +103,23 @@ if runs run; then
       fi
     fi
   }
-  # Each instance's runs for `safety` in a share per core, side by side,
-  # the longest first, then the witnesses: one simulation of m4 alone
-  # took longer than CI waits for the whole job.
+  # Each instance's runs for `safety` in a share per core, side by side
+  # with the witnesses, the longest first: one simulation of m4 alone took
+  # longer than CI waits for the whole job.
   cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
   share="$(((samples + cores - 1) / cores))"
   simulations=()
-  for instance in m4 n3; do
+  for instance in n3 m4; do
     for ((index = 0; index < cores; index++)); do
       simulations+=("safety $instance")
     done
   done
   side_by_side simulation "${simulations[@]}" \
-    "witness committedSomething n3" \
-    "witness heldLease n3" \
+    "witness installedSnapshot n3long" \
     "witness committedInALaterTerm n3long" \
-    "witness changedVoters m4" \
-    "witness installedSnapshot n3long"
+    "witness heldLease n3" \
+    "witness committedSomething n3" \
+    "witness changedVoters m4"
 fi
 
 if runs replay; then
