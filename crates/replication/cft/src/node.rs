@@ -304,6 +304,10 @@ impl<L: Link, M: Machine> Shared<L, M> {
         let Some(mut driver) = lock(&self.driver) else {
             return self.fail(Stopped::Panicked);
         };
+        // It may have stopped while this thread waited for the core.
+        if self.stopped() {
+            return;
+        }
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
         driver.link.flush();
         drop(driver);
@@ -321,8 +325,15 @@ impl<L: Link, M: Machine> Shared<L, M> {
             let mut driver = match self.driver.try_lock() {
                 Ok(driver) => driver,
                 Err(TryLockError::WouldBlock) => return,
-                Err(TryLockError::Poisoned(_)) => return self.fail(Stopped::Panicked),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    // The error holds the core, which stopping takes.
+                    drop(poisoned);
+                    return self.fail(Stopped::Panicked);
+                }
             };
+            if self.stopped() {
+                return;
+            }
             let done = self.hand_over(&mut driver);
             driver.link.flush();
             drop(driver);
