@@ -37,6 +37,13 @@
 ///   committed and it has committed an entry of its own term. A leader
 ///   that the committed members leave out steps down (`retire`).
 ///   Learners take the log and vote for nobody.
+/// - A replica asks for votes only once a quorum would vote for it
+///   (pre-vote), so a replica cut off from the others does not push the
+///   term up for everyone when it comes back. A follower votes for nobody
+///   and answers no pre-vote until it stops waiting for its leader itself
+///   (`timeout`): a quorum that heard from a leader elects no other until
+///   each of them waited its patience, which is what lets a leader read on
+///   a lease. A follower that comes back from a crash waits too.
 module raft {
   // ------------------------------------------------------------------
   // Parameters
@@ -60,7 +67,7 @@ module raft {
   // Types
   // ------------------------------------------------------------------
 
-  type Role = Follower | Candidate | Leader
+  type Role = Follower | PreCandidate | Candidate | Leader
   type Verdict = Granted | Refused
   /// Who votes and who learns. Under a joint entry (`old != new`) a
   /// decision takes a majority of `old` and a majority of `new`.
@@ -86,7 +93,12 @@ module raft {
     role: Role,
     // The leader of `term`, once heard from.
     leader: str,
-    // As a candidate, the voters that granted their vote.
+    // As a follower, whether it still waits for its leader, which it heard
+    // from or, since it started, may yet: it votes for nobody until it
+    // stops waiting itself (`timeout`).
+    waits: bool,
+    // As a candidate, the voters that granted their vote; as a
+    // pre-candidate, those that would.
     granted: Set[str],
     // As a follower, how much of `log` it has from the leader of `term`.
     verified: int,
@@ -100,6 +112,10 @@ module raft {
   type Message =
     | RequestVote({ term: int, from: str, lastTerm: int, lastIndex: int })
     | Vote({ term: int, from: str, to: str, verdict: Verdict })
+    // A pre-candidate asks whether a voter would vote for it in `term`,
+    // the term after its own, which it has not started.
+    | PreVote({ term: int, from: str, lastTerm: int, lastIndex: int })
+    | PreVoted({ term: int, from: str, to: str, verdict: Verdict })
     | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int })
     | Ack({ term: int, from: str, to: str, index: int })
     // The leader's snapshot: the state of the entries up to `base`, which
@@ -194,7 +210,7 @@ module raft {
   /// leader it does not know yet, with no vote cast.
   pure def heard(s: Replica, term: int): Replica =
     if (term > s.term)
-      { ...s, term: term, voted: Nobody, role: Follower, leader: Nobody, granted: Set(), verified: 0 }
+      { ...s, term: term, voted: Nobody, role: Follower, leader: Nobody, waits: s.role == Follower and s.waits, granted: Set(), verified: 0 }
     else
       s
 
@@ -205,6 +221,7 @@ module raft {
     log: s.disk,
     role: Follower,
     leader: Nobody,
+    waits: true,
     granted: Set(),
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
@@ -240,25 +257,82 @@ module raft {
   // Actions
   // ------------------------------------------------------------------
 
-  /// `r` stops waiting for a leader and stands in the next term.
+  /// `s`, the replica `r`, once it stands in the next term, and its
+  /// request for votes.
+  pure def stood(r: str, s: Replica): (Replica, Message) = (
+    { ...s, term: s.term + 1, voted: r, role: Candidate, leader: Nobody, waits: false, granted: Set(r), verified: 0 },
+    RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length() }),
+  )
+
+  /// Whether a candidate whose log ends at `endIndex` in `endTerm` is at
+  /// least as up to date as `s`.
+  pure def upToDate(s: Replica, endTerm: int, endIndex: int): bool =
+    endTerm > lastTerm(s.log) or (endTerm == lastTerm(s.log) and endIndex >= s.log.length())
+
+  /// `r` stops waiting for a leader. A voter asks whether the voters would
+  /// vote for it in the next term; a quorum of itself alone makes it
+  /// stand. A replica that may not stand only stops waiting.
   action timeout(r: str): bool = {
     val s = replicas.get(r)
+    val pre = { ...s, role: PreCandidate, leader: Nobody, waits: false, granted: Set(r), verified: 0 }
+    val ask = PreVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length() })
+    val alone = quorum(membersOf(s.log), Set(r))
+    val stands = eligible(r, s)
     all {
       s.role != Leader,
-      eligible(r, s),
       s.term < MaxTerm,
-      replicas' = replicas.set(r, {
-        ...s,
-        term: s.term + 1,
-        voted: r,
-        role: Candidate,
-        leader: Nobody,
-        granted: Set(r),
-        verified: 0,
-      }),
-      messages' = messages.union(Set(RequestVote({
-        term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(),
-      }))),
+      replicas' = replicas.set(r,
+        if (not(stands)) { ...s, leader: Nobody, waits: false }
+        else if (alone) stood(r, s)._1
+        else pre),
+      messages' = if (not(stands)) messages else messages.union(Set(if (alone) stood(r, s)._2 else ask)),
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// `r` answers a pre-candidate: it would vote for it unless it still
+  /// waits for a leader, leads, or is in a later term, or its log is more
+  /// up to date. It changes nothing.
+  action receivePreVote(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int }): bool = {
+    val s = replicas.get(r)
+    val grant = and {
+      s.role != Leader and not(s.role == Follower and s.waits),
+      upToDate(s, m.lastTerm, m.lastIndex),
+      m.term > s.term,
+    }
+    all {
+      r != m.from,
+      replicas' = replicas,
+      // A refusal carries the voter's own term.
+      messages' = messages.union(Set(PreVoted(if (grant) { term: m.term, from: r, to: m.from, verdict: Granted } else { term: s.term, from: r, to: m.from, verdict: Refused }))),
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// `r` counts a grant of its pre-vote; a quorum of them makes it stand.
+  /// A refusal in a later term makes it take that term: asking again in a
+  /// term the voter has seen would never win it.
+  action receivePreVoted(r: str, m: { term: int, from: str, to: str, verdict: Verdict }): bool = {
+    val s = replicas.get(r)
+    val counted = s.granted.union(Set(m.from))
+    val wins = quorum(membersOf(s.log), counted)
+    all {
+      m.to == r,
+      if (m.verdict == Granted) all {
+        s.role == PreCandidate,
+        m.term == s.term + 1,
+        s.term < MaxTerm,
+        replicas' = replicas.set(r, if (wins) stood(r, s)._1 else { ...s, granted: counted }),
+        messages' = if (wins) messages.union(Set(stood(r, s)._2)) else messages,
+      } else all {
+        m.term > s.term,
+        replicas' = replicas.set(r, heard(s, m.term)),
+        messages' = messages,
+      },
       elected' = elected,
       decided' = decided,
       broken' = broken,
@@ -267,16 +341,18 @@ module raft {
 
   /// `r` answers a request for its vote. It grants it once a term, and
   /// only to a candidate whose log is at least as up to date as its own.
+  /// A follower that waits for its leader does not read it: it does not
+  /// even take its term.
   action receiveVoteRequest(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int }): bool = {
     val s = heard(replicas.get(r), m.term)
-    val upToDate = m.lastTerm > lastTerm(s.log) or (m.lastTerm == lastTerm(s.log) and m.lastIndex >= s.log.length())
     val grant = and {
       m.term == s.term,
       s.voted == Nobody or s.voted == m.from,
-      upToDate,
+      upToDate(s, m.lastTerm, m.lastIndex),
     }
     all {
       r != m.from,
+      not(replicas.get(r).role == Follower and replicas.get(r).waits),
       replicas' = replicas.set(r, if (grant) { ...s, voted: m.from } else s),
       messages' = messages.union(Set(Vote({ term: s.term, from: r, to: m.from, verdict: if (grant) Granted else Refused }))),
       elected' = elected,
@@ -367,6 +443,7 @@ module raft {
         ...s,
         role: Follower,
         leader: m.from,
+        waits: true,
         granted: Set(),
         log: merged(s.log, m.prev, m.entries),
         verified: max(s.verified, last),
@@ -472,7 +549,7 @@ module raft {
   /// acknowledged no more, is replaced by it.
   action receiveSnapshot(r: str, m: { term: int, from: str, to: str, base: int, state: List[Entry] }): bool = {
     val s = heard(replicas.get(r), m.term)
-    val follows = { ...s, role: Follower, leader: m.from, granted: Set(), verified: max(s.verified, m.base) }
+    val follows = { ...s, role: Follower, leader: m.from, waits: true, granted: Set(), verified: max(s.verified, m.base) }
     val holds = m.base <= durable(s) and termAt(s.log, m.base) == lastTerm(m.state)
     all {
       m.to == r,
@@ -595,6 +672,7 @@ module raft {
       log: [],
       role: Follower,
       leader: Nobody,
+      waits: true,
       granted: Set(),
       verified: 0,
       matched: Replicas.mapBy(_ => 0),
@@ -615,7 +693,9 @@ module raft {
     val appends = messages.filter(m => match m { | Append(_) => true | _ => false })
     val acks = messages.filter(m => match m { | Ack(_) => true | _ => false })
     val snapshots = messages.filter(m => match m { | Snapshot(_) => true | _ => false })
-    nondet kind = Set(requests, votes, appends, acks, snapshots).filter(k => k != Set()).oneOf()
+    val asks = messages.filter(m => match m { | PreVote(_) => true | _ => false })
+    val answers = messages.filter(m => match m { | PreVoted(_) => true | _ => false })
+    nondet kind = Set(requests, votes, appends, acks, snapshots, asks, answers).filter(k => k != Set()).oneOf()
     nondet m = kind.oneOf()
     nondet voter = Replicas.oneOf()
     match m {
@@ -624,6 +704,8 @@ module raft {
       | Append(q) => receiveAppend(q.to, q)
       | Ack(q) => receiveAck(q.to, q)
       | Snapshot(q) => receiveSnapshot(q.to, q)
+      | PreVote(q) => receivePreVote(voter, q)
+      | PreVoted(q) => receivePreVoted(q.to, q)
     }
   }
 
@@ -652,7 +734,7 @@ module raft {
     }
   }
 
-  /// `step`, weighted for random runs: a replica stands for election only
+  /// `step`, weighted for random runs: a replica stops waiting mostly
   /// while it knows no leader of its term, a crash, an election or a
   /// proposal is a rare step (proposals fill the log, which leaves no room
   /// for a change of members), a leader sends from an index its log has,
@@ -671,10 +753,13 @@ module raft {
     // As far as it may commit, as the code does.
     val n = 1.to(MaxLog + 2).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
     nondet rare = 0.to(5).oneOf()
+    nondet rarer = 0.to(30).oneOf()
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
     any {
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
+      // A follower stops waiting for its leader, which may have crashed.
+      all { rarer == 0, timeout(r) },
       all { rare == 0, crash(r) },
       all { rare == 0, propose(r, v) },
       all { rare == 0, compact(r, replicas.get(r).commit) },
@@ -785,10 +870,14 @@ module n3 {
     MaxLog = 3,
   ).*
 
-  /// n1 asks for the votes of term 1 and n2 grants its own.
+  /// n1 and n2 stop waiting for a leader; n2 would vote for n1, which
+  /// asks for the votes of term 1, and n2 grants its own.
   run electN1 =
     init
       .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
       .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
@@ -863,17 +952,71 @@ module n3 {
   /// n2 voted for n1 in term 1 and grants n3 nothing in it.
   run oneVoteATermTest =
     electN1
+      .then(timeout("n2"))
       .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
 
-  /// n1 commits `a` with n2; n3, whose log is empty, stands in term 2 and
-  /// n2 refuses it its vote.
+  /// n1 commits `a` with n2; once n2 stops waiting for n1, it would not
+  /// vote for n3, whose log is empty, nor does it.
   run anOutOfDateCandidateGetsNoVoteTest =
     electAndCommitTest
-      .then(timeout("n3"))
-      .then(timeout("n3"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused })))
       .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused })))
+
+  /// n2 follows n1: it would vote for nobody, and reads no request for
+  /// votes, not even its term.
+  run aFollowerVotesForNobodyTest =
+    electAndCommitTest
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .fail()
+
+  /// n2 waits for n1, and a later term it hears of, from an answer to a
+  /// request it never made, does not stop it waiting.
+  run aFollowerWaitsInALaterTermTest =
+    electAndCommitTest
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Refused }))
+      .expect(replicas.get("n2").term == 2)
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .fail()
+
+  /// n2 comes back from a crash and waits before it votes.
+  run aReplicaThatComesBackWaitsTest =
+    electAndCommitTest
+      .then(crash("n2"))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .fail()
+
+  /// A replica that stops waiting asks first: its term stays.
+  run aPreVoteStartsNoTermTest =
+    init
+      .then(timeout("n3"))
+      .expect(replicas.get("n3").term == 0 and replicas.get("n3").role == PreCandidate)
+
+  /// n3 asks for term 1 and n2, in term 3, refuses: n3 takes term 3, so
+  /// that it asks for term 4 next.
+  run aRefusalOfALaterTermIsTakenTest =
+    init
+      .then(timeout("n3"))
+      .then(receivePreVoted("n3", { term: 3, from: "n2", to: "n3", verdict: Refused }))
+      .expect(all {
+        replicas.get("n3").term == 3,
+        replicas.get("n3").role == Follower,
+        not(replicas.get("n3").waits),
+      })
+
+  /// n2 stops waiting for n1 and asks, then hears from n1 again: an
+  /// answer that comes late makes it stand no more.
+  run aFollowerCountsNoLatePreVoteTest =
+    electAndCommitTest
+      .then(timeout("n2"))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .fail()
 
   /// n1 appends `a` in term 1 and syncs it, n2 syncs it too, then n2 leads
   /// term 2 (n3 votes). Entries of an earlier term on a quorum's disks are
@@ -884,6 +1027,8 @@ module n3 {
       .then(sync("n1"))
       .then(sync("n2"))
       .then(timeout("n2"))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(timeout("n3"))
       .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(sendAppend("n2", "n3", 0))
@@ -899,6 +1044,7 @@ module n3 {
   run aCrashKeepsTheVoteTest =
     electN1
       .then(crash("n2"))
+      .then(timeout("n2"))
       .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
 
@@ -988,6 +1134,7 @@ module m4 {
     log: [],
     role: Follower,
     leader: Nobody,
+    waits: true,
     granted: Set(),
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
@@ -995,7 +1142,7 @@ module m4 {
   }
 
   pure val Led: str -> Replica = Map(
-    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), commit: 1 },
+    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), commit: 1 },
     "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], leader: "n1", verified: 1 },
     "n3" -> Fresh,
     "n4" -> Fresh,
@@ -1026,6 +1173,9 @@ module m4 {
   run n1Leads =
     init
       .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
       .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
@@ -1058,9 +1208,14 @@ module m4 {
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
 
-  /// A replica that is no voter does not stand.
+  /// A replica that is no voter does not stand: it only stops waiting,
+  /// and would vote for a voter its log names, n1 here.
   run aLearnerDoesNotStandTest =
-    init.then(timeout("n4")).fail()
+    init
+      .then(timeout("n4"))
+      .expect(replicas.get("n4").role == Follower and replicas.get("n4").term == 0 and messages == Set())
+      .then(receivePreVote("n4", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n4", to: "n1", verdict: Granted })))
 
   /// A new leader changes nothing before it commits an entry of its term.
   run aChangeWaitsForACommitInTheLeadersTermTest =
@@ -1098,7 +1253,7 @@ module m4 {
       .then(sync("n1"))
       .then(crash("n1"))
       .then(timeout("n1"))
-      .expect(replicas.get("n1").role == Candidate)
+      .expect(replicas.get("n1").role == PreCandidate)
 
   /// The whole change: the joint entry commits once n1's disk holds it
   /// too, n1 appends the entry of `New`, which n2 and n4 commit without
@@ -1126,5 +1281,5 @@ module m4 {
         safety,
       })
       .then(timeout("n1"))
-      .fail()
+      .expect(replicas.get("n1").role == Follower and replicas.get("n1").term == 1)
 }

@@ -500,12 +500,21 @@ fn one_voter_leads_and_commits_once_its_disk_holds_the_entry() {
     );
 }
 
-/// Elects n1 in a cluster of three, with every message delivered.
+/// Elects n1 in a cluster of three: every replica stops waiting, and
+/// only n1's requests and the answers to them are delivered.
 fn elected() -> Cluster {
     let mut cluster = Cluster::new(3, 1);
-    cluster.handle(node(1), Event::Tick(Time::from_millis(1000)));
-    for (from, to, message) in std::mem::take(&mut cluster.flight) {
-        cluster.handle(to, Event::Received { from, message });
+    for id in 1..=3 {
+        cluster.handle(node(id), Event::Tick(Time::from_millis(1000)));
+    }
+    // The pre-votes, their answers, the requests for votes.
+    for _ in 0..3 {
+        for (from, to, message) in std::mem::take(&mut cluster.flight) {
+            let answer = matches!(message, Message::PreVoted { .. } | Message::Vote { .. });
+            if from == node(1) || (to == node(1) && answer) {
+                cluster.handle(to, Event::Received { from, message });
+            }
+        }
     }
     for (from, to, message) in std::mem::take(&mut cluster.flight) {
         if matches!(message, Message::Vote { .. }) {
@@ -618,23 +627,46 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
         Base::default(),
         Vec::new(),
     );
+    // n2 stops waiting for n1, so that it would vote.
+    cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
     cluster.flight.clear();
     cluster.handle(node(3), Event::Tick(Time::from_millis(5000)));
-    let request = cluster
+    let (_, _, ask) = cluster
         .flight
         .iter()
-        .find(|(_, to, message)| *to == node(2) && matches!(message, Message::RequestVote { .. }))
+        .find(|(_, to, message)| *to == node(2) && matches!(message, Message::PreVote { .. }))
         .cloned()
         .unwrap();
+    let Message::PreVote { last, .. } = ask else {
+        panic!("not a pre-vote");
+    };
     cluster.flight.clear();
-    cluster.handle(
-        node(2),
-        Event::Received {
-            from: request.0,
-            message: request.2,
+    for message in [
+        ask,
+        Message::RequestVote {
+            term: Term::new(2),
+            last,
         },
-    );
-    let refused = cluster.flight.iter().any(|(_, _, message)| {
+    ] {
+        cluster.handle(
+            node(2),
+            Event::Received {
+                from: node(3),
+                message,
+            },
+        );
+    }
+    let refused =
+        |want: fn(&Message) -> bool| cluster.flight.iter().any(|(_, _, message)| want(message));
+    let refused = refused(|message| {
+        matches!(
+            message,
+            Message::PreVoted {
+                verdict: crate::message::Verdict::Refused,
+                ..
+            }
+        )
+    }) && refused(|message| {
         matches!(
             message,
             Message::Vote {
@@ -653,12 +685,16 @@ fn a_new_leader_commits_an_earlier_term_only_with_its_own() {
     for id in [1, 2, 3] {
         cluster.sync(node(id));
     }
+    // n3 stops waiting for n1, so that it would vote for n2.
+    cluster.handle(node(3), Event::Tick(Time::from_millis(5000)));
     cluster.flight.clear();
     // n1's blank entry of term 1 is on every disk, but no one knows it is
     // committed. n2 stands in term 2 and wins.
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
-    deliver(&mut cluster);
-    deliver(&mut cluster);
+    // Asks, answers, requests, votes.
+    for _ in 0..4 {
+        deliver(&mut cluster);
+    }
     assert_eq!(cluster.leader(), Some(node(2)), "n2 leads term 2");
     deliver(&mut cluster);
     assert_eq!(
@@ -730,8 +766,9 @@ fn the_deadline_fires_once_reached() {
     let mut core = Core::new(config(1, 3, 7));
     let deadline = core.deadline;
     let step = core.handle(Event::Tick(deadline));
-    assert_eq!(core.standing(), Standing::Candidate, "it stands at once");
-    assert_eq!(step.sends().len(), 2, "and asks both others");
+    assert_eq!(core.standing(), Standing::PreCandidate, "it asks at once");
+    assert_eq!(core.term(), Term::ZERO, "in no term of its own");
+    assert_eq!(step.sends().len(), 2, "both others");
 }
 
 #[test]
@@ -766,43 +803,148 @@ fn waits_are_spread() {
 #[test]
 fn echoes_are_ignored_and_strangers_heard() {
     let mut core = Core::new(config(1, 3, 7));
-    let request = Message::RequestVote {
+    let ask = Message::PreVote {
         term: Term::new(5),
         last: Position::ORIGIN,
     };
-    let echo = core.handle(Event::Received {
-        from: node(1),
-        message: request.clone(),
-    });
-    assert!(echo.sends().is_empty(), "no answer to itself");
+    let refusal = Message::Vote {
+        term: Term::new(5),
+        verdict: crate::message::Verdict::Refused,
+    };
+    for message in [ask.clone(), refusal.clone()] {
+        let echo = core.handle(Event::Received {
+            from: node(1),
+            message,
+        });
+        assert!(echo.sends().is_empty(), "no answer to itself");
+    }
     assert_eq!(core.term(), Term::ZERO, "its own term counts for nothing");
     // A replica that joins hears from its leader before its log names
     // it; the transport, not the core, keeps strangers out.
     let step = core.handle(Event::Received {
         from: node(9),
-        message: request,
+        message: ask,
     });
     assert_eq!(step.sends().len(), 1, "n9 is answered");
+    let _step = core.handle(Event::Received {
+        from: node(9),
+        message: refusal,
+    });
     assert_eq!(core.term(), Term::new(5), "and its term heard");
+}
+
+#[test]
+fn a_pre_candidate_takes_the_term_of_a_later_refusal() {
+    let mut core = Core::new(config(1, 3, 7));
+    let deadline = core.deadline;
+    let _ask = core.handle(Event::Tick(deadline));
+    let _refused = core.handle(Event::Received {
+        from: node(2),
+        message: Message::PreVoted {
+            term: Term::new(4),
+            verdict: crate::message::Verdict::Refused,
+        },
+    });
+    assert_eq!(core.term(), Term::new(4), "n2's term");
+    assert_eq!(core.standing(), Standing::Follower, "it follows nobody");
+    let later = core.deadline;
+    let ask = core.handle(Event::Tick(later));
+    assert!(
+        ask.sends().iter().all(|send| matches!(
+            send.message(),
+            Message::PreVote { term, .. } if *term == Term::new(5)
+        )),
+        "and asks for term 5 next: {:?}",
+        ask.sends()
+    );
+}
+
+#[test]
+fn a_replica_would_vote_only_once_free_and_only_in_a_later_term() {
+    let mut cluster = elected();
+    deliver(&mut cluster);
+    let last = cluster.replicas[&node(2)].core.last();
+    let answer = |seen: &mut Cluster, term| {
+        seen.flight.clear();
+        seen.handle(
+            node(2),
+            Event::Received {
+                from: node(3),
+                message: Message::PreVote {
+                    term: Term::new(term),
+                    last,
+                },
+            },
+        );
+        seen.flight.iter().find_map(|(_, _, message)| {
+            if let Message::PreVoted { verdict, .. } = message {
+                Some(*verdict)
+            } else {
+                None
+            }
+        })
+    };
+    let refused = Some(crate::message::Verdict::Refused);
+    assert_eq!(answer(&mut cluster, 2), refused, "n2 waits for n1");
+    cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
+    assert_eq!(answer(&mut cluster, 1), refused, "n2's own term");
+    assert_eq!(
+        answer(&mut cluster, 2),
+        Some(crate::message::Verdict::Granted),
+        "n2 waits no more"
+    );
+}
+
+#[test]
+fn a_follower_that_waits_reads_no_request_for_votes() {
+    let mut cluster = elected();
+    deliver(&mut cluster);
+    let request = |term| Message::RequestVote {
+        term: Term::new(term),
+        last: Position::ORIGIN,
+    };
+    let deadline = cluster.replicas[&node(2)].core.deadline;
+    cluster.flight.clear();
+    cluster.handle(
+        node(2),
+        Event::Received {
+            from: node(3),
+            message: request(2),
+        },
+    );
+    let core = &cluster.replicas[&node(2)].core;
+    assert_eq!(core.term(), Term::new(1), "it does not take the term");
+    assert!(cluster.flight.is_empty(), "nor answer");
+    assert_eq!(core.deadline, deadline, "nor wait anew");
 }
 
 #[test]
 fn a_refused_vote_of_a_later_term_keeps_the_followers_wait() {
     let mut cluster = elected();
     deliver(&mut cluster);
+    let request = |term| Message::RequestVote {
+        term: Term::new(term),
+        last: Position::ORIGIN,
+    };
+    // n2 stops waiting for n1, then a later term makes it follow nobody.
+    cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
+    cluster.handle(
+        node(2),
+        Event::Received {
+            from: node(3),
+            message: request(2),
+        },
+    );
     let deadline = cluster.replicas[&node(2)].core.deadline;
     cluster.handle(
         node(2),
         Event::Received {
             from: node(3),
-            message: Message::RequestVote {
-                term: Term::new(2),
-                last: Position::ORIGIN,
-            },
+            message: request(3),
         },
     );
     let core = &cluster.replicas[&node(2)].core;
-    assert_eq!(core.term(), Term::new(2), "it takes the later term");
+    assert_eq!(core.term(), Term::new(3), "it takes the later term");
     assert_eq!(
         core.deadline, deadline,
         "but a refusal does not reset its wait"
@@ -1013,7 +1155,9 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
     );
     let progress = match &cluster.replicas[&node(1)].core.role {
         super::Role::Leader { peers } => peers[&node(3)],
-        other @ (super::Role::Follower { .. } | super::Role::Candidate { .. }) => {
+        other @ (super::Role::Follower { .. }
+        | super::Role::PreCandidate { .. }
+        | super::Role::Candidate { .. }) => {
             panic!("n1 leads: {other:?}")
         }
     };

@@ -12,6 +12,8 @@ const VOTE: u8 = 1;
 const APPEND: u8 = 2;
 const ACK: u8 = 3;
 const SNAPSHOT: u8 = 4;
+const PRE_VOTE: u8 = 5;
+const PRE_VOTED: u8 = 6;
 
 const GRANTED: u8 = 0;
 const REFUSED: u8 = 1;
@@ -58,6 +60,22 @@ pub enum Message {
         /// Its answer.
         verdict: Verdict,
     },
+    /// A pre-candidate asks whether a voter would vote for it in `term`,
+    /// the term after its own, which it has not started; its log ends at
+    /// `last`.
+    PreVote {
+        /// The term it would stand in.
+        term: Term,
+        /// Where its log ends.
+        last: Position,
+    },
+    /// A voter's answer to a pre-vote.
+    PreVoted {
+        /// The term the pre-candidate would stand in.
+        term: Term,
+        /// Whether it would vote for it.
+        verdict: Verdict,
+    },
     /// The leader sends entries.
     Append(Append),
     /// A follower's answer to `Append`.
@@ -85,6 +103,8 @@ impl Message {
         match self {
             Self::RequestVote { term, .. }
             | Self::Vote { term, .. }
+            | Self::PreVote { term, .. }
+            | Self::PreVoted { term, .. }
             | Self::Ack { term, .. }
             | Self::Snapshot { term, .. } => *term,
             Self::Append(append) => append.term,
@@ -99,18 +119,10 @@ impl Message {
     /// more than `u32::MAX` entries.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::RequestVote { term, last } => {
-                out.push(REQUEST_VOTE);
-                put_u64s(out, [term.get(), last.index().get(), last.term().get()]);
-            }
-            Self::Vote { term, verdict } => {
-                out.push(VOTE);
-                put_u64s(out, [term.get()]);
-                out.push(match verdict {
-                    Verdict::Granted => GRANTED,
-                    Verdict::Refused => REFUSED,
-                });
-            }
+            Self::RequestVote { term, last } => put_ask(out, REQUEST_VOTE, *term, *last),
+            Self::PreVote { term, last } => put_ask(out, PRE_VOTE, *term, *last),
+            Self::Vote { term, verdict } => put_verdict(out, VOTE, *term, *verdict),
+            Self::PreVoted { term, verdict } => put_verdict(out, PRE_VOTED, *term, *verdict),
             Self::Append(append) => {
                 out.push(APPEND);
                 let prev = append.prev();
@@ -162,18 +174,22 @@ impl Message {
         let tag: u8 = reader.read()?;
         let term = Term::new(reader.read()?);
         let message = match tag {
-            REQUEST_VOTE => {
-                let last = position(&mut reader)?;
-                Self::RequestVote { term, last }
-            }
-            VOTE => {
-                let verdict = match reader.read::<u8>()? {
-                    GRANTED => Verdict::Granted,
-                    REFUSED => Verdict::Refused,
-                    other => return Err(DecodeError::Tag(other)),
-                };
-                Self::Vote { term, verdict }
-            }
+            REQUEST_VOTE => Self::RequestVote {
+                term,
+                last: position(&mut reader)?,
+            },
+            PRE_VOTE => Self::PreVote {
+                term,
+                last: position(&mut reader)?,
+            },
+            VOTE => Self::Vote {
+                term,
+                verdict: verdict(&mut reader)?,
+            },
+            PRE_VOTED => Self::PreVoted {
+                term,
+                verdict: verdict(&mut reader)?,
+            },
             APPEND => {
                 let prev = position(&mut reader)?;
                 let commit = Index::new(reader.read()?);
@@ -259,6 +275,30 @@ impl Append {
             .index()
             .plus(self.entries.len())
             .unwrap_or_else(|| self.prev.index())
+    }
+}
+
+/// A request for votes, or whether a voter would vote.
+fn put_ask(out: &mut Vec<u8>, tag: u8, term: Term, last: Position) {
+    out.push(tag);
+    put_u64s(out, [term.get(), last.index().get(), last.term().get()]);
+}
+
+/// A vote, or whether a voter would vote.
+fn put_verdict(out: &mut Vec<u8>, tag: u8, term: Term, verdict: Verdict) {
+    out.push(tag);
+    put_u64s(out, [term.get()]);
+    out.push(match verdict {
+        Verdict::Granted => GRANTED,
+        Verdict::Refused => REFUSED,
+    });
+}
+
+fn verdict(reader: &mut Reader<'_>) -> Result<Verdict, DecodeError> {
+    match reader.read::<u8>()? {
+        GRANTED => Ok(Verdict::Granted),
+        REFUSED => Ok(Verdict::Refused),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 

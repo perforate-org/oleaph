@@ -27,7 +27,17 @@ if runs run; then
     "the leader counts its log in memory|s/if \(p == r\) durable\(s\) >= n/if (p == r) s.log.length() >= n/"
     "a follower acknowledges what its disk lacks|s/pure def acknowledged\(s: Replica\): int = min\(s\.verified, durable\(s\)\)/pure def acknowledged(s: Replica): int = s.verified/"
     "commits an earlier term's entry by counting|s/    s\.log\[n - 1\]\.term == s\.term,\n//"
-    "votes for an out-of-date log|s/      upToDate,\n    \}/      true,\n    }/"
+    "votes for an out-of-date log|s/      upToDate\(s, m\.lastTerm, m\.lastIndex\),\n    \}/      true,\n    }/"
+    "would vote for an out-of-date log|s/      upToDate\(s, m\.lastTerm, m\.lastIndex\),\n      m\.term > s\.term,/      m.term > s.term,/"
+    "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\),\n//"
+    "a follower that waits would vote|s/      s\.role != Leader and not\(s\.role == Follower and s\.waits\),/      s.role != Leader,/"
+    "a later term stops a follower waiting|s/waits: s\.role == Follower and s\.waits,/waits: false,/"
+    "a crash stops a follower waiting|s/    leader: Nobody,\n    waits: true,\n    granted: Set\(\),\n    verified: 0,\n    matched: Replicas\.mapBy\(_ => 0\),\n    commit: s\.base,/    leader: Nobody,\n    waits: false,\n    granted: Set(),\n    verified: 0,\n    matched: Replicas.mapBy(_ => 0),\n    commit: s.base,/"
+    "a replica that may not stand never stops waiting|s/\{ \.\.\.s, leader: Nobody, waits: false \}/{ ...s, leader: Nobody }/"
+    "stands without asking|s/    val alone = quorum\(membersOf\(s\.log\), Set\(r\)\)/    val alone = true/"
+    "a candidate counts pre-votes|s/        s\.role == PreCandidate,\n        m\.term == s\.term \+ 1,/        m.term == s.term + 1,/"
+    "a refusal of a later term is not taken|s/        replicas' = replicas\.set\(r, heard\(s, m\.term\)\),/        replicas' = replicas,/"
+    "a refusal carries the asked term|s/\{ term: s\.term, from: r, to: m\.from, verdict: Refused \}/{ term: m.term, from: r, to: m.from, verdict: Refused }/"
     "votes twice in a term|s/      s\.voted == Nobody or s\.voted == m\.from,/      true,/"
     "a stale message cuts the log|s/    else if \(prev \+ n <= log\.length\(\)\)\n      log\n    else\n/    else\n/"
     "a quorum of one|s/2 \* group\.intersect\(holders\)\.size\(\) > group\.size\(\)/group.intersect(holders).size() > 0/"
@@ -36,7 +46,7 @@ if runs run; then
     "changes before it commits in its term|s/    termAt\(s\.log, s\.commit\) == s\.term,\n  \}/  }/"
     "skips the joint entry|s/val target = if \(new == m\.new\)/val target = if (true)/"
     "only the last change's voters stand|s/    lastChange\(s\.log\) > s\.commit and voters/    false and voters/"
-    "a learner stands|s/      eligible\(r, s\),\n//"
+    "a learner stands|s/    val stands = eligible\(r, s\)/    val stands = true/"
     "a leader left out keeps leading|s/      replicas' = replicas\.set\(r, \{ \.\.\.s, role: Follower, leader: Nobody \}\),/      replicas' = replicas,/"
     "a snapshot holds an uncommitted entry|s/      n <= s\.commit,\n/      n <= s.log.length(),\n/"
     "compacts what its disk lacks|s/      n <= durable\(s\),\n//"
@@ -73,7 +83,8 @@ if runs run; then
     fi
   }
   witness committedSomething --main n3 --max-steps "$steps"
-  witness committedInALaterTerm --main n3 --max-steps "$steps"
+  # A later term takes a pre-vote and an election, so twice the steps.
+  witness committedInALaterTerm --main n3 --max-steps "$((steps * 2))"
   witness changedVoters "${m4[@]}"
   # A follower replaced its log by the leader's snapshot: the leader must
   # have compacted while the follower lagged, which takes longer runs.

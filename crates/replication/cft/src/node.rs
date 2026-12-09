@@ -675,6 +675,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Message::Snapshot { term, base } => self.offer(to, term, &base)?,
                 message @ (Message::RequestVote { .. }
                 | Message::Vote { .. }
+                | Message::PreVote { .. }
+                | Message::PreVoted { .. }
                 | Message::Append(_)
                 | Message::Ack { .. }) => self.link.send(to, &Mail::Core(message)),
             }

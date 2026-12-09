@@ -79,6 +79,8 @@ pub enum Shape {
     Integer,
     /// A string.
     String,
+    /// A boolean.
+    Boolean,
     /// A list.
     List,
     /// A set, `{"#set": [..]}`.
@@ -100,6 +102,7 @@ impl fmt::Display for Shape {
             Self::State => "a state",
             Self::Integer => "an integer",
             Self::String => "a string",
+            Self::Boolean => "a boolean",
             Self::List => "a list",
             Self::Set => "a set",
             Self::Map => "a map",
@@ -243,6 +246,17 @@ impl<'trace> Term<'trace> {
             .and_then(|digits| digits.parse().ok())
             .or_else(|| self.0.as_u64())
             .ok_or_else(|| unexpected(Shape::Integer, self.0))
+    }
+
+    /// A boolean.
+    ///
+    /// # Errors
+    ///
+    /// When it is not one.
+    pub fn boolean(self) -> Result<bool> {
+        self.0
+            .as_bool()
+            .ok_or_else(|| unexpected(Shape::Boolean, self.0))
     }
 
     /// A string.

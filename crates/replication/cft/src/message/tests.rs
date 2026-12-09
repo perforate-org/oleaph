@@ -31,20 +31,19 @@ fn nodes() -> impl Strategy<Value = BTreeSet<NodeId>> {
     prop::collection::btree_set(any::<u64>().prop_map(NodeId::new), 0..4)
 }
 
+fn verdict() -> impl Strategy<Value = Verdict> {
+    prop_oneof![Just(Verdict::Granted), Just(Verdict::Refused)]
+}
+
 fn message() -> impl Strategy<Value = Message> {
     let term = any::<u64>().prop_map(Term::new);
     let index = any::<u64>().prop_map(Index::new);
     let place = (index.clone(), term.clone()).prop_map(|(i, t)| Position::new(i, t));
     prop_oneof![
         (term.clone(), place.clone()).prop_map(|(term, last)| Message::RequestVote { term, last }),
-        (term.clone(), any::<bool>()).prop_map(|(term, granted)| Message::Vote {
-            term,
-            verdict: if granted {
-                Verdict::Granted
-            } else {
-                Verdict::Refused
-            },
-        }),
+        (term.clone(), place.clone()).prop_map(|(term, last)| Message::PreVote { term, last }),
+        (term.clone(), verdict()).prop_map(|(term, verdict)| Message::Vote { term, verdict }),
+        (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
         (
             term.clone(),
             place.clone(),
