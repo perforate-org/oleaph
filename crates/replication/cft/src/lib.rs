@@ -13,6 +13,10 @@
 //! no clock and does no I/O, so a simulation drives exactly the code a
 //! node runs. `specs/raft/raft.qnt` models it.
 //!
+//! A replica puts a [`Snapshot`] of its machine in place of the entries
+//! it has applied ([`Core::compact`]), and a leader sends its snapshot to
+//! a follower that lacks entries it no longer holds.
+//!
 //! The [`Members`] of a shard change by joint consensus: a change of
 //! voters is a joint entry, under which a decision takes a majority of the
 //! old voters and of the new, and the leader leaves it for the new voters
@@ -37,11 +41,11 @@ mod node;
 mod position;
 
 pub use crate::core::{
-    ChangeError, Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Proposed, Standing,
-    Step, Time, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, Hard, NotLeader, Outgoing, Parts, Patience,
+    Proposed, Snapshot, Standing, Step, Time, Write, WriteId,
 };
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
-pub use crate::log::{Entry, Payload};
+pub use crate::log::{Base, Entry, Payload};
 pub use crate::members::Members;
 pub use crate::message::{Answer, Append, Message, Verdict};
 pub use crate::node::{Handle, Link, Machine, Node, Outcome, Stopped, Ticket};

@@ -3,7 +3,7 @@
 use oleaph_consensus::NodeId;
 
 use super::disk::WriteId;
-use crate::log::Entry;
+use crate::log::{Base, Entry};
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -68,6 +68,53 @@ impl Write {
     }
 }
 
+/// A [`Step`] taken apart, in the order a driver carries it out: the
+/// term and vote, the snapshot, the writes, the messages and the commit.
+pub type Parts = (
+    Option<Hard>,
+    Option<Snapshot>,
+    Vec<Write>,
+    Vec<Outgoing>,
+    Option<Index>,
+);
+
+/// A snapshot to put in place of the log's first entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Snapshot {
+    /// Its own machine's state, as applied up to the base: the driver
+    /// keeps the image of it it took there, and the log on disk drops the
+    /// entries up to the base and keeps those after it, `tail`.
+    Taken {
+        /// Where it ends.
+        base: Base,
+        /// The entries after it.
+        tail: Vec<Entry>,
+    },
+    /// The leader's: the machine takes the state the leader sent with
+    /// it, and the log on disk drops every entry.
+    Received(Base),
+}
+
+impl Snapshot {
+    /// Where it ends.
+    #[must_use]
+    pub const fn base(&self) -> &Base {
+        match self {
+            Self::Taken { base, .. } | Self::Received(base) => base,
+        }
+    }
+
+    /// The entries the log keeps after it.
+    #[must_use]
+    pub fn tail(&self) -> &[Entry] {
+        match self {
+            Self::Taken { tail, .. } => tail,
+            Self::Received(_) => &[],
+        }
+    }
+}
+
 /// A message to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
@@ -91,8 +138,9 @@ impl Outgoing {
 
 /// What the driver does after an event, in this order:
 ///
-/// 1. Writes [`Step::hard`], if any, and syncs it: no message may leave
-///    before the term and the vote it rests on are on disk.
+/// 1. Writes [`Step::hard`], if any, and [`Step::snapshot`], if any, and
+///    syncs them: no message may leave before the term, the vote and the
+///    snapshot it rests on are on disk.
 /// 2. Hands [`Step::writes`] to the log on disk, in order, and reports
 ///    each sync with [`Event::Synced`](super::Event::Synced). It need not
 ///    wait for them: the replica counts only what the syncs report.
@@ -102,6 +150,7 @@ impl Outgoing {
 #[must_use]
 pub struct Step {
     hard: Option<Hard>,
+    snapshot: Option<Snapshot>,
     writes: Vec<Write>,
     sends: Vec<Outgoing>,
     commit: Option<Index>,
@@ -112,6 +161,13 @@ impl Step {
     #[must_use]
     pub const fn hard(&self) -> Option<Hard> {
         self.hard
+    }
+
+    /// The snapshot to put in place of the log's first entries and sync
+    /// before anything is sent.
+    #[must_use]
+    pub const fn snapshot(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()
     }
 
     /// The writes to the log, in order.
@@ -134,8 +190,18 @@ impl Step {
 
     /// Takes the step apart.
     #[must_use]
-    pub fn into_parts(self) -> (Option<Hard>, Vec<Write>, Vec<Outgoing>, Option<Index>) {
-        (self.hard, self.writes, self.sends, self.commit)
+    pub fn into_parts(self) -> Parts {
+        (
+            self.hard,
+            self.snapshot,
+            self.writes,
+            self.sends,
+            self.commit,
+        )
+    }
+
+    pub(crate) fn put(&mut self, snapshot: Snapshot) {
+        self.snapshot = Some(snapshot);
     }
 
     pub(crate) fn write(&mut self, write: Write) {

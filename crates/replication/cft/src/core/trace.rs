@@ -4,10 +4,11 @@
 //! The replay is the network and the disks. It keeps a `Core` for each
 //! replica and hands it the event each action of the model stands for: a
 //! timeout is a tick past every deadline, a sync makes the writes so far
-//! durable, a crash restarts the replica from its disk, and a delivery
-//! hands over the model's message, whatever the core sent itself. After
-//! every step it checks that each replica's term, vote, part, leader,
-//! votes counted, log, disk, verified prefix, followers' progress and
+//! durable, a crash restarts the replica from its disk, a compaction asks
+//! the core for the model's new snapshot, and a delivery hands over the
+//! model's message, whatever the core sent itself. After every step it
+//! checks that each replica's term, vote, part, leader, votes counted,
+//! snapshot, log after it, disk, verified prefix, followers' progress and
 //! commit index are the model's. A leader's core commits as far as it may
 //! at once, where the model commits in steps of its own, so a leader's
 //! commit index may run ahead of the model's.
@@ -25,8 +26,8 @@ use std::path::Path;
 use oleaph_consensus::NodeId;
 use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
 
-use super::{Config, Core, Event, Hard, Patience, Role, Time, Write};
-use crate::log::{Entry, Payload};
+use super::{Config, Core, Event, Hard, Patience, Role, Snapshot, Time, Write};
+use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
@@ -103,6 +104,7 @@ struct Model {
     term: u64,
     voted: Option<NodeId>,
     disk: Vec<Entry>,
+    base: u64,
     log: Vec<Entry>,
     role: String,
     leader: Option<NodeId>,
@@ -118,6 +120,7 @@ impl Model {
             term: term.field("term")?.nat()?,
             voted: who(term.field("voted")?)?,
             disk: entries(term.field("disk")?)?,
+            base: term.field("base")?.nat()?,
             log: entries(term.field("log")?)?,
             role: term.field("role")?.variant()?.0.to_owned(),
             leader: who(term.field("leader")?)?,
@@ -134,6 +137,35 @@ impl Model {
                 .collect::<Result<_>>()?,
             commit: term.field("commit")?.nat()?,
         })
+    }
+}
+
+/// The base of a snapshot of `entries`, which the model writes as the
+/// entries themselves.
+fn base_of(entries: &[Entry]) -> Base {
+    let last = Position::new(
+        Index::ZERO.plus(entries.len()).unwrap(),
+        entries.last().map_or(Term::ZERO, Entry::term),
+    );
+    let change = entries
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(at, entry)| match entry.payload() {
+            Payload::Change(members) => Some((Index::new(1).plus(at).unwrap(), members.clone())),
+            Payload::Blank | Payload::Command(_) => None,
+        });
+    Base::new(last, change)
+}
+
+/// The entries the model's snapshot in `step` stands for, if it delivers
+/// one.
+fn snapshot_state(step: ItfStep<'_>) -> Result<Option<Vec<Entry>>> {
+    let (tag, body) = step.pick("m")?.variant()?;
+    if tag == "Snapshot" {
+        Ok(Some(entries(body.field("state")?)?))
+    } else {
+        Ok(None)
     }
 }
 
@@ -186,6 +218,14 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                 Message::Ack { term, answer },
             )
         }
+        "Snapshot" => {
+            let base = base_of(&entries(body.field("state")?)?);
+            (
+                from,
+                id(body.field("to")?.text()?),
+                Message::Snapshot { term, base },
+            )
+        }
         other => return Err(Fault::Parted(format!("a message of kind {other}"))),
     })
 }
@@ -202,24 +242,47 @@ enum Pace {
     Ahead,
 }
 
-/// One replica as the replay drives it: its core, its term and vote and
-/// log on disk, and the writes not yet synced.
+/// One replica as the replay drives it: its core, its term and vote,
+/// snapshot and log on disk (the entries the snapshot holds kept, as the
+/// model keeps them), and the writes not yet synced.
 struct Driven {
     core: Core,
     config: Config,
     hard: Hard,
+    base: Base,
     disk: Vec<Entry>,
     unsynced: Vec<Write>,
+    /// The entries of the snapshot being delivered, if one is.
+    state: Option<Vec<Entry>>,
     pace: Pace,
 }
 
 impl Driven {
     fn carry(&mut self, step: super::Step) {
-        let (hard, writes, _, _) = step.into_parts();
+        let (hard, snapshot, writes, _, _) = step.into_parts();
         if let Some(hard) = hard {
             self.hard = hard;
         }
+        match snapshot {
+            Some(Snapshot::Taken { base, .. }) => self.base = base,
+            Some(Snapshot::Received(base)) => {
+                // The writes before it reach the disk first; then the
+                // snapshot takes the place of the whole log.
+                self.write_unsynced();
+                self.disk = self.state.clone().unwrap_or_default();
+                self.base = base;
+            }
+            _ => {}
+        }
         self.unsynced.extend(writes);
+    }
+
+    fn write_unsynced(&mut self) {
+        for write in self.unsynced.drain(..) {
+            self.disk
+                .truncate(usize::try_from(write.keep().get()).unwrap());
+            self.disk.extend_from_slice(write.entries());
+        }
     }
 
     fn handle(&mut self, event: Event) {
@@ -231,18 +294,16 @@ impl Driven {
         let Some(last) = self.unsynced.last().map(Write::id) else {
             return;
         };
-        for write in self.unsynced.drain(..) {
-            self.disk
-                .truncate(usize::try_from(write.keep().get()).unwrap());
-            self.disk.extend_from_slice(write.entries());
-        }
+        self.write_unsynced();
         self.handle(Event::Synced(last));
     }
 
     fn crash(&mut self) {
         self.unsynced.clear();
         self.pace = Pace::Even;
-        self.core = Core::recover(self.config.clone(), self.hard, self.disk.clone());
+        let start = self.base.last().index().since(Index::ZERO);
+        let tail = self.disk.get(start..).unwrap_or_default().to_vec();
+        self.core = Core::recover(self.config.clone(), self.hard, self.base.clone(), tail);
     }
 
     /// Where the core and the model part, if they do.
@@ -270,9 +331,15 @@ impl Driven {
             format!("{:?}", model.voted),
         );
         check(
+            "base",
+            core.base().last().index().to_string(),
+            Index::new(model.base).to_string(),
+        );
+        let after = usize::try_from(model.base).unwrap();
+        check(
             "log",
-            format!("{:?}", core.log.after(Index::ZERO)),
-            format!("{:?}", model.log),
+            format!("{:?}", core.log.tail()),
+            format!("{:?}", model.log.get(after..).unwrap_or_default()),
         );
         check(
             "disk",
@@ -375,8 +442,10 @@ fn start(path: &Path, first: ItfStep<'_>) -> Result<(BTreeMap<NodeId, Driven>, u
                 core: Core::new(config.clone()),
                 config,
                 hard: Hard::default(),
+                base: Base::default(),
                 disk: Vec::new(),
                 unsynced: Vec::new(),
+                state: None,
                 pace: Pace::Even,
             };
             (me, driven)
@@ -448,15 +517,29 @@ fn replay(path: &Path) -> Result<(), Fault> {
             "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {
                 let (from, to, message) = message(step)?;
-                driven
-                    .get_mut(&to)
-                    .unwrap()
-                    .handle(Event::Received { from, message });
+                let reader = driven.get_mut(&to).unwrap();
+                reader.state = snapshot_state(step)?;
+                reader.handle(Event::Received { from, message });
+                reader.state = None;
+            }
+            "compact" => {
+                // `progress` compacts all its replica knows committed,
+                // without a choice to record: the model's new base is it.
+                let who = replica()?;
+                let upto = Index::new(models(step)?[&name(who)].base);
+                let compacting = driven.get_mut(&who).unwrap();
+                let out = compacting.core.compact(upto).map_err(|error| {
+                    Fault::Parted(format!(
+                        "{}: step {at}: the code compacts nothing up to {upto}: {error}",
+                        path.display()
+                    ))
+                })?;
+                compacting.carry(out);
             }
             // The network carries the model's messages, so a leader's sends
             // and a follower's acknowledgements change no core; the states
             // compared below check what they rest on.
-            "sendAppend" | "ack" => {}
+            "sendAppend" | "sendSnapshot" | "ack" => {}
             "advanceCommit" => {
                 // `progress` commits as far as it may, without a choice
                 // to record: what the model commits is its new commit.

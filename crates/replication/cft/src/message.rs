@@ -4,13 +4,14 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::log::{Entry, too_long};
+use crate::log::{Base, Entry, put_u64s, too_long};
 use crate::position::{Index, Position, Term};
 
 const REQUEST_VOTE: u8 = 0;
 const VOTE: u8 = 1;
 const APPEND: u8 = 2;
 const ACK: u8 = 3;
+const SNAPSHOT: u8 = 4;
 
 const GRANTED: u8 = 0;
 const REFUSED: u8 = 1;
@@ -66,6 +67,15 @@ pub enum Message {
         /// What it holds.
         answer: Answer,
     },
+    /// The leader's snapshot, for a follower that lacks entries the
+    /// leader no longer holds. The state it stands for travels beside it,
+    /// as the driver carries it.
+    Snapshot {
+        /// The leader's term.
+        term: Term,
+        /// Where the snapshot ends.
+        base: Base,
+    },
 }
 
 impl Message {
@@ -73,9 +83,10 @@ impl Message {
     #[must_use]
     pub const fn term(&self) -> Term {
         match self {
-            Self::RequestVote { term, .. } | Self::Vote { term, .. } | Self::Ack { term, .. } => {
-                *term
-            }
+            Self::RequestVote { term, .. }
+            | Self::Vote { term, .. }
+            | Self::Ack { term, .. }
+            | Self::Snapshot { term, .. } => *term,
             Self::Append(append) => append.term,
         }
     }
@@ -129,6 +140,11 @@ impl Message {
                 out.push(tag);
                 put_u64s(out, [index.get()]);
             }
+            Self::Snapshot { term, base } => {
+                out.push(SNAPSHOT);
+                put_u64s(out, [term.get()]);
+                base.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -178,6 +194,10 @@ impl Message {
                 };
                 Self::Ack { term, answer }
             }
+            SNAPSHOT => Self::Snapshot {
+                term,
+                base: Base::decode(&mut reader)?,
+            },
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -239,12 +259,6 @@ impl Append {
             .index()
             .plus(self.entries.len())
             .unwrap_or_else(|| self.prev.index())
-    }
-}
-
-fn put_u64s<const N: usize>(out: &mut Vec<u8>, values: [u64; N]) {
-    for value in values {
-        out.extend_from_slice(&value.to_le_bytes());
     }
 }
 

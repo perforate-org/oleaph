@@ -11,9 +11,19 @@ const BLANK: u8 = 0;
 const COMMAND: u8 = 1;
 const CHANGE: u8 = 2;
 
+const NO_CHANGE: u8 = 0;
+const SOME_CHANGE: u8 = 1;
+
 /// A command longer than the `u32` length prefix holds.
 pub(crate) fn too_long(len: usize) -> io::Error {
     io::Error::other(format!("{len} bytes or items are too many to encode"))
+}
+
+/// Appends `values` to `out`, little-endian.
+pub(crate) fn put_u64s<const N: usize>(out: &mut Vec<u8>, values: [u64; N]) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
 }
 
 /// What an entry carries.
@@ -95,9 +105,85 @@ impl Entry {
     }
 }
 
-/// The log in memory: every entry from index 1 on.
+/// Where a snapshot ends: the position of the last entry it holds in
+/// place of the entries, which are committed, and the last change of
+/// members among them, with its index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Base {
+    last: Position,
+    change: Option<(Index, Members)>,
+}
+
+impl Base {
+    /// A snapshot of the entries up to `last`, whose last change of
+    /// members, if any, is `change`.
+    #[must_use]
+    pub const fn new(last: Position, change: Option<(Index, Members)>) -> Self {
+        Self { last, change }
+    }
+
+    /// The position of the last entry it holds.
+    #[must_use]
+    pub const fn last(&self) -> Position {
+        self.last
+    }
+
+    /// The last change of members among its entries, and its index.
+    #[must_use]
+    pub fn change(&self) -> Option<(Index, &Members)> {
+        self.change.as_ref().map(|(at, members)| (*at, members))
+    }
+
+    /// Appends its binary form to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When its members are more than `u32::MAX`.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_u64s(out, [self.last.index().get(), self.last.term().get()]);
+        match &self.change {
+            None => out.push(NO_CHANGE),
+            Some((at, members)) => {
+                out.push(SOME_CHANGE);
+                put_u64s(out, [at.get()]);
+                members.encode(out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a base off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when the input ends inside it and
+    /// [`DecodeError::Tag`] for an unknown mark of its change.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let index = Index::new(reader.read()?);
+        let term = Term::new(reader.read()?);
+        let change = match reader.read::<u8>()? {
+            NO_CHANGE => None,
+            SOME_CHANGE => {
+                let at = Index::new(reader.read()?);
+                Some((at, Members::decode(reader)?))
+            }
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(Position::new(index, term), change))
+    }
+
+    /// Takes it apart: where it ends, and its last change.
+    pub(crate) fn into_parts(self) -> (Position, Option<(Index, Members)>) {
+        (self.last, self.change)
+    }
+}
+
+/// The log in memory: where a snapshot ends and the last change of
+/// members among its entries, as [`Base`] says, and the entries after it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Log {
+    start: Position,
+    change: Option<(Index, Members)>,
     entries: Vec<Entry>,
 }
 
@@ -114,32 +200,59 @@ pub(crate) enum Merged {
 }
 
 impl Log {
-    pub(crate) const fn new(entries: Vec<Entry>) -> Self {
-        Self { entries }
+    /// The entries `entries` after the snapshot `base`.
+    pub(crate) fn new(base: Base, entries: Vec<Entry>) -> Self {
+        let (start, change) = base.into_parts();
+        Self {
+            start,
+            change,
+            entries,
+        }
+    }
+
+    /// Its snapshot's base.
+    pub(crate) fn snapshot(&self) -> Base {
+        Base::new(self.start, self.change.clone())
+    }
+
+    /// The index its snapshot ends at: 0 for none.
+    pub(crate) const fn start(&self) -> Index {
+        self.start.index()
+    }
+
+    /// The entries after its snapshot.
+    #[cfg(test)]
+    pub(crate) fn tail(&self) -> &[Entry] {
+        &self.entries
     }
 
     /// The index of the last entry.
     pub(crate) fn last_index(&self) -> Index {
-        Index::ZERO.plus(self.entries.len()).unwrap_or(Index::ZERO)
+        self.start().plus(self.entries.len()).unwrap_or(Index::ZERO)
     }
 
     /// The position of the last entry.
     pub(crate) fn last(&self) -> Position {
-        let term = self.entries.last().map_or(Term::ZERO, Entry::term);
+        let term = self
+            .entries
+            .last()
+            .map_or_else(|| self.start.term(), Entry::term);
         Position::new(self.last_index(), term)
     }
 
-    /// The entry at `index`.
+    /// The entry at `index`, unless the snapshot holds it.
     pub(crate) fn get(&self, index: Index) -> Option<&Entry> {
-        let at = usize::try_from(index.get().checked_sub(1)?).ok()?;
+        let after = index.get().checked_sub(self.start().get())?;
+        let at = usize::try_from(after.checked_sub(1)?).ok()?;
         self.entries.get(at)
     }
 
-    /// The term of the entry at `index`: term 0 at index 0, `None` past
+    /// The term of the entry at `index`: the snapshot's last term at its
+    /// end (term 0 at index 0 with no snapshot), `None` inside it or past
     /// the end.
     pub(crate) fn term_at(&self, index: Index) -> Option<Term> {
-        if index == Index::ZERO {
-            Some(Term::ZERO)
+        if index == self.start() {
+            Some(self.start.term())
         } else {
             self.get(index).map(Entry::term)
         }
@@ -150,31 +263,42 @@ impl Log {
         self.term_at(index).map(|term| Position::new(index, term))
     }
 
-    /// Whether the log holds an entry at `position`.
+    /// Whether the log holds an entry at `position`: inside the snapshot,
+    /// whose entries are committed, it holds any that the leader of a
+    /// later term sends.
     pub(crate) fn holds(&self, position: Position) -> bool {
-        self.term_at(position.index()) == Some(position.term())
+        position.index() < self.start() || self.term_at(position.index()) == Some(position.term())
     }
 
-    /// The entries after the first `after`.
+    /// The entries after the first `after`, and after the snapshot.
     pub(crate) fn after(&self, after: Index) -> &[Entry] {
-        usize::try_from(after.get())
-            .ok()
-            .and_then(|from| self.entries.get(from..))
+        self.entries
+            .get(after.since(self.start())..)
             .unwrap_or_default()
     }
 
     /// The last change of members among the first `upto` entries, and its
     /// index.
     pub(crate) fn last_change(&self, upto: Index) -> Option<(Index, &Members)> {
-        let upto = usize::try_from(upto.get()).ok()?;
-        let held = self.entries.get(..upto).unwrap_or(&self.entries);
-        held.iter()
+        let start = self.start();
+        let held = self
+            .entries
+            .get(..upto.since(start))
+            .unwrap_or(&self.entries);
+        let found = held
+            .iter()
             .enumerate()
             .rev()
             .find_map(|(at, entry)| match entry.payload() {
-                Payload::Change(members) => Some((Index::ZERO.plus(at.checked_add(1)?)?, members)),
+                Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
                 Payload::Blank | Payload::Command(_) => None,
-            })
+            });
+        found.or_else(|| {
+            self.change
+                .as_ref()
+                .filter(|(at, _)| *at <= upto)
+                .map(|(at, members)| (*at, members))
+        })
     }
 
     /// Appends `entry` and returns its index.
@@ -188,10 +312,14 @@ impl Log {
     /// that differs from the one at its index cuts the log there, and an
     /// entry already held changes nothing, so a stale message never cuts
     /// what a later one appended.
+    ///
+    /// Entries inside the snapshot are committed, so it holds them.
     pub(crate) fn merge(&mut self, prev: Index, entries: &[Entry]) -> Merged {
-        let Ok(start) = usize::try_from(prev.get()) else {
+        let base = self.start();
+        let Some(entries) = entries.get(base.since(prev)..) else {
             return Merged::Held;
         };
+        let start = prev.max(base).since(base);
         let conflict = entries.iter().enumerate().find_map(|(offset, entry)| {
             let at = start.checked_add(offset)?;
             let held = self.entries.get(at)?;
@@ -208,8 +336,32 @@ impl Log {
         self.entries.truncate(keep);
         self.entries.extend_from_slice(new);
         Merged::Took {
-            keep: Index::ZERO.plus(keep).unwrap_or(Index::ZERO),
+            keep: base.plus(keep).unwrap_or(base),
         }
+    }
+
+    /// Puts a snapshot in place of the entries up to `upto`, which it
+    /// holds after its base. Returns the new base and the entries after
+    /// it, or `None` if `upto` is not past the base or past the end.
+    pub(crate) fn compact(&mut self, upto: Index) -> Option<(Base, Vec<Entry>)> {
+        let start = self.start();
+        if upto <= start {
+            return None;
+        }
+        let last = self.position(upto)?;
+        let change = self
+            .last_change(upto)
+            .map(|(at, members)| (at, members.clone()));
+        drop(self.entries.drain(..upto.since(start)));
+        self.start = last;
+        self.change = change;
+        Some((self.snapshot(), self.entries.clone()))
+    }
+
+    /// Puts the snapshot `base` in place of the whole log.
+    pub(crate) fn reset(&mut self, base: Base) {
+        self.entries.clear();
+        (self.start, self.change) = base.into_parts();
     }
 }
 
@@ -222,7 +374,102 @@ mod tests {
     }
 
     fn log(entries: &[Entry]) -> Log {
-        Log::new(entries.to_vec())
+        Log::new(Base::default(), entries.to_vec())
+    }
+
+    fn change(term: u64, voter: u64) -> Entry {
+        let voters = std::collections::BTreeSet::from([oleaph_consensus::NodeId::new(voter)]);
+        Entry::new(
+            Term::new(term),
+            Payload::Change(Members::new(voters, std::collections::BTreeSet::new())),
+        )
+    }
+
+    #[test]
+    fn a_snapshot_takes_the_place_of_the_first_entries() {
+        let mut held = log(&[change(1, 7), entry(1, 2), entry(2, 3)]);
+        let (base, tail) = held.compact(Index::new(2)).unwrap();
+        assert_eq!(tail, vec![entry(2, 3)], "the entries after it");
+        assert_eq!(
+            base.last(),
+            Position::new(Index::new(2), Term::new(1)),
+            "it ends at the second entry"
+        );
+        assert_eq!(
+            base.change().map(|(at, _)| at),
+            Some(Index::new(1)),
+            "and names the change at the first"
+        );
+        assert_eq!(held.last_index(), Index::new(3), "the log still ends at 3");
+        assert_eq!(held.get(Index::new(2)), None, "the second is gone");
+        assert_eq!(
+            held.get(Index::new(3)),
+            Some(&entry(2, 3)),
+            "the third is not"
+        );
+        assert_eq!(
+            held.term_at(Index::new(2)),
+            Some(Term::new(1)),
+            "the base's term"
+        );
+        assert_eq!(held.term_at(Index::new(1)), None, "nothing inside it");
+        assert!(
+            held.holds(Position::new(Index::new(1), Term::new(9))),
+            "a committed entry inside it is held, whatever is said of it"
+        );
+        assert!(
+            !held.holds(Position::new(Index::new(2), Term::new(9))),
+            "its end is held only in its term"
+        );
+        assert_eq!(held.after(Index::ZERO), &[entry(2, 3)], "after it");
+        assert_eq!(held.after(Index::new(2)), &[entry(2, 3)], "after its end");
+        assert_eq!(
+            held.last_change(Index::new(3)).map(|(at, _)| at),
+            Some(Index::new(1)),
+            "the snapshot's change is the last"
+        );
+        assert_eq!(held.last_change(Index::ZERO), None, "none before it");
+        assert_eq!(held.compact(Index::new(2)), None, "held already");
+        assert_eq!(held.compact(Index::new(4)), None, "past the end");
+        let _base = held.compact(Index::new(3)).unwrap();
+        assert_eq!(
+            held.last(),
+            Position::new(Index::new(3), Term::new(2)),
+            "an empty log ends at its snapshot"
+        );
+    }
+
+    #[test]
+    fn entries_inside_the_snapshot_are_held() {
+        let mut held = log(&[entry(1, 1), entry(1, 2), entry(1, 3)]);
+        let _base = held.compact(Index::new(2)).unwrap();
+        assert_eq!(
+            held.merge(Index::new(1), &[entry(1, 2)]),
+            Merged::Held,
+            "all inside it"
+        );
+        assert_eq!(
+            held.merge(
+                Index::ZERO,
+                &[entry(1, 1), entry(1, 2), entry(1, 3), entry(1, 4)]
+            ),
+            Merged::Took {
+                keep: Index::new(3)
+            },
+            "the fourth is new"
+        );
+        assert_eq!(
+            held.after(Index::ZERO),
+            &[entry(1, 3), entry(1, 4)],
+            "after the snapshot"
+        );
+        held.reset(Base::new(Position::new(Index::new(9), Term::new(4)), None));
+        assert_eq!(
+            held.last(),
+            Position::new(Index::new(9), Term::new(4)),
+            "the leader's snapshot is the whole log"
+        );
+        assert!(held.after(Index::ZERO).is_empty(), "with nothing after it");
     }
 
     #[test]

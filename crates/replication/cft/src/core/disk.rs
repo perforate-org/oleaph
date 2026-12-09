@@ -68,6 +68,16 @@ impl Disk {
         id
     }
 
+    /// Records that the disk holds a snapshot up to `base` in place of
+    /// the whole log, synced at once: no write before it makes more of the
+    /// log durable.
+    pub(crate) fn reset(&mut self, base: Index) {
+        self.durable = base;
+        for (_, end) in &mut self.pending {
+            *end = (*end).min(base);
+        }
+    }
+
     /// Records that the disk holds every write up to `id`.
     pub(crate) fn synced(&mut self, id: WriteId) {
         while let Some(&(pending, end)) = self.pending.front() {
@@ -94,6 +104,23 @@ mod tests {
         assert_eq!(disk.durable(), Index::new(2), "the first write");
         disk.synced(second);
         assert_eq!(disk.durable(), Index::new(3), "both");
+    }
+
+    #[test]
+    fn a_snapshot_in_place_of_the_log_is_all_the_disk_holds() {
+        let mut disk = Disk::new(Index::new(2));
+        let before = disk.write(Index::new(2), Index::new(6));
+        disk.reset(Index::new(4));
+        assert_eq!(disk.durable(), Index::new(4), "the snapshot, synced");
+        disk.synced(before);
+        assert_eq!(
+            disk.durable(),
+            Index::new(4),
+            "the write before it holds nothing past it"
+        );
+        let after = disk.write(Index::new(4), Index::new(5));
+        disk.synced(after);
+        assert_eq!(disk.durable(), Index::new(5), "a write after it");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Ticket};
+use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Restart, Ticket};
 use crate::core::{ChangeError, Config, Core, NotLeader, Patience};
 use crate::journal::Journal;
 use crate::message::Message;
@@ -694,4 +694,60 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         "the proposal returns, and the replica says why it stopped"
     );
     assert!(proposer.join().is_ok(), "the proposer did not break");
+}
+
+#[test]
+fn a_replica_drops_a_snapshot_it_has_no_state_for() {
+    let (lone, _dir) = lone(10, Record(Applied::default()));
+    let handle = lone.handle();
+    first_commit(&handle, b"a");
+    // A snapshot past its log would take its place, without the state
+    // the machine needs.
+    let base = crate::log::Base::new(
+        crate::position::Position::new(Index::new(9), Term::new(9)),
+        None,
+    );
+    handle.deliver(
+        node(2),
+        Message::Snapshot {
+            term: Term::new(9),
+            base,
+        },
+    );
+    assert!(
+        matches!(
+            handle.propose(b"b".to_vec()).settle(),
+            Some(Outcome::Committed(index)) if index == Index::new(3)
+        ),
+        "it still leads its term, its log as it was"
+    );
+}
+
+#[test]
+fn a_restart_is_durable_before_the_write_returns() {
+    let (jobs, queue) = mpsc::channel();
+    let disk = Disk { jobs: Some(jobs) };
+    let (done, finished) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let restart = Restart {
+            hard: crate::core::Hard::default(),
+            base: crate::log::Base::default(),
+            entries: Vec::new(),
+        };
+        let written = disk.write(None, Some(restart), Vec::new());
+        let _told = done.send(written.is_ok());
+    });
+    let job = queue.recv_timeout(PATIENCE).unwrap();
+    assert!(
+        finished.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the write waits for the restart"
+    );
+    let durable = job.durable.as_ref().unwrap();
+    durable.send(()).unwrap();
+    assert_eq!(
+        finished.recv_timeout(PATIENCE),
+        Ok(true),
+        "and returns once it is durable"
+    );
+    writer.join().unwrap();
 }

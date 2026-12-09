@@ -7,14 +7,13 @@ use proptest::prelude::*;
 use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
 
-use super::{ACK, APPEND, VOTE};
-use crate::log::{Entry, Payload};
+use super::{ACK, APPEND, SNAPSHOT, VOTE};
+use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
 
 fn payload() -> impl Strategy<Value = Payload> {
-    let nodes = || prop::collection::btree_set(any::<u64>().prop_map(NodeId::new), 0..4);
     prop_oneof![
         Just(Payload::Blank),
         prop::collection::vec(any::<u8>(), 0..40).prop_map(Payload::Command),
@@ -26,6 +25,10 @@ fn payload() -> impl Strategy<Value = Payload> {
 
 fn entry() -> impl Strategy<Value = Entry> {
     (any::<u64>(), payload()).prop_map(|(term, payload)| Entry::new(Term::new(term), payload))
+}
+
+fn nodes() -> impl Strategy<Value = BTreeSet<NodeId>> {
+    prop::collection::btree_set(any::<u64>().prop_map(NodeId::new), 0..4)
 }
 
 fn message() -> impl Strategy<Value = Message> {
@@ -44,12 +47,24 @@ fn message() -> impl Strategy<Value = Message> {
         }),
         (
             term.clone(),
-            place,
+            place.clone(),
             prop::collection::vec(entry(), 0..5),
             index.clone()
         )
             .prop_map(|(term, prev, entries, commit)| {
                 Message::Append(Append::new(term, prev, entries, commit))
+            }),
+        (
+            term.clone(),
+            place,
+            prop::option::of((index.clone(), nodes(), nodes()))
+        )
+            .prop_map(|(term, last, change)| Message::Snapshot {
+                term,
+                base: Base::new(
+                    last,
+                    change.map(|(at, voters, learners)| (at, Members::new(voters, learners))),
+                ),
             }),
         (term, index, any::<bool>()).prop_map(|(term, index, holds)| Message::Ack {
             term,
@@ -113,5 +128,13 @@ fn unknown_tags_are_refused() {
         Message::decode(&append),
         Err(DecodeError::Tag(4)),
         "a payload"
+    );
+    let mut snapshot = vec![SNAPSHOT];
+    snapshot.extend_from_slice(&[0; 24]);
+    snapshot.push(3);
+    assert_eq!(
+        Message::decode(&snapshot),
+        Err(DecodeError::Tag(3)),
+        "a snapshot's change"
     );
 }

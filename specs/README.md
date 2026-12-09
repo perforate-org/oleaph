@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -729,8 +729,17 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   投票者(`eligible`)。後者がないと、自分を外す未コミットの変更を持つレプリカが立候補もせず、
   ログの遅れた投票者全員に投票を断って、誰もリーダーになれなくなる。
   learner はログを受け取るが投票しない。
+- スナップショット: レプリカは `base` までをスナップショットに置き換える(`compact`)。置き換えられる
+  のはコミット済みで自分のディスクにある分だけ。スナップショットの中身は、モデルではその範囲の
+  項目そのものとして書く(比較のため `log`・`disk` には項目を残し、レプリカはその中を読まない)。
+  リーダーは `base` より前から追記を送れず、遅れたフォロワーにはスナップショットを送る
+  (`sendSnapshot`)。受け取ったフォロワーは、既にコミットを知っていれば何もせず、ディスクが
+  スナップショットの最後の項目を持っていればコミットを知るだけで後ろの項目を残し(遅れて届いた
+  スナップショットが確認済みの項目を消さない)、それ以外はログをスナップショットに置き換えて
+  すぐディスクに載せる。クラッシュ後のコミットは `base` から始まる。
 - 性質 `safety` は選挙の安全性・ログ一致・状態機械の安全性・リーダーの完全性と、コミット
-  された項目はコミット済みのメンバーの新しい投票者の過半数のディスクにある(`durability`)こと。
+  された項目はコミット済みのメンバーの新しい投票者の過半数のディスクにある(`durability`)こと、
+  スナップショットはコミット済みでディスクにある(`snapshotted`)こと。
 
 ### raft: 実行とトレースの再生
 
@@ -740,7 +749,8 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 `m4`(4 台、うち 3 台が最初の投票者)は `init` からではメンバー変更のコミットまでほぼ届かないので、
 `ledInit`(`blankCommitted` の終わり、つまり n1 が任期 1 で空の項目をコミットした状態。送った
 メッセージは失われたものとする)から 2 倍の手数で走らせる。
-`committedSomething`・`committedInALaterTerm`(`n3`)・`changedVoters`(`m4`)は破られるべき目撃条件で、
+`committedSomething`・`committedInALaterTerm`・`installedSnapshot`(`n3`、最後は 2 倍の手数)・
+`changedVoters`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。
 
 `crates/replication/cft/src/core/trace.rs` がモデルの実行を 1 ステップずつ `Core` に渡す。再生器が
@@ -748,23 +758,30 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 `Event::Synced`、配送を `Event::Received` に写し、各ステップの後で任期・投票・ログ・
 ディスク・役割・確認済みの位置・コミットを比べる。元リーダーはクラッシュするまでモデルより
 先にコミットを知ってよい(モデルは `advanceCommit` を別の行動にしている)。`change` は
-`Core::change`、`leave`・`retire` は `Core::settle` に写す。`m4` の実行は再生器が
+`Core::change`、`leave`・`retire` は `Core::settle`、`compact` はモデルの新しい `base` での
+`Core::compact` に写す。スナップショットはモデルの `base` と、その後ろのログを比べる。`m4` の実行は再生器が
 `blankCommitted` と同じ手順でコードを `ledInit` の状態にしてから始める。固定トレース
 `traces/n3-later-term.itf.json` は後の任期のリーダーが前の任期の項目を自分の項目と一緒に
-コミットする実行、`traces/m4-changed-voters.itf.json` は投票者の変更がコミットされる実行で、次で作り直す。
+コミットする実行、`traces/m4-changed-voters.itf.json` は投票者の変更がコミットされる実行、
+`traces/n3-installed-snapshot.itf.json` はフォロワーがリーダーのスナップショットでログを置き換える
+実行で、次で作り直す。
 
 ```sh
 quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
   --mbt --max-samples 20000 --max-steps 60 --out-itf traces/n3-later-term.itf.json raft.qnt
 quint run --backend typescript --main m4 --init ledInit --step progress --invariant changedVoters \
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-changed-voters.itf.json raft.qnt
+quint run --backend typescript --main n3 --step progress --invariant installedSnapshot \
+  --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-installed-snapshot.itf.json raft.qnt
 ```
 
 ### raft: 感度分析
 
 `check.sh` の変異体(リーダーがメモリを数える、ディスクにない分を確認する、前の任期の項目を
 数えてコミットする、古いログに投票する、同じ任期に二度投票する、古いメッセージがログを切る、
-1 台を定足数にする、クラッシュが投票を忘れる)は `n3` の、メンバー変更の変異体(joint の決定に新の
+1 台を定足数にする、クラッシュが投票を忘れる、コミット前やディスクにない分をスナップショットにする、
+受け取ったスナップショットがディスクに載らない、遅れたスナップショットが後ろの項目を消す、
+スナップショットの中から追記を送る、クラッシュがスナップショットのコミットを忘れる)は `n3` の、メンバー変更の変異体(joint の決定に新の
 過半数だけを要る、前の変更のコミット前に変える、自分の任期のコミット前に変える、joint を飛ばす、
 learner が立候補する、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
 
