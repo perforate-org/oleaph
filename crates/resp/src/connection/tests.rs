@@ -488,17 +488,17 @@ fn a_row_stops_at_what_cannot_run_together() {
 
 #[test]
 fn a_long_row_runs_in_parts() {
-    let memory = Memory::default();
-    let lines: Vec<String> = (0..=super::MOST_ROW)
-        .map(|at| format!("SET k{at} v"))
-        .collect();
-    let asked: Vec<&str> = lines.iter().map(String::as_str).collect();
-    let replies = row(&memory, &asked);
-    assert!(
-        replies.iter().all(|reply| reply == "+OK\r\n"),
-        "{replies:?}"
-    );
-    assert_eq!(memory.rounds(), 2, "two parts");
+    for (count, rounds) in [(super::MOST_ROW, 1), (super::MOST_ROW + 1, 2)] {
+        let memory = Memory::default();
+        let lines: Vec<String> = (0..count).map(|at| format!("SET k{at} v")).collect();
+        let asked: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let replies = row(&memory, &asked);
+        assert!(
+            replies.iter().all(|reply| reply == "+OK\r\n"),
+            "{replies:?}"
+        );
+        assert_eq!(memory.rounds(), rounds, "{count} commands");
+    }
 }
 
 #[test]

@@ -1457,6 +1457,24 @@ mod tests {
     }
 
     #[test]
+    fn a_call_reads_at_most_so_many_latest_keys() {
+        let call = |count: usize| {
+            Request::Shard(ShardId::new(1), Call::Latest(vec![b"k".to_vec(); count]))
+        };
+        let most = call(super::MOST_LATEST);
+        assert_eq!(
+            Request::decode(&most.encode().unwrap()),
+            Ok(most),
+            "as many as may be"
+        );
+        assert_eq!(
+            Request::decode(&call(super::MOST_LATEST + 1).encode().unwrap()),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one too many"
+        );
+    }
+
+    #[test]
     fn requests_have_a_fixed_encoding() {
         assert_eq!(Request::Map.encode().unwrap(), [1], "map");
         let begin = Request::Shard(ShardId::new(3), Call::Begin);
