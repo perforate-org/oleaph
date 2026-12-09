@@ -15,7 +15,9 @@
 //!
 //! A replica puts a [`Snapshot`] of its machine in place of the entries
 //! it has applied ([`Core::compact`]), and a leader sends its snapshot to
-//! a follower that lacks entries it no longer holds.
+//! a follower that lacks entries it no longer holds. The machine's state
+//! travels beside it as an [`Image`] in chunks, of which a follower fetches
+//! only those it does not hold already.
 //!
 //! The [`Members`] of a shard change by joint consensus: a change of
 //! voters is a joint entry, under which a decision takes a majority of the
@@ -33,6 +35,7 @@
 //! it on three replicas over loopback TCP.
 
 mod core;
+mod image;
 mod journal;
 mod log;
 mod members;
@@ -44,9 +47,10 @@ pub use crate::core::{
     ChangeError, CompactError, Config, Core, Event, Hard, NotLeader, Outgoing, Parts, Patience,
     Proposed, Snapshot, Standing, Step, Time, Write, WriteId,
 };
+pub use crate::image::{Image, Manifest, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Base, Entry, Payload};
 pub use crate::members::Members;
 pub use crate::message::{Answer, Append, Message, Verdict};
-pub use crate::node::{Handle, Link, Machine, Node, Outcome, Stopped, Ticket};
+pub use crate::node::{Compaction, Handle, Link, Machine, Mail, Node, Outcome, Stopped, Ticket};
 pub use crate::position::{Index, Position, Term};

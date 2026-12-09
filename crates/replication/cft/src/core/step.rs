@@ -142,6 +142,12 @@ impl Outgoing {
     pub const fn message(&self) -> &Message {
         &self.message
     }
+
+    /// Takes it apart: its addressee and the message.
+    #[must_use]
+    pub fn into_parts(self) -> (NodeId, Message) {
+        (self.to, self.message)
+    }
 }
 
 /// What the driver does after an event, in this order:

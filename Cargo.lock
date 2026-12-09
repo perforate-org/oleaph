@@ -1007,6 +1007,7 @@ dependencies = [
 name = "oleaph-cft"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",

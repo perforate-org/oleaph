@@ -428,6 +428,12 @@ impl Core {
         self.log.snapshot()
     }
 
+    /// The index of the last entry its snapshot holds.
+    #[must_use]
+    pub const fn snapshotted(&self) -> Index {
+        self.log.start()
+    }
+
     /// Its term and vote.
     #[must_use]
     pub const fn hard(&self) -> Hard {

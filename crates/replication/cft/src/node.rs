@@ -17,12 +17,18 @@
 //! - A ticker tells the core the time twice a heartbeat.
 //! - Once a commit lets it, the core goes on with a change of members by
 //!   itself ([`Core::settle`]).
+//! - Once enough entries are applied past the snapshot ([`Compaction`]),
+//!   the machine takes an [`Image`] and the core a snapshot in place of
+//!   those entries. A leader offers its image to a follower behind its
+//!   log, which fetches the chunks it lacks and hands the snapshot to its
+//!   core once its machine took the image ([`crate::image`]).
 //!
 //! The core never waits for the disk, except for a new term or vote, which
 //! must be durable before any message that rests on it leaves. So the
 //! leader's sync runs beside its followers' syncs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -32,13 +38,17 @@ use std::time::{Duration, Instant};
 
 use oleaph_consensus::NodeId;
 
+use oleaph_codec::DecodeError;
+
 use crate::core::{
-    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, Step, Time, Write, WriteId,
+    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, Snapshot, Step, Time, Write,
+    WriteId,
 };
+use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Entry, Payload};
 use crate::message::Message;
-use crate::position::{Index, Term};
+use crate::position::{Index, Position, Term};
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -47,17 +57,122 @@ use crate::position::{Index, Term};
 /// [`Handle`] on the same thread: two replicas sending to each other would
 /// each wait for the other's core.
 pub trait Link: Send + 'static {
-    /// Queues `message` for `to`.
-    fn send(&mut self, to: NodeId, message: &Message);
+    /// Queues `mail` for `to`.
+    fn send(&mut self, to: NodeId, mail: &Mail);
 
     /// Sends everything queued. Called before the core's lock is let go.
     fn flush(&mut self);
 }
 
+/// What replicas send each other: a core's message, or part of an
+/// image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mail {
+    /// For the core.
+    Core(Message),
+    /// For the replica's image of its machine.
+    Image(Transfer),
+}
+
+impl Mail {
+    /// Appends its binary form to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When it is too long to encode ([`Message::encode`],
+    /// [`Transfer::encode`]).
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Core(message) => message.encode(out),
+            Self::Image(transfer) => transfer.encode(out),
+        }
+    }
+
+    /// Reads mail that takes up all of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Message::decode`] and [`Transfer::decode`].
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        match bytes.first() {
+            Some(&tag) if Transfer::tags(tag) => Transfer::decode(bytes).map(Self::Image),
+            _ => Message::decode(bytes).map(Self::Core),
+        }
+    }
+}
+
+impl From<Message> for Mail {
+    fn from(message: Message) -> Self {
+        Self::Core(message)
+    }
+}
+
 /// The state machine the committed commands go to, in log order.
 pub trait Machine: Send + 'static {
+    /// Its state, as a snapshot keeps it and a leader sends it.
+    type Image: Image;
+    /// A state a leader's image goes into.
+    type Stage: Stage;
+
     /// Applies the command committed at `index`.
     fn apply(&mut self, index: Index, command: &[u8]);
+
+    /// How far its state holds the log: the last index it applied a
+    /// command at, or took or restored an image at, whichever is later. A
+    /// replica that starts goes on applying after it, so it is never
+    /// before the journal's snapshot: the machine keeps its last image
+    /// durable.
+    fn applied(&self) -> Index;
+
+    /// Its state now, which holds the log up to `at`. It keeps the image
+    /// durable until it takes the next one, since the journal drops the
+    /// entries the image holds.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn image(&mut self, at: Index) -> io::Result<Self::Image>;
+
+    /// An empty state to put a leader's image in.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn stage(&mut self) -> io::Result<Self::Stage>;
+
+    /// Takes `stage`, which holds every command up to `at`, in place of
+    /// its state, durably: as [`Machine::image`] keeps an image.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn restore(&mut self, stage: Self::Stage, at: Index) -> io::Result<()>;
+}
+
+/// When a replica puts a snapshot in place of the entries it applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compaction {
+    every: u64,
+}
+
+impl Compaction {
+    /// Once `entries` are applied past the last snapshot.
+    #[must_use]
+    pub const fn every(entries: u64) -> Self {
+        Self { every: entries }
+    }
+
+    /// Never on its own, only when a follower needs one.
+    #[must_use]
+    pub const fn never() -> Self {
+        Self { every: u64::MAX }
+    }
+
+    /// Whether `applied` is far enough past `base`.
+    const fn due(self, base: Index, applied: Index) -> bool {
+        applied.get().saturating_sub(base.get()) >= self.every
+    }
 }
 
 /// What became of a proposed command or change of members.
@@ -91,6 +206,18 @@ pub enum Stopped {
     /// A thread panicked, maybe while it held the core.
     #[error("a thread of the replica panicked")]
     Panicked,
+    /// The machine failed to take, stage or restore an image.
+    #[error("the machine failed: {0}")]
+    Machine(#[source] io::Error),
+    /// The machine holds less than the journal's snapshot, which dropped
+    /// the entries between.
+    #[error("the machine holds the log up to {machine}, short of the snapshot at {snapshot}")]
+    Behind {
+        /// Where the machine's state ends.
+        machine: Index,
+        /// Where the journal's snapshot ends.
+        snapshot: Index,
+    },
 }
 
 /// A command's place in line for its [`Outcome`].
@@ -138,11 +265,11 @@ impl Handle {
         Ticket(ticket)
     }
 
-    /// Hands it a message `from` another replica. A stopped replica drops
-    /// it, as the network may. So does every replica a snapshot, which
-    /// needs the state it stands for beside it, until a link carries that.
-    pub fn deliver(&self, from: NodeId, message: Message) {
-        self.0.deliver(from, message);
+    /// Hands it mail `from` another replica. A stopped replica drops it,
+    /// as the network may. So does every replica a bare snapshot, which
+    /// comes as its image's offer.
+    pub fn deliver(&self, from: NodeId, mail: Mail) {
+        self.0.deliver(from, mail);
     }
 }
 
@@ -150,7 +277,7 @@ impl Handle {
 trait Inbox: Send + Sync {
     fn propose(&self, command: Vec<u8>, answer: Answer);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer);
-    fn deliver(&self, from: NodeId, message: Message);
+    fn deliver(&self, from: NodeId, mail: Mail);
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
     /// The first failure that stopped it, if one did.
@@ -173,19 +300,30 @@ struct Threads {
 }
 
 impl Node {
-    /// Starts the replica of `config` from what `journal` held.
-    #[must_use]
+    /// Starts the replica of `config` from what `journal` held and what
+    /// `machine` holds, which takes snapshots as `compaction` says.
+    ///
+    /// # Errors
+    ///
+    /// [`Stopped::Behind`] when the machine holds less than the journal's
+    /// snapshot.
     pub fn start<L: Link, M: Machine>(
         config: Config,
-        journal: Journal,
-        recovered: Recovered,
+        (journal, recovered): (Journal, Recovered),
         link: L,
         machine: M,
-    ) -> Self {
+        compaction: Compaction,
+    ) -> Result<Self, Stopped> {
+        let snapshot = recovered.base.last().index();
+        let applied = machine.applied();
+        if applied < snapshot {
+            return Err(Stopped::Behind {
+                machine: applied,
+                snapshot,
+            });
+        }
         let (jobs, queue) = mpsc::channel();
         let pulse = config.pulse();
-        // The machine holds the state of the snapshot's entries.
-        let applied = recovered.base.last().index();
         let shared = Arc::new(Shared {
             driver: Mutex::new(Driver {
                 core: Core::recover(config, recovered.hard, recovered.base, recovered.entries),
@@ -195,6 +333,9 @@ impl Node {
                 applied,
                 waiting: BTreeMap::new(),
                 started: Instant::now(),
+                held: None,
+                assembly: Assembly::default(),
+                compaction,
             }),
             proposals: Mutex::new(Vec::new()),
             synced: Mutex::new(None),
@@ -210,10 +351,10 @@ impl Node {
             let shared = Arc::clone(&shared);
             thread::spawn(move || tick(&bell, pulse, &shared))
         };
-        Self {
+        Ok(Self {
             handle: Handle(shared),
             threads: Some(Threads { disk, ticker, ring }),
-        }
+        })
     }
 
     /// A handle to give proposals and messages to.
@@ -255,7 +396,7 @@ impl Drop for Node {
 }
 
 /// What every thread that works the replica shares.
-struct Shared<L, M> {
+struct Shared<L, M: Machine> {
     driver: Mutex<Driver<L, M>>,
     /// Proposals no thread has handed to the core yet.
     proposals: Mutex<Vec<(Vec<u8>, Answer)>>,
@@ -394,11 +535,15 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
         self.work(|driver| driver.change(voters, learners, answer));
     }
 
-    fn deliver(&self, from: NodeId, message: Message) {
-        if matches!(message, Message::Snapshot { .. }) {
-            return;
+    fn deliver(&self, from: NodeId, mail: Mail) {
+        match mail {
+            // A snapshot comes with its image, as an offer.
+            Mail::Core(Message::Snapshot { .. }) => {}
+            Mail::Core(message) => {
+                self.work(|driver| driver.step(Event::Received { from, message }));
+            }
+            Mail::Image(transfer) => self.work(|driver| driver.transfer(from, transfer)),
         }
-        self.work(|driver| driver.step(Event::Received { from, message }));
     }
 
     fn close(&self) {
@@ -415,7 +560,7 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
     }
 }
 
-struct Driver<L, M> {
+struct Driver<L, M: Machine> {
     core: Core,
     link: L,
     machine: M,
@@ -424,6 +569,12 @@ struct Driver<L, M> {
     /// The proposals not yet decided, by index, with their term.
     waiting: BTreeMap<Index, (Term, Answer)>,
     started: Instant,
+    /// The image of the core's snapshot, once the replica took or was
+    /// sent one since it started.
+    held: Option<Held<M::Image>>,
+    /// The image a leader is sending it.
+    assembly: Assembly<M::Stage>,
+    compaction: Compaction,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -500,27 +651,183 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// members.
     fn carry(&mut self, step: Step) -> Result<(), Stopped> {
         let (hard, snapshot, writes, sends, commit) = step.into_parts();
+        if let Some(Snapshot::Received(_)) = &snapshot {
+            self.replaced();
+        }
         // The snapshot is everything the replica keeps from now on, with
         // its term and vote and the entries after it.
         let restart = snapshot.map(|snapshot| Restart {
             hard: self.core.hard(),
             base: snapshot.base().clone(),
             entries: snapshot.tail().to_vec(),
+            until: match snapshot {
+                Snapshot::Taken { .. } => Until::Queued,
+                Snapshot::Received(_) => Until::Durable,
+            },
         });
         for write in &writes {
             self.overwritten(write);
         }
         self.disk.write(hard, restart, writes)?;
-        for outgoing in &sends {
-            self.link.send(outgoing.to(), outgoing.message());
+        for outgoing in sends {
+            let (to, message) = outgoing.into_parts();
+            match message {
+                Message::Snapshot { term, base } => self.offer(to, term, &base)?,
+                message @ (Message::RequestVote { .. }
+                | Message::Vote { .. }
+                | Message::Append(_)
+                | Message::Ack { .. }) => self.link.send(to, &Mail::Core(message)),
+            }
         }
         if let Some(commit) = commit {
             self.apply(commit);
             let settled = self.core.settle();
             self.carry(settled)?;
             self.orphan();
+            self.compact_if_due()?;
         }
         Ok(())
+    }
+
+    /// Puts a snapshot in place of the entries applied, once there are
+    /// enough of them.
+    fn compact_if_due(&mut self) -> Result<(), Stopped> {
+        if self.compaction.due(self.core.snapshotted(), self.applied) {
+            self.compact()?;
+        }
+        Ok(())
+    }
+
+    /// Puts a snapshot in place of the entries applied, if the core lets
+    /// it, with the machine's image of them: the image is durable before
+    /// the journal drops the entries.
+    fn compact(&mut self) -> Result<(), Stopped> {
+        let Ok(step) = self.core.compact(self.applied) else {
+            return Ok(());
+        };
+        let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
+        self.held = Some(Held::name(self.core.base(), image).map_err(Stopped::Machine)?);
+        self.carry(step)
+    }
+
+    /// Offers `to` the image of the snapshot `base` the core of `term`
+    /// sends it. Without one, it takes the image now, which the core sends
+    /// with its next heartbeat.
+    fn offer(&mut self, to: NodeId, term: Term, base: &Base) -> Result<(), Stopped> {
+        if let Some(held) = &self.held
+            && held.ends_at(base.last())
+        {
+            self.link.send(to, &Mail::Image(held.offer(term)));
+            return Ok(());
+        }
+        if self.applied == base.last().index() {
+            // Its machine holds just the snapshot, as when it started.
+            let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
+            let held = Held::name(base.clone(), image).map_err(Stopped::Machine)?;
+            self.link.send(to, &Mail::Image(held.offer(term)));
+            self.held = Some(held);
+            return Ok(());
+        }
+        self.compact()
+    }
+
+    /// Takes part of an image `from` another replica.
+    fn transfer(&mut self, from: NodeId, transfer: Transfer) -> Result<(), Stopped> {
+        let assembled = match transfer {
+            Transfer::Offer {
+                term,
+                base,
+                manifest,
+            } => {
+                if term < self.core.term() {
+                    return Ok(());
+                }
+                if base.last().index() <= self.applied {
+                    // The machine holds it: the core needs no image.
+                    let message = Message::Snapshot { term, base };
+                    return self.step(Event::Received { from, message });
+                }
+                let machine = &mut self.machine;
+                self.assembly
+                    .offered(
+                        (term, base, manifest),
+                        self.held.as_ref(),
+                        || machine.stage(),
+                        Instant::now(),
+                    )
+                    .map_err(Stopped::Machine)?
+            }
+            Transfer::Want { term, at, lacks } => return self.send_chunks(from, term, at, &lacks),
+            Transfer::Chunk {
+                term,
+                at,
+                index,
+                bytes,
+            } => {
+                if term < self.core.term() {
+                    return Ok(());
+                }
+                self.assembly
+                    .chunk(at, index, bytes)
+                    .map_err(Stopped::Machine)?
+            }
+        };
+        match assembled {
+            Assembled::Nothing => Ok(()),
+            Assembled::Ask(want) => {
+                self.link.send(from, &Mail::Image(want));
+                Ok(())
+            }
+            Assembled::Whole { term, base, stage } => self.restore(from, term, base, stage),
+        }
+    }
+
+    /// Sends `to` the chunks it `lacks` of the image at `at`, if this is
+    /// the image it holds and it still leads `term`.
+    fn send_chunks(
+        &mut self,
+        to: NodeId,
+        term: Term,
+        at: Position,
+        lacks: &[u32],
+    ) -> Result<(), Stopped> {
+        let Some(held) = &self.held else {
+            return Ok(());
+        };
+        if term != self.core.term() || !held.ends_at(at) {
+            return Ok(());
+        }
+        for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
+            self.link.send(to, &Mail::Image(chunk));
+        }
+        Ok(())
+    }
+
+    /// Puts the image of the snapshot `base` in the machine's place, then
+    /// the snapshot in the core's log.
+    fn restore(
+        &mut self,
+        from: NodeId,
+        term: Term,
+        base: Base,
+        stage: M::Stage,
+    ) -> Result<(), Stopped> {
+        let at = base.last().index();
+        self.machine.restore(stage, at).map_err(Stopped::Machine)?;
+        self.applied = at;
+        let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
+        self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
+        self.replaced();
+        let message = Message::Snapshot { term, base };
+        self.step(Event::Received { from, message })
+    }
+
+    /// Once a leader's snapshot took the place of its machine or its log,
+    /// it learns no more of its proposals: they may commit or not.
+    fn replaced(&mut self) {
+        for (_, answer) in std::mem::take(&mut self.waiting).into_values() {
+            let _told = answer.send(Outcome::Unknown);
+        }
     }
 
     /// Tells the proposals `write` takes out of the log that they are
@@ -593,11 +900,25 @@ struct Disk {
     jobs: Option<Sender<Job>>,
 }
 
-/// What a journal's restart record holds.
+/// What a journal's restart record holds, and how long writing it waits.
 struct Restart {
     hard: Hard,
     base: Base,
     entries: Vec<Entry>,
+    until: Until,
+}
+
+/// How long a write waits for the disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// Until it is queued. A snapshot of its own machine rests on the
+    /// machine's image, which is durable: the journal may hold the entries
+    /// a while longer. The disk's thread itself takes one, so it must not
+    /// wait for itself.
+    Queued,
+    /// Until it is durable: a leader's snapshot, which the replica tells
+    /// the leader it holds.
+    Durable,
 }
 
 struct Job {
@@ -622,7 +943,11 @@ impl Disk {
             return Ok(());
         }
         let jobs = self.jobs.as_ref().ok_or(Stopped::DiskLost)?;
-        let (durable, done) = if hard.is_some() || restart.is_some() {
+        let waits = hard.is_some()
+            || restart
+                .as_ref()
+                .is_some_and(|restart| restart.until == Until::Durable);
+        let (durable, done) = if waits {
             let (durable, done) = mpsc::sync_channel(1);
             (Some(durable), Some(done))
         } else {
