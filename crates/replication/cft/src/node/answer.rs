@@ -171,3 +171,27 @@ impl<T> Future for Ticket<T> {
         Poll::Pending
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future as _;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use super::channel;
+
+    #[test]
+    fn a_ticket_whose_answer_is_dropped_ends_at_once() {
+        let (answer, ticket) = channel::<u8>();
+        drop(answer);
+        let mut ticket = pin!(ticket);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(ticket.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn a_ticket_names_itself() {
+        let (_answer, ticket) = channel::<u8>();
+        assert_eq!(format!("{ticket:?}"), "Ticket");
+    }
+}

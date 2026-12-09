@@ -209,3 +209,19 @@ fn a_paced_replica_syncs_what_it_has_when_stopped() {
         "the write it queued is on its disk"
     );
 }
+
+#[test]
+fn a_crashed_replica_takes_no_more_work() {
+    let mut paced = Paced::new(1);
+    let founding = paced.handle(1).found(std::iter::once(node(1)).collect());
+    assert!(paced.until(&founding, 100).is_some(), "founded");
+    let (_, pace) = &paced.nodes[&node(1)];
+    pace.crash();
+    let mut proposed = pin!(paced.handle(1).propose(b"late".to_vec()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        proposed.as_mut().poll(&mut cx),
+        Poll::Ready(None),
+        "a proposal ends at once"
+    );
+}

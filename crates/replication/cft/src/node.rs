@@ -560,9 +560,8 @@ impl<O: Send + 'static> Node<O> {
 
 impl<O> Drop for Node<O> {
     fn drop(&mut self) {
-        if !matches!(self.run, Run::Over) {
-            self.handle.0.close();
-        }
+        // Closing again, after `stop`, finds nothing left to close.
+        self.handle.0.close();
         if let Run::Threads(Threads { disk, ticker, ring }) =
             std::mem::replace(&mut self.run, Run::Over)
         {

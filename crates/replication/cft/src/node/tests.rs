@@ -1176,9 +1176,12 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
 
 /// The leader's image of two chunks, at index 5 of term 4.
 fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
+    // n1 stays a voter: its proposals' outcome is unknown because the
+    // image took the place of its state, not because it was left out.
+    let voters = Members::new([node(1), node(2)].into_iter().collect(), BTreeSet::new());
     let base = crate::log::Base::new(
         crate::position::Position::new(Index::new(5), Term::new(4)),
-        None,
+        Some((Index::new(1), voters)),
     );
     let mut leader = Record::default();
     for n in 1..=5 {
