@@ -60,6 +60,8 @@ if runs run; then
     "a late snapshot cuts the entries after it|s/      else if \(holds\)/      else if (false)/"
     "a leader sends entries from inside its snapshot|s/      s\.base <= prev,\n//"
     "a crash forgets that the snapshot is committed|s/    commit: s\.base,\n  \}/    commit: 0,\n  }/"
+    "a replica nobody founded stands|s/  pure val Start: Members = \{ old: Set\(\), new: Set\(\), learners: Set\(\) \}/  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }/"
+    "founds a shard that is under way|s/    Replicas\.forall\(q => replicas\.get\(q\)\.log == \[\] and replicas\.get\(q\)\.disk == \[\]\),\n//"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -69,33 +71,55 @@ if runs run; then
   # m4's runs start at `ledInit`, with a leader that has committed an entry
   # of its term, and take twice the steps: from `init`, random runs seldom
   # get as far as a committed change of voters.
+  n3=(--main n3 --max-steps "$steps")
   m4=(--main m4 --init ledInit --max-steps "$((steps * 2))")
-  step "simulation of n3: safety"
-  quint run "${backend[@]}" --main n3 --step progress --invariant safety \
-    --max-samples "$samples" --max-steps "$steps" "$spec"
-  step "simulation of m4: safety"
-  quint run "${backend[@]}" "${m4[@]}" --step progress --invariant safety \
-    --max-samples "$samples" "$spec"
-  # The witnesses: a simulation that never breaks them never reached the
-  # states they name.
-  witness() {
-    local name="$1"
-    shift
-    step "simulation reaches the states $name rules out"
-    if quint run "${backend[@]}" "$@" --step progress --invariant "$name" \
-      --max-samples "$samples" "$spec" > /dev/null 2>&1; then
-      echo "no run broke $name"
-      exit 1
+  # A later term takes a pre-vote and an election, and a follower that
+  # takes the leader's snapshot a leader that compacted while it lagged:
+  # twice the steps.
+  n3long=(--main n3 --max-steps "$((steps * 2))")
+  # One simulation, "safety INSTANCE" for `safety` in a share of the
+  # runs, or "witness NAME INSTANCE" for a witness, which a simulation
+  # that never breaks it never reached the states it names.
+  # (Plain arrays and `case`: macOS's bash 3.2 has no name references.)
+  simulation() {
+    local kind name instance
+    read -r kind name instance <<< "$1"
+    local -a options
+    case "${instance:-$name}" in
+      n3) options=("${n3[@]}") ;;
+      m4) options=("${m4[@]}") ;;
+      n3long) options=("${n3long[@]}") ;;
+    esac
+    if [ "$kind" = safety ]; then
+      step "simulation of $name: safety, $share runs"
+      quint run "${backend[@]}" "${options[@]}" --step progress --invariant safety \
+        --max-samples "$share" "$spec"
+    else
+      step "simulation reaches the states $name rules out"
+      if quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
+        --max-samples "$samples" "$spec" > /dev/null 2>&1; then
+        echo "no run broke $name"
+        return 1
+      fi
     fi
   }
-  witness committedSomething --main n3 --max-steps "$steps"
-  witness heldLease --main n3 --max-steps "$steps"
-  # A later term takes a pre-vote and an election, so twice the steps.
-  witness committedInALaterTerm --main n3 --max-steps "$((steps * 2))"
-  witness changedVoters "${m4[@]}"
-  # A follower replaced its log by the leader's snapshot: the leader must
-  # have compacted while the follower lagged, which takes longer runs.
-  witness installedSnapshot --main n3 --max-steps "$((steps * 2))"
+  # Each instance's runs for `safety` in a share per core, side by side,
+  # the longest first, then the witnesses: one simulation of m4 alone
+  # took longer than CI waits for the whole job.
+  cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
+  share="$(((samples + cores - 1) / cores))"
+  simulations=()
+  for instance in m4 n3; do
+    for ((index = 0; index < cores; index++)); do
+      simulations+=("safety $instance")
+    done
+  done
+  side_by_side simulation "${simulations[@]}" \
+    "witness committedSomething n3" \
+    "witness heldLease n3" \
+    "witness committedInALaterTerm n3long" \
+    "witness changedVoters m4" \
+    "witness installedSnapshot n3long"
 fi
 
 if runs replay; then

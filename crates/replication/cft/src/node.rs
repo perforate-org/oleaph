@@ -41,8 +41,8 @@ use oleaph_consensus::NodeId;
 use oleaph_codec::DecodeError;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, ReadError, Snapshot, Step, Time,
-    Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, Hard, NotLeader, Proposed, ReadError, Snapshot,
+    Step, Time, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -188,6 +188,8 @@ pub enum Outcome {
     Refused(NotLeader),
     /// The leader made no change of members.
     Declined(ChangeError),
+    /// This replica founded no shard.
+    NotFounded(FoundError),
     /// This replica stopped leading, left out of the members, before it
     /// learned what became of it: it may commit or not.
     Unknown,
@@ -259,6 +261,18 @@ impl Handle {
         Ticket(ticket)
     }
 
+    /// Founds a new shard with the voters `voters` (see [`Core::found`]):
+    /// call it on one replica of the shard, once, whose machine holds the
+    /// shard's first state. The ticket answers once the founding entry
+    /// commits, which takes this replica's election and a quorum of
+    /// voters that took its first entries.
+    #[must_use]
+    pub fn found(&self, voters: BTreeSet<NodeId>) -> Ticket {
+        let (answer, ticket) = mpsc::channel();
+        self.0.found(voters, answer);
+        Ticket(ticket)
+    }
+
     /// Changes the members to the voters `voters` and the learners
     /// `learners` (see [`Core::change`]). The ticket answers once the
     /// change's first entry commits; a change of voters then goes on to
@@ -294,6 +308,7 @@ impl Handle {
 /// What a [`Handle`] reaches, whatever the link and machine.
 trait Inbox: Send + Sync {
     fn propose(&self, command: Vec<u8>, answer: Answer);
+    fn found(&self, voters: BTreeSet<NodeId>, answer: Answer);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer);
     fn read(&self, answer: Answer);
     fn deliver(&self, from: NodeId, mail: Mail);
@@ -549,6 +564,10 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
         self.combine();
     }
 
+    fn found(&self, voters: BTreeSet<NodeId>, answer: Answer) {
+        self.work(|driver| driver.found(voters, answer));
+    }
+
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer) {
         self.work(|driver| driver.change(voters, learners, answer));
     }
@@ -638,6 +657,22 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 for answer in answers {
                     let _told = answer.send(Outcome::Refused(not));
                 }
+                Ok(())
+            }
+        }
+    }
+
+    fn found(&mut self, voters: BTreeSet<NodeId>, answer: Answer) -> Result<(), Stopped> {
+        match self.core.found(voters) {
+            Ok(step) => {
+                // The founding entry is of term 0.
+                let _earlier = self
+                    .waiting
+                    .insert(self.core.last().index(), (Term::ZERO, answer));
+                self.carry(step)
+            }
+            Err(error) => {
+                let _told = answer.send(Outcome::NotFounded(error));
                 Ok(())
             }
         }

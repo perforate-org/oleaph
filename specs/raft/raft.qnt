@@ -28,6 +28,10 @@
 ///   which covers every choice of the code's next index. Refusals are
 ///   left out: they only tell a leader to send from further back, which it
 ///   may do anyway.
+/// - A shard starts with one replica, which founds it (`found`): it
+///   appends the first change of members, of term 0, which names the
+///   voters. Every other replica starts empty, a member of nothing, and
+///   stands for nothing until a leader sent it a change that names it.
 /// - Membership changes by joint consensus. A change is an entry of the
 ///   log, and a replica takes the members its log's last change names at
 ///   once, committed or not. The leader goes from the members `old` to
@@ -61,7 +65,7 @@ module raft {
 
   /// Every replica that may ever be a member.
   const Replicas: Set[str]
-  /// The voters before any change.
+  /// The voters a replica founds the shard with (`found`).
   const Initial: Set[str]
   /// The values clients propose.
   const Values: Set[str]
@@ -162,8 +166,16 @@ module raft {
       if (acc._2 and acc._1 < b.length() and b[acc._1] == e) (acc._1 + 1, true) else (acc._1, false)
     )._1
 
-  /// The members before any change.
-  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }
+  /// The members of a log that names none: nobody. A replica whose log
+  /// is empty, which nobody founded and no leader sent anything, stands
+  /// for nothing.
+  pure val Start: Members = { old: Set(), new: Set(), learners: Set() }
+
+  /// The first entry of a shard's log, which the replica that founds it
+  /// appends in term 0: its voters, `Initial`. The others take it from
+  /// the first leader, like any other entry, and it commits with that
+  /// leader's blank entry.
+  pure val Founding: Entry = { term: 0, payload: Change({ old: Initial, new: Initial, learners: Set() }) }
 
   /// Whether `holders` hold a majority of `group`.
   pure def majority(group: Set[str], holders: Set[str]): bool =
@@ -281,6 +293,18 @@ module raft {
   // ------------------------------------------------------------------
   // Actions
   // ------------------------------------------------------------------
+
+  /// `r` founds the shard: it appends `Founding`, in memory only. One
+  /// replica does so, once, before any other holds anything.
+  action found(r: str): bool = all {
+    Replicas.forall(q => replicas.get(q).log == [] and replicas.get(q).disk == []),
+    replicas' = replicas.set(r, { ...replicas.get(r), log: [Founding] }),
+    messages' = messages,
+    elected' = elected,
+    decided' = decided,
+    broken' = broken,
+    now' = now,
+  }
 
   /// `s`, the replica `r`, once it stands in the next term, and its
   /// request for votes.
@@ -787,6 +811,7 @@ module raft {
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
     any {
+      found(r),
       timeout(r),
       propose(r, v),
       change(r, new, learners),
@@ -827,7 +852,12 @@ module raft {
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
     any {
+      found(r),
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
+      // A replica that may not stand stops waiting at once: it sends
+      // nothing, and until it does it refuses every pre-vote, which an
+      // unfounded replica, at the start, would do for long.
+      all { not(eligible(r, replicas.get(r))), replicas.get(r).leader == Nobody, timeout(r) },
       // A follower stops waiting for its leader, which may have crashed.
       // Seldom: each one starts a pre-vote, and runs full of them are slow
       // to simulate (m4 took three times as long with 1 in 31).
@@ -963,19 +993,23 @@ module n3 {
     Initial = Set("n1", "n2", "n3"),
     Values = Set("a", "b"),
     MaxTerm = 3,
-    MaxLog = 3,
+    MaxLog = 4,
     Patience = 2,
   ).*
 
-  /// n1 and n2 stop waiting for a leader; n2 would vote for n1, which
-  /// asks for the votes of term 1, and n2 grants its own.
+  pure val F: Entry = Founding
+
+  /// n1 founds the shard; n1 and n2 stop waiting for a leader; n2 would
+  /// vote for n1, which asks for the votes of term 1, and n2 grants its
+  /// own.
   run electN1 =
     init
+      .then(found("n1"))
       .then(timeout("n1"))
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
   pure val B1: Entry = { term: 1, payload: Blank }
@@ -987,31 +1021,31 @@ module n3 {
     electN1
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0 }))
 
   /// Both disks hold `a`, and n1 commits it.
   run electAndCommitTest =
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
       .then(sync("n1"))
-      .then(advanceCommit("n1", 2))
-      .expect(decided.get(2)._1 == A1 and decided.get(1)._1 == B1 and safety)
+      .then(advanceCommit("n1", 3))
+      .expect(decided.get(3)._1 == A1 and decided.get(2)._1 == B1 and decided.get(1)._1 == F and safety)
 
   /// The leader's disk need not be among the quorum: n2's and n3's disks
   /// hold `a`, n1's does not yet, and n1 commits it.
   run commitBeforeTheLeadersSyncTest =
     n2TakesA
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0 }))
       .then(sync("n2"))
       .then(sync("n3"))
       .then(ack("n2"))
       .then(ack("n3"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
-      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 2, stamp: 0 }))
-      .then(advanceCommit("n1", 2))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0 }))
+      .then(advanceCommit("n1", 3))
       .expect(replicas.get("n1").disk == [] and safety)
 
   /// n2 holds `a` in memory only, so it acknowledges nothing.
@@ -1025,8 +1059,8 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
-      .then(advanceCommit("n1", 2))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
+      .then(advanceCommit("n1", 3))
       .fail()
 
   /// A crash loses what the disk does not hold.
@@ -1041,10 +1075,10 @@ module n3 {
   run aStaleAppendCutsNothingTest =
     n2TakesA
       .then(propose("n1", "b"))
-      .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
-      .expect(replicas.get("n2").log.length() == 3)
+      .then(sendAppend("n1", "n2", 3))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0 }))
+      .expect(replicas.get("n2").log.length() == 4)
 
   /// n2 voted for n1 in term 1 and grants n3 nothing in it.
   run oneVoteATermTest =
@@ -1069,9 +1103,9 @@ module n3 {
   /// votes, not even its term.
   run aFollowerVotesForNobodyTest =
     electAndCommitTest
-      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
       .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused })))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
       .fail()
 
   /// n2 waits for n1, and a later term it hears of, from an answer to a
@@ -1080,19 +1114,31 @@ module n3 {
     electAndCommitTest
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Refused }))
       .expect(replicas.get("n2").term == 2)
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
       .fail()
 
   /// n2 comes back from a crash and waits before it votes.
   run aReplicaThatComesBackWaitsTest =
     electAndCommitTest
       .then(crash("n2"))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2 }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
       .fail()
+
+  /// A replica that nobody founded and no leader sent anything stands
+  /// for nothing: it only stops waiting.
+  run aReplicaNobodyFoundedStandsForNothingTest =
+    init
+      .then(timeout("n3"))
+      .expect(replicas.get("n3").role == Follower and not(replicas.get("n3").waits) and messages == Set())
+
+  /// The shard is founded once: n2 cannot found it after n1.
+  run aShardIsFoundedOnceTest =
+    init.then(found("n1")).then(found("n2")).fail()
 
   /// A replica that stops waiting asks first: its term stays.
   run aPreVoteStartsNoTermTest =
     init
+      .then(found("n3"))
       .then(timeout("n3"))
       .expect(replicas.get("n3").term == 0 and replicas.get("n3").role == PreCandidate)
 
@@ -1100,6 +1146,7 @@ module n3 {
   /// that it asks for term 4 next.
   run aRefusalOfALaterTermIsTakenTest =
     init
+      .then(found("n3"))
       .then(timeout("n3"))
       .then(receivePreVoted("n3", { term: 3, from: "n2", to: "n3", verdict: Refused }))
       .expect(all {
@@ -1115,7 +1162,7 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0 }))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .fail()
 
@@ -1125,11 +1172,11 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 2, stamp: 0 })))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0 })))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
       .expect(not(holdsLease("n1")))
       .then(sync("n1"))
-      .then(advanceCommit("n1", 2))
+      .then(advanceCommit("n1", 3))
       .expect(holdsLease("n1"))
       .then(pass)
       .expect(holdsLease("n1"))
@@ -1166,14 +1213,14 @@ module n3 {
       .then(timeout("n2"))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(timeout("n3"))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(sendAppend("n2", "n3", 0))
-      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0 }))
       .then(sync("n3"))
       .then(ack("n3"))
-      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 3, stamp: 0 }))
-      .then(advanceCommit("n2", 2))
+      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 0 }))
+      .then(advanceCommit("n2", 3))
       .fail()
 
   /// n2 voted for n1 in term 1 and crashed: it still grants n3 nothing in
@@ -1189,7 +1236,7 @@ module n3 {
 
   /// n1 commits `a` with n2 and puts it in a snapshot.
   run n1Compacts =
-    electAndCommitTest.then(compact("n1", 2))
+    electAndCommitTest.then(compact("n1", 3))
 
   /// A replica keeps in its snapshot only what it knows committed.
   run aSnapshotHoldsOnlyTheCommittedTest =
@@ -1205,16 +1252,16 @@ module n3 {
   run aSnapshotCatchesUpAFollowerTest =
     n1Compacts
       .then(sendSnapshot("n1", "n3"))
-      .then(receiveSnapshot("n3", { term: 1, from: "n1", to: "n3", base: 2, state: [B1, A1] }))
+      .then(receiveSnapshot("n3", { term: 1, from: "n1", to: "n3", base: 3, state: [F, B1, A1] }))
       .expect(and {
-        replicas.get("n3").log == [B1, A1],
-        replicas.get("n3").disk == [B1, A1],
-        replicas.get("n3").commit == 2,
-        replicas.get("n3").base == 2,
+        replicas.get("n3").log == [F, B1, A1],
+        replicas.get("n3").disk == [F, B1, A1],
+        replicas.get("n3").commit == 3,
+        replicas.get("n3").base == 3,
         safety,
       })
       .then(ack("n3"))
-      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 2, stamp: -1 })))
+      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 3, stamp: -1 })))
 
   /// n2 took `b` after `a` and acknowledged it; the snapshot up to `a`,
   /// which comes late, keeps `b`.
@@ -1222,14 +1269,14 @@ module n3 {
     n1Compacts
       .then(sendSnapshot("n1", "n2"))
       .then(propose("n1", "b"))
-      .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
+      .then(sendAppend("n1", "n2", 3))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
       .then(sync("n2"))
-      .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 2, state: [B1, A1] }))
+      .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 3, state: [F, B1, A1] }))
       .expect(and {
-        replicas.get("n2").log.length() == 3,
-        replicas.get("n2").disk.length() == 3,
-        replicas.get("n2").commit == 2,
+        replicas.get("n2").log.length() == 4,
+        replicas.get("n2").disk.length() == 4,
+        replicas.get("n2").commit == 3,
         replicas.get("n2").base == 0,
         safety,
       })
@@ -1237,13 +1284,13 @@ module n3 {
   /// n1 commits `a` before its own disk holds it: it keeps the entries
   /// until its disk does.
   run aReplicaCompactsOnlyWhatItsDiskHoldsTest =
-    commitBeforeTheLeadersSyncTest.then(compact("n1", 2)).fail()
+    commitBeforeTheLeadersSyncTest.then(compact("n1", 3)).fail()
 
   /// A crash keeps the snapshot, committed.
   run aCrashKeepsTheSnapshotTest =
     n1Compacts
       .then(crash("n1"))
-      .expect(replicas.get("n1").commit == 2 and replicas.get("n1").base == 2 and safety)
+      .expect(replicas.get("n1").commit == 3 and replicas.get("n1").base == 3 and safety)
 }
 
 /// Four replicas, three of them voters at first: membership changes.
@@ -1253,12 +1300,13 @@ module m4 {
     Initial = Set("n1", "n2", "n3"),
     Values = Set("a"),
     MaxTerm = 3,
-    MaxLog = 5,
+    MaxLog = 6,
     Patience = 2,
   ).*
 
   pure val Old: Set[str] = Set("n1", "n2", "n3")
   pure val New: Set[str] = Set("n2", "n3", "n4")
+  pure val F: Entry = Founding
   pure val B1: Entry = { term: 1, payload: Blank }
   /// The joint entry from `Old` to `New`.
   pure val J1: Entry = { term: 1, payload: Change({ old: Old, new: New, learners: Set() }) }
@@ -1285,8 +1333,8 @@ module m4 {
   }
 
   pure val Led: str -> Replica = Map(
-    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), stamps: Fresh.stamps.set("n2", 0), commit: 1 },
-    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], leader: "n1", deadline: 2, stamp: 0, verified: 1 },
+    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [F, B1], log: [F, B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 2), stamps: Fresh.stamps.set("n2", 0), commit: 2 },
+    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [F, B1], log: [F, B1], leader: "n1", deadline: 2, stamp: 0, verified: 2 },
     "n3" -> Fresh,
     "n4" -> Fresh,
   )
@@ -1300,7 +1348,7 @@ module m4 {
     replicas' = Led,
     messages' = Set(),
     elected' = Set((1, "n1")),
-    decided' = Map(1 -> (B1, 1)),
+    decided' = Map(1 -> (F, 1), 2 -> (B1, 1)),
     broken' = false,
     now' = 0,
   }
@@ -1310,29 +1358,30 @@ module m4 {
     blankCommitted.expect(and {
       replicas == Led,
       elected == Set((1, "n1")),
-      decided == Map(1 -> (B1, 1)),
+      decided == Map(1 -> (F, 1), 2 -> (B1, 1)),
     })
 
-  /// n1 leads term 1 with n2's vote.
+  /// n1 founds the shard and leads term 1 with n2's vote.
   run n1Leads =
     init
+      .then(found("n1"))
       .then(timeout("n1"))
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
   /// n1 commits its blank entry with n2.
   run blankCommitted =
     n1Leads
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 1, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
       .then(sync("n1"))
-      .then(advanceCommit("n1", 1))
+      .then(advanceCommit("n1", 2))
 
   /// n1 starts the change from `Old` to `New`.
   run joined = blankCommitted.then(change("n1", New, Set()))
@@ -1342,45 +1391,61 @@ module m4 {
   run jointHeldByNew =
     joined
       .then(sendAppend("n1", "n4", 0))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [B1, J1], commit: 1, stamp: 0 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J1], commit: 2, stamp: 0 }))
       .then(sync("n4"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 2, stamp: 0 }))
-      .then(sendAppend("n1", "n2", 1))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 1, entries: [J1], commit: 1, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0 }))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [J1], commit: 2, stamp: 0 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
 
   /// A replica that is no voter does not stand: it only stops waiting,
   /// and would vote for a voter its log names, n1 here.
   run aLearnerDoesNotStandTest =
     init
+      .then(found("n1"))
       .then(timeout("n4"))
       .expect(replicas.get("n4").role == Follower and replicas.get("n4").term == 0 and messages == Set())
-      .then(receivePreVote("n4", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receivePreVote("n4", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .expect(messages.contains(PreVoted({ term: 1, from: "n4", to: "n1", verdict: Granted })))
 
-  /// A new leader changes nothing before it commits an entry of its term.
+  /// A new leader changes nothing before it commits an entry of its
+  /// term: n2 learned from n1 that the founding entry and n1's blank one
+  /// are committed, and leads term 2 with n3's vote.
   run aChangeWaitsForACommitInTheLeadersTermTest =
-    n1Leads.then(change("n1", New, Set())).fail()
+    blankCommitted
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0 }))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").commit == 2)
+      .then(change("n2", New, Set()))
+      .fail()
 
   /// A change of voters goes through a joint entry.
   run aChangeGoesThroughAJointEntryTest =
-    joined.expect(replicas.get("n1").log == [B1, J1])
+    joined.expect(replicas.get("n1").log == [F, B1, J1])
 
   /// A change of learners alone needs no joint entry, but the next change
   /// waits for it to commit.
   run aChangeWaitsForTheLastOneTest =
     blankCommitted
       .then(change("n1", Old, Set("n4")))
-      .expect(replicas.get("n1").log[1] == { term: 1, payload: Change({ old: Old, new: Old, learners: Set("n4") }) })
+      .expect(replicas.get("n1").log[2] == { term: 1, payload: Change({ old: Old, new: Old, learners: Set("n4") }) })
       .then(change("n1", New, Set()))
       .fail()
 
   /// A majority of `New` alone does not commit the joint entry.
   run aJointEntryNeedsAMajorityOfBothTest =
-    jointHeldByNew.then(advanceCommit("n1", 2)).fail()
+    jointHeldByNew.then(advanceCommit("n1", 3)).fail()
 
   /// The leader leaves the joint members only once their entry commits.
   run aLeaderLeavesOnceTheJointEntryCommitsTest =
@@ -1392,7 +1457,7 @@ module m4 {
   run aReplicaLeftOutByAChangeNotKnownCommittedStandsTest =
     jointHeldByNew
       .then(sync("n1"))
-      .then(advanceCommit("n1", 2))
+      .then(advanceCommit("n1", 3))
       .then(leave("n1"))
       .then(sync("n1"))
       .then(crash("n1"))
@@ -1407,19 +1472,19 @@ module m4 {
   run aChangeCommitsAndTheLeaderLeftOutStepsDownTest =
     jointHeldByNew
       .then(sync("n1"))
-      .then(advanceCommit("n1", 2))
+      .then(advanceCommit("n1", 3))
       .then(leave("n1"))
-      .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [N1], commit: 2, stamp: 0 }))
-      .then(sendAppend("n1", "n4", 2))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 2, prevTerm: 1, entries: [N1], commit: 2, stamp: 0 }))
+      .then(sendAppend("n1", "n2", 3))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0 }))
+      .then(sendAppend("n1", "n4", 3))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0 }))
       .then(sync("n2"))
       .then(sync("n4"))
       .then(ack("n2"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0 }))
-      .then(advanceCommit("n1", 3))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0 }))
+      .then(advanceCommit("n1", 4))
       .then(retire("n1"))
       .expect(and {
         replicas.get("n1").role == Follower,

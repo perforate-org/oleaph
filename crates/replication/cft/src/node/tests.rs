@@ -14,10 +14,13 @@ use super::{
     Compaction, Disk, Driver, Handle, Link, Machine, Mail, Node, Outcome, Reads, Restart, Ticket,
     Until,
 };
-use crate::core::{ChangeError, Config, Core, Event, NotLeader, Patience, Time, Write, WriteId};
+use crate::core::{
+    ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
+};
 use crate::image::Assembly;
 use crate::journal::Journal;
 use crate::log::{Entry, Payload};
+use crate::members::Members;
 use crate::message::Message;
 use crate::position::{Index, Term};
 
@@ -177,6 +180,18 @@ fn node(id: u64) -> NodeId {
     NodeId::new(id)
 }
 
+/// A core of `config` whose disk holds the entry that founds a shard of
+/// `voters`, as each voter's does once the first leader sent it.
+fn founded(config: Config, voters: &[u64]) -> Core {
+    let members = Members::new(voters.iter().copied().map(node).collect(), BTreeSet::new());
+    Core::recover(
+        config,
+        crate::core::Hard::default(),
+        crate::log::Base::default(),
+        vec![Entry::new(Term::ZERO, Payload::Change(members))],
+    )
+}
+
 /// The next of the three, round the ring.
 fn after(id: NodeId) -> NodeId {
     node(match id.get() {
@@ -216,17 +231,28 @@ impl Cluster {
         for id in 1..=3 {
             cluster.start(node(id));
         }
+        // n1 founds the shard; the others take it from it.
+        let founding = cluster.nodes[&node(1)]
+            .handle()
+            .found((1..=3).map(node).collect());
+        assert_eq!(
+            founding.settle(),
+            Some(Outcome::Committed(Index::new(1))),
+            "the founding entry commits"
+        );
+        assert_eq!(
+            cluster.nodes[&node(2)]
+                .handle()
+                .found((1..=3).map(node).collect())
+                .settle(),
+            Some(Outcome::NotFounded(FoundError::Founded)),
+            "and the shard is founded once"
+        );
         cluster
     }
 
     fn start(&mut self, me: NodeId) {
-        let config = Config::new(
-            me,
-            (1..=3).map(node).collect(),
-            Patience::new(30, 60),
-            5,
-            me.get(),
-        );
+        let config = Config::new(me, Patience::new(30, 60), 5, me.get());
         let dir = self.dir.path();
         let opened = Journal::open(dir.join(me.get().to_string()), Options::default()).unwrap();
         let wire = Wire {
@@ -270,7 +296,10 @@ impl Cluster {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
                 }
-                Some(outcome @ (Outcome::Declined(_) | Outcome::Readable(_))) => {
+                Some(
+                    outcome
+                    @ (Outcome::Declined(_) | Outcome::NotFounded(_) | Outcome::Readable(_)),
+                ) => {
                     panic!("a proposal came to {outcome:?}")
                 }
             }
@@ -299,7 +328,8 @@ impl Cluster {
                     outcome @ (Outcome::Committed(_)
                     | Outcome::Lost
                     | Outcome::Unknown
-                    | Outcome::Declined(_)),
+                    | Outcome::Declined(_)
+                    | Outcome::NotFounded(_)),
                 ) => panic!("a read came to {outcome:?}"),
             }
         }
@@ -470,19 +500,16 @@ fn lone<M: Machine>(heartbeat: u64, machine: M) -> (Node, tempfile::TempDir) {
 
 /// A lone replica whose journal is in `dir`.
 fn lone_in<M: Machine>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Node {
-    let config = Config::new(
-        node(1),
-        std::iter::once(node(1)).collect(),
-        Patience::new(1, 2),
-        heartbeat,
-        1,
-    );
+    let config = Config::new(node(1), Patience::new(1, 2), heartbeat, 1);
     let opened = Journal::open(dir, Options::default()).unwrap();
     let wire = Wire {
         me: node(1),
         post: mpsc::channel().0,
     };
-    Node::start(config, opened, wire, machine, Compaction::never()).unwrap()
+    let started = Node::start(config, opened, wire, machine, Compaction::never()).unwrap();
+    // A replica that comes back holds the shard it founded already.
+    let _founding = started.handle().found(std::iter::once(node(1)).collect());
+    started
 }
 
 /// Proposes `command` to a lone replica until it commits, which takes
@@ -607,13 +634,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
     let mut nodes = BTreeMap::new();
     let mut flags = BTreeMap::new();
     for id in (1..=3).map(node) {
-        let config = Config::new(
-            id,
-            (1..=3).map(node).collect(),
-            Patience::new(30, 60),
-            5,
-            id.get(),
-        );
+        let config = Config::new(id, Patience::new(30, 60), 5, id.get());
         let opened =
             Journal::open(dir.path().join(id.get().to_string()), Options::default()).unwrap();
         let wire = Wire {
@@ -633,6 +654,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
         let _none = handles.lock().unwrap().insert(id, started.handle());
         let _no_node = nodes.insert(id, started);
     }
+    let _founding = nodes[&node(1)].handle().found((1..=3).map(node).collect());
     let deadline = patience_ends();
     let mut leader = None;
     while leader.is_none() && Instant::now() < deadline {
@@ -712,24 +734,15 @@ fn bare(core: Core) -> Driver<Wire, Record> {
 
 /// A lone driver with no disk, for what it tells waiting proposals.
 fn bare_driver() -> Driver<Wire, Record> {
-    bare(Core::new(Config::new(
-        node(1),
-        std::iter::once(node(1)).collect(),
-        Patience::new(1, 2),
-        1,
-        1,
-    )))
+    bare(founded(
+        Config::new(node(1), Patience::new(1, 2), 1, 1),
+        &[1],
+    ))
 }
 
 #[test]
 fn a_read_waits_until_the_leader_is_sure() {
-    let mut core = Core::new(Config::new(
-        node(1),
-        std::iter::once(node(1)).collect(),
-        Patience::new(1, 2),
-        1,
-        1,
-    ));
+    let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
     let mut reads = Reads::default();
     let (early, early_ticket) = mpsc::channel();
     reads.ask(&core, early);
@@ -750,7 +763,7 @@ fn a_read_waits_until_the_leader_is_sure() {
     reads.retry(&core);
     assert_eq!(
         ticket.try_recv(),
-        Ok(Outcome::Readable(Index::new(1))),
+        Ok(Outcome::Readable(Index::new(2))),
         "once it is"
     );
 }
@@ -879,14 +892,8 @@ fn a_follower_refuses_a_change_and_any_replica_an_empty_one() {
 #[test]
 fn proposals_of_a_replica_left_out_end_unknown() {
     // n1 is none of the voters: it never led, and no leader sends to it.
-    let config = Config::new(
-        node(1),
-        std::iter::once(node(2)).collect(),
-        Patience::new(1, 2),
-        5,
-        1,
-    );
-    let mut driver = bare(Core::new(config));
+    let config = Config::new(node(1), Patience::new(1, 2), 5, 1);
+    let mut driver = bare(founded(config, &[2]));
     let (answer, ticket) = mpsc::channel();
     let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
@@ -902,15 +909,9 @@ fn proposals_of_a_replica_left_out_end_unknown() {
 fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     // The thread panicked on the network's thread, say: nothing stopped
     // the replica yet, and the next one to find the core broken does.
-    let config = Config::new(
-        node(1),
-        std::iter::once(node(1)).collect(),
-        Patience::new(1, 2),
-        5,
-        1,
-    );
+    let config = Config::new(node(1), Patience::new(1, 2), 5, 1);
     let shared = Arc::new(super::Shared {
-        driver: Mutex::new(bare(Core::new(config))),
+        driver: Mutex::new(bare(founded(config, &[1]))),
         proposals: Mutex::new(Vec::new()),
         synced: Mutex::new(None),
         stopped: AtomicBool::new(false),
@@ -965,7 +966,7 @@ fn a_replica_drops_a_snapshot_it_has_no_state_for() {
     assert!(
         matches!(
             handle.propose(b"b".to_vec()).settle(),
-            Some(Outcome::Committed(index)) if index == Index::new(3)
+            Some(Outcome::Committed(index)) if index == Index::new(4)
         ),
         "it still leads its term, its log as it was"
     );
@@ -1070,13 +1071,7 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
         n = n.wrapping_add(1);
     }
     cluster.stop(lost);
-    let config = Config::new(
-        lost,
-        (1..=3).map(node).collect(),
-        Patience::new(30, 60),
-        5,
-        lost.get(),
-    );
+    let config = Config::new(lost, Patience::new(30, 60), 5, lost.get());
     let opened = Journal::open(
         cluster.dir.path().join(lost.get().to_string()),
         Options::default(),
@@ -1150,19 +1145,14 @@ fn instant_disk() -> Disk {
 /// A driver of a replica of the voters n1 and n2, in `term`, whose link
 /// posts to the receiver.
 fn wired(term: u64) -> (Driver<Wire, Record>, mpsc::Receiver<Post>) {
-    let config = Config::new(
-        node(1),
-        [node(1), node(2)].into_iter().collect(),
-        Patience::new(1_000, 2_000),
-        500,
-        1,
-    );
+    let config = Config::new(node(1), Patience::new(1_000, 2_000), 500, 1);
     let hard = crate::core::Hard::new(Term::new(term), None);
+    let members = Members::new([node(1), node(2)].into_iter().collect(), BTreeSet::new());
     let mut driver = bare(Core::recover(
         config,
         hard,
         crate::log::Base::default(),
-        Vec::new(),
+        vec![Entry::new(Term::ZERO, Payload::Change(members))],
     ));
     let (post, posts) = mpsc::channel();
     driver.link = Wire { me: node(1), post };

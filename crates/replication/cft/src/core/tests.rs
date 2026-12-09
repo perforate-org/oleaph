@@ -10,6 +10,7 @@ use super::{
     Time, Write, WriteId,
 };
 use crate::log::{Base, Entry, Payload};
+use crate::members::Members;
 use crate::message::{Answer, Append, Message};
 use crate::position::{Index, Position, Term};
 
@@ -19,13 +20,31 @@ fn node(id: u64) -> NodeId {
     NodeId::new(id)
 }
 
-fn config(me: u64, voters: u64, seed: u64) -> Config {
-    Config::new(
-        node(me),
-        (1..=voters).map(node).collect(),
-        Patience::new(150, 300),
-        HEARTBEAT,
-        seed,
+fn config(me: u64, seed: u64) -> Config {
+    Config::new(node(me), Patience::new(150, 300), HEARTBEAT, seed)
+}
+
+/// The voters `1..=voters`.
+fn group(voters: u64) -> BTreeSet<NodeId> {
+    (1..=voters).map(node).collect()
+}
+
+/// The entry that founds a shard of the voters `1..=voters`.
+fn founding(voters: u64) -> Entry {
+    Entry::new(
+        Term::ZERO,
+        Payload::Change(Members::new(group(voters), BTreeSet::new())),
+    )
+}
+
+/// Replica `me` with the founding entry of `1..=voters` on its disk, as
+/// every voter of a shard holds it once the first leader sent it.
+fn founded(me: u64, voters: u64, seed: u64) -> Core {
+    Core::recover(
+        config(me, seed),
+        Hard::default(),
+        Base::default(),
+        vec![founding(voters)],
     )
 }
 
@@ -94,21 +113,24 @@ struct Cluster {
 impl Cluster {
     fn new(voters: u64, seed: u64) -> Self {
         let replicas = (1..=voters)
-            .map(|id| {
-                (
-                    node(id),
-                    Replica::new(config(id, voters, seed.wrapping_add(id))),
-                )
-            })
+            .map(|id| (node(id), Replica::new(config(id, seed.wrapping_add(id)))))
             .collect();
-        Self {
+        let mut cluster = Self {
             replicas,
             flight: Vec::new(),
             now: Time::default(),
             leaders: BTreeSet::new(),
             committed: BTreeMap::new(),
             proposed: 0,
-        }
+        };
+        // n1 founds the shard, on its disk before it goes on (a founder
+        // that crashes before founds nothing); the others take it from the
+        // first leader.
+        let founder = cluster.replicas.get_mut(&node(1)).unwrap();
+        let step = founder.core.found(group(voters)).unwrap();
+        cluster.carry(node(1), step);
+        cluster.sync(node(1));
+        cluster
     }
 
     /// Carries out `step` of `id` as a driver does: the term and vote
@@ -184,10 +206,10 @@ impl Cluster {
     }
 
     /// Starts `id`, which no voter knows yet.
-    fn join(&mut self, id: NodeId, voters: u64, seed: u64) {
+    fn join(&mut self, id: NodeId, seed: u64) {
         let _new = self
             .replicas
-            .insert(id, Replica::new(config(id.get(), voters, seed)));
+            .insert(id, Replica::new(config(id.get(), seed)));
     }
 
     /// The voters a majority of whom hold what is committed: the new
@@ -201,7 +223,7 @@ impl Cluster {
                 Payload::Change(members) => Some(members.new_voters().clone()),
                 Payload::Blank | Payload::Command(_) => None,
             })
-            .unwrap_or_else(|| self.replicas[&node(1)].config.voters.clone())
+            .unwrap_or_default()
     }
 
     fn handle(&mut self, id: NodeId, event: Event) {
@@ -463,7 +485,7 @@ fn run(voters: u64, seed: u64, crashes: Crashes) {
 fn run_with_changes(seed: u64) {
     let mut cluster = Cluster::new(3, seed);
     for id in [4, 5] {
-        cluster.join(node(id), 3, seed.wrapping_add(id));
+        cluster.join(node(id), seed.wrapping_add(id));
     }
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
@@ -522,8 +544,8 @@ fn one_voter_leads_and_commits_once_its_disk_holds_the_entry() {
     cluster.sync(node(1));
     assert_eq!(
         cluster.replicas[&node(1)].core.commit(),
-        Index::new(2),
-        "the blank entry and the command"
+        Index::new(3),
+        "the founding entry, the blank entry and the command"
     );
 }
 
@@ -549,6 +571,18 @@ fn elected() -> Cluster {
         }
     }
     assert_eq!(cluster.leader(), Some(node(1)), "n1 won");
+    // n1 sends from its last entry, which n2 and n3, which hold nothing,
+    // lack: once they say so, it sends them its whole log.
+    deliver(&mut cluster);
+    deliver(&mut cluster);
+    assert!(
+        cluster.flight.iter().all(|(_, _, message)| matches!(
+            message,
+            Message::Append(append) if append.prev() == Position::ORIGIN
+        )),
+        "n1 sends the founding entry and its blank one: {:?}",
+        cluster.flight
+    );
     cluster
 }
 
@@ -569,8 +603,8 @@ fn committed_at_1000() -> Cluster {
     deliver(&mut cluster);
     assert_eq!(
         cluster.replicas[&node(1)].core.commit(),
-        Index::new(1),
-        "the blank entry"
+        Index::new(2),
+        "the founding entry and the blank one"
     );
     cluster
 }
@@ -585,9 +619,9 @@ fn a_leader_reads_while_a_quorum_waits_for_it() {
         "nothing of its term is committed"
     );
     assert_eq!(
-        read(&cluster, 2),
-        Err(ReadError::NotLeader(NotLeader::Unknown)),
-        "n2 has not heard from n1"
+        read(&cluster, 3),
+        Err(ReadError::NotLeader(NotLeader::Follows(node(1)))),
+        "n3 heard from n1"
     );
     cluster = committed_at_1000();
     assert_eq!(
@@ -600,7 +634,7 @@ fn a_leader_reads_while_a_quorum_waits_for_it() {
     let lease = 150 - HEARTBEAT - 18;
     cluster.flight.clear();
     cluster.handle(node(1), Event::Tick(Time::from_millis(1000 + lease - 1)));
-    assert_eq!(read(&cluster, 1), Ok(Index::new(1)), "within the lease");
+    assert_eq!(read(&cluster, 1), Ok(Index::new(2)), "within the lease");
     cluster.handle(node(1), Event::Tick(Time::from_millis(1000 + lease)));
     assert_eq!(read(&cluster, 1), Err(ReadError::Unsure), "past it");
     let waits = [2, 3].map(|id| cluster.replicas[&node(id)].core.deadline);
@@ -613,7 +647,7 @@ fn a_leader_reads_while_a_quorum_waits_for_it() {
     // A heartbeat's answers renew it.
     deliver(&mut cluster);
     deliver(&mut cluster);
-    assert_eq!(read(&cluster, 1), Ok(Index::new(1)), "renewed");
+    assert_eq!(read(&cluster, 1), Ok(Index::new(2)), "renewed");
 }
 
 #[test]
@@ -646,8 +680,9 @@ fn the_leader_sends_before_its_disk_holds_the_entry() {
         .filter(|(from, _, message)| *from == node(1) && matches!(message, Message::Append(_)))
         .count();
     assert_eq!(appends, 2, "the blank entry left for both followers");
-    assert!(
-        cluster.replicas[&node(1)].disk.is_empty(),
+    assert_eq!(
+        cluster.replicas[&node(1)].disk,
+        [founding(3)],
         "before the leader synced it"
     );
 }
@@ -661,12 +696,13 @@ fn the_leader_commits_with_two_follower_disks_before_its_own() {
     deliver(&mut cluster);
     assert_eq!(
         cluster.replicas[&node(1)].core.commit(),
-        Index::new(1),
-        "the blank entry"
+        Index::new(2),
+        "the founding entry and the blank one"
     );
-    assert!(
-        cluster.replicas[&node(1)].disk.is_empty(),
-        "the leader's disk holds nothing yet"
+    assert_eq!(
+        cluster.replicas[&node(1)].disk,
+        [founding(3)],
+        "the leader's disk holds only the founding entry yet"
     );
 }
 
@@ -682,9 +718,12 @@ fn a_follower_acknowledges_only_what_its_disk_holds() {
     assert!(early.is_empty(), "no follower synced: {early:?}");
     cluster.sync(node(2));
     let held = cluster.flight.iter().any(|(from, _, message)| {
-        *from == node(2) && matches!(message, Message::Ack { answer: Answer::Holds(index), .. } if *index == Index::new(1))
+        *from == node(2) && matches!(message, Message::Ack { answer: Answer::Holds(index), .. } if *index == Index::new(2))
     });
-    assert!(held, "n2 acknowledges the blank entry once it synced");
+    assert!(
+        held,
+        "n2 acknowledges the founding and blank entries once it synced"
+    );
 }
 
 #[test]
@@ -701,7 +740,7 @@ fn the_leaders_memory_is_not_its_disk() {
     cluster.sync(node(1));
     assert_eq!(
         cluster.replicas[&node(1)].core.commit(),
-        Index::new(1),
+        Index::new(2),
         "with the leader's disk they are"
     );
 }
@@ -728,10 +767,10 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
     cluster.sync(node(2));
     // n3 never took the blank entry, and stands in term 2.
     cluster.replicas.get_mut(&node(3)).unwrap().core = Core::recover(
-        config(3, 3, 3),
+        config(3, 3),
         Hard::new(Term::new(1), None),
         Base::default(),
-        Vec::new(),
+        vec![founding(3)],
     );
     // n2 stops waiting for n1, so that it would vote.
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
@@ -814,13 +853,13 @@ fn a_new_leader_commits_an_earlier_term_only_with_its_own() {
     deliver(&mut cluster);
     assert_eq!(
         cluster.replicas[&node(2)].core.commit(),
-        Index::new(2),
-        "its blank entry, and the earlier one with it"
+        Index::new(3),
+        "its blank entry, and the earlier ones with it"
     );
     assert_eq!(
         cluster.replicas[&node(2)]
             .core
-            .entry(Index::new(2))
+            .entry(Index::new(3))
             .map(Entry::payload),
         Some(&Payload::Blank),
         "the entry of term 2"
@@ -829,7 +868,7 @@ fn a_new_leader_commits_an_earlier_term_only_with_its_own() {
 
 #[test]
 fn a_step_reports_only_what_changed() {
-    let mut core = Core::new(config(1, 1, 7));
+    let mut core = founded(1, 1, 7);
     let elect = core.handle(Event::Tick(Time::from_millis(1000)));
     assert_eq!(
         elect.hard(),
@@ -839,7 +878,7 @@ fn a_step_reports_only_what_changed() {
     assert_eq!(core.leader(), Some(node(1)), "and leads");
     assert_eq!(
         core.last(),
-        Position::new(Index::new(1), Term::new(1)),
+        Position::new(Index::new(2), Term::new(1)),
         "its blank entry"
     );
     assert!(elect.sends().is_empty(), "it has no one to tell");
@@ -851,8 +890,8 @@ fn a_step_reports_only_what_changed() {
     assert_eq!(synced.hard(), None, "the term and vote stand");
     assert_eq!(
         synced.commit(),
-        Some(Index::new(1)),
-        "the blank entry commits"
+        Some(Index::new(2)),
+        "the blank entry commits, and the founding one with it"
     );
     let (_, proposed) = core.propose([b"x".to_vec()]).unwrap();
     let [command] = proposed.writes() else {
@@ -868,8 +907,54 @@ fn a_step_reports_only_what_changed() {
 }
 
 #[test]
+fn one_replica_founds_a_shard_once() {
+    let mut core = Core::new(config(1, 7));
+    assert_eq!(
+        core.found(BTreeSet::new()).unwrap_err(),
+        super::FoundError::NoVoters,
+        "a shard needs a voter"
+    );
+    let step = core.found(group(3)).unwrap();
+    let [write] = step.writes() else {
+        panic!("one write: {:?}", step.writes());
+    };
+    assert_eq!(write.entries(), [founding(3)], "the founding entry");
+    assert_eq!(core.members().new_voters(), &group(3), "its voters count");
+    assert_eq!(
+        core.found(group(3)).unwrap_err(),
+        super::FoundError::Founded,
+        "once"
+    );
+    let mut follower = Core::new(config(2, 7));
+    let _took = follower.handle(Event::Received {
+        from: node(1),
+        message: Message::Append(Append::new(
+            Term::new(1),
+            Position::ORIGIN,
+            vec![founding(3)],
+            Index::ZERO,
+        )),
+    });
+    assert_eq!(
+        follower.found(group(3)).unwrap_err(),
+        super::FoundError::Founded,
+        "nor by a replica that took it from a leader"
+    );
+}
+
+#[test]
+fn a_replica_nobody_founded_stands_for_nothing() {
+    let mut core = Core::new(config(1, 7));
+    let deadline = core.deadline;
+    let step = core.handle(Event::Tick(deadline));
+    assert_eq!(core.standing(), Standing::Follower, "it does not ask");
+    assert!(step.sends().is_empty(), "nor send anything");
+    assert_eq!(core.term(), Term::ZERO, "nor take a term");
+}
+
+#[test]
 fn the_deadline_fires_once_reached() {
-    let mut core = Core::new(config(1, 3, 7));
+    let mut core = founded(1, 3, 7);
     let deadline = core.deadline;
     let step = core.handle(Event::Tick(deadline));
     assert_eq!(core.standing(), Standing::PreCandidate, "it asks at once");
@@ -893,7 +978,7 @@ fn draws_are_xorshift64() {
 
 #[test]
 fn waits_are_spread() {
-    let mut core = Core::new(config(1, 3, 7));
+    let mut core = founded(1, 3, 7);
     let mut waits = BTreeSet::new();
     for _ in 0..12 {
         let deadline = core.deadline;
@@ -912,7 +997,7 @@ fn waits_are_spread() {
 
 #[test]
 fn echoes_are_ignored_and_strangers_heard() {
-    let mut core = Core::new(config(1, 3, 7));
+    let mut core = founded(1, 3, 7);
     let ask = Message::PreVote {
         term: Term::new(5),
         last: Position::ORIGIN,
@@ -945,7 +1030,7 @@ fn echoes_are_ignored_and_strangers_heard() {
 
 #[test]
 fn a_pre_candidate_takes_the_term_of_a_later_refusal() {
-    let mut core = Core::new(config(1, 3, 7));
+    let mut core = founded(1, 3, 7);
     let deadline = core.deadline;
     let _ask = core.handle(Event::Tick(deadline));
     let _refused = core.handle(Event::Received {
@@ -1084,7 +1169,7 @@ fn a_follower_acknowledges_growth_once_and_every_heartbeat() {
 #[test]
 fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
     let mut cluster = Cluster::new(3, 11);
-    cluster.join(node(4), 3, 99);
+    cluster.join(node(4), 99);
     cluster.settle();
     let leader = cluster.leader().unwrap();
     let voters: BTreeSet<NodeId> = (1..=4).map(node).filter(|id| *id != leader).collect();
@@ -1115,7 +1200,7 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
 #[test]
 fn a_change_reaches_a_newcomer_at_once() {
     let mut cluster = Cluster::new(3, 11);
-    cluster.join(node(4), 3, 99);
+    cluster.join(node(4), 99);
     cluster.settle();
     let leader = cluster.leader().unwrap();
     let core = &mut cluster.replicas.get_mut(&leader).unwrap().core;
@@ -1130,7 +1215,7 @@ fn a_change_reaches_a_newcomer_at_once() {
 
 #[test]
 fn a_cut_change_gives_way_to_the_one_before() {
-    let mut core = Core::new(config(2, 3, 7));
+    let mut core = founded(2, 3, 7);
     let start = core.members().clone();
     let learners = start.towards((1..=3).map(node).collect(), BTreeSet::from([node(4)]));
     let joint = learners.towards([1, 2, 4].map(node).into(), BTreeSet::new());
@@ -1177,14 +1262,14 @@ fn committed_without_n3() -> Cluster {
         cluster.sync(node(1));
         cluster.sync(node(2));
         deliver_but_to_n3(&mut cluster);
-        if cluster.replicas[&node(1)].core.commit() == Index::new(1) {
+        if cluster.replicas[&node(1)].core.commit() == Index::new(2) {
             cluster.propose();
         }
     }
     assert_eq!(
         cluster.replicas[&node(1)].core.commit(),
-        Index::new(2),
-        "the blank entry and the command"
+        Index::new(3),
+        "the founding entry, the blank entry and the command"
     );
     cluster
 }
@@ -1197,10 +1282,10 @@ fn compacted() -> Cluster {
         .get_mut(&node(1))
         .unwrap()
         .core
-        .compact(Index::new(2))
+        .compact(Index::new(3))
         .unwrap();
     assert!(
-        matches!(step.snapshot(), Some(Snapshot::Taken { base, tail }) if base.last().index() == Index::new(2) && tail.is_empty()),
+        matches!(step.snapshot(), Some(Snapshot::Taken { base, tail }) if base.last().index() == Index::new(3) && tail.is_empty()),
         "the driver keeps its image"
     );
     cluster.carry(node(1), step);
@@ -1212,32 +1297,32 @@ fn a_replica_compacts_only_what_it_committed_and_its_disk_holds() {
     let mut cluster = committed_without_n3();
     let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
     assert_eq!(
-        core.compact(Index::new(3)).unwrap_err(),
+        core.compact(Index::new(4)).unwrap_err(),
         CompactError::Uncommitted,
         "past the commit"
     );
-    let step = core.compact(Index::new(1)).unwrap();
+    let step = core.compact(Index::new(2)).unwrap();
     assert_eq!(
         step.snapshot().map(|snapshot| snapshot.tail().len()),
         Some(1),
         "the log keeps the command after the blank entry"
     );
     assert_eq!(
-        core.compact(Index::new(1)).unwrap_err(),
+        core.compact(Index::new(2)).unwrap_err(),
         CompactError::Held,
         "a snapshot holds it already"
     );
-    assert_eq!(core.entry(Index::new(1)), None, "the entry is gone");
-    assert!(core.entry(Index::new(2)).is_some(), "the next one is not");
+    assert_eq!(core.entry(Index::new(2)), None, "the entry is gone");
+    assert!(core.entry(Index::new(3)).is_some(), "the next one is not");
     let mut early = elected();
     deliver(&mut early);
     early.sync(node(2));
     early.sync(node(3));
     deliver(&mut early);
     let leader = &mut early.replicas.get_mut(&node(1)).unwrap().core;
-    assert_eq!(leader.commit(), Index::new(1), "committed by the followers");
+    assert_eq!(leader.commit(), Index::new(2), "committed by the followers");
     assert_eq!(
-        leader.compact(Index::new(1)).unwrap_err(),
+        leader.compact(Index::new(2)).unwrap_err(),
         CompactError::Undurable,
         "before the leader's own disk holds it"
     );
@@ -1257,11 +1342,11 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
         cluster.replicas[&node(1)].core.base(),
         "n3 holds the leader's snapshot"
     );
-    assert_eq!(follower.core.commit(), Index::new(2), "committed");
-    assert_eq!(follower.core.durable(), Index::new(2), "and durable");
+    assert_eq!(follower.core.commit(), Index::new(3), "committed");
+    assert_eq!(follower.core.durable(), Index::new(3), "and durable");
     assert_eq!(
         follower.base.last().index(),
-        Index::new(2),
+        Index::new(3),
         "the driver took the leader's state"
     );
     let progress = match &cluster.replicas[&node(1)].core.role {
@@ -1272,7 +1357,7 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
             panic!("n1 leads: {other:?}")
         }
     };
-    assert_eq!(progress.matched, Index::new(2), "the leader learns it");
+    assert_eq!(progress.matched, Index::new(3), "the leader learns it");
 }
 
 #[test]
@@ -1293,15 +1378,15 @@ fn a_late_snapshot_keeps_the_entries_after_it() {
     let follower = &cluster.replicas[&node(2)].core;
     assert_eq!(
         follower.last().index(),
-        Index::new(3),
-        "it keeps the third entry"
+        Index::new(4),
+        "it keeps the fourth entry"
     );
     assert_eq!(
         follower.base().last().index(),
         Index::ZERO,
         "and its own entries: no snapshot"
     );
-    assert_eq!(follower.commit(), Index::new(2), "it learns the commit");
+    assert_eq!(follower.commit(), Index::new(3), "it learns the commit");
 }
 
 /// How much of the three entries n2 takes its disk holds.
@@ -1318,7 +1403,7 @@ enum Held {
 /// of the first two. Returns n2 and the snapshot it put in place of its
 /// log, if it did.
 fn takes_a_snapshot_of_two(commit: u64, held: Held) -> (Core, Option<Snapshot>) {
-    let mut core = Core::new(config(2, 3, 2));
+    let mut core = founded(2, 3, 2);
     let term = Term::new(1);
     let entry = |byte| Entry::new(term, Payload::Command(vec![byte]));
     let send = |follower: &mut Core, prev: Position, entries: Vec<Entry>| {
