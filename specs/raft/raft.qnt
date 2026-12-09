@@ -753,12 +753,14 @@ module raft {
     // As far as it may commit, as the code does.
     val n = 1.to(MaxLog + 2).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
     nondet rare = 0.to(5).oneOf()
-    nondet rarer = 0.to(30).oneOf()
+    nondet rarer = 0.to(100).oneOf()
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
     any {
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
       // A follower stops waiting for its leader, which may have crashed.
+      // Seldom: each one starts a pre-vote, and runs full of them are slow
+      // to simulate (m4 took three times as long with 1 in 31).
       all { rarer == 0, timeout(r) },
       all { rare == 0, crash(r) },
       all { rare == 0, propose(r, v) },
