@@ -261,3 +261,25 @@ fn a_replica_that_holds_nothing_opens_as_its_whole_shard_empty() {
         )
     );
 }
+
+#[test]
+fn pages_open_at_their_checkpoint_rather_than_an_older_stored_image() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 5);
+    let checkpoint = machine.applied();
+    let _image = machine.image(checkpoint).unwrap();
+    drop(machine);
+    let snapshots = SnapshotDir::open(&replica.layout.home(SHARD).snapshot()).unwrap();
+    // As a crash leaves it between the checkpoint and the removal.
+    let held = Held {
+        applied: Index::new(3),
+        ..Held::default()
+    };
+    let state = crate::state_machine::empty(SHARD);
+    snapshots
+        .store(&SnapshotBytes::encode(&held, &state).unwrap())
+        .unwrap();
+    let opened = replica.open();
+    assert_eq!(opened.applied(), checkpoint, "at the checkpoint");
+    assert_eq!(keys(&opened).kv().len(), Ok(5));
+}

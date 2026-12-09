@@ -85,9 +85,9 @@ impl AsMut<ShardStateOn<AnyMedium>> for Inner {
 }
 
 impl ShardMachine {
-    /// Opens the state of the replica of `shard` at `home`: its stored
-    /// image, or its pages' checkpoint when that is newer, or else the
-    /// whole shard, empty, before any entry.
+    /// Opens the state of the replica of `shard` at `home`: its pages'
+    /// checkpoint, when it keeps its keys in pages that have one, or else
+    /// its stored image, or else the whole shard, empty, before any entry.
     ///
     /// # Errors
     ///
@@ -101,8 +101,8 @@ impl ShardMachine {
                 .map_err(|damage| snapshots.damaged(damage))?,
             None => (Held::default(), empty(shard)),
         };
-        let (held, state, _) =
-            ShardStateOn::open(keys_at(&home)?, start, Held::read, newer).map_err(Error::from)?;
+        let (held, state, _) = ShardStateOn::open(keys_at(&home)?, start, Held::read, checkpointed)
+            .map_err(Error::from)?;
         Ok(Self(Arc::new(Mutex::new(Inner {
             state,
             held,
@@ -122,9 +122,11 @@ impl ShardMachine {
     }
 }
 
-/// Whether a checkpoint `kept` is as new as the image `start`.
-fn newer(kept: &Held, start: &Held) -> bool {
-    kept.applied >= start.applied
+/// Whether a checkpoint is as new as a stored image: always, as a
+/// replica that takes a checkpoint removes its stored image after, and
+/// one that keeps its keys in pages stores no image.
+const fn checkpointed(_kept: &Held, _stored: &Held) -> bool {
+    true
 }
 
 impl Inner {
@@ -202,7 +204,7 @@ impl Inner {
             keys_at(&self.home)?,
             (Held::default(), empty(shard)),
             Held::read,
-            newer,
+            checkpointed,
         )
         .map_err(Error::from)?;
         self.state = state;
