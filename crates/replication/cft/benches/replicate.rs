@@ -27,8 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Compaction, Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
-    Patience,
+    Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome, Patience, Start,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -135,6 +134,7 @@ struct Kv {
 }
 
 impl Machine for Kv {
+    type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
 
@@ -198,7 +198,7 @@ fn start() -> Cluster {
             open: BTreeMap::new(),
             frame: Vec::new(),
         };
-        let node = Node::start(config, opened, link, Kv::default(), Compaction::never()).unwrap();
+        let node = Node::start(Start::new(config, opened, link, Kv::default())).unwrap();
         accept(listener, node.handle());
         let _none = handles.insert(id, node.handle());
         nodes.push(node);
@@ -232,7 +232,7 @@ impl Cluster {
     /// Who committed a write proposed to `id`, if anyone did.
     fn commits(&self, id: NodeId) -> Option<NodeId> {
         match self.handles[&id].propose(vec![0; COMMAND_LEN]).wait()? {
-            Outcome::Committed(_) => Some(id),
+            Outcome::Applied(..) => Some(id),
             Outcome::Refused(NotLeader::Follows(leader)) if leader != id => self.commits(leader),
             Outcome::Lost | Outcome::Refused(_) | _ => None,
         }
@@ -293,7 +293,7 @@ fn write(handle: &Handle, writer: usize, stop: &AtomicBool, work: Work) -> (Vec<
             Work::Reads => handle.read().wait(),
         };
         match outcome {
-            Some(Outcome::Committed(_) | Outcome::Readable(_)) => {
+            Some(Outcome::Applied(..) | Outcome::Readable(_)) => {
                 latencies.push(started.elapsed());
             }
             _ => refused = refused.saturating_add(1),

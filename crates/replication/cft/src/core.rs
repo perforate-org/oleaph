@@ -70,7 +70,8 @@ impl Config {
 
     /// How often a driver tells the core the time: twice a heartbeat, so
     /// that a leader's heartbeat is never more than half a heartbeat late.
-    pub(crate) fn pulse(&self) -> std::time::Duration {
+    #[must_use]
+    pub fn pulse(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.heartbeat.div_ceil(2).max(1))
     }
 

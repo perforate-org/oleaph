@@ -26,12 +26,18 @@
 //! The core never waits for the disk, except for a new term or vote, which
 //! must be durable before any message that rests on it leaves. So the
 //! leader's sync runs beside its followers' syncs.
+//!
+//! A node started with [`Node::paced`] has no threads: whoever holds its
+//! [`Pace`] tells it the time and syncs its disk, and the threads that hand
+//! it work are the caller's own. A simulation thus runs replicas on one
+//! thread, in an order of its choosing, against a clock of its own. A
+//! [`Ticket`] is a future as well, for a task to await.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -41,14 +47,21 @@ use oleaph_consensus::NodeId;
 use oleaph_codec::DecodeError;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, Hard, NotLeader, Proposed, ReadError, Snapshot,
-    Step, Time, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, NotLeader, Proposed, ReadError, Snapshot, Step,
+    Time, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
-use crate::journal::{Journal, JournalError, Record, Recovered};
-use crate::log::{Base, Entry, Payload};
+use crate::journal::{Journal, JournalError, Recovered};
+use crate::log::{Base, Payload};
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
+
+use self::answer::Answer;
+pub use self::answer::Ticket;
+use self::disk::{Disk, Restart, Told, Until};
+
+mod answer;
+mod disk;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -110,13 +123,16 @@ impl From<Message> for Mail {
 
 /// The state machine the committed commands go to, in log order.
 pub trait Machine: Send + 'static {
+    /// What applying a command gives its proposer.
+    type Output: Send + 'static;
     /// Its state, as a snapshot keeps it and a leader sends it.
     type Image: Image;
     /// A state a leader's image goes into.
     type Stage: Stage;
 
-    /// Applies the command committed at `index`.
-    fn apply(&mut self, index: Index, command: &[u8]);
+    /// Applies the command committed at `index`. The replica that
+    /// proposed it hands its proposer what it gives.
+    fn apply(&mut self, index: Index, command: &[u8]) -> Self::Output;
 
     /// How far its state holds the log: the last index it applied a
     /// command at, or took or restored an image at, whichever is later. A
@@ -175,11 +191,15 @@ impl Compaction {
     }
 }
 
-/// What became of a proposed command or change of members.
+/// What became of a proposed command or change of members, where a
+/// command's machine gives `O` for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Outcome {
-    /// It committed at this index, and the machine applied it.
+pub enum Outcome<O = ()> {
+    /// The command committed at this index, and the machine applied it,
+    /// which gave this.
+    Applied(Index, O),
+    /// The founding entry or the change committed at this index.
     Committed(Index),
     /// Another leader's entry committed where it was: it will never
     /// commit.
@@ -227,38 +247,29 @@ pub enum Stopped {
     },
 }
 
-/// A command's place in line for its [`Outcome`].
-#[derive(Debug)]
-pub struct Ticket(Receiver<Outcome>);
+/// Hands proposals and messages to a running replica whose machine
+/// gives `O` for a command. Cheap to clone.
+pub struct Handle<O = ()>(Arc<dyn Inbox<O>>);
 
-impl Ticket {
-    /// Waits for the outcome. `None` when the replica stopped first.
-    #[must_use]
-    pub fn wait(self) -> Option<Outcome> {
-        self.0.recv().ok()
+impl<O> Clone for Handle<O> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
     }
 }
 
-type Answer = Sender<Outcome>;
-
-/// Hands proposals and messages to a running replica. Cheap to clone.
-#[derive(Clone)]
-pub struct Handle(Arc<dyn Inbox>);
-
-impl std::fmt::Debug for Handle {
+impl<O> std::fmt::Debug for Handle<O> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Handle")
     }
 }
 
-impl Handle {
+impl<O> Handle<O> {
     /// Proposes `command`. The ticket tells what became of it.
-    #[must_use]
-    pub fn propose(&self, command: Vec<u8>) -> Ticket {
-        let (answer, ticket) = mpsc::channel();
+    pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
         // A stopped replica drops `answer`, which the ticket reports.
         self.0.propose(command, answer);
-        Ticket(ticket)
+        ticket
     }
 
     /// Founds a new shard with the voters `voters` (see [`Core::found`]):
@@ -266,22 +277,24 @@ impl Handle {
     /// shard's first state. The ticket answers once the founding entry
     /// commits, which takes this replica's election and a quorum of
     /// voters that took its first entries.
-    #[must_use]
-    pub fn found(&self, voters: BTreeSet<NodeId>) -> Ticket {
-        let (answer, ticket) = mpsc::channel();
+    pub fn found(&self, voters: BTreeSet<NodeId>) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
         self.0.found(voters, answer);
-        Ticket(ticket)
+        ticket
     }
 
     /// Changes the members to the voters `voters` and the learners
     /// `learners` (see [`Core::change`]). The ticket answers once the
     /// change's first entry commits; a change of voters then goes on to
     /// the new voters alone by itself.
-    #[must_use]
-    pub fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>) -> Ticket {
-        let (answer, ticket) = mpsc::channel();
+    pub fn change(
+        &self,
+        voters: BTreeSet<NodeId>,
+        learners: BTreeSet<NodeId>,
+    ) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
         self.0.change(voters, learners, answer);
-        Ticket(ticket)
+        ticket
     }
 
     /// Asks to read from this replica's machine. The ticket answers
@@ -290,11 +303,10 @@ impl Handle {
     /// [`Outcome::Refused`] when this replica does not lead. A leader that
     /// is not sure yet that it is the only one (see [`Core::read`]) waits
     /// until it is, or until it steps down.
-    #[must_use]
-    pub fn read(&self) -> Ticket {
-        let (answer, ticket) = mpsc::channel();
+    pub fn read(&self) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
         self.0.read(answer);
-        Ticket(ticket)
+        ticket
     }
 
     /// Hands it mail `from` another replica. A stopped replica drops it,
@@ -305,12 +317,15 @@ impl Handle {
     }
 }
 
+/// The way an outcome goes back to whoever waits for it.
+type Reply<O> = Answer<Outcome<O>>;
+
 /// What a [`Handle`] reaches, whatever the link and machine.
-trait Inbox: Send + Sync {
-    fn propose(&self, command: Vec<u8>, answer: Answer);
-    fn found(&self, voters: BTreeSet<NodeId>, answer: Answer);
-    fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer);
-    fn read(&self, answer: Answer);
+trait Inbox<O>: Send + Sync {
+    fn propose(&self, command: Vec<u8>, answer: Reply<O>);
+    fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<O>);
+    fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
+    fn read(&self, answer: Reply<O>);
     fn deliver(&self, from: NodeId, mail: Mail);
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -318,11 +333,89 @@ trait Inbox: Send + Sync {
     fn failure(&self) -> Option<Stopped>;
 }
 
-/// A running replica. Dropping it stops it.
+/// The clock a replica reads: the moment now, from any origin.
+pub trait Clock: Send + 'static {
+    /// The moment now.
+    fn now(&self) -> Time;
+}
+
+/// The machine's monotonic clock, from the moment the replica started.
+#[derive(Debug, Clone, Copy)]
+pub struct Wall(Instant);
+
+impl Wall {
+    /// A clock whose origin is now.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Default for Wall {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for Wall {
+    fn now(&self) -> Time {
+        let elapsed = self.0.elapsed().as_millis();
+        Time::from_millis(u64::try_from(elapsed).unwrap_or(u64::MAX))
+    }
+}
+
+/// What a replica starts from: its configuration, its journal and what
+/// it recovered, the link to the others, its machine, and when it takes
+/// snapshots.
 #[derive(Debug)]
-pub struct Node {
-    handle: Handle,
-    threads: Option<Threads>,
+pub struct Start<L, M> {
+    config: Config,
+    journal: (Journal, Recovered),
+    link: L,
+    machine: M,
+    compaction: Compaction,
+}
+
+impl<L, M> Start<L, M> {
+    /// The replica of `config` with the journal that held `journal`'s
+    /// records, reaching the others through `link` and applying to
+    /// `machine`. It takes a snapshot only when a follower needs one.
+    #[must_use]
+    pub const fn new(config: Config, journal: (Journal, Recovered), link: L, machine: M) -> Self {
+        Self {
+            config,
+            journal,
+            link,
+            machine,
+            compaction: Compaction::never(),
+        }
+    }
+
+    /// It takes snapshots as `compaction` says.
+    #[must_use]
+    pub const fn compaction(mut self, compaction: Compaction) -> Self {
+        self.compaction = compaction;
+        self
+    }
+}
+
+/// A running replica whose machine gives `O` for a command. Dropping it
+/// stops it.
+#[derive(Debug)]
+pub struct Node<O = ()> {
+    handle: Handle<O>,
+    run: Run,
+}
+
+/// How a node runs.
+#[derive(Debug)]
+enum Run {
+    /// On threads of its own.
+    Threads(Threads),
+    /// As its [`Pace`] says.
+    Paced,
+    /// It stopped.
+    Over,
 }
 
 #[derive(Debug)]
@@ -333,53 +426,64 @@ struct Threads {
     ring: Sender<()>,
 }
 
-impl Node {
-    /// Starts the replica of `config` from what `journal` held and what
-    /// `machine` holds, which takes snapshots as `compaction` says.
+/// Paces a replica that runs on no threads of its own.
+///
+/// Whoever holds it tells the replica the time and syncs its disk, as a
+/// simulation does with a clock and disks of its own. Every call does its
+/// work before it returns.
+pub struct Pace(Arc<dyn Paced>);
+
+impl std::fmt::Debug for Pace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pace")
+    }
+}
+
+impl Pace {
+    /// Tells the replica its clock's time. Call it every
+    /// [`Config::pulse`] or so, as a node's ticker does.
+    pub fn tick(&self) {
+        self.0.tick();
+    }
+
+    /// Syncs every write the replica queued, and tells its core.
+    pub fn sync(&self) {
+        self.0.sync();
+    }
+
+    /// Stops the replica as a crash would: what it did not sync is lost.
+    /// Its handle takes no more work.
+    pub fn crash(&self) {
+        self.0.crash();
+    }
+}
+
+/// What a [`Pace`] reaches, whatever the link and machine.
+trait Paced: Send + Sync {
+    fn tick(&self);
+    fn sync(&self);
+    fn crash(&self);
+}
+
+impl<O: Send + 'static> Node<O> {
+    /// Starts the replica of `parts` from what its journal held and what
+    /// its machine holds, on threads of its own: a ticker, and one that
+    /// syncs the journal.
     ///
     /// # Errors
     ///
     /// [`Stopped::Behind`] when the machine holds less than the journal's
     /// snapshot.
-    pub fn start<L: Link, M: Machine>(
-        config: Config,
-        (journal, recovered): (Journal, Recovered),
-        link: L,
-        machine: M,
-        compaction: Compaction,
-    ) -> Result<Self, Stopped> {
-        let snapshot = recovered.base.last().index();
-        let applied = machine.applied();
-        if applied < snapshot {
-            return Err(Stopped::Behind {
-                machine: applied,
-                snapshot,
-            });
-        }
+    pub fn start<L: Link, M: Machine<Output = O>>(start: Start<L, M>) -> Result<Self, Stopped> {
+        let pulse = start.config.pulse();
         let (jobs, queue) = mpsc::channel();
-        let pulse = config.pulse();
-        let shared = Arc::new(Shared {
-            driver: Mutex::new(Driver {
-                core: Core::recover(config, recovered.hard, recovered.base, recovered.entries),
-                link,
-                machine,
-                disk: Disk { jobs: Some(jobs) },
-                applied,
-                waiting: BTreeMap::new(),
-                reads: Reads::default(),
-                started: Instant::now(),
-                held: None,
-                assembly: Assembly::default(),
-                compaction,
-            }),
-            proposals: Mutex::new(Vec::new()),
-            synced: Mutex::new(None),
-            stopped: AtomicBool::new(false),
-            failure: Mutex::new(None),
-        });
+        let (journal, shared) = Shared::new(start, Box::new(Wall::new()), |journal| {
+            (Disk::Thread(Some(jobs)), Some(journal))
+        })?;
         let disk = {
             let shared = Arc::clone(&shared);
-            thread::spawn(move || sync(journal, queue, &shared))
+            let journal = journal.ok_or(Stopped::DiskLost)?;
+            thread::spawn(move || disk::sync(journal, queue, &*shared))
         };
         let (ring, bell) = mpsc::channel::<()>();
         let ticker = {
@@ -388,17 +492,42 @@ impl Node {
         };
         Ok(Self {
             handle: Handle(shared),
-            threads: Some(Threads { disk, ticker, ring }),
+            run: Run::Threads(Threads { disk, ticker, ring }),
         })
+    }
+
+    /// Starts the replica of `parts` as [`Node::start`] does, but on no
+    /// threads of its own: it reads `clock`, and the [`Pace`] tells it
+    /// when to look at the clock and to sync its journal.
+    ///
+    /// # Errors
+    ///
+    /// As [`Node::start`].
+    pub fn paced<L: Link, M: Machine<Output = O>>(
+        start: Start<L, M>,
+        clock: impl Clock,
+    ) -> Result<(Self, Pace), Stopped> {
+        let (_, shared) = Shared::new(start, Box::new(clock), |journal| {
+            (Disk::paced(journal), None)
+        })?;
+        let paced: Arc<dyn Paced> = Arc::<Shared<L, M>>::clone(&shared);
+        let pace = Pace(paced);
+        Ok((
+            Self {
+                handle: Handle(shared),
+                run: Run::Paced,
+            },
+            pace,
+        ))
     }
 
     /// A handle to give proposals and messages to.
     #[must_use]
-    pub fn handle(&self) -> Handle {
+    pub fn handle(&self) -> Handle<O> {
         self.handle.clone()
     }
 
-    /// Stops the replica and waits for its threads.
+    /// Stops the replica, syncs what it wrote and waits for its threads.
     ///
     /// # Errors
     ///
@@ -408,33 +537,55 @@ impl Node {
     }
 
     fn halt(&mut self) -> Result<(), Stopped> {
-        let Some(Threads { disk, ticker, ring }) = self.threads.take() else {
-            return Ok(());
-        };
-        self.handle.0.close();
-        drop(ring);
-        let ticked = ticker.join().map_err(|_| Stopped::Panicked);
-        let synced = disk.join().map_err(|_| Stopped::Panicked);
-        if let Some(failure) = self.handle.0.failure() {
-            return Err(failure);
+        match std::mem::replace(&mut self.run, Run::Over) {
+            Run::Over => Ok(()),
+            Run::Paced => {
+                self.handle.0.close();
+                self.handle.0.failure().map_or(Ok(()), Err)
+            }
+            Run::Threads(Threads { disk, ticker, ring }) => {
+                self.handle.0.close();
+                drop(ring);
+                let ticked = ticker.join().map_err(|_| Stopped::Panicked);
+                let synced = disk.join().map_err(|_| Stopped::Panicked);
+                if let Some(failure) = self.handle.0.failure() {
+                    return Err(failure);
+                }
+                ticked?;
+                Ok(synced??)
+            }
         }
-        ticked?;
-        Ok(synced??)
     }
 }
 
-impl Drop for Node {
+impl<O> Drop for Node<O> {
     fn drop(&mut self) {
-        // Dropping cannot report; `stop` does.
-        let _stopped = self.halt();
+        if !matches!(self.run, Run::Over) {
+            self.handle.0.close();
+        }
+        if let Run::Threads(Threads { disk, ticker, ring }) =
+            std::mem::replace(&mut self.run, Run::Over)
+        {
+            // Dropping cannot report; `stop` does.
+            drop(ring);
+            let _ticked = ticker.join();
+            let _synced = disk.join();
+        }
     }
 }
+
+/// A replica's shared state, and its journal if a thread of its own
+/// syncs it.
+type Opened<S> = (Option<Journal>, Arc<S>);
+
+/// A command and the way to its proposer.
+type Proposal<O> = (Vec<u8>, Reply<O>);
 
 /// What every thread that works the replica shares.
 struct Shared<L, M: Machine> {
     driver: Mutex<Driver<L, M>>,
     /// Proposals no thread has handed to the core yet.
-    proposals: Mutex<Vec<(Vec<u8>, Answer)>>,
+    proposals: Mutex<Vec<Proposal<M::Output>>>,
     /// The last write the disk's thread synced that no thread has told
     /// the core of yet. The disk's thread never waits for the core: the
     /// core may be waiting for it, for a new term or vote.
@@ -449,21 +600,53 @@ fn lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 impl<L: Link, M: Machine> Shared<L, M> {
-    fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Acquire)
+    /// The replica of `parts`, which reads `clock`, and the journal if
+    /// `disk` leaves it for a thread of its own.
+    fn new(
+        start: Start<L, M>,
+        clock: Box<dyn Clock>,
+        disk: impl FnOnce(Journal) -> (Disk, Option<Journal>),
+    ) -> Result<Opened<Self>, Stopped> {
+        let Start {
+            config,
+            journal: (journal, recovered),
+            link,
+            machine,
+            compaction,
+        } = start;
+        let snapshot = recovered.base.last().index();
+        let applied = machine.applied();
+        if applied < snapshot {
+            return Err(Stopped::Behind {
+                machine: applied,
+                snapshot,
+            });
+        }
+        let (disk, journal) = disk(journal);
+        let shared = Arc::new(Self {
+            driver: Mutex::new(Driver {
+                core: Core::recover(config, recovered.hard, recovered.base, recovered.entries),
+                link,
+                machine,
+                disk,
+                applied,
+                waiting: BTreeMap::new(),
+                reads: Reads::default(),
+                clock,
+                held: None,
+                assembly: Assembly::default(),
+                compaction,
+            }),
+            proposals: Mutex::new(Vec::new()),
+            synced: Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            failure: Mutex::new(None),
+        });
+        Ok((journal, shared))
     }
 
-    /// Takes no more work. The tickets of the proposals it has report
-    /// that it stopped, even after a thread panicked holding them.
-    fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.proposals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
-        driver.waiting.clear();
-        driver.reads = Reads::default();
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
     }
 
     fn fail(&self, failure: Stopped) {
@@ -526,19 +709,16 @@ impl<L: Link, M: Machine> Shared<L, M> {
             || lock(&self.proposals).is_some_and(|queue| !queue.is_empty())
     }
 
-    /// Tells the disk's progress to the core without waiting for it.
-    fn synced(&self, id: WriteId) {
-        if let Some(mut synced) = lock(&self.synced) {
-            *synced = Some(id);
-        }
-        self.combine();
-    }
-
     fn hand_over(&self, driver: &mut Driver<L, M>) -> Result<(), Stopped> {
         let synced = lock(&self.synced)
             .map(|mut synced| synced.take())
             .ok_or(Stopped::Panicked)?;
         if let Some(id) = synced {
+            driver.step(Event::Synced(id))?;
+        }
+        // A paced disk syncs as the core waits for it, or as its pace
+        // says; the core hears of it here.
+        while let Some(id) = driver.disk.take_synced() {
             driver.step(Event::Synced(id))?;
         }
         let batch = lock(&self.proposals)
@@ -551,8 +731,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
     }
 }
 
-impl<L: Link, M: Machine> Inbox for Shared<L, M> {
-    fn propose(&self, command: Vec<u8>, answer: Answer) {
+impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
+    fn propose(&self, command: Vec<u8>, answer: Reply<M::Output>) {
         if self.stopped() {
             return;
         }
@@ -564,15 +744,20 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
         self.combine();
     }
 
-    fn found(&self, voters: BTreeSet<NodeId>, answer: Answer) {
+    fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<M::Output>) {
         self.work(|driver| driver.found(voters, answer));
     }
 
-    fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer) {
+    fn change(
+        &self,
+        voters: BTreeSet<NodeId>,
+        learners: BTreeSet<NodeId>,
+        answer: Reply<M::Output>,
+    ) {
         self.work(|driver| driver.change(voters, learners, answer));
     }
 
-    fn read(&self, answer: Answer) {
+    fn read(&self, answer: Reply<M::Output>) {
         self.work(|driver| driver.read(answer));
     }
 
@@ -589,15 +774,58 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
 
     fn close(&self) {
         self.stop();
-        self.driver
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .disk
-            .close();
+        let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
+        let closed = driver.disk.close();
+        drop(driver);
+        if let Err(failure) = closed {
+            self.fail(failure);
+        }
     }
 
     fn failure(&self) -> Option<Stopped> {
         lock(&self.failure).and_then(|mut failure| failure.take())
+    }
+}
+
+impl<L: Link, M: Machine> Paced for Shared<L, M> {
+    fn tick(&self) {
+        self.work(Driver::tick);
+    }
+
+    fn sync(&self) {
+        self.work(|driver| driver.disk.sync());
+    }
+
+    fn crash(&self) {
+        self.stop();
+        self.driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .disk
+            .lose();
+    }
+}
+
+impl<L: Link, M: Machine> Told for Shared<L, M> {
+    /// Tells the disk's progress to the core without waiting for it.
+    fn synced(&self, id: WriteId) {
+        if let Some(mut synced) = lock(&self.synced) {
+            *synced = Some(id);
+        }
+        self.combine();
+    }
+
+    /// Takes no more work. The tickets of the proposals it has report
+    /// that it stopped, even after a thread panicked holding them.
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.proposals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
+        driver.waiting.clear();
+        driver.reads = Reads::default();
     }
 }
 
@@ -608,10 +836,10 @@ struct Driver<L, M: Machine> {
     disk: Disk,
     applied: Index,
     /// The proposals not yet decided, by index, with their term.
-    waiting: BTreeMap<Index, (Term, Answer)>,
+    waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The reads waiting for a lease.
-    reads: Reads,
-    started: Instant,
+    reads: Reads<M::Output>,
+    clock: Box<dyn Clock>,
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
     held: Option<Held<M::Image>>,
@@ -630,7 +858,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Reads the clock, then answers a read, or keeps it for later.
-    fn read(&mut self, answer: Answer) -> Result<(), Stopped> {
+    fn read(&mut self, answer: Reply<M::Output>) -> Result<(), Stopped> {
         self.tick()?;
         self.reads.ask(&self.core, answer);
         Ok(())
@@ -642,11 +870,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     fn now(&self) -> Time {
-        let elapsed = self.started.elapsed().as_millis();
-        Time::from_millis(u64::try_from(elapsed).unwrap_or(u64::MAX))
+        self.clock.now()
     }
 
-    fn propose(&mut self, batch: Vec<(Vec<u8>, Answer)>) -> Result<(), Stopped> {
+    fn propose(&mut self, batch: Vec<Proposal<M::Output>>) -> Result<(), Stopped> {
         let (commands, answers): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
         match self.core.propose(commands) {
             Ok((proposed, step)) => {
@@ -655,14 +882,14 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
             Err(not) => {
                 for answer in answers {
-                    let _told = answer.send(Outcome::Refused(not));
+                    answer.send(Outcome::Refused(not));
                 }
                 Ok(())
             }
         }
     }
 
-    fn found(&mut self, voters: BTreeSet<NodeId>, answer: Answer) -> Result<(), Stopped> {
+    fn found(&mut self, voters: BTreeSet<NodeId>, answer: Reply<M::Output>) -> Result<(), Stopped> {
         match self.core.found(voters) {
             Ok(step) => {
                 // The founding entry is of term 0.
@@ -672,7 +899,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 self.carry(step)
             }
             Err(error) => {
-                let _told = answer.send(Outcome::NotFounded(error));
+                answer.send(Outcome::NotFounded(error));
                 Ok(())
             }
         }
@@ -682,7 +909,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         &mut self,
         voters: BTreeSet<NodeId>,
         learners: BTreeSet<NodeId>,
-        answer: Answer,
+        answer: Reply<M::Output>,
     ) -> Result<(), Stopped> {
         let term = self.core.term();
         match self.core.change(voters, learners) {
@@ -697,13 +924,13 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     | ChangeError::NoVoters
                     | ChangeError::Unchanged) => Outcome::Declined(other),
                 };
-                let _told = answer.send(outcome);
+                answer.send(outcome);
                 Ok(())
             }
         }
     }
 
-    fn wait_for(&mut self, proposed: Proposed, answers: Vec<Answer>) {
+    fn wait_for(&mut self, proposed: Proposed, answers: Vec<Reply<M::Output>>) {
         let mut index = proposed.after();
         for answer in answers {
             let Some(next) = index.next() else {
@@ -725,14 +952,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
         // The snapshot is everything the replica keeps from now on, with
         // its term and vote and the entries after it.
-        let restart = snapshot.map(|snapshot| Restart {
-            hard: self.core.hard(),
-            base: snapshot.base().clone(),
-            entries: snapshot.tail().to_vec(),
-            until: match snapshot {
+        let restart = snapshot.map(|snapshot| {
+            let until = match &snapshot {
                 Snapshot::Taken { .. } => Until::Queued,
                 Snapshot::Received(_) => Until::Durable,
-            },
+            };
+            Restart::new(
+                self.core.hard(),
+                snapshot.base().clone(),
+                snapshot.tail().to_vec(),
+                until,
+            )
         });
         for write in &writes {
             self.overwritten(write);
@@ -824,7 +1054,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                         (term, base, manifest),
                         self.held.as_ref(),
                         || machine.stage(),
-                        Instant::now(),
+                        self.clock.now(),
                     )
                     .map_err(Stopped::Machine)?
             }
@@ -897,7 +1127,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// it learns no more of its proposals: they may commit or not.
     fn replaced(&mut self) {
         for (_, answer) in std::mem::take(&mut self.waiting).into_values() {
-            let _told = answer.send(Outcome::Unknown);
+            answer.send(Outcome::Unknown);
         }
     }
 
@@ -913,7 +1143,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             .collect();
         for at in lost {
             if let Some((_, answer)) = self.waiting.remove(&at) {
-                let _told = answer.send(Outcome::Lost);
+                answer.send(Outcome::Lost);
             }
         }
     }
@@ -925,7 +1155,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             return;
         }
         for (_, answer) in std::mem::take(&mut self.waiting).into_values() {
-            let _told = answer.send(Outcome::Unknown);
+            answer.send(Outcome::Unknown);
         }
     }
 
@@ -938,17 +1168,19 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let Some(entry) = self.core.entry(index) else {
                 return;
             };
-            if let Payload::Command(command) = entry.payload() {
-                self.machine.apply(index, command);
-            }
             let term = entry.term();
-            self.decide(index, term);
+            let output = match entry.payload() {
+                Payload::Command(command) => Some(self.machine.apply(index, command)),
+                Payload::Blank | Payload::Change(_) => None,
+            };
+            self.decide(index, term, output);
         }
     }
 
     /// Tells the proposals up to `index` what became of them, now that an
-    /// entry of `term` committed there.
-    fn decide(&mut self, index: Index, term: Term) {
+    /// entry of `term` committed there, which gave `output` if it was a
+    /// command.
+    fn decide(&mut self, index: Index, term: Term, mut output: Option<M::Output>) {
         while let Some(entry) = self.waiting.first_entry() {
             let at = *entry.key();
             if at > index {
@@ -956,33 +1188,40 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
             let (proposed, answer) = entry.remove();
             let committed = at == index && proposed == term;
-            let outcome = if committed {
-                Outcome::Committed(index)
-            } else {
+            let outcome = if !committed {
                 Outcome::Lost
+            } else if let Some(output) = output.take() {
+                Outcome::Applied(index, output)
+            } else {
+                Outcome::Committed(index)
             };
-            let _told = answer.send(outcome);
+            answer.send(outcome);
         }
     }
 }
 
 /// The reads a leader's core was not sure of yet.
-#[derive(Default)]
-struct Reads(Vec<Answer>);
+struct Reads<O>(Vec<Reply<O>>);
 
-impl Reads {
+impl<O> Default for Reads<O> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<O> Reads<O> {
     /// Answers a read if `core` can say now whether it may go to the
     /// machine, or keeps it. A driver applies every commit as it carries
     /// the step that made it, so the machine holds the log up to the
     /// read's index already.
-    fn ask(&mut self, core: &Core, answer: Answer) {
+    fn ask(&mut self, core: &Core, answer: Reply<O>) {
         match core.read() {
             Ok(index) => {
-                let _told = answer.send(Outcome::Readable(index));
+                answer.send(Outcome::Readable(index));
             }
             Err(ReadError::Unsure) => self.0.push(answer),
             Err(ReadError::NotLeader(not)) => {
-                let _told = answer.send(Outcome::Refused(not));
+                answer.send(Outcome::Refused(not));
             }
         }
     }
@@ -995,141 +1234,10 @@ impl Reads {
     }
 }
 
-/// The way to the disk's thread.
-struct Disk {
-    jobs: Option<Sender<Job>>,
-}
-
-/// What a journal's restart record holds, and how long writing it waits.
-struct Restart {
-    hard: Hard,
-    base: Base,
-    entries: Vec<Entry>,
-    until: Until,
-}
-
-/// How long a write waits for the disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Until {
-    /// Until it is queued. A snapshot of its own machine rests on the
-    /// machine's image, which is durable: the journal may hold the entries
-    /// a while longer. The disk's thread itself takes one, so it must not
-    /// wait for itself.
-    Queued,
-    /// Until it is durable: a leader's snapshot, which the replica tells
-    /// the leader it holds.
-    Durable,
-}
-
-struct Job {
-    hard: Option<Hard>,
-    restart: Option<Restart>,
-    writes: Vec<Write>,
-    /// Told once a new term or vote, or a restart, is durable.
-    durable: Option<SyncSender<()>>,
-}
-
-impl Disk {
-    /// Queues `writes`, and `hard` if it changed, after `restart` if a
-    /// snapshot takes the place of the log's first entries. Waits only
-    /// for `hard` and `restart`.
-    fn write(
-        &self,
-        hard: Option<Hard>,
-        restart: Option<Restart>,
-        writes: Vec<Write>,
-    ) -> Result<(), Stopped> {
-        if hard.is_none() && restart.is_none() && writes.is_empty() {
-            return Ok(());
-        }
-        let jobs = self.jobs.as_ref().ok_or(Stopped::DiskLost)?;
-        let waits = hard.is_some()
-            || restart
-                .as_ref()
-                .is_some_and(|restart| restart.until == Until::Durable);
-        let (durable, done) = if waits {
-            let (durable, done) = mpsc::sync_channel(1);
-            (Some(durable), Some(done))
-        } else {
-            (None, None)
-        };
-        jobs.send(Job {
-            hard,
-            restart,
-            writes,
-            durable,
-        })
-        .map_err(|_| Stopped::DiskLost)?;
-        if let Some(done) = done {
-            // The disk's thread drops the sender without telling only when
-            // the journal failed, which joining it reports.
-            done.recv().map_err(|_| Stopped::DiskLost)?;
-        }
-        Ok(())
-    }
-
-    /// Lets the disk's thread end once it synced what it has.
-    fn close(&mut self) {
-        drop(self.jobs.take());
-    }
-}
-
-/// The disk's thread: stops the replica if the journal fails.
-fn sync<L: Link, M: Machine>(
-    mut journal: Journal,
-    queue: Receiver<Job>,
-    shared: &Shared<L, M>,
-) -> Result<(), JournalError> {
-    let served = serve(&mut journal, &queue, shared);
-    // A core that waits for a new term or vote to be durable learns that
-    // it never will once the queue and its jobs are gone.
-    drop(queue);
-    if served.is_err() {
-        shared.stop();
-    }
-    served
-}
-
 /// The ticker's thread, until `bell` rings or hangs up.
 fn tick<L: Link, M: Machine>(bell: &Receiver<()>, pulse: Duration, shared: &Shared<L, M>) {
     while bell.recv_timeout(pulse) == Err(RecvTimeoutError::Timeout) {
         shared.work(Driver::tick);
-    }
-}
-
-/// Syncs every write that queued up while it synced
-/// the last ones, at once.
-fn serve<L: Link, M: Machine>(
-    journal: &mut Journal,
-    queue: &Receiver<Job>,
-    shared: &Shared<L, M>,
-) -> Result<(), JournalError> {
-    while let Ok(first) = queue.recv() {
-        let batch: Vec<Job> = std::iter::once(first).chain(queue.try_iter()).collect();
-        journal.write(batch.iter().flat_map(Job::records))?;
-        journal.sync()?;
-        for durable in batch.iter().filter_map(|job| job.durable.as_ref()) {
-            let _told = durable.send(());
-        }
-        if let Some(last) = batch.iter().flat_map(|job| &job.writes).next_back() {
-            shared.synced(last.id());
-        }
-    }
-    Ok(())
-}
-
-impl Job {
-    fn records(&self) -> impl Iterator<Item = Record<'_>> {
-        let restart = self.restart.as_ref().map(|restart| Record::Restart {
-            hard: restart.hard,
-            base: &restart.base,
-            entries: &restart.entries,
-        });
-        self.hard
-            .map(Record::Hard)
-            .into_iter()
-            .chain(restart)
-            .chain(self.writes.iter().map(Record::Write))
     }
 }
 

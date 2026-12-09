@@ -1,11 +1,10 @@
 //! Images by their chunks, and the transfer that assembles them.
 
 use std::io;
-use std::time::{Duration, Instant};
 
 use super::{ASK_AGAIN, Assembled, Assembly, Held, Image, Manifest, Stage, Transfer, hash};
 use crate::log::Base;
-use crate::position::{Index, Position, Term};
+use crate::position::{Index, Position, Term, Time};
 
 fn base(index: u64) -> Base {
     Base::new(Position::new(Index::new(index), Term::new(1)), None)
@@ -76,7 +75,7 @@ fn a_replica_fetches_only_the_chunks_it_does_not_hold() {
     let leader = held(9, &["a", "b2", "c", "d2"]);
     let own = held(5, &["a", "b", "c", "d"]);
     let mut assembly = Assembly::default();
-    let now = Instant::now();
+    let now = Time::from_millis(1000);
     let asked = assembly
         .offered(offer(&leader), Some(&own), || Ok(Vec::new()), now)
         .unwrap();
@@ -102,7 +101,7 @@ fn an_image_whose_chunks_it_holds_is_whole_at_once() {
             offer(&leader),
             Some(&own),
             || Ok(Vec::new()),
-            Instant::now(),
+            Time::from_millis(1000),
         )
         .unwrap();
     assert_eq!(whole(assembled), chunks(&["a", "b"]));
@@ -117,7 +116,7 @@ fn an_empty_image_is_whole_at_once() {
             offer(&leader),
             None::<&Held<Vec<Vec<u8>>>>,
             || Ok(Vec::new()),
-            Instant::now(),
+            Time::from_millis(1000),
         )
         .unwrap();
     assert!(whole(assembled).is_empty());
@@ -128,15 +127,13 @@ fn the_same_offer_asks_again_only_after_a_while() {
     let leader = held(9, &["a", "b"]);
     let mut assembly = Assembly::<Vec<Vec<u8>>>::default();
     let none = None::<&Held<Vec<Vec<u8>>>>;
-    let start = Instant::now();
+    let start = Time::from_millis(1000);
     let first = assembly
         .offered(offer(&leader), none, || Ok(Vec::new()), start)
         .unwrap();
     assert_eq!(lacks(&first), vec![0, 1]);
     assert!(nothing(&send(&mut assembly, &leader, 0)));
-    let soon = start
-        .checked_add(ASK_AGAIN.checked_sub(Duration::from_millis(1)).unwrap())
-        .unwrap();
+    let soon = start.after(ASK_AGAIN - 1);
     assert!(
         nothing(
             &assembly
@@ -145,12 +142,12 @@ fn the_same_offer_asks_again_only_after_a_while() {
         ),
         "the chunks may be on their way"
     );
-    let later = start.checked_add(ASK_AGAIN).unwrap();
+    let later = start.after(ASK_AGAIN);
     let again = assembly
         .offered(offer(&leader), none, || panic!("no new stage"), later)
         .unwrap();
     assert_eq!(lacks(&again), vec![1], "only what is still lacking");
-    let after = later.checked_add(Duration::from_millis(1)).unwrap();
+    let after = later.after(1);
     assert!(
         nothing(
             &assembly
@@ -166,7 +163,7 @@ fn a_damaged_chunk_drops_the_image_and_the_next_offer_starts_it_again() {
     let leader = held(9, &["a", "b"]);
     let none = None::<&Held<Vec<Vec<u8>>>>;
     let mut assembly = Assembly::default();
-    let now = Instant::now();
+    let now = Time::from_millis(1000);
     let _asked = assembly
         .offered(offer(&leader), none, || Ok(Vec::new()), now)
         .unwrap();
@@ -194,7 +191,12 @@ fn stray_and_repeated_chunks_do_nothing() {
         "no image is being assembled"
     );
     let _asked = assembly
-        .offered(offer(&leader), none, || Ok(Vec::new()), Instant::now())
+        .offered(
+            offer(&leader),
+            none,
+            || Ok(Vec::new()),
+            Time::from_millis(1000),
+        )
         .unwrap();
     let (other_at, _, _) = chunk(&other, 0);
     assert!(
@@ -227,7 +229,7 @@ fn a_stage_that_fails_drops_the_image() {
     let leader = held(9, &["a"]);
     let mut assembly = Assembly::default();
     let none = None::<&Held<Vec<Vec<u8>>>>;
-    let now = Instant::now();
+    let now = Time::from_millis(1000);
     let _asked = assembly
         .offered(offer(&leader), none, || Ok(Failing), now)
         .unwrap();
