@@ -1,6 +1,7 @@
-//! Three replicas on threads, with a network of channels.
+//! Three replicas on threads, and a fourth that joins, with a network of
+//! channels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -8,11 +9,11 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Handle, Link, Machine, Node, Outcome, Ticket};
-use crate::core::{Config, NotLeader, Patience};
+use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Ticket};
+use crate::core::{ChangeError, Config, Core, NotLeader, Patience};
 use crate::journal::Journal;
 use crate::message::Message;
-use crate::position::Index;
+use crate::position::{Index, Term};
 
 type Handles = Arc<Mutex<BTreeMap<NodeId, Handle>>>;
 
@@ -160,10 +161,12 @@ impl Cluster {
                     return index;
                 }
                 Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
-                Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost) | None => {
+                Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
+                | None => {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
                 }
+                Some(Outcome::Declined(error)) => panic!("a proposal declined: {error}"),
             }
         }
         panic!("no leader committed {command:?}");
@@ -489,8 +492,8 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
 
 #[test]
 fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
-    let mut driver = super::Driver {
-        core: crate::core::Core::new(Config::new(
+    let mut driver = Driver {
+        core: Core::new(Config::new(
             node(1),
             std::iter::once(node(1)).collect(),
             Patience::new(1, 2),
@@ -502,7 +505,7 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
             post: mpsc::channel().0,
         },
         machine: Record(Applied::default()),
-        disk: super::Disk { jobs: None },
+        disk: Disk { jobs: None },
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         started: Instant::now(),
@@ -510,7 +513,7 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
     let (earlier, earlier_ticket) = mpsc::channel();
     let (other, other_ticket) = mpsc::channel();
     let (own, own_ticket) = mpsc::channel();
-    let term = crate::position::Term::new;
+    let term = Term::new;
     let _first = driver.waiting.insert(Index::new(1), (term(1), earlier));
     let _second = driver.waiting.insert(Index::new(2), (term(1), other));
     driver.decide(Index::new(2), term(2));
@@ -531,4 +534,94 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         Ok(Outcome::Committed(Index::new(3))),
         "its own"
     );
+}
+
+#[test]
+fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
+    let mut cluster = Cluster::new();
+    cluster.start(node(4));
+    let _before = cluster.commit(b"before");
+    let leader = cluster.leader();
+    let handle = cluster.handles.lock().unwrap()[&leader].clone();
+    let voters = (1..=4).map(node).filter(|id| *id != leader).collect();
+    assert!(
+        matches!(
+            handle.change(voters, BTreeSet::new()).settle(),
+            Some(Outcome::Committed(_))
+        ),
+        "the joint entry commits"
+    );
+    // The leader may still lead while the new voters' entry commits.
+    let _after = cluster.commit(b"after");
+    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    while matches!(
+        handle.propose(b"left".to_vec()).settle(),
+        Some(Outcome::Committed(_))
+    ) {
+        assert!(Instant::now() < deadline, "the former leader stepped down");
+    }
+    let _later = cluster.commit(b"later");
+    assert_ne!(cluster.leader(), leader, "another voter leads");
+    assert!(
+        cluster.applies(node(4), b"before") && cluster.applies(node(4), b"later"),
+        "the newcomer has the whole log"
+    );
+}
+
+#[test]
+fn a_follower_declines_a_change_and_a_leader_an_empty_one() {
+    let cluster = Cluster::new();
+    let _first = cluster.commit(b"first");
+    let leader = cluster.leader();
+    let handles = cluster.handles.lock().unwrap().clone();
+    let follower = after(leader);
+    assert!(
+        matches!(
+            handles[&follower]
+                .change((1..=3).map(node).collect(), BTreeSet::new())
+                .settle(),
+            Some(Outcome::Refused(_))
+        ),
+        "a follower leads no change"
+    );
+    assert_eq!(
+        handles[&leader]
+            .change(BTreeSet::new(), BTreeSet::new())
+            .settle(),
+        Some(Outcome::Declined(ChangeError::NoVoters)),
+        "a change leaves a voter"
+    );
+}
+
+#[test]
+fn proposals_of_a_replica_left_out_end_unknown() {
+    // n1 is none of the voters: it never led, and no leader sends to it.
+    let config = Config::new(
+        node(1),
+        std::iter::once(node(2)).collect(),
+        Patience::new(1, 2),
+        5,
+        1,
+    );
+    let mut driver = Driver {
+        core: Core::new(config),
+        link: Wire {
+            me: node(1),
+            post: mpsc::channel().0,
+        },
+        machine: Record(Applied::default()),
+        disk: Disk { jobs: None },
+        applied: Index::ZERO,
+        waiting: BTreeMap::new(),
+        started: Instant::now(),
+    };
+    let (answer, ticket) = mpsc::channel();
+    let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
+    driver.orphan();
+    assert_eq!(
+        Ticket(ticket).settle(),
+        Some(Outcome::Unknown),
+        "its outcome is unknown"
+    );
+    assert!(driver.waiting.is_empty(), "and it waits no more");
 }

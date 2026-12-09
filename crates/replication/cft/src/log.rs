@@ -4,10 +4,12 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use crate::members::Members;
 use crate::position::{Index, Position, Term};
 
 const BLANK: u8 = 0;
 const COMMAND: u8 = 1;
+const CHANGE: u8 = 2;
 
 /// A command longer than the `u32` length prefix holds.
 pub(crate) fn too_long(len: usize) -> io::Error {
@@ -23,6 +25,9 @@ pub enum Payload {
     Blank,
     /// A client's command, which the state machine reads.
     Command(Vec<u8>),
+    /// A change of members, which a replica takes as soon as its log
+    /// holds it, committed or not.
+    Change(Members),
 }
 
 /// One entry of the log.
@@ -64,6 +69,10 @@ impl Entry {
                 out.push(COMMAND);
                 put_bytes(out, command).map_err(|_| too_long(command.len()))?;
             }
+            Payload::Change(members) => {
+                out.push(CHANGE);
+                members.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -79,6 +88,7 @@ impl Entry {
         let payload = match reader.read::<u8>()? {
             BLANK => Payload::Blank,
             COMMAND => Payload::Command(reader.bytes()?.to_vec()),
+            CHANGE => Payload::Change(Members::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::new(term, payload))
@@ -151,6 +161,20 @@ impl Log {
             .ok()
             .and_then(|from| self.entries.get(from..))
             .unwrap_or_default()
+    }
+
+    /// The last change of members among the first `upto` entries, and its
+    /// index.
+    pub(crate) fn last_change(&self, upto: Index) -> Option<(Index, &Members)> {
+        let upto = usize::try_from(upto.get()).ok()?;
+        let held = self.entries.get(..upto).unwrap_or(&self.entries);
+        held.iter()
+            .enumerate()
+            .rev()
+            .find_map(|(at, entry)| match entry.payload() {
+                Payload::Change(members) => Some((Index::ZERO.plus(at.checked_add(1)?)?, members)),
+                Payload::Blank | Payload::Command(_) => None,
+            })
     }
 
     /// Appends `entry` and returns its index.

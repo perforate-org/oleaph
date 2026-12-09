@@ -13,6 +13,13 @@
 //! no clock and does no I/O, so a simulation drives exactly the code a
 //! node runs. `specs/raft/raft.qnt` models it.
 //!
+//! The [`Members`] of a shard change by joint consensus: a change of
+//! voters is a joint entry, under which a decision takes a majority of the
+//! old voters and of the new, and the leader leaves it for the new voters
+//! alone once it commits ([`Core::change`], [`Core::settle`]). Learners
+//! take the log and vote for nobody, so a replica catches up before it
+//! votes.
+//!
 //! A [`Node`] runs a core: a [`Journal`] keeps its term, vote and log in a
 //! write-ahead log (signed, one signature per sync), a [`Link`] carries
 //! its messages and a [`Machine`] applies what commits. Proposals that
@@ -24,16 +31,18 @@
 mod core;
 mod journal;
 mod log;
+mod members;
 mod message;
 mod node;
 mod position;
 
 pub use crate::core::{
-    Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Proposed, Standing, Step, Time,
-    Write, WriteId,
+    ChangeError, Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Proposed, Standing,
+    Step, Time, Write, WriteId,
 };
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Entry, Payload};
+pub use crate::members::Members;
 pub use crate::message::{Answer, Append, Message, Verdict};
 pub use crate::node::{Handle, Link, Machine, Node, Outcome, Stopped, Ticket};
 pub use crate::position::{Index, Position, Term};

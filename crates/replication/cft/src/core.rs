@@ -16,6 +16,7 @@ use self::disk::Disk;
 pub use self::disk::WriteId;
 pub use self::step::{Hard, Outgoing, Step, Write};
 use crate::log::{Entry, Log, Merged, Payload};
+use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
 
@@ -73,7 +74,9 @@ pub struct Config {
 }
 
 impl Config {
-    /// The replica `me` among `voters`, which waits as `patience` says
+    /// The replica `me` of a shard whose voters are `voters` until its
+    /// log says otherwise (a replica that joins later is none of them),
+    /// which waits as `patience` says
     /// for its leader and, as a leader, sends a heartbeat every
     /// `heartbeat` milliseconds. `seed` draws its waits: a simulation
     /// that gives each replica its own seed runs the same way each time.
@@ -100,19 +103,9 @@ impl Config {
         std::time::Duration::from_millis(self.heartbeat.div_ceil(2).max(1))
     }
 
-    /// How many voters make a quorum: a majority.
-    fn quorum(&self) -> usize {
-        self.voters
-            .len()
-            .checked_div(2)
-            .map_or(1, |half| half.saturating_add(1))
-    }
-
-    fn others(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.voters
-            .iter()
-            .copied()
-            .filter(move |voter| *voter != self.me)
+    /// The members before any change.
+    fn start(&self) -> Members {
+        Members::new(self.voters.clone(), BTreeSet::new())
     }
 }
 
@@ -189,6 +182,25 @@ pub enum NotLeader {
     Unknown,
 }
 
+/// Why a leader started no change of members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ChangeError {
+    /// It does not lead its term.
+    #[error(transparent)]
+    NotLeader(#[from] NotLeader),
+    /// Its last change, or an entry of its own term, is not committed
+    /// yet.
+    #[error("the last change of members, or an entry of this term, is not committed yet")]
+    Unsettled,
+    /// The change leaves no voter.
+    #[error("a change of members must leave a voter")]
+    NoVoters,
+    /// The members would stay as they are.
+    #[error("the members would stay as they are")]
+    Unchanged,
+}
+
 /// What a leader knows of one follower.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Progress {
@@ -249,6 +261,11 @@ impl Role {
 /// - **Commit.** The leader commits an entry of its own term once a
 ///   quorum's disks hold it, its own counted only as far as its disk
 ///   holds its log, and every entry before it with it.
+/// - **Members.** A change of members is an entry, which a replica takes
+///   as soon as its log holds it. A change of voters goes through a joint
+///   entry, under which a quorum is a majority of the old voters and of
+///   the new; once it commits, [`Core::settle`] appends the new voters
+///   alone, and once that commits, steps down a leader it leaves out.
 ///
 /// The core reads no clock and does no I/O: each [`Event`] returns a
 /// [`Step`] for the driver to carry out, which says what to write, what
@@ -258,6 +275,10 @@ pub struct Core {
     config: Config,
     hard: Hard,
     log: Log,
+    /// The members the log's last change names, and its index (0 for
+    /// none).
+    members: Members,
+    changed: Index,
     disk: Disk,
     role: Role,
     commit: Index,
@@ -280,10 +301,13 @@ impl Core {
         let log = Log::new(entries);
         let disk = Disk::new(log.last_index());
         let draws = config.seed;
+        let members = config.start();
         let mut core = Self {
             config,
             hard,
             log,
+            members,
+            changed: Index::ZERO,
             disk,
             role: Role::follower(None),
             commit: Index::ZERO,
@@ -291,6 +315,7 @@ impl Core {
             deadline: Time::default(),
             draws,
         };
+        core.recount(Index::ZERO);
         core.wait();
         core
     }
@@ -339,6 +364,26 @@ impl Core {
         self.disk.durable()
     }
 
+    /// Which replica it is.
+    #[must_use]
+    pub const fn me(&self) -> NodeId {
+        self.config.me
+    }
+
+    /// Whether it stepped down, or never led, and is none of the members
+    /// its log names: no leader sends it anything, so it learns of no more
+    /// commits.
+    #[must_use]
+    pub fn left_out(&self) -> bool {
+        !matches!(self.role, Role::Leader { .. }) && !self.members.includes(self.me())
+    }
+
+    /// The members its log's last change names.
+    #[must_use]
+    pub const fn members(&self) -> &Members {
+        &self.members
+    }
+
     /// The entry at `index`.
     #[must_use]
     pub fn entry(&self, index: Index) -> Option<&Entry> {
@@ -352,7 +397,7 @@ impl Core {
         match event {
             Event::Tick(now) => self.tick(now, &mut step),
             Event::Received { from, message } => {
-                if self.config.voters.contains(&from) && from != self.config.me {
+                if from != self.config.me {
                     self.receive(from, message, &mut step);
                 }
             }
@@ -372,9 +417,7 @@ impl Core {
     where
         I: IntoIterator<Item = Vec<u8>>,
     {
-        if !matches!(self.role, Role::Leader { .. }) {
-            return Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows));
-        }
+        self.leads()?;
         let before = (self.hard, self.commit);
         let mut step = Step::default();
         let after = self.log.last_index();
@@ -389,6 +432,137 @@ impl Core {
         Ok((proposed, step.close(before, self.hard, self.commit)))
     }
 
+    /// As the leader, starts a change to the voters `voters` and the
+    /// learners `learners` (a learner that is also a voter counts as a
+    /// voter): a joint entry, or the new members alone when the voters
+    /// stay. Returns the entry's index. [`Core::settle`] goes on with it
+    /// once it commits.
+    ///
+    /// # Errors
+    ///
+    /// [`ChangeError`] if it does not lead, if its last change or an entry
+    /// of its term is not committed yet, or if the change would leave no
+    /// voter or change nothing.
+    pub fn change(
+        &mut self,
+        voters: BTreeSet<NodeId>,
+        learners: BTreeSet<NodeId>,
+    ) -> Result<(Index, Step), ChangeError> {
+        self.leads()?;
+        if !self.settled() || self.members.is_joint() {
+            return Err(ChangeError::Unsettled);
+        }
+        if voters.is_empty() {
+            return Err(ChangeError::NoVoters);
+        }
+        let next = self.members.towards(voters, learners);
+        if next == self.members {
+            return Err(ChangeError::Unchanged);
+        }
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        let at = self.append([Payload::Change(next)], &mut step);
+        self.replicate_all(&mut step);
+        self.advance();
+        Ok((at, step.close(before, self.hard, self.commit)))
+    }
+
+    /// As the leader, goes on with a change of members once its last one
+    /// commits: after a joint entry, appends the new voters alone; after
+    /// that, steps down if it is none of them. Does nothing otherwise.
+    pub fn settle(&mut self) -> Step {
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        if self.settled() {
+            if self.members.is_joint() {
+                let left = self.members.left();
+                let _at = self.append([Payload::Change(left)], &mut step);
+                self.replicate_all(&mut step);
+                self.advance();
+            } else if !self.members.keeps(self.me()) {
+                self.role = Role::follower(None);
+                self.wait();
+            }
+        }
+        step.close(before, self.hard, self.commit)
+    }
+
+    /// `Ok` if it leads its term.
+    fn leads(&self) -> Result<(), NotLeader> {
+        if matches!(self.role, Role::Leader { .. }) {
+            Ok(())
+        } else {
+            Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows))
+        }
+    }
+
+    /// Whether, as the leader, it has committed its last change and an
+    /// entry of its own term.
+    fn settled(&self) -> bool {
+        matches!(self.role, Role::Leader { .. })
+            && self.changed <= self.commit
+            && self.log.term_at(self.commit) == Some(self.hard.term())
+    }
+
+    /// Whether it may stand for election: it votes under its log's last
+    /// change, or that change may not be committed and it voted under the
+    /// one before. Without the second, a replica that holds a change that
+    /// leaves it out, and that no voter of the change holds, could keep
+    /// every leader out: it would not stand, and it would refuse its vote
+    /// to every voter, whose logs are behind its own.
+    fn eligible(&self) -> bool {
+        let me = self.config.me;
+        self.members.votes(me)
+            || (self.changed > self.commit
+                && self
+                    .log
+                    .last_change(self.changed.prev())
+                    .map_or_else(|| self.config.start().votes(me), |(_, m)| m.votes(me)))
+    }
+
+    /// Takes the members of the log's last change, once the log kept its
+    /// first `keep` entries and took new ones after them.
+    fn recount(&mut self, keep: Index) {
+        if self.changed > keep {
+            (self.changed, self.members) = self.log.last_change(keep).map_or_else(
+                || (Index::ZERO, self.config.start()),
+                |(at, m)| (at, m.clone()),
+            );
+        }
+        let before = self.changed;
+        let mut at = keep;
+        for entry in self.log.after(keep) {
+            at = at.next().unwrap_or(at);
+            if let Payload::Change(members) = entry.payload() {
+                self.changed = at;
+                self.members = members.clone();
+            }
+        }
+        if self.changed != before {
+            self.track();
+        }
+    }
+
+    /// As the leader, keeps track of every member but itself, and only
+    /// of them: one that joins is sent the log from its last entry on.
+    fn track(&mut self) {
+        let me = self.config.me;
+        let next = self.log.last_index().max(Index::new(1));
+        let everyone = self.members.everyone();
+        let Role::Leader { peers } = &mut self.role else {
+            return;
+        };
+        peers.retain(|peer, _| everyone.contains(peer));
+        for peer in everyone {
+            if peer != me {
+                let _progress = peers.entry(peer).or_insert(Progress {
+                    next,
+                    matched: Index::ZERO,
+                });
+            }
+        }
+    }
+
     // ------------------------------------------------------------------
     // Time
     // ------------------------------------------------------------------
@@ -401,8 +575,10 @@ impl Core {
         if matches!(self.role, Role::Leader { .. }) {
             self.replicate_all(step);
             self.deadline = self.now.after(self.config.heartbeat);
-        } else {
+        } else if self.eligible() {
             self.stand(step);
+        } else {
+            self.wait();
         }
     }
 
@@ -431,7 +607,8 @@ impl Core {
         };
         self.wait();
         let last = self.log.last();
-        for voter in self.config.others() {
+        let me = self.config.me;
+        for voter in self.members.voters().filter(|voter| *voter != me) {
             step.send(voter, Message::RequestVote { term, last });
         }
         self.count(step);
@@ -442,25 +619,14 @@ impl Core {
         let Role::Candidate { granted } = &self.role else {
             return;
         };
-        if granted.len() < self.config.quorum() {
+        if !self.members.quorum(granted) {
             return;
         }
-        let next = self.log.last_index().next().unwrap_or(Index::ZERO);
-        let peers = self
-            .config
-            .others()
-            .map(|peer| {
-                (
-                    peer,
-                    Progress {
-                        next,
-                        matched: Index::ZERO,
-                    },
-                )
-            })
-            .collect();
-        self.role = Role::Leader { peers };
+        self.role = Role::Leader {
+            peers: BTreeMap::new(),
+        };
         let _blank = self.append([Payload::Blank], step);
+        self.track();
         self.replicate_all(step);
         self.deadline = self.now.after(self.config.heartbeat);
         self.advance();
@@ -541,6 +707,7 @@ impl Core {
         for entry in &entries {
             let _index = self.log.push(entry.clone());
         }
+        self.recount(keep);
         let end = self.log.last_index();
         let id = self.disk.write(keep, end);
         step.write(Write::new(id, keep, entries));
@@ -549,7 +716,10 @@ impl Core {
 
     /// As the leader, sends every follower what it lacks, or a heartbeat.
     fn replicate_all(&mut self, step: &mut Step) {
-        let peers: Vec<NodeId> = self.config.others().collect();
+        let Role::Leader { peers } = &self.role else {
+            return;
+        };
+        let peers: Vec<NodeId> = peers.keys().copied().collect();
         for peer in peers {
             self.replicate(peer, step);
         }
@@ -617,6 +787,7 @@ impl Core {
             return;
         }
         if let Merged::Took { keep } = self.log.merge(prev.index(), entries) {
+            self.recount(keep);
             let end = self.log.last_index();
             let id = self.disk.write(keep, end);
             step.write(Write::new(id, keep, self.log.after(keep).to_vec()));
@@ -703,12 +874,17 @@ impl Core {
         let Role::Leader { peers } = &self.role else {
             return;
         };
-        let mut held: Vec<Index> = peers.values().map(|progress| progress.matched).collect();
-        held.push(self.disk.durable());
-        held.sort_unstable_by(|a, b| b.cmp(a));
-        let Some(&quorum) = held.get(self.config.quorum().saturating_sub(1)) else {
-            return;
-        };
+        let me = self.config.me;
+        let durable = self.disk.durable();
+        let quorum = self.members.agreed(|node| {
+            if node == me {
+                durable
+            } else {
+                peers
+                    .get(&node)
+                    .map_or(Index::ZERO, |progress| progress.matched)
+            }
+        });
         if self.log.term_at(quorum) == Some(self.hard.term()) {
             self.commit = self.commit.max(quorum);
         }

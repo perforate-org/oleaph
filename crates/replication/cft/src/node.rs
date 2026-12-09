@@ -15,12 +15,14 @@
 //!   last, syncs them with one `fdatasync` (one signature on a signed
 //!   journal) and reports the last of them to the core.
 //! - A ticker tells the core the time twice a heartbeat.
+//! - Once a commit lets it, the core goes on with a change of members by
+//!   itself ([`Core::settle`]).
 //!
 //! The core never waits for the disk, except for a new term or vote, which
 //! must be durable before any message that rests on it leaves. So the
 //! leader's sync runs beside its followers' syncs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -29,7 +31,9 @@ use std::time::{Duration, Instant};
 
 use oleaph_consensus::NodeId;
 
-use crate::core::{Config, Core, Event, Hard, NotLeader, Proposed, Step, Time, Write, WriteId};
+use crate::core::{
+    ChangeError, Config, Core, Event, Hard, NotLeader, Proposed, Step, Time, Write, WriteId,
+};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::Payload;
 use crate::message::Message;
@@ -55,7 +59,7 @@ pub trait Machine: Send + 'static {
     fn apply(&mut self, index: Index, command: &[u8]);
 }
 
-/// What became of a proposed command.
+/// What became of a proposed command or change of members.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome {
@@ -66,6 +70,11 @@ pub enum Outcome {
     Lost,
     /// This replica does not lead its term.
     Refused(NotLeader),
+    /// The leader made no change of members.
+    Declined(ChangeError),
+    /// This replica stopped leading, left out of the members, before it
+    /// learned what became of it: it may commit or not.
+    Unknown,
 }
 
 /// Why a replica stopped.
@@ -117,6 +126,17 @@ impl Handle {
         Ticket(ticket)
     }
 
+    /// Changes the members to the voters `voters` and the learners
+    /// `learners` (see [`Core::change`]). The ticket answers once the
+    /// change's first entry commits; a change of voters then goes on to
+    /// the new voters alone by itself.
+    #[must_use]
+    pub fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>) -> Ticket {
+        let (answer, ticket) = mpsc::channel();
+        self.0.change(voters, learners, answer);
+        Ticket(ticket)
+    }
+
     /// Hands it a message `from` another replica. A stopped replica drops
     /// it, as the network may.
     pub fn deliver(&self, from: NodeId, message: Message) {
@@ -127,6 +147,7 @@ impl Handle {
 /// What a [`Handle`] reaches, whatever the link and machine.
 trait Inbox: Send + Sync {
     fn propose(&self, command: Vec<u8>, answer: Answer);
+    fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer);
     fn deliver(&self, from: NodeId, message: Message);
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -354,6 +375,10 @@ impl<L: Link, M: Machine> Inbox for Shared<L, M> {
         self.combine();
     }
 
+    fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Answer) {
+        self.work(|driver| driver.change(voters, learners, answer));
+    }
+
     fn deliver(&self, from: NodeId, message: Message) {
         self.work(|driver| driver.step(Event::Received { from, message }));
     }
@@ -415,6 +440,31 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
     }
 
+    fn change(
+        &mut self,
+        voters: BTreeSet<NodeId>,
+        learners: BTreeSet<NodeId>,
+        answer: Answer,
+    ) -> Result<(), Stopped> {
+        let term = self.core.term();
+        match self.core.change(voters, learners) {
+            Ok((at, step)) => {
+                let _earlier = self.waiting.insert(at, (term, answer));
+                self.carry(step)
+            }
+            Err(error) => {
+                let outcome = match error {
+                    ChangeError::NotLeader(not) => Outcome::Refused(not),
+                    other @ (ChangeError::Unsettled
+                    | ChangeError::NoVoters
+                    | ChangeError::Unchanged) => Outcome::Declined(other),
+                };
+                let _told = answer.send(outcome);
+                Ok(())
+            }
+        }
+    }
+
     fn wait_for(&mut self, proposed: Proposed, answers: Vec<Answer>) {
         let mut index = proposed.after();
         for answer in answers {
@@ -428,7 +478,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// Carries out `step` in the order the core asks for: the term and
     /// vote durable first, then the writes queued, then the messages,
-    /// then the commit.
+    /// then the commit, after which the core may go on with a change of
+    /// members.
     fn carry(&mut self, step: Step) -> Result<(), Stopped> {
         let (hard, writes, sends, commit) = step.into_parts();
         self.disk.write(hard, writes)?;
@@ -437,8 +488,22 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
         if let Some(commit) = commit {
             self.apply(commit);
+            let settled = self.core.settle();
+            self.carry(settled)?;
+            self.orphan();
         }
         Ok(())
+    }
+
+    /// Once it stepped down, left out of the members, it learns of no
+    /// more commits: its proposals' outcomes are unknown.
+    fn orphan(&mut self) {
+        if self.waiting.is_empty() || !self.core.left_out() {
+            return;
+        }
+        for (_, answer) in std::mem::take(&mut self.waiting).into_values() {
+            let _told = answer.send(Outcome::Unknown);
+        }
     }
 
     fn apply(&mut self, commit: Index) {
