@@ -1,6 +1,7 @@
-//! Three replicas on threads, with a network of channels.
+//! Three replicas on threads, and a fourth that joins, with a network of
+//! channels.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -8,19 +9,29 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Handle, Link, Machine, Node, Outcome, Ticket};
-use crate::core::{Config, NotLeader, Patience};
+use super::{Disk, Driver, Handle, Link, Machine, Node, Outcome, Ticket};
+use crate::core::{ChangeError, Config, Core, NotLeader, Patience};
 use crate::journal::Journal;
 use crate::message::Message;
-use crate::position::Index;
+use crate::position::{Index, Term};
 
 type Handles = Arc<Mutex<BTreeMap<NodeId, Handle>>>;
+
+/// How long a test waits for what a live cluster does in milliseconds: an
+/// order of magnitude more than it takes on a busy machine, so that a test
+/// fails only if it never happens.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// When a wait that started now gives up.
+fn patience_ends() -> Instant {
+    Instant::now().checked_add(PATIENCE).unwrap()
+}
 
 impl Ticket {
     /// The outcome, or `None` when the replica stopped or nothing came
     /// within a while: a test fails rather than hangs.
     fn settle(self) -> Option<Outcome> {
-        self.0.recv_timeout(Duration::from_secs(5)).ok()
+        self.0.recv_timeout(PATIENCE).ok()
     }
 }
 
@@ -147,7 +158,7 @@ impl Cluster {
 
     /// Proposes `command` until a leader commits it.
     fn commit(&self, command: &[u8]) -> Index {
-        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        let deadline = patience_ends();
         let mut to = node(1);
         while Instant::now() < deadline {
             let Some(handle) = self.handles.lock().unwrap().get(&to).cloned() else {
@@ -160,10 +171,12 @@ impl Cluster {
                     return index;
                 }
                 Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
-                Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost) | None => {
+                Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
+                | None => {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
                 }
+                Some(Outcome::Declined(error)) => panic!("a proposal declined: {error}"),
             }
         }
         panic!("no leader committed {command:?}");
@@ -171,7 +184,7 @@ impl Cluster {
 
     /// Whether `id` applies `command` within a while.
     fn applies(&self, id: NodeId, command: &[u8]) -> bool {
-        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        let deadline = patience_ends();
         while Instant::now() < deadline {
             let applied = self.applied[&id].lock().unwrap().clone();
             if applied.iter().any(|(_, done)| done == command) {
@@ -184,7 +197,7 @@ impl Cluster {
 
     /// Waits until `id` applied `count` commands.
     fn applied(&self, id: NodeId, count: usize) -> Vec<Vec<u8>> {
-        let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        let deadline = patience_ends();
         loop {
             let applied = self.applied[&id].lock().unwrap().clone();
             if applied.len() >= count || Instant::now() > deadline {
@@ -306,7 +319,7 @@ fn lone_in<M: Machine>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Nod
 /// Proposes `command` to a lone replica until it commits, which takes
 /// the first tick that elects it.
 fn first_commit(handle: &Handle, command: &[u8]) {
-    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    let deadline = patience_ends();
     while Instant::now() < deadline {
         if let Some(Outcome::Committed(_)) = handle.propose(command.to_vec()).settle() {
             return;
@@ -385,7 +398,7 @@ fn a_machine_that_panics_stops_the_replica() {
     first_commit(&handle, b"first");
     let ticket = handle.propose(b"boom".to_vec());
     assert_eq!(
-        ticket.0.recv_timeout(Duration::from_secs(5)),
+        ticket.0.recv_timeout(PATIENCE),
         Err(mpsc::RecvTimeoutError::Disconnected),
         "its ticket learns that the replica stopped"
     );
@@ -431,7 +444,7 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
         let _none = handles.lock().unwrap().insert(id, started.handle());
         let _no_node = nodes.insert(id, started);
     }
-    let deadline = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+    let deadline = patience_ends();
     let mut leader = None;
     while leader.is_none() && Instant::now() < deadline {
         leader = nodes.iter().find_map(|(id, started)| {
@@ -444,19 +457,20 @@ fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() 
     }
     let leader = leader.unwrap();
     let _boom = nodes[&leader].handle().propose(b"boom".to_vec()).settle();
-    std::thread::sleep(Duration::from_millis(200));
+    let applying = patience_ends();
+    while !flags.values().any(|broke| broke.load(Ordering::SeqCst)) {
+        assert!(Instant::now() < applying, "a machine applied it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     for (id, started) in nodes {
-        let broke = flags[&id].load(Ordering::SeqCst);
+        // A stopped replica applies nothing more, so its flag is final.
+        let panicked = matches!(started.stop(), Err(super::Stopped::Panicked));
         assert_eq!(
-            matches!(started.stop(), Err(super::Stopped::Panicked)),
-            broke,
+            panicked,
+            flags[&id].load(Ordering::SeqCst),
             "{id} says it broke exactly when its machine did"
         );
     }
-    assert!(
-        flags.values().any(|broke| broke.load(Ordering::SeqCst)),
-        "a machine applied it"
-    );
 }
 
 #[test]
@@ -489,8 +503,8 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
 
 #[test]
 fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
-    let mut driver = super::Driver {
-        core: crate::core::Core::new(Config::new(
+    let mut driver = Driver {
+        core: Core::new(Config::new(
             node(1),
             std::iter::once(node(1)).collect(),
             Patience::new(1, 2),
@@ -502,7 +516,7 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
             post: mpsc::channel().0,
         },
         machine: Record(Applied::default()),
-        disk: super::Disk { jobs: None },
+        disk: Disk { jobs: None },
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         started: Instant::now(),
@@ -510,7 +524,7 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
     let (earlier, earlier_ticket) = mpsc::channel();
     let (other, other_ticket) = mpsc::channel();
     let (own, own_ticket) = mpsc::channel();
-    let term = crate::position::Term::new;
+    let term = Term::new;
     let _first = driver.waiting.insert(Index::new(1), (term(1), earlier));
     let _second = driver.waiting.insert(Index::new(2), (term(1), other));
     driver.decide(Index::new(2), term(2));
@@ -531,4 +545,153 @@ fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
         Ok(Outcome::Committed(Index::new(3))),
         "its own"
     );
+}
+
+#[test]
+fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
+    let mut cluster = Cluster::new();
+    cluster.start(node(4));
+    // A busy machine may elect another leader meanwhile: ask the new one.
+    let deadline = patience_ends();
+    let (leader, handle) = loop {
+        let _before = cluster.commit(b"before");
+        let leader = cluster.leader();
+        let handle = cluster.handles.lock().unwrap()[&leader].clone();
+        let voters = (1..=4).map(node).filter(|id| *id != leader).collect();
+        match handle.change(voters, BTreeSet::new()).settle() {
+            Some(Outcome::Committed(_)) => break (leader, handle),
+            Some(
+                Outcome::Lost | Outcome::Refused(_) | Outcome::Declined(ChangeError::Unsettled),
+            ) => assert!(Instant::now() < deadline, "the joint entry commits"),
+            other => panic!("the joint entry commits, not {other:?}"),
+        }
+    };
+    // The leader may still lead while the new voters' entry commits.
+    let _after = cluster.commit(b"after");
+    let stepping = patience_ends();
+    while matches!(
+        handle.propose(b"left".to_vec()).settle(),
+        Some(Outcome::Committed(_))
+    ) {
+        assert!(Instant::now() < stepping, "the former leader stepped down");
+    }
+    let _later = cluster.commit(b"later");
+    assert_ne!(cluster.leader(), leader, "another voter leads");
+    assert!(
+        cluster.applies(node(4), b"before") && cluster.applies(node(4), b"later"),
+        "the newcomer has the whole log"
+    );
+}
+
+#[test]
+fn a_follower_refuses_a_change_and_any_replica_an_empty_one() {
+    let cluster = Cluster::new();
+    let _first = cluster.commit(b"first");
+    let handles = cluster.handles.lock().unwrap().clone();
+    // Of three replicas, two follow, whoever leads by the time they hear.
+    let refused = handles.values().any(|handle| {
+        matches!(
+            handle
+                .change((1..=3).map(node).collect(), BTreeSet::new())
+                .settle(),
+            Some(Outcome::Refused(_))
+        )
+    });
+    assert!(refused, "a follower leads no change");
+    for handle in handles.values() {
+        assert_eq!(
+            handle.change(BTreeSet::new(), BTreeSet::new()).settle(),
+            Some(Outcome::Declined(ChangeError::NoVoters)),
+            "a change leaves a voter, whoever is asked"
+        );
+    }
+}
+
+#[test]
+fn proposals_of_a_replica_left_out_end_unknown() {
+    // n1 is none of the voters: it never led, and no leader sends to it.
+    let config = Config::new(
+        node(1),
+        std::iter::once(node(2)).collect(),
+        Patience::new(1, 2),
+        5,
+        1,
+    );
+    let mut driver = Driver {
+        core: Core::new(config),
+        link: Wire {
+            me: node(1),
+            post: mpsc::channel().0,
+        },
+        machine: Record(Applied::default()),
+        disk: Disk { jobs: None },
+        applied: Index::ZERO,
+        waiting: BTreeMap::new(),
+        started: Instant::now(),
+    };
+    let (answer, ticket) = mpsc::channel();
+    let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
+    driver.orphan();
+    assert_eq!(
+        Ticket(ticket).settle(),
+        Some(Outcome::Unknown),
+        "its outcome is unknown"
+    );
+    assert!(driver.waiting.is_empty(), "and it waits no more");
+}
+
+#[test]
+fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
+    // The thread panicked on the network's thread, say: nothing stopped
+    // the replica yet, and the next one to find the core broken does.
+    let config = Config::new(
+        node(1),
+        std::iter::once(node(1)).collect(),
+        Patience::new(1, 2),
+        5,
+        1,
+    );
+    let shared = Arc::new(super::Shared {
+        driver: Mutex::new(Driver {
+            core: Core::new(config),
+            link: Wire {
+                me: node(1),
+                post: mpsc::channel().0,
+            },
+            machine: Record(Applied::default()),
+            disk: Disk { jobs: None },
+            applied: Index::ZERO,
+            waiting: BTreeMap::new(),
+            started: Instant::now(),
+        }),
+        proposals: Mutex::new(Vec::new()),
+        synced: Mutex::new(None),
+        stopped: AtomicBool::new(false),
+        failure: Mutex::new(None),
+    });
+    let broken = {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let _held = shared.driver.lock();
+            panic!("a thread breaks holding the core");
+        })
+    };
+    assert!(broken.join().is_err(), "the thread broke");
+    let (done, finished) = mpsc::channel();
+    let proposer = {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let (answer, _ticket) = mpsc::channel();
+            super::Inbox::propose(&*shared, b"a".to_vec(), answer);
+            let _told = done.send(super::Inbox::failure(&*shared));
+        })
+    };
+    assert!(
+        matches!(
+            finished.recv_timeout(PATIENCE),
+            Ok(Some(super::Stopped::Panicked))
+        ),
+        "the proposal returns, and the replica says why it stopped"
+    );
+    assert!(proposer.join().is_ok(), "the proposer did not break");
 }

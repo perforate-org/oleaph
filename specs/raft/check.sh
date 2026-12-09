@@ -17,45 +17,72 @@ if runs run; then
   # later term that holds an earlier term's entry.
   step "scenarios of n3"
   quint test "${backend[@]}" --main n3 "$spec"
+  # m4's show a change of members commit, and its leader, left out,
+  # step down.
+  step "scenarios of m4"
+  quint test "${backend[@]}" --main m4 "$spec"
 
   mutants=(
     "the leader counts its log in memory|s/if \(p == r\) durable\(s\) >= n/if (p == r) s.log.length() >= n/"
     "a follower acknowledges what its disk lacks|s/pure def acknowledged\(s: Replica\): int = min\(s\.verified, durable\(s\)\)/pure def acknowledged(s: Replica): int = s.verified/"
-    "commits an earlier term's entry by counting|s/      s\.log\[n - 1\]\.term == s\.term,\n//"
+    "commits an earlier term's entry by counting|s/    s\.log\[n - 1\]\.term == s\.term,\n//"
     "votes for an out-of-date log|s/      upToDate,\n    \}/      true,\n    }/"
     "votes twice in a term|s/      s\.voted == Nobody or s\.voted == m\.from,/      true,/"
     "a stale message cuts the log|s/    else if \(prev \+ n <= log\.length\(\)\)\n      log\n    else\n/    else\n/"
-    "a quorum of half|s/Replicas\.size\(\) \/ 2 \+ 1/Replicas.size() \/ 2/"
+    "a quorum of one|s/2 \* group\.intersect\(holders\)\.size\(\) > group\.size\(\)/group.intersect(holders).size() > 0/"
+    "a joint decision takes the new voters alone|s/majority\(m\.old, holders\) and //"
+    "changes before the last change commits|s/    lastChange\(s\.log\) <= s\.commit,\n//"
+    "changes before it commits in its term|s/    termAt\(s\.log, s\.commit\) == s\.term,\n  \}/  }/"
+    "skips the joint entry|s/val target = if \(new == m\.new\)/val target = if (true)/"
+    "only the last change's voters stand|s/    lastChange\(s\.log\) > s\.commit and voters/    false and voters/"
+    "a learner stands|s/      eligible\(r, s\),\n//"
+    "a leader left out keeps leading|s/      replicas' = replicas\.set\(r, \{ \.\.\.s, role: Follower, leader: Nobody \}\),/      replicas' = replicas,/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
-  check_mutants "$spec" n3
+  check_mutants "$spec" n3 m4
 
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
+  # m4's runs start at `ledInit`, with a leader that has committed an entry
+  # of its term, and take twice the steps: from `init`, random runs seldom
+  # get as far as a committed change of voters.
+  m4=(--main m4 --init ledInit --max-steps "$((steps * 2))")
   step "simulation of n3: safety"
   quint run "${backend[@]}" --main n3 --step progress --invariant safety \
     --max-samples "$samples" --max-steps "$steps" "$spec"
+  step "simulation of m4: safety"
+  quint run "${backend[@]}" "${m4[@]}" --step progress --invariant safety \
+    --max-samples "$samples" "$spec"
   # The witnesses: a simulation that never breaks them never reached the
   # states they name.
-  for witness in committedSomething committedInALaterTerm; do
-    step "simulation of n3 reaches the states $witness rules out"
-    if quint run "${backend[@]}" --main n3 --step progress --invariant "$witness" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
-      echo "no run broke $witness"
+  witness() {
+    local name="$1"
+    shift
+    step "simulation reaches the states $name rules out"
+    if quint run "${backend[@]}" "$@" --step progress --invariant "$name" \
+      --max-samples "$samples" "$spec" > /dev/null 2>&1; then
+      echo "no run broke $name"
       exit 1
     fi
-  done
+  }
+  witness committedSomething --main n3 --max-steps "$steps"
+  witness committedInALaterTerm --main n3 --max-steps "$steps"
+  witness changedVoters "${m4[@]}"
 fi
 
 if runs replay; then
   # Trace validation: runs of the model, replayed step by step against the
   # code (crates/replication/cft/src/core/trace.rs), which must do what the model did.
-  # The fixed run in traces/ breaks `committedInALaterTerm`: a leader
-  # commits an earlier term's entry with one of its own. A change to the
-  # model that it no longer follows needs a new one, made the same way.
+  # The fixed runs in traces/ break a witness: in n3-later-term.itf.json
+  # (`committedInALaterTerm`) a leader commits an earlier term's entry
+  # with one of its own, in m4-changed-voters.itf.json (`changedVoters`)
+  # a change of voters commits. A change to the model that they no longer
+  # follow needs new ones, made the same way: `quint run --mbt --out-itf`
+  # with the witness as the invariant, and m4's options above.
   record_step=progress record_traces "$spec" n3
-  cp traces/n3-later-term.itf.json "$replayed/"
-  step "trace validation: $traces runs of $trace_steps steps of n3, and the fixed one, replayed against crates/replication/cft"
+  record_step=progress record_init=ledInit record_traces "$spec" m4
+  cp traces/*.itf.json "$replayed/"
+  step "trace validation: $traces runs of $trace_steps steps of n3 and of m4, and the fixed ones, replayed against crates/replication/cft"
   OLEAPH_CFT_TRACES="$replayed" cargo test --locked -q -p oleaph-cft --lib core::trace
 fi
 

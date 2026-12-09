@@ -1,25 +1,31 @@
 //! Round trips of the binary form.
 
+use std::collections::BTreeSet;
+
 use proptest::prelude::*;
 
 use oleaph_codec::DecodeError;
+use oleaph_consensus::NodeId;
 
 use super::{ACK, APPEND, VOTE};
 use crate::log::{Entry, Payload};
+use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
 
+fn payload() -> impl Strategy<Value = Payload> {
+    let nodes = || prop::collection::btree_set(any::<u64>().prop_map(NodeId::new), 0..4);
+    prop_oneof![
+        Just(Payload::Blank),
+        prop::collection::vec(any::<u8>(), 0..40).prop_map(Payload::Command),
+        (nodes(), nodes(), nodes()).prop_map(|(old, new, learners)| {
+            Payload::Change(Members::new(old, BTreeSet::new()).towards(new, learners))
+        }),
+    ]
+}
+
 fn entry() -> impl Strategy<Value = Entry> {
-    (
-        any::<u64>(),
-        prop::option::of(prop::collection::vec(any::<u8>(), 0..40)),
-    )
-        .prop_map(|(term, command)| {
-            Entry::new(
-                Term::new(term),
-                command.map_or(Payload::Blank, Payload::Command),
-            )
-        })
+    (any::<u64>(), payload()).prop_map(|(term, payload)| Entry::new(Term::new(term), payload))
 }
 
 fn message() -> impl Strategy<Value = Message> {

@@ -1,0 +1,175 @@
+//! Who votes and who learns: the members a log's last change names.
+
+use std::collections::BTreeSet;
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::NodeId;
+
+use crate::position::Index;
+
+#[cfg(test)]
+mod tests;
+
+/// The voters and learners of a shard.
+///
+/// Under a joint entry, on the way from the voters `old` to `new`, a
+/// decision takes a majority of `old` and a majority of `new`; otherwise
+/// the two are the same. Learners take the log and vote for nobody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Members {
+    old: BTreeSet<NodeId>,
+    new: BTreeSet<NodeId>,
+    learners: BTreeSet<NodeId>,
+}
+
+impl Members {
+    /// The voters `voters` and the learners `learners`, with no change
+    /// under way. A learner that is also a voter counts as a voter.
+    #[must_use]
+    pub fn new(voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>) -> Self {
+        let learners = learners
+            .into_iter()
+            .filter(|learner| !voters.contains(learner))
+            .collect();
+        Self {
+            old: voters.clone(),
+            new: voters,
+            learners,
+        }
+    }
+
+    /// The voters before the change under way, or the voters.
+    #[must_use]
+    pub const fn old_voters(&self) -> &BTreeSet<NodeId> {
+        &self.old
+    }
+
+    /// The voters after the change under way, or the voters.
+    #[must_use]
+    pub const fn new_voters(&self) -> &BTreeSet<NodeId> {
+        &self.new
+    }
+
+    /// The learners.
+    #[must_use]
+    pub const fn learners(&self) -> &BTreeSet<NodeId> {
+        &self.learners
+    }
+
+    /// Whether a change of voters is under way: a joint entry.
+    #[must_use]
+    pub fn is_joint(&self) -> bool {
+        self.old != self.new
+    }
+
+    /// Whether `node` votes, in `old` or in `new`.
+    #[must_use]
+    pub fn votes(&self, node: NodeId) -> bool {
+        self.old.contains(&node) || self.new.contains(&node)
+    }
+
+    /// The members after a change to `voters` and `learners`: a joint
+    /// entry from the voters to `voters`, or, when the voters stay, the
+    /// new members alone. A learner among `voters` is a voter; one among
+    /// the voters that leave votes until the joint entry is left.
+    pub(crate) fn towards(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>) -> Self {
+        if voters == self.new {
+            Self::new(voters, learners)
+        } else {
+            Self {
+                old: self.new.clone(),
+                learners: learners
+                    .into_iter()
+                    .filter(|learner| !voters.contains(learner))
+                    .collect(),
+                new: voters,
+            }
+        }
+    }
+
+    /// The members once the change under way is over: `new` alone.
+    pub(crate) fn left(&self) -> Self {
+        Self::new(self.new.clone(), self.learners.clone())
+    }
+
+    /// Whether `node` votes once the change under way is over.
+    pub(crate) fn keeps(&self, node: NodeId) -> bool {
+        self.new.contains(&node)
+    }
+
+    /// Whether `node` votes or learns.
+    pub(crate) fn includes(&self, node: NodeId) -> bool {
+        self.votes(node) || self.learners.contains(&node)
+    }
+
+    /// Every voter and learner.
+    pub(crate) fn everyone(&self) -> BTreeSet<NodeId> {
+        self.old
+            .iter()
+            .chain(&self.new)
+            .chain(&self.learners)
+            .copied()
+            .collect()
+    }
+
+    /// Every voter.
+    pub(crate) fn voters(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.old
+            .iter()
+            .chain(self.new.difference(&self.old))
+            .copied()
+    }
+
+    /// Whether `holders` make a quorum: a majority of `old` and of `new`.
+    pub(crate) fn quorum(&self, holders: &BTreeSet<NodeId>) -> bool {
+        majority(&self.old, holders) && majority(&self.new, holders)
+    }
+
+    /// How far a quorum holds the log, when each member holds it as far
+    /// as `held` says.
+    pub(crate) fn agreed(&self, held: impl Fn(NodeId) -> Index) -> Index {
+        agreed(&self.old, &held).min(agreed(&self.new, &held))
+    }
+
+    /// Appends the members' binary form to `out`.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        for set in [&self.old, &self.new, &self.learners] {
+            let count = u32::try_from(set.len())
+                .map_err(|_| io::Error::other(format!("{} members are too many", set.len())))?;
+            out.extend_from_slice(&count.to_le_bytes());
+            for node in set {
+                out.extend_from_slice(&node.get().to_le_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads members off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            old: set(reader)?,
+            new: set(reader)?,
+            learners: set(reader)?,
+        })
+    }
+}
+
+/// Whether `holders` hold a majority of `group`; never for an empty one.
+fn majority(group: &BTreeSet<NodeId>, holders: &BTreeSet<NodeId>) -> bool {
+    let held = group.intersection(holders).count();
+    held.saturating_mul(2) > group.len()
+}
+
+/// How far a majority of `group` holds the log; nothing for an empty one.
+fn agreed(group: &BTreeSet<NodeId>, held: &impl Fn(NodeId) -> Index) -> Index {
+    let mut indices: Vec<Index> = group.iter().map(|&node| held(node)).collect();
+    indices.sort_unstable_by(|a, b| b.cmp(a));
+    let majority = group.len().checked_div(2).unwrap_or(0);
+    indices.get(majority).copied().unwrap_or(Index::ZERO)
+}
+
+fn set(reader: &mut Reader<'_>) -> Result<BTreeSet<NodeId>, DecodeError> {
+    let count: u32 = reader.read()?;
+    (0..count).map(|_| reader.read().map(NodeId::new)).collect()
+}

@@ -12,6 +12,10 @@
 //! at once, where the model commits in steps of its own, so a leader's
 //! commit index may run ahead of the model's.
 //!
+//! A run of `m4` starts where `ledInit` does, with a leader that has
+//! committed its blank entry; the replay brings the code there first by
+//! the same steps.
+//!
 //! The traces are `specs/raft/traces/*.itf.json`, or those in the
 //! directory `OLEAPH_CFT_TRACES` names. `specs/check.sh` makes new ones.
 
@@ -23,10 +27,11 @@ use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
 
 use super::{Config, Core, Event, Hard, Patience, Role, Time, Write};
 use crate::log::{Entry, Payload};
+use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
 use crate::position::{Index, Position, Term};
 
-/// The model's name for no replica, and for the blank entry's value.
+/// The model's name for no replica.
 const NOBODY: &str = "";
 
 fn id(name: &str) -> NodeId {
@@ -42,14 +47,45 @@ fn nat(term: ItfTerm<'_>) -> Result<u64> {
     term.nat()
 }
 
-fn entry(term: ItfTerm<'_>) -> Result<Entry> {
-    let value = term.field("value")?.text()?;
-    let payload = if value == NOBODY {
-        Payload::Blank
+fn nodes(term: ItfTerm<'_>) -> Result<BTreeSet<NodeId>> {
+    term.set()?.map(|node| node.text().map(id)).collect()
+}
+
+/// `Members`, as `Core::change` and `Core::settle` make them.
+fn members(term: ItfTerm<'_>) -> Result<Members> {
+    let old = nodes(term.field("old")?)?;
+    let new = nodes(term.field("new")?)?;
+    let learners = nodes(term.field("learners")?)?;
+    let start = Members::new(old, BTreeSet::new());
+    Ok(if start.new_voters() == &new {
+        Members::new(new, learners)
     } else {
-        Payload::Command(value.as_bytes().to_vec())
+        start.towards(new, learners)
+    })
+}
+
+fn entry(term: ItfTerm<'_>) -> Result<Entry> {
+    let (tag, body) = term.field("payload")?.variant()?;
+    let payload = match tag {
+        "Command" => Payload::Command(body.text()?.as_bytes().to_vec()),
+        "Change" => Payload::Change(members(body)?),
+        _ => Payload::Blank,
     };
     Ok(Entry::new(Term::new(term.field("term")?.nat()?), payload))
+}
+
+/// The model's `Initial` for the run in `path`, which the run does not
+/// hold: `m4`'s three voters of four, every replica for `n3`'s.
+fn initial(path: &Path, names: &[String]) -> BTreeSet<NodeId> {
+    let file = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or_default();
+    names
+        .iter()
+        .map(|n| id(n))
+        .filter(|node| !file.starts_with("m4") || node.get() <= 3)
+        .collect()
 }
 
 fn entries(term: ItfTerm<'_>) -> Result<Vec<Entry>> {
@@ -317,23 +353,23 @@ enum Fault {
     Parted(String),
 }
 
-fn replay(path: &Path) -> Result<(), Fault> {
-    let trace = Trace::read(path)?;
-    let mut steps = trace.steps();
-    let Some(first) = steps.next() else {
-        return Err(Fault::Parted(format!("{}: no states", path.display())));
-    };
-    let models = |step: ItfStep<'_>| -> Result<BTreeMap<String, Model>> {
-        step.var("replicas")?
-            .map()?
-            .map(|(name, replica)| Ok((name.text()?.to_owned(), Model::read(replica)?)))
-            .collect()
-    };
+/// Every replica of the model in `step`, by name.
+fn models(step: ItfStep<'_>) -> Result<BTreeMap<String, Model>> {
+    step.var("replicas")?
+        .map()?
+        .map(|(name, replica)| Ok((name.text()?.to_owned(), Model::read(replica)?)))
+        .collect()
+}
+
+/// A core for each replica of the run in `path`, brought to its first
+/// state `first`, and the time they read.
+fn start(path: &Path, first: ItfStep<'_>) -> Result<(BTreeMap<NodeId, Driven>, u64), Fault> {
     let names: Vec<String> = models(first)?.into_keys().collect();
-    let voters: BTreeSet<NodeId> = names.iter().map(|n| id(n)).collect();
-    let mut driven: BTreeMap<NodeId, Driven> = voters
+    let voters = initial(path, &names);
+    let mut driven: BTreeMap<NodeId, Driven> = names
         .iter()
-        .map(|&me| {
+        .map(|n| id(n))
+        .map(|me| {
             let config = Config::new(me, voters.clone(), Patience::new(150, 300), 50, me.get());
             let driven = Driven {
                 core: Core::new(config.clone()),
@@ -347,6 +383,28 @@ fn replay(path: &Path) -> Result<(), Fault> {
         })
         .collect();
     let mut now = 0_u64;
+    let start = models(first)?;
+    if start.values().any(|model| model.role == "Leader") {
+        now = lead_first(&mut driven);
+    }
+    for (name, model) in start {
+        if let Some(difference) = driven.get_mut(&id(&name)).unwrap().differs(&model) {
+            return Err(Fault::Parted(format!(
+                "{}: the start: {name}: {difference}",
+                path.display()
+            )));
+        }
+    }
+    Ok((driven, now))
+}
+
+fn replay(path: &Path) -> Result<(), Fault> {
+    let trace = Trace::read(path)?;
+    let mut steps = trace.steps();
+    let Some(first) = steps.next() else {
+        return Err(Fault::Parted(format!("{}: no states", path.display())));
+    };
+    let (mut driven, mut now) = start(path, first)?;
     for (at, step) in steps.enumerate() {
         let action = step.action()?;
         let replica = || -> Result<NodeId> { Ok(id(step.pick("r")?.text()?)) };
@@ -369,6 +427,23 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 })?;
                 replica.carry(out);
             }
+            "change" => {
+                let new = nodes(step.pick("new")?)?;
+                let learners = nodes(step.pick("learners")?)?;
+                let replica = driven.get_mut(&replica()?).unwrap();
+                let (_, out) = replica.core.change(new, learners).map_err(|error| {
+                    Fault::Parted(format!(
+                        "{}: step {at}: the code makes no change: {error}",
+                        path.display()
+                    ))
+                })?;
+                replica.carry(out);
+            }
+            "leave" | "retire" => {
+                let replica = driven.get_mut(&replica()?).unwrap();
+                let out = replica.core.settle();
+                replica.carry(out);
+            }
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
             "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {
@@ -383,8 +458,11 @@ fn replay(path: &Path) -> Result<(), Fault> {
             // compared below check what they rest on.
             "sendAppend" | "ack" => {}
             "advanceCommit" => {
-                let n = step.pick("n")?.nat()?;
-                let commit = driven[&replica()?].core.commit().get();
+                // `progress` commits as far as it may, without a choice
+                // to record: what the model commits is its new commit.
+                let who = replica()?;
+                let n = models(step)?[&name(who)].commit;
+                let commit = driven[&who].core.commit().get();
                 if commit < n {
                     return Err(Fault::Parted(format!(
                         "{}: step {at}: the model commits {n}, the code only {commit}",
@@ -409,6 +487,56 @@ fn replay(path: &Path) -> Result<(), Fault> {
         }
     }
     Ok(())
+}
+
+/// Brings the code to where `m4`'s `ledInit` starts, by the steps of
+/// `blankCommitted`: n1 leads term 1 with n2's vote and commits its blank
+/// entry with n2. Returns the time it read.
+fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
+    let (n1, n2) = (NodeId::new(1), NodeId::new(2));
+    let term = Term::new(1);
+    let now = 1_000_000;
+    let mut at = |to: NodeId, event: Event| driven.get_mut(&to).unwrap().handle(event);
+    at(n1, Event::Tick(Time::from_millis(now)));
+    at(
+        n2,
+        Event::Received {
+            from: n1,
+            message: Message::RequestVote {
+                term,
+                last: Position::ORIGIN,
+            },
+        },
+    );
+    at(
+        n1,
+        Event::Received {
+            from: n2,
+            message: Message::Vote {
+                term,
+                verdict: Verdict::Granted,
+            },
+        },
+    );
+    let blank = vec![Entry::new(term, Payload::Blank)];
+    at(
+        n2,
+        Event::Received {
+            from: n1,
+            message: Message::Append(Append::new(term, Position::ORIGIN, blank, Index::ZERO)),
+        },
+    );
+    for replica in [n1, n2] {
+        driven.get_mut(&replica).unwrap().sync();
+    }
+    driven.get_mut(&n1).unwrap().handle(Event::Received {
+        from: n2,
+        message: Message::Ack {
+            term,
+            answer: Answer::Holds(Index::new(1)),
+        },
+    });
+    now
 }
 
 #[test]

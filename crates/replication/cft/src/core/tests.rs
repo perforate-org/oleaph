@@ -7,7 +7,7 @@ use oleaph_consensus::NodeId;
 
 use super::{Config, Core, Event, Hard, Patience, Standing, Time, Write};
 use crate::log::{Entry, Payload};
-use crate::message::{Answer, Message};
+use crate::message::{Answer, Append, Message};
 use crate::position::{Index, Position, Term};
 
 const HEARTBEAT: u64 = 50;
@@ -121,8 +121,59 @@ impl Cluster {
         }
         if commit.is_some() {
             self.check_commit(id);
+            // A driver goes on with a change of members once a commit
+            // lets it.
+            let settled = self.replicas.get_mut(&id).unwrap().core.settle();
+            self.carry(id, settled);
         }
         self.check_leaders();
+    }
+
+    /// Has the leader, if any, start a change to random voters and
+    /// learners, which it may decline.
+    fn reconfigure(&mut self, draws: &mut Draws) {
+        let Some(leader) = self.leader() else {
+            return;
+        };
+        let ids: Vec<NodeId> = self.replicas.keys().copied().collect();
+        let mut voters = BTreeSet::new();
+        let mut learners = BTreeSet::new();
+        for id in ids {
+            match draws.below(3) {
+                0 => {
+                    let _new = voters.insert(id);
+                }
+                1 => {
+                    let _new = learners.insert(id);
+                }
+                _ => {}
+            }
+        }
+        let core = &mut self.replicas.get_mut(&leader).unwrap().core;
+        if let Ok((_, step)) = core.change(voters, learners) {
+            self.carry(leader, step);
+        }
+    }
+
+    /// Starts `id`, which no voter knows yet.
+    fn join(&mut self, id: NodeId, voters: u64, seed: u64) {
+        let _new = self
+            .replicas
+            .insert(id, Replica::new(config(id.get(), voters, seed)));
+    }
+
+    /// The voters a majority of whom hold what is committed: the new
+    /// voters of the last committed change, or those the replicas started
+    /// with.
+    fn committed_voters(&self) -> BTreeSet<NodeId> {
+        self.committed
+            .values()
+            .rev()
+            .find_map(|entry| match entry.payload() {
+                Payload::Change(members) => Some(members.new_voters().clone()),
+                Payload::Blank | Payload::Command(_) => None,
+            })
+            .unwrap_or_else(|| self.replicas[&node(1)].config.voters.clone())
     }
 
     fn handle(&mut self, id: NodeId, event: Event) {
@@ -185,6 +236,14 @@ impl Cluster {
                 let _new = self.leaders.insert((replica.core.term(), *id));
             }
         }
+        for (id, replica) in &self.replicas {
+            let core = &replica.core;
+            assert_eq!(
+                core.left_out(),
+                core.standing() != Standing::Leader && !core.members().includes(*id),
+                "{id} is left out only once no leader sends to it"
+            );
+        }
         let terms: BTreeSet<Term> = self.leaders.iter().map(|(term, _)| *term).collect();
         assert_eq!(
             terms.len(),
@@ -207,12 +266,14 @@ impl Cluster {
             assert_eq!(*decided, entry, "{id} commits another entry at {index}");
         }
         replica.applied = commit;
-        let quorum = self.replicas.len().div_euclid(2).saturating_add(1);
+        let voters = self.committed_voters();
+        let quorum = voters.len().div_euclid(2).saturating_add(1);
         for (at, entry) in &self.committed {
             let holders = self
                 .replicas
-                .values()
-                .filter(|other| {
+                .iter()
+                .filter(|(holder, _)| voters.contains(holder))
+                .filter(|(_, other)| {
                     other
                         .disk
                         .get(usize::try_from(at.get().saturating_sub(1)).unwrap())
@@ -259,6 +320,23 @@ impl Cluster {
         }
     }
 
+    /// Delivers every message in flight, but those of replicas that the
+    /// leader's members leave out: the operator stops them, for one that a
+    /// change left out, and that never heard of the change that did, would
+    /// stand again and again.
+    fn deliver_from_members(&mut self) {
+        let heard = self.leader().map(|leader| {
+            let mut members = self.replicas[&leader].core.members().everyone();
+            let _leads = members.insert(leader);
+            members
+        });
+        for (from, to, message) in std::mem::take(&mut self.flight) {
+            if heard.as_ref().is_none_or(|heard| heard.contains(&from)) {
+                self.handle(to, Event::Received { from, message });
+            }
+        }
+    }
+
     /// Runs without crashes or losses until a new proposal commits
     /// everywhere, or fails.
     fn settle(&mut self) {
@@ -271,16 +349,20 @@ impl Cluster {
                 self.handle(*id, Event::Tick(now));
                 self.sync(*id);
             }
-            for (from, to, message) in std::mem::take(&mut self.flight) {
-                self.handle(to, Event::Received { from, message });
-            }
+            self.deliver_from_members();
             if round.checked_rem(20) == Some(0) {
                 self.propose();
             }
-            let everywhere = self
-                .replicas
-                .values()
-                .all(|replica| replica.core.commit() > Index::new(u64::try_from(before).unwrap()));
+            // Everywhere among the leader's members: a replica a change
+            // left out may never hear of it.
+            let members = self
+                .leader()
+                .map(|leader| self.replicas[&leader].core.members().everyone())
+                .unwrap_or_default();
+            let everywhere = !members.is_empty()
+                && members.iter().all(|id| {
+                    self.replicas[id].core.commit() > Index::new(u64::try_from(before).unwrap())
+                });
             if everywhere && self.committed.len() > before {
                 return;
             }
@@ -302,6 +384,31 @@ fn run(voters: u64, seed: u64, crashes: Crashes) {
         cluster.step(&mut draws, crashes);
     }
     cluster.settle();
+}
+
+/// Random runs of three voters and two more replicas, with changes of
+/// members now and then.
+fn run_with_changes(seed: u64) {
+    let mut cluster = Cluster::new(3, seed);
+    for id in [4, 5] {
+        cluster.join(node(id), 3, seed.wrapping_add(id));
+    }
+    let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    for _ in 0..3000 {
+        if draws.chance(3) {
+            cluster.reconfigure(&mut draws);
+        } else {
+            cluster.step(&mut draws, Crashes::Some);
+        }
+    }
+    cluster.settle();
+}
+
+#[test]
+fn random_runs_with_changes_of_members_keep_the_properties_and_recover() {
+    for seed in 0..100 {
+        run_with_changes(seed);
+    }
 }
 
 #[test]
@@ -608,19 +715,26 @@ fn waits_are_spread() {
 }
 
 #[test]
-fn strangers_and_echoes_are_ignored() {
+fn echoes_are_ignored_and_strangers_heard() {
     let mut core = Core::new(config(1, 3, 7));
-    for from in [node(9), node(1)] {
-        let step = core.handle(Event::Received {
-            from,
-            message: Message::RequestVote {
-                term: Term::new(5),
-                last: Position::ORIGIN,
-            },
-        });
-        assert!(step.sends().is_empty(), "{from} is no other voter");
-        assert_eq!(core.term(), Term::ZERO, "its term counts for nothing");
-    }
+    let request = Message::RequestVote {
+        term: Term::new(5),
+        last: Position::ORIGIN,
+    };
+    let echo = core.handle(Event::Received {
+        from: node(1),
+        message: request.clone(),
+    });
+    assert!(echo.sends().is_empty(), "no answer to itself");
+    assert_eq!(core.term(), Term::ZERO, "its own term counts for nothing");
+    // A replica that joins hears from its leader before its log names
+    // it; the transport, not the core, keeps strangers out.
+    let step = core.handle(Event::Received {
+        from: node(9),
+        message: request,
+    });
+    assert_eq!(step.sends().len(), 1, "n9 is answered");
+    assert_eq!(core.term(), Term::new(5), "and its term heard");
 }
 
 #[test]
@@ -664,4 +778,85 @@ fn a_follower_acknowledges_growth_once_and_every_heartbeat() {
     cluster.handle(node(1), Event::Tick(deadline));
     deliver(&mut cluster);
     assert_eq!(acks(&cluster), 1, "a heartbeat gets an answer");
+}
+
+#[test]
+fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
+    let mut cluster = Cluster::new(3, 11);
+    cluster.join(node(4), 3, 99);
+    cluster.settle();
+    let leader = cluster.leader().unwrap();
+    let voters: BTreeSet<NodeId> = (1..=4).map(node).filter(|id| *id != leader).collect();
+    let (_, step) = cluster
+        .replicas
+        .get_mut(&leader)
+        .unwrap()
+        .core
+        .change(voters.clone(), BTreeSet::new())
+        .unwrap();
+    cluster.carry(leader, step);
+    // The joint entry commits, then the new voters' entry, then another
+    // leader's entry.
+    for _ in 0..3 {
+        cluster.settle();
+    }
+    let now = cluster.leader().unwrap();
+    assert_ne!(now, leader, "another voter leads");
+    assert_eq!(cluster.committed_voters(), voters, "the change committed");
+    let former = &cluster.replicas[&leader].core;
+    assert_eq!(
+        former.standing(),
+        Standing::Follower,
+        "the former leader stepped down"
+    );
+}
+
+#[test]
+fn a_change_reaches_a_newcomer_at_once() {
+    let mut cluster = Cluster::new(3, 11);
+    cluster.join(node(4), 3, 99);
+    cluster.settle();
+    let leader = cluster.leader().unwrap();
+    let core = &mut cluster.replicas.get_mut(&leader).unwrap().core;
+    let (_, step) = core
+        .change((1..=3).map(node).collect(), BTreeSet::from([node(4)]))
+        .unwrap();
+    assert!(
+        step.sends().iter().any(|outgoing| outgoing.to() == node(4)),
+        "the new learner hears of it with the voters"
+    );
+}
+
+#[test]
+fn a_cut_change_gives_way_to_the_one_before() {
+    let mut core = Core::new(config(2, 3, 7));
+    let start = core.members().clone();
+    let learners = start.towards((1..=3).map(node).collect(), BTreeSet::from([node(4)]));
+    let joint = learners.towards([1, 2, 4].map(node).into(), BTreeSet::new());
+    let one = Term::new(1);
+    let entries = vec![
+        Entry::new(one, Payload::Blank),
+        Entry::new(one, Payload::Change(learners.clone())),
+        Entry::new(one, Payload::Change(joint.clone())),
+    ];
+    let _step = core.handle(Event::Received {
+        from: node(1),
+        message: Message::Append(Append::new(one, Position::ORIGIN, entries, Index::ZERO)),
+    });
+    assert_eq!(core.members(), &joint, "the last change counts at once");
+    let two = Term::new(2);
+    let _cut = core.handle(Event::Received {
+        from: node(3),
+        message: Message::Append(Append::new(
+            two,
+            Position::new(Index::new(2), one),
+            vec![Entry::new(two, Payload::Blank)],
+            Index::ZERO,
+        )),
+    });
+    assert_eq!(
+        core.members(),
+        &learners,
+        "the change before it counts again"
+    );
 }

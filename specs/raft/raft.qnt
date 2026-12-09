@@ -28,13 +28,24 @@
 ///   which covers every choice of the code's next index. Refusals are
 ///   left out: they only tell a leader to send from further back, which it
 ///   may do anyway.
+/// - Membership changes by joint consensus. A change is an entry of the
+///   log, and a replica takes the members its log's last change names at
+///   once, committed or not. The leader goes from the members `old` to
+///   `new` through a joint entry, under which a decision takes a majority
+///   of both, and appends the entry of `new` alone once the joint one is
+///   committed (`leave`). It starts a change only when its last one is
+///   committed and it has committed an entry of its own term. A leader
+///   that the committed members leave out steps down (`retire`).
+///   Learners take the log and vote for nobody.
 module raft {
   // ------------------------------------------------------------------
   // Parameters
   // ------------------------------------------------------------------
 
-  /// The voters.
+  /// Every replica that may ever be a member.
   const Replicas: Set[str]
+  /// The voters before any change.
+  const Initial: Set[str]
   /// The values clients propose.
   const Values: Set[str]
   /// The last term a replica may start.
@@ -42,14 +53,8 @@ module raft {
   /// The longest log a leader grows.
   const MaxLog: int
 
-  /// How many voters make a quorum: a majority.
-  pure val Quorum: int = Replicas.size() / 2 + 1
   /// No replica, for a vote not cast or a leader not known.
   pure val Nobody: str = ""
-  /// The value of the entry a new leader appends first (`Payload::Blank`),
-  /// so that it commits an entry of its own term and every earlier one
-  /// with it.
-  pure val Blank: str = ""
 
   // ------------------------------------------------------------------
   // Types
@@ -57,7 +62,14 @@ module raft {
 
   type Role = Follower | Candidate | Leader
   type Verdict = Granted | Refused
-  type Entry = { term: int, value: str }
+  /// Who votes and who learns. Under a joint entry (`old != new`) a
+  /// decision takes a majority of `old` and a majority of `new`.
+  type Members = { old: Set[str], new: Set[str], learners: Set[str] }
+  /// What an entry carries: nothing (the entry a new leader appends
+  /// first, so that it commits an entry of its own term and every earlier
+  /// one with it), a client's value, or a change of members.
+  type Payload = Blank | Command(str) | Change(Members)
+  type Entry = { term: int, payload: Payload }
 
   type Replica = {
     // On disk.
@@ -106,6 +118,43 @@ module raft {
     a.foldl((0, true), (acc, e) =>
       if (acc._2 and acc._1 < b.length() and b[acc._1] == e) (acc._1 + 1, true) else (acc._1, false)
     )._1
+
+  /// The members before any change.
+  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }
+
+  /// Whether `holders` hold a majority of `group`.
+  pure def majority(group: Set[str], holders: Set[str]): bool =
+    2 * group.intersect(holders).size() > group.size()
+
+  /// Whether `holders` make a quorum of `m`.
+  pure def quorum(m: Members, holders: Set[str]): bool =
+    majority(m.old, holders) and majority(m.new, holders)
+
+  pure def voters(m: Members): Set[str] = m.old.union(m.new)
+
+  pure def joint(m: Members): bool = m.old != m.new
+
+  /// The index of `l`'s last change, counted from 1; 0 for none.
+  pure def lastChange(l: List[Entry]): int =
+    l.foldl((0, 0), (acc, e) => (
+      acc._1 + 1,
+      match e.payload { | Change(_) => acc._1 + 1 | _ => acc._2 },
+    ))._2
+
+  /// The members `l`'s last change names, or `Start`.
+  pure def membersOf(l: List[Entry]): Members =
+    l.foldl(Start, (m, e) => match e.payload { | Change(c) => c | _ => m })
+
+  /// Whether `r`, whose replica is `s`, may stand for election: it votes
+  /// under its log's last change, or that change may not be committed and
+  /// it voted under the one before. Without the second, a replica that
+  /// holds a change that leaves it out, and that no voter of the change
+  /// holds, could keep every leader out: it does not stand, and it
+  /// refuses its vote to every voter, whose logs are behind its own.
+  pure def eligible(r: str, s: Replica): bool = or {
+    voters(membersOf(s.log)).contains(r),
+    lastChange(s.log) > s.commit and voters(membersOf(s.log.slice(0, max(lastChange(s.log) - 1, 0)))).contains(r),
+  }
 
   /// How much of `s.log` its disk holds.
   pure def durable(s: Replica): int = common(s.log, s.disk)
@@ -187,6 +236,7 @@ module raft {
     val s = replicas.get(r)
     all {
       s.role != Leader,
+      eligible(r, s),
       s.term < MaxTerm,
       replicas' = replicas.set(r, {
         ...s,
@@ -231,7 +281,7 @@ module raft {
   action receiveVote(r: str, m: { term: int, from: str, to: str, verdict: Verdict }): bool = {
     val s = heard(replicas.get(r), m.term)
     val counted = if (s.role == Candidate and m.term == s.term and m.verdict == Granted) s.granted.union(Set(m.from)) else s.granted
-    val wins = s.role == Candidate and counted.size() >= Quorum
+    val wins = s.role == Candidate and quorum(membersOf(s.log), counted)
     all {
       m.to == r,
       replicas' = replicas.set(r, if (wins)
@@ -241,7 +291,7 @@ module raft {
           role: Leader,
           leader: r,
           matched: Replicas.mapBy(_ => 0),
-          log: s.log.append({ term: s.term, value: Blank }),
+          log: s.log.append({ term: s.term, payload: Blank }),
         }
       else
         { ...s, granted: counted }),
@@ -259,7 +309,7 @@ module raft {
     all {
       s.role == Leader,
       s.log.length() < MaxLog,
-      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, value: v }) }),
+      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, payload: Command(v) }) }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -274,6 +324,7 @@ module raft {
     all {
       s.role == Leader,
       r != peer,
+      voters(membersOf(s.log)).union(membersOf(s.log).learners).contains(peer),
       prev <= s.log.length(),
       messages' = messages.union(Set(Append({
         term: s.term,
@@ -362,23 +413,90 @@ module raft {
     }
   }
 
-  /// The leader `r` commits its log up to `n`: an entry of its own term
-  /// that a quorum's disks hold, its own disk counted as far as it goes.
+  /// Whether the leader `s`, which is `r`, may commit its log up to `n`:
+  /// an entry of its own term that a quorum's disks hold, its own disk
+  /// counted as far as it goes.
+  pure def commits(r: str, s: Replica, n: int): bool = and {
+    s.role == Leader,
+    n > s.commit,
+    n <= s.log.length(),
+    s.log[n - 1].term == s.term,
+    quorum(membersOf(s.log), Replicas.filter(p => if (p == r) durable(s) >= n else s.matched.get(p) >= n)),
+  }
+
+  /// The leader `r` commits its log up to `n`.
   action advanceCommit(r: str, n: int): bool = {
     val s = replicas.get(r)
-    val holders = Replicas.filter(p => if (p == r) durable(s) >= n else s.matched.get(p) >= n)
     val after = decide(s.log, n, s.term)
     all {
-      s.role == Leader,
-      n > s.commit,
-      n <= s.log.length(),
-      s.log[n - 1].term == s.term,
-      holders.size() >= Quorum,
+      commits(r, s, n),
       replicas' = replicas.set(r, { ...s, commit: n }),
       messages' = messages,
       elected' = elected,
       decided' = after._2,
       broken' = after._3,
+    }
+  }
+
+  /// Whether the leader `s` may change its members: its last change is
+  /// committed, and so is an entry of its own term.
+  pure def settled(s: Replica): bool = and {
+    s.role == Leader,
+    lastChange(s.log) <= s.commit,
+    termAt(s.log, s.commit) == s.term,
+  }
+
+  /// The leader `r` starts a change to the voters `new` and the learners
+  /// `learners`: a joint entry, or, when the voters stay, the entry of the
+  /// new members alone.
+  action change(r: str, new: Set[str], learners: Set[str]): bool = {
+    val s = replicas.get(r)
+    val m = membersOf(s.log)
+    val target = if (new == m.new) { old: new, new: new, learners: learners } else { old: m.new, new: new, learners: learners }
+    all {
+      settled(s),
+      not(joint(m)),
+      s.log.length() < MaxLog,
+      new != Set(),
+      new.intersect(learners) == Set(),
+      target != m,
+      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, payload: Change(target) }) }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// The leader `r`, whose joint entry is committed, appends the entry of
+  /// its new members alone.
+  action leave(r: str): bool = {
+    val s = replicas.get(r)
+    val m = membersOf(s.log)
+    all {
+      settled(s),
+      joint(m),
+      replicas' = replicas.set(r, { ...s, log: s.log.append({ term: s.term, payload: Change({ old: m.new, new: m.new, learners: m.learners }) }) }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+    }
+  }
+
+  /// The leader `r`, whom its committed members leave out, steps down.
+  action retire(r: str): bool = {
+    val s = replicas.get(r)
+    val m = membersOf(s.log)
+    all {
+      settled(s),
+      not(joint(m)),
+      not(m.new.contains(r)),
+      replicas' = replicas.set(r, { ...s, role: Follower, leader: Nobody }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
     }
   }
 
@@ -435,9 +553,14 @@ module raft {
     nondet v = Values.oneOf()
     nondet prev = 0.to(MaxLog).oneOf()
     nondet n = 1.to(MaxLog).oneOf()
+    nondet new = Replicas.powerset().oneOf()
+    nondet learners = Replicas.powerset().oneOf()
     any {
       timeout(r),
       propose(r, v),
+      change(r, new, learners),
+      leave(r),
+      retire(r),
       sendAppend(r, peer, prev),
       sync(r),
       ack(r),
@@ -448,9 +571,11 @@ module raft {
   }
 
   /// `step`, weighted for random runs: a replica stands for election only
-  /// while it knows no leader of its term, a crash or an election is a
-  /// rare step, and a leader sends from an index its log has. Random runs
-  /// of `step` mostly spend the terms on elections that nobody wins or on
+  /// while it knows no leader of its term, a crash, an election or a
+  /// proposal is a rare step (proposals fill the log, which leaves no room
+  /// for a change of members), a leader sends from an index its log has,
+  /// and it commits as far as it may, as the code does. Random runs of
+  /// `step` mostly spend the terms on elections that nobody wins or on
   /// leaders that crash before they send anything; these reach commits,
   /// and commits in later terms, often. Every run of `progress` is a run
   /// of `step`.
@@ -459,12 +584,18 @@ module raft {
     nondet peer = Replicas.exclude(Set(r)).oneOf()
     nondet v = Values.oneOf()
     nondet prev = 0.to(replicas.get(r).log.length()).oneOf()
-    nondet n = 1.to(MaxLog).oneOf()
+    // As far as it may commit, as the code does.
+    val n = 1.to(MaxLog + 2).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
     nondet rare = 0.to(5).oneOf()
+    nondet new = Replicas.powerset().oneOf()
+    nondet learners = Replicas.powerset().oneOf()
     any {
       all { rare == 0, replicas.get(r).leader == Nobody, timeout(r) },
       all { rare == 0, crash(r) },
-      propose(r, v),
+      all { rare == 0, propose(r, v) },
+      change(r, new, learners),
+      leave(r),
+      retire(r),
       sendAppend(r, peer, prev),
       sync(r),
       ack(r),
@@ -513,13 +644,18 @@ module raft {
       )
     })
 
-  /// A quorum's disks hold every committed entry: no crash loses one.
+  /// The members the committed log names.
+  val committedMembers: Members =
+    membersOf(range(1, decided.keys().size() + 1).foldl([], (l, i) => l.append(decided.get(i)._1)))
+
+  /// A majority of the committed log's new voters hold every committed
+  /// entry on disk: no crash loses one.
   val durability: bool =
     decided.keys().forall(i =>
-      Replicas.filter(r => {
+      majority(committedMembers.new, Replicas.filter(r => {
         val d = replicas.get(r).disk
         i <= d.length() and d[i - 1] == decided.get(i)._1
-      }).size() >= Quorum
+      }))
     )
 
   val safety: bool = and {
@@ -535,12 +671,14 @@ module raft {
 
   val committedSomething: bool = decided.keys().size() == 0
   val committedInALaterTerm: bool = not(decided.keys().exists(i => decided.get(i)._2 >= 2))
+  val changedVoters: bool = committedMembers.new == Initial or joint(committedMembers)
 }
 
 /// Three voters.
 module n3 {
   import raft(
     Replicas = Set("n1", "n2", "n3"),
+    Initial = Set("n1", "n2", "n3"),
     Values = Set("a", "b"),
     MaxTerm = 3,
     MaxLog = 3,
@@ -553,8 +691,8 @@ module n3 {
       .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
-  pure val B1: Entry = { term: 1, value: Blank }
-  pure val A1: Entry = { term: 1, value: "a" }
+  pure val B1: Entry = { term: 1, payload: Blank }
+  pure val A1: Entry = { term: 1, payload: Command("a") }
 
   /// The elected n1 appends `a` after its blank entry and sends both to
   /// n2.
@@ -617,7 +755,7 @@ module n3 {
     n2TakesA
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, value: "b" }], commit: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0 }))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0 }))
       .expect(replicas.get("n2").log.length() == 3)
 
@@ -648,7 +786,7 @@ module n3 {
       .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(sendAppend("n2", "n3", 0))
-      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1, { term: 2, value: Blank }], commit: 0 }))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1, { term: 2, payload: Blank }], commit: 0 }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 3 }))
@@ -662,4 +800,171 @@ module n3 {
       .then(crash("n2"))
       .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
+}
+
+/// Four replicas, three of them voters at first: membership changes.
+module m4 {
+  import raft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Initial = Set("n1", "n2", "n3"),
+    Values = Set("a"),
+    MaxTerm = 3,
+    MaxLog = 5,
+  ).*
+
+  pure val Old: Set[str] = Set("n1", "n2", "n3")
+  pure val New: Set[str] = Set("n2", "n3", "n4")
+  pure val B1: Entry = { term: 1, payload: Blank }
+  /// The joint entry from `Old` to `New`.
+  pure val J1: Entry = { term: 1, payload: Change({ old: Old, new: New, learners: Set() }) }
+  /// The entry of `New` alone.
+  pure val N1: Entry = { term: 1, payload: Change({ old: New, new: New, learners: Set() }) }
+
+  /// A replica as `init` makes it.
+  pure val Fresh: Replica = {
+    term: 0,
+    voted: Nobody,
+    disk: [],
+    log: [],
+    role: Follower,
+    leader: Nobody,
+    granted: Set(),
+    verified: 0,
+    matched: Replicas.mapBy(_ => 0),
+    commit: 0,
+  }
+
+  pure val Led: str -> Replica = Map(
+    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), commit: 1 },
+    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], leader: "n1", verified: 1 },
+    "n3" -> Fresh,
+    "n4" -> Fresh,
+  )
+
+  /// Where `blankCommitted` ends, with the messages it sent lost: n1 leads
+  /// term 1 and has committed its blank entry with n2. Random runs from
+  /// `init` seldom get this far and further still to a committed change
+  /// of members; random runs from here do, and every one of them is the
+  /// end of a run from `init`.
+  action ledInit: bool = all {
+    replicas' = Led,
+    messages' = Set(),
+    elected' = Set((1, "n1")),
+    decided' = Map(1 -> (B1, 1)),
+    broken' = false,
+  }
+
+  /// `ledInit` is where `blankCommitted` ends, but for the messages.
+  run ledInitIsReachableTest =
+    blankCommitted.expect(and {
+      replicas == Led,
+      elected == Set((1, "n1")),
+      decided == Map(1 -> (B1, 1)),
+    })
+
+  /// n1 leads term 1 with n2's vote.
+  run n1Leads =
+    init
+      .then(timeout("n1"))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+
+  /// n1 commits its blank entry with n2.
+  run blankCommitted =
+    n1Leads
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1], commit: 0 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 1 }))
+      .then(sync("n1"))
+      .then(advanceCommit("n1", 1))
+
+  /// n1 starts the change from `Old` to `New`.
+  run joined = blankCommitted.then(change("n1", New, Set()))
+
+  /// n4 and n2 hold the joint entry on disk, n1 only in memory: a
+  /// majority of `New`, not of `Old`.
+  run jointHeldByNew =
+    joined
+      .then(sendAppend("n1", "n4", 0))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [B1, J1], commit: 1 }))
+      .then(sync("n4"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 2 }))
+      .then(sendAppend("n1", "n2", 1))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 1, entries: [J1], commit: 1 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
+
+  /// A replica that is no voter does not stand.
+  run aLearnerDoesNotStandTest =
+    init.then(timeout("n4")).fail()
+
+  /// A new leader changes nothing before it commits an entry of its term.
+  run aChangeWaitsForACommitInTheLeadersTermTest =
+    n1Leads.then(change("n1", New, Set())).fail()
+
+  /// A change of voters goes through a joint entry.
+  run aChangeGoesThroughAJointEntryTest =
+    joined.expect(replicas.get("n1").log == [B1, J1])
+
+  /// A change of learners alone needs no joint entry, but the next change
+  /// waits for it to commit.
+  run aChangeWaitsForTheLastOneTest =
+    blankCommitted
+      .then(change("n1", Old, Set("n4")))
+      .expect(replicas.get("n1").log[1] == { term: 1, payload: Change({ old: Old, new: Old, learners: Set("n4") }) })
+      .then(change("n1", New, Set()))
+      .fail()
+
+  /// A majority of `New` alone does not commit the joint entry.
+  run aJointEntryNeedsAMajorityOfBothTest =
+    jointHeldByNew.then(advanceCommit("n1", 2)).fail()
+
+  /// The leader leaves the joint members only once their entry commits.
+  run aLeaderLeavesOnceTheJointEntryCommitsTest =
+    joined.then(leave("n1")).fail()
+
+  /// n1 appends the entry of `New`, which leaves it out, and crashes with
+  /// it on disk and its commit forgotten: it may still stand, for it voted
+  /// under the joint entry before.
+  run aReplicaLeftOutByAChangeNotKnownCommittedStandsTest =
+    jointHeldByNew
+      .then(sync("n1"))
+      .then(advanceCommit("n1", 2))
+      .then(leave("n1"))
+      .then(sync("n1"))
+      .then(crash("n1"))
+      .then(timeout("n1"))
+      .expect(replicas.get("n1").role == Candidate)
+
+  /// The whole change: the joint entry commits once n1's disk holds it
+  /// too, n1 appends the entry of `New`, which n2 and n4 commit without
+  /// it, and n1, left out, steps down.
+  run aChangeCommitsAndTheLeaderLeftOutStepsDownTest =
+    jointHeldByNew
+      .then(sync("n1"))
+      .then(advanceCommit("n1", 2))
+      .then(leave("n1"))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [N1], commit: 2 }))
+      .then(sendAppend("n1", "n4", 2))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 2, prevTerm: 1, entries: [N1], commit: 2 }))
+      .then(sync("n2"))
+      .then(sync("n4"))
+      .then(ack("n2"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3 }))
+      .then(advanceCommit("n1", 3))
+      .then(retire("n1"))
+      .expect(and {
+        replicas.get("n1").role == Follower,
+        committedMembers == { old: New, new: New, learners: Set() },
+        safety,
+      })
+      .then(timeout("n1"))
+      .fail()
 }

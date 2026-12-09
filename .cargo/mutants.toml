@@ -103,6 +103,9 @@ exclude_re = [
     # pages by the seed; marking it as well only settles it twice, with the
     # same versions.
     "replace < with <= in Unsettled::mark",
+    # A CFT replica whose log keeps its last change of members finds that
+    # change again if it looks back for one: the same members.
+    "replace > with >= in Core::recount",
     # A round of placing that stops after a replica's first step leaves the
     # rest to the next round, a few seconds later: the console's spans hold
     # fewer keys than one step moves, so either round ends where it goes.
