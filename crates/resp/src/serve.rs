@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::connection::{After, Connection, Cursors};
-use crate::frame::{self, Parsed};
+use crate::frame::{self, Malformed, Parsed, Request};
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -73,6 +73,7 @@ async fn answer<K: Keyspace>(
 }
 
 /// Runs each whole request at the start of `arrived` on `connection`,
+/// those that touch keys together as [`Connection::run_all`] runs them,
 /// appending their replies to `replies`: how many bytes they took, and
 /// whether the connection goes on.
 async fn run<K: Keyspace>(
@@ -80,32 +81,49 @@ async fn run<K: Keyspace>(
     arrived: &[u8],
     replies: &mut Vec<u8>,
 ) -> (usize, After) {
+    let (taken, requests, malformed) = requests(arrived);
+    let ends: Vec<usize> = requests.iter().map(|(_, end)| *end).collect();
+    let commands = requests
+        .into_iter()
+        .map(|(request, _)| crate::read(request))
+        .collect();
+    let ran = connection.run_all(commands).await;
+    let count = ran.len();
+    for (reply, after) in ran {
+        reply.encode(connection.protocol(), replies);
+        if after == After::Close {
+            // What came after the request that closed it is left.
+            let end = count.checked_sub(1).and_then(|last| ends.get(last));
+            return (end.copied().unwrap_or(taken), after);
+        }
+    }
+    malformed.map_or((taken, After::Open), |malformed| {
+        Reply::from(Refusal::from(malformed)).encode(connection.protocol(), replies);
+        (taken, After::Close)
+    })
+}
+
+/// The whole requests at the start of `arrived`, up to a malformed one if
+/// any: how many bytes they took, the requests each with where it ends,
+/// and what was malformed.
+fn requests(arrived: &[u8]) -> (usize, Vec<(Request, usize)>, Option<Malformed>) {
     let mut taken = 0_usize;
+    let mut requests = Vec::new();
     // Each request takes at least a byte, so the loop ends by its count.
     for _ in 0..=arrived.len() {
         let rest = arrived.get(taken..).unwrap_or_default();
-        let (request, length) = match frame::parse(rest) {
-            Ok(Parsed::Request(request, length)) => (request, length),
-            Ok(Parsed::Partial) => return (taken, After::Open),
-            Err(malformed) => {
-                Reply::from(Refusal::from(malformed)).encode(connection.protocol(), replies);
-                return (taken, After::Close);
+        match frame::parse(rest) {
+            Ok(Parsed::Request(request, length)) => {
+                taken = taken.saturating_add(length);
+                if !request.args().is_empty() {
+                    requests.push((request, taken));
+                }
             }
-        };
-        taken = taken.saturating_add(length);
-        if request.args().is_empty() {
-            continue;
-        }
-        let (reply, after) = match crate::read(request) {
-            Ok(command) => connection.run(command).await,
-            Err(refusal) => (Reply::from(refusal), After::Open),
-        };
-        reply.encode(connection.protocol(), replies);
-        if after == After::Close {
-            return (taken, after);
+            Ok(Parsed::Partial) => return (taken, requests, None),
+            Err(malformed) => return (taken, requests, Some(malformed)),
         }
     }
-    (taken, After::Open)
+    (taken, requests, None)
 }
 
 #[cfg(test)]

@@ -92,10 +92,14 @@ const SUCCEEDED: u8 = 17;
 const DIVIDED: u8 = 18;
 const PARCELED: u8 = 19;
 const DIGESTED: u8 = 20;
+const VALUES: u8 = 21;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
 const MAX_SPANS: usize = 16;
+
+/// The most keys a [`Call::Latest`] reads.
+pub const MOST_LATEST: usize = 1 << 10;
 
 /// The most digests a [`Reply::Digests`] lists: a shard that holds more
 /// parcels of a span lists the first.
@@ -149,11 +153,13 @@ pub enum Call {
         /// The key.
         key: Vec<u8>,
     },
-    /// The value of a key as of the newest version the replica applied:
-    /// [`Call::Get`] at the version [`Call::Begin`] gives, in one round.
-    /// A [`Reply::Value`]. Members of a committee may each have applied
-    /// another version, so a client reads such a shard with the other two.
-    Latest(Vec<u8>),
+    /// The values of keys as of the newest version the replica applied,
+    /// all at that one version: [`Call::Get`] at the version
+    /// [`Call::Begin`] gives, in one round. A [`Reply::Values`], in the
+    /// keys' order; at most [`MOST_LATEST`] keys. Members of a committee
+    /// may each have applied another version, so a client reads such a
+    /// shard with the other two.
+    Latest(Vec<Vec<u8>>),
     /// The entries in a span at a version, in key order.
     Scan {
         /// The version to read.
@@ -277,6 +283,8 @@ pub enum Reply {
     },
     /// The answer to [`Call::Get`].
     Value(Option<Vec<u8>>),
+    /// The answer to [`Call::Latest`].
+    Values(Vec<Option<Vec<u8>>>),
     /// The answer to [`Call::Scan`].
     Entries(Vec<KeyValue>),
     /// What [`Call::Propose`] did, an abort among them.
@@ -367,9 +375,10 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 put_bytes(out, key)?;
             }
-            Self::Latest(key) => {
+            Self::Latest(keys) => {
                 out.push(LATEST);
-                put_bytes(out, key)?;
+                put_count(out, keys.len())?;
+                keys.iter().try_for_each(|key| put_bytes(out, key))?;
             }
             Self::Scan { at, span } => {
                 out.push(SCAN);
@@ -445,7 +454,17 @@ impl Call {
                 at: Version::new(reader.read()?),
                 key: reader.bytes()?.to_vec(),
             }),
-            LATEST => Ok(Self::Latest(reader.bytes()?.to_vec())),
+            LATEST => {
+                let count = reader.read::<u32>()?;
+                if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
+                    return Err(DecodeError::Invalid);
+                }
+                let mut keys = Vec::new();
+                for _ in 0..count {
+                    keys.push(reader.bytes()?.to_vec());
+                }
+                Ok(Self::Latest(keys))
+            }
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -515,6 +534,7 @@ impl Reply {
             Self::Map { .. }
             | Self::Begun { .. }
             | Self::Value(_)
+            | Self::Values(_)
             | Self::Entries(_)
             | Self::Parcel(_)
             | Self::Digests(_)
@@ -556,13 +576,14 @@ impl Reply {
             }
             Self::Value(value) => {
                 out.push(VALUE);
-                match value {
-                    None => out.push(NONE),
-                    Some(value) => {
-                        out.push(SOME);
-                        put_bytes(&mut out, value)?;
-                    }
-                }
+                put_value(&mut out, value.as_deref())?;
+            }
+            Self::Values(values) => {
+                out.push(VALUES);
+                put_count(&mut out, values.len())?;
+                values
+                    .iter()
+                    .try_for_each(|value| put_value(&mut out, value.as_deref()))?;
             }
             Self::Entries(entries) => {
                 out.push(ENTRIES);
@@ -653,11 +674,14 @@ impl Reply {
                 shard: Shard::decode(&mut reader)?,
                 at: Version::new(reader.read()?),
             },
-            VALUE => Self::Value(match reader.read::<u8>()? {
-                NONE => None,
-                SOME => Some(reader.bytes()?.to_vec()),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            VALUE => Self::Value(read_value(&mut reader)?),
+            VALUES => {
+                let mut values = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    values.push(read_value(&mut reader)?);
+                }
+                Self::Values(values)
+            }
             ENTRIES => {
                 let mut entries = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
@@ -781,6 +805,27 @@ pub(crate) fn put_count(out: &mut Vec<u8>, len: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes a value that may be absent.
+fn put_value(out: &mut Vec<u8>, value: Option<&[u8]>) -> io::Result<()> {
+    match value {
+        None => out.push(NONE),
+        Some(value) => {
+            out.push(SOME);
+            put_bytes(out, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads a value that may be absent.
+fn read_value(reader: &mut Reader<'_>) -> Result<Option<Vec<u8>>, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(None),
+        SOME => Ok(Some(reader.bytes()?.to_vec())),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
 fn put_node(out: &mut Vec<u8>, tag: u8, node: Option<NodeId>) {
     out.push(tag);
     match node {
@@ -837,17 +882,21 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
         }
-        Call::Latest(key) => {
+        Call::Latest(keys) => {
             let read = replica
                 .read(|kv| {
                     // The leader's clock: nothing applied since the newest
                     // version, so the read may judge deadlines by it.
                     let latest = kv.latest_by(Deadline::of(SystemTime::now()));
-                    let value = latest.get(&key)?.as_deref().map(<[u8]>::to_vec);
-                    Ok(Ok::<_, Unreadable>(value))
+                    let values = keys
+                        .iter()
+                        .map(|key| Ok(latest.get(key)?.as_deref().map(<[u8]>::to_vec)))
+                        .collect::<Result<_, _>>()?;
+                    Ok(Ok::<_, Unreadable>(values))
                 })
                 .await;
-            held(replica, |span| span.contains(&key), read, Reply::Value)
+            let holds = |span: &Span| keys.iter().all(|key| span.contains(key));
+            held(replica, holds, read, Reply::Values)
         }
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
@@ -1274,7 +1323,7 @@ mod tests {
                 at: Version::new(at),
                 key
             }),
-            bytes().prop_map(Call::Latest),
+            proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
             any::<u64>().prop_map(|at| Call::Scan {
                 at: Version::new(at),
                 span: left().span().clone()
@@ -1402,6 +1451,24 @@ mod tests {
         bytes.extend([7; 32]);
         assert_eq!(
             Reply::decode(&bytes),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one too many"
+        );
+    }
+
+    #[test]
+    fn a_call_reads_at_most_so_many_latest_keys() {
+        let call = |count: usize| {
+            Request::Shard(ShardId::new(1), Call::Latest(vec![b"k".to_vec(); count]))
+        };
+        let most = call(super::MOST_LATEST);
+        assert_eq!(
+            Request::decode(&most.encode().unwrap()),
+            Ok(most),
+            "as many as may be"
+        );
+        assert_eq!(
+            Request::decode(&call(super::MOST_LATEST + 1).encode().unwrap()),
             Err(oleaph_codec::DecodeError::Invalid),
             "one too many"
         );

@@ -849,7 +849,8 @@ mod tests {
                     shard: shard_of(namespace)?,
                     at: Version::new(1),
                 },
-                Call::Get { .. } | Call::Latest(_) => Reply::Value(None),
+                Call::Get { .. } => Reply::Value(None),
+                Call::Latest(keys) => Reply::Values(vec![None; keys.len()]),
                 Call::Propose(Command::Prepare(_)) => {
                     Reply::Applied(Outcome::Prepared(Version::new(2)))
                 }

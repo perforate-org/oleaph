@@ -43,7 +43,7 @@ pub use client::{Client, Time};
 pub use collect::{Collected, Collector};
 pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
-pub use remote::{Call, Reach, Reply, Request, Status, answer};
+pub use remote::{Call, MOST_LATEST, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};
 pub use shards::{Error, Shards};
 #[cfg(feature = "bft")]

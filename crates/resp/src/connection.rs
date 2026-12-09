@@ -4,10 +4,14 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use oleaph_storage::{Answer as Said, Deadline, Lifetime, Op, Script, WriteBatch};
+mod plan;
+
+use oleaph_client::Error;
+use oleaph_storage::{Abort, Answer as Said, Deadline, Lifetime, Op, Script, WriteBatch};
 use parking_lot::Mutex;
 
-use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
+use self::plan::{Alone, Plan};
+use crate::command::{Catalog, Command, Control, Told};
 use crate::keyspace::Keyspace;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -19,6 +23,10 @@ const MOST_CURSORS: usize = 1 << 16;
 /// The most pages `KEYS` reads, about a gigabyte of keys and values:
 /// past them it refuses, and the client should page with `SCAN`.
 const MOST_PAGES: usize = 1 << 10;
+
+/// The most keys and operations a row of commands run together takes:
+/// past them, the rest of the row runs as another.
+const MOST_ROW: usize = 256;
 
 /// The version of Redis this server answers as, for clients that choose
 /// what to send by it.
@@ -105,36 +113,173 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 
     /// Runs `command`: its reply, and whether the connection goes on.
     pub async fn run(&mut self, command: Command) -> (Reply, After) {
-        let reply = match command {
-            Command::Control(Control::Quit) => return (Reply::OK, After::Close),
-            Command::Control(control) => Ok(self.control(control)),
-            Command::Get(key) => self.get(&key).await,
-            Command::Set {
-                key,
-                value,
-                when,
-                answer,
-                lives,
-            } => self.set(key, value, (when, lives), answer).await,
-            Command::SetNx(key, value) => self.set_nx(&key, value).await,
-            Command::GetDel(key) => self.get_del(&key).await,
-            Command::Del(keys) => self.del(&keys).await,
-            Command::Exists(keys) => self.exists(&keys).await,
-            Command::MGet(keys) => self.mget(&keys).await,
-            Command::MSet(pairs) => self.mset(pairs).await,
-            Command::IncrBy(key, by) => self.incr_by(&key, by).await,
-            Command::Append(key, value) => self.append(&key, &value).await,
-            Command::Strlen(key) => self.strlen(&key).await,
-            Command::Type(key) => self.kind(&key).await,
-            Command::Scan {
+        let mut replies = self.run_all(vec![Ok(command)]).await;
+        replies
+            .pop()
+            .unwrap_or_else(|| (Reply::from(unexpected(None)), After::Open))
+    }
+
+    /// Runs `commands`, which came in a row, in their order: the reply to
+    /// each, and whether the connection goes on after it. None runs after
+    /// one that closes the connection. A request that could not be read
+    /// as a command is refused in its place.
+    ///
+    /// Commands in a row that touch keys run together, as one: when they
+    /// only read, they read their keys at one version of each shard;
+    /// otherwise their operations run in one script, in order, where their
+    /// keys lie on one shard. When they cannot, as when their keys lie on
+    /// several shards or an operation fails, each runs on its own.
+    pub async fn run_all(
+        &mut self,
+        commands: Vec<Result<Command, Refusal>>,
+    ) -> Vec<(Reply, After)> {
+        let mut replies = Vec::with_capacity(commands.len());
+        let mut row: Vec<Plan> = Vec::new();
+        for command in commands {
+            let planned = command.map(Plan::of);
+            let after = match planned {
+                Ok(Ok(plan)) => {
+                    self.queue(&mut row, plan, &mut replies).await;
+                    After::Open
+                }
+                Err(refusal) => {
+                    self.run_row(&mut row, &mut replies).await;
+                    replies.push((Reply::from(refusal), After::Open));
+                    After::Open
+                }
+                Ok(Err(alone)) => {
+                    self.run_row(&mut row, &mut replies).await;
+                    let (reply, after) = self.alone(alone).await;
+                    replies.push((reply, after));
+                    after
+                }
+            };
+            if after == After::Close {
+                return replies;
+            }
+        }
+        self.run_row(&mut row, &mut replies).await;
+        replies
+    }
+
+    /// Adds `plan` to `row`, running the row first if it would grow past
+    /// [`MOST_ROW`].
+    async fn queue(&self, row: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
+        let width: usize = row.iter().map(Plan::width).sum();
+        if width.saturating_add(plan.width()) > MOST_ROW {
+            self.run_row(row, replies).await;
+        }
+        row.push(plan);
+    }
+
+    /// Runs the commands of `row` together, emptying it, and adds their
+    /// replies to `replies`.
+    async fn run_row(&self, row: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
+        let plans = std::mem::take(row);
+        let answered = match plans.as_slice() {
+            [] => Vec::new(),
+            [plan] => vec![self.run_one(plan).await],
+            [..] => self.run_together(&plans).await,
+        };
+        replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
+    }
+
+    /// Runs `plans`, two or more, as one: each on its own when they
+    /// cannot.
+    async fn run_together(&self, plans: &[Plan]) -> Vec<Reply> {
+        let ran = if let Some(keys) = plan::reads(plans) {
+            self.keyspace
+                .get_all(&keys)
+                .await
+                .map(|values| plan::replies_read(plans, values))
+        } else {
+            let script = plans
+                .iter()
+                .flat_map(Plan::ops)
+                .fold(Script::new(), Script::then);
+            self.keyspace
+                .run(script)
+                .await
+                .map(|answers| plan::replies_ran(plans, &answers))
+        };
+        match ran {
+            Ok(replies) => replies
+                .into_iter()
+                .map(|reply| reply.unwrap_or_else(Reply::from))
+                .collect(),
+            // Nothing was written: each runs on its own.
+            Err(Error::Scattered | Error::Refused(Abort::Failed(_))) => {
+                let mut replies = Vec::with_capacity(plans.len());
+                for plan in plans {
+                    replies.push(self.run_one(plan).await);
+                }
+                replies
+            }
+            Err(error) => plans
+                .iter()
+                .map(|_| Reply::from(Refusal::from(error.clone())))
+                .collect(),
+        }
+    }
+
+    /// Runs `plan` on its own.
+    async fn run_one(&self, plan: &Plan) -> Reply {
+        let replied = if let Some(keys) = plan::reads(std::slice::from_ref(plan)) {
+            match self.keyspace.get_all(&keys).await {
+                Ok(values) => plan.reply_read(values),
+                Err(error) => Err(error.into()),
+            }
+        } else {
+            let ops = plan.ops();
+            let script = ops.iter().cloned().fold(Script::new(), Script::then);
+            match self.keyspace.run(script).await {
+                Ok(answers) => plan.reply_ran(&answers),
+                Err(Error::Scattered) => self.scattered(plan, &ops).await,
+                Err(error) => Err(error.into()),
+            }
+        };
+        replied.unwrap_or_else(Reply::from)
+    }
+
+    /// Runs `plan`, whose operations `ops` touch keys on several shards:
+    /// writes as one transaction across them, removals each on its own.
+    async fn scattered(&self, plan: &Plan, ops: &[Op]) -> Result<Reply, Refusal> {
+        let mut batch = WriteBatch::new();
+        let mut answers = Vec::with_capacity(ops.len());
+        for op in ops {
+            match op {
+                Op::Put { key, value, .. } => batch = batch.put(key.clone(), value.clone()),
+                Op::Take { key } => answers.extend(
+                    self.keyspace
+                        .run(Script::new().take(key.as_slice()))
+                        .await?,
+                ),
+                other @ (Op::Get { .. }
+                | Op::Add { .. }
+                | Op::Append { .. }
+                | Op::Expire { .. }
+                | Op::Lifetime { .. }
+                | Op::Reap { .. }
+                | _) => return Err(Refusal::Store(Error::Failed(format!("{other:?} alone")))),
+            }
+        }
+        if !batch.is_empty() {
+            self.keyspace.write(batch).await?;
+        }
+        plan.reply_ran(&answers)
+    }
+
+    /// Runs a command that touches no key, or reads a page at a time.
+    async fn alone(&mut self, alone: Alone) -> (Reply, After) {
+        let reply = match alone {
+            Alone::Control(Control::Quit) => return (Reply::OK, After::Close),
+            Alone::Control(control) => Ok(self.control(control)),
+            Alone::Scan {
                 cursor,
                 pattern,
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
-            Command::Keys(pattern) => self.keys(&pattern).await,
-            Command::Expire { key, ends, when } => self.expire(key, ends, when).await,
-            Command::Lifetime(key, told) => self.lifetime(key, told).await,
-            Command::GetEx(key, ends) => self.get_ex(key, ends).await,
+            Alone::Keys(pattern) => self.keys(&pattern).await,
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -190,178 +335,6 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             (Reply::text("role"), Reply::text("master")),
             (Reply::text("modules"), Reply::Array(Vec::new())),
         ])
-    }
-
-    async fn get(&self, key: &[u8]) -> Result<Reply, Refusal> {
-        Ok(Reply::value(self.keyspace.get(key).await?))
-    }
-
-    async fn set(
-        &self,
-        key: Vec<u8>,
-        value: Vec<u8>,
-        (when, lives): (When, Lives),
-        answer: Answer,
-    ) -> Result<Reply, Refusal> {
-        let lasting = Lives::Ending(Ends::Never);
-        if (when, answer, lives) == (When::Always, Answer::Done, lasting) {
-            self.keyspace
-                .write(WriteBatch::new().put(key, value))
-                .await?;
-            return Ok(Reply::OK);
-        }
-        let put = Op::Put {
-            key,
-            value,
-            when,
-            lives,
-        };
-        let old = self.old(Script::new().then(put)).await?;
-        let reply = match answer {
-            Answer::Old => Reply::value(old),
-            Answer::Done if when.admits(old.as_deref()) => Reply::OK,
-            Answer::Done => Reply::Nil,
-        };
-        Ok(reply)
-    }
-
-    async fn set_nx(&self, key: &[u8], value: Vec<u8>) -> Result<Reply, Refusal> {
-        let old = self
-            .old(Script::new().put(key, value, When::Absent))
-            .await?;
-        Ok(Reply::Integer(old.map_or(1, |_| 0)))
-    }
-
-    async fn get_del(&self, key: &[u8]) -> Result<Reply, Refusal> {
-        Ok(Reply::value(self.old(Script::new().take(key)).await?))
-    }
-
-    /// Removes `keys`: all at once when one shard holds them, otherwise
-    /// each on its own.
-    async fn del(&self, keys: &[Vec<u8>]) -> Result<Reply, Refusal> {
-        let take = |script: Script, key: &Vec<u8>| script.take(key.as_slice());
-        let answers = match self
-            .keyspace
-            .run(keys.iter().fold(Script::new(), take))
-            .await
-        {
-            Err(oleaph_client::Error::Scattered) => {
-                let mut answers = Vec::with_capacity(keys.len());
-                for key in keys {
-                    answers.extend(
-                        self.keyspace
-                            .run(Script::new().take(key.as_slice()))
-                            .await?,
-                    );
-                }
-                answers
-            }
-            ran => ran?,
-        };
-        let removed = answers
-            .iter()
-            .filter(|answer| !matches!(answer, Said::Value(None)))
-            .count();
-        Ok(Reply::count(removed))
-    }
-
-    async fn exists(&self, keys: &[Vec<u8>]) -> Result<Reply, Refusal> {
-        let values = self.keyspace.get_all(keys).await?;
-        Ok(Reply::count(values.iter().flatten().count()))
-    }
-
-    async fn mget(&self, keys: &[Vec<u8>]) -> Result<Reply, Refusal> {
-        let values = self.keyspace.get_all(keys).await?;
-        Ok(Reply::Array(values.into_iter().map(Reply::value).collect()))
-    }
-
-    async fn mset(&self, pairs: Vec<(Vec<u8>, Vec<u8>)>) -> Result<Reply, Refusal> {
-        let batch = pairs
-            .into_iter()
-            .fold(WriteBatch::new(), |batch, (key, value)| {
-                batch.put(key, value)
-            });
-        self.keyspace.write(batch).await?;
-        Ok(Reply::OK)
-    }
-
-    async fn incr_by(&self, key: &[u8], by: i64) -> Result<Reply, Refusal> {
-        Ok(Reply::Integer(
-            self.integer(Script::new().add(key, by)).await?,
-        ))
-    }
-
-    async fn append(&self, key: &[u8], value: &[u8]) -> Result<Reply, Refusal> {
-        Ok(Reply::Integer(
-            self.integer(Script::new().append(key, value)).await?,
-        ))
-    }
-
-    async fn expire(&self, key: Vec<u8>, ends: Ends, when: Renew) -> Result<Reply, Refusal> {
-        let expire = Op::Expire { key, ends, when };
-        Ok(Reply::Integer(
-            self.integer(Script::new().then(expire)).await?,
-        ))
-    }
-
-    async fn lifetime(&self, key: Vec<u8>, told: Told) -> Result<Reply, Refusal> {
-        match self
-            .keyspace
-            .run(Script::new().then(Op::Lifetime { key }))
-            .await?
-            .pop()
-        {
-            Some(Said::Lifetime { lifetime, now }) => {
-                Ok(Reply::Integer(telling(lifetime, now, told)))
-            }
-            other => Err(unexpected(other.as_ref())),
-        }
-    }
-
-    /// The value of `key`, giving it the lifetime that `ends` if one is
-    /// given.
-    async fn get_ex(&self, key: Vec<u8>, ends: Option<Ends>) -> Result<Reply, Refusal> {
-        let Some(ends) = ends else {
-            return self.get(&key).await;
-        };
-        let script = Script::new().get(key.as_slice()).then(Op::Expire {
-            key,
-            ends,
-            when: Renew::Always,
-        });
-        match self.keyspace.run(script).await?.first() {
-            Some(Said::Value(value)) => Ok(Reply::value(value.clone())),
-            other => Err(unexpected(other)),
-        }
-    }
-
-    /// The value the one operation of `script` answered.
-    async fn old(&self, script: Script) -> Result<Option<Vec<u8>>, Refusal> {
-        match self.keyspace.run(script).await?.pop() {
-            Some(Said::Value(old)) => Ok(old),
-            other => Err(unexpected(other.as_ref())),
-        }
-    }
-
-    /// The number the one operation of `script` answered.
-    async fn integer(&self, script: Script) -> Result<i64, Refusal> {
-        match self.keyspace.run(script).await?.pop() {
-            Some(Said::Integer(number)) => Ok(number),
-            other => Err(unexpected(other.as_ref())),
-        }
-    }
-
-    async fn strlen(&self, key: &[u8]) -> Result<Reply, Refusal> {
-        let value = self.keyspace.get(key).await?;
-        Ok(Reply::count(value.map_or(0, |value| value.len())))
-    }
-
-    async fn kind(&self, key: &[u8]) -> Result<Reply, Refusal> {
-        let kind = match self.keyspace.get(key).await? {
-            Some(_) => "string",
-            None => "none",
-        };
-        Ok(Reply::Status(Cow::Borrowed(kind)))
     }
 
     async fn scan(
@@ -430,9 +403,7 @@ fn telling(lifetime: Option<Lifetime>, now: Deadline, told: Told) -> i64 {
 
 /// That a script answered `answer`, which its operation does not.
 fn unexpected(answer: Option<&Said>) -> Refusal {
-    Refusal::Store(oleaph_client::Error::Failed(format!(
-        "unexpected answer {answer:?}"
-    )))
+    Refusal::Store(Error::Failed(format!("unexpected answer {answer:?}")))
 }
 
 #[cfg(test)]

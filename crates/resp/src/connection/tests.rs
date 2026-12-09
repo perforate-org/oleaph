@@ -347,6 +347,160 @@ fn the_connection_and_server_commands_answer() {
     assert!(info[0].contains("redis_version:"), "{}", info[0]);
 }
 
+/// Runs `lines` on one connection as one row, as a client sends them
+/// without waiting for replies: each reply as RESP.
+fn row(memory: &Memory, lines: &[&str]) -> Vec<String> {
+    let cursors = Cursors::default();
+    let mut connection = Connection::new(memory, &cursors, 7);
+    let commands = lines
+        .iter()
+        .map(|line| crate::read(Request::new(words(line.as_bytes()).unwrap())))
+        .collect();
+    let replies = connection.run_all(commands).now_or_never().unwrap();
+    replies
+        .into_iter()
+        .map(|(reply, _)| {
+            let mut out = Vec::new();
+            reply.encode(connection.protocol(), &mut out);
+            String::from_utf8(out).unwrap()
+        })
+        .collect()
+}
+
+/// Runs `lines` as one row on `memory`, and checks each reply: how many
+/// rounds it took.
+fn check_row(memory: &Memory, lines: &[(&str, &str)]) -> usize {
+    let before = memory.rounds();
+    let asked: Vec<&str> = lines.iter().map(|(line, _)| *line).collect();
+    let answered = row(memory, &asked);
+    assert_eq!(answered.len(), lines.len(), "a reply each: {answered:?}");
+    for ((line, expected), answer) in lines.iter().zip(answered) {
+        assert_eq!(answer, *expected, "{line}");
+    }
+    memory.rounds().saturating_sub(before)
+}
+
+#[test]
+fn a_row_runs_as_one_script_in_order() {
+    let memory = Memory::default();
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SET k 1", "+OK\r\n"),
+            ("INCR k", ":2\r\n"),
+            ("GET k", "$1\r\n2\r\n"),
+            ("APPEND k 0", ":2\r\n"),
+            ("MGET k z", "*2\r\n$2\r\n20\r\n$-1\r\n"),
+            ("EXISTS k z k", ":2\r\n"),
+            ("STRLEN k", ":2\r\n"),
+            ("TYPE z", "+none\r\n"),
+            ("SETNX z 1", ":1\r\n"),
+            ("SET z 2 XX GET", "$1\r\n1\r\n"),
+            ("SET y 2 XX", "$-1\r\n"),
+            ("GETDEL z", "$1\r\n2\r\n"),
+            ("MSET a 1 b 2", "+OK\r\n"),
+            ("DEL a b c", ":2\r\n"),
+            ("EXPIRE k 10", ":1\r\n"),
+            ("TTL k", ":10\r\n"),
+            ("GETEX k PERSIST", "$2\r\n20\r\n"),
+            ("PTTL k", ":-1\r\n"),
+        ],
+    );
+    assert_eq!(rounds, 1, "one script");
+}
+
+#[test]
+fn a_row_that_only_reads_reads_once() {
+    let memory = Memory::default();
+    let _set = check_row(&memory, &[("SET k v", "+OK\r\n")]);
+    let rounds = check_row(
+        &memory,
+        &[
+            ("GET k", "$1\r\nv\r\n"),
+            ("MGET z k", "*2\r\n$-1\r\n$1\r\nv\r\n"),
+            ("EXISTS k", ":1\r\n"),
+            ("STRLEN k", ":1\r\n"),
+            ("TYPE k", "+string\r\n"),
+            ("GETEX k", "$1\r\nv\r\n"),
+        ],
+    );
+    assert_eq!(rounds, 1, "one read");
+}
+
+#[test]
+fn a_row_with_a_failing_command_runs_each_on_its_own() {
+    let memory = Memory::default();
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SET s text", "+OK\r\n"),
+            ("INCR s", "-ERR value is not an integer or out of range\r\n"),
+            ("INCR n", ":1\r\n"),
+        ],
+    );
+    assert_eq!(rounds, 4, "the row, then each");
+    assert_eq!(
+        memory.keys().get(b"n".as_slice()),
+        Some(&b"1".to_vec()),
+        "applied"
+    );
+}
+
+#[test]
+fn a_row_across_shards_runs_each_on_its_own() {
+    let memory = Memory::split(b"m");
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SET a 1", "+OK\r\n"),
+            ("SET z 2", "+OK\r\n"),
+            ("MSET b 1 y 2", "+OK\r\n"),
+            ("DEL a z x", ":2\r\n"),
+        ],
+    );
+    // The row; then each: one, one, a script and a write, a script and a removal of each key.
+    assert_eq!(rounds, 1 + 1 + 1 + 2 + 4, "rounds");
+    assert_eq!(memory.keys().len(), 2, "b and y: {:?}", memory.keys());
+}
+
+#[test]
+fn a_row_stops_at_what_cannot_run_together() {
+    let memory = Memory::default();
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SET k 1", "+OK\r\n"),
+            ("INCR k", ":2\r\n"),
+            ("PING", "+PONG\r\n"),
+            (
+                "GET",
+                "-ERR wrong number of arguments for 'get' command\r\n",
+            ),
+            ("INCR k", ":3\r\n"),
+            ("GET k", "$1\r\n3\r\n"),
+            ("QUIT", "+OK\r\n"),
+        ],
+    );
+    assert_eq!(rounds, 2, "before PING, and after the refusal");
+    let after_quit = row(&memory, &["QUIT", "GET k"]);
+    assert_eq!(after_quit, ["+OK\r\n"], "nothing after QUIT");
+}
+
+#[test]
+fn a_long_row_runs_in_parts() {
+    for (count, rounds) in [(super::MOST_ROW, 1), (super::MOST_ROW + 1, 2)] {
+        let memory = Memory::default();
+        let lines: Vec<String> = (0..count).map(|at| format!("SET k{at} v")).collect();
+        let asked: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let replies = row(&memory, &asked);
+        assert!(
+            replies.iter().all(|reply| reply == "+OK\r\n"),
+            "{replies:?}"
+        );
+        assert_eq!(memory.rounds(), rounds, "{count} commands");
+    }
+}
+
 #[test]
 fn quit_closes_once_answered() {
     let memory = Memory::default();
