@@ -17,6 +17,8 @@ path = "src/main.rs"
 
 [dependencies]
 getrandom = "0.4.3"
+# The binary's allocator: see `src/main.rs`.
+mimalloc = { version = "0.1", default-features = false }
 oleaph-bft.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
