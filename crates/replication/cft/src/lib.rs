@@ -1,0 +1,26 @@
+//! Crash fault tolerant consensus for OleaphDB's shards.
+//!
+//! A shard whose replicas one operator runs needs to survive crashes, not
+//! lies, and should answer as fast as the hardware lets it. This is Raft,
+//! with the leader's disk out of the way: the leader sends an entry to
+//! its followers as soon as it appends it and writes it to its own disk
+//! beside them, so the two syncs run side by side instead of one after the
+//! other. Every replica counts only what its disk holds, so an entry is
+//! committed once a quorum's disks hold it, whichever disks those are.
+//!
+//! A replica is a [`Core`]: a deterministic state machine that takes an
+//! [`Event`] and returns a [`Step`] for its driver to carry out. It reads
+//! no clock and does no I/O, so a simulation drives exactly the code a
+//! node runs. `specs/raft/raft.qnt` models it.
+
+mod core;
+mod log;
+mod message;
+mod position;
+
+pub use crate::core::{
+    Config, Core, Event, Hard, NotLeader, Outgoing, Patience, Standing, Step, Time, Write, WriteId,
+};
+pub use crate::log::{Entry, Payload};
+pub use crate::message::{Answer, Append, Message, Verdict};
+pub use crate::position::{Index, Position, Term};

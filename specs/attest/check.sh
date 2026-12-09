@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of attest.qnt, the attestations of crates/bft's state. Run
+# The checks of attest.qnt, the attestations of crates/replication/bft's state. Run
 # through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"

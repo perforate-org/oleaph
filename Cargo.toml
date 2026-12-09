@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/bft",
     "crates/checks/*",
     "crates/client",
     "crates/codec",
@@ -12,7 +11,7 @@ members = [
     "crates/metrics",
     "crates/net",
     "crates/node",
-    "crates/raft",
+    "crates/replication/*",
     "crates/resp",
     "crates/shard",
     "crates/storage",
@@ -37,9 +36,10 @@ oleaph-metrics = { path = "crates/metrics" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
 oleaph-consensus = { path = "crates/consensus" }
-oleaph-bft = { path = "crates/bft" }
+oleaph-bft = { path = "crates/replication/bft" }
+oleaph-cft = { path = "crates/replication/cft" }
 oleaph-client = { path = "crates/client" }
-oleaph-raft = { path = "crates/raft" }
+oleaph-raft = { path = "crates/replication/raft" }
 oleaph-meta = { path = "crates/meta" }
 oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }

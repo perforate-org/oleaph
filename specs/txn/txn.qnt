@@ -6,14 +6,14 @@
 /// `crates/client/src/across.rs` (`Across::commit`) and resolved by
 /// `crates/client/src/resolve.rs`, together with transactions on one
 /// shard that only read (`KvState::confirm`, used by `Txn::commit` in
-/// `crates/raft/src/replica.rs` and `crates/bft/src/replica.rs`), those on
+/// `crates/replication/raft/src/replica.rs` and `crates/replication/bft/src/replica.rs`), those on
 /// one shard that write as one command in its log (`Command::Txn`, sent
 /// by `Direct::change` in `crates/client/src/direct.rs`), scripts that
 /// read and write as their shard applies them (`Command::Script`, run by
 /// `Script::run` in `crates/storage/src/command/script.rs` and sent by
 /// `Direct::run`), the
 /// grounds a BFT shard needs before it decides a part
-/// (`crates/bft/src/replica/grounds.rs`), and values with deadlines
+/// (`crates/replication/bft/src/replica/grounds.rs`), and values with deadlines
 /// (`crates/storage/src/lifetime.rs`, `crates/storage/src/state/clock.rs`).
 ///
 /// The model is at the level of the protocol:

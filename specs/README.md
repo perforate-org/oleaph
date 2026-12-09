@@ -7,15 +7,16 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 
 | 仕様 | 対象 |
 | --- | --- |
-| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/bft` の `grounds`) |
-| `bft/bft.qnt` | `crates/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
-| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/bft/src/replica/listing.rs`) |
-| `attest/attest.qnt` | `crates/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
-| `import/import.qnt` | BFT シャードへの取り込み(`crates/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
+| `txn/txn.qnt` | シャード横断トランザクションの二相コミット(`crates/storage` の `Prepare`・`Decide`・`KvState::confirm`、`crates/client` の調整役と `Lock::resolve`)と、BFT シャードが決定に求める根拠(`crates/replication/bft` の `grounds`) |
+| `bft/bft.qnt` | `crates/replication/bft` の合意(`HotStuff-2` / Jolteon 型の二連鎖コミット、ビューごとのリーダー、タイムアウト証明によるビュー切り替え、クラッシュからの復旧、委員会の変更によるエポックの終わり) |
+| `registry/registry.qnt` | 全体 s0 の登録簿(P5c、計画 doc の設計案): 型つきの変更を状態機械が検査して版を進めることと、他シャードが s0 の証明で版を追うこと。実装は `oleaph_meta::global`(`crates/meta/src/global.rs`、`bft` 機能)と、版を追う側の `oleaph_bft` の `Listed`・`Setting::Follow`(`crates/replication/bft/src/replica/listing.rs`) |
+| `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
+| `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
-トレースの再生(`crates/bft`、`crates/storage`、`crates/meta`)が使う。
+トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。
 
 ## `txn/txn.qnt`
 
@@ -399,7 +400,7 @@ Apalache が扱える形にするための工夫:
 
 ### トレースの再生(trace validation)
 
-`crates/bft/src/core/trace.rs` は、モデルの実行(ITF トレース。読むのは `specs/itf` の `oleaph-itf`)を 1 ステップずつ実装の
+`crates/replication/bft/src/core/trace.rs` は、モデルの実行(ITF トレース。読むのは `specs/itf` の `oleaph-itf`)を 1 ステップずつ実装の
 `Core` に再生する。再生側がネットワークと故障レプリカを演じ、モデルの票・タイムアウト・
 提案をメンバーの鍵で署名して渡し、コマンドを切らさない。各ステップの後で、正しい
 レプリカごとにビュー・最後に投票したビュー・ロック・最後に提案したビュー・入ったときの
@@ -500,7 +501,7 @@ Apalache が扱える形にするための工夫:
 - 準備済みのシャード横断トランザクション(`txn/txn.qnt`)はキーをロックする。ロックに
   触れる書き込みは中止し、準備済みの間シャードは分割しない。分割は区間の後ろを新しい
   シャードに渡す(どこへ・どう渡すかは `registry/registry.qnt`)。
-- 取り込みを開けるのは、シャードの条件の feed(`crates/bft` の `Feeds`)が範囲全体を
+- 取り込みを開けるのは、シャードの条件の feed(`crates/replication/bft` の `Feeds`)が範囲全体を
   許した送り手だけ。feed は送り手ごとに区間 1 つで、改正か登録簿の一覧が前のものと
   置き換え、取り消し(`unfeed`、`Grant::Withdrawn`)が外す(元の名前空間は省く)。feed は
   開くときだけ確かめ、後で外しても開いている取り込みはそのまま封じるか落とすかできる。
@@ -707,6 +708,48 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 残す・分割で引き継がない、取り消しが委員会を要らない・Feed を残す、1 運営者 2 席、エポックの飛ばし、s0 が着いていない版を追う)は、どれも
 `n4f1` のシナリオが捕まえる。
 
+## `raft/raft.qnt`
+
+### raft: モデル
+
+- レプリカごとにメモリのログ `log` とディスク `disk` を持つ。ディスクが持つ分(`durable`)は
+  二つの共通の先頭部分で、`sync` がメモリをディスクに写す。クラッシュはメモリを捨てて
+  ディスクから戻る(任期と投票は失わない)。
+- リーダーは追記をすぐ送り、自分の同期を待たない(並列追記)。フォロワーは検証した分と
+  ディスクが持つ分の小さい方だけを確認する。コミットは過半数のディスクが持つ番号で、
+  自分の任期の項目だけを数えて決める(それ以前の任期の項目は一緒にコミットされる)。
+- ネットワークはこれまでに送られた全メッセージの集合で、遅延・順不同・消失・重複を含む。
+  古い追記はログを切らない。
+- 当選したリーダーは空の項目(`Blank`)を足す。実装の `Payload::Blank` に当たる。
+- 性質 `safety` は選挙の安全性・ログ一致・状態機械の安全性・リーダーの完全性と、コミット
+  された項目は過半数のディスクにある(`durability`)こと。
+
+### raft: 実行とトレースの再生
+
+ランダムな `step` の実行はほとんどコミットまで届かないので、シミュレーションと記録は
+`progress`(タイムアウトとクラッシュを稀にし、リーダーのいないレプリカだけがタイムアウトする、`step` の実行の一部)で走らせる。
+`committedSomething`・`committedInALaterTerm` は破られるべき目撃条件で、シミュレーションが
+それを破らなければ失敗にする。
+
+`crates/replication/cft/src/core/trace.rs` がモデルの実行を 1 ステップずつ `Core` に渡す。再生器が
+ネットワークとディスクを演じ、`timeout` を時計の `Tick`、`sync` を書き込みの
+`Event::Synced`、配送を `Event::Received` に写し、各ステップの後で任期・投票・ログ・
+ディスク・役割・確認済みの位置・コミットを比べる。元リーダーはクラッシュするまでモデルより
+先にコミットを知ってよい(モデルは `advanceCommit` を別の行動にしている)。固定トレース
+`traces/n3-later-term.itf.json` は後の任期のリーダーが前の任期の項目を自分の項目と一緒に
+コミットする実行で、次で作り直す。
+
+```sh
+quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
+  --mbt --max-samples 20000 --max-steps 60 --out-itf traces/n3-later-term.itf.json raft.qnt
+```
+
+### raft: 感度分析
+
+`check.sh` の変異体(リーダーがメモリを数える、ディスクにない分を確認する、前の任期の項目を
+数えてコミットする、古いログに投票する、同じ任期に二度投票する、古いメッセージがログを切る、
+半数を定足数にする、クラッシュが投票を忘れる)は、どれも `n3` のシナリオが捕まえる。
+
 ## 実行
 
 ```sh
@@ -726,7 +769,7 @@ specs/check.sh
 インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
 並べて走らせ、仕様の一覧は `specs/list.sh` が `*/check.sh` から作る。新しい仕様はディレクトリと
 `check.sh` を足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
-(`quint run`)、トレースの再生(`bft`・`txn`・`registry`。Rust のツールチェーンも要る)、Apalache による有界モデル検査
+(`quint run`)、トレースの再生(`bft`・`txn`・`registry`・`raft`。Rust のツールチェーンも要る)、Apalache による有界モデル検査
 (`quint verify`)を走らせる。回数は環境変数で変えられる(`common.sh` 冒頭を参照)。固定トレースを作り直すには
 `specs/bft` で次を走らせる(`n4f0` も同様)。
 

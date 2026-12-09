@@ -128,6 +128,9 @@ simulate() {
 # steps, with the action and choices of every step, into
 # $replayed/INSTANCE-N.itf.json, for the code to replay.
 #
+# A spec whose random runs of `step` seldom reach the states worth
+# replaying sets record_step to an action whose runs are runs of `step`.
+#
 # Usage: record_traces SPEC INSTANCE...
 record_traces() {
   recorded_spec="$1"
@@ -142,7 +145,7 @@ record_one() {
   local left="$traces" batch=0 n
   while [ "$left" -gt 0 ]; do
     n=$((left < 100 ? left : 100))
-    quint run "${backend[@]}" --main "$1" --invariant safety --mbt \
+    quint run "${backend[@]}" --main "$1" --step "${record_step:-step}" --invariant safety --mbt \
       --max-samples "$n" --n-traces "$n" --max-steps "$trace_steps" \
       --out-itf "$replayed/$1-$batch-{seq}.itf.json" "$recorded_spec" > /dev/null
     left=$((left - n))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The checks of bft.qnt, the consensus of crates/bft. Run through
+# The checks of bft.qnt, the consensus of crates/replication/bft. Run through
 # specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -51,7 +51,7 @@ fi
 
 if runs replay; then
   # Trace validation: runs of the model, replayed step by step against the
-  # code (crates/bft/src/core/trace.rs), which must do what the model did.
+  # code (crates/replication/bft/src/core/trace.rs), which must do what the model did.
   record_traces "$spec" n4f0 n4f1
   # Random runs seldom end the epoch: since replicas' clocks tick, not one
   # in some hundred thousand does, and a search for one took past CI's
@@ -60,7 +60,7 @@ if runs replay; then
   # some of them steps before the others. A change to the model that it no
   # longer follows needs a new one, which specs/README.md says how to make.
   cp traces/n4f1-ended.itf.json "$replayed/"
-  step "trace validation: $traces runs of $trace_steps steps of n4f0 and of n4f1, and the fixed one that ends the epoch, replayed against crates/bft"
+  step "trace validation: $traces runs of $trace_steps steps of n4f0 and of n4f1, and the fixed one that ends the epoch, replayed against crates/replication/bft"
   OLEAPH_BFT_TRACES="$replayed" cargo test --locked -q -p oleaph-bft --lib core::trace
 fi
 

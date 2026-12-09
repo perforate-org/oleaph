@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
 
-/// Attestations of a BFT shard's state (`crates/bft/src/attest.rs`, and
-/// `Core::attest`, `Core::count_attestation` in `crates/bft/src/core.rs`):
+/// Attestations of a BFT shard's state (`crates/replication/bft/src/attest.rs`, and
+/// `Core::attest`, `Core::count_attestation` in `crates/replication/bft/src/core.rs`):
 /// each member signs the attested root its state has at each height, and
 /// `f + 1` alike at a replica's own height are a `StateCertificate`.
 ///
@@ -241,7 +241,7 @@ module attest {
     certified.get(r).forall(c => c.signed.keys().size() >= Need))
 
   /// What a client believes (`Certified::open` in
-  /// `crates/bft/src/replica/certified.rs`, as `crates/client/src/proved.rs`
+  /// `crates/replication/bft/src/replica/certified.rs`, as `crates/client/src/proved.rs`
   /// uses it): any certificate that `Need` members signed alike, which
   /// any member, a faulty one too, may gather from the pool and hand a
   /// client. Each signer may sign at many times; a certificate carries

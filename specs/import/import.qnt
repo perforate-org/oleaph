@@ -1,12 +1,12 @@
 // -*- mode: Bluespec; -*-
 
-/// Imports into a BFT shard (`crates/bft/src/replica/imports.rs`, and
-/// `Ledger::import` in `crates/bft/src/replica/ledger.rs`): a sender
+/// Imports into a BFT shard (`crates/replication/bft/src/replica/imports.rs`, and
+/// `Ledger::import` in `crates/replication/bft/src/replica/ledger.rs`): a sender
 /// opens an import of a span with the digests of its parcels, stages
 /// them one at a time, and seals them in one write; or abandons it, or
 /// lets its deadline pass. Only a sender a feed of the shard's terms lets
 /// into the whole span opens one (`Feeds`,
-/// `crates/bft/src/replica/feeds.rs`). Before an import, a fed sender
+/// `crates/replication/bft/src/replica/feeds.rs`). Before an import, a fed sender
 /// may ask the shard split at a key of an empty span it feeds
 /// (`ImportStep::Divide`), which changes nothing else. An import that
 /// lands in several shards at once readies in each instead of sealing

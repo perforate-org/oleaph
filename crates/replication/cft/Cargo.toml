@@ -1,0 +1,22 @@
+[package]
+name = "oleaph-cft"
+description = "Crash fault tolerant consensus for OleaphDB's shards: Raft whose leader sends before its own disk holds an entry, as a deterministic state machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-consensus.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-itf.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
