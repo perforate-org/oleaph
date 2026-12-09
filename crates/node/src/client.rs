@@ -251,7 +251,7 @@ pub(crate) fn origin() -> Result<u64, NodeError> {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{local, origin};
+    use super::{Inside, local, origin};
 
     #[test]
     fn a_client_binds_in_the_family_of_its_peer() {
@@ -260,6 +260,36 @@ mod tests {
         assert_eq!(local(Some(v6)), "[::]:0".parse().unwrap(), "v6");
         assert_eq!(local(Some(v4)), "0.0.0.0:0".parse().unwrap(), "v4");
         assert_eq!(local(None), "0.0.0.0:0".parse().unwrap(), "none");
+    }
+
+    /// Whether connecting to `addr` is refused within a second.
+    async fn refused_soon(addr: SocketAddr) -> bool {
+        for _ in 0..100 {
+            if tokio::net::TcpStream::connect(addr).await.is_err() {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn serving_stops_once_dropped() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Holds the listener, as serving does, until it is stopped.
+        let task = tokio::spawn(async move {
+            let _held = listener;
+            std::future::pending::<()>().await;
+        });
+        let inside = Inside { task, addr };
+        assert_eq!(inside.addr(), addr, "where it listens");
+        assert!(
+            tokio::net::TcpStream::connect(addr).await.is_ok(),
+            "serving"
+        );
+        drop(inside);
+        assert!(refused_soon(addr).await, "stopped");
     }
 
     #[test]
