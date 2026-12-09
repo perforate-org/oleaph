@@ -336,12 +336,42 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
 }
 
 #[test]
-fn keys_on_one_shard_are_read_at_one_version() {
-    let shards = Scripted::new([
-        begun(),
-        Reply::Value(Some(b"1".to_vec())),
-        Reply::Value(None),
-    ]);
+fn keys_on_one_shard_are_read_in_one_call() {
+    let shards = Scripted::new([Reply::Values(vec![Some(b"1".to_vec()), None])]);
+    let keys = [b"a".to_vec(), b"b".to_vec()];
+    let read = Direct::new(&shards)
+        .get_all(NamespaceId::DEFAULT, &keys)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(keys.to_vec())],
+        "one call"
+    );
+}
+
+#[test]
+fn a_reply_without_a_value_for_each_key_is_refused() {
+    let shards = Scripted::new([Reply::Values(vec![None])]);
+    let keys = [b"a".to_vec(), b"b".to_vec()];
+    let read = Direct::new(&shards)
+        .get_all(NamespaceId::DEFAULT, &keys)
+        .now_or_never()
+        .expect("ready");
+    assert!(matches!(read, Err(Error::Failed(_))), "{read:?}");
+}
+
+#[test]
+fn keys_on_a_byzantine_shard_are_read_at_one_version() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([
+            begun(),
+            Reply::Value(Some(b"1".to_vec())),
+            Reply::Value(None),
+        ])
+    };
     let read = Direct::new(&shards)
         .get_all(NamespaceId::DEFAULT, &[b"a".to_vec(), b"b".to_vec()])
         .now_or_never()
@@ -379,7 +409,7 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
 
 #[test]
 fn a_cft_read_is_one_call() {
-    let shards = Scripted::new([Reply::Value(Some(b"1".to_vec()))]);
+    let shards = Scripted::new([Reply::Values(vec![Some(b"1".to_vec())])]);
     let read = Direct::new(&shards)
         .get(NamespaceId::DEFAULT, b"a")
         .now_or_never()
@@ -387,7 +417,7 @@ fn a_cft_read_is_one_call() {
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(b"a".to_vec())],
+        [Call::Latest(vec![b"a".to_vec()])],
         "latest"
     );
 }

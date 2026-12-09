@@ -67,6 +67,7 @@ impl Tally {
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)
             | Reply::Value(_)
+            | Reply::Values(_)
             | Reply::Entries(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)

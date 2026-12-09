@@ -25,7 +25,7 @@ use oleaph_storage::{
 };
 
 use crate::across::{Across, Coordinator, Transacted};
-use crate::remote::{Call, Reply};
+use crate::remote::{Call, MOST_LATEST, Reply};
 use crate::resolve::resolve_expired;
 use crate::shards::{Error, Shards};
 
@@ -127,14 +127,50 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Some(Assurance::Bft | _) => return Ok(self.read(namespace, key).await?.1),
             None => return Err(Error::Unmapped(namespace)),
         }
+        let mut values = self.latest(namespace, &[key.to_vec()]).await?;
+        Ok(values.pop().flatten())
+    }
+
+    /// The values of `keys` of `namespace`, in their order. The keys that
+    /// one shard holds are read at one version of it, the newest its
+    /// leader applied, in one round on a crash fault tolerant shard; keys
+    /// on different shards at whatever version each had applied.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn get_all(
+        self,
+        namespace: NamespaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        match self.shards.assurance(namespace) {
+            Some(Assurance::Cft) => self.latest(namespace, keys).await,
+            Some(Assurance::Bft | _) => self.versioned(namespace, keys).await,
+            None => Err(Error::Unmapped(namespace)),
+        }
+    }
+
+    /// [`Direct::get_all`] on a crash fault tolerant namespace: a
+    /// [`Call::Latest`] to each shard the keys lie on, again for the keys
+    /// of a shard that split meanwhile.
+    async fn latest(
+        self,
+        namespace: NamespaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut read = vec![Slot::Unread; keys.len()];
         let mut pauses = pauses();
         loop {
-            let shard = self.locate(namespace, key)?;
-            let reply = self.call(shard, Call::Latest(key.to_vec())).await?;
-            let error = if let Reply::Value(value) = reply {
-                return Ok(value);
-            } else {
-                misrouted(Error::of(reply))?
+            let mut error = None;
+            for (shard, places) in self.unread(namespace, keys, &read)? {
+                error = self
+                    .latest_on(shard, keys, &places, &mut read)
+                    .await?
+                    .or(error);
+            }
+            let Some(error) = error else {
+                return Ok(read.into_iter().map(Slot::value).collect());
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -143,14 +179,66 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The values of `keys` of `namespace`, in their order. The keys that
-    /// one shard holds are read at one version of it; keys on different
-    /// shards at whatever version each had applied.
-    ///
-    /// # Errors
-    ///
-    /// As [`Direct::get`].
-    pub async fn get_all(
+    /// The places of the `keys` of `namespace` not `read` yet, by the
+    /// shard that holds them, at most [`MOST_LATEST`] to a call.
+    fn unread(
+        self,
+        namespace: NamespaceId,
+        keys: &[Vec<u8>],
+        read: &[Slot],
+    ) -> Result<Vec<(ShardId, Vec<usize>)>, Error> {
+        let mut shards: BTreeMap<ShardId, Vec<usize>> = BTreeMap::new();
+        let unread = keys
+            .iter()
+            .zip(read)
+            .enumerate()
+            .filter(|(_, (_, slot))| **slot == Slot::Unread);
+        for (at, (key, _)) in unread {
+            shards
+                .entry(self.locate(namespace, key)?)
+                .or_default()
+                .push(at);
+        }
+        let mut calls = Vec::new();
+        for (shard, places) in shards {
+            calls.extend(
+                places
+                    .chunks(MOST_LATEST)
+                    .map(|call| (shard, call.to_vec())),
+            );
+        }
+        Ok(calls)
+    }
+
+    /// Reads the `keys` at `places` on `shard` into `read`: `Some` error
+    /// when the shard no longer holds them all, and they are to be read
+    /// again.
+    async fn latest_on(
+        self,
+        shard: ShardId,
+        keys: &[Vec<u8>],
+        places: &[usize],
+        read: &mut [Slot],
+    ) -> Result<Option<Error>, Error> {
+        let asked = places.iter().filter_map(|at| keys.get(*at).cloned());
+        let reply = self.call(shard, Call::Latest(asked.collect())).await?;
+        let Reply::Values(values) = reply else {
+            return misrouted(Error::of(reply)).map(Some);
+        };
+        if values.len() != places.len() {
+            return Err(Error::Failed("a value for each key".to_owned()));
+        }
+        for (at, value) in places.iter().zip(values) {
+            if let Some(slot) = read.get_mut(*at) {
+                *slot = Slot::Read(value);
+            }
+        }
+        Ok(None)
+    }
+
+    /// [`Direct::get_all`] on a Byzantine fault tolerant namespace: each
+    /// shard's keys read at the version its leader names first.
+    async fn versioned(
         self,
         namespace: NamespaceId,
         keys: &[Vec<u8>],
@@ -502,6 +590,24 @@ type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
 fn pauses() -> Pauses {
     let doubled: fn(&Duration) -> Option<Duration> = |pause| pause.checked_mul(2);
     successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
+}
+
+/// Where a key of [`Direct::get_all`] stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Slot {
+    /// It is to be read.
+    Unread,
+    /// It read this value.
+    Read(Option<Vec<u8>>),
+}
+
+impl Slot {
+    fn value(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Unread => None,
+            Self::Read(value) => value,
+        }
+    }
 }
 
 /// `error`, if trying again could pass it: the shard split, and the

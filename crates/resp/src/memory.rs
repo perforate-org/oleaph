@@ -22,6 +22,9 @@ pub(crate) struct Memory {
     /// The moment, in milliseconds, commands run and reads look at.
     now: Mutex<u64>,
     split: Option<Vec<u8>>,
+    /// How many times commands reached the keys: each read, write and
+    /// script, as each would be a round to a shard.
+    rounds: Mutex<usize>,
 }
 
 impl Memory {
@@ -37,6 +40,16 @@ impl Memory {
     pub(crate) fn wait(&self, millis: u64) {
         let mut now = self.now.lock();
         *now = now.saturating_add(millis);
+    }
+
+    /// How many times commands reached the keys so far.
+    pub(crate) fn rounds(&self) -> usize {
+        *self.rounds.lock()
+    }
+
+    fn round(&self) {
+        let mut rounds = self.rounds.lock();
+        *rounds = rounds.saturating_add(1);
     }
 
     fn now(&self) -> Deadline {
@@ -77,20 +90,24 @@ impl Memory {
 
 impl Keyspace for Memory {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        self.round();
         Ok(self.keys().get(key).cloned())
     }
 
     async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.round();
         let held = self.keys();
         Ok(keys.iter().map(|key| held.get(key).cloned()).collect())
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
+        self.round();
         self.apply(&batch);
         Ok(())
     }
 
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
+        self.round();
         let sides = script
             .ops()
             .iter()
