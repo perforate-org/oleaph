@@ -322,7 +322,7 @@ module raft {
     replicas' = replicas.set(r, restarted({ ...replicas.get(r), disk: [Founding], base: 1 }, now)),
     messages' = messages,
     elected' = elected,
-    decided' = Map(1 -> (Founding, 0)),
+    decided' = decided.put(1, (Founding, 0)),
     broken' = broken,
     now' = now,
   }
@@ -944,7 +944,9 @@ module raft {
 
   /// The members the committed log names.
   val committedMembers: Members =
-    membersOf(range(1, decided.keys().size() + 1).foldl([], (l, i) => l.append(decided.get(i)._1)))
+    // Over a constant range, which the model checker needs: the log
+    // never holds more than MaxLog + 2 entries.
+    membersOf(range(1, MaxLog + 3).foldl([], (l, i) => if (decided.keys().contains(i)) l.append(decided.get(i)._1) else l))
 
   /// A majority of the committed log's new voters hold every committed
   /// entry on disk: no crash loses one. A seed, which commits in term 0,
@@ -955,7 +957,7 @@ module raft {
         val d = replicas.get(r).disk
         i <= d.length() and d[i - 1] == decided.get(i)._1
       })
-      if (decided.get(i)._2 == 0) holders.size() > 0 else majority(committedMembers.new, holders)
+      (decided.get(i)._2 == 0 and holders.size() > 0) or majority(committedMembers.new, holders)
     })
 
   /// A replica's snapshot is committed and on its disk.
