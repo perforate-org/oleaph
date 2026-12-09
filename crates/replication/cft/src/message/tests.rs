@@ -11,7 +11,7 @@ use super::{ACK, APPEND, SNAPSHOT, VOTE};
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Verdict};
-use crate::position::{Index, Position, Term};
+use crate::position::{Index, Position, Term, Time};
 
 fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
@@ -31,6 +31,10 @@ fn nodes() -> impl Strategy<Value = BTreeSet<NodeId>> {
     prop::collection::btree_set(any::<u64>().prop_map(NodeId::new), 0..4)
 }
 
+fn time() -> impl Strategy<Value = Time> {
+    any::<u64>().prop_map(Time::from_millis)
+}
+
 fn verdict() -> impl Strategy<Value = Verdict> {
     prop_oneof![Just(Verdict::Granted), Just(Verdict::Refused)]
 }
@@ -48,10 +52,11 @@ fn message() -> impl Strategy<Value = Message> {
             term.clone(),
             place.clone(),
             prop::collection::vec(entry(), 0..5),
-            index.clone()
+            index.clone(),
+            time()
         )
-            .prop_map(|(term, prev, entries, commit)| {
-                Message::Append(Append::new(term, prev, entries, commit))
+            .prop_map(|(term, prev, entries, commit, stamp)| {
+                Message::Append(Append::new(term, prev, entries, commit).stamped(stamp))
             }),
         (
             term.clone(),
@@ -65,14 +70,17 @@ fn message() -> impl Strategy<Value = Message> {
                     change.map(|(at, voters, learners)| (at, Members::new(voters, learners))),
                 ),
             }),
-        (term, index, any::<bool>()).prop_map(|(term, index, holds)| Message::Ack {
-            term,
-            answer: if holds {
-                Answer::Holds(index)
-            } else {
-                Answer::Lacks(index)
-            },
-        }),
+        (term, index, any::<bool>(), prop::option::of(time())).prop_map(
+            |(term, index, holds, stamp)| Message::Ack {
+                term,
+                answer: if holds {
+                    Answer::Holds(index)
+                } else {
+                    Answer::Lacks(index)
+                },
+                stamp,
+            }
+        ),
     ]
 }
 
@@ -118,8 +126,14 @@ fn unknown_tags_are_refused() {
     ack.push(5);
     ack.extend_from_slice(&[0; 8]);
     assert_eq!(Message::decode(&ack), Err(DecodeError::Tag(5)), "an answer");
+    let mut stamp = vec![ACK];
+    stamp.extend_from_slice(&[0; 8]);
+    stamp.push(0);
+    stamp.extend_from_slice(&[0; 8]);
+    stamp.push(2);
+    assert_eq!(Message::decode(&stamp), Err(DecodeError::Tag(2)), "a stamp");
     let mut append = vec![APPEND];
-    append.extend_from_slice(&[0; 32]);
+    append.extend_from_slice(&[0; 40]);
     append.extend_from_slice(&1_u32.to_le_bytes());
     append.extend_from_slice(&[0; 8]);
     append.push(4);

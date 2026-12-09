@@ -32,8 +32,14 @@ if runs run; then
     "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\),\n//"
     "a follower that waits would vote|s/      s\.role != Leader and not\(s\.role == Follower and s\.waits\),/      s.role != Leader,/"
     "a later term stops a follower waiting|s/waits: s\.role == Follower and s\.waits,/waits: false,/"
-    "a crash stops a follower waiting|s/    leader: Nobody,\n    waits: true,\n    granted: Set\(\),\n    verified: 0,\n    matched: Replicas\.mapBy\(_ => 0\),\n    commit: s\.base,/    leader: Nobody,\n    waits: false,\n    granted: Set(),\n    verified: 0,\n    matched: Replicas.mapBy(_ => 0),\n    commit: s.base,/"
-    "a replica that may not stand never stops waiting|s/\{ \.\.\.s, leader: Nobody, waits: false \}/{ ...s, leader: Nobody }/"
+    "a crash stops a follower waiting|s/    leader: Nobody,\n    waits: true,\n    deadline: t \+ Patience,/    leader: Nobody,\n    waits: false,\n    deadline: t + Patience,/"
+    "a crash forgets how long to wait|s/    deadline: t \+ Patience,/    deadline: t,/"
+    "a waiting follower stands before its deadline|s/      not\(s\.role == Follower and s\.waits\) or now >= s\.deadline,\n//"
+    "an append does not renew the wait|s/        deadline: now \+ Patience,\n        stamp: max/        stamp: max/"
+    "a lease outlasts the patience|s/s\.stamps\.get\(p\) \+ Patience > now/s.stamps.get(p) + Patience + 1 > now/"
+    "a lease needs no entry of the leader's term|s/      termAt\(s\.log, s\.commit\) == s\.term,\n      quorum\(membersOf\(s\.log\), fresh\),/      quorum(membersOf(s.log), fresh),/"
+    "a follower echoes the time, not the stamp it took|s/index: acknowledged\(s\), stamp: s\.stamp/index: acknowledged(s), stamp: now/"
+    "a replica that may not stand never stops waiting|s/\{ \.\.\.s, leader: Nobody, waits: false, stamp: -1 \}/{ ...s, leader: Nobody, stamp: -1 }/"
     "stands without asking|s/    val alone = quorum\(membersOf\(s\.log\), Set\(r\)\)/    val alone = true/"
     "a candidate counts pre-votes|s/        s\.role == PreCandidate,\n        m\.term == s\.term \+ 1,/        m.term == s.term + 1,/"
     "a refusal of a later term is not taken|s/        replicas' = replicas\.set\(r, heard\(s, m\.term\)\),/        replicas' = replicas,/"
@@ -83,6 +89,7 @@ if runs run; then
     fi
   }
   witness committedSomething --main n3 --max-steps "$steps"
+  witness heldLease --main n3 --max-steps "$steps"
   # A later term takes a pre-vote and an election, so twice the steps.
   witness committedInALaterTerm --main n3 --max-steps "$((steps * 2))"
   witness changedVoters "${m4[@]}"

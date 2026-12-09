@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_consensus::NodeId;
 
 use super::{
-    CompactError, Config, Core, Event, Hard, Patience, Snapshot, Standing, Time, Write, WriteId,
+    CompactError, Config, Core, Event, Hard, NotLeader, Patience, ReadError, Snapshot, Standing,
+    Time, Write, WriteId,
 };
 use crate::log::{Base, Entry, Payload};
 use crate::message::{Answer, Append, Message};
@@ -331,6 +332,28 @@ impl Cluster {
         }
     }
 
+    /// `id` reads its clock and, if it may answer a read from its own
+    /// state, knows every entry any replica takes as committed: no later
+    /// leader committed anything while its lease held.
+    fn read(&mut self, id: NodeId) {
+        let now = self.now;
+        self.handle(id, Event::Tick(now));
+        let Ok(index) = self.replicas[&id].core.read() else {
+            return;
+        };
+        let known = self
+            .replicas
+            .values()
+            .map(|replica| replica.core.commit())
+            .chain(self.committed.keys().next_back().copied())
+            .max()
+            .unwrap_or(Index::ZERO);
+        assert!(
+            index >= known,
+            "{id} reads at {index}, short of {known}, committed by a later leader"
+        );
+    }
+
     /// One random step: a message delivered, dropped or duplicated, a
     /// tick, a sync, a proposal, a snapshot, or (if `crashes`) a crash.
     fn step(&mut self, draws: &mut Draws, crashes: Crashes) {
@@ -345,6 +368,9 @@ impl Cluster {
                     self.flight.swap_remove(at)
                 };
                 if !draws.chance(5) {
+                    // A node reads its clock as a message arrives.
+                    let now = self.now;
+                    self.handle(to, Event::Tick(now));
                     self.handle(to, Event::Received { from, message });
                 }
             }
@@ -361,6 +387,7 @@ impl Cluster {
             8 => self.propose(),
             9 if crashes == Crashes::Some && draws.chance(10) => self.crash(id),
             10 if draws.chance(20) => self.compact(id),
+            10 => self.read(id),
             _ => {}
         }
     }
@@ -529,6 +556,85 @@ fn deliver(cluster: &mut Cluster) {
     for (from, to, message) in std::mem::take(&mut cluster.flight) {
         cluster.handle(to, Event::Received { from, message });
     }
+}
+
+/// n1 elected at 1000 and its blank entry committed, with every stamp
+/// echoed at 1000.
+fn committed_at_1000() -> Cluster {
+    let mut cluster = elected();
+    deliver(&mut cluster);
+    for id in 1..=3 {
+        cluster.sync(node(id));
+    }
+    deliver(&mut cluster);
+    assert_eq!(
+        cluster.replicas[&node(1)].core.commit(),
+        Index::new(1),
+        "the blank entry"
+    );
+    cluster
+}
+
+#[test]
+fn a_leader_reads_while_a_quorum_waits_for_it() {
+    let mut cluster = elected();
+    let read = |seen: &Cluster, id| seen.replicas[&node(id)].core.read();
+    assert_eq!(
+        read(&cluster, 1),
+        Err(ReadError::Unsure),
+        "nothing of its term is committed"
+    );
+    assert_eq!(
+        read(&cluster, 2),
+        Err(ReadError::NotLeader(NotLeader::Unknown)),
+        "n2 has not heard from n1"
+    );
+    cluster = committed_at_1000();
+    assert_eq!(
+        read(&cluster, 2),
+        Err(ReadError::NotLeader(NotLeader::Follows(node(1)))),
+        "n2 follows n1"
+    );
+    // The lease: the least patience, less a heartbeat and an eighth (18,
+    // rounded down).
+    let lease = 150 - HEARTBEAT - 18;
+    cluster.flight.clear();
+    cluster.handle(node(1), Event::Tick(Time::from_millis(1000 + lease - 1)));
+    assert_eq!(read(&cluster, 1), Ok(Index::new(1)), "within the lease");
+    cluster.handle(node(1), Event::Tick(Time::from_millis(1000 + lease)));
+    assert_eq!(read(&cluster, 1), Err(ReadError::Unsure), "past it");
+    let waits = [2, 3].map(|id| cluster.replicas[&node(id)].core.deadline);
+    assert!(
+        waits
+            .iter()
+            .all(|wait| *wait > Time::from_millis(1000 + lease)),
+        "before either follower may vote for another: {waits:?}"
+    );
+    // A heartbeat's answers renew it.
+    deliver(&mut cluster);
+    deliver(&mut cluster);
+    assert_eq!(read(&cluster, 1), Ok(Index::new(1)), "renewed");
+}
+
+#[test]
+fn a_leader_no_quorum_hears_from_steps_down() {
+    let mut cluster = committed_at_1000();
+    cluster.flight.clear();
+    // The longest patience after the last stamp a quorum echoed.
+    cluster.handle(node(1), Event::Tick(Time::from_millis(1299)));
+    assert_eq!(
+        cluster.replicas[&node(1)].core.standing(),
+        Standing::Leader,
+        "a follower may still wait for it"
+    );
+    cluster.flight.clear();
+    // It looks at its next heartbeat.
+    let heartbeat = cluster.replicas[&node(1)].core.deadline;
+    assert!(heartbeat >= Time::from_millis(1300), "{heartbeat:?}");
+    cluster.handle(node(1), Event::Tick(heartbeat));
+    let core = &cluster.replicas[&node(1)].core;
+    assert_eq!(core.standing(), Standing::Follower, "none need to");
+    assert_eq!(core.leader(), None, "and it knows no leader");
 }
 
 #[test]
@@ -792,7 +898,11 @@ fn waits_are_spread() {
     for _ in 0..12 {
         let deadline = core.deadline;
         let _step = core.handle(Event::Tick(deadline));
-        let _new = waits.insert(core.deadline.0.saturating_sub(deadline.0));
+        let _new = waits.insert(
+            core.deadline
+                .as_millis()
+                .saturating_sub(deadline.as_millis()),
+        );
     }
     assert!(
         waits.len() >= 8,
@@ -1136,7 +1246,8 @@ fn a_replica_compacts_only_what_it_committed_and_its_disk_holds() {
 #[test]
 fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
     let mut cluster = compacted();
-    cluster.handle(node(1), Event::Tick(Time::from_millis(10_000)));
+    let heartbeat = cluster.replicas[&node(1)].core.deadline;
+    cluster.handle(node(1), Event::Tick(heartbeat));
     for _ in 0..4 {
         deliver(&mut cluster);
     }
@@ -1154,7 +1265,7 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
         "the driver took the leader's state"
     );
     let progress = match &cluster.replicas[&node(1)].core.role {
-        super::Role::Leader { peers } => peers[&node(3)],
+        super::Role::Leader { peers, .. } => peers[&node(3)],
         other @ (super::Role::Follower { .. }
         | super::Role::PreCandidate { .. }
         | super::Role::Candidate { .. }) => {

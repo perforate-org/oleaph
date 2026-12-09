@@ -26,6 +26,10 @@
 //! take the log and vote for nobody, so a replica catches up before it
 //! votes.
 //!
+//! A leader answers reads from its own state while it holds a lease: a
+//! quorum echoed its clock's stamps recently enough that none of them may
+//! vote for another yet ([`Core::read`], [`Handle::read`]).
+//!
 //! A [`Node`] runs a core: a [`Journal`] keeps its term, vote and log in a
 //! write-ahead log (signed, one signature per sync), a [`Link`] carries
 //! its messages and a [`Machine`] applies what commits. Proposals that
@@ -45,7 +49,7 @@ mod position;
 
 pub use crate::core::{
     ChangeError, CompactError, Config, Core, Event, Hard, NotLeader, Outgoing, Parts, Patience,
-    Proposed, Snapshot, Standing, Step, Time, Write, WriteId,
+    Proposed, ReadError, Snapshot, Standing, Step, Time, Write, WriteId,
 };
 pub use crate::image::{Image, Manifest, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};

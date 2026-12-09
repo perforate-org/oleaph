@@ -44,6 +44,16 @@
 ///   (`timeout`): a quorum that heard from a leader elects no other until
 ///   each of them waited its patience, which is what lets a leader read on
 ///   a lease. A follower that comes back from a crash waits too.
+/// - Time is one clock that every replica reads (`now`, which `pass`
+///   moves on). A follower waits at least `Patience` after it last heard
+///   from its leader, or came back. A leader stamps each append with the
+///   time, a follower echoes the latest stamp it took, and the leader holds
+///   a lease while a quorum echoed stamps less than `Patience` old
+///   (`holdsLease`): it may answer reads from its own state then. The code
+///   shortens the lease by a heartbeat and an eighth, for clocks read late
+///   and clocks that run at different rates, which one exact clock leaves
+///   out. A leader that holds no lease may step down (the code's
+///   check-quorum), which is always safe and the model leaves out.
 module raft {
   // ------------------------------------------------------------------
   // Parameters
@@ -59,6 +69,8 @@ module raft {
   const MaxTerm: int
   /// The longest log a leader grows.
   const MaxLog: int
+  /// The least time a follower waits for its leader, and a leader's lease.
+  const Patience: int
 
   /// No replica, for a vote not cast or a leader not known.
   pure val Nobody: str = ""
@@ -95,8 +107,15 @@ module raft {
     leader: str,
     // As a follower, whether it still waits for its leader, which it heard
     // from or, since it started, may yet: it votes for nobody until it
-    // stops waiting itself (`timeout`).
+    // stops waiting itself (`timeout`), which it may once `now` reaches
+    // `deadline`.
     waits: bool,
+    deadline: int,
+    // As a follower, the latest stamp of an append it took from its
+    // leader, which it echoes; -1 for none.
+    stamp: int,
+    // As a leader, the latest stamp each follower echoed; -1 for none.
+    stamps: str -> int,
     // As a candidate, the voters that granted their vote; as a
     // pre-candidate, those that would.
     granted: Set[str],
@@ -116,8 +135,8 @@ module raft {
     // the term after its own, which it has not started.
     | PreVote({ term: int, from: str, lastTerm: int, lastIndex: int })
     | PreVoted({ term: int, from: str, to: str, verdict: Verdict })
-    | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int })
-    | Ack({ term: int, from: str, to: str, index: int })
+    | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int })
+    | Ack({ term: int, from: str, to: str, index: int, stamp: int })
     // The leader's snapshot: the state of the entries up to `base`, which
     // the model writes as the entries themselves.
     | Snapshot({ term: int, from: str, to: str, base: int, state: List[Entry] })
@@ -210,18 +229,22 @@ module raft {
   /// leader it does not know yet, with no vote cast.
   pure def heard(s: Replica, term: int): Replica =
     if (term > s.term)
-      { ...s, term: term, voted: Nobody, role: Follower, leader: Nobody, waits: s.role == Follower and s.waits, granted: Set(), verified: 0 }
+      { ...s, term: term, voted: Nobody, role: Follower, leader: Nobody, waits: s.role == Follower and s.waits, stamp: -1, granted: Set(), verified: 0 }
     else
       s
 
-  /// A replica after a crash: its disk and nothing else. Its snapshot is
-  /// committed.
-  pure def restarted(s: Replica): Replica = {
+  /// A replica after a crash at `t`: its disk and nothing else. Its
+  /// snapshot is committed. It waits as if it had just heard from a
+  /// leader: it may have echoed a stamp before it crashed.
+  pure def restarted(s: Replica, t: int): Replica = {
     ...s,
     log: s.disk,
     role: Follower,
     leader: Nobody,
     waits: true,
+    deadline: t + Patience,
+    stamp: -1,
+    stamps: Replicas.mapBy(_ => -1),
     granted: Set(),
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
@@ -241,6 +264,8 @@ module raft {
   var decided: int -> (Entry, int)
   /// Ghost: a commit met an index decided otherwise.
   var broken: bool
+  /// The time, which every replica reads.
+  var now: int
 
   /// `decided` once the entries of `log` up to `n` are committed in `term`.
   def decide(log: List[Entry], n: int, term: int): (int, int -> (Entry, int), bool) =
@@ -260,7 +285,7 @@ module raft {
   /// `s`, the replica `r`, once it stands in the next term, and its
   /// request for votes.
   pure def stood(r: str, s: Replica): (Replica, Message) = (
-    { ...s, term: s.term + 1, voted: r, role: Candidate, leader: Nobody, waits: false, granted: Set(r), verified: 0 },
+    { ...s, term: s.term + 1, voted: r, role: Candidate, leader: Nobody, waits: false, stamp: -1, granted: Set(r), verified: 0 },
     RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length() }),
   )
 
@@ -274,21 +299,24 @@ module raft {
   /// stand. A replica that may not stand only stops waiting.
   action timeout(r: str): bool = {
     val s = replicas.get(r)
-    val pre = { ...s, role: PreCandidate, leader: Nobody, waits: false, granted: Set(r), verified: 0 }
+    val pre = { ...s, role: PreCandidate, leader: Nobody, waits: false, stamp: -1, granted: Set(r), verified: 0 }
     val ask = PreVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length() })
     val alone = quorum(membersOf(s.log), Set(r))
     val stands = eligible(r, s)
     all {
       s.role != Leader,
       s.term < MaxTerm,
+      // A follower that waits does so until its deadline.
+      not(s.role == Follower and s.waits) or now >= s.deadline,
       replicas' = replicas.set(r,
-        if (not(stands)) { ...s, leader: Nobody, waits: false }
+        if (not(stands)) { ...s, leader: Nobody, waits: false, stamp: -1 }
         else if (alone) stood(r, s)._1
         else pre),
       messages' = if (not(stands)) messages else messages.union(Set(if (alone) stood(r, s)._2 else ask)),
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -310,6 +338,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -336,6 +365,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -358,6 +388,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -376,6 +407,7 @@ module raft {
           role: Leader,
           leader: r,
           matched: Replicas.mapBy(_ => 0),
+          stamps: Replicas.mapBy(_ => -1),
           log: s.log.append({ term: s.term, payload: Blank }),
         }
       else
@@ -384,6 +416,7 @@ module raft {
       elected' = if (wins) elected.union(Set((s.term, r))) else elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -399,6 +432,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -421,17 +455,19 @@ module raft {
         prevTerm: termAt(s.log, prev),
         entries: s.log.slice(prev, s.log.length()),
         commit: s.commit,
+        stamp: now,
       }))),
       replicas' = replicas,
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
   /// `r` takes entries from the leader of its term, if its log holds the
   /// entry they follow, in memory only.
-  action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int }): bool = {
+  action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     val last = m.prev + m.entries.length()
     all {
@@ -444,6 +480,8 @@ module raft {
         role: Follower,
         leader: m.from,
         waits: true,
+        deadline: now + Patience,
+        stamp: max(s.stamp, m.stamp),
         granted: Set(),
         log: merged(s.log, m.prev, m.entries),
         verified: max(s.verified, last),
@@ -453,6 +491,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -466,6 +505,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -477,27 +517,34 @@ module raft {
       s.role == Follower,
       s.leader != Nobody,
       acknowledged(s) > 0,
-      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: acknowledged(s) }))),
+      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: acknowledged(s), stamp: s.stamp }))),
       replicas' = replicas,
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
-  /// The leader `r` learns how much of its log a follower's disk holds.
-  action receiveAck(r: str, m: { term: int, from: str, to: str, index: int }): bool = {
+  /// The leader `r` learns how much of its log a follower's disk holds,
+  /// and the latest stamp it echoes.
+  action receiveAck(r: str, m: { term: int, from: str, to: str, index: int, stamp: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     all {
       m.to == r,
       replicas' = replicas.set(r, if (s.role == Leader and m.term == s.term)
-        { ...s, matched: s.matched.set(m.from, max(s.matched.get(m.from), m.index)) }
+        {
+          ...s,
+          matched: s.matched.set(m.from, max(s.matched.get(m.from), m.index)),
+          stamps: s.stamps.set(m.from, max(s.stamps.get(m.from), m.stamp)),
+        }
       else
         s),
       messages' = messages,
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -514,6 +561,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -537,6 +585,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -549,7 +598,7 @@ module raft {
   /// acknowledged no more, is replaced by it.
   action receiveSnapshot(r: str, m: { term: int, from: str, to: str, base: int, state: List[Entry] }): bool = {
     val s = heard(replicas.get(r), m.term)
-    val follows = { ...s, role: Follower, leader: m.from, waits: true, granted: Set(), verified: max(s.verified, m.base) }
+    val follows = { ...s, role: Follower, leader: m.from, waits: true, deadline: now + Patience, granted: Set(), verified: max(s.verified, m.base) }
     val holds = m.base <= durable(s) and termAt(s.log, m.base) == lastTerm(m.state)
     all {
       m.to == r,
@@ -564,6 +613,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -589,6 +639,7 @@ module raft {
       elected' = elected,
       decided' = after._2,
       broken' = after._3,
+      now' = now,
     }
   }
 
@@ -619,6 +670,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -635,6 +687,7 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
@@ -651,16 +704,18 @@ module raft {
       elected' = elected,
       decided' = decided,
       broken' = broken,
+      now' = now,
     }
   }
 
   /// `r` stops and comes back with what its disk holds.
   action crash(r: str): bool = all {
-    replicas' = replicas.set(r, restarted(replicas.get(r))),
+    replicas' = replicas.set(r, restarted(replicas.get(r), now)),
     messages' = messages,
     elected' = elected,
     decided' = decided,
     broken' = broken,
+    now' = now,
   }
 
   action init: bool = all {
@@ -673,6 +728,9 @@ module raft {
       role: Follower,
       leader: Nobody,
       waits: true,
+      deadline: 0,
+      stamp: -1,
+      stamps: Replicas.mapBy(_ => -1),
       granted: Set(),
       verified: 0,
       matched: Replicas.mapBy(_ => 0),
@@ -682,6 +740,17 @@ module raft {
     elected' = Set(),
     decided' = Map(),
     broken' = false,
+    now' = 0,
+  }
+
+  /// Time passes.
+  action pass: bool = all {
+    now' = now + 1,
+    replicas' = replicas,
+    messages' = messages,
+    elected' = elected,
+    decided' = decided,
+    broken' = broken,
   }
 
   /// One message, read by the replica it is for; a request for votes, by
@@ -731,6 +800,7 @@ module raft {
       advanceCommit(r, n),
       crash(r),
       deliver,
+      pass,
     }
   }
 
@@ -774,6 +844,8 @@ module raft {
       ack(r),
       advanceCommit(r, n),
       deliver,
+      // Time passes seldom, against the steps a heartbeat takes.
+      all { rare == 0, pass },
     }
   }
 
@@ -838,6 +910,26 @@ module raft {
       s.base <= s.commit and durable(s) >= s.base
     })
 
+  /// Whether the leader `r` may answer reads from its own state: it has
+  /// committed an entry of its term, and a quorum echoed stamps less than
+  /// `Patience` old, its own counted as now.
+  def holdsLease(r: str): bool = {
+    val s = replicas.get(r)
+    val fresh = Replicas.filter(p => p == r or (s.stamps.get(p) >= 0 and s.stamps.get(p) + Patience > now))
+    and {
+      s.role == Leader,
+      termAt(s.log, s.commit) == s.term,
+      quorum(membersOf(s.log), fresh),
+    }
+  }
+
+  /// While a leader holds its lease, no replica leads a later term, so
+  /// none has committed what it does not know.
+  val leaseSafety: bool =
+    Replicas.forall(r => holdsLease(r) implies Replicas.forall(q =>
+      replicas.get(q).role == Leader implies replicas.get(q).term <= replicas.get(r).term
+    ))
+
   val safety: bool = and {
     electionSafety,
     logMatching,
@@ -845,6 +937,7 @@ module raft {
     leaderCompleteness,
     durability,
     snapshotted,
+    leaseSafety,
   }
 
   // Witnesses: states worth reaching, which `quint run` shows reachable by
@@ -853,6 +946,7 @@ module raft {
   val committedSomething: bool = decided.keys().size() == 0
   val committedInALaterTerm: bool = not(decided.keys().exists(i => decided.get(i)._2 >= 2))
   val changedVoters: bool = committedMembers.new == Initial or joint(committedMembers)
+  val heldLease: bool = not(Replicas.exists(r => holdsLease(r)))
   /// A follower caught up from a snapshot it did not take itself, which
   /// replaced its log: its snapshot is its whole disk.
   val installedSnapshot: bool =
@@ -870,6 +964,7 @@ module n3 {
     Values = Set("a", "b"),
     MaxTerm = 3,
     MaxLog = 3,
+    Patience = 2,
   ).*
 
   /// n1 and n2 stop waiting for a leader; n2 would vote for n1, which
@@ -892,14 +987,14 @@ module n3 {
     electN1
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
 
   /// Both disks hold `a`, and n1 commits it.
   run electAndCommitTest =
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
       .then(sync("n1"))
       .then(advanceCommit("n1", 2))
       .expect(decided.get(2)._1 == A1 and decided.get(1)._1 == B1 and safety)
@@ -909,13 +1004,13 @@ module n3 {
   run commitBeforeTheLeadersSyncTest =
     n2TakesA
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
       .then(sync("n2"))
       .then(sync("n3"))
       .then(ack("n2"))
       .then(ack("n3"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
-      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 2 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 2, stamp: 0 }))
       .then(advanceCommit("n1", 2))
       .expect(replicas.get("n1").disk == [] and safety)
 
@@ -930,7 +1025,7 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
       .then(advanceCommit("n1", 2))
       .fail()
 
@@ -947,8 +1042,8 @@ module n3 {
     n2TakesA
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0 }))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1, A1], commit: 0, stamp: 0 }))
       .expect(replicas.get("n2").log.length() == 3)
 
   /// n2 voted for n1 in term 1 and grants n3 nothing in it.
@@ -962,6 +1057,8 @@ module n3 {
   /// vote for n3, whose log is empty, nor does it.
   run anOutOfDateCandidateGetsNoVoteTest =
     electAndCommitTest
+      .then(pass)
+      .then(pass)
       .then(timeout("n2"))
       .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused })))
@@ -1015,9 +1112,45 @@ module n3 {
   /// answer that comes late makes it stand no more.
   run aFollowerCountsNoLatePreVoteTest =
     electAndCommitTest
+      .then(pass)
+      .then(pass)
       .then(timeout("n2"))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0 }))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .fail()
+
+  /// n1 holds a lease once n2 echoed its stamp and n1 committed an entry
+  /// of its term, until `Patience` passed since the stamp.
+  run aLeaderHoldsALeaseUntilThePatiencePassesTest =
+    n2TakesA
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 2, stamp: 0 })))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
+      .expect(not(holdsLease("n1")))
+      .then(sync("n1"))
+      .then(advanceCommit("n1", 2))
+      .expect(holdsLease("n1"))
+      .then(pass)
+      .expect(holdsLease("n1"))
+      .then(pass)
+      .expect(not(holdsLease("n1")))
+
+  /// n2 echoed n1's stamp: it waits out the lease before it stands.
+  run aFollowerWaitsOutTheLeaseTest =
+    electAndCommitTest
+      .then(pass)
+      .then(timeout("n2"))
+      .fail()
+
+  /// n2 comes back from a crash and waits as if it had just heard from
+  /// n1, whose stamp it may have echoed.
+  run aReplicaThatComesBackWaitsOutTheLeaseTest =
+    electAndCommitTest
+      .then(pass)
+      .then(crash("n2"))
+      .then(pass)
+      .then(timeout("n2"))
       .fail()
 
   /// n1 appends `a` in term 1 and syncs it, n2 syncs it too, then n2 leads
@@ -1028,16 +1161,18 @@ module n3 {
     n2TakesA
       .then(sync("n1"))
       .then(sync("n2"))
+      .then(pass)
+      .then(pass)
       .then(timeout("n2"))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(timeout("n3"))
       .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(sendAppend("n2", "n3", 0))
-      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1, { term: 2, payload: Blank }], commit: 0 }))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0 }))
       .then(sync("n3"))
       .then(ack("n3"))
-      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 3 }))
+      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 3, stamp: 0 }))
       .then(advanceCommit("n2", 2))
       .fail()
 
@@ -1046,6 +1181,8 @@ module n3 {
   run aCrashKeepsTheVoteTest =
     electN1
       .then(crash("n2"))
+      .then(pass)
+      .then(pass)
       .then(timeout("n2"))
       .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
@@ -1077,7 +1214,7 @@ module n3 {
         safety,
       })
       .then(ack("n3"))
-      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 2 })))
+      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 2, stamp: -1 })))
 
   /// n2 took `b` after `a` and acknowledged it; the snapshot up to `a`,
   /// which comes late, keeps `b`.
@@ -1086,7 +1223,7 @@ module n3 {
       .then(sendSnapshot("n1", "n2"))
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0 }))
       .then(sync("n2"))
       .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 2, state: [B1, A1] }))
       .expect(and {
@@ -1117,6 +1254,7 @@ module m4 {
     Values = Set("a"),
     MaxTerm = 3,
     MaxLog = 5,
+    Patience = 2,
   ).*
 
   pure val Old: Set[str] = Set("n1", "n2", "n3")
@@ -1137,6 +1275,9 @@ module m4 {
     role: Follower,
     leader: Nobody,
     waits: true,
+    deadline: 0,
+    stamp: -1,
+    stamps: Replicas.mapBy(_ => -1),
     granted: Set(),
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
@@ -1144,8 +1285,8 @@ module m4 {
   }
 
   pure val Led: str -> Replica = Map(
-    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), commit: 1 },
-    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], leader: "n1", verified: 1 },
+    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 1), stamps: Fresh.stamps.set("n2", 0), commit: 1 },
+    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [B1], log: [B1], leader: "n1", deadline: 2, stamp: 0, verified: 1 },
     "n3" -> Fresh,
     "n4" -> Fresh,
   )
@@ -1161,6 +1302,7 @@ module m4 {
     elected' = Set((1, "n1")),
     decided' = Map(1 -> (B1, 1)),
     broken' = false,
+    now' = 0,
   }
 
   /// `ledInit` is where `blankCommitted` ends, but for the messages.
@@ -1185,10 +1327,10 @@ module m4 {
   run blankCommitted =
     n1Leads
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1], commit: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [B1], commit: 0, stamp: 0 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 1 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 1, stamp: 0 }))
       .then(sync("n1"))
       .then(advanceCommit("n1", 1))
 
@@ -1200,15 +1342,15 @@ module m4 {
   run jointHeldByNew =
     joined
       .then(sendAppend("n1", "n4", 0))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [B1, J1], commit: 1 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [B1, J1], commit: 1, stamp: 0 }))
       .then(sync("n4"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 2 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 2, stamp: 0 }))
       .then(sendAppend("n1", "n2", 1))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 1, entries: [J1], commit: 1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 1, entries: [J1], commit: 1, stamp: 0 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0 }))
 
   /// A replica that is no voter does not stand: it only stops waiting,
   /// and would vote for a voter its log names, n1 here.
@@ -1254,6 +1396,8 @@ module m4 {
       .then(leave("n1"))
       .then(sync("n1"))
       .then(crash("n1"))
+      .then(pass)
+      .then(pass)
       .then(timeout("n1"))
       .expect(replicas.get("n1").role == PreCandidate)
 
@@ -1266,15 +1410,15 @@ module m4 {
       .then(advanceCommit("n1", 2))
       .then(leave("n1"))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [N1], commit: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [N1], commit: 2, stamp: 0 }))
       .then(sendAppend("n1", "n4", 2))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 2, prevTerm: 1, entries: [N1], commit: 2 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 2, prevTerm: 1, entries: [N1], commit: 2, stamp: 0 }))
       .then(sync("n2"))
       .then(sync("n4"))
       .then(ack("n2"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3 }))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0 }))
       .then(advanceCommit("n1", 3))
       .then(retire("n1"))
       .expect(and {

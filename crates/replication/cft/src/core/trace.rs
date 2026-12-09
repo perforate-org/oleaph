@@ -113,6 +113,8 @@ struct Model {
     verified: u64,
     matched: BTreeMap<NodeId, u64>,
     commit: u64,
+    stamp: Option<Time>,
+    stamps: BTreeMap<NodeId, Option<Time>>,
 }
 
 impl Model {
@@ -142,8 +144,20 @@ impl Model {
                 .map(|(peer, index)| Ok((id(peer.text()?), nat(index)?)))
                 .collect::<Result<_>>()?,
             commit: term.field("commit")?.nat()?,
+            stamp: stamp(term.field("stamp")?)?,
+            stamps: term
+                .field("stamps")?
+                .map()?
+                .map(|(peer, at)| Ok((id(peer.text()?), stamp(at)?)))
+                .collect::<Result<_>>()?,
         })
     }
+}
+
+/// A stamp of the model, -1 for none.
+fn stamp(term: ItfTerm<'_>) -> Result<Option<Time>> {
+    let at = term.int()?;
+    Ok(u64::try_from(at).ok().map(Time::from_millis))
 }
 
 /// The base of a snapshot of `entries`, which the model writes as the
@@ -215,7 +229,8 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                 prev,
                 entries(body.field("entries")?)?,
                 Index::new(body.field("commit")?.nat()?),
-            );
+            )
+            .stamped(Time::from_millis(body.field("stamp")?.nat()?));
             (from, id(body.field("to")?.text()?), Message::Append(append))
         }
         "Ack" => {
@@ -223,7 +238,11 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             (
                 from,
                 id(body.field("to")?.text()?),
-                Message::Ack { term, answer },
+                Message::Ack {
+                    term,
+                    answer,
+                    stamp: stamp(body.field("stamp")?)?,
+                },
             )
         }
         "Snapshot" => {
@@ -359,59 +378,76 @@ impl Driven {
             core.durable().get().to_string(),
             common(&model.log, &model.disk).to_string(),
         );
-        match &core.role {
-            Role::Follower {
-                leader,
-                verified,
-                wait,
-                ..
-            } => {
-                check("role", "Follower".to_owned(), model.role.clone());
-                check("waits", format!("{wait:?}"), format!("{:?}", model.waits));
-                check(
-                    "leader",
-                    format!("{leader:?}"),
-                    format!("{:?}", model.leader),
-                );
-                check(
-                    "verified",
-                    verified.get().to_string(),
-                    model.verified.to_string(),
-                );
-                commits(&mut found, pace, core.commit(), model.commit);
-            }
-            Role::PreCandidate { granted } => {
-                check("role", "PreCandidate".to_owned(), model.role.clone());
-                check(
-                    "granted",
-                    format!("{granted:?}"),
-                    format!("{:?}", model.granted),
-                );
-                commits(&mut found, pace, core.commit(), model.commit);
-            }
-            Role::Candidate { granted } => {
-                check("role", "Candidate".to_owned(), model.role.clone());
-                check(
-                    "granted",
-                    format!("{granted:?}"),
-                    format!("{:?}", model.granted),
-                );
-                commits(&mut found, pace, core.commit(), model.commit);
-            }
-            Role::Leader { peers } => {
-                check("role", "Leader".to_owned(), model.role.clone());
-                for (peer, progress) in peers {
-                    let theirs = model.matched.get(peer).copied().unwrap_or_default();
-                    check(
-                        &format!("matched {peer}"),
-                        progress.matched.get().to_string(),
-                        theirs.to_string(),
-                    );
-                }
-                commits(&mut found, Pace::Ahead, core.commit(), model.commit);
-            }
-        }
+        roles(core, model, pace, &mut found);
         (!found.is_empty()).then(|| found.join("; "))
+    }
+}
+
+/// Where the core's role and the model's part, if they do.
+fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
+    let mut check = |what: &str, ours: String, theirs: String| {
+        if ours != theirs {
+            found.push(format!("{what}: code {ours}, model {theirs}"));
+        }
+    };
+    match &core.role {
+        Role::Follower {
+            leader,
+            verified,
+            wait,
+            stamp,
+            ..
+        } => {
+            check("role", "Follower".to_owned(), model.role.clone());
+            check("stamp", format!("{stamp:?}"), format!("{:?}", model.stamp));
+            check("waits", format!("{wait:?}"), format!("{:?}", model.waits));
+            check(
+                "leader",
+                format!("{leader:?}"),
+                format!("{:?}", model.leader),
+            );
+            check(
+                "verified",
+                verified.get().to_string(),
+                model.verified.to_string(),
+            );
+            commits(found, pace, core.commit(), model.commit);
+        }
+        Role::PreCandidate { granted } => {
+            check("role", "PreCandidate".to_owned(), model.role.clone());
+            check(
+                "granted",
+                format!("{granted:?}"),
+                format!("{:?}", model.granted),
+            );
+            commits(found, pace, core.commit(), model.commit);
+        }
+        Role::Candidate { granted } => {
+            check("role", "Candidate".to_owned(), model.role.clone());
+            check(
+                "granted",
+                format!("{granted:?}"),
+                format!("{:?}", model.granted),
+            );
+            commits(found, pace, core.commit(), model.commit);
+        }
+        Role::Leader { peers, .. } => {
+            check("role", "Leader".to_owned(), model.role.clone());
+            for (peer, progress) in peers {
+                let theirs = model.matched.get(peer).copied().unwrap_or_default();
+                check(
+                    &format!("matched {peer}"),
+                    progress.matched.get().to_string(),
+                    theirs.to_string(),
+                );
+                check(
+                    &format!("stamp of {peer}"),
+                    format!("{:?}", progress.stamp),
+                    format!("{:?}", model.stamps.get(peer).copied().flatten()),
+                );
+            }
+            commits(found, Pace::Ahead, core.commit(), model.commit);
+        }
     }
 }
 
@@ -560,7 +596,9 @@ fn replay(path: &Path) -> Result<(), Fault> {
             // The network carries the model's messages, so a leader's sends
             // and a follower's acknowledgements change no core; the states
             // compared below check what they rest on.
-            "sendAppend" | "sendSnapshot" | "ack" => {}
+            // The code's clock is its own, which the replayer moves on only
+            // when a model's replica stops waiting, past any deadline.
+            "sendAppend" | "sendSnapshot" | "ack" | "pass" => {}
             "advanceCommit" => {
                 // `progress` commits as far as it may, without a choice
                 // to record: what the model commits is its new commit.
@@ -660,6 +698,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>) -> u64 {
         message: Message::Ack {
             term,
             answer: Answer::Holds(Index::new(1)),
+            stamp: Some(Time::from_millis(0)),
         },
     });
     now

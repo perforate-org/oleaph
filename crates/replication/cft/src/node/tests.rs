@@ -11,9 +11,10 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::{
-    Compaction, Disk, Driver, Handle, Link, Machine, Mail, Node, Outcome, Restart, Ticket, Until,
+    Compaction, Disk, Driver, Handle, Link, Machine, Mail, Node, Outcome, Reads, Restart, Ticket,
+    Until,
 };
-use crate::core::{ChangeError, Config, Core, NotLeader, Patience, Write, WriteId};
+use crate::core::{ChangeError, Config, Core, Event, NotLeader, Patience, Time, Write, WriteId};
 use crate::image::Assembly;
 use crate::journal::Journal;
 use crate::log::{Entry, Payload};
@@ -92,6 +93,8 @@ struct Record {
     at: Arc<AtomicU64>,
     /// How many images it took in place of its state.
     restores: Arc<AtomicU64>,
+    /// How many images of its state it took.
+    images: Arc<AtomicU64>,
 }
 
 /// How many commands a chunk of a [`Record`]'s image holds.
@@ -108,6 +111,7 @@ impl Record {
             applied,
             at: Arc::new(AtomicU64::new(at)),
             restores: Arc::default(),
+            images: Arc::default(),
         }
     }
 }
@@ -127,6 +131,7 @@ impl Machine for Record {
 
     fn image(&mut self, at: Index) -> io::Result<Vec<Vec<u8>>> {
         self.at.store(at.get(), Ordering::SeqCst);
+        let _before = self.images.fetch_add(1, Ordering::SeqCst);
         let applied = self
             .applied
             .lock()
@@ -265,10 +270,40 @@ impl Cluster {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
                 }
-                Some(Outcome::Declined(error)) => panic!("a proposal declined: {error}"),
+                Some(outcome @ (Outcome::Declined(_) | Outcome::Readable(_))) => {
+                    panic!("a proposal came to {outcome:?}")
+                }
             }
         }
         panic!("no leader committed {command:?}");
+    }
+
+    /// Asks to read until a leader answers: the replica that did, and
+    /// the index its machine holds.
+    fn read(&self) -> (NodeId, Index) {
+        let deadline = patience_ends();
+        let mut to = node(1);
+        while Instant::now() < deadline {
+            let Some(handle) = self.handles.lock().unwrap().get(&to).cloned() else {
+                to = after(to);
+                continue;
+            };
+            match handle.read().settle() {
+                Some(Outcome::Readable(index)) => return (to, index),
+                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                Some(Outcome::Refused(NotLeader::Unknown)) | None => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    to = after(to);
+                }
+                Some(
+                    outcome @ (Outcome::Committed(_)
+                    | Outcome::Lost
+                    | Outcome::Unknown
+                    | Outcome::Declined(_)),
+                ) => panic!("a read came to {outcome:?}"),
+            }
+        }
+        panic!("no leader answered a read");
     }
 
     /// Whether `id` applies `command` within a while.
@@ -314,6 +349,35 @@ fn three_replicas_commit_and_apply_the_same_commands() {
             "n{id} applied every command once, in order"
         );
     }
+}
+
+#[test]
+fn a_leader_answers_a_read_once_its_machine_holds_every_earlier_write() {
+    let cluster = Cluster::new();
+    for round in 0..20_u8 {
+        let committed = cluster.commit(&[round]);
+        let (reader, index) = cluster.read();
+        assert!(index >= committed, "{index} holds the write at {committed}");
+        let applied = cluster.machines[&reader].applied.lock().unwrap().clone();
+        assert!(
+            applied.iter().any(|(_, command)| *command == [round]),
+            "{reader}'s machine holds it: {applied:?}"
+        );
+    }
+    let handles: Vec<Handle> = cluster.handles.lock().unwrap().values().cloned().collect();
+    let refused = handles
+        .iter()
+        .filter(|handle| {
+            matches!(
+                handle.read().settle(),
+                Some(Outcome::Refused(NotLeader::Follows(_)))
+            )
+        })
+        .count();
+    assert!(
+        refused >= 1,
+        "a follower answers no read, but names its leader"
+    );
 }
 
 #[test]
@@ -638,6 +702,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         disk: Disk { jobs: None },
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
+        reads: Reads::default(),
         started: Instant::now(),
         held: None,
         assembly: Assembly::default(),
@@ -654,6 +719,40 @@ fn bare_driver() -> Driver<Wire, Record> {
         1,
         1,
     )))
+}
+
+#[test]
+fn a_read_waits_until_the_leader_is_sure() {
+    let mut core = Core::new(Config::new(
+        node(1),
+        std::iter::once(node(1)).collect(),
+        Patience::new(1, 2),
+        1,
+        1,
+    ));
+    let mut reads = Reads::default();
+    let (early, early_ticket) = mpsc::channel();
+    reads.ask(&core, early);
+    assert_eq!(
+        early_ticket.try_recv(),
+        Ok(Outcome::Refused(NotLeader::Unknown)),
+        "no leader yet"
+    );
+    let _elected = core.handle(Event::Tick(Time::from_millis(10)));
+    let (answer, ticket) = mpsc::channel();
+    reads.ask(&core, answer);
+    reads.retry(&core);
+    assert!(
+        ticket.try_recv().is_err(),
+        "its blank entry is not committed"
+    );
+    let _committed = core.handle(Event::Synced(WriteId::first()));
+    reads.retry(&core);
+    assert_eq!(
+        ticket.try_recv(),
+        Ok(Outcome::Readable(Index::new(1))),
+        "once it is"
+    );
 }
 
 #[test]
@@ -960,11 +1059,16 @@ fn a_replica_restarts_from_its_machine_and_the_entries_after_its_snapshot() {
 #[test]
 fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     let mut cluster = Cluster::compacting(Compaction::every(2));
-    for n in 0..6_u8 {
+    let lost = node(3);
+    // A replica compacts only what its own disk holds: one whose disk
+    // lags behind the commits may take no snapshot for a while.
+    let deadline = patience_ends();
+    let mut n = 0_u8;
+    while cluster.machines[&lost].images.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "n3 never took a snapshot");
         let _at = cluster.commit(&[n]);
+        n = n.wrapping_add(1);
     }
-    let lost = after(cluster.leader());
-    let _six = caught_up(&cluster, lost, 6);
     cluster.stop(lost);
     let config = Config::new(
         lost,

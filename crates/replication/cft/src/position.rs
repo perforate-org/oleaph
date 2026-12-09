@@ -1,6 +1,29 @@
-//! Where an entry sits in the log: its term and its index.
+//! Where an entry sits in the log, its term and its index, and when a
+//! replica's clock says something happened.
 
 use std::fmt;
+
+/// A point in time, in milliseconds from any origin the driver picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Time(u64);
+
+impl Time {
+    /// `millis` milliseconds after the origin.
+    #[must_use]
+    pub const fn from_millis(millis: u64) -> Self {
+        Self(millis)
+    }
+
+    /// Milliseconds after the origin.
+    #[must_use]
+    pub const fn as_millis(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) const fn after(self, millis: u64) -> Self {
+        Self(self.0.saturating_add(millis))
+    }
+}
 
 /// A term: the stretch of time one election starts, with at most one
 /// leader.

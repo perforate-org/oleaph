@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -739,6 +739,13 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   投票者(`eligible`)。後者がないと、自分を外す未コミットの変更を持つレプリカが立候補もせず、
   ログの遅れた投票者全員に投票を断って、誰もリーダーになれなくなる。
   learner はログを受け取るが投票しない。
+- 時刻: 全レプリカが読む一つの時計 `now` を `pass` が進める。フォロワーはリーダーから最後に聞いてから
+  (または再起動してから)少なくとも `Patience` 待つ(`deadline`)。リーダーは追記に時刻を押し(`stamp`)、
+  フォロワーは受け取った最新の印を確認に付けて返す。過半数の印が `Patience` より新しく、自分の任期の
+  項目をコミット済みなら、リーダーはリースを持つ(`holdsLease`)。性質 `leaseSafety` は、リースの間は
+  後の任期のリーダーがいないこと。コードは時計の読み遅れ(最大 1 拍)と進み方の差のぶんリースを
+  1 ハートビートと 1/8 短くするが、正確な一つの時計のモデルはそれを省く。リースを持たないリーダーが
+  降りる(コードの check-quorum)のは常に安全なのでモデルには入れない。
 - スナップショット: レプリカは `base` までをスナップショットに置き換える(`compact`)。置き換えられる
   のはコミット済みで自分のディスクにある分だけ。スナップショットの中身は、モデルではその範囲の
   項目そのものとして書く(比較のため `log`・`disk` には項目を残し、レプリカはその中を読まない)。
@@ -763,15 +770,16 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 `m4`(4 台、うち 3 台が最初の投票者)は `init` からではメンバー変更のコミットまでほぼ届かないので、
 `ledInit`(`blankCommitted` の終わり、つまり n1 が任期 1 で空の項目をコミットした状態。送った
 メッセージは失われたものとする)から 2 倍の手数で走らせる。
-`committedSomething`・`committedInALaterTerm`・`installedSnapshot`(`n3`、後の二つは pre-vote と
-選挙の往復が要るので 2 倍の手数)・
+`committedSomething`・`heldLease`・`committedInALaterTerm`・`installedSnapshot`(`n3`、後の二つは
+pre-vote と選挙の往復が要るので 2 倍の手数)・
 `changedVoters`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。
 
 `crates/replication/cft/src/core/trace.rs` がモデルの実行を 1 ステップずつ `Core` に渡す。再生器が
-ネットワークとディスクを演じ、`timeout` を時計の `Tick`、`sync` を書き込みの
+ネットワークとディスクを演じ、`timeout` を時計の `Tick`(どの期限よりも後)、`sync` を書き込みの
 `Event::Synced`、配送を `Event::Received` に写し、各ステップの後で任期・投票・ログ・
-ディスク・役割・確認済みの位置・コミットを比べる。元リーダーはクラッシュするまでモデルより
+ディスク・役割・確認済みの位置・コミット・フォロワーの印・リーダーが受け取った印を比べる。
+`pass` はコードの時計と関係しないので何もしない(印はモデルの値をそのまま運ぶ)。元リーダーはクラッシュするまでモデルより
 先にコミットを知ってよい(モデルは `advanceCommit` を別の行動にしている)。`change` は
 `Core::change`、`leave`・`retire` は `Core::settle`、`compact` はモデルの新しい `base` での
 `Core::compact` に写す。スナップショットはモデルの `base` と、その後ろのログを比べる。`m4` の実行は再生器が
@@ -801,8 +809,10 @@ quint run --backend typescript --main n3 --step progress --invariant installedSn
 learner が立候補する、コミットを知らない変更で外れたレプリカが立候補できない、外れたリーダーが降りない)は `m4` のシナリオが捕まえる。
 pre-vote の変異体(古いログに「する」と答える、待っているフォロワーが投票の依頼を読む・pre-vote に
 「する」と答える、後の任期・クラッシュで待つのをやめる、立候補できないレプリカが待ち続ける、
-聞かずに立候補する、立候補者が pre-vote を数える、後の任期の拒否を取らない、拒否が聞かれた任期を運ぶ)も
-シナリオが捕まえる。
+聞かずに立候補する、立候補者が pre-vote を数える、後の任期の拒否を取らない、拒否が聞かれた任期を運ぶ)と
+リースの変異体(待つフォロワーが期限前に立つ、追記で待ちが延びない、クラッシュが待ちを忘れる、
+リースが `Patience` より長い、自分の任期のコミットなしでリースを持つ、フォロワーが受け取った印でなく
+今の時刻を返す)もシナリオが捕まえる。
 
 ## 実行
 
