@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=registry.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -52,7 +52,9 @@ if runs run; then
     "a new replica that takes every key on|s/end: mine.end, gen: g \+ 1/end: End, gen: g + 1/"
   )
   check_mutants "$spec" n4f1
+fi
 
+if runs simulate; then
   simulate "$spec" n4f1
 fi
 

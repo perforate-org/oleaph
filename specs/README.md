@@ -785,6 +785,9 @@ pre-vote と選挙の往復が要るので 2 倍の手数)・
 `changedVoters`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。`safety` のシミュレーションはインスタンスごとに
 コアの数に分け、目撃条件と並べて走らせる(`m4` 1 本だけで CI の 30 分制限に近づいたため)。
+目撃条件はまず `check.sh` に書いた種から 1 本だけ走らせる(届くと分かっている実行なので数秒)。
+ランダムに探すと `committedInALaterTerm` は 1 本見つけるのに手元でも 5 分半かかり、CI の 30 分を超えた。
+モデルを変えてその種で届かなくなったときだけランダムに探し、見つかった種を表示するので、それを `check.sh` に書く。
 
 `crates/replication/cft/src/core/trace.rs` がモデルの実行を 1 ステップずつ `Core` に渡す。再生器が
 ネットワークとディスクを演じ、`timeout` を時計の `Tick`(どの期限よりも後)、`sync` を書き込みの
@@ -865,16 +868,18 @@ npm install -g @informalsystems/quint@0.35.0   # Java 17 以上も(Apalache 用)
 specs/check.sh
 ```
 
-`specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外(CI の `quint` ジョブ)、
+`specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外で、次の 3 つを合わせたもの:
+`mutants` は型検査・シナリオ・感度分析、`simulate` はランダムシミュレーションと目撃条件、`replay` はトレースの再生
+(CI の `quint` ジョブは仕様ごと・この 3 つごとに別のジョブ)。
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる。bft の深さ 3 は約 30 分)、
-`replay` はトレースの再生だけ(`quint-verify.yml` が夜間に、`traces/` を持つ仕様を
+`replay` は夜間にも(`quint-verify.yml` が、`traces/` を持つ仕様を
 `QUINT_TRACES=1000 QUINT_TRACE_STEPS=80` で走らせ、失敗したら再生した実行を成果物に残す)、
 `inductive` は bft の帰納的不変条件の検査(2 つ目の引数で 1 つを選べる。`quint-verify.yml` が
 1 つずつ別のジョブで走らせる)、省略すると `inductive` 以外のすべて。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
-インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
+インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様と部分ごとに別のジョブで
 並べて走らせ、仕様の一覧は `specs/list.sh` が `*/check.sh` から作る。新しい仕様はディレクトリと
 `check.sh` を足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
 (`quint run`)、トレースの再生(`bft`・`txn`・`registry`・`raft`。Rust のツールチェーンも要る)、Apalache による有界モデル検査

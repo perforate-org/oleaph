@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=import.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -49,7 +49,9 @@ if runs run; then
     "a split while importing|s/else if \(imports.keys\(\) != Set\(\)\) refuse\(\"importing\"\)\n    //"
   )
   check_mutants "$spec" s2k3
+fi
 
+if runs simulate; then
   simulate "$spec" s2k3
 fi
 

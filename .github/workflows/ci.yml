@@ -98,10 +98,12 @@ jobs:
       - id: list
         run: echo "specs=$(specs/list.sh)" >> "$GITHUB_OUTPUT"
 
-  # Each spec in a job of its own, side by side; within one, check.sh runs
-  # the mutants and the simulations side by side too.
+  # Each part of each spec's checks in a job of its own, side by side:
+  # the scenarios and their mutants, the simulations, and trace
+  # validation. Within one, check.sh runs the mutants and the simulations
+  # side by side too.
   quint:
-    name: quint specs (${{ matrix.spec }})
+    name: quint specs (${{ matrix.spec }}, ${{ matrix.part }})
     needs: quint-specs
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -109,23 +111,35 @@ jobs:
       fail-fast: false
       matrix:
         spec: ${{ fromJSON(needs.quint-specs.outputs.specs) }}
+        part: [mutants, simulate, replay]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Not every spec is replayed against the code: its job ends here.
+      - id: has
+        run: |
+          if grep -q "^if runs ${{ matrix.part }}; then" specs/${{ matrix.spec }}/check.sh; then
+            echo "part=yes" >> "$GITHUB_OUTPUT"
+          fi
       # Trace validation replays the models' runs against crates/replication
       # and crates/storage.
-      - name: Install the pinned toolchain
+      - if: steps.has.outputs.part && matrix.part == 'replay'
+        name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - if: steps.has.outputs.part && matrix.part == 'replay'
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: quint
-      - uses: actions/setup-node@v4
+      - if: steps.has.outputs.part
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install quint
+      - if: steps.has.outputs.part
+        name: Install quint
         run: npm install --global @informalsystems/quint@0.35.0
-      - run: specs/${{ matrix.spec }}/check.sh run
+      - if: steps.has.outputs.part
+        run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
         env:
           QUINT_SAMPLES: 3000
 
