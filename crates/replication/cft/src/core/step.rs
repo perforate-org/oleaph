@@ -3,7 +3,7 @@
 use oleaph_consensus::NodeId;
 
 use super::disk::WriteId;
-use crate::log::{Base, Entry};
+use crate::log::{Base, Entry, Testimony};
 use crate::message::Message;
 use crate::position::{Incarnation, Index, Term};
 
@@ -161,6 +161,7 @@ impl Write {
 pub type Parts = (
     Option<Hard>,
     Option<Snapshot>,
+    Vec<Testimony>,
     Vec<Write>,
     Vec<Outgoing>,
     Option<Index>,
@@ -235,9 +236,11 @@ impl Outgoing {
 /// 1. Writes [`Step::hard`], if any, and [`Step::snapshot`], if any, and
 ///    syncs them: no message may leave before the term, the vote and the
 ///    snapshot it rests on are on disk.
-/// 2. Hands [`Step::writes`] to the log on disk, in order, and reports
-///    each sync with [`Event::Synced`](super::Event::Synced). It need not
-///    wait for them: the replica counts only what the syncs report.
+/// 2. Hands [`Step::testimony`] and then [`Step::writes`] to the log on
+///    disk, in order, and reports each sync with
+///    [`Event::Synced`](super::Event::Synced). It need not wait for them:
+///    the replica counts only what the syncs report, and a sync of a write
+///    holds the records before it.
 /// 3. Sends [`Step::sends`].
 /// 4. Applies the committed entries up to [`Step::commit`], if any.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -245,6 +248,7 @@ impl Outgoing {
 pub struct Step {
     hard: Option<Hard>,
     snapshot: Option<Snapshot>,
+    testimony: Vec<Testimony>,
     writes: Vec<Write>,
     sends: Vec<Outgoing>,
     commit: Option<Index>,
@@ -262,6 +266,14 @@ impl Step {
     #[must_use]
     pub const fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
+    }
+
+    /// The records of writes on the fast path that the leader appended,
+    /// to keep with the writes: a crash must not lose them before the
+    /// writes it answered for (see [`Core::accept`](super::Core::accept)).
+    #[must_use]
+    pub fn testimony(&self) -> &[Testimony] {
+        &self.testimony
     }
 
     /// The writes to the log, in order.
@@ -288,6 +300,7 @@ impl Step {
         (
             self.hard,
             self.snapshot,
+            self.testimony,
             self.writes,
             self.sends,
             self.commit,
@@ -296,6 +309,10 @@ impl Step {
 
     pub(crate) fn put(&mut self, snapshot: Snapshot) {
         self.snapshot = Some(snapshot);
+    }
+
+    pub(crate) fn record(&mut self, testimony: Testimony) {
+        self.testimony.push(testimony);
     }
 
     pub(crate) fn write(&mut self, write: Write) {

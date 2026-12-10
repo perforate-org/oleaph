@@ -1,7 +1,7 @@
 //! Replicas on no threads of their own: a test paces them, with a clock,
 //! disks and a network that move only when it says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future as _;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -485,5 +485,78 @@ fn a_paced_witness_answers_once_its_record_is_synced() {
         paced.handle(2).witness(clash).try_take(),
         Some(crate::core::Witnessed::Clashes(fast.id())),
         "a refusal it answers at once"
+    );
+}
+
+#[test]
+fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_record() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    paced
+        .handle(1)
+        .keep(crate::node::Syncs::Every(std::time::Duration::from_secs(
+            3600,
+        )));
+    // Its pace syncs once at once, then not for an hour.
+    take(&paced);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast.clone(), applied);
+    take(&paced);
+    assert!(
+        accepted.try_take().is_none(),
+        "not answered before its disk holds it"
+    );
+    paced.handle(1).keep(crate::node::Syncs::EachWrite);
+    take(&paced);
+    let term = paced.handle(1).status().unwrap().term();
+    let Some(Outcome::Appended(place)) = accepted.try_take() else {
+        panic!("not answered as appended once synced");
+    };
+    assert_eq!(place.term(), term, "in its term");
+    let (started, _) = paced.nodes.remove(&node(1)).unwrap();
+    assert!(started.stop().is_ok());
+    let (_, recovered) = Journal::open(paced.dir.path().join("1"), Options::default()).unwrap();
+    assert_eq!(
+        recovered.testimony,
+        [crate::log::Testimony::new(fast, term)],
+        "its record is on its disk"
+    );
+}
+
+#[test]
+fn a_leader_answers_a_write_on_the_fast_path_once_applied_while_its_members_change() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    let voters: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
+    let _change = paced
+        .handle(1)
+        .change(voters, std::iter::once(node(4)).collect());
+    take(&paced);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast, applied);
+    take(&paced);
+    assert!(
+        accepted.try_take().is_none(),
+        "not answered as appended while the change is under way"
+    );
+    assert!(
+        matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
+    );
+}
+
+#[test]
+fn a_write_on_the_fast_path_checked_before_the_leaders_term_began_waits_until_it_applies() {
+    let mut paced = Paced::new(3);
+    let _applied = led(&mut paced);
+    let first = paced.handle(1).status().unwrap().led_from().unwrap();
+    let before = Index::new(first.get() - 1);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast, before);
+    take(&paced);
+    assert!(accepted.try_take().is_none(), "not answered as appended");
+    assert!(
+        matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
     );
 }

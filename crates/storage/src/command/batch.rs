@@ -101,6 +101,16 @@ impl WriteBatch {
         self.ops.is_empty()
     }
 
+    /// Whether every value it sets lasts until it is overwritten or
+    /// removed: none expires.
+    #[must_use]
+    pub fn lasts(&self) -> bool {
+        self.ops.iter().all(|op| match op {
+            KvOp::Put { lifetime, .. } => *lifetime == Lifetime::Lasting,
+            KvOp::Delete { .. } => true,
+        })
+    }
+
     /// Whether every key it changes is in `span`.
     #[must_use]
     pub fn fits(&self, span: &Span) -> bool {

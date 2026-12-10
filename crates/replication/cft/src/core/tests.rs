@@ -143,7 +143,7 @@ impl Cluster {
     /// first, then the writes, kept until a sync, then the messages, then
     /// the commit.
     fn carry(&mut self, id: NodeId, step: super::Step) {
-        let (hard, snapshot, writes, sends, commit) = step.into_parts();
+        let (hard, snapshot, accepted, writes, sends, commit) = step.into_parts();
         let replica = self.replicas.get_mut(&id).unwrap();
         if let Some(hard) = hard {
             replica.hard = hard;
@@ -152,6 +152,9 @@ impl Cluster {
             // The restart record holds the records it keeps.
             replica.testimony = replica.core.testimony();
         }
+        // The leader's records of the writes it appended, which the
+        // writer counts once they are durable: kept at once here.
+        replica.testimony.extend(accepted);
         match snapshot {
             Some(Snapshot::Taken { base, .. }) => replica.base = base,
             Some(Snapshot::Received(base)) => {

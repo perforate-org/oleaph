@@ -18,14 +18,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    ChangeError, Edit, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part, Patience,
-    Record, Standing, Start, Syncs, Time,
+    ChangeError, Edit, Fast, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
+    Patience, Record, Standing, Start, Status, Syncs, Time,
 };
-use oleaph_consensus::{Duty, Reads, Replicated, Role, Route};
+use oleaph_consensus::{Accepted, Duty, FastId, Reads, Replicated, Role, Route, Wait, Witnessed};
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
-use oleaph_storage::{AnyMedium, Command, KvStateOn, Restrata, Spans, WriteBatch};
+use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
 use oleaph_wal::Integrity;
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
@@ -244,6 +244,26 @@ impl<C: Config> Replica<C> {
             }
             other => Err(self.failed(other.as_ref())),
         }
+    }
+
+    /// Appends `fast`, a write on the fast path that applies to the state
+    /// as this replica applied it up to `checked`: where it went once its
+    /// disk holds it, with no change of members under way then, and the
+    /// voters, if none is under way still. A change that completed since
+    /// committed the write first, so its voters are as good as those it
+    /// was appended among.
+    async fn appended(&self, fast: Fast, checked: Index) -> Option<Accepted> {
+        let ticket = self.handle.accept(fast, checked);
+        self.synced();
+        let Some(Outcome::Appended(at)) = ticket.await else {
+            return None;
+        };
+        let now = self.core().ok().filter(Status::settled)?;
+        Some(Accepted::Appended {
+            term: at.term().get(),
+            index: at.index().get(),
+            voters: now.voters(),
+        })
     }
 
     /// Splits the shard at `at` into the new shard `right`, whose replicas
@@ -510,7 +530,7 @@ impl<C: Config> Replica<C> {
     /// # Errors
     ///
     /// [`Error::Stopped`] once it stopped.
-    fn core(&self) -> Result<oleaph_cft::Status> {
+    fn core(&self) -> Result<Status> {
         self.handle
             .status()
             .ok_or_else(|| Error::Stopped("the replica stopped".into()))
@@ -649,11 +669,68 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
-        match self.replicate(command).await?.1 {
-            Applied::Data(outcome) => Ok(outcome),
-            Applied::Misrouted(shard) => Err(misrouted(shard).into()),
-            Applied::Split(_) | _ => Err(Error::Raft("a command applied as a split".into()).into()),
+        data(self.replicate(command).await?.1)
+    }
+
+    /// Appends `batch` on the fast path. It answers once this replica,
+    /// the leader, holds it durably, if `wait` lets it, its state as it
+    /// applied the log tells already that the batch applies, and its
+    /// voters stayed as they were, with no change under way; otherwise
+    /// once it applied it.
+    async fn accept(
+        &self,
+        id: FastId,
+        batch: WriteBatch,
+        wait: Wait,
+    ) -> oleaph_consensus::Result<Accepted> {
+        let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
+        let fast = fast(id, batch, C::now())?;
+        let early = wait == Wait::Appended && admission == Admission::Applies;
+        if early && let Some(appended) = self.appended(fast.clone(), checked).await {
+            return Ok(appended);
         }
+        let ticket = self.handle.settle(fast);
+        self.synced();
+        match ticket.await {
+            Some(Outcome::Applied(_, applied)) => Ok(Accepted::Applied(data(applied?)?)),
+            other => Err(self.failed(other.as_ref()).into()),
+        }
+    }
+
+    /// Records `batch` as a witness. A batch that is not quick to apply,
+    /// such as one whose values expire, it declines.
+    async fn witness(&self, id: FastId, batch: WriteBatch) -> oleaph_consensus::Result<Witnessed> {
+        if !batch.lasts() {
+            return Ok(Witnessed::Declined);
+        }
+        let ticket = self.handle.witness(fast(id, batch, C::now())?);
+        match ticket.await {
+            Some(oleaph_cft::Witnessed::Recorded(term)) => Ok(Witnessed::Recorded(term.get())),
+            Some(
+                oleaph_cft::Witnessed::Clashes(_)
+                | oleaph_cft::Witnessed::Leads
+                | oleaph_cft::Witnessed::Outside
+                | _,
+            ) => Ok(Witnessed::Declined),
+            None => Err(Error::Stopped("the replica stopped".into()).into()),
+        }
+    }
+}
+
+/// `batch` as the write `id` on the fast path, ordered at `now`: the
+/// keys it touches, and the order the machine applies.
+fn fast(id: FastId, batch: WriteBatch, now: Deadline) -> Result<Fast> {
+    let keys: Vec<Vec<u8>> = batch.ops().iter().map(|op| op.key().to_vec()).collect();
+    let order = Order::Command(Proposal::new(Command::Kv(batch), now)?);
+    Ok(Fast::new(id, keys, order.encode()?))
+}
+
+/// What applying a command did to the shard's data.
+fn data(applied: Applied) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
+    match applied {
+        Applied::Data(outcome) => Ok(outcome),
+        Applied::Misrouted(shard) => Err(misrouted(shard).into()),
+        Applied::Split(_) | _ => Err(Error::Raft("a command applied as a split".into()).into()),
     }
 }
 
@@ -683,7 +760,7 @@ impl Effect {
 
 /// How far `id` is from holding what a leader, which says `status`,
 /// committed.
-fn progress(status: &oleaph_cft::Status, id: NodeId) -> Progress {
+fn progress(status: &Status, id: NodeId) -> Progress {
     match status.part(id) {
         Part::Voter => return Progress::Voter,
         Part::Stranger => return Progress::Stranger,

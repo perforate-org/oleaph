@@ -37,19 +37,19 @@
 //! [`Outcome::encode`], [`Abort::encode`] and [`Parcel::encode`] write
 //! them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::ops::Bound;
 use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::{NodeId, Peer, Replicated};
+use oleaph_consensus::{Accepted, FastId, NodeId, Peer, Replicated, Wait, Witnessed};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
-    Outcome, Parcel, ParcelDigest, Span, TxnId, Unreadable, Version,
+    Outcome, Parcel, ParcelDigest, Span, TxnId, Unreadable, Version, WriteBatch,
 };
 
 const MAP: u8 = 1;
@@ -71,6 +71,8 @@ const DIVIDE: u8 = 13;
 const PARCEL: u8 = 14;
 const DIGESTS: u8 = 15;
 const LATEST: u8 = 16;
+const ACCEPT: u8 = 17;
+const WITNESS: u8 = 18;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -93,6 +95,16 @@ const DIVIDED: u8 = 18;
 const PARCELED: u8 = 19;
 const DIGESTED: u8 = 20;
 const VALUES: u8 = 21;
+const APPENDED: u8 = 22;
+const WITNESSED: u8 = 23;
+
+/// The tag of [`Wait::Appended`].
+const APPENDED_FIRST: u8 = 0;
+/// The tag of [`Wait::Applied`].
+const APPLIED_FIRST: u8 = 1;
+
+/// The most voters a [`Reply::Appended`] names.
+const MOST_VOTERS: usize = 1 << 8;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
@@ -224,6 +236,25 @@ pub enum Call {
     /// [`Reply::Digests`]. A client that imports the span again need not
     /// stage what the shard holds already.
     Digests(Span),
+    /// The write `id` on the fast path, to the leader of a crash fault
+    /// tolerant shard: a [`Reply::Appended`] once it holds it durably, if
+    /// `wait` lets it, or a [`Reply::Applied`] once it applied it.
+    Accept {
+        /// Which write.
+        id: FastId,
+        /// What it writes.
+        batch: WriteBatch,
+        /// How long the leader waits.
+        wait: Wait,
+    },
+    /// The write `id` on the fast path, to a voter of a crash fault
+    /// tolerant shard that does not lead: a [`Reply::Witnessed`].
+    Witness {
+        /// Which write.
+        id: FastId,
+        /// What it writes.
+        batch: WriteBatch,
+    },
 }
 
 /// What became of an ingress, as a replica of a Byzantine fault tolerant
@@ -327,6 +358,19 @@ pub enum Reply {
     /// The answer to [`Call::Digests`]: their count, `u32`, then each
     /// digest's 32 bytes; at most 1024, the first.
     Digests(Vec<ParcelDigest>),
+    /// The answer to [`Call::Accept`] while the write is not applied yet:
+    /// the leader holds it durably at `index` of its log, in `term`, and
+    /// these are its voters, at most 256.
+    Appended {
+        /// The leader's term.
+        term: u64,
+        /// Where it went.
+        index: u64,
+        /// The leader's voters.
+        voters: BTreeSet<NodeId>,
+    },
+    /// The answer to [`Call::Witness`].
+    Witnessed(Witnessed),
 }
 
 impl Request {
@@ -434,6 +478,14 @@ impl Call {
                 out.push(DIGESTS);
                 span.encode(out)?;
             }
+            Self::Accept { id, batch, wait } => {
+                put_fast(out, ACCEPT, *id, batch)?;
+                out.push(match wait {
+                    Wait::Appended => APPENDED_FIRST,
+                    Wait::Applied | _ => APPLIED_FIRST,
+                });
+            }
+            Self::Witness { id, batch } => put_fast(out, WITNESS, *id, batch)?,
         }
         Ok(())
     }
@@ -516,6 +568,19 @@ impl Call {
             }),
             DIVIDE => Ok(Self::Divided),
             DIGESTS => Ok(Self::Digests(Span::decode(reader)?)),
+            ACCEPT => {
+                let (id, batch) = read_fast(reader)?;
+                let wait = match reader.read::<u8>()? {
+                    APPENDED_FIRST => Wait::Appended,
+                    APPLIED_FIRST => Wait::Applied,
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                Ok(Self::Accept { id, batch, wait })
+            }
+            WITNESS => {
+                let (id, batch) = read_fast(reader)?;
+                Ok(Self::Witness { id, batch })
+            }
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -548,7 +613,9 @@ impl Reply {
             | Self::Vouchers(_)
             | Self::Listed(_)
             | Self::Successions(_)
-            | Self::Divided(_) => None,
+            | Self::Divided(_)
+            | Self::Appended { .. }
+            | Self::Witnessed(_) => None,
         }
     }
 
@@ -637,16 +704,7 @@ impl Reply {
                 out.push(DIVIDED);
                 put_bytes(&mut out, divided)?;
             }
-            Self::Parcel(parcel) => {
-                out.push(PARCELED);
-                match parcel {
-                    None => out.push(NONE),
-                    Some(parcel) => {
-                        out.push(SOME);
-                        parcel.encode(&mut out)?;
-                    }
-                }
-            }
+            Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
             Self::Digests(digests) => {
                 out.push(DIGESTED);
                 put_count(&mut out, digests.len())?;
@@ -654,6 +712,12 @@ impl Reply {
                     out.extend_from_slice(digest.as_bytes());
                 }
             }
+            Self::Appended {
+                term,
+                index,
+                voters,
+            } => put_appended(&mut out, (*term, *index), voters)?,
+            Self::Witnessed(witnessed) => put_witnessed(&mut out, *witnessed),
         }
         Ok(out)
     }
@@ -711,6 +775,12 @@ impl Reply {
                 other => return Err(DecodeError::Tag(other)),
             }),
             DIGESTED => Self::Digests(read_digests(&mut reader)?),
+            APPENDED => read_appended(&mut reader)?,
+            WITNESSED => Self::Witnessed(match reader.read::<u8>()? {
+                NONE => Witnessed::Declined,
+                SOME => Witnessed::Recorded(reader.read()?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -771,6 +841,97 @@ impl Status {
             ))),
             other => Err(DecodeError::Tag(other)),
         }
+    }
+}
+
+/// Writes `tag`, then the write `id` on the fast path: its gateway and
+/// number, `u64` each, then `batch` as a command.
+fn put_fast(out: &mut Vec<u8>, tag: u8, id: FastId, batch: &WriteBatch) -> io::Result<()> {
+    out.push(tag);
+    out.extend_from_slice(&id.gate().to_le_bytes());
+    out.extend_from_slice(&id.seq().to_le_bytes());
+    let encoded = Command::Kv(batch.clone())
+        .encode()
+        .map_err(io::Error::other)?;
+    put_bytes(out, encoded.payload())
+}
+
+/// Reads what [`put_fast`] wrote after its tag.
+fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeError> {
+    let id = FastId::new(reader.read()?, reader.read()?);
+    match Command::decode(reader.bytes()?)? {
+        Command::Kv(batch) => Ok((id, batch)),
+        Command::Txn(_)
+        | Command::Prepare(_)
+        | Command::Decide(_)
+        | Command::Collect(_)
+        | Command::Script(_)
+        | _ => Err(DecodeError::Invalid),
+    }
+}
+
+/// Writes an answer that the leader appended a write at `index` in
+/// `term`, with `voters`: a tag, `term u64 index u64 count u32 voter u64*`.
+fn put_appended(
+    out: &mut Vec<u8>,
+    (term, index): (u64, u64),
+    voters: &BTreeSet<NodeId>,
+) -> io::Result<()> {
+    out.push(APPENDED);
+    out.extend_from_slice(&term.to_le_bytes());
+    out.extend_from_slice(&index.to_le_bytes());
+    put_count(out, voters.len())?;
+    for voter in voters {
+        out.extend_from_slice(&voter.get().to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Reads what [`put_appended`] wrote after its tag: each voter once, at
+/// most [`MOST_VOTERS`].
+fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
+    let term = reader.read()?;
+    let index = reader.read()?;
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MOST_VOTERS) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut voters = BTreeSet::new();
+    for _ in 0..count {
+        if !voters.insert(NodeId::new(reader.read()?)) {
+            return Err(DecodeError::Invalid);
+        }
+    }
+    Ok(Reply::Appended {
+        term,
+        index,
+        voters,
+    })
+}
+
+/// Writes `parcel`: a tag, none or some, then the parcel.
+fn put_parcel(out: &mut Vec<u8>, parcel: Option<&Parcel>) -> io::Result<()> {
+    out.push(PARCELED);
+    match parcel {
+        None => out.push(NONE),
+        Some(parcel) => {
+            out.push(SOME);
+            parcel.encode(out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes `witnessed`: a tag, none or some, then the term it was
+/// recorded in.
+fn put_witnessed(out: &mut Vec<u8>, witnessed: Witnessed) {
+    out.push(WITNESSED);
+    match witnessed {
+        Witnessed::Recorded(term) => {
+            out.push(SOME);
+            out.extend_from_slice(&term.to_le_bytes());
+        }
+        Witnessed::Declined | _ => out.push(NONE),
     }
 }
 
@@ -925,6 +1086,24 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             held(replica, |held| held.holds(start, end), read, Reply::Digests)
         }
         Call::Propose(command) => propose(replica, command).await,
+        Call::Accept { id, batch, wait } => match replica.accept(id, batch, wait).await {
+            Ok(Accepted::Appended {
+                term,
+                index,
+                voters,
+            }) => Reply::Appended {
+                term,
+                index,
+                voters,
+            },
+            Ok(Accepted::Applied(outcome)) => Reply::Applied(outcome),
+            Ok(other) => Reply::Failed(format!("accepted as {other:?}")),
+            Err(error) => failed(error),
+        },
+        Call::Witness { id, batch } => match replica.witness(id, batch).await {
+            Ok(witnessed) => Reply::Witnessed(witnessed),
+            Err(error) => failed(error),
+        },
         // A crash fault tolerant shard takes the coordinator's word.
         Call::Grounded(command, _) => propose(replica, *command).await,
         Call::Submit(_) | Call::Status { .. } => {
@@ -1028,7 +1207,10 @@ mod tests {
     use std::ops::Bound;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::{Duty, Members, NodeId, Peer, Reads, Replicated, Route, Transaction};
+    use oleaph_consensus::{
+        Accepted, Duty, FastId, Members, NodeId, Peer, Reads, Replicated, Route, Transaction, Wait,
+        Witnessed,
+    };
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::Registry;
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
@@ -1149,6 +1331,34 @@ mod tests {
             let mut state = self.state.lock().unwrap();
             let next = Version::new(state.version().get().checked_add(1).unwrap());
             Ok(state.apply(next, command).sure())
+        }
+
+        /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
+        /// answer before it applied; applied otherwise.
+        async fn accept(
+            &self,
+            _id: FastId,
+            batch: WriteBatch,
+            wait: Wait,
+        ) -> oleaph_consensus::Result<Accepted> {
+            if wait == Wait::Appended {
+                self.leads()?;
+                return Ok(Accepted::Appended {
+                    term: 1,
+                    index: 9,
+                    voters: (1..=3).map(NodeId::new).collect(),
+                });
+            }
+            Ok(Accepted::Applied(self.propose(Command::Kv(batch)).await?))
+        }
+
+        /// Recorded in the term of the write's gateway, by way of a test.
+        async fn witness(
+            &self,
+            id: FastId,
+            _batch: WriteBatch,
+        ) -> oleaph_consensus::Result<Witnessed> {
+            Ok(Witnessed::Recorded(id.gate()))
         }
     }
 
@@ -1279,6 +1489,56 @@ mod tests {
     }
 
     #[test]
+    fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
+        let replica = Fake::new(Route::Here);
+        let batch = WriteBatch::new().put("a", "1");
+        let accept = |wait| Call::Accept {
+            id: FastId::new(7, 1),
+            batch: batch.clone(),
+            wait,
+        };
+        assert_eq!(
+            ask(&replica, accept(Wait::Appended)),
+            Reply::Appended {
+                term: 1,
+                index: 9,
+                voters: (1..=3).map(NodeId::new).collect()
+            },
+            "appended"
+        );
+        assert_eq!(
+            ask(&replica, accept(Wait::Applied)),
+            Reply::Applied(Outcome::Committed(Version::new(1))),
+            "applied"
+        );
+        let witness = Call::Witness {
+            id: FastId::new(4, 1),
+            batch: batch.clone(),
+        };
+        assert_eq!(
+            ask(&replica, witness),
+            Reply::Witnessed(Witnessed::Recorded(4)),
+            "witnessed"
+        );
+        let follower = Fake::new(Route::Leader(NodeId::new(2)));
+        assert_eq!(
+            ask(&follower, accept(Wait::Appended)),
+            Reply::NotLeader(Some(NodeId::new(2))),
+            "a follower names the leader"
+        );
+        let elsewhere = Call::Accept {
+            id: FastId::new(7, 3),
+            batch: WriteBatch::new().put("x", "1"),
+            wait: Wait::Applied,
+        };
+        assert_eq!(
+            ask(&replica, elsewhere),
+            Reply::Misrouted(left()),
+            "misrouted"
+        );
+    }
+
+    #[test]
     fn a_follower_names_the_leader() {
         let replica = Fake::new(Route::Leader(NodeId::new(2)));
         for call in [Call::Begin, put("a", "1")] {
@@ -1342,6 +1602,17 @@ mod tests {
                 span: left().span().clone()
             }),
             Just(Call::Digests(left().span().clone())),
+            (any::<(u64, u64)>(), bytes(), bytes(), any::<bool>()).prop_map(
+                |((gate, seq), key, value, early)| Call::Accept {
+                    id: FastId::new(gate, seq),
+                    batch: WriteBatch::new().put(key, value),
+                    wait: if early { Wait::Appended } else { Wait::Applied },
+                }
+            ),
+            (any::<(u64, u64)>(), bytes()).prop_map(|((gate, seq), key)| Call::Witness {
+                id: FastId::new(gate, seq),
+                batch: WriteBatch::new().delete(key),
+            }),
         ]
     }
 
@@ -1391,6 +1662,18 @@ mod tests {
                 .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
             proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
                 Reply::Digests(digests.into_iter().map(ParcelDigest::new).collect())
+            }),
+            (
+                any::<(u64, u64)>(),
+                proptest::collection::btree_set(any::<u64>(), 0..4)
+            )
+                .prop_map(|((term, index), voters)| Reply::Appended {
+                    term,
+                    index,
+                    voters: voters.into_iter().map(NodeId::new).collect(),
+                }),
+            proptest::option::of(any::<u64>()).prop_map(|term| {
+                Reply::Witnessed(term.map_or(Witnessed::Declined, Witnessed::Recorded))
             }),
         ]
     }
@@ -1453,6 +1736,32 @@ mod tests {
             Reply::decode(&bytes),
             Err(oleaph_codec::DecodeError::Invalid),
             "one too many"
+        );
+    }
+
+    #[test]
+    fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
+        let appended = |voters: std::ops::Range<u64>| Reply::Appended {
+            term: 1,
+            index: 2,
+            voters: voters.map(NodeId::new).collect(),
+        };
+        let most = appended(0..256);
+        let bytes = most.encode().unwrap();
+        assert_eq!(Reply::decode(&bytes), Ok(most), "as many as may be");
+        let over = appended(0..257).encode().unwrap();
+        assert_eq!(
+            Reply::decode(&over),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one too many"
+        );
+        let mut twice = appended(0..2).encode().unwrap();
+        let last = twice.len().checked_sub(8).unwrap();
+        drop(twice.splice(last.., 0_u64.to_le_bytes()));
+        assert_eq!(
+            Reply::decode(&twice),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "a voter named twice"
         );
     }
 

@@ -284,7 +284,9 @@ mod tests {
                 | Call::Grounded(..)
                 | Call::Listed(_)
                 | Call::Parcel { .. }
-                | Call::Digests(_) => Reply::Uncertified,
+                | Call::Digests(_)
+                | Call::Accept { .. }
+                | Call::Witness { .. } => Reply::Uncertified,
             })
         }
     }

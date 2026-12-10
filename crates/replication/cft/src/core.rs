@@ -720,17 +720,23 @@ impl Core {
     {
         self.leads()?;
         let term = self.hard.term();
+        let mut testimony = Vec::new();
         let payloads: Vec<Payload> = requests
             .into_iter()
             .map(|request| match request {
                 Request::Command(command) => Payload::Command(command),
                 Request::Fast(fast) => {
                     self.pool.accept(fast.clone(), term);
+                    testimony.push(Testimony::new(fast.clone(), term));
                     Payload::Fast(fast)
                 }
             })
             .collect();
-        Ok(self.put_forward(payloads))
+        let (proposed, mut step) = self.put_forward(payloads);
+        for record in testimony {
+            step.record(record);
+        }
+        Ok((proposed, step))
     }
 
     // ------------------------------------------------------------------
@@ -776,7 +782,9 @@ impl Core {
 
     /// As the leader, appends `fast` to the log and records it in its
     /// term, whatever it holds: the witnesses turn down a write of a key
-    /// another write they hold touches.
+    /// another write they hold touches. The step's testimony holds the
+    /// record, which the disk keeps with the entry: the leader counts
+    /// among the superquorum once both are durable.
     ///
     /// # Errors
     ///

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use std::ops::Bound;
 
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, KeyValue, KvStateOn, Medium, Outcome, Version};
+use oleaph_storage::{Command, KeyValue, KvStateOn, Medium, Outcome, Version, WriteBatch};
 
 use crate::error::Result;
+use crate::fast::{Accepted, FastId, Wait, Witnessed};
 use crate::node::{NodeId, Peer};
 
 /// What a Raft replica is doing in its shard's consensus.
@@ -195,6 +196,46 @@ pub trait Replicated: Send + Sync {
     /// [`Error::Misrouted`](crate::Error::Misrouted) when the shard does
     /// not hold what it touches.
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send;
+
+    /// As the leader, appends `batch`, the write `id` on the fast path
+    /// (see [`FastId`]), and records it as a witness: it answers as `wait`
+    /// says once its disk holds both, or once it applied it if its state
+    /// does not tell yet that the batch applies as it is, or a change of
+    /// members is under way. A replica that takes no writes on the fast
+    /// path refuses it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replicated::propose`], and [`Error::Failed`](crate::Error::Failed)
+    /// when the replica takes no writes on the fast path.
+    fn accept(
+        &self,
+        _id: FastId,
+        _batch: WriteBatch,
+        _wait: Wait,
+    ) -> impl Future<Output = Result<Accepted>> + Send {
+        async { Err(no_fast_path()) }
+    }
+
+    /// As a voter that does not lead, records `batch`, the write `id` on
+    /// the fast path, unless it holds another write of one of its keys,
+    /// and answers once its disk holds the record.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Failed`](crate::Error::Failed) when the replica stopped.
+    fn witness(
+        &self,
+        _id: FastId,
+        _batch: WriteBatch,
+    ) -> impl Future<Output = Result<Witnessed>> + Send {
+        async { Ok(Witnessed::Declined) }
+    }
+}
+
+/// The error of a replica that takes no writes on the fast path.
+fn no_fast_path() -> crate::Error {
+    crate::Error::Failed("this replica takes no writes on the fast path".into())
 }
 
 /// A transaction on a replicated shard: it reads one version and holds
@@ -278,6 +319,23 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {
         T::propose(self, command)
     }
+
+    fn accept(
+        &self,
+        id: FastId,
+        batch: WriteBatch,
+        wait: Wait,
+    ) -> impl Future<Output = Result<Accepted>> + Send {
+        T::accept(self, id, batch, wait)
+    }
+
+    fn witness(
+        &self,
+        id: FastId,
+        batch: WriteBatch,
+    ) -> impl Future<Output = Result<Witnessed>> + Send {
+        T::witness(self, id, batch)
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +352,7 @@ mod tests {
 
     use super::{Duty, Members, Reads, Replicated, Route, Transaction};
     use crate::error::{Error, Result};
+    use crate::fast::{FastId, Wait, Witnessed};
     use crate::node::{NodeId, Peer};
 
     fn peer(id: u8) -> Peer {
@@ -390,6 +449,24 @@ mod tests {
         let ids: Vec<u64> = members.peers().map(|(id, _)| id.get()).collect();
         assert_eq!(ids, [3, 4], "every member");
         assert_eq!(members.position(), 5, "where it was set");
+    }
+
+    #[test]
+    fn a_replica_takes_no_writes_on_the_fast_path_unless_it_says_so() {
+        let shared = Arc::new(Fixed);
+        let batch = || WriteBatch::new().put("a", "1");
+        let accepted = shared
+            .accept(FastId::new(1, 1), batch(), Wait::Appended)
+            .now_or_never();
+        assert!(
+            matches!(accepted, Some(Err(Error::Failed(_)))),
+            "{accepted:?}"
+        );
+        let witnessed = shared.witness(FastId::new(1, 1), batch()).now_or_never();
+        assert!(
+            matches!(witnessed, Some(Ok(Witnessed::Declined))),
+            "{witnessed:?}"
+        );
     }
 
     #[test]

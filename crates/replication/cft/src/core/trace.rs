@@ -334,7 +334,7 @@ struct Driven {
 
 impl Driven {
     fn carry(&mut self, step: super::Step) {
-        let (hard, snapshot, writes, _, _) = step.into_parts();
+        let (hard, snapshot, _, writes, _, _) = step.into_parts();
         if let Some(hard) = hard {
             self.hard = hard;
         }

@@ -760,6 +760,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         disk: Disk::Thread(None),
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
+        holding: BTreeMap::new(),
         reads: Reads::default(),
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
@@ -1024,7 +1025,7 @@ fn a_restart_is_durable_before_the_write_returns() {
             Vec::new(),
             Until::Durable,
         );
-        let written = disk.write(None, Some(restart), Vec::new());
+        let written = disk.write(None, Some(restart), (Vec::new(), Vec::new()));
         let _told = done.send(written.is_ok());
     });
     let job = queue.recv_timeout(PATIENCE).unwrap();
@@ -1168,7 +1169,10 @@ fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
         Vec::new(),
         Until::Queued,
     );
-    assert!(disk.write(None, Some(restart), Vec::new()).is_ok());
+    assert!(
+        disk.write(None, Some(restart), (Vec::new(), Vec::new()))
+            .is_ok()
+    );
     let job = queue.try_recv().unwrap();
     assert!(job.restarts(), "the restart is queued");
     assert!(job.durable().is_none(), "and nobody waits for it");

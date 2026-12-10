@@ -26,7 +26,9 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Successions(_)
         | Call::Divided
         | Call::Parcel { .. }
-        | Call::Digests(_) => return None,
+        | Call::Digests(_)
+        | Call::Accept { .. }
+        | Call::Witness { .. } => return None,
     })
 }
 

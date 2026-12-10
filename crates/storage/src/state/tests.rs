@@ -965,6 +965,14 @@ fn a_state_fits_a_span_only_with_every_key_in_it() {
     assert!(!fits("c"), "b is before c");
 }
 
+#[test]
+fn a_batch_lasts_unless_a_value_it_sets_expires() {
+    let lasting = WriteBatch::new().put("a", "1").delete("b");
+    assert!(lasting.lasts(), "sets and removes");
+    let expiring = lasting.put_for("c", "1", crate::Lifetime::Until(Deadline::new(9)));
+    assert!(!expiring.lasts(), "a value that expires");
+}
+
 /// A state on either medium splits into a medium of the other kind as it
 /// splits into one of its own.
 #[test]
