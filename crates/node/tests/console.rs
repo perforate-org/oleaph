@@ -88,15 +88,20 @@ impl Console {
         self.read(lines)
     }
 
+    /// Reads an answer of `lines` lines, or of one that says what went
+    /// wrong: an error takes one line, whatever the answer would.
     fn read(&self, lines: usize) -> String {
-        let answer: Vec<String> = (0..lines)
-            .map(|_| {
-                self.lines
-                    .recv_timeout(ANSWER_TIMEOUT)
-                    .unwrap_or_else(|error| panic!("no answer: {error}"))
-            })
-            .collect();
+        let mut answer = vec![self.line()];
+        if !answer.iter().any(|first| first.starts_with("error")) {
+            answer.extend((1..lines).map(|_| self.line()));
+        }
         answer.join("\n")
+    }
+
+    fn line(&self) -> String {
+        self.lines
+            .recv_timeout(ANSWER_TIMEOUT)
+            .unwrap_or_else(|error| panic!("no answer: {error}"))
     }
 
     /// Says `quit`, checks that the node stops cleanly, and returns what it

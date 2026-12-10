@@ -161,7 +161,7 @@ pub trait Machine: Send + 'static {
     /// take outside the replica's lock while it goes on applying: as
     /// [`Machine::image`] does, but where the image costs about as much
     /// as the state is large, the replica need not wait for it. A machine
-    /// whose images are cheap takes it here ([`Ready`]).
+    /// whose images are cheap takes it here ([`Ready`](crate::Ready)).
     ///
     /// # Errors
     ///
