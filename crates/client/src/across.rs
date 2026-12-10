@@ -627,7 +627,9 @@ mod tests {
                 | Call::Vouchers
                 | Call::Listed(_)
                 | Call::Parcel { .. }
-                | Call::Digests(_)) => Reply::Failed(format!("{other:?}")),
+                | Call::Digests(_)
+                | Call::Accept { .. }
+                | Call::Witness { .. }) => Reply::Failed(format!("{other:?}")),
             })
         }
 
@@ -871,7 +873,9 @@ mod tests {
                 | Call::Vouchers
                 | Call::Listed(_)
                 | Call::Parcel { .. }
-                | Call::Digests(_)) => Reply::Failed(format!("{other:?}")),
+                | Call::Digests(_)
+                | Call::Accept { .. }
+                | Call::Witness { .. }) => Reply::Failed(format!("{other:?}")),
             })
         }
 

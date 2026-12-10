@@ -77,6 +77,9 @@ pub(super) enum Until {
 pub(super) struct Job {
     hard: Option<Hard>,
     restart: Option<Restart>,
+    /// Records of writes on the fast path the leader appended, which go
+    /// before its writes: a sync of the writes holds them.
+    accepted: Vec<Testimony>,
     writes: Vec<Write>,
     /// Told once a new term or vote, or a restart, is durable.
     durable: Option<SyncSender<()>>,
@@ -107,16 +110,17 @@ impl Disk {
         }))
     }
 
-    /// Queues `writes`, and `hard` if it changed, after `restart` if a
-    /// snapshot takes the place of the log's first entries. Waits only
+    /// Queues `writes`, after the records `accepted` of the writes on the
+    /// fast path among them, and `hard` if it changed, after `restart` if
+    /// a snapshot takes the place of the log's first entries. Waits only
     /// for `hard` and `restart`.
     pub(super) fn write(
         &mut self,
         hard: Option<Hard>,
         restart: Option<Restart>,
-        writes: Vec<Write>,
+        (accepted, writes): (Vec<Testimony>, Vec<Write>),
     ) -> Result<(), Stopped> {
-        if hard.is_none() && restart.is_none() && writes.is_empty() {
+        if hard.is_none() && restart.is_none() && accepted.is_empty() && writes.is_empty() {
             return Ok(());
         }
         let waits = hard.is_some()
@@ -135,6 +139,7 @@ impl Disk {
                 jobs.send(Job {
                     hard,
                     restart,
+                    accepted,
                     writes,
                     durable,
                     syncs: None,
@@ -153,6 +158,7 @@ impl Disk {
                 paced.queue.push(Job {
                     hard,
                     restart,
+                    accepted,
                     writes,
                     durable: None,
                     syncs: None,
@@ -176,6 +182,7 @@ impl Disk {
                 .send(Job {
                     hard: None,
                     restart: None,
+                    accepted: Vec::new(),
                     writes: Vec::new(),
                     durable: None,
                     syncs: Some(syncs),
@@ -201,6 +208,7 @@ impl Disk {
         let job = Job {
             hard: None,
             restart: None,
+            accepted: Vec::new(),
             writes: Vec::new(),
             durable: None,
             syncs: None,
@@ -415,6 +423,7 @@ impl Job {
             .map(Record::Hard)
             .into_iter()
             .chain(restart)
+            .chain(self.accepted.iter().map(Record::Witness))
             .chain(self.writes.iter().map(Record::Write))
             .chain(
                 self.witnessed

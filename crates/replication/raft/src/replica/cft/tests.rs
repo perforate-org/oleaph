@@ -12,7 +12,7 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{Index, Members, Standing};
-use oleaph_consensus::{Duty, Replicated, Role, Route};
+use oleaph_consensus::{Accepted, Duty, FastId, Replicated, Role, Route, Wait, Witnessed};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
 use oleaph_shard::{Applied, ShardId};
@@ -554,6 +554,130 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
         assert!(
             matches!(once(write.as_mut()).await, Some(Ok(_))),
             "answered at once"
+        );
+    });
+}
+
+#[test]
+fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others() {
+    SimRuntime::with_seed(21).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("k")).await.unwrap();
+        let term = leader.core().unwrap().term().get();
+        let batch = WriteBatch::new().put("a", "1");
+        let write = FastId::new(7, 1);
+        let Ok(Accepted::Appended {
+            term: appended,
+            index,
+            voters,
+        }) = Replicated::accept(&*leader, write, batch.clone(), Wait::Appended).await
+        else {
+            panic!("the leader appends it");
+        };
+        assert_eq!(appended, term, "in its term");
+        assert_eq!(voters, (1..=3).map(id).collect(), "among its voters");
+        let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
+        for &node in &others {
+            let witnessed =
+                Replicated::witness(&*cluster.replica(node), write, batch.clone()).await;
+            assert!(
+                matches!(witnessed, Ok(Witnessed::Recorded(at)) if at == term),
+                "n{node} records it in the leader's term: {witnessed:?}"
+            );
+        }
+        let led = Replicated::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
+        assert!(
+            matches!(led, Ok(Witnessed::Declined)),
+            "the leader witnesses nothing: {led:?}"
+        );
+        let refused =
+            Replicated::accept(&*cluster.replica(others[0]), write, batch, Wait::Appended).await;
+        assert!(
+            matches!(refused, Err(oleaph_consensus::Error::NotLeader { .. })),
+            "a follower appends nothing: {refused:?}"
+        );
+        for node in 1..=3 {
+            cluster.applied(node, Index::new(index)).await;
+            assert!(
+                keys(&cluster.replica(node)).contains(&(b"a".to_vec(), b"1".to_vec())),
+                "n{node} applied it"
+            );
+        }
+        let version = Replicated::read(&*leader, KvStateOn::version)
+            .await
+            .unwrap();
+        let again = WriteBatch::new().put("a", "2");
+        let settled = Replicated::accept(&*leader, write, again, Wait::Applied).await;
+        assert!(
+            matches!(
+                settled,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Committed(at))) if at == version
+            ),
+            "asked again, it waits until it applied it, which it did once: {settled:?}"
+        );
+        assert!(
+            keys(&leader).contains(&(b"a".to_vec(), b"1".to_vec())),
+            "as it was"
+        );
+    });
+}
+
+#[test]
+fn a_witness_declines_a_write_that_clashes_or_expires() {
+    SimRuntime::with_seed(22).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("k")).await.unwrap();
+        let follower = (1..=3).find(|&node| node != leader.id().get()).unwrap();
+        let witness = cluster.replica(follower);
+        let batch = WriteBatch::new().put("a", "1");
+        let first = Replicated::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
+        assert!(matches!(first, Ok(Witnessed::Recorded(_))), "{first:?}");
+        let clash = Replicated::witness(&*witness, FastId::new(8, 1), batch).await;
+        assert!(
+            matches!(clash, Ok(Witnessed::Declined)),
+            "it holds another write of the key: {clash:?}"
+        );
+        let expiring = WriteBatch::new().put_for(
+            "b",
+            "1",
+            oleaph_storage::Lifetime::Until(Deadline::new(1 << 62)),
+        );
+        let expires = Replicated::witness(&*witness, FastId::new(9, 1), expiring).await;
+        assert!(
+            matches!(expires, Ok(Witnessed::Declined)),
+            "a value that expires goes the slow way: {expires:?}"
+        );
+    });
+}
+
+#[test]
+fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_applied() {
+    SimRuntime::with_seed(23).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let at = Replicated::read(&*leader, KvStateOn::version)
+            .await
+            .unwrap();
+        let _prepared = leader.replicate(prepare(at, "a")).await.unwrap();
+        let locked = WriteBatch::new().put("a", "1");
+        let applied = Replicated::accept(&*leader, FastId::new(7, 1), locked, Wait::Appended).await;
+        assert!(
+            matches!(
+                applied,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Aborted(_)))
+            ),
+            "it applies and aborts: {applied:?}"
         );
     });
 }

@@ -63,7 +63,9 @@ impl Tally {
             | Reply::Listed(_)
             | Reply::Successions(_)
             | Reply::Divided(_)
-            | Reply::Uncertified => None,
+            | Reply::Uncertified
+            | Reply::Appended { .. }
+            | Reply::Witnessed(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Vouchers(_)
             | Reply::Value(_)

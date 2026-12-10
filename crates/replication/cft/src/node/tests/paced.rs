@@ -487,3 +487,38 @@ fn a_paced_witness_answers_once_its_record_is_synced() {
         "a refusal it answers at once"
     );
 }
+
+#[test]
+fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_record() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    paced
+        .handle(1)
+        .keep(crate::node::Syncs::Every(std::time::Duration::from_secs(
+            3600,
+        )));
+    // Its pace syncs once at once, then not for an hour.
+    take(&paced);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast.clone(), applied);
+    take(&paced);
+    assert!(
+        accepted.try_take().is_none(),
+        "not answered before its disk holds it"
+    );
+    paced.handle(1).keep(crate::node::Syncs::EachWrite);
+    take(&paced);
+    let term = paced.handle(1).status().unwrap().term();
+    let Some(Outcome::Appended(place)) = accepted.try_take() else {
+        panic!("not answered as appended once synced");
+    };
+    assert_eq!(place.term(), term, "in its term");
+    let (started, _) = paced.nodes.remove(&node(1)).unwrap();
+    assert!(started.stop().is_ok());
+    let (_, recovered) = Journal::open(paced.dir.path().join("1"), Options::default()).unwrap();
+    assert_eq!(
+        recovered.testimony,
+        [crate::log::Testimony::new(fast, term)],
+        "its record is on its disk"
+    );
+}

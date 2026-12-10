@@ -106,7 +106,9 @@ impl Error {
             | Reply::Vouchers(_)
             | Reply::Listed(_)
             | Reply::Successions(_)
-            | Reply::Divided(_)) => Self::Failed(format!("unexpected reply {other:?}")),
+            | Reply::Divided(_)
+            | Reply::Appended { .. }
+            | Reply::Witnessed(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }
     }
 }

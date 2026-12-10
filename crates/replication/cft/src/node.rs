@@ -390,14 +390,25 @@ impl<O> Handle<O> {
     /// As the leader, appends `fast`, a write on the fast path, which the
     /// caller found would apply to the machine as it applied the log up to
     /// `checked`, and records it as a witness in its term: it answers as
-    /// [`Handle::append`] does. The write is done once it answered
+    /// [`Handle::append`] does, once its disk holds the entry and the
+    /// record. The write is done once it answered
     /// [`Outcome::Appended`] and a superquorum of replicas, this one among
     /// them, witnessed it in the term it names (see [`Handle::witness`]);
     /// otherwise once it applied.
     pub fn accept(&self, fast: Fast, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel();
         self.0
-            .propose(Request::Fast(fast), Awaits::Appended(answer, checked));
+            .propose(Request::Fast(fast), Awaits::Held(answer, checked));
+        ticket
+    }
+
+    /// As the leader, appends `fast`, a write on the fast path, as
+    /// [`Handle::accept`] does, but answers once the machine applied it:
+    /// the caller found it may not apply as the writer asked, so it is
+    /// not done before.
+    pub fn settle(&self, fast: Fast) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
+        self.0.propose(Request::Fast(fast), Awaits::Applied(answer));
         ticket
     }
 
@@ -490,13 +501,18 @@ enum Awaits<O> {
     /// Until the leader appended it, if the machine as it applied the
     /// log up to this index tells what becomes of it.
     Appended(Reply<O>, Index),
+    /// As [`Awaits::Appended`], until the leader's disk holds it too.
+    Held(Reply<O>, Index),
 }
 
 impl<O> Awaits<O> {
     /// Its answer, however long it waits.
     fn answer(self) -> Reply<O> {
         match self {
-            Self::Applied(answer) | Self::Fence(answer) | Self::Appended(answer, _) => answer,
+            Self::Applied(answer)
+            | Self::Fence(answer)
+            | Self::Appended(answer, _)
+            | Self::Held(answer, _) => answer,
         }
     }
 }
@@ -852,6 +868,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 disk,
                 applied,
                 waiting: BTreeMap::new(),
+                holding: BTreeMap::new(),
                 reads: Reads::default(),
                 fence: Fence::default(),
                 clock,
@@ -1085,6 +1102,7 @@ impl<L: Link, M: Machine> Told for Shared<L, M> {
             .clear();
         let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
         driver.waiting.clear();
+        driver.holding.clear();
         driver.reads = Reads::default();
     }
 }
@@ -1097,6 +1115,9 @@ struct Driver<L, M: Machine> {
     applied: Index,
     /// The proposals not yet decided, by index, with their term.
     waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
+    /// The writes on the fast path to answer as appended once the disk
+    /// holds them, by index, with their term.
+    holding: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The reads waiting for a lease.
     reads: Reads<M::Output>,
     /// The last fence proposed here.
@@ -1238,11 +1259,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     answer.send(Outcome::Appended(Position::new(index, term)));
                     continue;
                 }
+                Awaits::Held(answer, checked) if self.settled(term, checked) => {
+                    let _earlier = self.holding.insert(index, (term, answer));
+                    continue;
+                }
                 Awaits::Fence(answer) => {
                     self.fence = Fence::At(term, index);
                     answer
                 }
-                Awaits::Applied(answer) | Awaits::Appended(answer, _) => answer,
+                Awaits::Applied(answer) | Awaits::Appended(answer, _) | Awaits::Held(answer, _) => {
+                    answer
+                }
             };
             let _earlier = self.waiting.insert(index, (term, answer));
         }
@@ -1262,7 +1289,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// then the commit, after which the core may go on with a change of
     /// members.
     fn carry(&mut self, step: Step) -> Result<(), Stopped> {
-        let (hard, snapshot, writes, sends, commit) = step.into_parts();
+        let (hard, snapshot, accepted, writes, sends, commit) = step.into_parts();
         if let Some(Snapshot::Received(_)) = &snapshot {
             self.replaced();
         }
@@ -1283,7 +1310,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         for write in &writes {
             self.overwritten(write);
         }
-        self.disk.write(hard, restart, writes)?;
+        self.disk.write(hard, restart, (accepted, writes))?;
         for outgoing in sends {
             let (to, message) = outgoing.into_parts();
             match message {
@@ -1303,7 +1330,23 @@ impl<L: Link, M: Machine> Driver<L, M> {
             self.orphan();
             self.compact_if_due()?;
         }
+        self.release();
         Ok(())
+    }
+
+    /// Answers the writes on the fast path its disk now holds, with their
+    /// records, as appended.
+    fn release(&mut self) {
+        let durable = self.core.durable();
+        while let Some(entry) = self.holding.first_entry() {
+            let at = *entry.key();
+            if at > durable {
+                return;
+            }
+            let (term, answer) = entry.remove();
+            self.reads.appended(term, at);
+            answer.send(Outcome::Appended(Position::new(at, term)));
+        }
     }
 
     /// Puts a snapshot in place of the entries applied, once there are
@@ -1474,7 +1517,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Once a leader's snapshot took the place of its machine or its log,
     /// it learns no more of its proposals: they may commit or not.
     fn replaced(&mut self) {
-        for (_, answer) in std::mem::take(&mut self.waiting).into_values() {
+        let waiting = std::mem::take(&mut self.waiting).into_values();
+        let holding = std::mem::take(&mut self.holding).into_values();
+        for (_, answer) in waiting.chain(holding) {
             answer.send(Outcome::Unknown);
         }
     }
@@ -1483,17 +1528,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// lost. Only the leader that proposed an entry writes it, so one the
     /// write replaces, or cuts off past its end, cannot come back.
     fn overwritten(&mut self, write: &Write) {
-        let lost: Vec<Index> = self
-            .waiting
-            .range((Bound::Excluded(write.keep()), Bound::Unbounded))
-            .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
-            .map(|(&at, _)| at)
-            .collect();
-        for at in lost {
-            if let Some((_, answer)) = self.waiting.remove(&at) {
-                answer.send(Outcome::Lost);
-            }
-        }
+        lose(&mut self.waiting, write);
+        lose(&mut self.holding, write);
     }
 
     /// Once it stepped down, left out of the members, it learns of no
@@ -1556,6 +1592,21 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Outcome::Committed(index)
             };
             answer.send(outcome);
+        }
+    }
+}
+
+/// Tells the proposals of `proposals` that `write` takes out of the log
+/// that they are lost.
+fn lose<O>(proposals: &mut BTreeMap<Index, (Term, Reply<O>)>, write: &Write) {
+    let lost: Vec<Index> = proposals
+        .range((Bound::Excluded(write.keep()), Bound::Unbounded))
+        .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
+        .map(|(&at, _)| at)
+        .collect();
+    for at in lost {
+        if let Some((_, answer)) = proposals.remove(&at) {
+            answer.send(Outcome::Lost);
         }
     }
 }

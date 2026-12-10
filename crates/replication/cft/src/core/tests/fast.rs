@@ -186,10 +186,11 @@ impl Writers {
         let fast = Fast::new(id, [vec![key]], self.sent.to_be_bytes().to_vec());
         let core = &mut cluster.replicas.get_mut(&leader).unwrap().core;
         let (proposed, step) = core.accept(fast.clone()).unwrap();
-        let replica = cluster.replicas.get_mut(&leader).unwrap();
-        replica
-            .testimony
-            .push(Testimony::new(fast.clone(), proposed.term()));
+        assert_eq!(
+            step.testimony(),
+            [Testimony::new(fast.clone(), proposed.term())],
+            "the leader's record goes with the entry"
+        );
         let _first = self.appended.insert(id, proposed.term());
         let _own = self
             .recorded

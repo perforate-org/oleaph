@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+pub use oleaph_consensus::FastId;
 
 use crate::members::Members;
 use crate::position::{Index, Position, Term};
@@ -378,40 +379,14 @@ impl Log {
     }
 }
 
-/// Which write on the fast path: the gateway that sent it and the
-/// gateway's number for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FastId {
-    gate: u64,
-    seq: u64,
+/// Writes `id`: its gateway, then the gateway's number.
+fn encode_id(id: FastId, out: &mut Vec<u8>) {
+    put_u64s(out, [id.gate(), id.seq()]);
 }
 
-impl FastId {
-    /// The write `seq` of the gateway `gate`.
-    #[must_use]
-    pub const fn new(gate: u64, seq: u64) -> Self {
-        Self { gate, seq }
-    }
-
-    /// The gateway that sent it.
-    #[must_use]
-    pub const fn gate(self) -> u64 {
-        self.gate
-    }
-
-    /// The gateway's number for it.
-    #[must_use]
-    pub const fn seq(self) -> u64 {
-        self.seq
-    }
-
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        put_u64s(out, [self.gate, self.seq]);
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(reader.read()?, reader.read()?))
-    }
+/// Reads what [`encode_id`] wrote.
+fn decode_id(reader: &mut Reader<'_>) -> Result<FastId, DecodeError> {
+    Ok(FastId::new(reader.read()?, reader.read()?))
 }
 
 /// A write on the fast path: its id, the keys it touches, which the
@@ -453,7 +428,7 @@ impl Fast {
     }
 
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.id.encode(out);
+        encode_id(self.id, out);
         let count = u32::try_from(self.keys.len()).map_err(|_| too_long(self.keys.len()))?;
         out.extend_from_slice(&count.to_le_bytes());
         for key in &self.keys {
@@ -463,7 +438,7 @@ impl Fast {
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let id = FastId::decode(reader)?;
+        let id = decode_id(reader)?;
         let count: u32 = reader.read()?;
         let mut keys = BTreeSet::new();
         for _ in 0..count {
