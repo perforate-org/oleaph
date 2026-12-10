@@ -292,6 +292,11 @@ impl<I: Image> Held<I> {
         })
     }
 
+    /// How many bytes its chunks take.
+    pub(crate) fn size(&self) -> u64 {
+        self.manifest.total()
+    }
+
     /// Whether it stands for the snapshot ending at `at`.
     pub(crate) fn ends_at(&self, at: Position) -> bool {
         self.base.last() == at

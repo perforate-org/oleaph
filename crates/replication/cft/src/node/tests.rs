@@ -737,6 +737,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
         held: None,
+        logged: 0,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
     }
@@ -1424,4 +1425,47 @@ fn a_fence_holds_up_only_what_was_checked_before_it_in_its_term() {
         "one of an earlier term may be gone from the log"
     );
     assert!(!Fence::None.after(Term::new(2), Index::ZERO), "none");
+}
+
+#[test]
+fn compaction_waits_for_its_entries_and_then_for_its_state() {
+    let base = Index::new(10);
+    let at = |entries: u64| Index::new(10 + entries);
+    let every = Compaction::every(4);
+    assert!(!every.due(base, at(3), (u64::MAX, 0)), "too few entries");
+    assert!(every.due(base, at(4), (0, u64::MAX)), "enough entries");
+    let state = Compaction::with_state(4, 100);
+    assert!(!state.due(base, at(3), (u64::MAX, 0)), "too few entries");
+    assert!(
+        !state.due(base, at(4), (49, 50)),
+        "fewer bytes than the image"
+    );
+    assert!(
+        state.due(base, at(4), (50, 50)),
+        "as many bytes as the image"
+    );
+    assert!(state.due(base, at(4), (100, 1000)), "the most bytes");
+    assert!(!state.due(base, at(4), (99, 1000)), "below the most bytes");
+    assert!(!Compaction::never().due(base, at(u64::MAX - 10), (u64::MAX, 0)));
+}
+
+#[test]
+fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
+    // Each command takes 2 bytes, and 14 in the image.
+    let images = |compaction| {
+        let cluster = Cluster::compacting(compaction);
+        for n in 0..60_u8 {
+            let _at = cluster.commit(&[b'c', n]);
+        }
+        cluster.machines[&cluster.leader()]
+            .images
+            .load(Ordering::SeqCst)
+    };
+    let growing = images(Compaction::with_state(1, u64::MAX));
+    assert!(
+        (1..=5).contains(&growing),
+        "{growing} images as its state grew"
+    );
+    let capped = images(Compaction::with_state(1, 4));
+    assert!(capped >= 20, "{capped} images every 4 bytes of commands");
 }

@@ -71,7 +71,7 @@ pub use wall::Wall;
 
 oleaph_raft::declare_config!(
     /// Replicas on Tokio, as the QUIC transport runs them.
-    pub Tokio, openraft_rt_tokio::TokioRuntime
+    pub Tokio, openraft_rt_tokio::TokioRuntime, threads
 );
 
 /// A replica on Tokio.

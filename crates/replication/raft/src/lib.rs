@@ -59,7 +59,7 @@ mod snapshot;
 mod types;
 
 pub use backup::Backup;
-pub use config::{BadSettings, Clock, Config, Settings, wall};
+pub use config::{BadSettings, Clock, Config, Drive, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
 pub use network::rpc::{Message, Refusal, Request, Response};
 pub use network::{Connection, Failure, Transport};

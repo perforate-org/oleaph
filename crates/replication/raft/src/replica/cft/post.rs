@@ -2,24 +2,27 @@
 //! shard: through a [`Transport`], from tasks of the async runtime.
 //!
 //! A replica hands mail to its [`Post`] while it holds its core, so the
-//! post only queues it. Each peer has an outbox and a courier, a task that
+//! post only queues it, from whatever thread holds the core. Each peer has
+//! an outbox and a courier, a task that
 //! takes everything queued for the peer and sends it as one
 //! [`Request::Mail`], then waits for the answer before it sends again.
 //! Mail to one peer thus goes out in order, and a burst goes out as one
 //! message. Raft takes mail that is lost or late in its stride, so an
 //! outbox that grows past [`QUEUED`] drops its oldest mail, and a courier
-//! drops what it could not deliver.
+//! drops what it could not deliver. A thread outside the runtime cannot
+//! start a task, so the post hands each new courier to a task of its own
+//! that starts it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::future::poll_fn;
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use oleaph_cft::{Link, Mail};
 use oleaph_shard::ShardId;
-use openraft_rt::AsyncRuntime;
+use openraft_rt::AsyncRuntime as _;
 use parking_lot::Mutex;
 
 use crate::config::Config;
@@ -81,26 +84,30 @@ impl Sender {
 /// to. Dropping it, as its node does when it stops, closes the outboxes,
 /// and each courier ends once it delivered what it had taken.
 #[derive(Debug)]
-pub(crate) struct Post<C, T> {
+pub(crate) struct Post<T: Transport> {
     sender: Sender,
     transport: T,
     directory: Directory,
     machine: ShardMachine,
     deadline: Duration,
     outboxes: BTreeMap<NodeId, Arc<Outbox>>,
-    config: PhantomData<fn() -> C>,
+    /// The couriers it hired, until its task starts them.
+    hiring: Arc<Pile<Courier<T>>>,
 }
 
-impl<C: Config, T: Transport> Post<C, T> {
+impl<T: Transport> Post<T> {
     /// The post of `sender`, which finds its peers in `directory` or as
     /// its shard's `machine` names them, and reaches them through
-    /// `transport`, waiting at most `deadline` for each to answer.
-    pub(crate) fn new(
+    /// `transport`, waiting at most `deadline` for each to answer. Its
+    /// couriers run on `C`'s runtime: call it there.
+    pub(crate) fn new<C: Config>(
         sender: Sender,
         (transport, directory): (T, Directory),
         machine: ShardMachine,
         deadline: Duration,
     ) -> Self {
+        let hiring = Arc::new(Pile::default());
+        drop(C::Runtime::spawn(hire::<C, T>(Arc::clone(&hiring))));
         Self {
             sender,
             transport,
@@ -108,7 +115,7 @@ impl<C: Config, T: Transport> Post<C, T> {
             machine,
             deadline,
             outboxes: BTreeMap::new(),
-            config: PhantomData,
+            hiring,
         }
     }
 
@@ -116,7 +123,7 @@ impl<C: Config, T: Transport> Post<C, T> {
     fn outbox(&mut self, to: NodeId) -> &Outbox {
         self.outboxes.entry(to).or_insert_with(|| {
             let outbox = Arc::new(Outbox::default());
-            let courier = Courier::<C, T> {
+            let courier = Courier {
                 sender: self.sender.clone(),
                 to,
                 transport: self.transport.clone(),
@@ -125,15 +132,14 @@ impl<C: Config, T: Transport> Post<C, T> {
                 deadline: self.deadline,
                 outbox: Arc::clone(&outbox),
                 connected: None,
-                config: PhantomData,
             };
-            drop(<C::Runtime as AsyncRuntime>::spawn(courier.run()));
+            self.hiring.push(courier, Most::Unbounded);
             outbox
         })
     }
 }
 
-impl<C: Config, T: Transport> Link for Post<C, T> {
+impl<T: Transport> Link for Post<T> {
     fn send(&mut self, to: NodeId, mail: &Mail) {
         self.outbox(to).push(mail.clone());
     }
@@ -141,77 +147,129 @@ impl<C: Config, T: Transport> Link for Post<C, T> {
     fn flush(&mut self) {}
 }
 
-impl<C, T> Drop for Post<C, T> {
+impl<T: Transport> Drop for Post<T> {
     fn drop(&mut self) {
         for outbox in self.outboxes.values() {
             outbox.close();
+        }
+        self.hiring.close();
+    }
+}
+
+/// Starts the couriers `hiring` takes, until it closes.
+async fn hire<C: Config, T: Transport>(hiring: Arc<Pile<Courier<T>>>) {
+    while let Some(couriers) = hiring.take().await {
+        for courier in couriers {
+            drop(C::Runtime::spawn(courier.run()));
         }
     }
 }
 
 /// Mail waiting for one peer.
 #[derive(Debug, Default)]
-struct Outbox(Mutex<Queue>);
-
-#[derive(Debug, Default)]
-struct Queue {
-    mail: VecDeque<Mail>,
-    /// The courier, while it waits for mail.
-    courier: Option<Waker>,
-    open: Open,
-}
-
-/// Whether an outbox takes mail.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Open {
-    #[default]
-    Open,
-    Closed,
-}
+struct Outbox(Pile<Mail>);
 
 impl Outbox {
     fn push(&self, mail: Mail) {
-        let mut queue = self.0.lock();
-        if queue.mail.len() >= QUEUED {
-            drop(queue.mail.pop_front());
-        }
-        queue.mail.push_back(mail);
-        if let Some(courier) = queue.courier.take() {
-            courier.wake();
-        }
+        self.0.push(mail, Most::Of(QUEUED));
     }
 
     fn close(&self) {
-        let mut queue = self.0.lock();
-        queue.open = Open::Closed;
-        if let Some(courier) = queue.courier.take() {
-            courier.wake();
-        }
+        self.0.close();
     }
 
     /// Everything queued, once there is any, or `None` once the outbox
     /// is closed.
     async fn take(&self) -> Option<Vec<Mail>> {
+        self.0.take().await
+    }
+}
+
+/// Things waiting for a task that takes them all at once.
+struct Pile<I>(Mutex<Heap<I>>);
+
+impl<I> fmt::Debug for Pile<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let heap = self.0.lock();
+        f.debug_struct("Pile")
+            .field("items", &heap.items.len())
+            .field("open", &heap.open)
+            .finish()
+    }
+}
+
+impl<I> Default for Pile<I> {
+    fn default() -> Self {
+        Self(Mutex::new(Heap {
+            items: VecDeque::new(),
+            taker: None,
+            open: Open::Open,
+        }))
+    }
+}
+
+struct Heap<I> {
+    items: VecDeque<I>,
+    /// The task, while it waits for something.
+    taker: Option<Waker>,
+    open: Open,
+}
+
+/// Whether a pile takes more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Open {
+    Open,
+    Closed,
+}
+
+/// How much a pile holds: past it, the oldest goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Most {
+    Of(usize),
+    Unbounded,
+}
+
+impl<I> Pile<I> {
+    fn push(&self, item: I, most: Most) {
+        let mut heap = self.0.lock();
+        if let Most::Of(most) = most
+            && heap.items.len() >= most
+        {
+            drop(heap.items.pop_front());
+        }
+        heap.items.push_back(item);
+        if let Some(taker) = heap.taker.take() {
+            taker.wake();
+        }
+    }
+
+    fn close(&self) {
+        let mut heap = self.0.lock();
+        heap.open = Open::Closed;
+        if let Some(taker) = heap.taker.take() {
+            taker.wake();
+        }
+    }
+
+    /// Everything piled, once there is any, or `None` once it is closed.
+    async fn take(&self) -> Option<Vec<I>> {
         poll_fn(|cx| {
-            let mut queue = self.0.lock();
-            if queue.open == Open::Closed {
+            let mut heap = self.0.lock();
+            if heap.open == Open::Closed {
                 return Poll::Ready(None);
             }
-            if queue.mail.is_empty() {
-                queue.courier = Some(cx.waker().clone());
+            if heap.items.is_empty() {
+                heap.taker = Some(cx.waker().clone());
                 return Poll::Pending;
             }
-            Poll::Ready(Some(queue.mail.drain(..).collect()))
+            Poll::Ready(Some(heap.items.drain(..).collect()))
         })
         .await
     }
 }
 
 /// Carries one outbox's mail to its peer.
-struct Courier<C, T: Transport>
-where
-    C: Config,
-{
+struct Courier<T: Transport> {
     sender: Sender,
     to: NodeId,
     transport: T,
@@ -221,11 +279,9 @@ where
     outbox: Arc<Outbox>,
     /// The connection to the peer, and where it reaches it.
     connected: Option<(Peer, T::Connection)>,
-    /// The runtime the courier runs on.
-    config: PhantomData<fn() -> C>,
 }
 
-impl<C: Config, T: Transport> Courier<C, T> {
+impl<T: Transport> Courier<T> {
     async fn run(mut self) {
         while let Some(mails) = self.outbox.take().await {
             // A peer nobody named yet gets nothing; its leader sends again.

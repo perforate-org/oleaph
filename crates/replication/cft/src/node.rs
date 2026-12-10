@@ -170,27 +170,68 @@ pub trait Machine: Send + 'static {
 }
 
 /// When a replica puts a snapshot in place of the entries it applied.
+///
+/// Taking an image costs about as much as the state is large, so a
+/// replica that takes one after a fixed number of entries spends more of
+/// its time on images the larger its state grows. One that waits until
+/// its commands since the last image take about as many bytes as that
+/// image ([`Compaction::with_state`]) spends a bounded share of its work
+/// on them, however large its state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Compaction {
-    every: u64,
+    /// The fewest entries applied past the last snapshot.
+    entries: u64,
+    growth: Growth,
+}
+
+/// What else a [`Compaction`] waits for, past its entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Growth {
+    /// Nothing.
+    Entries,
+    /// Commands since the last image that take as many bytes as it did,
+    /// or `most` bytes, whichever is fewer.
+    State { most: u64 },
 }
 
 impl Compaction {
     /// Once `entries` are applied past the last snapshot.
     #[must_use]
     pub const fn every(entries: u64) -> Self {
-        Self { every: entries }
+        Self {
+            entries,
+            growth: Growth::Entries,
+        }
+    }
+
+    /// Once at least `entries` are applied past the last snapshot, and
+    /// their commands take as many bytes as the last image, or `most`
+    /// bytes, whichever is fewer: a replica that keeps its log no longer
+    /// than `most` bytes past its state.
+    #[must_use]
+    pub const fn with_state(entries: u64, most: u64) -> Self {
+        Self {
+            entries,
+            growth: Growth::State { most },
+        }
     }
 
     /// Never on its own, only when a follower needs one.
     #[must_use]
     pub const fn never() -> Self {
-        Self { every: u64::MAX }
+        Self::every(u64::MAX)
     }
 
-    /// Whether `applied` is far enough past `base`.
-    const fn due(self, base: Index, applied: Index) -> bool {
-        applied.get().saturating_sub(base.get()) >= self.every
+    /// Whether `applied` is far enough past `base`, whose image took
+    /// `imaged` bytes, where the commands applied since took `logged`.
+    const fn due(self, base: Index, applied: Index, (logged, imaged): (u64, u64)) -> bool {
+        if applied.get().saturating_sub(base.get()) < self.entries {
+            return false;
+        }
+        match self.growth {
+            Growth::Entries => true,
+            Growth::State { most } => logged >= imaged || logged >= most,
+        }
     }
 }
 
@@ -734,6 +775,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 fence: Fence::default(),
                 clock,
                 held: None,
+                logged: 0,
                 assembly: Assembly::default(),
                 compaction,
             }),
@@ -967,6 +1009,8 @@ struct Driver<L, M: Machine> {
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
     held: Option<Held<M::Image>>,
+    /// How many bytes the commands it applied since its last image take.
+    logged: u64,
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
     compaction: Compaction,
@@ -1151,7 +1195,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Puts a snapshot in place of the entries applied, once there are
     /// enough of them.
     fn compact_if_due(&mut self) -> Result<(), Stopped> {
-        if self.compaction.due(self.core.snapshotted(), self.applied) {
+        let imaged = self.held.as_ref().map_or(0, Held::size);
+        let growth = (self.logged, imaged);
+        if self
+            .compaction
+            .due(self.core.snapshotted(), self.applied, growth)
+        {
             self.compact()?;
         }
         Ok(())
@@ -1166,6 +1215,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         };
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.held = Some(Held::name(self.core.base(), image).map_err(Stopped::Machine)?);
+        self.logged = 0;
         self.carry(step)
     }
 
@@ -1281,6 +1331,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.applied = at;
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
+        self.logged = 0;
         self.replaced();
         let message = Message::Snapshot { term, base };
         self.step(Event::Received { from, message })
@@ -1333,7 +1384,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
             };
             let term = entry.term();
             let output = match entry.payload() {
-                Payload::Command(command) => Some(self.machine.apply(index, command)),
+                Payload::Command(command) => {
+                    let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
+                    self.logged = self.logged.saturating_add(length);
+                    Some(self.machine.apply(index, command))
+                }
                 Payload::Blank | Payload::Change(_) => None,
             };
             self.decide(index, term, output);

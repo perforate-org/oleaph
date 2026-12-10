@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
 use oleaph_cft::Compaction;
+use oleaph_shard::Ceiling;
 use oleaph_storage::Deadline;
 use openraft_rt::AsyncRuntime;
 
@@ -32,6 +33,24 @@ pub fn wall() -> Deadline {
 pub trait Config: Clock + Debug + Send + Sync + 'static {
     /// The runtime its tasks and timers run on.
     type Runtime: AsyncRuntime;
+
+    /// What drives each replica's core: threads of its own, or the
+    /// runtime's tasks.
+    const DRIVE: Drive;
+}
+
+/// What drives a replica's core: tells it the time and syncs its journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Drive {
+    /// Threads of its own on the machine's clock: one ticks, one syncs
+    /// the journal outside the core's lock, batching what queued
+    /// meanwhile. For production.
+    Threads,
+    /// A task on the runtime, on the runtime's clock, and whoever hands
+    /// it work: it syncs before it returns, under the core's lock. For a
+    /// deterministic simulation, whose runtime owns the time.
+    Runtime,
 }
 
 /// How a replica times itself: how often a leader sends heartbeats, how
@@ -45,13 +64,15 @@ pub struct Settings {
 }
 
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
-/// a snapshot every 5000 entries.
+/// a snapshot once 5000 entries are applied past the last one and their
+/// commands take as many bytes as its image, or as a memory shard's
+/// largest state ([`Ceiling::DEFAULT`]).
 impl Default for Settings {
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_millis(50),
             election: (Duration::from_millis(150), Duration::from_millis(300)),
-            compaction: Compaction::every(5000),
+            compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get()),
         }
     }
 }
@@ -115,6 +136,9 @@ pub struct BadSettings;
 /// with the moment `$clock` gives, or the machine's wall clock
 /// ([`wall`](crate::wall)) when none is named.
 ///
+/// Its replicas are driven by the runtime ([`Drive::Runtime`]), or, given `threads` in place of a
+/// clock, by threads of their own on the wall clock ([`Drive::Threads`]).
+///
 /// ```
 /// oleaph_raft::declare_config!(
 ///     /// Replicas on the deterministic simulator.
@@ -128,7 +152,13 @@ macro_rules! declare_config {
     ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty) => {
         $crate::declare_config!($(#[$meta])* $vis $name, $runtime, $crate::wall);
     };
+    ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, threads) => {
+        $crate::declare_config!(@ $(#[$meta])* $vis $name, $runtime, $crate::wall, Threads);
+    };
     ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, $clock:path) => {
+        $crate::declare_config!(@ $(#[$meta])* $vis $name, $runtime, $clock, Runtime);
+    };
+    (@ $(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, $clock:path, $drive:ident) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
         #[non_exhaustive]
@@ -136,6 +166,7 @@ macro_rules! declare_config {
 
         impl $crate::Config for $name {
             type Runtime = $runtime;
+            const DRIVE: $crate::Drive = $crate::Drive::$drive;
         }
 
         impl $crate::Clock for $name {

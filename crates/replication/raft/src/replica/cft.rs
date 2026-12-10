@@ -2,10 +2,11 @@
 //! core's [`Machine`](oleaph_cft::Machine), the orders its log holds, the
 //! post that carries its mail, and the replica that runs them.
 //!
-//! A replica runs on no threads of its own ([`Node::paced`]): a task of
-//! the async runtime tells it the time every pulse, and whoever hands it
-//! work, a proposal or mail, syncs its journal right after. So it runs
-//! alike on Tokio and on the deterministic simulator.
+//! A replica runs as its [`Config::DRIVE`] says. In production on threads
+//! of its own ([`Node::start`]), which sync its journal outside the
+//! core's lock. In a deterministic simulation on none ([`Node::paced`]):
+//! a task of the async runtime tells it the time every pulse, and whoever
+//! hands it work, a proposal or mail, syncs its journal right after.
 //!
 //! A shard's log starts after the base its first state names
 //! ([`machine::Held::founding`]): a founding or a split sows that state
@@ -29,7 +30,7 @@ use oleaph_wal::Integrity;
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
-use crate::config::{Config, Settings};
+use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::layout::Home;
 use crate::network::Transport;
@@ -75,7 +76,9 @@ pub struct Replica<C: Config> {
     id: NodeId,
     shard: ShardId,
     handle: Handle<Output>,
-    pace: Pace,
+    /// What syncs its journal and tells it the time, when the runtime
+    /// drives it ([`Drive::Runtime`]); its own threads do otherwise.
+    pace: Option<Pace>,
     /// How often its clock is read.
     pulse: Duration,
     /// The running node, until it stops.
@@ -131,7 +134,7 @@ impl<C: Config> Replica<C> {
         let pulse = config.pulse();
         let sender = Sender::new(shard, id, me);
         let deadline = election.end;
-        let post = Post::<C, T>::new(
+        let post = Post::new::<C>(
             sender,
             (transport, directory.clone()),
             machine.clone(),
@@ -139,13 +142,19 @@ impl<C: Config> Replica<C> {
         );
         let start =
             Start::new(config, opened, post, machine.clone()).compaction(settings.compaction());
-        let (node, pace) = Node::paced(start, Ticks::<C>::default()).map_err(stopped)?;
+        let (node, pace) = match C::DRIVE {
+            Drive::Threads => (Node::start(start).map_err(stopped)?, None),
+            Drive::Runtime => {
+                let (node, pace) = Node::paced(start, Ticks::<C>::default()).map_err(stopped)?;
+                drop(C::Runtime::spawn(beat::<C>(
+                    node.handle(),
+                    pace.clone(),
+                    pulse,
+                )));
+                (node, Some(pace))
+            }
+        };
         let handle = node.handle();
-        drop(C::Runtime::spawn(beat::<C>(
-            handle.clone(),
-            pace.clone(),
-            pulse,
-        )));
         Ok(Self {
             id,
             shard,
@@ -177,7 +186,7 @@ impl<C: Config> Replica<C> {
         for mail in mails {
             self.handle.deliver(from, mail);
         }
-        self.pace.sync();
+        self.synced();
     }
 
     /// Replicates `command` and applies it. Returns once a quorum holds it
@@ -225,7 +234,7 @@ impl<C: Config> Replica<C> {
         let order = Order::Command(Proposal::new(command, C::now())?);
         let started = Instant::now();
         let ticket = self.handle.append(order.encode()?, checked);
-        self.pace.sync();
+        self.synced();
         match ticket.await {
             Some(Outcome::Appended(index)) => Ok(index.get()),
             Some(Outcome::Applied(index, applied)) => {
@@ -270,7 +279,7 @@ impl<C: Config> Replica<C> {
             Effect::Writes => self.handle.propose(encoded),
             Effect::Reshapes => self.handle.fence(encoded),
         };
-        self.pace.sync();
+        self.synced();
         match ticket.await {
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
@@ -453,7 +462,7 @@ impl<C: Config> Replica<C> {
     /// commits too, while it leads, so that the next change can start.
     async fn edit(&self, edit: Edit) -> Result<u64> {
         let ticket = self.handle.edit(edit);
-        self.pace.sync();
+        self.synced();
         let index = match ticket.await {
             Some(Outcome::Committed(index)) => index,
             other => return Err(self.failed(other.as_ref())),
@@ -488,6 +497,14 @@ impl<C: Config> Replica<C> {
         self.directory.find(id)
     }
 
+    /// Syncs what it queued, when the runtime drives it: its own threads
+    /// do otherwise.
+    fn synced(&self) {
+        if let Some(pace) = &self.pace {
+            pace.sync();
+        }
+    }
+
     /// Where its core stands.
     ///
     /// # Errors
@@ -503,7 +520,11 @@ impl<C: Config> Replica<C> {
     /// syncing what it wrote first.
     pub(crate) fn shutdown(&self, stop: super::Stop) -> Result<()> {
         if stop == super::Stop::AsACrash {
-            self.pace.crash();
+            // A node on threads of its own stops, syncing what it wrote:
+            // only a simulation crashes one.
+            if let Some(pace) = &self.pace {
+                pace.crash();
+            }
         }
         self.node
             .lock()
