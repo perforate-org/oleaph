@@ -541,3 +541,19 @@ fn a_leader_kept_so_aborts_a_write_its_state_tells_runs_into_a_lock() {
         assert!(written.is_ok(), "a key it does not lock: {written:?}");
     });
 }
+
+#[test]
+fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
+    SimRuntime::with_seed(21).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        // Its journal is synced as the write is handed over, not at the
+        // next pulse.
+        let mut write = pin!(leader.replicate(put("a")));
+        assert!(
+            matches!(once(write.as_mut()).await, Some(Ok(_))),
+            "answered at once"
+        );
+    });
+}

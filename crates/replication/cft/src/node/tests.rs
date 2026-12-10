@@ -1487,3 +1487,19 @@ fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
     // Every 2 commands, but for those it skips while it takes one.
     assert!(capped >= 10, "{capped} images every 4 bytes of commands");
 }
+
+#[test]
+fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
+    let mut driver = bare_driver();
+    assert!(
+        driver.core.compactable(driver.applied).is_err(),
+        "nothing applied"
+    );
+    driver.compact().unwrap();
+    assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
+    // Nor while its imager's thread takes one.
+    let (hand, handed) = mpsc::channel();
+    driver.imager = Imager::Thread(Some(hand), super::imager::Busy::Taking);
+    driver.compact().unwrap();
+    assert!(handed.try_recv().is_err(), "nothing handed");
+}
