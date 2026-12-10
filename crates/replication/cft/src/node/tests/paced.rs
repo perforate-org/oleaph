@@ -109,6 +109,8 @@ impl Paced {
 fn found_and_commit() -> Vec<String> {
     let mut paced = Paced::new(3);
     let founding = paced.handle(1).found((1..=3).map(node).collect());
+    let unsettled = paced.handle(1).status().unwrap();
+    assert!(!unsettled.settled(), "the founding is under way");
     assert_eq!(
         paced.until(&founding, 200),
         Some(Outcome::Committed(Index::new(1))),

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
-use oleaph_shard::ShardId;
+use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::WriteBatch;
 use openraft::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -327,6 +327,35 @@ fn a_node_that_moves_is_reached_where_it_moved() {
         stores.push(moved);
         for store in stores {
             store.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_store_founds_a_shard_once() {
+    SimRuntime::with_seed(6).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = open(&root, &posts, &[1]).await;
+        let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+        let store = stores.first().unwrap();
+        store
+            .found_shard(shard.clone(), [(id(1), peer(1))])
+            .await
+            .unwrap();
+        let replica = store
+            .replica(shard.id())
+            .await
+            .unwrap()
+            .expect("its replica");
+        assert!(replica.is_initialized());
+        assert!(matches!(
+            store.found_shard(shard, [(id(1), peer(1))]).await,
+            Err(Error::Initialized)
+        ));
+        drop(replica);
+        for each in stores {
+            each.shutdown().await.unwrap();
         }
     });
 }

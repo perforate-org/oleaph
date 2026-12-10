@@ -119,6 +119,9 @@ exclude_re = [
     # A change that waits while it leads until it settles and it no longer
     # leads never ends: a timeout, not a failure.
     "replace \\|\\| with && in Replica<C>::edit",
+    # A replica on oleaph-cft that a split sowed opens anyway when the
+    # first mail for its shard comes; planting it sooner only spares that.
+    "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 ]
 # What the simulation runs only with the `cft` feature: mutation testing
 # builds without it, so no test could catch a mutant there.
