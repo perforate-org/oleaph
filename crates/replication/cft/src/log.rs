@@ -548,6 +548,14 @@ mod tests {
     }
 
     #[test]
+    fn a_fast_write_keeps_its_parts() {
+        let fast = Fast::new(FastId::new(3, 4), [b"k".to_vec()], b"set".to_vec());
+        assert_eq!((fast.id().gate(), fast.id().seq()), (3, 4));
+        assert_eq!(fast.command(), b"set");
+        assert_eq!(fast.keys(), &BTreeSet::from([b"k".to_vec()]));
+    }
+
+    #[test]
     fn a_snapshot_takes_the_place_of_the_first_entries() {
         let mut held = log(&[change(1, 7), entry(1, 2), entry(2, 3)]);
         let (base, tail) = held.compact(Index::new(2)).unwrap();
