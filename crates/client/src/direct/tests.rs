@@ -34,6 +34,8 @@ struct Scripted {
     witnesses: Option<BTreeMap<NodeId, Reply>>,
     /// How each write on the fast path ended.
     finished: Mutex<Vec<Ended>>,
+    /// The writes on the fast path each next one names as given up on.
+    given_up: GivenUp,
 }
 
 impl Scripted {
@@ -80,7 +82,7 @@ impl Shards for Scripted {
 
     fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
         let replicas = self.witnesses.as_ref()?.keys().copied().collect();
-        Some(Witnesses::new(FastId::new(9, 1), replicas))
+        Some(Witnesses::new(FastId::new(9, 1), replicas).giving_up(self.given_up.clone()))
     }
 
     async fn call_on(&self, _shard: ShardId, node: NodeId, _call: Call) -> Option<Reply> {
@@ -585,4 +587,47 @@ fn a_write_whose_values_expire_or_that_the_namespace_keeps_otherwise_goes_as_any
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&slow, batch.clone()), Ok(()));
     assert_eq!(*slow.calls.lock(), [Call::Propose(Command::Kv(batch))]);
+}
+
+#[test]
+fn a_write_withheld_never_applies_and_says_so() {
+    let withheld = Reply::Applied(Outcome::Aborted(Abort::Withheld));
+    let shards = fast([Witnessed::Recorded(3); 2], [withheld]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch), Err(Error::Refused(Abort::Withheld)));
+    assert_eq!(shards.calls.lock().len(), 1, "asked once");
+    assert_eq!(
+        *shards.finished.lock(),
+        [Ended::Applied],
+        "the shard took what it named"
+    );
+}
+
+#[test]
+fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
+    let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let shards = Scripted {
+        given_up: std::iter::once(4).collect::<GivenUp>(),
+        ..fast([Witnessed::Recorded(3); 2], [committed(), committed()])
+    };
+    assert_eq!(store(&shards, expiring.clone()), Ok(()));
+    let empty = Call::Accept {
+        id: FastId::new(9, 1),
+        given_up: std::iter::once(4).collect::<GivenUp>(),
+        batch: WriteBatch::new(),
+        wait: Wait::Applied,
+    };
+    assert_eq!(
+        *shards.calls.lock(),
+        [empty.clone(), Call::Propose(Command::Kv(expiring.clone()))]
+    );
+    assert_eq!(*shards.finished.lock(), [Ended::Applied], "they are held");
+    let unsure = Scripted {
+        given_up: std::iter::once(4).collect::<GivenUp>(),
+        ..fast([Witnessed::Recorded(3); 2], [])
+    };
+    assert_eq!(store(&unsure, expiring), Err(Error::Unanswered));
+    assert_eq!(*unsure.calls.lock(), [empty], "the write was not sent");
+    assert_eq!(*unsure.finished.lock(), [Ended::GaveUp]);
 }

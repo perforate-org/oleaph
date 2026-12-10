@@ -83,6 +83,13 @@ impl Config {
     /// echoed it to vote for nobody else: the least patience, less a
     /// heartbeat, since either core may read its clock up to a pulse late,
     /// and an eighth for clocks that run at different rates.
+    /// How long a witness holds a record of a write its log does not hold
+    /// before it tells the leader, which drops it: four times the most
+    /// patience, long after its writer gave up on it.
+    const fn unheard(&self) -> u64 {
+        self.patience.max.saturating_mul(4)
+    }
+
     const fn lease(&self) -> u64 {
         let min = self.patience.min;
         // An eighth.
@@ -727,7 +734,7 @@ impl Core {
             .map(|request| match request {
                 Request::Command(command) => Payload::Command(command),
                 Request::Fast(fast) => {
-                    self.pool.accept(fast.clone(), term);
+                    self.pool.accept(fast.clone(), term, self.now);
                     testimony.push(Testimony::new(fast.clone(), term));
                     Payload::Fast(fast)
                 }
@@ -756,7 +763,7 @@ impl Core {
         if !self.members.votes(self.config.me) {
             return Witnessed::Outside;
         }
-        self.pool.witness(fast, self.hard.term())
+        self.pool.witness(fast, self.hard.term(), self.now)
     }
 
     /// Takes back the records of writes on the fast path its disk held,
@@ -764,7 +771,7 @@ impl Core {
     pub fn remember(&mut self, testimony: Vec<Testimony>) {
         for record in testimony {
             let (fast, term) = record.into_parts();
-            self.pool.accept(fast, term);
+            self.pool.accept(fast, term, self.now);
         }
     }
 
@@ -796,22 +803,73 @@ impl Core {
 
     /// The writes on the fast path a new leader takes back from the records
     /// of the voters that elected it: each that enough of them hold and
-    /// its log lacks.
+    /// its log neither holds nor drops.
     fn take_back(&self, gathered: Gathered) -> Vec<Fast> {
-        let held: BTreeSet<FastId> = self
-            .log
-            .after(self.log.start())
-            .iter()
-            .filter_map(|entry| match entry.payload() {
-                Payload::Fast(fast) => Some(fast.id()),
-                Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
-            })
-            .collect();
+        let held = self.fast_in_log();
         gathered
             .recovered(&self.members)
             .into_iter()
             .filter(|fast| !held.contains(&fast.id()))
             .collect()
+    }
+
+    /// The writes on the fast path its log holds or drops, of those it
+    /// holds in memory.
+    fn fast_in_log(&self) -> BTreeSet<FastId> {
+        self.log
+            .after(self.log.start())
+            .iter()
+            .filter_map(|entry| match entry.payload() {
+                Payload::Fast(fast) => Some(fast.id()),
+                Payload::Drop(id) => Some(*id),
+                Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
+            })
+            .collect()
+    }
+
+    /// Whether its log drops the write `id` on the fast path, of the
+    /// entries it holds in memory: as the leader, it appends it no more
+    /// as a write done on the fast path.
+    #[must_use]
+    pub fn drops(&self, id: FastId) -> bool {
+        self.log
+            .after(self.log.start())
+            .iter()
+            .any(|entry| entry.payload() == &Payload::Drop(id))
+    }
+
+    /// As the leader, drops each write of `writes` its log neither holds
+    /// nor drops, which a follower in `term` told it it held a record of
+    /// for long: its writer reached the witnesses but not the leader, so
+    /// the write is not done, and it never will be.
+    fn drop_unheard(&mut self, term: Term, writes: Vec<FastId>, step: &mut Step) {
+        if term != self.hard.term() || !matches!(self.role, Role::Leader { .. }) {
+            return;
+        }
+        let held = self.fast_in_log();
+        let drops: Vec<Payload> = writes
+            .into_iter()
+            .filter(|id| !held.contains(id))
+            .map(Payload::Drop)
+            .collect();
+        if drops.is_empty() {
+            return;
+        }
+        let _last = self.append(drops, step);
+        self.replicate_all(step);
+        self.advance();
+    }
+
+    /// As a follower of `leader` in `term`, tells it of the records it
+    /// held for long, or last told of long ago.
+    fn tell_unheard(&mut self, leader: NodeId, term: Term, step: &mut Step) {
+        let Some(before) = self.now.as_millis().checked_sub(self.config.unheard()) else {
+            return;
+        };
+        let writes = self.pool.unheard(Time::from_millis(before), self.now);
+        if !writes.is_empty() {
+            step.send(leader, Message::Unheard { term, writes });
+        }
     }
 
     /// Commits up to `upto`, if that is further, and forgets the records
@@ -826,6 +884,7 @@ impl Core {
         for entry in self.log.after(self.commit).iter().take(count) {
             match entry.payload() {
                 Payload::Fast(fast) => self.pool.forget(fast.id()),
+                Payload::Drop(id) => self.pool.forget(*id),
                 Payload::Blank => self.pool.forget_before(entry.term()),
                 Payload::Command(_) | Payload::Change(_) => {}
             }
@@ -1394,6 +1453,7 @@ impl Core {
             | Message::Vote { .. }
             | Message::Append(_)
             | Message::Ack { .. }
+            | Message::Unheard { .. }
             | Message::Snapshot { .. }) => {
                 self.observe(message.term());
                 return self.heed(from, message, step);
@@ -1429,6 +1489,7 @@ impl Core {
                 },
                 step,
             ),
+            Message::Unheard { term, writes } => self.drop_unheard(term, writes, step),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
             Message::PreVote { .. } | Message::PreVoted { .. } => {}
         }
@@ -1585,6 +1646,7 @@ impl Core {
             self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         }
         self.commit_to(append.commit().min(last));
+        self.tell_unheard(from, term, step);
         let prompt = if entries.is_empty() {
             Prompt::Heartbeat
         } else {

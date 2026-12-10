@@ -16,8 +16,9 @@ if runs mutants; then
   # checking are reachable: a write done on the fast path before the log
   # commits it, one a new leader takes back, one short of the
   # superquorum, clashes turned down, a write given up on that a new
-  # leader takes back after a later one, and records of earlier terms
-  # forgotten once a new leader's blank entry commits.
+  # leader takes back after a later one, records of earlier terms
+  # forgotten once a new leader's blank entry commits, and a write the
+  # leader dropped.
   for main in n3 n5; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
@@ -27,7 +28,7 @@ if runs mutants; then
     "a superquorum of a quorum|s/pure val Superquorum: int = Faults \+ \(Faults \+ 1\) \/ 2 \+ 1/pure val Superquorum: int = Faults + 1/"
     "takes back a write one record short|s/pure val Recovered: int = \(Faults \+ 1\) \/ 2 \+ 1/pure val Recovered: int = (Faults + 1) \/ 2/"
     "a witness records a clash|s/    not\(clashes\(id, records\.get\(r\)\.keys\(\)\)\),\n//"
-    "forgets a record before the commit|s/    committed\.contains\(id\),\n    records' = records\.setBy\(r/    records' = records.setBy(r/"
+    "forgets a record before the commit|s/    committed\.union\(dropped\)\.contains\(id\),\n    records' = records\.setBy\(r/    records' = records.setBy(r/"
     "takes back what the log holds|s/ and not\(ids\(kept\)\.contains\(id\)\)//"
     "a read does not wait for the commit|s/    not\(pending\(k\)\),\n//"
     "counts records of any term|s/recordedIn\(id, fast\.get\(id\)\) >= Superquorum/holders(Replicas, id) >= Superquorum/"
@@ -37,6 +38,11 @@ if runs mutants; then
     "a new leader's blank goes first|s/back\.fold\(\n        prefix,/back.fold(\n        prefix.append({ id: 0, key: 0, term: term + 1 }),/; s/\)\.append\(\{ id: 0, key: 0, term: term \+ 1 \}\),/),/"
     "forgets a record of the blank's term|s/records\.get\(r\)\.get\(id\) < settledTerm/records.get(r).get(id) <= settledTerm/"
     "forgets a record before a blank commits|s/records\.get\(r\)\.get\(id\) < settledTerm/records.get(r).get(id) < term/"
+    "the state applies a dropped write|s/else if \(e\.id < 0\) acc\.with\(\"held\", acc\.held\.union\(Set\(-e\.id\)\)\)/else if (e.id < 0) acc/"
+    "the leader accepts a write it dropped|s/    not\(ids\(log\)\.contains\(id\)\),\n    not\(drops\(log\)\.contains\(id\)\),\n    log\.length\(\) < MaxLog,\n    log' = log\.append\(\{ id: id/    not(ids(log).contains(id)),\n    log.length() < MaxLog,\n    log' = log.append({ id: id/"
+    "counts a write done the state does not apply|s/\n                or appliedOf\(log\.slice\(0, commit \+ 1\), sent\)\.length\(\) == applied\.length\(\)\) done/) done/"
+    "forgets a record before the drop commits|s/committed\.union\(dropped\)\.contains\(id\)/committed.union(drops(log)).contains(id)/"
+    "drops a write the log holds|s/    not\(ids\(log\)\.contains\(id\)\),\n    not\(drops\(log\)\.contains\(id\)\),\n    log\.length\(\) < MaxLog,\n    log' = log\.append\(\{ id: -id/    not(drops(log).contains(id)),\n    log.length() < MaxLog,\n    log' = log.append({ id: -id/"
   )
   check_mutants "$spec" n3 n5
 fi
@@ -44,16 +50,34 @@ fi
 if runs simulate; then
   simulate "$spec" n3 n5
 
-  # Witnesses: each state worth checking is reached at random.
-  for main in n3 n5; do
-    for witness in doneFast takenBack givenUpHeld; do
-      step "simulation of $main reaches: not $witness"
-      if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
-        --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
-        echo "no run reached it"
-        exit 1
-      fi
-    done
+  # Witnesses: each state worth checking is reached. Each first runs from
+  # a seed known to reach it, so that it takes seconds; only if that run
+  # no longer does, after a change to the model, does it look at random,
+  # and prints the seed to put here.
+  witnesses=(
+    "n3 doneFast 0x1c2e97527a32"
+    "n3 takenBack 0xb94ccf84cacb6"
+    "n3 givenUpHeld 0x1b7506b8251751"
+    "n3 droppedRecorded 0x185194da8a29a8"
+    "n5 doneFast 0x165e11b6139341"
+    "n5 takenBack 0x4d5ec877914c8"
+    "n5 givenUpHeld 0x64851a5018f0e"
+    "n5 droppedRecorded 0x4dddf93372711"
+  )
+  for witnessed in "${witnesses[@]}"; do
+    read -r main witness seed <<< "$witnessed"
+    step "simulation of $main reaches: not $witness"
+    run=(quint run "${backend[@]}" --main "$main" --invariant "$witness" --max-steps "$steps")
+    if ! "${run[@]}" --seed "$seed" --max-samples 1 "$spec" > /dev/null 2>&1; then
+      echo "the run from seed $seed reaches it"
+      continue
+    fi
+    echo "the run from seed $seed no longer reaches it: looking at random"
+    if found="$("${run[@]}" --max-samples "$((samples * 3))" "$spec" 2>&1)"; then
+      echo "no run reached it"
+      exit 1
+    fi
+    grep -- --seed <<< "$found"
   done
 fi
 

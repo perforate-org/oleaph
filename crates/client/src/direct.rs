@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::iter::{Successors, Take, successors};
 use std::time::Duration;
 
+use oleaph_consensus::GivenUp;
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -369,6 +370,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let pauses_first = match sent {
                 Sent::Done | Sent::Applied(Outcome::Committed(_)) => return Ok(Settled::Applied),
                 Sent::Misrouted(_) => return Ok(Settled::Elsewhere),
+                // Its gateway gave up on it, or the leader dropped it: it
+                // never applies.
+                Sent::Applied(Outcome::Aborted(Abort::Withheld)) => {
+                    return Err(Error::Refused(Abort::Withheld));
+                }
                 // It changed nothing, and applies if it comes again, once
                 // what refused it may have passed.
                 Sent::Applied(Outcome::Aborted(abort)) => self
@@ -543,6 +549,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         command: Command,
         settled: fn(Outcome) -> Result<T, Outcome>,
     ) -> Result<Result<T, Abort>, Error> {
+        self.settle_given_up(shard).await?;
         match self.shards.call(shard, Call::Propose(command)).await {
             Some(Reply::Applied(Outcome::Aborted(abort))) => Ok(Err(abort)),
             Some(Reply::Applied(outcome)) => match settled(outcome) {
@@ -553,6 +560,35 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             // elsewhere, as may one that never answered.
             Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
             Some(other) => Err(Error::of(other)),
+        }
+    }
+
+    /// Before a write on `shard` that does not go on the fast path, has its
+    /// leader apply an empty write on the fast path that names the writes
+    /// the client gave up on, if any: none of them applies after.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unanswered`] when the leader did not tell that it applied
+    /// it: the write that was to follow is not sent.
+    async fn settle_given_up(self, shard: ShardId) -> Result<(), Error> {
+        let Some(write) = self.shards.fast(shard) else {
+            return Ok(());
+        };
+        if write.given_up() == &GivenUp::default() {
+            return Ok(());
+        }
+        let mut finishing = Finishing {
+            shards: self.shards,
+            write,
+            end: Ended::GaveUp,
+        };
+        match fast::settle(self.shards, shard, &finishing.write, &WriteBatch::new()).await {
+            Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
+                finishing.end = Ended::Applied;
+                Ok(())
+            }
+            Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
         }
     }
 

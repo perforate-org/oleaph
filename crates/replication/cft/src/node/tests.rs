@@ -102,6 +102,10 @@ struct Record {
     images: Arc<AtomicU64>,
 }
 
+/// The number of the writes on the fast path a [`Record`] says its state
+/// holds already, whatever it applied.
+const HELD: u64 = u64::MAX;
+
 /// How many commands a chunk of a [`Record`]'s image holds.
 const PER_CHUNK: usize = 4;
 
@@ -136,8 +140,10 @@ impl Machine for Record {
         self.apply(index, fast.command());
     }
 
-    fn holds(&self, _id: FastId) -> bool {
-        false
+    fn withhold(&mut self, _index: Index, _id: FastId) {}
+
+    fn holds(&self, id: FastId) -> bool {
+        id.seq() == HELD
     }
 
     fn applied(&self) -> Index {
@@ -617,6 +623,8 @@ impl Machine for Fragile {
     fn apply_fast(&mut self, index: Index, fast: &Fast) {
         self.apply(index, fast.command());
     }
+
+    fn withhold(&mut self, _index: Index, _id: FastId) {}
 
     fn holds(&self, _id: FastId) -> bool {
         false

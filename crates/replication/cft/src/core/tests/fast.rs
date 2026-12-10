@@ -24,7 +24,7 @@ fn fast_writes(cluster: &Cluster, id: u64) -> Vec<FastId> {
     (1..=core.last().index().get())
         .filter_map(|at| match core.entry(Index::new(at))?.payload() {
             Payload::Fast(fast) => Some(fast.id()),
-            Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
+            Payload::Blank | Payload::Command(_) | Payload::Change(_) | Payload::Drop(_) => None,
         })
         .collect()
 }
@@ -110,6 +110,9 @@ fn a_write_one_witness_recorded_is_not_taken_back() {
 #[test]
 fn a_record_of_a_write_never_done_goes_once_a_new_leaders_blank_commits() {
     let mut cluster = committed_at_1000();
+    // n3 records it just before n2 takes over: too lately to tell the new
+    // leader of it, which would drop it.
+    cluster.handle(node(3), Event::Tick(Time::from_millis(4900)));
     let core = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
     let _recorded = core.witness(write(1, b"k"));
     n2_takes_over(&mut cluster);
@@ -130,8 +133,114 @@ fn a_record_of_a_write_never_done_goes_once_a_new_leaders_blank_commits() {
     let swept = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
     assert!(swept.commit() >= blank, "the blank committed");
     assert!(swept.testimony().is_empty(), "the record went");
+    assert!(!swept.drops(FastId::new(9, 1)), "not dropped: swept");
     let now = swept.term();
     assert_eq!(swept.witness(write(2, b"k")), Witnessed::Recorded(now));
+}
+
+/// Ticks every replica every heartbeat from `from` to `to`, delivering
+/// and syncing in between.
+fn run_until(cluster: &mut Cluster, from: u64, to: u64) {
+    for millis in (from..=to).step_by(usize::try_from(super::HEARTBEAT).unwrap()) {
+        for id in 1..=3 {
+            cluster.handle(node(id), Event::Tick(Time::from_millis(millis)));
+        }
+        for _ in 0..3 {
+            deliver(cluster);
+            for id in 1..=3 {
+                cluster.sync(node(id));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_leader_drops_a_write_a_witness_held_for_long_that_it_never_heard_of() {
+    let mut cluster = committed_at_1000();
+    let unheard = FastId::new(9, 1);
+    let core = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
+    let _recorded = core.witness(write(1, b"k"));
+    run_until(&mut cluster, 1000, 2100);
+    let early = &cluster.replicas[&node(1)].core;
+    assert!(!early.drops(unheard), "not yet: its writer may be at work");
+    assert_eq!(cluster.replicas[&node(3)].core.testimony().len(), 1);
+    run_until(&mut cluster, 2150, 2600);
+    assert_eq!(cluster.leader(), Some(node(1)), "n1 led all along");
+    let leader = &cluster.replicas[&node(1)].core;
+    assert!(leader.drops(unheard), "dropped");
+    assert!(!leader.drops(FastId::new(9, 2)), "no other");
+    let drops = (1..=leader.last().index().get())
+        .filter(|at| {
+            leader
+                .entry(Index::new(*at))
+                .map(|entry| entry.payload().clone())
+                == Some(Payload::Drop(unheard))
+        })
+        .count();
+    assert_eq!(drops, 1, "once, though n3 may tell of it again");
+    let witness = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
+    assert!(
+        witness.commit() >= witness.last().index(),
+        "the drop committed"
+    );
+    assert!(witness.testimony().is_empty(), "the record went");
+    let term = witness.term();
+    assert_eq!(
+        witness.witness(write(2, b"k")),
+        Witnessed::Recorded(term),
+        "the key is free"
+    );
+}
+
+#[test]
+fn the_leader_drops_no_write_its_log_holds() {
+    let mut cluster = committed_at_1000();
+    let (_, step) = cluster
+        .replicas
+        .get_mut(&node(1))
+        .unwrap()
+        .core
+        .accept(write(1, b"k"))
+        .unwrap();
+    cluster.carry(node(1), step);
+    // n2 holds a record of it, but its log does not hold it yet.
+    let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
+    let _recorded = core.witness(write(1, b"k"));
+    cluster.flight.clear();
+    let term = cluster.replicas[&node(1)].core.term();
+    let tell = Message::Unheard {
+        term,
+        writes: vec![FastId::new(9, 1), FastId::new(9, 2)],
+    };
+    cluster.flight.push((node(2), node(1), tell));
+    deliver(&mut cluster);
+    let leader = &cluster.replicas[&node(1)].core;
+    assert!(!leader.drops(FastId::new(9, 1)), "its log holds it");
+    assert!(leader.drops(FastId::new(9, 2)), "but not the other");
+}
+
+#[test]
+fn a_leader_hears_of_unheard_writes_only_in_its_term() {
+    let mut cluster = committed_at_1000();
+    let term = cluster.replicas[&node(1)].core.term();
+    cluster.flight.clear();
+    let earlier = Message::Unheard {
+        term: Term::new(term.get() - 1),
+        writes: vec![FastId::new(9, 1)],
+    };
+    cluster.flight.push((node(2), node(1), earlier));
+    let to_follower = Message::Unheard {
+        term,
+        writes: vec![FastId::new(9, 1)],
+    };
+    cluster.flight.push((node(3), node(2), to_follower));
+    deliver(&mut cluster);
+    for id in 1..=2 {
+        assert!(
+            !cluster.replicas[&node(id)].core.drops(FastId::new(9, 1)),
+            "n{id}"
+        );
+    }
 }
 
 #[test]
@@ -330,7 +439,10 @@ impl Writers {
             let held: Vec<FastId> = (core.base().last().index().get()..=core.last().index().get())
                 .filter_map(|at| match core.entry(Index::new(at))?.payload() {
                     Payload::Fast(fast) => Some(fast.id()),
-                    Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
+                    Payload::Blank
+                    | Payload::Command(_)
+                    | Payload::Change(_)
+                    | Payload::Drop(_) => None,
                 })
                 .collect();
             let mut once = held.clone();

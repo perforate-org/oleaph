@@ -12,7 +12,13 @@
 //! ⌈f/2⌉ + 1 of a quorum's voters hold and its log lacks, and then its
 //! blank entry: once that commits, so did every write done before its
 //! term, and a replica forgets its records of earlier terms, of writes
-//! never done. `specs/curp/curp.qnt` models it.
+//! never done.
+//!
+//! A replica tells the leader of a record it held for long, of a write
+//! its log does not hold, as one whose writer reached the witnesses but
+//! not the leader may be: the leader drops the write, which never
+//! applies from then on, and the replicas forget their records once the
+//! drop commits. `specs/curp/curp.qnt` models it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +26,8 @@ use oleaph_consensus::NodeId;
 
 use crate::log::{Fast, FastId, Testimony};
 use crate::members::Members;
-use crate::position::Term;
+use crate::message::MOST_UNHEARD;
+use crate::position::{Term, Time};
 
 #[cfg(test)]
 mod tests;
@@ -39,45 +46,63 @@ pub enum Witnessed {
     Outside,
 }
 
-/// The records a replica holds, by write and by key.
+/// The records a replica holds, by write and by key, and since when it
+/// held each, or last told the leader of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pool {
-    records: BTreeMap<FastId, Testimony>,
+    records: BTreeMap<FastId, (Testimony, Time)>,
     keys: BTreeMap<Vec<u8>, FastId>,
 }
 
 impl Pool {
-    /// Records `fast` in `term`, unless another write it holds touches
-    /// one of its keys. A write it holds already keeps its record.
-    pub(crate) fn witness(&mut self, fast: Fast, term: Term) -> Witnessed {
-        if let Some(held) = self.records.get(&fast.id()) {
+    /// Records `fast` in `term` at `now`, unless another write it holds
+    /// touches one of its keys. A write it holds already keeps its record.
+    pub(crate) fn witness(&mut self, fast: Fast, term: Term, now: Time) -> Witnessed {
+        if let Some((held, _)) = self.records.get(&fast.id()) {
             return Witnessed::Recorded(held.term());
         }
         if let Some(other) = fast.keys().iter().find_map(|key| self.keys.get(key)) {
             return Witnessed::Clashes(*other);
         }
-        self.put(fast, term);
+        self.put(fast, term, now);
         Witnessed::Recorded(term)
     }
 
-    /// Records `fast` in `term` whatever else it holds, as the leader that
-    /// appended it does: a write it holds already is recorded anew.
-    pub(crate) fn accept(&mut self, fast: Fast, term: Term) {
+    /// Records `fast` in `term` at `now` whatever else it holds, as the
+    /// leader that appended it does: a write it holds already is recorded
+    /// anew.
+    pub(crate) fn accept(&mut self, fast: Fast, term: Term, now: Time) {
         self.forget(fast.id());
-        self.put(fast, term);
+        self.put(fast, term, now);
     }
 
-    fn put(&mut self, fast: Fast, term: Term) {
+    fn put(&mut self, fast: Fast, term: Term, now: Time) {
         let id = fast.id();
         for key in fast.keys() {
             let _held = self.keys.insert(key.clone(), id);
         }
-        let _held = self.records.insert(id, Testimony::new(fast, term));
+        let _held = self.records.insert(id, (Testimony::new(fast, term), now));
+    }
+
+    /// The writes it held, or last told of, at `before` or earlier, which
+    /// it tells of now: at most [`MOST_UNHEARD`] of them.
+    pub(crate) fn unheard(&mut self, before: Time, now: Time) -> Vec<FastId> {
+        let mut unheard = Vec::new();
+        for (id, (_, since)) in &mut self.records {
+            if unheard.len() == MOST_UNHEARD {
+                break;
+            }
+            if *since <= before {
+                *since = now;
+                unheard.push(*id);
+            }
+        }
+        unheard
     }
 
     /// Forgets its record of `id`, if it holds one.
     pub(crate) fn forget(&mut self, id: FastId) {
-        let Some(record) = self.records.remove(&id) else {
+        let Some((record, _)) = self.records.remove(&id) else {
             return;
         };
         for key in record.fast().keys() {
@@ -92,7 +117,7 @@ impl Pool {
         let gone: Vec<FastId> = self
             .records
             .iter()
-            .filter(|(_, record)| record.term() < term)
+            .filter(|(_, (record, _))| record.term() < term)
             .map(|(id, _)| *id)
             .collect();
         for id in gone {
@@ -115,7 +140,10 @@ impl Pool {
 
     /// Its records, for a vote.
     pub(crate) fn testimony(&self) -> Vec<Testimony> {
-        self.records.values().cloned().collect()
+        self.records
+            .values()
+            .map(|(record, _)| record.clone())
+            .collect()
     }
 
     /// Whether it holds a record of `id`.

@@ -234,7 +234,7 @@ impl Cluster {
             .rev()
             .find_map(|entry| match entry.payload() {
                 Payload::Change(members) => Some(members.new_voters().clone()),
-                Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
+                Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
             })
             .unwrap_or_default()
     }

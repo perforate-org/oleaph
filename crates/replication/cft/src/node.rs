@@ -149,6 +149,10 @@ pub trait Machine: Send + 'static {
     /// it applied and those given up on, by gateway, in its state.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Self::Output;
 
+    /// Holds the write `id` on the fast path, which a leader dropped at
+    /// `index`, without applying it: it never applies it from then on.
+    fn withhold(&mut self, index: Index, id: FastId);
+
     /// Whether its state holds the write `id` on the fast path: once it
     /// does, a witness forgets its record of it, which a snapshot it took
     /// from a leader may hold.
@@ -1162,7 +1166,13 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     fn propose(&mut self, batch: Vec<Proposal<M::Output>>) -> Result<(), Stopped> {
-        let (requests, answers): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        let (requests, answers): (Vec<_>, Vec<_>) = batch
+            .into_iter()
+            .map(|(request, awaits)| {
+                let awaits = self.unless_withheld(&request, awaits);
+                (request, awaits)
+            })
+            .unzip();
         match self.core.submit(requests) {
             Ok((proposed, step)) => {
                 self.wait_for(proposed, answers);
@@ -1174,6 +1184,21 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// How long the proposer of `request` waits: a write on the fast path
+    /// that the log drops, or the machine holds already, perhaps withheld,
+    /// is not done once appended, so it waits until the machine applied
+    /// it, which tells.
+    fn unless_withheld(&self, request: &Request, awaits: Awaits<M::Output>) -> Awaits<M::Output> {
+        match (request, awaits) {
+            (Request::Fast(fast), Awaits::Held(answer, _))
+                if self.core.drops(fast.id()) || self.machine.holds(fast.id()) =>
+            {
+                Awaits::Applied(answer)
+            }
+            (_, awaits) => awaits,
         }
     }
 
@@ -1326,7 +1351,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 | Message::PreVote { .. }
                 | Message::PreVoted { .. }
                 | Message::Append(_)
-                | Message::Ack { .. }) => self.link.send(to, &Mail::Core(message)),
+                | Message::Ack { .. }
+                | Message::Unheard { .. }) => self.link.send(to, &Mail::Core(message)),
             }
         }
         if let Some(commit) = commit {
@@ -1572,6 +1598,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Payload::Fast(fast) => {
                     count(fast.command());
                     Some(machine.apply_fast(index, fast))
+                }
+                Payload::Drop(id) => {
+                    machine.withhold(index, *id);
+                    None
                 }
                 Payload::Blank | Payload::Change(_) => None,
             };

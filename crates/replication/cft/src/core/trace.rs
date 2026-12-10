@@ -208,7 +208,7 @@ fn base_of(entries: &[Entry]) -> Base {
         .rev()
         .find_map(|(at, entry)| match entry.payload() {
             Payload::Change(members) => Some((Index::new(1).plus(at).unwrap(), members.clone())),
-            Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
+            Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
         });
     Base::new(last, change)
 }
