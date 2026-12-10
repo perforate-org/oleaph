@@ -341,13 +341,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 end: Ended::GaveUp,
             };
             let sent = fast::send(self.shards, shard, &finishing.write, &batch).await;
-            let settled = self
-                .settle(namespace, (shard, &finishing.write), batch, sent)
-                .await;
-            if settled != Err(Error::Uncertain) {
-                finishing.end = Ended::Applied;
+            match self.settle((shard, &finishing.write), &batch, sent).await {
+                // It changed nothing, and the shard never holds its keys
+                // again: it may go as any write now. Whether the shard
+                // took the writes it names as given up on is not told.
+                Ok(Settled::Elsewhere) => {}
+                Err(Error::Uncertain) => return Err(Error::Uncertain),
+                settled => {
+                    finishing.end = Ended::Applied;
+                    return settled.map(drop);
+                }
             }
-            return settled;
         }
         self.write(namespace, batch).await.map(drop)
     }
@@ -356,18 +360,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
-        namespace: NamespaceId,
         (shard, write): (ShardId, &Witnesses),
-        batch: WriteBatch,
+        batch: &WriteBatch,
         mut sent: Sent,
-    ) -> Result<(), Error> {
+    ) -> Result<Settled, Error> {
         let mut pauses = pauses();
         loop {
             let pauses_first = match sent {
-                Sent::Done | Sent::Applied(Outcome::Committed(_)) => return Ok(()),
-                // It changed nothing, and the shard never holds its keys
-                // again: it may go as any write now.
-                Sent::Misrouted(_) => return self.write(namespace, batch).await.map(drop),
+                Sent::Done | Sent::Applied(Outcome::Committed(_)) => return Ok(Settled::Applied),
+                Sent::Misrouted(_) => return Ok(Settled::Elsewhere),
                 // It changed nothing, and applies if it comes again, once
                 // what refused it may have passed.
                 Sent::Applied(Outcome::Aborted(abort)) => self
@@ -382,7 +383,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = fast::settle(self.shards, shard, write, &batch).await;
+            sent = fast::settle(self.shards, shard, write, batch).await;
         }
     }
 
@@ -672,6 +673,15 @@ impl<S: Shards> Drop for Finishing<'_, S> {
     fn drop(&mut self) {
         self.shards.finished(&self.write, self.end);
     }
+}
+
+/// What became of a write on the fast path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// It applied.
+    Applied,
+    /// It changed nothing: the shard does not hold its keys.
+    Elsewhere,
 }
 
 /// Whether a write waits before it asks again.

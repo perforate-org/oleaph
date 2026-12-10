@@ -549,6 +549,11 @@ fn a_write_that_did_not_fit_goes_as_any_write() {
             Call::Propose(Command::Kv(batch))
         ]
     );
+    assert_eq!(
+        *shards.finished.lock(),
+        [Ended::GaveUp],
+        "not told it applied"
+    );
 }
 
 #[test]
