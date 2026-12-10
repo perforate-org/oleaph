@@ -966,7 +966,11 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
             let (answer, _ticket) = channel();
-            super::Inbox::propose(&*shared, b"a".to_vec(), super::Awaits::Applied(answer));
+            super::Inbox::propose(
+                &*shared,
+                crate::core::Request::Command(b"a".to_vec()),
+                super::Awaits::Applied(answer),
+            );
             let _told = done.send(super::Inbox::failure(&*shared));
         })
     };
@@ -1358,6 +1362,7 @@ fn proposals_of_a_member_stay_waiting() {
     assert_eq!(driver.waiting.len(), 1);
 }
 
+mod fast;
 mod paced;
 
 #[test]

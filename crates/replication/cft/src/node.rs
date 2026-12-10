@@ -47,12 +47,12 @@ use oleaph_consensus::NodeId;
 use oleaph_codec::DecodeError;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError,
-    Snapshot, Step, Time, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError, Request,
+    Snapshot, Step, Time, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
-use crate::log::{Base, FastId, Payload};
+use crate::log::{Base, Fast, FastId, Payload, Testimony};
 use crate::members::Edit;
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
@@ -284,9 +284,9 @@ pub enum Outcome<O = ()> {
     /// This replica stopped leading, left out of the members, before it
     /// learned what became of it: it may commit or not.
     Unknown,
-    /// The leader appended the command at this index, in memory: see
-    /// [`Handle::append`].
-    Appended(Index),
+    /// The leader appended the command at this place in its log, in its
+    /// term, in memory: see [`Handle::append`].
+    Appended(Position),
     /// A read may go to the machine: when it was asked, this replica led
     /// and no other leader could have committed anything, and its machine
     /// has applied the log up to this index, which holds every write
@@ -355,7 +355,8 @@ impl<O> Handle<O> {
     pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel();
         // A stopped replica drops `answer`, which the ticket reports.
-        self.0.propose(command, Awaits::Applied(answer));
+        self.0
+            .propose(Request::Command(command), Awaits::Applied(answer));
         ticket
     }
 
@@ -365,7 +366,8 @@ impl<O> Handle<O> {
     /// early until the machine applied it.
     pub fn fence(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel();
-        self.0.propose(command, Awaits::Fence(answer));
+        self.0
+            .propose(Request::Command(command), Awaits::Fence(answer));
         ticket
     }
 
@@ -380,7 +382,31 @@ impl<O> Handle<O> {
     /// lead first may lose it.
     pub fn append(&self, command: Vec<u8>, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel();
-        self.0.propose(command, Awaits::Appended(answer, checked));
+        self.0
+            .propose(Request::Command(command), Awaits::Appended(answer, checked));
+        ticket
+    }
+
+    /// As the leader, appends `fast`, a write on the fast path, which the
+    /// caller found would apply to the machine as it applied the log up to
+    /// `checked`, and records it as a witness in its term: it answers as
+    /// [`Handle::append`] does. The write is done once it answered
+    /// [`Outcome::Appended`] and a superquorum of replicas, this one among
+    /// them, witnessed it in the term it names (see [`Handle::witness`]);
+    /// otherwise once it applied.
+    pub fn accept(&self, fast: Fast, checked: Index) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
+        self.0
+            .propose(Request::Fast(fast), Awaits::Appended(answer, checked));
+        ticket
+    }
+
+    /// As a witness, records `fast`, a write on the fast path, unless it
+    /// holds another write of one of its keys (see [`Core::witness`]). The
+    /// ticket answers once its disk holds the record.
+    pub fn witness(&self, fast: Fast) -> Ticket<Witnessed> {
+        let (answer, ticket) = answer::channel();
+        self.0.witness(fast, answer);
         ticket
     }
 
@@ -477,7 +503,8 @@ impl<O> Awaits<O> {
 
 /// What a [`Handle`] reaches, whatever the link and machine.
 trait Inbox<O>: Send + Sync {
-    fn propose(&self, command: Vec<u8>, awaits: Awaits<O>);
+    fn propose(&self, request: Request, awaits: Awaits<O>);
+    fn witness(&self, fast: Fast, answer: Answer<Witnessed>);
     fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<O>);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
     fn edit(&self, edit: Edit, answer: Reply<O>);
@@ -761,7 +788,7 @@ impl<O> Drop for Node<O> {
 type Opened<S> = (Option<Journal>, Arc<S>);
 
 /// A command and the way to its proposer.
-type Proposal<O> = (Vec<u8>, Awaits<O>);
+type Proposal<O> = (Request, Awaits<O>);
 
 /// What every thread that works the replica shares.
 struct Shared<L, M: Machine> {
@@ -938,14 +965,14 @@ impl<L: Link, M: Machine> Shared<L, M> {
 }
 
 impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
-    fn propose(&self, command: Vec<u8>, awaits: Awaits<M::Output>) {
+    fn propose(&self, request: Request, awaits: Awaits<M::Output>) {
         if self.stopped() {
             return;
         }
         let Some(mut queue) = lock(&self.proposals) else {
             return self.fail(Stopped::Panicked);
         };
-        queue.push((command, awaits));
+        queue.push((request, awaits));
         drop(queue);
         self.combine();
     }
@@ -972,6 +999,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn read(&self, answer: Reply<M::Output>) {
         self.work(|driver| driver.read(answer));
+    }
+
+    fn witness(&self, fast: Fast, answer: Answer<Witnessed>) {
+        self.work(|driver| driver.witness(fast, answer));
     }
 
     fn keep(&self, syncs: Syncs) {
@@ -1109,8 +1140,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     fn propose(&mut self, batch: Vec<Proposal<M::Output>>) -> Result<(), Stopped> {
-        let (commands, answers): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
-        match self.core.propose(commands) {
+        let (requests, answers): (Vec<_>, Vec<_>) = batch.into_iter().unzip();
+        match self.core.submit(requests) {
             Ok((proposed, step)) => {
                 self.wait_for(proposed, answers);
                 self.carry(step)
@@ -1119,6 +1150,22 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 for awaits in answers {
                     awaits.answer().send(Outcome::Refused(not));
                 }
+                Ok(())
+            }
+        }
+    }
+
+    /// Records `fast` as a witness, and answers once its disk holds the
+    /// record; a refusal it answers at once.
+    fn witness(&mut self, fast: Fast, answer: Answer<Witnessed>) -> Result<(), Stopped> {
+        let witnessed = self.core.witness(fast.clone());
+        match witnessed {
+            Witnessed::Recorded(term) => {
+                self.disk
+                    .witness(Testimony::new(fast, term), witnessed, answer)
+            }
+            Witnessed::Clashes(_) | Witnessed::Leads | Witnessed::Outside => {
+                answer.send(witnessed);
                 Ok(())
             }
         }
@@ -1188,7 +1235,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let answer = match awaits {
                 Awaits::Appended(answer, checked) if self.settled(term, checked) => {
                     self.reads.appended(term, index);
-                    answer.send(Outcome::Appended(index));
+                    answer.send(Outcome::Appended(Position::new(index, term)));
                     continue;
                 }
                 Awaits::Fence(answer) => {

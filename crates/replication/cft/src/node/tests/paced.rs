@@ -396,9 +396,10 @@ fn a_leader_answers_a_write_once_it_appended_it_and_a_read_waits_for_it() {
     );
     let appended = paced.handle(1).append(b"early".to_vec(), applied);
     take(&paced);
-    let Some(Outcome::Appended(index)) = appended.try_take() else {
+    let Some(Outcome::Appended(place)) = appended.try_take() else {
         panic!("not answered as appended");
     };
+    let index = place.index();
     assert!(
         paced.handle(1).status().unwrap().commit() < index,
         "answered before it committed"
@@ -464,5 +465,25 @@ fn a_follower_refuses_a_write_to_append() {
     assert!(
         matches!(paced.until(&refused, 10), Some(Outcome::Refused(_))),
         "only the leader appends"
+    );
+}
+
+#[test]
+fn a_paced_witness_answers_once_its_record_is_synced() {
+    let mut paced = Paced::new(3);
+    let _applied = led(&mut paced);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let term = paced.handle(2).status().unwrap().term();
+    let ticket = paced.handle(2).witness(fast.clone());
+    assert_eq!(
+        ticket.try_take(),
+        Some(crate::core::Witnessed::Recorded(term)),
+        "its disk synced the record before it answered"
+    );
+    let clash = crate::log::Fast::new(crate::log::FastId::new(1, 2), [b"k".to_vec()], vec![2]);
+    assert_eq!(
+        paced.handle(2).witness(clash).try_take(),
+        Some(crate::core::Witnessed::Clashes(fast.id())),
+        "a refusal it answers at once"
     );
 }
