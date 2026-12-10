@@ -216,6 +216,9 @@ pub enum Outcome<O = ()> {
     /// This replica stopped leading, left out of the members, before it
     /// learned what became of it: it may commit or not.
     Unknown,
+    /// The leader appended the command at this index, in memory: see
+    /// [`Handle::append`].
+    Appended(Index),
     /// A read may go to the machine: when it was asked, this replica led
     /// and no other leader could have committed anything, and its machine
     /// has applied the log up to this index, which holds every write
@@ -284,7 +287,32 @@ impl<O> Handle<O> {
     pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel();
         // A stopped replica drops `answer`, which the ticket reports.
-        self.0.propose(command, answer);
+        self.0.propose(command, Awaits::Applied(answer));
+        ticket
+    }
+
+    /// Proposes `command`, which may change whether the commands after
+    /// it apply (a command that writes may not, once it does): as
+    /// [`Handle::propose`], and [`Handle::append`] answers none after it
+    /// early until the machine applied it.
+    pub fn fence(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
+        self.0.propose(command, Awaits::Fence(answer));
+        ticket
+    }
+
+    /// Proposes `command`, which the caller found would apply to the
+    /// machine as it applied the log up to `checked`. It answers
+    /// [`Outcome::Appended`] as soon as this replica, the leader, appended
+    /// it to its log in memory, if nothing between `checked` and it could
+    /// change that: the leader's term began at or before `checked`, and
+    /// no fence (see [`Handle::fence`]) sits after `checked`. Otherwise
+    /// it answers as [`Handle::propose`]. Nothing tells whether a command
+    /// answered as appended commits: a leader that crashes or loses its
+    /// lead first may lose it.
+    pub fn append(&self, command: Vec<u8>, checked: Index) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel();
+        self.0.propose(command, Awaits::Appended(answer, checked));
         ticket
     }
 
@@ -330,7 +358,9 @@ impl<O> Handle<O> {
 
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
-    /// before the ask, so that a read of it then is linearizable; or
+    /// before the ask, and every write it answered as appended in its
+    /// term (see [`Handle::append`]), so that a read of it then is
+    /// linearizable and sees those writes; or
     /// [`Outcome::Refused`] when this replica does not lead. A leader that
     /// is not sure yet that it is the only one (see [`Core::read`]) waits
     /// until it is, or until it steps down.
@@ -357,9 +387,29 @@ impl<O> Handle<O> {
 /// The way an outcome goes back to whoever waits for it.
 type Reply<O> = Answer<Outcome<O>>;
 
+/// How long a proposer waits for its answer.
+enum Awaits<O> {
+    /// Until the machine applied its command.
+    Applied(Reply<O>),
+    /// Until the machine applied its command, which is a fence.
+    Fence(Reply<O>),
+    /// Until the leader appended it, if the machine as it applied the
+    /// log up to this index tells what becomes of it.
+    Appended(Reply<O>, Index),
+}
+
+impl<O> Awaits<O> {
+    /// Its answer, however long it waits.
+    fn answer(self) -> Reply<O> {
+        match self {
+            Self::Applied(answer) | Self::Fence(answer) | Self::Appended(answer, _) => answer,
+        }
+    }
+}
+
 /// What a [`Handle`] reaches, whatever the link and machine.
 trait Inbox<O>: Send + Sync {
-    fn propose(&self, command: Vec<u8>, answer: Reply<O>);
+    fn propose(&self, command: Vec<u8>, awaits: Awaits<O>);
     fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<O>);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
     fn edit(&self, edit: Edit, answer: Reply<O>);
@@ -619,7 +669,7 @@ impl<O> Drop for Node<O> {
 type Opened<S> = (Option<Journal>, Arc<S>);
 
 /// A command and the way to its proposer.
-type Proposal<O> = (Vec<u8>, Reply<O>);
+type Proposal<O> = (Vec<u8>, Awaits<O>);
 
 /// What every thread that works the replica shares.
 struct Shared<L, M: Machine> {
@@ -681,6 +731,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 applied,
                 waiting: BTreeMap::new(),
                 reads: Reads::default(),
+                fence: None,
                 clock,
                 held: None,
                 assembly: Assembly::default(),
@@ -781,14 +832,14 @@ impl<L: Link, M: Machine> Shared<L, M> {
 }
 
 impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
-    fn propose(&self, command: Vec<u8>, answer: Reply<M::Output>) {
+    fn propose(&self, command: Vec<u8>, awaits: Awaits<M::Output>) {
         if self.stopped() {
             return;
         }
         let Some(mut queue) = lock(&self.proposals) else {
             return self.fail(Stopped::Panicked);
         };
-        queue.push((command, answer));
+        queue.push((command, awaits));
         drop(queue);
         self.combine();
     }
@@ -910,6 +961,8 @@ struct Driver<L, M: Machine> {
     waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The reads waiting for a lease.
     reads: Reads<M::Output>,
+    /// The last fence proposed here, and the term it went to the log in.
+    fence: Option<(Term, Index)>,
     clock: Box<dyn Clock>,
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
@@ -952,8 +1005,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 self.carry(step)
             }
             Err(not) => {
-                for answer in answers {
-                    answer.send(Outcome::Refused(not));
+                for awaits in answers {
+                    awaits.answer().send(Outcome::Refused(not));
                 }
                 Ok(())
             }
@@ -1013,15 +1066,41 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
     }
 
-    fn wait_for(&mut self, proposed: Proposed, answers: Vec<Reply<M::Output>>) {
+    fn wait_for(&mut self, proposed: Proposed, answers: Vec<Awaits<M::Output>>) {
         let mut index = proposed.after();
-        for answer in answers {
+        for awaits in answers {
             let Some(next) = index.next() else {
                 return;
             };
             index = next;
-            let _earlier = self.waiting.insert(index, (proposed.term(), answer));
+            let term = proposed.term();
+            let answer = match awaits {
+                Awaits::Appended(answer, checked) if self.settled(term, checked) => {
+                    self.reads.appended(term, index);
+                    answer.send(Outcome::Appended(index));
+                    continue;
+                }
+                Awaits::Fence(answer) => {
+                    self.fence = Some((term, index));
+                    answer
+                }
+                Awaits::Applied(answer) | Awaits::Appended(answer, _) => answer,
+            };
+            let _earlier = self.waiting.insert(index, (term, answer));
         }
+    }
+
+    /// Whether the machine as it applied the log up to `checked` tells
+    /// what becomes of a command the leader in `term` appends now: its
+    /// term began at or before `checked`, so every earlier leader's entry
+    /// is in, and every fence it proposed since is too.
+    fn settled(&self, term: Term, checked: Index) -> bool {
+        let began = self.core.led_from().is_some_and(|first| first <= checked);
+        let fenced = match self.fence {
+            Some((fenced, at)) if fenced == term => at > checked,
+            Some(_) | None => false,
+        };
+        began && !fenced
     }
 
     /// Carries out `step` in the order the core asks for: the term and
@@ -1288,12 +1367,21 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 }
 
-/// The reads a leader's core was not sure of yet.
-struct Reads<O>(Vec<Reply<O>>);
+/// The reads a leader's core was not sure of yet, or that wait for the
+/// writes it answered as appended.
+struct Reads<O> {
+    waiting: Vec<Reply<O>>,
+    /// The last write it answered as appended, and the term it led in
+    /// then: a read in that term waits until it commits.
+    appended: Option<(Term, Index)>,
+}
 
 impl<O> Default for Reads<O> {
     fn default() -> Self {
-        Self(Vec::new())
+        Self {
+            waiting: Vec::new(),
+            appended: None,
+        }
     }
 }
 
@@ -1304,19 +1392,36 @@ impl<O> Reads<O> {
     /// read's index already.
     fn ask(&mut self, core: &Core, answer: Reply<O>) {
         match core.read() {
-            Ok(index) => {
+            Ok(index) if index >= self.floor(core.term()) => {
                 answer.send(Outcome::Readable(index));
             }
-            Err(ReadError::Unsure) => self.0.push(answer),
+            Ok(_) | Err(ReadError::Unsure) => self.waiting.push(answer),
             Err(ReadError::NotLeader(not)) => {
                 answer.send(Outcome::Refused(not));
             }
         }
     }
 
+    /// How far a read in `term` waits for the log to commit: up to the
+    /// last write answered as appended in that term. One answered in an
+    /// earlier term may be gone from the log, and a leader that lost its
+    /// lead since refuses the read anyway.
+    fn floor(&self, term: Term) -> Index {
+        match self.appended {
+            Some((answered, index)) if answered == term => index,
+            Some(_) | None => Index::ZERO,
+        }
+    }
+
+    /// Notes that the leader in `term` answered a write at `index` as
+    /// appended.
+    const fn appended(&mut self, term: Term, index: Index) {
+        self.appended = Some((term, index));
+    }
+
     /// Asks again for every read it keeps.
     fn retry(&mut self, core: &Core) {
-        for answer in std::mem::take(&mut self.0) {
+        for answer in std::mem::take(&mut self.waiting) {
             self.ask(core, answer);
         }
     }

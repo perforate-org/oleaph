@@ -304,6 +304,8 @@ enum Role {
         peers: BTreeMap<NodeId, Progress>,
         /// When it took the lead.
         since: Time,
+        /// Where its first entry, the blank one, sits.
+        first: Index,
     },
 }
 
@@ -448,6 +450,16 @@ impl Core {
             Role::Follower { leader, .. } => leader,
             Role::PreCandidate { .. } | Role::Candidate { .. } => None,
             Role::Leader { .. } => Some(self.config.me),
+        }
+    }
+
+    /// As the leader, where the first entry of its term sits: the entries
+    /// before it are earlier leaders', those from it on its own.
+    #[must_use]
+    pub const fn led_from(&self) -> Option<Index> {
+        match self.role {
+            Role::Leader { first, .. } => Some(first),
+            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Candidate { .. } => None,
         }
     }
 
@@ -1068,9 +1080,11 @@ impl Core {
             return;
         }
         self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
+        let first = self.log.last_index().next().unwrap_or_default();
         self.role = Role::Leader {
             peers: BTreeMap::new(),
             since: self.now,
+            first,
         };
         let _blank = self.append([Payload::Blank], step);
         self.track();

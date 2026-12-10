@@ -20,6 +20,23 @@ pub enum Flush {
     /// entries since the last sync, and the replica comes back having
     /// forgotten entries it acknowledged.
     Every(Duration),
+    /// As [`Flush::Every`], and the leader answers a write as soon as its
+    /// own log holds it, before a quorum does: a crash of the leader may
+    /// lose writes it answered. Replicas on openraft sync as
+    /// [`Flush::Every`] says and answer once a write commits.
+    Leader(Duration),
+}
+
+impl Flush {
+    /// How often it syncs: [`Flush::Leader`] syncs as
+    /// [`Flush::Every`] does.
+    #[must_use]
+    pub const fn syncing(self) -> Self {
+        match self {
+            Self::EachAppend => Self::EachAppend,
+            Self::Every(period) | Self::Leader(period) => Self::Every(period),
+        }
+    }
 }
 
 /// Whether a replica's log still holds every entry it acknowledged.

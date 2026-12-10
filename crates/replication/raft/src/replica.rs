@@ -457,7 +457,9 @@ impl<C: Config> Replica<C> {
         let size = self.state.read(|state| size(state.kv()).ok());
         expose_shard(out, &shard, gauges, size);
         let flush = match self.log.flush() {
-            Flush::Every(period) => u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
+            Flush::Every(period) | Flush::Leader(period) => {
+                u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
+            }
             Flush::EachAppend => 0,
         };
         out.value(&FLUSH, &shard, flush);
@@ -513,7 +515,7 @@ impl<C: Config> Replica<C> {
     /// When the log fails.
     pub fn set_flush(&self, flush: Flush) -> Result<()> {
         let before = self.log.flush();
-        self.log.set_flush(flush)?;
+        self.log.set_flush(flush.syncing())?;
         if before == Flush::EachAppend {
             flush_every_so_often::<C>(&self.log);
         }

@@ -529,6 +529,7 @@ fn ripe(cadence: Cadence, footprint: Footprint, (last, now): (Option<Instant>, I
 const fn flush(durability: Durability) -> Flush {
     match durability {
         Durability::Interval(period) => Flush::Every(period.get()),
+        Durability::Leader(period) => Flush::Leader(period.get()),
         Durability::Sync | _ => Flush::EachAppend,
     }
 }
@@ -888,6 +889,11 @@ mod tests {
             flush(Durability::Interval(period)),
             Flush::Every(Duration::from_millis(40)),
             "interval"
+        );
+        assert_eq!(
+            flush(Durability::Leader(period)),
+            Flush::Leader(Duration::from_millis(40)),
+            "leader"
         );
     }
 

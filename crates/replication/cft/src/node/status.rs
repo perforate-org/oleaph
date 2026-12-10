@@ -14,6 +14,7 @@ pub struct Status {
     standing: Standing,
     term: Term,
     leader: Option<NodeId>,
+    led_from: Option<Index>,
     commit: Index,
     last: Position,
     durable: Index,
@@ -33,6 +34,7 @@ impl Status {
             standing: core.standing(),
             term: core.term(),
             leader: core.leader(),
+            led_from: core.led_from(),
             commit: core.commit(),
             last: core.last(),
             durable: core.durable(),
@@ -62,6 +64,13 @@ impl Status {
     #[must_use]
     pub const fn leader(&self) -> Option<NodeId> {
         self.leader
+    }
+
+    /// As the leader, where the first entry of its term sits (see
+    /// [`Core::led_from`]).
+    #[must_use]
+    pub const fn led_from(&self) -> Option<Index> {
+        self.led_from
     }
 
     /// How far it knows the log is committed.

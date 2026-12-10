@@ -303,6 +303,7 @@ impl Cluster {
                     outcome @ (Outcome::Committed(_)
                     | Outcome::Declined(_)
                     | Outcome::NotFounded(_)
+                    | Outcome::Appended(_)
                     | Outcome::Readable(_)),
                 ) => {
                     panic!("a proposal came to {outcome:?}")
@@ -335,6 +336,7 @@ impl Cluster {
                     | Outcome::Lost
                     | Outcome::Unknown
                     | Outcome::Declined(_)
+                    | Outcome::Appended(_)
                     | Outcome::NotFounded(_)),
                 ) => panic!("a read came to {outcome:?}"),
             }
@@ -731,6 +733,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         reads: Reads::default(),
+        fence: None,
         clock: Box::new(Wall::new()),
         held: None,
         assembly: Assembly::default(),
@@ -933,7 +936,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
             let (answer, _ticket) = channel();
-            super::Inbox::propose(&*shared, b"a".to_vec(), answer);
+            super::Inbox::propose(&*shared, b"a".to_vec(), super::Awaits::Applied(answer));
             let _told = done.send(super::Inbox::failure(&*shared));
         })
     };

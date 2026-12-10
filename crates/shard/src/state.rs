@@ -8,8 +8,20 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
     Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory, Noted,
     Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
-    Version,
+    Version, WriteBatch,
 };
+
+/// Whether a write would apply to a shard's state as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Admission {
+    /// It would.
+    Applies,
+    /// A key is outside the shard's span.
+    Misrouted,
+    /// A transaction across shards prepared here holds a key.
+    Locked,
+}
 
 /// A shard's state as the newest checkpoint of the pages its keys are
 /// kept in held it: what a snapshot of a replica that keeps them in pages
@@ -148,6 +160,21 @@ impl<M: Keys> ShardStateOn<M> {
     #[must_use]
     pub const fn kv(&self) -> &KvStateOn<M> {
         &self.kv
+    }
+
+    /// Whether a write of `batch` would apply to the state as it is now:
+    /// not when a key is outside the shard's span, nor when a transaction
+    /// across shards prepared here holds one. Only an entry that splits
+    /// the shard or prepares a transaction changes that.
+    #[must_use]
+    pub fn admits(&self, batch: &WriteBatch) -> Admission {
+        if !batch.fits(self.shard.span()) {
+            Admission::Misrouted
+        } else if self.kv.blocks(batch).is_some() {
+            Admission::Locked
+        } else {
+            Admission::Applies
+        }
     }
 
     /// Applies `command` at `version`, which must be above the state's
@@ -638,7 +665,7 @@ mod tests {
         Span, TxnId, Version, WriteBatch,
     };
 
-    use super::{Applied, Cursor, ShardState, Taken, Uncut, Unsplit};
+    use super::{Admission, Applied, Cursor, ShardState, Taken, Uncut, Unsplit};
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
 
@@ -833,6 +860,40 @@ mod tests {
         assert_eq!(state.kv().version(), Version::new(3), "nothing applied");
         assert_eq!(reassembled(&state), Ok(state.clone()), "left roundtrips");
         assert_eq!(reassembled(&right), Ok(right), "right roundtrips");
+    }
+
+    #[test]
+    fn a_write_is_admitted_inside_the_span_and_clear_of_locks() {
+        let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
+        let mut state = ShardState::new(
+            Shard::new(NamespaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO),
+            KvState::default(),
+        );
+        let write = |key: &str| WriteBatch::new().put(key, "v");
+        assert_eq!(state.admits(&write("apple")), Admission::Applies);
+        assert_eq!(state.admits(&write("zucchini")), Admission::Misrouted);
+        let mut draft = Draft::new(state.kv().version());
+        draft.put("apple", "v");
+        let prepare = Prepare::alone(
+            TxnId::new(1),
+            Primary::new(NamespaceId::DEFAULT, "apple"),
+            Deadline::new(0),
+            draft.into_part(NamespaceId::DEFAULT),
+        );
+        let _prepared = state
+            .apply(Version::new(1), Command::Prepare(prepare.unwrap()))
+            .sure();
+        assert_eq!(state.admits(&write("apple")), Admission::Locked);
+        assert_eq!(state.admits(&write("banana")), Admission::Applies);
+        assert_eq!(
+            state
+                .apply(Version::new(2), Command::Kv(write("apple")))
+                .sure(),
+            Applied::Data(Outcome::Aborted(
+                state.kv().blocks(&write("apple")).unwrap()
+            )),
+            "as it applies"
+        );
     }
 
     #[test]

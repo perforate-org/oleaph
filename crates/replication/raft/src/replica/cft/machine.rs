@@ -164,6 +164,16 @@ impl ShardMachine {
         read(&self.0.lock().state)
     }
 
+    /// Runs `read` against the state as this replica has applied it, and
+    /// tells how far it has.
+    pub(crate) fn read_applied<R>(
+        &self,
+        read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R,
+    ) -> (Index, R) {
+        let inner = self.0.lock();
+        (inner.held.applied, read(&inner.state))
+    }
+
     /// Moves its keys a step towards keeping the keys of the spans
     /// `paged` in pages and the rest in memory (see
     /// [`restrata`](crate::state_machine::restrata)).
