@@ -32,6 +32,9 @@ use oleaph_storage::WriteBatch;
 use openraft_rt_sim::{SimInstant, SimRuntime};
 
 const DEFAULT_SEEDS: u64 = 8;
+
+/// Seeds that once failed: 158 applied a write given up on after a later one.
+const REGRESSIONS: [u64; 1] = [158];
 const STEPS: u64 = 60;
 const KEYS: u64 = 4;
 /// The longest gap between two steps, in milliseconds of simulated time.
@@ -179,7 +182,7 @@ fn run(seed: u64) -> Vec<Told> {
 
 #[test]
 fn a_write_on_the_fast_path_that_was_done_stays() {
-    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &REGRESSIONS).unwrap();
     let runs = each_seed(&seeds, run).expect("every seed's run");
     let acknowledged: u64 = runs.iter().flatten().map(|told| told.acknowledged).sum();
     assert!(acknowledged > 0, "writes apply: {runs:?}");

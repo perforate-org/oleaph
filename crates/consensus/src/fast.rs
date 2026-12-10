@@ -19,6 +19,11 @@ pub struct FastId {
 }
 
 impl FastId {
+    /// A gateway has fewer than this many writes under way at once, so a
+    /// shard holds a write numbered this many or more below the highest it
+    /// applied from that gateway as done or given up long ago.
+    pub const WINDOW: u64 = 1 << 16;
+
     /// The write `seq` of the gateway `gate`.
     #[must_use]
     pub const fn new(gate: u64, seq: u64) -> Self {

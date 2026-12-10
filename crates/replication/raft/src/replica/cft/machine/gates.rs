@@ -20,7 +20,7 @@ use oleaph_codec::{DecodeError, Reader};
 
 /// How far below a gateway's highest write applied the state keeps the
 /// numbers it applied.
-pub(crate) const WINDOW: u64 = 1 << 16;
+pub(crate) const WINDOW: u64 = FastId::WINDOW;
 
 /// The writes applied, by gateway.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

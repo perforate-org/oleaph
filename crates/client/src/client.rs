@@ -881,7 +881,12 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn fast(&self, shard: ShardId) -> Option<Witnesses> {
         let replicas = self.known.lock().fast.get(&shard)?.clone();
         let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let given_up = self.given_up.lock().iter().copied().collect::<GivenUp>();
+        let given_up = {
+            let mut given_up = self.given_up.lock();
+            // A shard holds what lies a window below this write once it applied.
+            given_up.retain(|&gave_up| gave_up.saturating_add(FastId::WINDOW) > seq);
+            given_up.iter().copied().collect::<GivenUp>()
+        };
         Some(Witnesses::new(FastId::new(self.origin, seq), replicas).giving_up(given_up))
     }
 
@@ -1320,6 +1325,16 @@ mod tests {
         client.finished(&fourth, Ended::Applied);
         let fifth = client.fast(fast.id()).unwrap();
         assert!(seqs(&fifth).is_empty(), "a write that named them applied");
+        client.finished(&fifth, Ended::GaveUp);
+        // The fifth write was number 5: skip to the last write within its window.
+        let _skipped = client
+            .fasts
+            .fetch_add(FastId::WINDOW - 2, std::sync::atomic::Ordering::Relaxed);
+        let within = client.fast(fast.id()).unwrap();
+        assert_eq!(within.id().seq(), FastId::WINDOW + 4);
+        assert_eq!(seqs(&within), [5], "the window still holds it");
+        let beyond = client.fast(fast.id()).unwrap();
+        assert!(seqs(&beyond).is_empty(), "a shard holds it by the window");
     }
 
     #[test]

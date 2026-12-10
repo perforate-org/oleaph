@@ -106,8 +106,9 @@ const APPLIED_FIRST: u8 = 1;
 /// The most voters a [`Reply::Appended`] names.
 const MOST_VOTERS: usize = 1 << 8;
 
-/// The most writes a [`Call::Accept`] names as given up on.
-const MOST_GIVEN_UP: usize = 1 << 10;
+/// The most writes a [`Call::Accept`] names as given up on: those within
+/// the window below the write, as a client names no more.
+const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
@@ -595,7 +596,7 @@ impl Call {
                     other => return Err(DecodeError::Tag(other)),
                 };
                 let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MOST_GIVEN_UP) {
+                if u64::from(count) > MOST_GIVEN_UP {
                     return Err(DecodeError::Invalid);
                 }
                 let mut given_up = Vec::new();
@@ -1841,22 +1842,58 @@ mod tests {
         assert_eq!(needing(0), invalid, "none");
     }
 
-    #[test]
-    fn a_call_reads_at_most_so_many_latest_keys() {
-        let call = |count: usize| {
-            Request::Shard(ShardId::new(1), Call::Latest(vec![b"k".to_vec(); count]))
-        };
-        let most = call(super::MOST_LATEST);
+    /// Asserts that a request holding `most` of something decodes, and one
+    /// holding one more does not.
+    fn holds_at_most(request: impl Fn(usize) -> Request, most: usize) {
+        let at_most = request(most);
+        let decoded = Request::decode(&at_most.encode().unwrap());
+        assert_eq!(decoded, Ok(at_most), "as many as may be");
+        let more = Request::decode(&request(most.checked_add(1).unwrap()).encode().unwrap());
         assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many as may be"
-        );
-        assert_eq!(
-            Request::decode(&call(super::MOST_LATEST + 1).encode().unwrap()),
+            more,
             Err(oleaph_codec::DecodeError::Invalid),
             "one too many"
         );
+    }
+
+    #[test]
+    fn a_write_names_at_most_so_many_given_up_on() {
+        let accept = |count: usize| {
+            let count = u64::try_from(count).unwrap();
+            let call = Call::Accept {
+                id: FastId::new(1, count.checked_add(1).unwrap()),
+                given_up: (1..=count).collect::<GivenUp>(),
+                batch: WriteBatch::new().put("a", "1"),
+                wait: Wait::Appended,
+            };
+            Request::Shard(ShardId::new(1), call)
+        };
+        holds_at_most(accept, usize::try_from(super::MOST_GIVEN_UP).unwrap());
+    }
+
+    #[test]
+    fn a_call_reads_at_most_so_many_latest_keys() {
+        let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
+        holds_at_most(
+            |count| Request::Shard(ShardId::new(1), latest(count)),
+            super::MOST_LATEST,
+        );
+    }
+
+    #[test]
+    fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
+        let listed = |count| Call::Listed(vec![Span::FULL; count]);
+        holds_at_most(|count| Request::Shard(ShardId::new(3), listed(count)), 16);
+    }
+
+    #[test]
+    fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
+        let grounded = |count| {
+            let command = Command::Kv(WriteBatch::new().put("k", "v"));
+            let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
+            Request::Shard(ShardId::new(3), call)
+        };
+        holds_at_most(grounded, oleaph_storage::MAX_PARTS);
     }
 
     #[test]
@@ -1911,45 +1948,6 @@ mod tests {
                 "{call:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
-        let listed =
-            |count: usize| Request::Shard(ShardId::new(3), Call::Listed(vec![Span::FULL; count]));
-        let most = listed(16);
-        assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many"
-        );
-        let more = listed(17);
-        assert_eq!(
-            Request::decode(&more.encode().unwrap()),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "one more"
-        );
-    }
-
-    #[test]
-    fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
-        let grounded = |count: usize| {
-            let command = Command::Kv(WriteBatch::new().put("k", "v"));
-            let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
-            Request::Shard(ShardId::new(3), call)
-        };
-        let most = grounded(oleaph_storage::MAX_PARTS);
-        assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many"
-        );
-        let more = grounded(oleaph_storage::MAX_PARTS.checked_add(1).unwrap());
-        assert_eq!(
-            Request::decode(&more.encode().unwrap()),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "one more"
-        );
     }
 
     #[test]
