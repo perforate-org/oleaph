@@ -349,3 +349,19 @@ fn random_runs_of_five_with_fast_writes_keep_what_is_done() {
         run_fast(5, seed, Crashes::Some);
     }
 }
+
+#[test]
+fn a_witness_tells_its_records_and_takes_them_back_as_it_starts() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
+    let term = core.term();
+    assert_eq!(core.witness(write(1, b"k")), Witnessed::Recorded(term));
+    let testimony = core.testimony();
+    assert_eq!(testimony, [Testimony::new(write(1, b"k"), term)]);
+    let mut restarted = crate::core::Core::new(super::config(2, 2));
+    restarted.remember(testimony);
+    assert_eq!(
+        restarted.testimony(),
+        [Testimony::new(write(1, b"k"), term)]
+    );
+}
