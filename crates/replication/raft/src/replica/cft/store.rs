@@ -25,6 +25,9 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::state_machine::empty;
 use crate::types::{NodeId, Peer};
 
+#[cfg(test)]
+mod tests;
+
 /// The replicas a store holds, by shard.
 type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;
 

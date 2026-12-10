@@ -17,7 +17,7 @@ use oleaph_meta::{
     Reported, allocate,
 };
 use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
-use oleaph_raft::{Error, Flush, Member, NodeId, Peer, Progress, Role, Status, Txn};
+use oleaph_raft::{Error, Member, NodeId, Peer, Progress, Role, Status, Txn};
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
@@ -797,30 +797,9 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// When a log fails, and [`SimError::Unsupported`] when the replicas
-    /// cannot sync as `flush` says.
-    #[cfg(feature = "cft")]
-    pub const fn set_flush(&self, flush: Flush) -> Result<(), SimError> {
-        // Replicas on oleaph-cft sync each append until they keep the
-        // durability levels.
-        match flush {
-            Flush::EachAppend => Ok(()),
-            Flush::Every(_) | _ => Err(SimError::Unsupported(
-                "replicas on oleaph-cft sync each append",
-            )),
-        }
-    }
-
-    /// Makes every replica that is up, of every shard but the meta shard,
-    /// sync its log as `flush` says. A replica opened later starts as its
-    /// log last said, or syncing each append if it is new: call this
-    /// again after steps that open replicas.
-    ///
-    /// # Errors
-    ///
     /// When a log fails.
     #[cfg(not(feature = "cft"))]
-    pub fn set_flush(&self, flush: Flush) -> Result<(), SimError> {
+    pub fn set_flush(&self, flush: oleaph_raft::Flush) -> Result<(), SimError> {
         for (id, store) in &self.up {
             let replicas = store.replicas().into_iter();
             for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {

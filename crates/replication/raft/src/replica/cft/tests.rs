@@ -10,7 +10,7 @@ use std::time::Duration;
 use std::borrow::Cow;
 
 use oleaph_cft::{Index, Members, Standing};
-use oleaph_consensus::Replicated;
+use oleaph_consensus::{Duty, Replicated, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::{Command, WriteBatch};
@@ -232,11 +232,19 @@ fn keys(replica: &Replica<Test>) -> Vec<(Vec<u8>, Vec<u8>)> {
 fn the_founder_leads_and_the_others_take_the_shard_from_it() {
     SimRuntime::with_seed(1).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);
-        for node in 1..=3 {
-            let _started = cluster.start(node);
-        }
+        let unseeded = cluster.start(2);
+        assert!(!unseeded.is_initialized(), "n2 holds nothing yet");
+        let status = unseeded.status();
+        assert_eq!(status.snapshot(), None, "nor a snapshot");
+        assert_eq!(status.role(), Role::Learner, "a member of nothing");
+        assert!(unseeded.settled_members().is_some(), "no change under way");
+        let founder = cluster.start(1);
+        assert!(founder.is_initialized(), "its seed holds the shard");
+        assert_eq!(founder.status().snapshot(), Some(1), "as its snapshot");
+        let _started = cluster.start(3);
         let leader = cluster.leader().await;
         assert_eq!(leader.id(), id(1), "only the founder can stand");
+        assert_eq!(Replicated::node(&*leader), id(1));
         let mut last = Index::ZERO;
         for key in ["a", "b", "c"] {
             let (index, applied) = leader.replicate(put(key)).await.unwrap();
@@ -271,6 +279,14 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         assert_eq!(read, Some(b"k".to_vec()));
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
+        assert_eq!(leader.route(), Route::Here);
+        assert_eq!(leader.duty(), Duty::Mine);
+        assert_eq!(leader.status().role(), Role::Leader);
+        assert_eq!(follower.route(), Route::Leader(id(1)));
+        assert_eq!(follower.duty(), Duty::Others);
+        assert_eq!(follower.status().role(), Role::Follower);
+        let members = leader.settled_members().unwrap();
+        assert!((1..=3).all(|node| members.votes(id(node))), "{members:?}");
         let refused = Replicated::read(&*follower, |_| ()).await.unwrap_err();
         assert!(
             matches!(

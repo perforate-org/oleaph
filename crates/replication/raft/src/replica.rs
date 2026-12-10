@@ -1004,7 +1004,7 @@ fn lease(config: &openraft::Config) -> LinearizerOption {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lineage, diverges};
+    use super::{Lineage, Member, diverges};
     use crate::types::{LeaderId, LogId, NodeId};
 
     fn log_id(term: u64, index: u64) -> LogId {
@@ -1015,6 +1015,16 @@ mod tests {
             },
             index,
         )
+    }
+
+    #[test]
+    fn a_member_is_reached_once_it_listens() {
+        let secret = oleaph_crypto::NodeSecret::from_seed([7; 32]);
+        let member = Member::new(NodeId::new(7), secret);
+        assert_eq!(member.reached(), None, "it listens nowhere yet");
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 7));
+        let listening = member.at(addr);
+        assert_eq!(listening.reached(), Some(listening.peer(addr)));
     }
 
     #[test]

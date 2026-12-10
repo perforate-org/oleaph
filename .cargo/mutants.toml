@@ -110,7 +110,16 @@ exclude_re = [
     # rest to the next round, a few seconds later: the console's spans hold
     # fewer keys than one step moves, so either round ends where it goes.
     "replace != with == in place",
+    # A replica on oleaph-cft syncs each operation before it answers, so a
+    # crash loses nothing a clean stop keeps: no test can tell them apart.
+    "replace == with != in Replica<C>::shutdown",
+    # The election seed only spreads the replicas' timeouts; any seed
+    # elects a leader.
+    "replace \\^ with [|&] in Replica<C>::open",
 ]
+# What the simulation runs only with the `cft` feature: mutation testing
+# builds without it, so no test could catch a mutant there.
+exclude_globs = ["crates/checks/sim/src/backend.rs"]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
 # every mutant runs the whole workspace's tests, not only its own crate's.
