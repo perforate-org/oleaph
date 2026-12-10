@@ -27,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Config, FastId, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
+    Config, Fast, FastId, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
     Patience, Ready, Start,
 };
 use oleaph_consensus::NodeId;
@@ -146,8 +146,8 @@ impl Machine for Kv {
         self.at = index;
     }
 
-    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
-        self.apply(index, command);
+    fn apply_fast(&mut self, index: Index, fast: &Fast) {
+        self.apply(index, fast.command());
     }
 
     fn holds(&self, _id: FastId) -> bool {

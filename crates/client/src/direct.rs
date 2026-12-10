@@ -24,13 +24,11 @@ use oleaph_storage::{
     Version, WriteBatch,
 };
 
-use oleaph_consensus::FastId;
-
 use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{Call, MOST_LATEST, Reply};
 use crate::resolve::resolve_expired;
-use crate::shards::{Error, Shards};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// How many times a command is tried before it gives up: a shard that
 /// split, a lock in the way, or, for a change, a write that came first.
@@ -333,21 +331,33 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     pub async fn store(self, namespace: NamespaceId, batch: WriteBatch) -> Result<(), Error> {
         if batch.lasts()
             && let Some(shard) = self.one_shard(namespace, batch.ops().iter().map(KvOp::key))?
-            && let Some(witnesses) = self.shards.fast(shard)
+            && let Some(write) = self.shards.fast(shard)
         {
-            let (id, replicas) = witnesses.into_parts();
-            let sent = fast::send(self.shards, shard, id, &replicas, &batch).await;
-            return self.settle(namespace, (shard, id), batch, sent).await;
+            // Given up on unless it ends otherwise, as when the caller
+            // drops it.
+            let mut finishing = Finishing {
+                shards: self.shards,
+                write,
+                end: Ended::GaveUp,
+            };
+            let sent = fast::send(self.shards, shard, &finishing.write, &batch).await;
+            let settled = self
+                .settle(namespace, (shard, &finishing.write), batch, sent)
+                .await;
+            if settled != Err(Error::Uncertain) {
+                finishing.end = Ended::Applied;
+            }
+            return settled;
         }
         self.write(namespace, batch).await.map(drop)
     }
 
-    /// Settles the write `id` of `batch` on `shard`, which came to `sent`:
-    /// asks its leader again, with the same id, until it applied.
+    /// Settles `write` of `batch` on `shard`, which came to `sent`: asks
+    /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
         namespace: NamespaceId,
-        (shard, id): (ShardId, FastId),
+        (shard, write): (ShardId, &Witnesses),
         batch: WriteBatch,
         mut sent: Sent,
     ) -> Result<(), Error> {
@@ -372,7 +382,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = fast::settle(self.shards, shard, id, &batch).await;
+            sent = fast::settle(self.shards, shard, write, &batch).await;
         }
     }
 
@@ -648,6 +658,20 @@ type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
 fn pauses() -> Pauses {
     let doubled: fn(&Duration) -> Option<Duration> = |pause| pause.checked_mul(2);
     successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
+}
+
+/// A write on the fast path under way, which tells the shards how it
+/// ended once it is dropped.
+struct Finishing<'a, S: Shards> {
+    shards: &'a S,
+    write: Witnesses,
+    end: Ended,
+}
+
+impl<S: Shards> Drop for Finishing<'_, S> {
+    fn drop(&mut self) {
+        self.shards.finished(&self.write, self.end);
+    }
 }
 
 /// Whether a write waits before it asks again.

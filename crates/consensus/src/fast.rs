@@ -38,6 +38,30 @@ impl FastId {
     }
 }
 
+/// The writes of a gateway, by number, it gave up on before it sent a
+/// write: it told their writers they may or may not apply.
+///
+/// A replica that
+/// applies the write applies none of them after, so a write given up on
+/// never lands after a later write of the same gateway, as a new leader
+/// may otherwise take it back from the witnesses' records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GivenUp(BTreeSet<u64>);
+
+impl GivenUp {
+    /// The writes numbered `seqs`.
+    #[must_use]
+    pub fn new(seqs: impl IntoIterator<Item = u64>) -> Self {
+        Self(seqs.into_iter().collect())
+    }
+
+    /// Their numbers, lowest first.
+    #[must_use]
+    pub fn seqs(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.0.iter().copied()
+    }
+}
+
 /// How long the leader waits before it answers a write on the fast path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

@@ -141,12 +141,13 @@ pub trait Machine: Send + 'static {
     /// proposed it hands its proposer what it gives.
     fn apply(&mut self, index: Index, command: &[u8]) -> Self::Output;
 
-    /// Applies the write `id` on the fast path, committed at `index`, as
-    /// [`Machine::apply`] does a command, unless its state holds the write
-    /// already: a new leader may take back a write that its snapshot alone
-    /// holds, which commits it again. It keeps the ids it applied, by
-    /// gateway, in its state.
-    fn apply_fast(&mut self, index: Index, id: FastId, command: &[u8]) -> Self::Output;
+    /// Applies the write `fast` on the fast path, committed at `index`,
+    /// as [`Machine::apply`] does a command, unless its state holds the
+    /// write already: a new leader may take back a write that its
+    /// snapshot alone holds, which commits it again, or one its gateway
+    /// gave up on before it sent a write applied since. It keeps the ids
+    /// it applied and those given up on, by gateway, in its state.
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> Self::Output;
 
     /// Whether its state holds the write `id` on the fast path: once it
     /// does, a witness forgets its record of it, which a snapshot it took
@@ -1570,7 +1571,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 }
                 Payload::Fast(fast) => {
                     count(fast.command());
-                    Some(machine.apply_fast(index, fast.id(), fast.command()))
+                    Some(machine.apply_fast(index, fast))
                 }
                 Payload::Blank | Payload::Change(_) => None,
             };

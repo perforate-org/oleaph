@@ -36,6 +36,9 @@ pub struct Faults {
     /// Requests delivered a second time per thousand, between one and
     /// eight longest delays after the first; the second reply is lost.
     pub duplicate_per_mille: u64,
+    /// The one-way delay between a client and every node, each way of
+    /// each call: none by default, as if the client ran beside the nodes.
+    pub client_delay: Duration,
 }
 
 impl Default for Faults {
@@ -45,6 +48,7 @@ impl Default for Faults {
             max_delay: Duration::from_millis(20),
             loss_per_mille: 20,
             duplicate_per_mille: 10,
+            client_delay: Duration::ZERO,
         }
     }
 }
@@ -116,6 +120,20 @@ impl Network {
                 chunks_kept: 0,
                 echoes: 0,
             })),
+        }
+    }
+
+    /// Makes the network as unreliable as `faults` says from now on.
+    pub fn set_faults(&self, faults: Faults) {
+        self.shared.lock().faults = faults;
+    }
+
+    /// Carries a client's call to a node, or the node's answer back:
+    /// waits out [`Faults::client_delay`].
+    pub(crate) async fn hop(&self) {
+        let delay = self.shared.lock().faults.client_delay;
+        if !delay.is_zero() {
+            SimRuntime::sleep(delay).await;
         }
     }
 

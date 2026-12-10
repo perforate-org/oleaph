@@ -6,7 +6,8 @@
 //! of them under way at once, so a write numbered [`WINDOW`] or more
 //! below the highest the state applied from that gateway was done or
 //! given up long ago: the state counts it as held, and keeps only the
-//! numbers within the window.
+//! numbers within the window. A write a gateway gave up on more lately
+//! the state holds once it applied a write the gateway sent after.
 //!
 //! ```text
 //! gates = count u32 (gate u64 | top u64 | count u32 seq u64*)*
@@ -14,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_cft::FastId;
+use oleaph_cft::{FastId, GivenUp};
 use oleaph_codec::{DecodeError, Reader};
 
 /// How far below a gateway's highest write applied the state keeps the
@@ -64,6 +65,19 @@ impl Gates {
         let floor = gate.top.saturating_sub(WINDOW);
         gate.seen = gate.seen.split_off(&floor);
         true
+    }
+
+    /// Notes that the gateway `gate` gave up on the writes `given_up`: the
+    /// state holds them from now on, so that none applies after, though a
+    /// new leader may take one back.
+    pub(crate) fn give_up(&mut self, gate: u64, given_up: &GivenUp) {
+        if given_up.seqs().len() == 0 {
+            return;
+        }
+        let gate = self.0.entry(gate).or_default();
+        let floor = gate.top.saturating_sub(WINDOW);
+        gate.seen
+            .extend(given_up.seqs().filter(|&seq| seq >= floor));
     }
 
     /// Appends its binary form to `out`.

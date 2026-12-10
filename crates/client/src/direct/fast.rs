@@ -15,12 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::StreamExt as _;
 use futures_util::future::Either;
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{FastId, NodeId, Wait, Witnessed};
+use oleaph_consensus::{NodeId, Wait, Witnessed};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Outcome, WriteBatch};
 
 use crate::remote::{Call, Reply};
-use crate::shards::Shards;
+use crate::shards::{Shards, Witnesses};
 
 /// What became of a write on the fast path, as far as the client heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,17 +82,18 @@ impl Count {
     }
 }
 
-/// Sends the write `id` of `batch` to `shard`'s leader and, as a witness,
-/// to each of `replicas`, and counts what they answer.
+/// Sends `write` of `batch` to `shard`'s leader and, as a witness, to
+/// each of its replicas, and counts what they answer.
 pub(super) async fn send<S: Shards>(
     shards: &S,
     shard: ShardId,
-    id: FastId,
-    replicas: &BTreeSet<NodeId>,
+    write: &Witnesses,
     batch: &WriteBatch,
 ) -> Sent {
+    let id = write.id();
     let accept = Call::Accept {
         id,
+        given_up: write.given_up().clone(),
         batch: batch.clone(),
         wait: Wait::Appended,
     };
@@ -100,7 +101,7 @@ pub(super) async fn send<S: Shards>(
     heard.push(Either::Left(async move {
         Heard::Leader(shards.call(shard, accept).await)
     }));
-    for &node in replicas {
+    for &node in write.replicas() {
         let witness = Call::Witness {
             id,
             batch: batch.clone(),
@@ -138,16 +139,17 @@ pub(super) async fn send<S: Shards>(
     Sent::Unsure
 }
 
-/// Asks `shard`'s leader to append the write `id` of `batch` again, and
-/// to answer once it applied it.
+/// Asks `shard`'s leader to append `write` of `batch` again, and to
+/// answer once it applied it.
 pub(super) async fn settle<S: Shards>(
     shards: &S,
     shard: ShardId,
-    id: FastId,
+    write: &Witnesses,
     batch: &WriteBatch,
 ) -> Sent {
     let call = Call::Accept {
-        id,
+        id: write.id(),
+        given_up: write.given_up().clone(),
         batch: batch.clone(),
         wait: Wait::Applied,
     };

@@ -9,8 +9,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{Call, Lock, Reply, Shards, Transacted, answer, resolve_expired};
+use oleaph_client::{
+    Call, Ended, Lock, Reply, Shards, Transacted, Witnesses, answer, resolve_expired,
+};
 use oleaph_consensus::{Duty, Members, Replicated as _, Route, Transaction as _};
+use oleaph_consensus::{FastId, GivenUp};
 use oleaph_crypto::NodeSecret;
 use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
@@ -149,6 +152,14 @@ pub struct Cluster {
     maps: Mutex<BTreeMap<NamespaceId, ShardMap>>,
     /// How the client thinks each namespace is kept.
     assurances: Mutex<BTreeMap<NamespaceId, Assurance>>,
+    /// The replicas of each shard whose namespace takes writes on the
+    /// fast path, as the client thinks.
+    fast: Mutex<BTreeMap<ShardId, BTreeSet<NodeId>>>,
+    /// The number of the last write the client sent on the fast path.
+    fast_writes: Mutex<u64>,
+    /// The writes on the fast path the client gave up on, which no write
+    /// that applied since named.
+    given_up: Mutex<BTreeSet<u64>>,
     /// The id of the last transaction across shards it coordinated.
     txns: Mutex<u128>,
 }
@@ -197,6 +208,9 @@ impl Cluster {
             up: BTreeMap::new(),
             maps: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, ShardMap::new())])),
             assurances: Mutex::new(BTreeMap::from([(NamespaceId::DEFAULT, Assurance::Cft)])),
+            fast: Mutex::new(BTreeMap::new()),
+            fast_writes: Mutex::new(0),
+            given_up: Mutex::new(BTreeSet::new()),
             txns: Mutex::new(0),
         };
         for id in cluster.ids() {
@@ -223,6 +237,12 @@ impl Cluster {
                 .map_err(|source| SimError::Replica { node: *id, source })?;
         }
         Ok(cluster)
+    }
+
+    /// Makes the network between the nodes, and between the client and
+    /// them, as unreliable as `faults` says from now on.
+    pub fn set_faults(&self, faults: Faults) {
+        self.network.set_faults(faults);
     }
 
     /// Every node, up or down.
@@ -1030,6 +1050,13 @@ impl Cluster {
             .namespaces()
             .map(|(_, namespace)| (namespace.id(), namespace.assurance()))
             .collect();
+        *self.fast.lock() = registry
+            .namespaces()
+            .filter(|(_, namespace)| registry.durability(namespace.id()) == Durability::Fast)
+            .filter_map(|(_, namespace)| registry.map(namespace.id()))
+            .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
+            .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
+            .collect();
     }
 
     /// Where each shard is, as each replica of it knows from what it
@@ -1129,7 +1156,10 @@ impl Cluster {
         let Ok(Some(replica)) = store.replica(shard) else {
             return Err(next);
         };
-        run(replica).await.map_err(|error| error.leader().or(next))
+        self.network.hop().await;
+        let ran = run(replica).await.map_err(|error| error.leader().or(next));
+        self.network.hop().await;
+        ran
     }
 
     /// Whether the leader of `shard` confirms it leads and has committed
@@ -1409,7 +1439,43 @@ impl Shards for Cluster {
         *next = next.saturating_add(1);
         TxnId::new(*next)
     }
+
+    /// The next write's id, from the one gateway the client is, when the
+    /// registry says `shard` takes writes on the fast path.
+    fn fast(&self, shard: ShardId) -> Option<Witnesses> {
+        let replicas = self.fast.lock().get(&shard)?.clone();
+        let mut last = self.fast_writes.lock();
+        *last = last.saturating_add(1);
+        let given_up = GivenUp::new(self.given_up.lock().iter().copied());
+        Some(Witnesses::new(FastId::new(GATE, *last), replicas).giving_up(given_up))
+    }
+
+    /// As a client does: names a write given up on in every write after,
+    /// until one of them applied.
+    fn finished(&self, write: &Witnesses, end: Ended) {
+        let mut given_up = self.given_up.lock();
+        match end {
+            Ended::GaveUp => drop(given_up.insert(write.id().seq())),
+            Ended::Applied | _ => {
+                for seq in write.given_up().seqs() {
+                    let _named = given_up.remove(&seq);
+                }
+            }
+        }
+    }
+
+    /// Answers `call` on `node`'s replica of `shard`, if it is up.
+    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+        let replica = self.up.get(&node)?.replica(shard).ok()??;
+        self.network.hop().await;
+        let reply = answer(&replica, call).await;
+        self.network.hop().await;
+        Some(reply)
+    }
 }
+
+/// The gateway the simulated client writes on the fast path as.
+const GATE: u64 = 1;
 
 #[cfg(test)]
 mod tests {

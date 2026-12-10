@@ -10,7 +10,7 @@ use oleaph_shard::Shard;
 use oleaph_storage::{Command, KeyValue, KvStateOn, Medium, Outcome, Version, WriteBatch};
 
 use crate::error::Result;
-use crate::fast::{Accepted, FastId, Wait, Witnessed};
+use crate::fast::{Accepted, FastId, GivenUp, Wait, Witnessed};
 use crate::node::{NodeId, Peer};
 
 /// What a Raft replica is doing in its shard's consensus.
@@ -198,7 +198,8 @@ pub trait Replicated: Send + Sync {
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send;
 
     /// As the leader, appends `batch`, the write `id` on the fast path
-    /// (see [`FastId`]), and records it as a witness: it answers as `wait`
+    /// (see [`FastId`]) sent once its gateway had `given_up` on others,
+    /// and records it as a witness: it answers as `wait`
     /// says once its disk holds both, or once it applied it if its state
     /// does not tell yet that the batch applies as it is, or a change of
     /// members is under way. A replica that takes no writes on the fast
@@ -211,6 +212,7 @@ pub trait Replicated: Send + Sync {
     fn accept(
         &self,
         _id: FastId,
+        _given_up: GivenUp,
         _batch: WriteBatch,
         _wait: Wait,
     ) -> impl Future<Output = Result<Accepted>> + Send {
@@ -323,10 +325,11 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
     fn accept(
         &self,
         id: FastId,
+        given_up: GivenUp,
         batch: WriteBatch,
         wait: Wait,
     ) -> impl Future<Output = Result<Accepted>> + Send {
-        T::accept(self, id, batch, wait)
+        T::accept(self, id, given_up, batch, wait)
     }
 
     fn witness(
@@ -352,7 +355,7 @@ mod tests {
 
     use super::{Duty, Members, Reads, Replicated, Route, Transaction};
     use crate::error::{Error, Result};
-    use crate::fast::{FastId, Wait, Witnessed};
+    use crate::fast::{FastId, GivenUp, Wait, Witnessed};
     use crate::node::{NodeId, Peer};
 
     fn peer(id: u8) -> Peer {
@@ -456,7 +459,12 @@ mod tests {
         let shared = Arc::new(Fixed);
         let batch = || WriteBatch::new().put("a", "1");
         let accepted = shared
-            .accept(FastId::new(1, 1), batch(), Wait::Appended)
+            .accept(
+                FastId::new(1, 1),
+                GivenUp::default(),
+                batch(),
+                Wait::Appended,
+            )
             .now_or_never();
         assert!(
             matches!(accepted, Some(Err(Error::Failed(_)))),

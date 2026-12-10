@@ -12,7 +12,7 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{Index, Members, Standing};
-use oleaph_consensus::{Accepted, Duty, FastId, Replicated, Role, Route, Wait, Witnessed};
+use oleaph_consensus::{Accepted, Duty, FastId, GivenUp, Replicated, Role, Route, Wait, Witnessed};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
 use oleaph_shard::{Applied, ShardId};
@@ -575,7 +575,14 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             index,
             voters,
             needed,
-        }) = Replicated::accept(&*leader, write, batch.clone(), Wait::Appended).await
+        }) = Replicated::accept(
+            &*leader,
+            write,
+            GivenUp::default(),
+            batch.clone(),
+            Wait::Appended,
+        )
+        .await
         else {
             panic!("the leader appends it");
         };
@@ -596,8 +603,14 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             matches!(led, Ok(Witnessed::Declined)),
             "the leader witnesses nothing: {led:?}"
         );
-        let refused =
-            Replicated::accept(&*cluster.replica(others[0]), write, batch, Wait::Appended).await;
+        let refused = Replicated::accept(
+            &*cluster.replica(others[0]),
+            write,
+            GivenUp::default(),
+            batch,
+            Wait::Appended,
+        )
+        .await;
         assert!(
             matches!(refused, Err(oleaph_consensus::Error::NotLeader { .. })),
             "a follower appends nothing: {refused:?}"
@@ -613,7 +626,8 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             .await
             .unwrap();
         let again = WriteBatch::new().put("a", "2");
-        let settled = Replicated::accept(&*leader, write, again, Wait::Applied).await;
+        let settled =
+            Replicated::accept(&*leader, write, GivenUp::default(), again, Wait::Applied).await;
         assert!(
             matches!(
                 settled,
@@ -673,7 +687,14 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             .unwrap();
         let _prepared = leader.replicate(prepare(at, "a")).await.unwrap();
         let locked = WriteBatch::new().put("a", "1");
-        let applied = Replicated::accept(&*leader, FastId::new(7, 1), locked, Wait::Appended).await;
+        let applied = Replicated::accept(
+            &*leader,
+            FastId::new(7, 1),
+            GivenUp::default(),
+            locked,
+            Wait::Appended,
+        )
+        .await;
         assert!(
             matches!(
                 applied,

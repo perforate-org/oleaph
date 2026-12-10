@@ -61,7 +61,7 @@ pub use crate::core::{
 };
 pub use crate::image::{Image, Imaged, Imaging, Manifest, Ready, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
-pub use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
+pub use crate::log::{Base, Entry, Fast, FastId, GivenUp, Payload, Testimony};
 pub use crate::members::{Edit, Members, Part, superquorum};
 pub use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::node::{

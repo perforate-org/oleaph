@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
-use oleaph_consensus::{FastId, NodeId, Wait, Witnessed};
+use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
 use crate::remote::{Call, Reply};
-use crate::shards::{Error, Shards, Witnesses};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
@@ -32,6 +32,8 @@ struct Scripted {
     /// What each replica answers a write on the fast path as a witness,
     /// when the namespace takes them.
     witnesses: Option<BTreeMap<NodeId, Reply>>,
+    /// How each write on the fast path ended.
+    finished: Mutex<Vec<Ended>>,
 }
 
 impl Scripted {
@@ -83,6 +85,10 @@ impl Shards for Scripted {
 
     async fn call_on(&self, _shard: ShardId, node: NodeId, _call: Call) -> Option<Reply> {
         self.witnesses.as_ref()?.get(&node).cloned()
+    }
+
+    fn finished(&self, _write: &Witnesses, end: Ended) {
+        self.finished.lock().push(end);
     }
 }
 
@@ -465,6 +471,7 @@ fn appended() -> Reply {
 fn accept(batch: &WriteBatch, wait: Wait) -> Call {
     Call::Accept {
         id: FastId::new(9, 1),
+        given_up: GivenUp::default(),
         batch: batch.clone(),
         wait,
     }
