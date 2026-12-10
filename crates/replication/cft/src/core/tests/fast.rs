@@ -9,7 +9,7 @@ use super::{Cluster, Crashes, Draws, committed_at_1000, deliver, node};
 use crate::core::Witnessed;
 use crate::core::{Event, ReadError, Standing, Time};
 use crate::log::Payload;
-use crate::log::{Fast, FastId};
+use crate::log::{Fast, FastId, Testimony};
 use crate::members::superquorum;
 use crate::message::Message;
 use crate::position::{Index, Term};
@@ -186,6 +186,10 @@ impl Writers {
         let fast = Fast::new(id, [vec![key]], self.sent.to_be_bytes().to_vec());
         let core = &mut cluster.replicas.get_mut(&leader).unwrap().core;
         let (proposed, step) = core.accept(fast.clone()).unwrap();
+        let replica = cluster.replicas.get_mut(&leader).unwrap();
+        replica
+            .testimony
+            .push(Testimony::new(fast.clone(), proposed.term()));
         let _first = self.appended.insert(id, proposed.term());
         let _own = self
             .recorded
@@ -209,8 +213,9 @@ impl Writers {
             return;
         }
         let id = fast.id();
-        let core = &mut cluster.replicas.get_mut(&to).unwrap().core;
-        if let Witnessed::Recorded(term) = core.witness(fast) {
+        let replica = cluster.replicas.get_mut(&to).unwrap();
+        if let Witnessed::Recorded(term) = replica.core.witness(fast.clone()) {
+            replica.testimony.push(Testimony::new(fast, term));
             let _earlier = self.recorded.entry(id).or_default().insert(to, term);
             self.tally(cluster, id);
         }
@@ -309,9 +314,9 @@ impl Writers {
     }
 }
 
-/// A random run of `voters` with writes on the fast path, without
-/// crashes: a witness keeps its records in memory.
-fn run_fast(voters: u64, seed: u64) {
+/// A random run of `voters` with writes on the fast path: a witness
+/// writes each record to its disk before it answers.
+fn run_fast(voters: u64, seed: u64, crashes: Crashes) {
     let mut cluster = Cluster::new(voters, seed);
     let mut writers = Writers::default();
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -319,7 +324,7 @@ fn run_fast(voters: u64, seed: u64) {
         match draws.below(10) {
             0 => writers.send(&mut cluster, &mut draws),
             1 | 2 => writers.ask(&mut cluster, &mut draws),
-            _ => cluster.step(&mut draws, Crashes::None),
+            _ => cluster.step(&mut draws, crashes),
         }
         writers.check(&cluster);
     }
@@ -331,13 +336,16 @@ fn run_fast(voters: u64, seed: u64) {
 #[test]
 fn random_runs_of_three_with_fast_writes_keep_what_is_done() {
     for seed in 0..100 {
-        run_fast(3, seed);
+        run_fast(3, seed, Crashes::Some);
+    }
+    for seed in 0..30 {
+        run_fast(3, seed, Crashes::None);
     }
 }
 
 #[test]
 fn random_runs_of_five_with_fast_writes_keep_what_is_done() {
     for seed in 0..60 {
-        run_fast(5, seed);
+        run_fast(5, seed, Crashes::Some);
     }
 }

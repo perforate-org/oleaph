@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::{Journal, JournalError, Record, Recovered};
 use crate::core::{Hard, Keeping, Recall, Write, WriteId};
-use crate::log::{Base, Entry, Payload};
+use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
 use crate::position::{Incarnation, Index, Position, Term};
 
@@ -159,8 +159,10 @@ fn a_restart_record_is_all_that_counts_with_the_writes_after_it() {
                 hard,
                 base: &snapshot,
                 entries: &[command(1, 3)],
+                testimony: &[witnessed(2)],
             },
             Record::Write(&after),
+            Record::Witness(&witnessed(3)),
         ])
         .unwrap();
     journal.sync().unwrap();
@@ -173,6 +175,19 @@ fn a_restart_record_is_all_that_counts_with_the_writes_after_it() {
         vec![command(1, 3), command(2, 4)],
         "the entries after the snapshot, and the write after the restart"
     );
+    assert_eq!(
+        recovered.testimony,
+        vec![witnessed(2), witnessed(3)],
+        "the records the restart held, and the one after it"
+    );
+}
+
+/// A record of the write `seq` on the fast path, in term 1.
+fn witnessed(seq: u64) -> Testimony {
+    Testimony::new(
+        Fast::new(FastId::new(1, seq), [vec![1]], vec![2]),
+        Term::new(1),
+    )
 }
 
 #[test]
@@ -187,6 +202,7 @@ fn a_write_that_keeps_less_than_the_snapshot_is_refused() {
                 hard: Hard::default(),
                 base: &snapshot,
                 entries: &[],
+                testimony: &[],
             },
             Record::Write(&inside),
         ])
@@ -219,6 +235,7 @@ fn a_synced_restart_lets_the_records_before_it_go() {
             hard: Hard::default(),
             base: &snapshot,
             entries: &[],
+            testimony: &[],
         }])
         .unwrap();
     assert!(files() >= before, "nothing goes before the sync");

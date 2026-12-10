@@ -717,6 +717,21 @@ impl Core {
         self.pool.witness(fast, self.hard.term())
     }
 
+    /// Takes back the records of writes on the fast path its disk held,
+    /// as it starts. Those of writes it commits again it forgets again.
+    pub fn remember(&mut self, testimony: Vec<Testimony>) {
+        for record in testimony {
+            let (fast, term) = record.into_parts();
+            self.pool.accept(fast, term);
+        }
+    }
+
+    /// Its records of writes on the fast path, as a witness.
+    #[must_use]
+    pub fn testimony(&self) -> Vec<Testimony> {
+        self.pool.testimony()
+    }
+
     /// As the leader, appends `fast` to the log and records it in its
     /// term, whatever it holds: the witnesses turn down a write of a key
     /// another write they hold touches.

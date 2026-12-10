@@ -1000,7 +1000,7 @@ fn a_restart_is_durable_before_the_write_returns() {
     let writer = std::thread::spawn(move || {
         let restart = Restart::new(
             crate::core::Hard::default(),
-            crate::log::Base::default(),
+            (crate::log::Base::default(), Vec::new()),
             Vec::new(),
             Until::Durable,
         );
@@ -1144,7 +1144,7 @@ fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
     let mut disk = Disk::Thread(Some(jobs));
     let restart = Restart::new(
         crate::core::Hard::default(),
-        crate::log::Base::default(),
+        (crate::log::Base::default(), Vec::new()),
         Vec::new(),
         Until::Queued,
     );

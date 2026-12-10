@@ -794,7 +794,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
             });
         }
         let kept = recovered.hard;
-        let core = Core::recover(config, kept, recovered.base, recovered.entries);
+        let mut core = Core::recover(config, kept, recovered.base, recovered.entries);
+        core.remember(recovered.testimony);
         if core.hard() != kept {
             // It comes back forgetful, in a new incarnation, which it must
             // not start twice: an acknowledgement from the one before may
@@ -1214,8 +1215,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
             };
             Restart::new(
                 self.core.hard(),
-                snapshot.base().clone(),
-                snapshot.tail().to_vec(),
+                (snapshot.base().clone(), snapshot.tail().to_vec()),
+                self.core.testimony(),
                 until,
             )
         });

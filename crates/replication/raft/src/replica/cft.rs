@@ -715,6 +715,7 @@ fn founded(
             hard: recovered.hard,
             base: &base,
             entries: &[],
+            testimony: &[],
         }])
         .and_then(|()| journal.sync())
         .map_err(journal_failed)?;

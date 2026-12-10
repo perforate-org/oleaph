@@ -9,7 +9,7 @@ use super::{
     CompactError, Config, Core, Event, Hard, Keeping, NotLeader, Patience, ReadError, Recall,
     Snapshot, Standing, Time, Write, WriteId,
 };
-use crate::log::{Base, Entry, Payload};
+use crate::log::{Base, Entry, Payload, Testimony};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 use crate::position::{Incarnation, Index, Position, Term};
@@ -84,6 +84,9 @@ struct Replica {
     disk: Vec<Entry>,
     unsynced: Vec<Write>,
     applied: Index,
+    /// Its records as a witness on its disk, each written before the
+    /// witness answers.
+    testimony: Vec<Testimony>,
 }
 
 impl Replica {
@@ -96,6 +99,7 @@ impl Replica {
             disk: Vec::new(),
             unsynced: Vec::new(),
             applied: Index::ZERO,
+            testimony: Vec::new(),
         }
     }
 }
@@ -143,6 +147,10 @@ impl Cluster {
         let replica = self.replicas.get_mut(&id).unwrap();
         if let Some(hard) = hard {
             replica.hard = hard;
+        }
+        if snapshot.is_some() {
+            // The restart record holds the records it keeps.
+            replica.testimony = replica.core.testimony();
         }
         match snapshot {
             Some(Snapshot::Taken { base, .. }) => replica.base = base,
@@ -275,6 +283,7 @@ impl Cluster {
             .get(start.since(Index::ZERO)..)
             .unwrap_or_default();
         replica.core = Core::recover(replica.config.clone(), replica.hard, base, tail.to_vec());
+        replica.core.remember(replica.testimony.clone());
         // The driver writes the new incarnation before anything else.
         replica.hard = replica.core.hard();
         // The machine keeps its snapshot.
