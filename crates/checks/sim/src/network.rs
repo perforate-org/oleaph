@@ -13,13 +13,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_codec::DecodeError;
-use oleaph_raft::openraft::AsyncRuntime as _;
-use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Refusal, Response, Transport};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_raft::{
+    Connection, Failure, Inbox, Message, NodeId, Peer, Refusal, Response, Transport,
+};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
-use crate::backend::Inbox;
 use crate::rng::Rng;
 
 /// How unreliable the network is.
@@ -196,7 +197,7 @@ impl Network {
     }
 
     /// Counts `response` if it keeps a snapshot chunk, and passes it on.
-    fn note(&self, response: Response<Sim>) -> Response<Sim> {
+    fn note(&self, response: Response) -> Response {
         if matches!(response, Response::Received) {
             let mut shared = self.shared.lock();
             shared.chunks_kept = shared.chunks_kept.saturating_add(1);
@@ -301,7 +302,7 @@ pub struct Wire {
     network: Network,
 }
 
-impl Transport<Sim> for Endpoint {
+impl Transport for Endpoint {
     type Connection = Wire;
 
     fn connect(&self, target: NodeId, _peer: &Peer) -> Wire {
@@ -313,12 +314,8 @@ impl Transport<Sim> for Endpoint {
     }
 }
 
-impl Connection<Sim> for Wire {
-    async fn call(
-        &mut self,
-        message: Message<Sim>,
-        deadline: Duration,
-    ) -> Result<Response<Sim>, Failure> {
+impl Connection for Wire {
+    async fn call(&mut self, message: Message, deadline: Duration) -> Result<Response, Failure> {
         let bytes = message.encode().map_err(Failure::Unreachable)?;
         let (from, to, network) = (self.from, self.to, self.network.clone());
         let (again, echoed) = (bytes.clone(), network.clone());
@@ -327,11 +324,11 @@ impl Connection<Sim> for Wire {
             else {
                 return;
             };
-            let _lost: Response<Sim> = inbox.handle(decoded).await;
+            let _lost: Response = inbox.handle(decoded);
         });
         let carried = self.network.carry(from, to, |inbox| async move {
             let response = match Message::decode(&bytes) {
-                Ok(decoded) => network.note(inbox.handle(decoded).await),
+                Ok(decoded) => network.note(inbox.handle(decoded)),
                 Err(error) => {
                     network.garble(from, to, error);
                     Response::Refused(Refusal::Malformed)
@@ -368,7 +365,7 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_raft::NodeId;
-    use oleaph_raft::openraft::AsyncRuntime as _;
+    use oleaph_raft::rt::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
     use super::{ECHO_LAG, Faults, Network};

@@ -2,7 +2,7 @@
 //! the shard's orders, keeps the peers its members are reached at, and
 //! takes and restores images of itself.
 //!
-//! Its keys are kept in memory or in pages, as the openraft replica's are.
+//! Its keys are kept in memory or in pages.
 //! An image in memory is the encoded state, stored as the replica's
 //! snapshot before the journal drops what it holds; one in pages is their
 //! checkpoint, which is durable as it is taken. Either goes out in chunks:
@@ -22,11 +22,11 @@ use parking_lot::Mutex;
 
 use crate::codec::Meta;
 use crate::error::{Error, Result, SnapshotDamage};
+use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::layout::Home;
-use crate::network::chunk::staging::Staging;
 use crate::proposal::Body;
+use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
-use crate::state_machine::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::types::{NodeId, Peer};
 
 use super::order::Order;
@@ -176,7 +176,7 @@ impl ShardMachine {
 
     /// Moves its keys a step towards keeping the keys of the spans
     /// `paged` in pages and the rest in memory (see
-    /// [`restrata`](crate::state_machine::restrata)).
+    /// [`restrata`](crate::keys::restrata)).
     ///
     /// # Errors
     ///

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, Route};
-use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
+use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
 use oleaph_raft::{Flush, NodeId};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
@@ -76,7 +76,7 @@ fn elapsed() -> Duration {
 fn run(seed: u64, flush: Flush) -> Run {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
-        let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         let mut run = Run {
             trace: Vec::new(),
             acked: BTreeSet::new(),
@@ -89,7 +89,7 @@ fn run(seed: u64, flush: Flush) -> Run {
         for step in 0..STEPS {
             // Replicas that opened since the last step start syncing each
             // append.
-            cluster.set_flush(flush).unwrap();
+            cluster.set_flush(flush);
             let _placed = cluster.restrata(&paged(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
             run.trace.push(format!("{step}: {event}"));
@@ -114,7 +114,7 @@ fn run(seed: u64, flush: Flush) -> Run {
         );
         run.states = cluster.states().unwrap();
         run.trace.push(format!("settled: {:?}", cluster.statuses()));
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
         run
     })
 }
@@ -145,7 +145,8 @@ enum Stop {
 }
 
 /// Stops a node that is up, drawn by `rng`, as `how` says.
-async fn stop(
+#[expect(clippy::panic_in_result_fn, reason = "the step checks what it did")]
+fn stop(
     cluster: &mut Cluster,
     rng: &mut Rng,
     how: Stop,
@@ -159,9 +160,9 @@ async fn stop(
         return Ok(format!("{name}: none up"));
     };
     match how {
-        Stop::Crash => cluster.crash(id).await?,
+        Stop::Crash => cluster.crash(id)?,
         Stop::PowerOff => {
-            cluster.lose_power(id).await?;
+            cluster.lose_power(id)?;
             run.power_losses.push(elapsed());
         }
     }
@@ -199,11 +200,11 @@ async fn act(
             let outcome = cluster.split(&at).await;
             format!("split {} -> {outcome:?}", String::from_utf8_lossy(&at))
         }
-        56..62 => stop(cluster, rng, Stop::Crash, run).await?,
-        62..66 => stop(cluster, rng, Stop::PowerOff, run).await?,
+        56..62 => stop(cluster, rng, Stop::Crash, run)?,
+        62..66 => stop(cluster, rng, Stop::PowerOff, run)?,
         66..78 => match rng.pick(&cluster.down()).copied() {
             Some(id) => {
-                cluster.restart(id).await?;
+                cluster.restart(id)?;
                 format!("restart {id}")
             }
             None => "restart: none down".to_owned(),
@@ -223,11 +224,11 @@ async fn act(
             // Every node loses power at once: an acknowledged write that
             // a quorum had not made durable is lost now.
             for id in cluster.up() {
-                cluster.lose_power(id).await?;
+                cluster.lose_power(id)?;
             }
             run.power_losses.push(elapsed());
             for id in cluster.ids() {
-                cluster.restart(id).await?;
+                cluster.restart(id)?;
             }
             "restart all".to_owned()
         }
@@ -404,7 +405,7 @@ fn the_same_seed_replays_the_same_run() {
 #[test]
 fn writes_and_chores_go_to_the_leader() {
     SimRuntime::with_seed(1).block_on(async {
-        let mut cluster = Cluster::start(1, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(1, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let leader = cluster.leader().unwrap();
         let routes = cluster.routes();
@@ -420,21 +421,21 @@ fn writes_and_chores_go_to_the_leader() {
                 );
             }
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_follower_that_missed_purged_entries_catches_up_from_a_snapshot() {
     SimRuntime::with_seed(1).block_on(async {
-        let mut cluster = Cluster::start(1, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(1, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let behind = cluster
             .ids()
             .into_iter()
             .find(|id| Some(*id) != cluster.leader())
             .unwrap();
-        cluster.crash(behind).await.unwrap();
+        cluster.crash(behind).unwrap();
         let mut acked = BTreeSet::new();
         for index in 0..120_u32 {
             let key = index.to_le_bytes().to_vec();
@@ -456,7 +457,7 @@ fn a_follower_that_missed_purged_entries_catches_up_from_a_snapshot() {
             leader.purged().is_some(),
             "the leader purged its log: {leader:?}"
         );
-        cluster.restart(behind).await.unwrap();
+        cluster.restart(behind).unwrap();
         cluster.settle().await.unwrap();
         let (_, caught_up) = cluster
             .statuses()
@@ -472,14 +473,14 @@ fn a_follower_that_missed_purged_entries_catches_up_from_a_snapshot() {
         for key in &acked {
             assert!(states[&behind].get(key).is_some(), "has every write");
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_cut_off_leader_cannot_commit_and_its_writes_never_appear() {
     SimRuntime::with_seed(2).block_on(async {
-        let mut cluster = Cluster::start(2, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let old = cluster.leader().unwrap();
         cluster.isolate(old);
@@ -502,14 +503,14 @@ fn a_cut_off_leader_cannot_commit_and_its_writes_never_appear() {
             assert!(state.get(b"kept").is_some(), "the majority's write");
             assert!(state.get(b"lost").is_none(), "the minority's write is gone");
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn every_acknowledged_write_survives_a_full_cluster_restart() {
     SimRuntime::with_seed(3).block_on(async {
-        let mut cluster = Cluster::start(3, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(3, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = Vec::new();
         for index in 0..60_u32 {
@@ -524,10 +525,10 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
         }
         assert!(!acked.is_empty(), "writes succeed");
         for id in cluster.ids() {
-            cluster.crash(id).await.unwrap();
+            cluster.crash(id).unwrap();
         }
         for id in cluster.ids() {
-            cluster.restart(id).await.unwrap();
+            cluster.restart(id).unwrap();
         }
         cluster.settle().await.unwrap();
         let leader = cluster.leader().unwrap();
@@ -547,23 +548,20 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
             .read(|state| acked.iter().all(|key| state.get(key).unwrap().is_some()))
             .await;
         assert_eq!(read, Some(true), "a linearizable read sees every write");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
-/// On oleaph-cft, a quorum that lost power while the third voter was cut
+/// A quorum that lost power while the third voter was cut
 /// off forgot what it acknowledged: it revives the shard only with every
 /// voter, and the one that kept the write keeps it for all.
 #[test]
-#[cfg(feature = "cft")]
 fn a_quorum_that_forgot_waits_for_the_voter_that_kept_the_write() {
     SimRuntime::with_seed(4).block_on(async {
-        let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(4, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         // Long enough that nothing below is synced by the timer.
-        cluster
-            .set_flush(Flush::Every(Duration::from_secs(60)))
-            .unwrap();
+        cluster.set_flush(Flush::Every(Duration::from_secs(60)));
         let kept = cluster
             .write(WriteBatch::new().put(b"kept".to_vec(), b"v".to_vec()))
             .await;
@@ -577,10 +575,10 @@ fn a_quorum_that_forgot_waits_for_the_voter_that_kept_the_write() {
         let (survivor, others) = ids.split_last().unwrap();
         cluster.isolate(*survivor);
         for id in others {
-            cluster.lose_power(*id).await.unwrap();
+            cluster.lose_power(*id).unwrap();
         }
         for id in others {
-            cluster.restart(*id).await.unwrap();
+            cluster.restart(*id).unwrap();
         }
         // The two forgot, and wait for the third.
         SimRuntime::sleep(Duration::from_secs(5)).await;
@@ -603,65 +601,6 @@ fn a_quorum_that_forgot_waits_for_the_voter_that_kept_the_write() {
                 assert!(state.get(key).is_some(), "{id} holds {key:?}");
             }
         }
-        cluster.shutdown().await.unwrap();
-    });
-}
-
-/// On openraft, a quorum that lost power recovers without what it lost,
-/// and a replica that kept it starts over.
-#[test]
-#[cfg(not(feature = "cft"))]
-fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
-    SimRuntime::with_seed(4).block_on(async {
-        let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();
-        cluster.settle().await.unwrap();
-        // Long enough that nothing below is synced by the timer.
-        cluster
-            .set_flush(Flush::Every(Duration::from_secs(60)))
-            .unwrap();
-        let kept = cluster
-            .write(WriteBatch::new().put(b"kept".to_vec(), b"v".to_vec()))
-            .await;
-        assert_eq!(kept, Outcome::Acked, "a write");
-        // A write every replica applies, then one replica stops with it
-        // on disk while the other two lose power before they sync it.
-        let lost = cluster
-            .write(WriteBatch::new().put(b"lost".to_vec(), b"v".to_vec()))
-            .await;
-        assert_eq!(lost, Outcome::Acked, "a write");
-        SimRuntime::sleep(Duration::from_millis(500)).await;
-        let ids = cluster.ids();
-        let (survivor, others) = ids.split_last().unwrap();
-        let held = cluster.states().unwrap();
-        assert!(
-            held[survivor].get(b"lost").is_some(),
-            "it applied the write"
-        );
-        cluster.crash(*survivor).await.unwrap();
-        for id in others {
-            cluster.lose_power(*id).await.unwrap();
-        }
-        for id in others {
-            cluster.restart(*id).await.unwrap();
-        }
-        // The two recover without it, and move on.
-        SimRuntime::sleep(Duration::from_secs(5)).await;
-        let after = cluster
-            .write(WriteBatch::new().put(b"after".to_vec(), b"v".to_vec()))
-            .await;
-        assert_eq!(after, Outcome::Acked, "the recovered quorum writes");
-        cluster.restart(*survivor).await.unwrap();
-        cluster.settle().await.unwrap();
-        let states = cluster.states().unwrap();
-        let first = states.values().next().unwrap();
-        for (id, state) in &states {
-            assert_eq!(state, first, "{id} ends like the others");
-            assert!(state.get(b"after").is_some(), "{id} holds the later write");
-            assert!(
-                state.get(b"lost").is_none(),
-                "{id} lost what the quorum lost"
-            );
-        }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }

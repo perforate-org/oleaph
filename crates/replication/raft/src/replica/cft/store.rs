@@ -14,15 +14,14 @@ use parking_lot::Mutex;
 use super::machine::Held;
 use super::post::Directory;
 use super::{Reach, Replica};
-use crate::backup::Backup;
-use crate::config::Config;
+use crate::config::{Config, Settings};
 use crate::error::{Error, Result};
+use crate::keys::empty;
 use crate::layout::{Layout, Seed};
 use crate::network::Transport;
 use crate::network::rpc::{Message, Refusal, Request, Response};
 use crate::replica::{Member, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
-use crate::state_machine::empty;
 use crate::types::{NodeId, Peer};
 
 #[cfg(test)]
@@ -55,7 +54,7 @@ pub struct Store<C: Config, T> {
 struct Shared<C: Config, T> {
     member: Member,
     layout: Layout,
-    settings: Arc<openraft::Config>,
+    settings: Settings,
     reach: Reach<T>,
     replicas: Arc<Replicas<C>>,
     /// Held while a replica opens or a seed is planted, so that a shard
@@ -63,7 +62,7 @@ struct Shared<C: Config, T> {
     opening: Mutex<()>,
 }
 
-impl<C: Config, T: Transport<C>> Store<C, T> {
+impl<C: Config, T: Transport> Store<C, T> {
     /// Opens the store of `member` in `root`: every replica it holds, and
     /// every seed a split left to plant. Replicas reach their peers through
     /// `transport`, and tell them that they are reached where `member`
@@ -73,16 +72,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     ///
     /// [`Error::Unlocated`] when `member` names no address, and otherwise
     /// when a replica's journal or state is damaged.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn open(
-        member: Member,
-        root: &Path,
-        settings: Arc<openraft::Config>,
-        transport: T,
-    ) -> Result<Self> {
+    pub fn open(member: Member, root: &Path, settings: Settings, transport: T) -> Result<Self> {
         let me = member.reached().ok_or(Error::Unlocated)?;
         let directory = Directory::default();
         directory.learn(member.id(), &me);
@@ -117,11 +107,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     ///
     /// [`Error::Initialized`] when the node holds a shard already, and
     /// [`Error::NoVoters`] when `voters` is empty.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn found(&self, voters: impl IntoIterator<Item = (NodeId, Peer)>) -> Result<()> {
+    pub fn found(&self, voters: impl IntoIterator<Item = (NodeId, Peer)>) -> Result<()> {
         let voters: BTreeMap<NodeId, Peer> = voters.into_iter().collect();
         {
             let _opening = self.shared.opening.lock();
@@ -144,11 +130,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     ///
     /// [`Error::Initialized`] when the node holds `shard` already, and
     /// [`Error::NoVoters`] when `voters` is empty.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn found_shard(
+    pub fn found_shard(
         &self,
         shard: Shard,
         voters: impl IntoIterator<Item = (NodeId, Peer)>,
@@ -181,11 +163,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     /// # Errors
     ///
     /// When a seed cannot be planted.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn replica(&self, shard: ShardId) -> Result<Option<Arc<Replica<C>>>> {
+    pub fn replica(&self, shard: ShardId) -> Result<Option<Arc<Replica<C>>>> {
         self.shared.plant()?;
         Ok(self.shared.replicas.lock().get(&shard).cloned())
     }
@@ -196,11 +174,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     /// # Errors
     ///
     /// When a seed cannot be planted.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn plant(&self) -> Result<()> {
+    pub fn plant(&self) -> Result<()> {
         self.shared.plant()
     }
 
@@ -221,34 +195,10 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     /// [`Error::Misrouted`] when the split does not apply to the shard as
     /// it is now, and otherwise as [`Replica::write`].
     pub async fn split(&self, shard: ShardId, at: &[u8], right: ShardId) -> Result<Halves> {
-        let replica = self
-            .replica(shard)
-            .await?
-            .ok_or(Error::NoReplica { shard })?;
+        let replica = self.replica(shard)?.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
         self.shared.plant()?;
         Ok(halves)
-    }
-
-    /// A backup of every shard the node holds a state of, each as its
-    /// replica last applied it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Medium`] when a replica's state cannot be read.
-    pub fn back_up(&self) -> Result<Backup> {
-        let shards = self
-            .replicas()
-            .into_iter()
-            .filter(|replica| replica.is_initialized())
-            .map(|replica| {
-                let state = replica.copied()?;
-                // Applied after the state was read, so at least as far.
-                let applied = replica.status().applied().unwrap_or_default();
-                Ok((state, applied))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Backup::new(shards))
     }
 
     /// What every replica the node holds a state of is doing, as a page in
@@ -283,11 +233,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     /// # Errors
     ///
     /// When a replica had failed.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn shutdown(self) -> Result<()> {
+    pub fn shutdown(self) -> Result<()> {
         self.stop(Stop::Cleanly)
     }
 
@@ -297,11 +243,7 @@ impl<C: Config, T: Transport<C>> Store<C, T> {
     /// # Errors
     ///
     /// When a replica had failed.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn crash(self) -> Result<()> {
+    pub fn crash(self) -> Result<()> {
         self.stop(Stop::AsACrash)
     }
 
@@ -328,7 +270,7 @@ impl<C: Config, T: fmt::Debug> fmt::Debug for Shared<C, T> {
     }
 }
 
-impl<C: Config, T: Transport<C>> Shared<C, T> {
+impl<C: Config, T: Transport> Shared<C, T> {
     /// Opens the replica of `shard` from its home, empty if it has none,
     /// and adds it to the store. The caller holds `opening`.
     fn open(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
@@ -425,17 +367,12 @@ impl<C: Config, T> Clone for Inbox<C, T> {
     }
 }
 
-impl<C: Config, T: Transport<C>> Inbox<C, T> {
+impl<C: Config, T: Transport> Inbox<C, T> {
     /// Handles `message` from another node.
-    #[expect(
-        clippy::unused_async,
-        reason = "async as the store on openraft is, until it goes"
-    )]
-    pub async fn handle(&self, message: Message<C>) -> Response<C> {
+    #[must_use]
+    pub fn handle(&self, message: Message) -> Response {
         let shard = message.shard();
-        let Request::Mail { from, peer, mails } = message.into_request() else {
-            return Response::Refused(Refusal::Malformed);
-        };
+        let Request::Mail { from, peer, mails } = message.into_request();
         let Ok(replica) = self.shared.recipient(shard) else {
             return Response::Refused(Refusal::Stopped);
         };

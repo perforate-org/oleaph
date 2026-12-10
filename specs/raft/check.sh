@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The checks of raft.qnt, the CFT consensus that replaces openraft in
-# crates/replication/raft. Run through specs/check.sh, which runs every spec's checks.
+# The checks of raft.qnt, the CFT consensus of crates/replication/cft,
+# which crates/replication/raft runs shards on. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh

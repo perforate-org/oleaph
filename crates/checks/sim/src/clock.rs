@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
+use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
 use oleaph_storage::Deadline;
 use openraft_rt_sim::{SimInstant, SimRuntime};
 
@@ -46,7 +46,7 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_client::Time as _;
-    use oleaph_raft::openraft::AsyncRuntime as _;
+    use oleaph_raft::rt::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
     use super::{SimClock, elapsed};

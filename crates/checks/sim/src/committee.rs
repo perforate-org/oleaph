@@ -25,7 +25,7 @@ use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, St
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::{Created, NamespaceName, Registry};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Ceiling, NamespaceId, Shard, ShardId, ShardState};
 use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
 use openraft_rt_sim::SimRuntime;
@@ -615,7 +615,7 @@ mod tests {
 
     use oleaph_client::{Client, Coordinator, Transacted};
     use oleaph_consensus::NodeId;
-    use oleaph_raft::openraft::AsyncRuntime as _;
+    use oleaph_raft::rt::AsyncRuntime as _;
     use openraft_rt_sim::SimRuntime;
 
     use oleaph_storage::Span;
@@ -640,13 +640,13 @@ mod tests {
     #[test]
     fn a_committee_decides_while_one_member_fails() {
         SimRuntime::with_seed(5).block_on(async {
-            let mut cluster = Cluster::start(5, 4, Faults::default()).await.unwrap();
+            let mut cluster = Cluster::start(5, 4, Faults::default()).unwrap();
             cluster.settle().await.unwrap();
             let [one, two, three, four] = [1, 2, 3, 4].map(NodeId::new);
             let committee = Committee::charter(&cluster, 4, Some((four, Lie::Silence)))
                 .await
                 .unwrap();
-            cluster.shutdown().await.unwrap();
+            cluster.shutdown().unwrap();
             assert_eq!(committee.members(), [one, two, three, four], "members");
             let client = committee.client(1);
             assert!(client.learn().await, "learned");

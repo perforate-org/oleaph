@@ -21,7 +21,6 @@ use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transpor
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 
-use crate::Tokio;
 use crate::tls::Identity;
 
 /// The largest message either side reads. Snapshots go in chunks far
@@ -147,7 +146,7 @@ impl Quic {
     }
 }
 
-impl Transport<Tokio> for Quic {
+impl Transport for Quic {
     type Connection = QuicLink;
 
     fn connect(&self, target: NodeId, peer: &Peer) -> QuicLink {
@@ -232,12 +231,8 @@ impl QuicLink {
     }
 }
 
-impl Connection<Tokio> for QuicLink {
-    async fn call(
-        &mut self,
-        message: Message<Tokio>,
-        deadline: Duration,
-    ) -> Result<Response<Tokio>, Failure> {
+impl Connection for QuicLink {
+    async fn call(&mut self, message: Message, deadline: Duration) -> Result<Response, Failure> {
         let bytes = message.encode().map_err(Failure::Unreachable)?;
         let reply = self.call_on(Channel::Raft, &bytes, deadline).await?;
         Response::decode(&reply).map_err(|error| Failure::Unreachable(io::Error::other(error)))

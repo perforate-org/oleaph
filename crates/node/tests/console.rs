@@ -809,18 +809,15 @@ fn a_node_serves_its_metrics() {
         "# TYPE oleaph_shard_leader gauge\n",
         "oleaph_shard_leader{shard=\"1\"} 1\n",
         "oleaph_shard_keys{shard=\"1\"} 1\n",
-        "# TYPE oleaph_wal_sync_seconds histogram\n",
+        "# TYPE oleaph_commit_seconds histogram\n",
     ] {
         assert!(page.contains(expected), "{expected:?} in {page}");
     }
-    for family in ["oleaph_wal_sync_seconds", "oleaph_commit_seconds"] {
-        let prefix = format!("{family}_count{{shard=\"1\"}} ");
-        let count = page
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix.as_str()))
-            .and_then(|count| count.parse::<u64>().ok());
-        assert!(count.is_some_and(|count| count > 0), "{family}: {page}");
-    }
+    let commits = page
+        .lines()
+        .find_map(|line| line.strip_prefix("oleaph_commit_seconds_count{shard=\"1\"} "))
+        .and_then(|count| count.parse::<u64>().ok());
+    assert!(commits.is_some_and(|count| count > 0), "commits: {page}");
     assert!(
         http_get(&addr, "/").starts_with("HTTP/1.1 404 Not Found\r\n"),
         "elsewhere"

@@ -15,12 +15,12 @@
 //!
 //! ```
 //! use oleaph_sim::{Cluster, Faults, Outcome};
-//! use oleaph_raft::openraft::AsyncRuntime as _;
+//! use oleaph_raft::rt::AsyncRuntime as _;
 //! use oleaph_storage::WriteBatch;
 //! use openraft_rt_sim::SimRuntime;
 //!
 //! SimRuntime::with_seed(7).block_on(async {
-//!     let mut cluster = Cluster::start(7, 3, Faults::default()).await?;
+//!     let mut cluster = Cluster::start(7, 3, Faults::default())?;
 //!     cluster.settle().await?;
 //!     let outcome = cluster.write(WriteBatch::new().put("k", "v")).await;
 //!     assert_eq!(outcome, Outcome::Acked);
@@ -28,12 +28,11 @@
 //!     assert_eq!(cluster.shards().len(), 2);
 //!     let moved = cluster.write(WriteBatch::new().put("melon", "v")).await;
 //!     assert_eq!(moved, Outcome::Acked);
-//!     cluster.shutdown().await
+//!     cluster.shutdown()
 //! })?;
 //! # Ok::<(), oleaph_sim::SimError>(())
 //! ```
 
-mod backend;
 mod clock;
 mod cluster;
 mod committee;
@@ -51,7 +50,7 @@ pub use rng::Rng;
 pub use seeds::{BadSeeds, each_seed, seeds};
 
 /// A transaction on a replica of a simulated cluster.
-pub type SimTxn<'replica> = oleaph_raft::Txn<'replica, backend::Replica<Sim>>;
+pub type SimTxn<'replica> = oleaph_raft::Txn<'replica, oleaph_raft::Replica<Sim>>;
 
 oleaph_raft::declare_config!(
     /// Replicas on the deterministic simulator, stamping proposals with

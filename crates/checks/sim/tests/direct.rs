@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
 use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
 use oleaph_shard::NamespaceId;
@@ -87,22 +87,22 @@ async fn increments(cluster: &Cluster, rng: &mut Rng, told: &mut [Told]) {
     tell(told, second, &other);
 }
 
-async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
     if let Some(id) = rng.pick(&cluster.up()).copied() {
-        cluster.crash(id).await.unwrap();
+        cluster.crash(id).unwrap();
     }
 }
 
-async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
     if let Some(id) = rng.pick(&cluster.down()).copied() {
-        cluster.restart(id).await.unwrap();
+        cluster.restart(id).unwrap();
     }
 }
 
 fn run(seed: u64) -> Vec<Told> {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
-        let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let split = cluster.split(&counter(SPLIT_AT)).await;
         assert_eq!(split, Outcome::Acked, "split");
@@ -111,8 +111,8 @@ fn run(seed: u64) -> Vec<Told> {
         for _ in 0..STEPS {
             match rng.below(100) {
                 0..70 => increments(&cluster, &mut rng, &mut told).await,
-                70..78 => crash_one(&mut cluster, &mut rng).await,
-                78..90 => restart_one(&mut cluster, &mut rng).await,
+                70..78 => crash_one(&mut cluster, &mut rng),
+                78..90 => restart_one(&mut cluster, &mut rng),
                 90..95 => cluster
                     .leader()
                     .into_iter()
@@ -139,7 +139,7 @@ fn run(seed: u64) -> Vec<Told> {
                 "seed {seed}: counter {index} holds {held}, told {heard:?}"
             );
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
         told
     })
 }
@@ -155,7 +155,7 @@ fn concurrent_increments_apply_once_each() {
 #[test]
 fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
     SimRuntime::with_seed(1).block_on(async {
-        let mut cluster = Cluster::start(1, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(1, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let split = cluster.split(&counter(SPLIT_AT)).await;
         assert_eq!(split, Outcome::Acked, "split");
@@ -198,7 +198,7 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
         assert!(removed.is_ok(), "removed: {removed:?}");
         let gone = direct.get(NamespaceId::DEFAULT, &keys[0]).await.unwrap();
         assert_eq!(gone, None, "gone");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
@@ -221,7 +221,7 @@ async fn redis<S: oleaph_client::Shards>(
 #[test]
 fn redis_commands_reach_keys_on_both_shards() {
     SimRuntime::with_seed(2).block_on(async {
-        let mut cluster = Cluster::start(2, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let split = cluster.split(&counter(SPLIT_AT)).await;
         assert_eq!(split, Outcome::Acked, "split");
@@ -256,6 +256,6 @@ fn redis_commands_reach_keys_on_both_shards() {
             assert_eq!(redis(&mut connection, line).await, expected, "{line}");
         }
         drop(connection);
-        keyspace.into_shards().shutdown().await.unwrap();
+        keyspace.into_shards().shutdown().unwrap();
     });
 }

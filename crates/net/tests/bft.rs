@@ -118,7 +118,7 @@ const FIRST: [u64; 4] = [1, 2, 3, 4];
 
 /// Starts node `id` on `endpoint`, with the charter's committee
 /// [`FIRST`] at `peers`.
-async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Peer>) -> Node {
+fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Peer>) -> Node {
     let committee = committee_of(&FIRST);
     let domain = Domain::of(SHARD, &committee);
     let charter: BTreeMap<NodeId, Peer> = peers
@@ -155,11 +155,14 @@ async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<Node
     let replicas = Replicas::default();
     let taken = replicas.insert(SHARD, Arc::clone(&replica));
     assert_eq!(taken, Taken::New, "a replica of a shard it served none of");
-    let member = oleaph_raft::Member::new(node, secret(id));
-    let raft = Arc::new(oleaph_raft::openraft::Config::default().validate().unwrap());
-    let store = Store::open(member, &home, raft, endpoint.transport())
-        .await
-        .unwrap();
+    let member = oleaph_raft::Member::new(node, secret(id)).at(endpoint.local_addr().unwrap());
+    let store = Store::open(
+        member,
+        &home,
+        oleaph_raft::Settings::default(),
+        endpoint.transport(),
+    )
+    .unwrap();
     let client = secret(CLIENT).public_key(KeyPurpose::Transport);
     let server = endpoint
         .with_clients(vec![client])
@@ -176,11 +179,11 @@ async fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<Node
 }
 
 /// Starts four nodes whose replicas of [`SHARD`] make one committee.
-async fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
+fn committee(dir: &TempDir) -> BTreeMap<u64, Node> {
     let (endpoints, peers) = bind(4);
     let mut nodes = BTreeMap::new();
     for (id, endpoint) in endpoints {
-        drop(nodes.insert(id, start(dir, id, endpoint, &peers).await));
+        drop(nodes.insert(id, start(dir, id, endpoint, &peers)));
     }
     nodes
 }
@@ -272,7 +275,7 @@ async fn an_ingress_a_client_signs_settles_alike_on_every_member() {
 
 async fn signed() {
     let dir = tempfile::tempdir().unwrap();
-    let nodes = committee(&dir).await;
+    let nodes = committee(&dir);
     let client = client();
     let key = secret(CLIENT).signing_key(KeyPurpose::Caller);
     let command = Command::Kv(WriteBatch::new().put("signed", "v"))
@@ -319,7 +322,7 @@ async fn a_committee_decides_over_quic_with_a_member_down() {
 
 async fn decides() {
     let dir = tempfile::tempdir().unwrap();
-    let mut nodes = committee(&dir).await;
+    let mut nodes = committee(&dir);
     let client = client();
     put(&client, &nodes, 2, "a").await;
     everywhere(&nodes, "a").await;
@@ -357,7 +360,7 @@ async fn joins() {
     let newcomer = endpoints.remove(&5).unwrap();
     let mut nodes = BTreeMap::new();
     for (id, endpoint) in endpoints {
-        drop(nodes.insert(id, start(&dir, id, endpoint, &peers).await));
+        drop(nodes.insert(id, start(&dir, id, endpoint, &peers)));
     }
     let client = client();
     put(&client, &nodes, 2, "a").await;
@@ -389,7 +392,7 @@ async fn joins() {
 
     // Started with the charter alone, 5 is shown the change, reaches the
     // new committee, and decides with it.
-    drop(nodes.insert(5, start(&dir, 5, newcomer, &peers).await));
+    drop(nodes.insert(5, start(&dir, 5, newcomer, &peers)));
     for _ in 0..500 {
         if nodes[&5].replica.epoch() == Epoch::new(1) {
             break;
@@ -411,7 +414,7 @@ async fn every_member_hears_of_the_shard_a_split_made() {
 
 async fn splits() {
     let dir = tempfile::tempdir().unwrap();
-    let mut nodes = committee(&dir).await;
+    let mut nodes = committee(&dir);
     let client = client();
     put(&client, &nodes, 1, "z").await;
     everywhere(&nodes, "z").await;

@@ -12,13 +12,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::poll_fn;
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use oleaph_cft::{Link, Mail};
 use oleaph_shard::ShardId;
-use openraft::type_config::TypeConfigExt as _;
+use openraft_rt::AsyncRuntime;
 use parking_lot::Mutex;
 
 use crate::config::Config;
@@ -87,10 +88,10 @@ pub(crate) struct Post<C, T> {
     machine: ShardMachine,
     deadline: Duration,
     outboxes: BTreeMap<NodeId, Arc<Outbox>>,
-    config: std::marker::PhantomData<fn() -> C>,
+    config: PhantomData<fn() -> C>,
 }
 
-impl<C: Config, T: Transport<C>> Post<C, T> {
+impl<C: Config, T: Transport> Post<C, T> {
     /// The post of `sender`, which finds its peers in `directory` or as
     /// its shard's `machine` names them, and reaches them through
     /// `transport`, waiting at most `deadline` for each to answer.
@@ -107,7 +108,7 @@ impl<C: Config, T: Transport<C>> Post<C, T> {
             machine,
             deadline,
             outboxes: BTreeMap::new(),
-            config: std::marker::PhantomData,
+            config: PhantomData,
         }
     }
 
@@ -124,14 +125,15 @@ impl<C: Config, T: Transport<C>> Post<C, T> {
                 deadline: self.deadline,
                 outbox: Arc::clone(&outbox),
                 connected: None,
+                config: PhantomData,
             };
-            drop(C::spawn(courier.run()));
+            drop(<C::Runtime as AsyncRuntime>::spawn(courier.run()));
             outbox
         })
     }
 }
 
-impl<C: Config, T: Transport<C>> Link for Post<C, T> {
+impl<C: Config, T: Transport> Link for Post<C, T> {
     fn send(&mut self, to: NodeId, mail: &Mail) {
         self.outbox(to).push(mail.clone());
     }
@@ -206,7 +208,7 @@ impl Outbox {
 }
 
 /// Carries one outbox's mail to its peer.
-struct Courier<C, T: Transport<C>>
+struct Courier<C, T: Transport>
 where
     C: Config,
 {
@@ -219,9 +221,11 @@ where
     outbox: Arc<Outbox>,
     /// The connection to the peer, and where it reaches it.
     connected: Option<(Peer, T::Connection)>,
+    /// The runtime the courier runs on.
+    config: PhantomData<fn() -> C>,
 }
 
-impl<C: Config, T: Transport<C>> Courier<C, T> {
+impl<C: Config, T: Transport> Courier<C, T> {
     async fn run(mut self) {
         while let Some(mails) = self.outbox.take().await {
             // A peer nobody named yet gets nothing; its leader sends again.

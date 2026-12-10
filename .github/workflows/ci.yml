@@ -34,8 +34,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked
       - name: The transport without BFT, as a Raft-only build uses it
         run: cargo clippy -p oleaph-net --all-targets --locked
-      - name: The simulator on oleaph-cft
-        run: cargo clippy -p oleaph-sim --all-targets --locked --features cft
       - run: cargo test --workspace --locked
       - run: cargo doc --workspace --no-deps --locked
       - uses: taiki-e/install-action@v2
@@ -132,17 +130,14 @@ jobs:
           QUINT_SAMPLES: 3000
 
   simulation:
-    name: simulation on ${{ matrix.core }}, 500 seeds (${{ matrix.shard }}/4)
+    name: simulation, 500 seeds (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each job runs the seeds that leave its shard divided by four: one
-    # job ran past twenty minutes, too near its limit. Replicas run on
-    # openraft and, with the `cft` feature, on oleaph-cft, until oleaph-cft
-    # takes its place.
+    # job ran past twenty minutes, too near its limit.
     strategy:
       fail-fast: false
       matrix:
-        core: [openraft, cft]
         shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
@@ -153,7 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The Byzantine simulation runs in its own job: a seed of it takes
       # seconds, where a crash fault tolerant one takes a fraction.
-      - run: cargo test -p oleaph-sim --release --locked ${{ matrix.core == 'cft' && '--features cft' || '' }} -- --skip a_lying_member
+      - run: cargo test -p oleaph-sim --release --locked -- --skip a_lying_member
         env:
           OLEAPH_SIM_SEEDS: 500
           OLEAPH_SIM_SHARD: ${{ matrix.shard }}/4

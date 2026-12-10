@@ -7,7 +7,7 @@
 
 use oleaph_bft::{Landing, Unimported};
 use oleaph_client::{Call, Carriage, Client, Reply, Shards as _, Uncarried};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Carrier, Cluster, Committee, Faults, Outcome, SimClock};
 use oleaph_storage::{Abort, End, Span, Version, WriteBatch};
@@ -21,9 +21,7 @@ const WRITTEN: [(&[u8], &[u8]); 3] = [(b"apple", b"1"), (b"banana", b"2"), (b"ch
 #[test]
 fn a_client_reads_the_committee_s_shard() {
     SimRuntime::with_seed(40).block_on(async {
-        let mut cluster = Cluster::start(40, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(40, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let committee = Committee::charter(&cluster, 40, None)
             .await
@@ -35,16 +33,14 @@ fn a_client_reads_the_committee_s_shard() {
             Some(Reply::Entries(Vec::new())),
             "it answers, holding nothing yet"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
     SimRuntime::with_seed(41).block_on(async {
-        let mut cluster = Cluster::start(41, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(41, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         write(&cluster, &WRITTEN).await;
         write(&cluster, &[(b"zebra", b"9")]).await;
@@ -136,7 +132,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
             Err(Uncarried::Refused(Unimported::Unfed)),
             "a feed taken away lets no import open"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 

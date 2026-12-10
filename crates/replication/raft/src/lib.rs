@@ -1,4 +1,4 @@
-//! Raft replication for OleaphDB, on [`OpenRaft`](openraft).
+//! Raft replication for OleaphDB, on `oleaph-cft`, its own Raft core.
 //!
 //! A cluster is one shard replicated on a few [`Replica`]s, usually three.
 //! Each replica keeps:
@@ -8,17 +8,20 @@
 //! <dir>/snapshot/   the latest snapshot of the state machine
 //! ```
 //!
-//! - **Durable quorum commit.** [`LogStore`] syncs every append before it
-//!   reports it flushed, so a leader counts a replica, itself included,
-//!   only once the entries are on its disk. A write that returned survives
-//!   any minority of crashes.
+//! - **Durability, set by the namespace.** Under [`Flush::EachAppend`]
+//!   a replica syncs every append before it acknowledges it, so a write
+//!   that returned survives any minority of crashes. Under
+//!   [`Flush::Every`] a quorum holds it in memory until the next sync,
+//!   and under [`Flush::Leader`] the leader answers once its own log
+//!   holds it.
 //! - **Signed log.** Every record of the log carries the digest of the
 //!   record before it and the replica's signature, so a changed,
 //!   removed or reordered record is found when the log is opened.
-//! - **Memory-first state.** The [`StateMachine`] holds the whole
-//!   [`KvState`](oleaph_storage::KvState) in memory. A restart loads the
-//!   snapshot and replays the log after it; a follower that fell behind
-//!   the purged log receives the leader's snapshot instead.
+//! - **Memory-first state.** A replica holds the whole
+//!   [`KvState`](oleaph_storage::KvState) in memory, or its keys in
+//!   pages on disk. A restart loads the snapshot and replays the log
+//!   after it; a follower that fell behind the purged log receives the
+//!   leader's snapshot instead, only the chunks it lacks.
 //!
 //! - **Transactions.** [`Replicated::begin`](oleaph_consensus::Replicated::begin) starts a [`Txn`] that reads one
 //!   version of the state and commits its writes as one log entry. Each
@@ -35,7 +38,7 @@
 //!   ([`Replica::add_learner`], [`Replica::progress`],
 //!   [`Replica::promote`]); [`Replica::remove`] takes a node out. Each
 //!   member's [`Peer`], its address and transport key, travels in the
-//!   membership itself.
+//!   shard's own state.
 //!
 //! Two things are left open. [`declare_config!`] binds the types to an
 //! async runtime: Tokio in production, a deterministic simulator in tests.
@@ -47,40 +50,29 @@ mod backup;
 mod codec;
 mod config;
 mod error;
+mod keys;
 mod layout;
 mod network;
 mod proposal;
 mod replica;
 mod snapshot;
-mod state_machine;
-mod store;
 mod types;
 
-/// Shard replication on `oleaph-cft`, OleaphDB's own Raft core, which
-/// takes the place of openraft: the same API as the crate's root.
-pub mod cft {
-    pub use crate::replica::cft::Replica;
-    pub use crate::replica::cft::store::{Inbox, Memberships, Store};
-}
-
 pub use backup::Backup;
-pub use config::{Clock, Config, Entry, MembershipEdit, Payload, settings, wall};
+pub use config::{BadSettings, Clock, Config, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
-pub use network::chunk::SnapshotChunk;
 pub use network::rpc::{Message, Refusal, Request, Response};
-pub use network::{Connection, Failure, Link, Transport};
+pub use network::{Connection, Failure, Transport};
+pub use oleaph_cft::Compaction;
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
 pub use oleaph_storage::Deadline;
-pub use openraft;
+/// The async runtime abstraction a [`Config`] names.
+pub use openraft_rt as rt;
 pub use proposal::Proposal;
-pub use replica::log_store::{Flusher, LogStore};
+pub use replica::cft::Replica;
+pub use replica::cft::store::{Inbox, Memberships, Store};
 pub use replica::txn::{Holder, Txn};
-pub use replica::{Member, Replica, Status};
-pub use snapshot::{Snapshot, SnapshotBytes, SnapshotData};
-pub use state_machine::StateMachine;
-pub use store::{Inbox, Memberships, Store};
-pub use types::{
-    Flush, LeaderId, LogId, Membership, NodeId, Peer, Progress, Recall, SnapshotMeta,
-    StoredMembership, Vote,
-};
+pub use replica::{Member, Status};
+pub use snapshot::SnapshotBytes;
+pub use types::{Flush, NodeId, Peer, Progress, Recall};

@@ -14,7 +14,7 @@ use oleaph_client::{
     Call, Collected, Collector, Coordinator, Direct, Next, Reply, Shards as _, Transacted,
 };
 use oleaph_consensus::Transaction as _;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{
@@ -29,9 +29,7 @@ const PAST_THE_DEADLINE: Duration = Duration::from_secs(6);
 /// A settled cluster that holds `a = 1` on the first shard and `z = 1` on
 /// the second.
 async fn cluster(seed: u64) -> Cluster {
-    let mut cluster = Cluster::start(seed, 3, Faults::default())
-        .await
-        .expect("start");
+    let mut cluster = Cluster::start(seed, 3, Faults::default()).expect("start");
     cluster.settle().await.expect("settle");
     let opening = WriteBatch::new().put("a", "1").put("z", "1");
     assert_eq!(cluster.write(opening).await, Outcome::Acked, "opened");
@@ -96,7 +94,7 @@ fn a_coordinator_tells_every_shard() {
         let moved = put_both(&cluster, "0").await;
         assert!(matches!(moved, Transacted::Committed(_)), "{moved:?}");
         assert!(cluster.unlocked(), "every shard was told");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
@@ -113,7 +111,7 @@ fn a_lock_left_behind_holds_a_split_back_until_settling_resolves_it() {
             assert_eq!(value, (one.clone(), one.clone()), "aborted, never decided");
         }
         assert_eq!(cluster.split(b"c").await, Outcome::Acked, "then splits");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
@@ -151,7 +149,7 @@ fn whoever_runs_into_a_lock_past_its_deadline_resolves_it() {
         for value in values(&cluster) {
             assert_eq!(value, three, "only the write after the deadline");
         }
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
@@ -187,7 +185,7 @@ fn a_command_on_one_shard_waits_a_lock_out_and_resolves_it() {
         for value in values(&cluster) {
             assert_eq!(value, last, "only the commands' writes");
         }
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
@@ -233,7 +231,7 @@ fn decisions_long_past_their_deadline_are_forgotten() {
         }
         let again = put_both(&cluster, "4").await;
         assert!(matches!(again, Transacted::Committed(_)), "{again:?}");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
@@ -319,6 +317,6 @@ fn a_read_only_transaction_does_not_see_half_of_one_across_shards() {
             !(matches!(read, Transacted::Committed(_)) && seen == skewed),
             "read skew: {read:?} saw {seen:?}"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }

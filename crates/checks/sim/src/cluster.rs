@@ -16,8 +16,10 @@ use oleaph_meta::{
     Assurance, Created, Durability, Keeping, MetaError, NamespaceName, Placement, Registry,
     Reported, allocate,
 };
-use oleaph_raft::openraft::{self, AsyncRuntime as _, SnapshotPolicy};
-use oleaph_raft::{Error, Member, NodeId, Peer, Progress, Role, Status, Txn};
+use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_raft::{
+    Compaction, Error, Member, NodeId, Peer, Progress, Replica, Role, Settings, Status, Store, Txn,
+};
 use oleaph_shard::{Halves, NamespaceId, Shard, ShardId, ShardMap, ShardState};
 use oleaph_storage::{AnyMedium, Deadline, KvOp, KvStateOn, Restrata, Spans, TxnId, WriteBatch};
 use oleaph_wal::disk::power_loss;
@@ -25,7 +27,6 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
-use crate::backend::{self, Replica, Store};
 use crate::clock::now;
 use crate::holdings::Holdings;
 use crate::network::{Endpoint, Faults, Garbled, Network};
@@ -45,9 +46,6 @@ pub enum SimError {
     /// The file system failed.
     #[error("simulation I/O failed: {0}")]
     Io(#[from] std::io::Error),
-    /// The Raft configuration is invalid.
-    #[error("invalid Raft configuration: {0}")]
-    Config(#[from] openraft::ConfigError),
     /// A message did not decode: the encoding is broken.
     #[error(transparent)]
     Garbled(#[from] Garbled),
@@ -140,7 +138,7 @@ type SimStore = Store<Sim, Endpoint>;
 #[derive(Debug)]
 pub struct Cluster {
     root: tempfile::TempDir,
-    config: Arc<openraft::Config>,
+    settings: Settings,
     network: Network,
     /// The nodes in the cluster, and the nodes on their way in. A node
     /// that left is forgotten.
@@ -183,22 +181,17 @@ impl Cluster {
     /// # Errors
     ///
     /// When a node cannot start.
-    pub async fn start(seed: u64, size: u64, faults: Faults) -> Result<Self, SimError> {
+    pub fn start(seed: u64, size: u64, faults: Faults) -> Result<Self, SimError> {
         // Snapshots and purges every few dozen entries, so that runs
         // exercise catching up from a snapshot, sent by its manifest and
         // the chunks a replica lacks.
-        let config = openraft::Config {
-            snapshot_policy: SnapshotPolicy::LogsSinceLast(40),
-            max_in_snapshot_log_to_keep: 10,
-            ..oleaph_raft::settings()
-        }
-        .validate()?;
+        let settings = Settings::default().compacting(Compaction::every(40));
         let members = (1..=size)
             .map(|id| (NodeId::new(id), member(NodeId::new(id))))
             .collect();
         let mut cluster = Self {
             root: tempfile::tempdir()?,
-            config: Arc::new(config),
+            settings,
             network: Network::new(seed, faults),
             members,
             up: BTreeMap::new(),
@@ -207,7 +200,7 @@ impl Cluster {
             txns: Mutex::new(0),
         };
         for id in cluster.ids() {
-            cluster.restart(id).await?;
+            cluster.restart(id)?;
         }
         // Every other node keeps the first shard's keys in pages, and so
         // the shards it splits into, so that replicas in memory and in
@@ -227,7 +220,6 @@ impl Cluster {
         if let Some((id, first)) = cluster.up.iter().next() {
             first
                 .found(voters)
-                .await
                 .map_err(|source| SimError::Replica { node: *id, source })?;
         }
         Ok(cluster)
@@ -273,12 +265,11 @@ impl Cluster {
     /// # Errors
     ///
     /// When the node fails to stop.
-    pub async fn crash(&mut self, id: NodeId) -> Result<(), SimError> {
+    pub fn crash(&mut self, id: NodeId) -> Result<(), SimError> {
         self.network.disconnect(id);
         if let Some(store) = self.up.remove(&id) {
             store
                 .crash()
-                .await
                 .map_err(|source| SimError::Replica { node: id, source })?;
         }
         Ok(())
@@ -292,8 +283,8 @@ impl Cluster {
     /// # Errors
     ///
     /// When the node fails to stop, or its files cannot be put back.
-    pub async fn lose_power(&mut self, id: NodeId) -> Result<(), SimError> {
-        self.crash(id).await?;
+    pub fn lose_power(&mut self, id: NodeId) -> Result<(), SimError> {
+        self.crash(id)?;
         power_loss::lose(&self.dir(id))?;
         Ok(())
     }
@@ -304,7 +295,7 @@ impl Cluster {
     /// # Errors
     ///
     /// When the node cannot recover.
-    pub async fn restart(&mut self, id: NodeId) -> Result<(), SimError> {
+    pub fn restart(&mut self, id: NodeId) -> Result<(), SimError> {
         let Some(member) = self.members.get(&id).cloned() else {
             return Ok(());
         };
@@ -313,8 +304,7 @@ impl Cluster {
         }
         let endpoint = Endpoint::new(id, self.network.clone());
         power_loss::watch(&self.dir(id))?;
-        let store = Store::open(member, &self.dir(id), Arc::clone(&self.config), endpoint)
-            .await
+        let store = Store::open(member, &self.dir(id), self.settings, endpoint)
             .map_err(|source| SimError::Replica { node: id, source })?;
         self.network.connect(id, store.inbox());
         drop(self.up.insert(id, store));
@@ -368,7 +358,7 @@ impl Cluster {
             return None;
         };
         let store = self.up.get(&leader)?;
-        store.found_shard(shard.clone(), voters).await.ok()?;
+        store.found_shard(shard.clone(), voters).ok()?;
         self.adopt().await;
         Some(shard)
     }
@@ -468,7 +458,7 @@ impl Cluster {
     ///
     /// When the new node cannot start.
     pub async fn add_learner(&mut self, id: NodeId) -> Result<Outcome, SimError> {
-        self.add_node(id).await?;
+        self.add_node(id)?;
         let peer = peer(&member(id));
         Ok(self
             .every_shard(|shard| Op::AddLearner(shard, id, peer.clone()))
@@ -481,9 +471,9 @@ impl Cluster {
     /// # Errors
     ///
     /// When the new node cannot start.
-    pub async fn add_node(&mut self, id: NodeId) -> Result<(), SimError> {
+    pub fn add_node(&mut self, id: NodeId) -> Result<(), SimError> {
         let _: Option<Member> = self.members.insert(id, member(id));
-        self.restart(id).await
+        self.restart(id)
     }
 
     /// Asks the leader of every shard to make the learner `id` a voter.
@@ -533,7 +523,7 @@ impl Cluster {
     /// When the removed node fails to stop.
     pub async fn leave(&mut self, id: NodeId) -> Result<Outcome, SimError> {
         let outcome = self.holding(id, |shard| Op::Remove(shard, id)).await;
-        self.left(id, outcome).await
+        self.left(id, outcome)
     }
 
     /// Takes `id` out of the first shard through `via` alone, without
@@ -544,12 +534,12 @@ impl Cluster {
     /// When the removed node fails to stop.
     pub async fn leave_via(&mut self, via: NodeId, id: NodeId) -> Result<Outcome, SimError> {
         let outcome = self.submit_to(via, Op::Remove(ShardId::FIRST, id)).await;
-        self.left(id, outcome).await
+        self.left(id, outcome)
     }
 
-    async fn left(&mut self, id: NodeId, outcome: Outcome) -> Result<Outcome, SimError> {
+    fn left(&mut self, id: NodeId, outcome: Outcome) -> Result<Outcome, SimError> {
         if outcome == Outcome::Acked {
-            self.forget(id).await?;
+            self.forget(id)?;
         }
         Ok(outcome)
     }
@@ -678,7 +668,7 @@ impl Cluster {
     pub async fn settle(&mut self) -> Result<(), SimError> {
         self.heal();
         for id in self.down() {
-            self.restart(id).await?;
+            self.restart(id)?;
         }
         // A linearizable read waits until the leader committed an entry of
         // its own term, and with it everything before: membership changes
@@ -702,7 +692,7 @@ impl Cluster {
             // with it a shard that still holds a node the cluster forgot.
             self.learn().await;
             self.remove_strays().await;
-            self.forget_outsiders().await?;
+            self.forget_outsiders()?;
             self.resolve().await;
             if self.converged() && self.unlocked() {
                 return Ok(());
@@ -791,19 +781,13 @@ impl Cluster {
     /// sync its log as `flush` says. A replica opened later starts as its
     /// log last said, or syncing each append if it is new: call this
     /// again after steps that open replicas.
-    ///
-    /// # Errors
-    ///
-    /// When a log fails.
-    pub fn set_flush(&self, flush: oleaph_raft::Flush) -> Result<(), SimError> {
-        for (id, store) in &self.up {
+    pub fn set_flush(&self, flush: oleaph_raft::Flush) {
+        for store in self.up.values() {
             let replicas = store.replicas().into_iter();
             for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {
-                backend::set_flush(&replica, flush)
-                    .map_err(|source| SimError::Replica { node: *id, source })?;
+                replica.set_flush(flush);
             }
         }
-        Ok(())
     }
 
     /// Moves the keys of every replica that is up, of every shard but the
@@ -862,9 +846,9 @@ impl Cluster {
     /// # Errors
     ///
     /// When a node fails to stop.
-    pub async fn shutdown(mut self) -> Result<(), SimError> {
+    pub fn shutdown(mut self) -> Result<(), SimError> {
         for id in self.up() {
-            self.crash(id).await?;
+            self.crash(id)?;
         }
         Ok(())
     }
@@ -942,7 +926,7 @@ impl Cluster {
 
     /// Forgets the nodes that no shard's membership holds, once every
     /// shard has a leader to tell.
-    async fn forget_outsiders(&mut self) -> Result<(), SimError> {
+    fn forget_outsiders(&mut self) -> Result<(), SimError> {
         let memberships = self.memberships();
         if memberships.len() != self.groups().len() {
             return Ok(());
@@ -957,14 +941,14 @@ impl Cluster {
             })
             .collect();
         for id in outsiders {
-            self.forget(id).await?;
+            self.forget(id)?;
         }
         Ok(())
     }
 
     /// Shuts `id` down and forgets it.
-    async fn forget(&mut self, id: NodeId) -> Result<(), SimError> {
-        self.crash(id).await?;
+    fn forget(&mut self, id: NodeId) -> Result<(), SimError> {
+        self.crash(id)?;
         let _: Option<Member> = self.members.remove(&id);
         Ok(())
     }
@@ -1018,7 +1002,7 @@ impl Cluster {
     /// leave the rest unanswered too, each after [`CLIENT_TIMEOUT`].
     async fn learn(&self) {
         for store in self.up.values() {
-            let _planted: Result<(), Error> = store.plant().await;
+            let _planted: Result<(), Error> = store.plant();
         }
         for placement in self.heartbeats() {
             let Some(_reported) = self.report(&placement).await else {
@@ -1074,7 +1058,7 @@ impl Cluster {
     /// Reports both halves of a split that just applied on `store`.
     async fn report_split(&self, store: &SimStore, halves: &Halves) {
         for shard in [halves.left(), halves.right()] {
-            if let Ok(Some(replica)) = store.replica(shard.id()).await {
+            if let Ok(Some(replica)) = store.replica(shard.id()) {
                 let _reported: Option<Reported> = self.report(&Placement::of(&replica)).await;
             }
         }
@@ -1142,7 +1126,7 @@ impl Cluster {
         let Some(store) = self.up.get(&id) else {
             return Err(next);
         };
-        let Ok(Some(replica)) = store.replica(shard).await else {
+        let Ok(Some(replica)) = store.replica(shard) else {
             return Err(next);
         };
         run(replica).await.map_err(|error| error.leader().or(next))
@@ -1292,7 +1276,7 @@ impl Cluster {
             .up
             .get(&id)
             .ok_or_else(|| Retry::To(self.next_up(id)))?;
-        let Ok(Some(replica)) = store.replica(shard).await else {
+        let Ok(Some(replica)) = store.replica(shard) else {
             return Err(Retry::To(self.next_up(id)));
         };
         let splits = matches!(op, Op::Split { .. });
@@ -1429,7 +1413,7 @@ impl Shards for Cluster {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_raft::openraft::AsyncRuntime as _;
+    use oleaph_raft::rt::AsyncRuntime as _;
     use oleaph_raft::{Error, NodeId};
 
     use super::{Cluster, Faults, Redirect as _, SimRuntime, next};
@@ -1439,14 +1423,14 @@ mod tests {
     #[test]
     fn healing_reconnects_an_isolated_node() {
         SimRuntime::with_seed(3).block_on(async {
-            let cluster = Cluster::start(3, 3, Faults::default()).await.unwrap();
+            let cluster = Cluster::start(3, 3, Faults::default()).unwrap();
             let [one, two] = [1, 2].map(NodeId::new);
             cluster.isolate(one);
             assert!(cluster.network.is_cut(one, two), "isolated");
             cluster.heal();
             assert!(!cluster.network.is_cut(one, two), "out");
             assert!(!cluster.network.is_cut(two, one), "in");
-            cluster.shutdown().await.unwrap();
+            cluster.shutdown().unwrap();
         });
     }
 

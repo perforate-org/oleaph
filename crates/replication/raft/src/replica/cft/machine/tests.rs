@@ -323,7 +323,7 @@ fn pages_open_at_their_checkpoint_rather_than_an_older_stored_image() {
         applied: Index::new(3),
         ..Held::default()
     };
-    let state = crate::state_machine::empty(SHARD);
+    let state = crate::keys::empty(SHARD);
     snapshots
         .store(&SnapshotBytes::encode(&held, &state).unwrap())
         .unwrap();

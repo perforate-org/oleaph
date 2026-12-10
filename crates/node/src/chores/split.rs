@@ -63,7 +63,7 @@ pub async fn split(
     let halves = store.split(shard, at, right).await?;
     for half in [halves.left(), halves.right()] {
         // A half whose replica is not open yet is reported by its leader.
-        if let Ok(Some(replica)) = store.replica(half.id()).await {
+        if let Ok(Some(replica)) = store.replica(half.id()) {
             let _reported = meta
                 .report(&Placement::of(&replica))
                 .await

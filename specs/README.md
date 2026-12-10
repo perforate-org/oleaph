@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、1 台からのシャードの立ち上げ(`found`) |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の

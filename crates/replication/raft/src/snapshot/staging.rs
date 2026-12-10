@@ -152,7 +152,7 @@ mod tests {
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::Staging;
-    use crate::types::SnapshotMeta;
+    use crate::replica::cft::machine::Held;
 
     /// Chunks well under the bytes the pages take between checkpoints are
     /// not checkpointed until the pages are whole.
@@ -167,7 +167,7 @@ mod tests {
         let _put = state.apply(Version::new(1), Command::Kv(batch));
         let chunks = state.chunks().unwrap();
         assert!(chunks.len() > 2, "several chunks");
-        let mut staging = Staging::open(dir.clone(), SnapshotMeta::default()).unwrap();
+        let mut staging = Staging::open(dir.clone(), Held::default()).unwrap();
         for chunk in &chunks {
             staging.take(chunk).unwrap();
         }

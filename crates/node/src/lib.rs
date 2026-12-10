@@ -58,9 +58,6 @@ pub enum NodeError {
     /// A replica failed.
     #[error(transparent)]
     Raft(#[from] oleaph_raft::Error),
-    /// The Raft configuration is invalid.
-    #[error(transparent)]
-    Config(#[from] oleaph_raft::openraft::ConfigError),
     /// No node told the client where the shards are.
     #[error("no node answered")]
     Unreached,
@@ -242,7 +239,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Reply::Quit => break,
         }
     }
-    store.shutdown().await?;
+    store.shutdown()?;
     Ok(())
 }
 
@@ -386,11 +383,15 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
-    let config = Arc::new(oleaph_raft::settings().validate()?);
     if let Start::Restore(from) = settings.start() {
         restore(from, settings.dir(), settings.id(), me.clone())?;
     }
-    let store = Store::open(member, settings.dir(), config, endpoint.transport()).await?;
+    let store = Store::open(
+        member.at(me.addr()),
+        settings.dir(),
+        oleaph_raft::Settings::default(),
+        endpoint.transport(),
+    )?;
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
     let redis = redis(settings, me.clone(), &server).await?;
@@ -402,7 +403,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
                 .cloned()
                 .chain([(settings.id(), me)]);
             // A node that founded the cluster before holds a shard already.
-            match store.found(voters).await {
+            match store.found(voters) {
                 Ok(()) | Err(oleaph_raft::Error::Initialized) => {}
                 Err(error) => return Err(error.into()),
             }

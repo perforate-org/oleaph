@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use oleaph_client::{Coordinator, Round, flush};
 use oleaph_meta::{After, Deletes, Flow, Flushed, Flushing, NamespaceName, Pick};
-use oleaph_raft::openraft::{AsyncRuntime as _, Instant as _};
+use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Span, WriteBatch};
@@ -67,9 +67,7 @@ async fn round(cluster: &Cluster, into: NamespaceId, flow: &Flow, flushed: Flush
 #[test]
 fn a_flush_writes_what_changed_and_carries_deletes() {
     SimRuntime::with_seed(51).block_on(async {
-        let mut cluster = Cluster::start(51, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(51, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let archive = "archive".parse().expect("a name");
         let into = cluster
@@ -152,16 +150,14 @@ fn a_flush_writes_what_changed_and_carries_deletes() {
             entries(&[("apple", "1"), ("cherry", "3"), ("grape", "5")]),
             "expired there"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn a_flush_that_evicts_moves_its_keys() {
     SimRuntime::with_seed(52).block_on(async {
-        let mut cluster = Cluster::start(52, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(52, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let archive: NamespaceName = "archive".parse().expect("a name");
         let into = cluster
@@ -228,6 +224,6 @@ fn a_flush_that_evicts_moves_its_keys() {
                 "{node}: outside the span"
             );
         }
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }

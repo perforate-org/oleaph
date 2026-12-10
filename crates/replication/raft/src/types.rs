@@ -1,7 +1,5 @@
-//! The types a replica is built from: log positions, votes and
-//! memberships, besides the ids and peers every protocol shares.
-
-use openraft::impls::leader_id_adv;
+//! The types a replica is built from, besides the ids and peers every
+//! protocol shares.
 
 use std::time::Duration;
 
@@ -22,21 +20,37 @@ pub enum Flush {
     Every(Duration),
     /// As [`Flush::Every`], and the leader answers a write as soon as its
     /// own log holds it, before a quorum does: a crash of the leader may
-    /// lose writes it answered. Replicas on openraft sync as
-    /// [`Flush::Every`] says and answer once a write commits.
+    /// lose writes it answered.
     Leader(Duration),
 }
 
 impl Flush {
-    /// How often it syncs: [`Flush::Leader`] syncs as
-    /// [`Flush::Every`] does.
+    /// How long it holds appended entries before it syncs them: `None`
+    /// when it syncs each append.
     #[must_use]
-    pub const fn syncing(self) -> Self {
+    pub const fn period(self) -> Option<Duration> {
         match self {
-            Self::EachAppend => Self::EachAppend,
-            Self::Every(period) | Self::Leader(period) => Self::Every(period),
+            Self::EachAppend => None,
+            Self::Every(period) | Self::Leader(period) => Some(period),
         }
     }
+
+    /// When the leader answers a write.
+    pub(crate) const fn answers(self) -> Answers {
+        match self {
+            Self::EachAppend | Self::Every(_) => Answers::Applied,
+            Self::Leader(_) => Answers::Appended,
+        }
+    }
+}
+
+/// When a replica answers a write of keys it leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answers {
+    /// Once it applied it.
+    Applied,
+    /// Once it appended it, if its state tells already that it applies.
+    Appended,
 }
 
 /// Whether a replica's log still holds every entry it acknowledged.
@@ -73,28 +87,12 @@ pub enum Progress {
     CaughtUp,
 }
 
-/// The leader id of a term: the term and the node that leads it.
-pub type LeaderId = leader_id_adv::LeaderId<u64, NodeId>;
-/// A position in the Raft log: the leader that wrote an entry, and its
-/// index.
-pub type LogId = openraft::LogId<LeaderId>;
-/// A replica's vote: the leader it accepts, and whether a quorum granted
-/// it.
-pub type Vote = openraft::impls::Vote<LeaderId>;
-/// Voters and learners, each with the [`Peer`] it is reached at.
-pub type Membership = openraft::Membership<NodeId, Peer>;
-/// A membership and the log position that set it.
-pub type StoredMembership = openraft::StoredMembership<LeaderId, Membership>;
-/// What a snapshot holds besides the state.
-pub type SnapshotMeta = openraft::SnapshotMeta<LeaderId, Membership>;
-
-/// Peers and memberships for tests.
+/// Peers for tests.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::collections::{BTreeMap, BTreeSet};
     use std::net::{Ipv4Addr, SocketAddr};
 
-    use super::{Membership, NodeId, Peer};
+    use super::Peer;
     use oleaph_crypto::{KeyPurpose, NodeSecret};
 
     /// Replica `id`'s peer: a loopback address and a key from its id.
@@ -105,16 +103,5 @@ pub(crate) mod testing {
             SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
             NodeSecret::from_seed(seed).public_key(KeyPurpose::Transport),
         )
-    }
-
-    /// `voters` and `learners`, each with its [`peer`].
-    pub(crate) fn membership(voters: &[u64], learners: &[u64]) -> Membership {
-        let voter_ids: BTreeSet<NodeId> = voters.iter().copied().map(NodeId::new).collect();
-        let nodes: BTreeMap<NodeId, Peer> = voters
-            .iter()
-            .chain(learners)
-            .map(|id| (NodeId::new(*id), peer(*id)))
-            .collect();
-        Membership::new(vec![voter_ids], nodes).unwrap_or_default()
     }
 }

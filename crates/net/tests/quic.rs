@@ -18,12 +18,10 @@ use oleaph_client::{
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
-use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Tokio, Wall};
-use oleaph_raft::openraft::raft::VoteRequest;
-use oleaph_raft::openraft::{self, SnapshotPolicy};
+use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Wall};
 use oleaph_raft::{
-    Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal, Request, Response,
-    Role, Transport as _, Vote,
+    Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
+    Request, Response, Role, Settings, Transport as _,
 };
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Command, Outcome, Version, WriteBatch};
@@ -47,16 +45,8 @@ fn key(id: u64) -> VerifyingKey {
     secret(id).public_key(KeyPurpose::Transport)
 }
 
-fn config() -> Arc<openraft::Config> {
-    Arc::new(
-        openraft::Config {
-            snapshot_policy: SnapshotPolicy::LogsSinceLast(20),
-            max_in_snapshot_log_to_keep: 0,
-            ..openraft::Config::default()
-        }
-        .validate()
-        .unwrap(),
-    )
+fn config() -> Settings {
+    Settings::default().compacting(Compaction::every(20))
 }
 
 impl Node {
@@ -82,12 +72,12 @@ impl Node {
 }
 
 /// Starts node `id`, trusting `bootstrap` until it has a membership.
-async fn start(id: u64, bootstrap: &[u64]) -> Node {
-    start_serving(id, bootstrap, &[]).await
+fn start(id: u64, bootstrap: &[u64]) -> Node {
+    start_serving(id, bootstrap, &[])
 }
 
 /// Starts node `id` as [`start`] does, serving the clients `clients` too.
-async fn start_serving(id: u64, bootstrap: &[u64], clients: &[u64]) -> Node {
+fn start_serving(id: u64, bootstrap: &[u64], clients: &[u64]) -> Node {
     let member = Member::new(NodeId::new(id), secret(id));
     let trusted = bootstrap
         .iter()
@@ -98,9 +88,8 @@ async fn start_serving(id: u64, bootstrap: &[u64], clients: &[u64]) -> Node {
         .with_clients(clients.iter().map(|client| key(*client)).collect());
     let peer = member.peer(endpoint.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(member, dir.path(), config(), endpoint.transport())
-        .await
-        .unwrap();
+    let located = member.at(peer.addr());
+    let store = Store::open(located, dir.path(), config(), endpoint.transport()).unwrap();
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox()).unwrap();
     Node {
@@ -135,13 +124,13 @@ async fn three_nodes() -> BTreeMap<u64, Node> {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
     for id in ids {
-        drop(nodes.insert(id, start(id, &ids).await));
+        drop(nodes.insert(id, start(id, &ids)));
     }
     let voters: Vec<(NodeId, Peer)> = nodes
         .iter()
         .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
         .collect();
-    nodes[&1].store.found(voters).await.unwrap();
+    nodes[&1].store.found(voters).unwrap();
     eventually("a leader", || leader(&nodes).is_some()).await;
     nodes
 }
@@ -215,7 +204,7 @@ async fn membership_changes() {
     .await;
 
     // Node 4 trusts the founders until it learns the membership.
-    let newcomer = start(4, &[1, 2, 3]).await;
+    let newcomer = start(4, &[1, 2, 3]);
     let peer = newcomer.peer.clone();
     drop(nodes.insert(4, newcomer));
     let four = NodeId::new(4);
@@ -264,7 +253,7 @@ async fn membership_changes() {
     )
     .await;
     let gone = nodes.remove(&leaving).unwrap();
-    gone.store.shutdown().await.unwrap();
+    gone.store.shutdown().unwrap();
 
     // Its key no longer opens a connection to the rest.
     let former =
@@ -273,7 +262,7 @@ async fn membership_changes() {
     let mut refused = false;
     for _ in 0..100 {
         if link
-            .call(vote_from(leaving), Duration::from_secs(2))
+            .call(mail_from(leaving), Duration::from_secs(2))
             .await
             .is_err()
         {
@@ -290,17 +279,33 @@ async fn membership_changes() {
             .read_local(|state| state.kv().get(b"after").unwrap().is_some())
     })
     .await;
-    let voters: Vec<NodeId> = leader(&nodes).unwrap().membership().voter_ids().collect();
+    let voters = voters(&leader(&nodes).unwrap());
     assert_eq!(voters.len(), 3, "three voters: {voters:?}");
     assert!(voters.contains(&four), "node 4 votes");
     for node in nodes.into_values() {
-        node.store.shutdown().await.unwrap();
+        node.store.shutdown().unwrap();
     }
 }
 
-fn vote_from(sender: u64) -> Message<Tokio> {
-    let vote = VoteRequest::new(Vote::new(1, NodeId::new(sender)), None);
-    Message::new(ShardId::FIRST, Request::Vote(vote))
+/// Who votes in `replica`'s shard, as it knows.
+fn voters(replica: &Replica) -> Vec<NodeId> {
+    let members = replica.members();
+    members
+        .peers()
+        .map(|(id, _)| id)
+        .filter(|id| members.votes(*id))
+        .collect()
+}
+
+/// No mail, from `sender`.
+fn mail_from(sender: u64) -> Message {
+    let peer = Peer::new(LOOPBACK.parse().unwrap(), key(sender));
+    let mail = Request::Mail {
+        from: NodeId::new(sender),
+        peer,
+        mails: Vec::new(),
+    };
+    Message::new(ShardId::FIRST, mail)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -309,17 +314,17 @@ async fn only_trusted_keys_get_through_and_only_as_themselves() {
 }
 
 async fn authentication() {
-    let target = start(1, &[1, 2]).await;
+    let target = start(1, &[1, 2]);
     let deadline = Duration::from_secs(5);
 
     // A trusted peer is answered.
     let trusted = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(2), BTreeMap::new()).unwrap();
     let mut member = trusted.transport().connect(NodeId::new(1), &target.peer);
-    let answer = member.call(vote_from(2), deadline).await.unwrap();
-    assert!(matches!(answer, Response::Vote(_)), "answered: {answer:?}");
+    let answer = member.call(mail_from(2), deadline).await.unwrap();
+    assert_eq!(answer, Response::Received, "answered");
 
     // The same peer claiming to be someone else is refused.
-    let forged = member.call(vote_from(3), deadline).await.unwrap();
+    let forged = member.call(mail_from(3), deadline).await.unwrap();
     assert!(
         matches!(forged, Response::Refused(Refusal::Forged)),
         "forged: {forged:?}"
@@ -328,7 +333,7 @@ async fn authentication() {
     // A key the target does not trust cannot connect.
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
     let mut unknown = stranger.transport().connect(NodeId::new(1), &target.peer);
-    let rejected = unknown.call(vote_from(9), deadline).await;
+    let rejected = unknown.call(mail_from(9), deadline).await;
     assert!(
         matches!(rejected, Err(Failure::Unreachable(_))),
         "stranger: {rejected:?}"
@@ -337,7 +342,7 @@ async fn authentication() {
     // A server that does not hold the expected key is not trusted either.
     let impostor = Peer::new(target.peer.addr(), key(3));
     let mut misled = trusted.transport().connect(NodeId::new(1), &impostor);
-    let unverified = misled.call(vote_from(2), deadline).await;
+    let unverified = misled.call(mail_from(2), deadline).await;
     assert!(
         matches!(unverified, Err(Failure::Unreachable(_))),
         "impostor: {unverified:?}"
@@ -351,15 +356,15 @@ async fn authentication() {
     let mut nowhere = trusted
         .transport()
         .connect(NodeId::new(1), &Peer::new(closed, key(1)));
-    let silent = nowhere.call(vote_from(2), Duration::from_millis(300)).await;
+    let silent = nowhere.call(mail_from(2), Duration::from_millis(300)).await;
     assert!(silent.is_err(), "nobody there: {silent:?}");
 
     // Dropping the server closes the endpoint.
     let Node { store, server, .. } = target;
     drop(server);
-    let gone = member.call(vote_from(2), deadline).await;
+    let gone = member.call(mail_from(2), deadline).await;
     assert!(gone.is_err(), "the server is gone: {gone:?}");
-    store.shutdown().await.unwrap();
+    store.shutdown().unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -512,13 +517,13 @@ async fn client_requests() {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
     for id in ids {
-        drop(nodes.insert(id, start_serving(id, &ids, &[7]).await));
+        drop(nodes.insert(id, start_serving(id, &ids, &[7])));
     }
     let voters: Vec<(NodeId, Peer)> = nodes
         .iter()
         .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
         .collect();
-    nodes[&1].store.found(voters).await.unwrap();
+    nodes[&1].store.found(voters).unwrap();
     eventually("a leader", || leader(&nodes).is_some()).await;
     let client = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(7), BTreeMap::new())
         .unwrap()
@@ -599,7 +604,7 @@ async fn client_requests() {
     // A client may not take part in replication.
     let mut link = client.connect(first, &nodes[&1].peer);
     let refused = link
-        .call(vote_from(7), Duration::from_secs(5))
+        .call(mail_from(7), Duration::from_secs(5))
         .await
         .unwrap();
     assert!(
@@ -619,6 +624,6 @@ async fn client_requests() {
     for (_, node) in nodes {
         let Node { store, server, .. } = node;
         drop(server);
-        store.shutdown().await.unwrap();
+        store.shutdown().unwrap();
     }
 }

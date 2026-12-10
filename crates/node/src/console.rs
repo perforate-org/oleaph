@@ -75,6 +75,7 @@ use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
 use oleaph_meta::{Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
+use oleaph_raft::Backup;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::WriteBatch;
@@ -391,7 +392,7 @@ pub async fn execute(
 
 /// Writes every shard the node holds to `dir`.
 fn back_up(store: &Store, dir: &Path) -> String {
-    let written = store.back_up().and_then(|backup| {
+    let written = Backup::of(store).and_then(|backup| {
         let shards = backup.shards().count();
         backup.write(dir).map(|()| shards)
     });

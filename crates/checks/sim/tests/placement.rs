@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use oleaph_raft::NodeId;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
@@ -32,9 +32,7 @@ async fn recorded(cluster: &Cluster, shard: ShardId) -> BTreeSet<NodeId> {
 #[test]
 fn the_registry_records_every_split_and_routes_the_client() {
     SimRuntime::with_seed(21).block_on(async {
-        let mut cluster = Cluster::start(21, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(21, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         assert_eq!(cluster.split(b"m").await, Outcome::Acked, "split");
         assert_eq!(cluster.split(b"t").await, Outcome::Acked, "again");
@@ -55,20 +53,18 @@ fn the_registry_records_every_split_and_routes_the_client() {
             None,
             "the meta shard is not its own record"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn an_id_is_never_handed_out_twice_across_a_meta_leader_crash() {
     SimRuntime::with_seed(22).block_on(async {
-        let mut cluster = Cluster::start(22, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(22, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         assert_eq!(cluster.split(b"m").await, Outcome::Acked, "split");
         let leader = cluster.leader_of(ShardId::META).expect("a meta leader");
-        cluster.crash(leader).await.expect("crash");
+        cluster.crash(leader).expect("crash");
         assert_eq!(cluster.split(b"t").await, Outcome::Acked, "split");
         cluster.settle().await.expect("settle");
         let held: Vec<u64> = cluster
@@ -77,16 +73,14 @@ fn an_id_is_never_handed_out_twice_across_a_meta_leader_crash() {
             .map(|shard| shard.id().get())
             .collect();
         assert_eq!(held, [1, 2, 3], "each split had an id of its own");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn a_replica_moves_and_the_registry_follows() {
     SimRuntime::with_seed(23).block_on(async {
-        let mut cluster = Cluster::start(23, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(23, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         assert_eq!(cluster.split(b"m").await, Outcome::Acked, "split");
         let write = WriteBatch::new().put(b"a".to_vec(), b"v".to_vec());
@@ -94,13 +88,13 @@ fn a_replica_moves_and_the_registry_follows() {
         let first = ShardId::FIRST;
         let right = ShardId::new(2);
 
-        cluster.add_node(NodeId::new(5)).await.expect("a new node");
+        cluster.add_node(NodeId::new(5)).expect("a new node");
         cluster.settle().await.expect("settle");
         assert!(
             !cluster.ids().contains(&NodeId::new(5)),
             "a node no shard took is forgotten"
         );
-        cluster.add_node(NodeId::new(4)).await.expect("a new node");
+        cluster.add_node(NodeId::new(4)).expect("a new node");
         let held = cluster
             .move_replica(first, NodeId::new(1), NodeId::new(2))
             .await;
@@ -136,20 +130,18 @@ fn a_replica_moves_and_the_registry_follows() {
             Outcome::Acked,
             "the moved shard takes writes"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn settling_waits_for_a_new_leader_after_the_leader_moves_off() {
     SimRuntime::with_seed(24).block_on(async {
-        let mut cluster = Cluster::start(24, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(24, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let first = ShardId::FIRST;
         let leader = cluster.leader_of(first).expect("a leader");
-        cluster.add_node(NodeId::new(4)).await.expect("a new node");
+        cluster.add_node(NodeId::new(4)).expect("a new node");
         let moved = cluster.move_replica(first, leader, NodeId::new(4)).await;
         assert_eq!(moved, Outcome::Acked, "moved off the leader");
         cluster.settle().await.expect("settle");
@@ -157,6 +149,6 @@ fn settling_waits_for_a_new_leader_after_the_leader_moves_off() {
         assert_ne!(next, leader, "the old leader stepped down");
         let voters = cluster.voters_of(first).expect("a leader");
         assert!(voters.contains(&next), "{next} votes");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }

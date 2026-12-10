@@ -22,7 +22,7 @@ use criterion::{
 };
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_net::{Endpoint, Replica, Server, Store};
-use oleaph_raft::{Flush, Member, NodeId, Peer, Role, openraft};
+use oleaph_raft::{Flush, Member, NodeId, Peer, Role, Settings};
 use oleaph_shard::ShardId;
 use oleaph_storage::WriteBatch;
 use proptest as _;
@@ -47,7 +47,7 @@ fn key(id: u64) -> VerifyingKey {
     secret(id).public_key(KeyPurpose::Transport)
 }
 
-async fn start(id: u64, ids: &[u64]) -> Node {
+fn start(id: u64, ids: &[u64]) -> Node {
     let member = Member::new(NodeId::new(id), secret(id));
     let trusted = ids
         .iter()
@@ -57,10 +57,14 @@ async fn start(id: u64, ids: &[u64]) -> Node {
         Endpoint::bind("127.0.0.1:0".parse().unwrap(), member.secret(), trusted).unwrap();
     let peer = member.peer(endpoint.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let config = Arc::new(openraft::Config::default().validate().unwrap());
-    let store = Store::open(member, dir.path(), config, endpoint.transport())
-        .await
-        .unwrap();
+    let located = member.at(peer.addr());
+    let store = Store::open(
+        located,
+        dir.path(),
+        Settings::default(),
+        endpoint.transport(),
+    )
+    .unwrap();
     let server = endpoint.serve(store.inbox()).unwrap();
     Node {
         store,
@@ -109,18 +113,18 @@ async fn cluster(flush: Flush) -> (BTreeMap<u64, Node>, Arc<[Arc<Replica>]>) {
     let ids = [1, 2, 3];
     let mut nodes = BTreeMap::new();
     for id in ids {
-        drop(nodes.insert(id, start(id, &ids).await));
+        drop(nodes.insert(id, start(id, &ids)));
     }
     let voters: Vec<(NodeId, Peer)> = nodes
         .iter()
         .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
         .collect();
-    nodes[&1].store.found(voters).await.unwrap();
+    nodes[&1].store.found(voters).unwrap();
     for _ in 0..500 {
         let replicas: Vec<Arc<Replica>> = nodes.values().filter_map(first).collect();
         if replicas.len() == 3 {
             for replica in &replicas {
-                replica.set_flush(flush).unwrap();
+                replica.set_flush(flush);
             }
             let _leading = leader(&replicas).await;
             return (nodes, replicas.into());
@@ -188,7 +192,7 @@ fn measure(
         });
     });
     drop(replicas);
-    runtime.block_on(shutdown(nodes));
+    shutdown(nodes);
 }
 
 /// How long `iterations` rounds take, counted on from `rounds`.
@@ -206,9 +210,9 @@ async fn timed(
     total
 }
 
-async fn shutdown(nodes: BTreeMap<u64, Node>) {
+fn shutdown(nodes: BTreeMap<u64, Node>) {
     for node in nodes.into_values() {
-        node.store.shutdown().await.unwrap();
+        node.store.shutdown().unwrap();
     }
 }
 

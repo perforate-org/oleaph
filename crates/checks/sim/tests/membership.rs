@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_raft::{NodeId, Progress};
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
@@ -42,7 +42,7 @@ fn voters(cluster: &Cluster) -> BTreeSet<NodeId> {
 #[test]
 fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
     SimRuntime::with_seed(11).block_on(async {
-        let mut cluster = Cluster::start(11, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(11, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         // Megabytes first, so the snapshot the learner takes spans several
         // chunks.
@@ -57,7 +57,7 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
         // The learner is added and goes down before it receives anything.
         let added = cluster.add_learner(id(4)).await.unwrap();
         assert!(added == Outcome::Acked, "added: {added:?}");
-        cluster.crash(id(4)).await.unwrap();
+        cluster.crash(id(4)).unwrap();
         acked.extend(write_keys(&cluster, 120, 20).await);
         assert!(
             matches!(cluster.progress(id(4)), Some(Progress::Behind { .. })),
@@ -72,7 +72,7 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
         assert_eq!(voters(&cluster), BTreeSet::from([id(1), id(2), id(3)]));
 
         // Back up, it catches up from the snapshot and the log, and votes.
-        cluster.restart(id(4)).await.unwrap();
+        cluster.restart(id(4)).unwrap();
         let mut promoted = Outcome::Rejected;
         for _ in 0..100 {
             promoted = cluster.promote(id(4)).await;
@@ -109,7 +109,7 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
             .into_iter()
             .find(|node| *node != leader && *node != leaving)
             .unwrap();
-        cluster.crash(down).await.unwrap();
+        cluster.crash(down).unwrap();
         let late = write_keys(&cluster, 140, 10).await;
         assert!(!late.is_empty(), "the leader and node 4 form a quorum");
         acked.extend(late);
@@ -124,14 +124,14 @@ fn a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum() {
         for state in states.values() {
             assert_eq!(state, newcomer, "replicas agree");
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn the_leader_can_remove_itself_and_the_rest_carry_on() {
     SimRuntime::with_seed(12).block_on(async {
-        let mut cluster = Cluster::start(12, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(12, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0, 10).await;
         let leader = cluster.leader().unwrap();
@@ -148,14 +148,14 @@ fn the_leader_can_remove_itself_and_the_rest_carry_on() {
                 assert!(state.get(key).is_some(), "every write survives");
             }
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_cut_off_leader_cannot_change_the_membership() {
     SimRuntime::with_seed(13).block_on(async {
-        let mut cluster = Cluster::start(13, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(13, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let old = cluster.leader().unwrap();
         let victim = cluster.ids().into_iter().find(|node| *node != old).unwrap();
@@ -183,14 +183,14 @@ fn a_cut_off_leader_cannot_change_the_membership() {
             "every node is up: {:?}",
             cluster.statuses()
         );
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn the_majority_removes_a_cut_off_node_and_admits_another() {
     SimRuntime::with_seed(14).block_on(async {
-        let mut cluster = Cluster::start(14, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(14, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let leader = cluster.leader().unwrap();
         let cut_off = cluster
@@ -217,6 +217,6 @@ fn the_majority_removes_a_cut_off_node_and_admits_another() {
                 assert!(state.get(key).is_some(), "every write survives");
             }
         }
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }

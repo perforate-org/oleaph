@@ -12,8 +12,6 @@
 //! and the directory synced, so a crash leaves the old snapshot or the new
 //! one. It goes to other replicas in chunks, as `crate::network` sends it.
 
-#[cfg(test)]
-use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write as _};
 use std::ops::Range;
@@ -27,55 +25,14 @@ use oleaph_wal::disk;
 
 use crate::codec::{Meta, put_state, state, state_chunks};
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::types::{LeaderId, Membership};
+
+pub(crate) mod staging;
 
 /// Version 2 added peers to the membership, version 3 the readable
 /// versions of each key, version 4 the shard.
 const FORMAT: Format = Format::new(*b"OLRS", 1);
 const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
-
-/// A snapshot with its metadata, as Raft hands it around.
-pub type Snapshot = openraft::Snapshot<LeaderId, Membership, SnapshotData>;
-
-/// A snapshot's state, as a replica holds it: encoded, or, when the
-/// replica keeps its keys in pages, as their newest checkpoint holds it,
-/// which is cut into chunks as they are sent.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum SnapshotData {
-    /// Encoded with its metadata.
-    Encoded(SnapshotBytes),
-    /// The newest checkpoint of the replica's pages.
-    Checkpoint(Box<ShardCheckpoint>),
-    /// One sent to the replica, put in new pages, to take the place of
-    /// its own.
-    Staged(Staged),
-}
-
-#[cfg(test)]
-impl SnapshotData {
-    /// Its state's chunks, as [`ShardState::chunks`] cut them: a
-    /// checkpoint's are read from its pages, each in turn.
-    ///
-    /// # Errors
-    ///
-    /// When it does not decode, or its pages cannot be read.
-    pub(crate) fn chunks(&self) -> io::Result<Vec<Cow<'_, [u8]>>> {
-        match self {
-            Self::Encoded(bytes) => {
-                let (_, chunks) = bytes
-                    .chunks::<crate::types::SnapshotMeta>()
-                    .map_err(io::Error::other)?;
-                Ok(chunks.into_iter().map(Cow::Borrowed).collect())
-            }
-            Self::Checkpoint(checkpoint) => {
-                Ok(checkpoint.chunks()?.into_iter().map(Cow::Owned).collect())
-            }
-            Self::Staged(_) => Err(unsent()),
-        }
-    }
-}
 
 /// A snapshot's state by its chunks, as [`ShardState::chunks`] cuts it,
 /// each taken when it is asked for.
@@ -154,14 +111,6 @@ impl Pieces {
         }
     }
 
-    /// The state whole, as it was before it was cut.
-    pub(crate) fn whole(&self) -> SnapshotData {
-        match self {
-            Self::Encoded { bytes, .. } => SnapshotData::Encoded(bytes.clone()),
-            Self::Checkpoint { checkpoint, .. } => SnapshotData::Checkpoint(checkpoint.clone()),
-        }
-    }
-
     /// The bytes of chunk `index`, if there is one.
     ///
     /// # Errors
@@ -186,7 +135,7 @@ impl Pieces {
 /// A snapshot put in new pages whole, to take the place of a replica's
 /// own.
 #[derive(Debug, Clone)]
-pub struct Staged {
+pub(crate) struct Staged {
     dir: PathBuf,
 }
 
@@ -199,18 +148,6 @@ impl Staged {
     /// Where the pages are.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
-    }
-}
-
-/// The error for a snapshot put in new pages, which is installed and
-/// never sent.
-pub(crate) fn unsent() -> io::Error {
-    io::Error::other("a snapshot put in new pages is installed, not sent")
-}
-
-impl From<SnapshotBytes> for SnapshotData {
-    fn from(bytes: SnapshotBytes) -> Self {
-        Self::Encoded(bytes)
     }
 }
 
@@ -358,23 +295,20 @@ mod tests {
 
     use super::{SnapshotBytes, SnapshotDir};
     use crate::error::SnapshotDamage;
-    use crate::types::testing::membership;
-    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership};
+    use std::collections::BTreeMap;
 
-    fn meta() -> SnapshotMeta {
-        let log_id = |index| {
-            LogId::new(
-                LeaderId {
-                    term: 2,
-                    node_id: NodeId::new(1),
-                },
-                index,
-            )
-        };
-        SnapshotMeta {
-            last_log_id: Some(log_id(9)),
-            last_membership: StoredMembership::new(Some(log_id(1)), membership(&[1, 2, 3], &[4])),
-        }
+    use oleaph_cft::{Index, Members};
+
+    use crate::replica::cft::machine::Held;
+    use crate::types::NodeId;
+
+    fn meta() -> Held {
+        let ids = |ids: &[u64]| ids.iter().copied().map(NodeId::new).collect();
+        Held::founding(
+            Index::new(9),
+            Members::new(ids(&[1, 2, 3]), ids(&[4])),
+            BTreeMap::new(),
+        )
     }
 
     fn state() -> ShardState {
@@ -390,10 +324,10 @@ mod tests {
     fn snapshots_roundtrip() {
         let bytes = SnapshotBytes::encode(&meta(), &state()).unwrap();
         assert_eq!(bytes.decode(), Ok((meta(), state())), "roundtrip");
-        let empty = SnapshotMeta::default();
+        let empty = Held::default();
         let empty_bytes = SnapshotBytes::encode(&empty, &ShardState::default()).unwrap();
         assert_eq!(
-            empty_bytes.decode::<SnapshotMeta>(),
+            empty_bytes.decode::<Held>(),
             Ok((empty, ShardState::default())),
             "empty roundtrip"
         );
@@ -405,12 +339,12 @@ mod tests {
         let mut flipped = bytes.as_slice().to_vec();
         flipped[10] ^= 1;
         assert_eq!(
-            SnapshotBytes::from_vec(flipped).decode::<SnapshotMeta>(),
+            SnapshotBytes::from_vec(flipped).decode::<Held>(),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "bit flip"
         );
         assert_eq!(
-            SnapshotBytes::from_vec(vec![1, 2]).decode::<SnapshotMeta>(),
+            SnapshotBytes::from_vec(vec![1, 2]).decode::<Held>(),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "too short"
         );
@@ -418,7 +352,7 @@ mod tests {
             .write(Vec::new(), |_| Ok(()))
             .unwrap();
         assert_eq!(
-            SnapshotBytes::from_vec(foreign).decode::<SnapshotMeta>(),
+            SnapshotBytes::from_vec(foreign).decode::<Held>(),
             Err(SnapshotDamage::Format(DecodeError::Magic)),
             "other magic"
         );
@@ -431,8 +365,7 @@ mod tests {
         let snapshots = SnapshotDir::open(dir.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "cleaned");
         assert_eq!(snapshots.load().unwrap(), None, "none yet");
-        let first =
-            SnapshotBytes::encode(&SnapshotMeta::default(), &ShardState::default()).unwrap();
+        let first = SnapshotBytes::encode(&Held::default(), &ShardState::default()).unwrap();
         let second = SnapshotBytes::encode(&meta(), &state()).unwrap();
         snapshots.store(&first).unwrap();
         snapshots.store(&second).unwrap();

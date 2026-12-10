@@ -1,5 +1,4 @@
-//! Shard replication on `oleaph-cft`, OleaphDB's own Raft core, which
-//! takes the place of openraft step by step: a shard's state as the
+//! Shard replication on `oleaph-cft`, OleaphDB's own Raft core: a shard's state as the
 //! core's [`Machine`](oleaph_cft::Machine), the orders its log holds, the
 //! post that carries its mail, and the replica that runs them.
 //!
@@ -18,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    ChangeError, Compaction, Edit, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
-    Patience, Record, Standing, Start, Syncs, Time,
+    ChangeError, Edit, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part, Patience,
+    Record, Standing, Start, Syncs, Time,
 };
 use oleaph_consensus::{Duty, Reads, Replicated, Role, Route};
 use oleaph_crypto::KeyPurpose;
@@ -27,24 +26,23 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{AnyMedium, Command, KvStateOn, Restrata, Spans, WriteBatch};
 use oleaph_wal::Integrity;
-use openraft::type_config::TypeConfigExt as _;
-use openraft::{Instant as _, SnapshotPolicy};
+use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
-use crate::config::Config;
+use crate::config::{Config, Settings};
 use crate::error::{Error, Result};
 use crate::layout::Home;
 use crate::network::Transport;
 use crate::proposal::Proposal;
 use crate::replica::txn::{Holder, Txn, misrouted, version};
-use crate::replica::{COMMITS, Member, expose_shard, size};
-use crate::types::{Flush, NodeId, Peer, Progress, Recall};
+use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
+use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
 use self::machine::ShardMachine;
 use self::order::Order;
 use self::post::{Directory, Post, Sender};
 
-mod machine;
+pub(crate) mod machine;
 mod order;
 mod post;
 pub(crate) mod store;
@@ -82,8 +80,8 @@ pub struct Replica<C: Config> {
     pulse: Duration,
     /// The running node, until it stops.
     node: Mutex<Option<Node<Output>>>,
-    /// When it answers a write it leads.
-    answers: Mutex<Answers>,
+    /// How it syncs its log, and when it answers a write it leads.
+    flush: Mutex<Flush>,
     machine: ShardMachine,
     directory: Directory,
     /// How long each proposal took from this replica, as the leader, to
@@ -100,11 +98,11 @@ impl<C: Config> Replica<C> {
     ///
     /// When its journal or state is damaged, or its state holds less than
     /// its journal's snapshot.
-    pub(crate) fn open<T: Transport<C>>(
+    pub(crate) fn open<T: Transport>(
         member: &Member,
         shard: ShardId,
         home: &Home,
-        settings: &openraft::Config,
+        settings: &Settings,
         reach: Reach<T>,
     ) -> Result<Self> {
         let Reach {
@@ -122,27 +120,32 @@ impl<C: Config> Replica<C> {
             directory.learn(peer_id, &peer);
         }
         let opened = founded(journal, &machine)?;
-        let patience = Patience::new(settings.election_timeout_min, settings.election_timeout_max);
+        let election = settings.election();
+        let patience = Patience::new(millis(election.start), millis(election.end));
         let config = oleaph_cft::Config::new(
             id,
             patience,
-            settings.heartbeat_interval,
+            millis(settings.heartbeat()),
             id.get() ^ shard.get(),
         );
         let pulse = config.pulse();
         let sender = Sender::new(shard, id, me);
-        let deadline = Duration::from_millis(settings.election_timeout_max);
+        let deadline = election.end;
         let post = Post::<C, T>::new(
             sender,
             (transport, directory.clone()),
             machine.clone(),
             deadline,
         );
-        let start = Start::new(config, opened, post, machine.clone())
-            .compaction(compaction(&settings.snapshot_policy));
+        let start =
+            Start::new(config, opened, post, machine.clone()).compaction(settings.compaction());
         let (node, pace) = Node::paced(start, Ticks::<C>::default()).map_err(stopped)?;
         let handle = node.handle();
-        drop(C::spawn(beat::<C>(handle.clone(), pace.clone(), pulse)));
+        drop(C::Runtime::spawn(beat::<C>(
+            handle.clone(),
+            pace.clone(),
+            pulse,
+        )));
         Ok(Self {
             id,
             shard,
@@ -150,7 +153,7 @@ impl<C: Config> Replica<C> {
             pace,
             pulse,
             node: Mutex::new(Some(node)),
-            answers: Mutex::new(Answers::Applied),
+            flush: Mutex::new(Flush::EachAppend),
             machine,
             directory,
             commits: Histogram::default(),
@@ -204,7 +207,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::Misrouted`] when a key is not in the shard: it split
     /// meanwhile. Nothing is written.
     pub async fn write(&self, batch: WriteBatch) -> Result<u64> {
-        if *self.answers.lock() == Answers::Appended {
+        if self.flush.lock().answers() == Answers::Appended {
             let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
             if admission == Admission::Applies {
                 return self.append(Command::Kv(batch), checked).await;
@@ -315,12 +318,8 @@ impl<C: Config> Replica<C> {
     /// memory as held. A replica that crashes while it syncs every so
     /// often comes back forgetful.
     pub fn set_flush(&self, flush: Flush) {
-        let (syncs, answers) = match flush {
-            Flush::EachAppend => (Syncs::EachWrite, Answers::Applied),
-            Flush::Every(every) => (Syncs::Every(every), Answers::Applied),
-            Flush::Leader(every) => (Syncs::Every(every), Answers::Appended),
-        };
-        *self.answers.lock() = answers;
+        let syncs = flush.period().map_or(Syncs::EachWrite, Syncs::Every);
+        *self.flush.lock() = flush;
         self.handle.keep(syncs);
     }
 
@@ -381,6 +380,12 @@ impl<C: Config> Replica<C> {
         ];
         let size = self.machine.read(|state| size(state.kv()).ok());
         expose_shard(out, &shard, gauges, size);
+        let held = self.flush.lock().period().unwrap_or_default();
+        out.value(
+            &FLUSH,
+            &shard,
+            u64::try_from(held.as_millis()).unwrap_or(u64::MAX),
+        );
         out.histogram(&COMMITS, &shard, &self.commits);
     }
 
@@ -458,7 +463,7 @@ impl<C: Config> Replica<C> {
             if status.settled() || status.leader() != Some(self.id) {
                 return Ok(index.get());
             }
-            C::sleep(self.pulse).await;
+            C::Runtime::sleep(self.pulse).await;
         }
     }
 
@@ -631,15 +636,6 @@ impl<C: Config> Replicated for Replica<C> {
     }
 }
 
-/// When a replica answers a write of keys it leads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answers {
-    /// Once it applied it.
-    Applied,
-    /// Once it appended it, if its state tells already that it applies.
-    Appended,
-}
-
 /// What an order may do to the orders after it.
 #[derive(Debug, Clone, Copy)]
 enum Effect {
@@ -705,19 +701,16 @@ fn founded(
     Ok((journal, recovered))
 }
 
-/// When a replica takes snapshots, as `policy` says.
-const fn compaction(policy: &SnapshotPolicy) -> Compaction {
-    match policy {
-        SnapshotPolicy::LogsSinceLast(entries) => Compaction::every(*entries),
-        SnapshotPolicy::Never => Compaction::never(),
-    }
+/// `duration` in whole milliseconds.
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Tells `handle`'s replica the time every `pulse`, and syncs its journal,
 /// until it stops.
 async fn beat<C: Config>(handle: Handle<Output>, pace: Pace, pulse: Duration) {
     loop {
-        C::sleep(pulse).await;
+        C::Runtime::sleep(pulse).await;
         if handle.status().is_none() {
             return;
         }
@@ -727,22 +720,20 @@ async fn beat<C: Config>(handle: Handle<Output>, pace: Pace, pulse: Duration) {
 }
 
 /// The instants of `C`'s runtime.
-type RuntimeInstant<C> =
-    <<C as openraft::RaftTypeConfig>::AsyncRuntime as openraft::AsyncRuntime>::Instant;
+type RuntimeInstant<C> = <<C as Config>::Runtime as openraft_rt::AsyncRuntime>::Instant;
 
 /// The runtime's clock, from when the replica started.
 struct Ticks<C: Config>(RuntimeInstant<C>);
 
 impl<C: Config> Default for Ticks<C> {
     fn default() -> Self {
-        Self(<RuntimeInstant<C> as openraft::Instant>::now())
+        Self(<RuntimeInstant<C> as openraft_rt::Instant>::now())
     }
 }
 
 impl<C: Config> oleaph_cft::Clock for Ticks<C> {
     fn now(&self) -> Time {
-        let millis = self.0.elapsed().as_millis();
-        Time::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+        Time::from_millis(millis(self.0.elapsed()))
     }
 }
 
