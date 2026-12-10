@@ -1,7 +1,7 @@
 use futures_util::FutureExt as _;
 use oleaph_cft::{Mail, Message, Term, Verdict};
 
-use super::{Outbox, QUEUED};
+use super::{Outbox, Pile, QUEUED};
 
 fn mail(term: u64) -> Mail {
     Mail::Core(Message::Vote {
@@ -46,4 +46,10 @@ fn a_closed_outbox_ends_its_courier() {
         Some(None),
         "even with mail queued"
     );
+}
+
+#[test]
+fn a_pile_shows_how_much_it_holds() {
+    let pile = Pile::<u8>::default();
+    assert_eq!(format!("{pile:?}"), "Pile { items: 0, open: Open }");
 }
