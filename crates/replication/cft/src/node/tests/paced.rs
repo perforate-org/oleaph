@@ -544,3 +544,19 @@ fn a_leader_answers_a_write_on_the_fast_path_once_applied_while_its_members_chan
         "answered once applied"
     );
 }
+
+#[test]
+fn a_write_on_the_fast_path_checked_before_the_leaders_term_began_waits_until_it_applies() {
+    let mut paced = Paced::new(3);
+    let _applied = led(&mut paced);
+    let first = paced.handle(1).status().unwrap().led_from().unwrap();
+    let before = Index::new(first.get() - 1);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast, before);
+    take(&paced);
+    assert!(accepted.try_take().is_none(), "not answered as appended");
+    assert!(
+        matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
+    );
+}
