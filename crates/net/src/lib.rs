@@ -6,9 +6,9 @@
 //! - **Persistent connections, binary RPC.** A replica keeps one QUIC
 //!   connection per peer and sends each request on a stream of its own,
 //!   in the binary encoding of [`oleaph_raft::Message`], which names the
-//!   shard it is for. Entries travel in
-//!   the batches `OpenRaft` forms; a snapshot travels whole on its own
-//!   stream, beside the heartbeats.
+//!   shard it is for. A node's mail for
+//!   one peer and shard travels in batches, as it piles up while the
+//!   previous batch is on its way.
 //! - **Meta calls on the same transport.** The first byte of a stream
 //!   names its channel: Raft messages, or calls on the meta shard
 //!   ([`oleaph_meta::Call`]), which a node answers from its own meta
@@ -40,17 +40,16 @@
 //! [`oleaph_raft::Transport`] boundary as the deterministic simulator.
 //!
 //! ```no_run
-//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! # fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! use std::collections::BTreeMap;
-//! use std::sync::Arc;
 //! use oleaph_net::{Endpoint, Store};
 //! use oleaph_crypto::NodeSecret;
-//! use oleaph_raft::{Member, NodeId};
+//! use oleaph_raft::{Member, NodeId, Settings};
 //!
 //! let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
 //! let endpoint = Endpoint::bind("127.0.0.1:7001".parse()?, member.secret(), BTreeMap::new())?;
-//! let config = Arc::new(oleaph_raft::settings().validate()?);
-//! let store = Store::open(member, "n1".as_ref(), config, endpoint.transport()).await?;
+//! let located = member.at(endpoint.local_addr()?);
+//! let store = Store::open(located, "n1".as_ref(), Settings::default(), endpoint.transport())?;
 //! let _server = endpoint.serve(store.inbox())?;
 //! # Ok(())
 //! # }
@@ -72,7 +71,7 @@ pub use wall::Wall;
 
 oleaph_raft::declare_config!(
     /// Replicas on Tokio, as the QUIC transport runs them.
-    pub Tokio, openraft_rt_tokio::TokioRuntime
+    pub Tokio, openraft_rt_tokio::TokioRuntime, threads
 );
 
 /// A replica on Tokio.

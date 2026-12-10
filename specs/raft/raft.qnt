@@ -1,6 +1,6 @@
 // -*- mode: Bluespec; -*-
 
-/// The CFT consensus that replaces openraft in `oleaph-raft`: Raft, with a
+/// The CFT consensus `oleaph-raft` runs shards on: Raft, with a
 /// leader that sends entries to its followers before its own disk holds
 /// them, and a leader and followers that sync their logs on a thread of
 /// their own and count only what their disks hold.

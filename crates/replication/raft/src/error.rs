@@ -128,7 +128,7 @@ pub enum SnapshotDamage {
 }
 
 impl Error {
-    /// The error as the storage layer of `OpenRaft` reports it.
+    /// The error as an I/O error, for what reports only those.
     pub(crate) fn into_io(self) -> io::Error {
         if let Self::Io(error) = self {
             error

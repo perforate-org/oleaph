@@ -1,24 +1,15 @@
-//! The `OpenRaft` type configuration a replica runs with, bound to an
-//! async runtime by [`declare_config!`](crate::declare_config).
+//! How a replica runs: its timing, and the async runtime and wall clock
+//! [`declare_config!`](crate::declare_config) binds it to.
 
-use std::time::SystemTime;
+use std::fmt::Debug;
+use std::ops::Range;
+use std::time::{Duration, SystemTime};
 
-use openraft::RaftTypeConfig;
-use openraft::impls::ChangeMembers;
-
-use oleaph_shard::Applied;
+use oleaph_cft::Compaction;
+use oleaph_shard::Ceiling;
 use oleaph_storage::Deadline;
+use openraft_rt::AsyncRuntime;
 
-use crate::proposal::Proposal;
-use crate::types::{LeaderId, Membership, NodeId, Peer, Vote};
-
-/// How a membership change is described.
-pub type MembershipEdit = ChangeMembers<NodeId, Peer>;
-
-/// What an entry carries.
-pub type Payload = openraft::EntryPayload<Proposal, Membership>;
-/// A Raft log entry.
-pub type Entry = openraft::Entry<LeaderId, Payload>;
 /// The wall clock a leader stamps its proposals with: the moment the
 /// deadlines of values are judged by as the proposal applies.
 pub trait Clock {
@@ -33,66 +24,120 @@ pub fn wall() -> Deadline {
     Deadline::of(SystemTime::now())
 }
 
-/// The `OpenRaft` settings a replica runs with: the library's defaults,
-/// and reads that a leader's lease covers checked without a turn of the
-/// Raft core's queue.
-///
-/// A replica reads by lease whatever the settings: this only saves the
-/// queue's turn while the lease holds.
-#[must_use]
-pub fn settings() -> openraft::Config {
-    openraft::Config {
-        enable_local_lease_read: Some(true),
-        ..openraft::Config::default()
-    }
-}
-
-/// The `OpenRaft` type configurations a replica works with: every type is
-/// fixed except the async runtime and the wall clock.
+/// What a replica runs on: an async runtime, and a wall clock.
 ///
 /// So the same replica runs on Tokio and the machine's clock in
 /// production, and on a deterministic simulator and its clock in tests.
 ///
 /// Declare one with [`declare_config!`](crate::declare_config).
-pub trait Config:
-    Clock
-    + RaftTypeConfig<
-        D = Proposal,
-        R = Applied,
-        NodeId = NodeId,
-        Node = Peer,
-        Term = u64,
-        LeaderId = LeaderId,
-        Vote = Vote,
-        Membership = Membership,
-        MembershipEdit = MembershipEdit,
-        Payload = Payload,
-        Entry = Entry,
-    >
-{
+pub trait Config: Clock + Debug + Send + Sync + 'static {
+    /// The runtime its tasks and timers run on.
+    type Runtime: AsyncRuntime;
+
+    /// What drives each replica's core: threads of its own, or the
+    /// runtime's tasks.
+    const DRIVE: Drive;
 }
 
-impl<C> Config for C where
-    C: Clock
-        + RaftTypeConfig<
-            D = Proposal,
-            R = Applied,
-            NodeId = NodeId,
-            Node = Peer,
-            Term = u64,
-            LeaderId = LeaderId,
-            Vote = Vote,
-            Membership = Membership,
-            MembershipEdit = MembershipEdit,
-            Payload = Payload,
-            Entry = Entry,
-        >
-{
+/// What drives a replica's core: tells it the time and syncs its journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Drive {
+    /// Threads of its own on the machine's clock: one ticks, one syncs
+    /// the journal outside the core's lock, batching what queued
+    /// meanwhile. For production.
+    Threads,
+    /// A task on the runtime, on the runtime's clock, and whoever hands
+    /// it work: it syncs before it returns, under the core's lock. For a
+    /// deterministic simulation, whose runtime owns the time.
+    Runtime,
 }
+
+/// How a replica times itself: how often a leader sends heartbeats, how
+/// long a follower waits for one before it stands for election, and how
+/// often a replica compacts its log into a snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    heartbeat: Duration,
+    election: (Duration, Duration),
+    compaction: Compaction,
+}
+
+/// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
+/// a snapshot once 5000 entries are applied past the last one and their
+/// commands take as many bytes as its image, or as a memory shard's
+/// largest state ([`Ceiling::DEFAULT`]).
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            heartbeat: Duration::from_millis(50),
+            election: (Duration::from_millis(150), Duration::from_millis(300)),
+            compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get()),
+        }
+    }
+}
+
+impl Settings {
+    /// Heartbeats every `heartbeat`, and an election after a wait drawn
+    /// from `election` without one.
+    ///
+    /// # Errors
+    ///
+    /// [`BadSettings`] unless the heartbeat is shorter than the shortest
+    /// wait, and the shortest wait shorter than the longest: a follower
+    /// would stand while its leader is alive, or every follower at once.
+    pub fn timed(heartbeat: Duration, election: Range<Duration>) -> Result<Self, BadSettings> {
+        if heartbeat.is_zero() || heartbeat >= election.start || election.start >= election.end {
+            return Err(BadSettings);
+        }
+        Ok(Self {
+            heartbeat,
+            election: (election.start, election.end),
+            ..Self::default()
+        })
+    }
+
+    /// The same, compacting the log as `compaction` says.
+    #[must_use]
+    pub const fn compacting(mut self, compaction: Compaction) -> Self {
+        self.compaction = compaction;
+        self
+    }
+
+    /// How often a leader sends heartbeats.
+    #[must_use]
+    pub const fn heartbeat(&self) -> Duration {
+        self.heartbeat
+    }
+
+    /// How long a follower waits for its leader, at least and at most.
+    #[must_use]
+    pub const fn election(&self) -> Range<Duration> {
+        self.election.0..self.election.1
+    }
+
+    /// How often a replica compacts its log.
+    #[must_use]
+    pub const fn compaction(&self) -> Compaction {
+        self.compaction
+    }
+}
+
+/// Settings whose heartbeat is not shorter than the shortest wait for an
+/// election, or whose waits are no range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "a heartbeat must be shorter than the shortest wait for an election, and that than the longest"
+)]
+pub struct BadSettings;
 
 /// Declares a [`Config`] that runs on `$runtime`, and stamps proposals
 /// with the moment `$clock` gives, or the machine's wall clock
 /// ([`wall`](crate::wall)) when none is named.
+///
+/// Its replicas are driven by the runtime ([`Drive::Runtime`]), or, given `threads` in place of a
+/// clock, by threads of their own on the wall clock ([`Drive::Threads`]).
 ///
 /// ```
 /// oleaph_raft::declare_config!(
@@ -107,24 +152,22 @@ macro_rules! declare_config {
     ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty) => {
         $crate::declare_config!($(#[$meta])* $vis $name, $runtime, $crate::wall);
     };
+    ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, threads) => {
+        $crate::declare_config!(@ $(#[$meta])* $vis $name, $runtime, $crate::wall, Threads);
+    };
     ($(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, $clock:path) => {
-        $crate::openraft::declare_raft_types!(
-            $(#[$meta])*
-            #[non_exhaustive]
-            $vis $name:
-                D = $crate::Proposal,
-                R = $crate::Applied,
-                NodeId = $crate::NodeId,
-                Node = $crate::Peer,
-                Term = u64,
-                LeaderId = $crate::LeaderId,
-                Vote = $crate::Vote,
-                Membership = $crate::Membership,
-                MembershipEdit = $crate::MembershipEdit,
-                Payload = $crate::Payload,
-                Entry = $crate::Entry,
-                AsyncRuntime = $runtime,
-        );
+        $crate::declare_config!(@ $(#[$meta])* $vis $name, $runtime, $clock, Runtime);
+    };
+    (@ $(#[$meta:meta])* $vis:vis $name:ident, $runtime:ty, $clock:path, $drive:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+        #[non_exhaustive]
+        $vis struct $name;
+
+        impl $crate::Config for $name {
+            type Runtime = $runtime;
+            const DRIVE: $crate::Drive = $crate::Drive::$drive;
+        }
 
         impl $crate::Clock for $name {
             fn now() -> $crate::Deadline {
@@ -136,12 +179,37 @@ macro_rules! declare_config {
 
 #[cfg(test)]
 mod tests {
-    use super::settings;
+    use std::time::Duration;
+
+    use oleaph_cft::Compaction;
+
+    use super::{BadSettings, Settings};
 
     #[test]
-    fn replicas_check_leases_outside_the_core() {
-        let settings = settings();
-        assert_eq!(settings.enable_local_lease_read, Some(true), "lease reads");
-        assert!(settings.validate().is_ok(), "valid");
+    fn settings_time_heartbeats_below_elections() {
+        let ms = Duration::from_millis;
+        let settings = Settings::timed(ms(20), ms(100)..ms(200)).unwrap();
+        assert_eq!(settings.heartbeat(), ms(20));
+        assert_eq!(settings.election(), ms(100)..ms(200));
+        assert_eq!(settings.compaction(), Settings::default().compaction());
+        for (heartbeat, election) in [
+            (ms(0), ms(100)..ms(200)),
+            (ms(100), ms(100)..ms(200)),
+            (ms(20), ms(200)..ms(200)),
+            (ms(20), ms(200)..ms(100)),
+        ] {
+            assert_eq!(
+                Settings::timed(heartbeat, election.clone()),
+                Err(BadSettings),
+                "{heartbeat:?} {election:?}"
+            );
+        }
+        let never = settings.compacting(Compaction::never());
+        assert_eq!(never.compaction(), Compaction::never());
+        let default = Settings::default();
+        assert!(
+            default.heartbeat() < default.election().start,
+            "{default:?}"
+        );
     }
 }

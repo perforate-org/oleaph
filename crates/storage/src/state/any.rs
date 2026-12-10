@@ -47,6 +47,17 @@ impl From<Paged> for AnyMedium {
 }
 
 impl AnyMedium {
+    /// A copy that shares its keys, for what keeps them in memory alone:
+    /// it costs a reference count, and each copies only what the other
+    /// changes after. `None` for keys in pages.
+    #[must_use]
+    pub fn share(&self) -> Option<Self> {
+        match self {
+            Self::Memory(memory) => Some(Self::Memory(memory.clone())),
+            Self::Strata(_) => None,
+        }
+    }
+
     /// Moves every key at or after `at` from this medium into `into`, one
     /// key at a time: for media of two kinds.
     fn move_off(&mut self, at: &[u8], mut into: Self, newest: Version) -> Result<Self, PagedError> {

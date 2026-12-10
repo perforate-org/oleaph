@@ -13,12 +13,12 @@ use oleaph_raft::{Message, NodeId, Peer, Refusal, Response};
 use oleaph_shard::ShardId;
 use quinn::crypto::rustls::QuicServerConfig;
 
+use crate::Inbox;
 #[cfg(feature = "bft")]
 use crate::bft::Replicas;
 use crate::connection::{Channel, MAX_MESSAGE, Quic};
 use crate::roster::{Caller, Members, Roster};
 use crate::tls::{Identity, presented_key};
-use crate::{Inbox, Tokio};
 
 /// Why an endpoint could not start.
 #[derive(Debug, thiserror::Error)]
@@ -273,7 +273,7 @@ async fn stream(
     };
     let answer = match (Channel::split(&bytes), caller) {
         (Some((Channel::Raft, message)), Caller::Node(sender)) => {
-            raft(sender, message, &serving.inbox).await
+            raft(sender, message, &serving.inbox)
         }
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
@@ -286,10 +286,8 @@ async fn stream(
         #[cfg(not(feature = "bft"))]
         (Some((Channel::Bft, _)), Caller::Node(_) | Caller::Member(_)) => Vec::new(),
         (Some((Channel::Raft | Channel::Meta, _)), Caller::Client | Caller::Member(_))
-        | (Some((Channel::Bft, _)), Caller::Client) => {
-            Response::<Tokio>::Refused(Refusal::Forged).encode()
-        }
-        (None, _) => Response::<Tokio>::Refused(Refusal::Malformed).encode(),
+        | (Some((Channel::Bft, _)), Caller::Client) => Response::Refused(Refusal::Forged).encode(),
+        (None, _) => Response::Refused(Refusal::Malformed).encode(),
     };
     if send.write_all(&answer).await.is_ok() {
         drop(send.finish());
@@ -298,9 +296,9 @@ async fn stream(
 
 /// Delivers the Raft message `bytes` from `sender` to its replica, and
 /// encodes the response.
-async fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
+fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     let response = match Message::decode(bytes) {
-        Ok(message) if message.sender() == sender => inbox.handle(message).await,
+        Ok(message) if message.sender() == sender => inbox.handle(message),
         Ok(_) => Response::Refused(Refusal::Forged),
         Err(_) => Response::Refused(Refusal::Malformed),
     };

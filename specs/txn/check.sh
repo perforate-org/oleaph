@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=txn.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -63,7 +63,9 @@ if runs run; then
     "the leader reaps before the deadline|s/      w\.until <= held\.moment,/      true,/"
   )
   check_mutants "$spec" two byzantine mixed one expiry
+fi
 
+if runs simulate; then
   simulate "$spec" two byzantine one expiry
 fi
 

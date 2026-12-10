@@ -2,12 +2,12 @@
 //! each other mail through an in-process transport that encodes it as the
 //! network would.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use std::borrow::Cow;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
@@ -17,19 +17,20 @@ use oleaph_crypto::NodeSecret;
 use oleaph_shard::NamespaceId;
 use oleaph_shard::{Applied, ShardId};
 use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
-use openraft::AsyncRuntime as _;
+use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::machine::Held;
 use super::{Directory, Reach, Replica};
+use crate::config::Settings;
 use crate::error::Error;
+use crate::keys::empty;
 use crate::layout::Layout;
-use crate::network::rpc::{Message, Refusal, Request, Response};
+use crate::network::rpc::{Message, Request, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::{Member, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
-use crate::state_machine::empty;
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Progress};
 
@@ -43,7 +44,7 @@ type Reached = BTreeMap<(NodeId, ShardId), Arc<Replica<Test>>>;
 #[derive(Debug, Clone, Default)]
 struct Wires(Arc<Mutex<Reached>>);
 
-impl Transport<Test> for Wires {
+impl Transport for Wires {
     type Connection = Wire;
 
     fn connect(&self, target: NodeId, _peer: &Peer) -> Wire {
@@ -60,14 +61,10 @@ struct Wire {
     wires: Wires,
 }
 
-impl Connection<Test> for Wire {
-    async fn call(
-        &mut self,
-        message: Message<Test>,
-        _deadline: Duration,
-    ) -> Result<Response<Test>, Failure> {
+impl Connection for Wire {
+    async fn call(&mut self, message: Message, _deadline: Duration) -> Result<Response, Failure> {
         // As the network carries it.
-        let message = Message::<Test>::decode(&message.encode().unwrap()).unwrap();
+        let message = Message::decode(&message.encode().unwrap()).unwrap();
         let replica = self
             .wires
             .0
@@ -82,11 +79,6 @@ impl Connection<Test> for Wire {
                 replica.deliver(from, &peer, mails);
                 Response::Received
             }
-            Request::AppendEntries(_)
-            | Request::Vote(_)
-            | Request::PreVote(_)
-            | Request::Manifest { .. }
-            | Request::InstallSnapshot { .. } => Response::Refused(Refusal::Malformed),
         })
     }
 }
@@ -106,7 +98,7 @@ fn member(id: u64) -> Member {
 struct Cluster {
     root: tempfile::TempDir,
     wires: Wires,
-    settings: openraft::Config,
+    settings: Settings,
 }
 
 impl Cluster {
@@ -115,12 +107,11 @@ impl Cluster {
         let cluster = Self {
             root: tempfile::tempdir().unwrap(),
             wires: Wires::default(),
-            settings: openraft::Config {
-                heartbeat_interval: 20,
-                election_timeout_min: 100,
-                election_timeout_max: 200,
-                ..openraft::Config::default()
-            },
+            settings: Settings::timed(
+                Duration::from_millis(20),
+                Duration::from_millis(100)..Duration::from_millis(200),
+            )
+            .unwrap(),
         };
         let members = Members::new(voters.iter().copied().map(id).collect(), BTreeSet::new());
         let peers = voters
@@ -548,5 +539,21 @@ fn a_leader_kept_so_aborts_a_write_its_state_tells_runs_into_a_lock() {
         );
         let written = leader.write(WriteBatch::new().put("b", "1")).await;
         assert!(written.is_ok(), "a key it does not lock: {written:?}");
+    });
+}
+
+#[test]
+fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
+    SimRuntime::with_seed(21).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        // Its journal is synced as the write is handed over, not at the
+        // next pulse.
+        let mut write = pin!(leader.replicate(put("a")));
+        assert!(
+            matches!(once(write.as_mut()).await, Some(Ok(_))),
+            "answered at once"
+        );
     });
 }

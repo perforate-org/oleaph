@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=bft.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -45,7 +45,9 @@ if runs run; then
     "justified without the timeout certificate|s/      \| NoTC => false/      | NoTC => true/"
   )
   check_mutants "$spec" n4f0 n4f1 n4f2 n4f1lag n4f1first
+fi
 
+if runs simulate; then
   simulate "$spec" n4f0 n4f1 n4f1lag n4f1first
 fi
 

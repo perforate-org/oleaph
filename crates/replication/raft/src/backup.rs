@@ -34,17 +34,21 @@ use std::fs;
 use std::io::{self, Write as _};
 use std::path::Path;
 
+use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
 use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{Command, Decide, Decided, Decision, TxnId, Version};
 use oleaph_wal::sync_dir;
 
 use crate::codec::{put_state, state};
+use crate::config::Config;
 use crate::error::{Error, Result, SnapshotDamage};
 use crate::layout::Layout;
+use crate::network::Transport;
+use crate::replica::cft::machine::Held as Seed;
+use crate::replica::cft::store::Store;
 use crate::snapshot::SnapshotBytes;
-use crate::state_machine::SEED_LEADER;
-use crate::types::{LogId, Membership, NodeId, Peer, SnapshotMeta, StoredMembership};
+use crate::types::{NodeId, Peer};
 
 const FORMAT: Format = Format::new(*b"OLBK", 1);
 const TEMP_PREFIX: &str = ".backup-";
@@ -75,6 +79,27 @@ impl Backup {
                 .map(|(state, applied)| (state.shard().id(), Held { state, applied }))
                 .collect(),
         }
+    }
+
+    /// A backup of every shard `store` holds a state of, each as its
+    /// replica last applied it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Medium`] when a replica's state cannot be read.
+    pub fn of<C: Config, T: Transport>(store: &Store<C, T>) -> Result<Self> {
+        let shards = store
+            .replicas()
+            .into_iter()
+            .filter(|replica| replica.is_initialized())
+            .map(|replica| {
+                let state = replica.copied()?;
+                // Applied after the state was read, so at least as far.
+                let applied = replica.status().applied().unwrap_or_default();
+                Ok((state, applied))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::new(shards))
     }
 
     /// Every shard's state, by id.
@@ -169,18 +194,13 @@ impl Backup {
             return Err(Error::Initialized);
         }
         self.settle();
-        let voters = BTreeSet::from([node]);
-        let membership = Membership::new(vec![voters], BTreeMap::from([(node, peer)]))
-            .map_err(|error| Error::Raft(Box::new(error)))?;
+        let members = Members::new(BTreeSet::from([node]), BTreeSet::new());
+        let peers = BTreeMap::from([(node, peer)]);
         for (id, held) in &self.shards {
             // After every entry of the old log, and after every version.
             let last = held.applied.max(held.state.kv().version().get());
-            let seeded = LogId::new(SEED_LEADER, last.saturating_add(1));
-            let meta = SnapshotMeta {
-                last_log_id: Some(seeded),
-                last_membership: StoredMembership::new(Some(seeded), membership.clone()),
-            };
-            layout.sow(*id, &SnapshotBytes::encode(&meta, &held.state)?)?;
+            let seed = Seed::founding(Index::new(last), members.clone(), peers.clone());
+            layout.sow(*id, &SnapshotBytes::encode(&seed, &held.state)?)?;
         }
         Ok(())
     }
@@ -237,24 +257,29 @@ fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::Sure as _;
+    use std::collections::BTreeSet;
     use std::fs;
 
+    use oleaph_cft::{Index, Members};
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
+    use oleaph_storage::Sure as _;
     use oleaph_storage::{
         Command, Deadline, Decide, Decided, Decision, Draft, NamespaceId, Prepare, Primary, TxnId,
         Version, WriteBatch,
     };
 
+    use super::Backup;
+    use crate::error::{Error, SnapshotDamage};
+    use crate::layout::{Layout, Seed};
+    use crate::replica::cft::machine::Held as Founding;
+    use crate::snapshot::SnapshotBytes;
+    use crate::types::NodeId;
+    use crate::types::testing::peer;
+
     /// `a` of the default namespace, as a primary.
     fn primary() -> Primary {
         Primary::new(NamespaceId::DEFAULT, "a")
     }
-
-    use super::Backup;
-    use crate::error::{Error, SnapshotDamage};
-    use crate::layout::Seed;
-    use crate::snapshot::SnapshotBytes;
 
     /// The snapshot a backup sows: a backup never forks pages.
     fn encoded(seed: &Seed) -> &SnapshotBytes {
@@ -263,9 +288,6 @@ mod tests {
             Seed::Paged => panic!("a backup sows snapshots"),
         }
     }
-    use crate::layout::Layout;
-    use crate::types::NodeId;
-    use crate::types::testing::peer;
 
     /// The first shard split at `m`: `a` on the left, `z` on the right.
     fn halves() -> (ShardState, ShardState) {
@@ -402,25 +424,18 @@ mod tests {
         let layout = Layout::open(root.path()).unwrap();
         let seeds = layout.seeds().unwrap();
         assert_eq!(seeds.len(), 2, "a seed a shard");
-        let (meta, state) = encoded(&seeds[1].1)
-            .decode::<crate::SnapshotMeta>()
-            .unwrap();
+        let only = |last| {
+            Founding::founding(
+                Index::new(last),
+                Members::new([NodeId::new(5)].into(), BTreeSet::new()),
+                [(NodeId::new(5), peer(5))].into(),
+            )
+        };
+        let (meta, state) = encoded(&seeds[1].1).decode::<Founding>().unwrap();
         assert_eq!(state.shard(), &shard, "the shard");
-        assert_eq!(
-            meta.last_log_id.map(|id| id.index),
-            Some(5),
-            "after the old log"
-        );
-        let (first, _) = encoded(&seeds[0].1)
-            .decode::<crate::SnapshotMeta>()
-            .unwrap();
-        assert_eq!(
-            first.last_log_id.map(|id| id.index),
-            Some(2),
-            "after the version"
-        );
-        let voters: Vec<NodeId> = meta.last_membership.membership().voter_ids().collect();
-        assert_eq!(voters, [NodeId::new(5)], "the only voter");
+        assert_eq!(meta, only(4), "after the old log, with the node alone");
+        let (first, _) = encoded(&seeds[0].1).decode::<Founding>().unwrap();
+        assert_eq!(first, only(1), "after the version");
         assert!(
             matches!(
                 backup.plant(root.path(), NodeId::new(5), peer(5)),

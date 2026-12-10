@@ -11,11 +11,13 @@ use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::WriteBatch;
-use openraft::AsyncRuntime as _;
+use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::{Inbox, Replica, Store};
+use crate::backup::Backup;
+use crate::config::Settings;
 use crate::error::Error;
 use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
@@ -42,7 +44,7 @@ impl Posts {
     }
 }
 
-impl Transport<Test> for Posts {
+impl Transport for Posts {
     type Connection = Post;
 
     fn connect(&self, target: NodeId, peer: &Peer) -> Post {
@@ -60,18 +62,14 @@ struct Post {
     posts: Posts,
 }
 
-impl Connection<Test> for Post {
-    async fn call(
-        &mut self,
-        message: Message<Test>,
-        _deadline: Duration,
-    ) -> Result<Response<Test>, Failure> {
-        let message = Message::<Test>::decode(&message.encode().unwrap()).unwrap();
+impl Connection for Post {
+    async fn call(&mut self, message: Message, _deadline: Duration) -> Result<Response, Failure> {
+        let message = Message::decode(&message.encode().unwrap()).unwrap();
         let inbox = self.posts.0.lock().inboxes.get(&self.to).cloned();
         let Some(inbox) = inbox else {
             return Err(Failure::Unreachable(io::Error::other("down")));
         };
-        Ok(inbox.handle(message).await)
+        Ok(inbox.handle(message))
     }
 }
 
@@ -93,31 +91,28 @@ fn member_at(node: u64, port: u16) -> Member {
     .at(addr)
 }
 
-fn settings() -> Arc<openraft::Config> {
-    Arc::new(openraft::Config {
-        heartbeat_interval: 20,
-        election_timeout_min: 100,
-        election_timeout_max: 200,
-        ..openraft::Config::default()
-    })
+fn settings() -> Settings {
+    Settings::timed(
+        Duration::from_millis(20),
+        Duration::from_millis(100)..Duration::from_millis(200),
+    )
+    .unwrap()
 }
 
 /// Stores of `nodes`, each in a directory of its own under `root`.
-async fn open(root: &tempfile::TempDir, posts: &Posts, nodes: &[u64]) -> Vec<Store<Test, Posts>> {
+fn open(root: &tempfile::TempDir, posts: &Posts, nodes: &[u64]) -> Vec<Store<Test, Posts>> {
     let mut stores = Vec::new();
     for &node in nodes {
-        stores.push(open_as(root, posts, member(node)).await);
+        stores.push(open_as(root, posts, member(node)));
     }
     stores
 }
 
 /// The store of `member`, under `root`.
-async fn open_as(root: &tempfile::TempDir, posts: &Posts, member: Member) -> Store<Test, Posts> {
+fn open_as(root: &tempfile::TempDir, posts: &Posts, member: Member) -> Store<Test, Posts> {
     let dir = root.path().join(member.id().get().to_string());
     let node = member.id();
-    let store = Store::open(member, &dir, settings(), posts.clone())
-        .await
-        .unwrap();
+    let store = Store::open(member, &dir, settings(), posts.clone()).unwrap();
     let _former = posts.0.lock().inboxes.insert(node, store.inbox());
     store
 }
@@ -161,30 +156,30 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
     SimRuntime::with_seed(3).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
-        let stores = open(&root, &posts, &[1, 2, 3]).await;
+        let stores = open(&root, &posts, &[1, 2, 3]);
         let [one, two, three] = stores.as_slice() else {
             panic!("three stores");
         };
         one.keep_in_pages(ShardId::FIRST).unwrap();
         assert!(
-            one.replica(ShardId::FIRST).await.unwrap().is_none(),
+            one.replica(ShardId::FIRST).unwrap().is_none(),
             "nothing before the founding"
         );
         let voters = || (1..=3).map(|node| (id(node), peer(node)));
         assert!(matches!(
-            one.found(std::iter::empty()).await,
+            one.found(std::iter::empty()),
             Err(Error::NoVoters)
         ));
-        one.found(voters()).await.unwrap();
-        assert!(matches!(one.found(voters()).await, Err(Error::Initialized)));
-        let first = one.replica(ShardId::FIRST).await.unwrap().unwrap();
+        one.found(voters()).unwrap();
+        assert!(matches!(one.found(voters()), Err(Error::Initialized)));
+        let first = one.replica(ShardId::FIRST).unwrap().unwrap();
         assert!(first.is_initialized(), "its seed holds the shard");
         assert_eq!(
             first.status().snapshot(),
             Some(1),
             "the seed is its snapshot"
         );
-        assert!(one.replica(ShardId::META).await.unwrap().is_some());
+        assert!(one.replica(ShardId::META).unwrap().is_some());
         assert_eq!(one.replicas().len(), 2);
         for store in [two, three] {
             holds(store, ShardId::FIRST).await;
@@ -220,7 +215,7 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
             gauge(&follows.metrics(), "oleaph_shard_leader", ShardId::FIRST),
             Some(0)
         );
-        let backup = leading.back_up().unwrap();
+        let backup = Backup::of(leading).unwrap();
         assert_eq!(backup.shards().count(), 2, "both shards");
         let kept = backup
             .shards()
@@ -243,7 +238,7 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
         // A courier connects once to each peer it sends a shard's mail to.
         assert!(posts.connections().len() <= 12, "{:?}", posts.connections());
         for store in stores {
-            store.shutdown().await.unwrap();
+            store.shutdown().unwrap();
         }
         assert_eq!(first.status().role(), Role::Stopped, "its replicas stop");
         drop(first);
@@ -259,9 +254,9 @@ fn a_store_splits_a_shard_it_leads_and_opens_the_new_one() {
     SimRuntime::with_seed(4).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
-        let stores = open(&root, &posts, &[1, 2, 3]).await;
+        let stores = open(&root, &posts, &[1, 2, 3]);
         let voters = (1..=3).map(|node| (id(node), peer(node)));
-        stores[0].found(voters).await.unwrap();
+        stores[0].found(voters).unwrap();
         let first_leader = leader(&stores, ShardId::FIRST).await;
         let _written = first_leader
             .write(WriteBatch::new().put("a", "1").put("z", "2"))
@@ -276,7 +271,6 @@ fn a_store_splits_a_shard_it_leads_and_opens_the_new_one() {
         assert_eq!(halves.right().id(), right);
         let new = store
             .replica(right)
-            .await
             .unwrap()
             .expect("the new shard's replica");
         assert!(new.is_initialized(), "its seed holds the right half");
@@ -286,7 +280,7 @@ fn a_store_splits_a_shard_it_leads_and_opens_the_new_one() {
         );
         let _leads = leader(&stores, right).await;
         for each in stores {
-            each.shutdown().await.unwrap();
+            each.shutdown().unwrap();
         }
     });
 }
@@ -296,14 +290,14 @@ fn a_node_that_moves_is_reached_where_it_moved() {
     SimRuntime::with_seed(5).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
-        let mut stores = open(&root, &posts, &[1, 2, 3]).await;
+        let mut stores = open(&root, &posts, &[1, 2, 3]);
         let voters = (1..=3).map(|node| (id(node), peer(node)));
-        stores[0].found(voters).await.unwrap();
+        stores[0].found(voters).unwrap();
         for store in &stores {
             holds(store, ShardId::FIRST).await;
         }
-        stores.remove(2).shutdown().await.unwrap();
-        let moved = open_as(&root, &posts, member_at(3, 300)).await;
+        stores.remove(2).shutdown().unwrap();
+        let moved = open_as(&root, &posts, member_at(3, 300));
         let there = moved.inbox();
         let at = member_at(3, 300).reached().unwrap();
         for _ in 0..500 {
@@ -326,7 +320,7 @@ fn a_node_that_moves_is_reached_where_it_moved() {
         drop(there);
         stores.push(moved);
         for store in stores {
-            store.shutdown().await.unwrap();
+            store.shutdown().unwrap();
         }
     });
 }
@@ -336,26 +330,21 @@ fn a_store_founds_a_shard_once() {
     SimRuntime::with_seed(6).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
-        let stores = open(&root, &posts, &[1]).await;
+        let stores = open(&root, &posts, &[1]);
         let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
         let store = stores.first().unwrap();
         store
             .found_shard(shard.clone(), [(id(1), peer(1))])
-            .await
             .unwrap();
-        let replica = store
-            .replica(shard.id())
-            .await
-            .unwrap()
-            .expect("its replica");
+        let replica = store.replica(shard.id()).unwrap().expect("its replica");
         assert!(replica.is_initialized());
         assert!(matches!(
-            store.found_shard(shard, [(id(1), peer(1))]).await,
+            store.found_shard(shard, [(id(1), peer(1))]),
             Err(Error::Initialized)
         ));
         drop(replica);
         for each in stores {
-            each.shutdown().await.unwrap();
+            each.shutdown().unwrap();
         }
     });
 }
@@ -365,28 +354,27 @@ fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
     SimRuntime::with_seed(7).block_on(async {
         let root = tempfile::tempdir().unwrap();
         let posts = Posts::default();
-        let mut stores = open(&root, &posts, &[1]).await;
+        let mut stores = open(&root, &posts, &[1]);
         let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
         let store = stores.remove(0);
         store
             .found_shard(shard.clone(), [(id(1), peer(1))])
-            .await
             .unwrap();
-        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        let replica = store.replica(shard.id()).unwrap().unwrap();
         replica.set_flush(Flush::Every(Duration::from_secs(3600)));
         SimRuntime::sleep(Duration::from_millis(100)).await;
         assert_eq!(replica.recall(), Recall::Whole, "it forgot nothing yet");
         drop(replica);
-        store.crash().await.unwrap();
-        let again = open_as(&root, &posts, member(1)).await;
+        store.crash().unwrap();
+        let again = open_as(&root, &posts, member(1));
         holds(&again, shard.id()).await;
-        let back = again.replica(shard.id()).await.unwrap().unwrap();
+        let back = again.replica(shard.id()).unwrap().unwrap();
         assert_eq!(
             back.recall(),
             Recall::Forgetful,
             "it may have lost what it acknowledged"
         );
         drop(back);
-        again.shutdown().await.unwrap();
+        again.shutdown().unwrap();
     });
 }

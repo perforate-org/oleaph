@@ -27,7 +27,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome, Patience, Start,
+    Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome, Patience, Ready,
+    Start,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -137,6 +138,7 @@ impl Machine for Kv {
     type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
+    type Imaging = Ready<Vec<Vec<u8>>>;
 
     fn apply(&mut self, index: Index, command: &[u8]) {
         let (key, value) = command.split_at(16);
@@ -149,6 +151,10 @@ impl Machine for Kv {
     }
 
     fn image(&mut self, _at: Index) -> std::io::Result<Vec<Vec<u8>>> {
+        Err(std::io::Error::other("the benchmark takes no snapshots"))
+    }
+
+    fn hold(&mut self, _at: Index) -> std::io::Result<Ready<Vec<Vec<u8>>>> {
         Err(std::io::Error::other("the benchmark takes no snapshots"))
     }
 

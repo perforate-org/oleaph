@@ -6,8 +6,8 @@ use std::ops::DerefMut;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory, Noted,
-    Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
+    AnyMedium, Command, Cut, Deadline, Freezing, Held, Keys, KvStateOn, Layering, Medium, Memory,
+    Noted, Outcome, PagedCheckpoint, PagesError, Restrata, Stratified, Sure as _, TreeError, Uncut,
     Version, WriteBatch,
 };
 
@@ -137,6 +137,15 @@ pub struct ShardStateOn<M> {
 /// One shard's state in memory.
 pub type ShardState = ShardStateOn<Memory>;
 
+impl ShardStateOn<AnyMedium> {
+    /// A copy as it is now, that shares its keys if they are in memory
+    /// alone: see [`KvStateOn::share`].
+    #[must_use]
+    pub fn share(&self) -> Option<Self> {
+        Some(Self::new(self.shard.clone(), self.kv.share()?))
+    }
+}
+
 impl<M: Medium + Default> Default for ShardStateOn<M> {
     fn default() -> Self {
         Self::new(Shard::first(), KvStateOn::default())
@@ -191,26 +200,8 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Applies `command` as [`ShardState::apply`] does, at `moment` on
-    /// the clock the shard's commands carry, as
-    /// [`oleaph_storage::KvState::apply_at`] does.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails, as [`KvStateOn::apply`] says.
-    pub fn apply_at(
-        &mut self,
-        version: Version,
-        moment: Deadline,
-        command: Command,
-    ) -> Result<Applied, M::Error>
-    where
-        M: Medium,
-    {
-        self.apply_noting(version, moment, command, |_| {})
-    }
-
-    /// Applies `command` as [`ShardState::apply_at`] does, telling `noted`
-    /// of every key whose versions it changes, as
+    /// the clock the shard's commands carry, telling `noted` of every key
+    /// whose versions it changes, as
     /// [`oleaph_storage::KvState::apply_noting`] does.
     ///
     /// # Errors
@@ -665,7 +656,7 @@ mod tests {
         Span, TxnId, Version, WriteBatch,
     };
 
-    use super::{Admission, Applied, Cursor, ShardState, Taken, Uncut, Unsplit};
+    use super::{Admission, Applied, Cursor, ShardState, ShardStateOn, Taken, Uncut, Unsplit};
     use crate::id::{Epoch, NamespaceId, ShardId};
     use crate::shard::{Shard, Split};
 
@@ -696,6 +687,19 @@ mod tests {
         fn as_mut(&mut self) -> &mut ShardState {
             &mut self.0
         }
+    }
+
+    #[test]
+    fn a_shared_state_holds_the_shard_and_its_keys() {
+        let mut state = ShardState::default();
+        let _applied = state.apply(Version::new(1), put("apple")).sure();
+        let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
+        let shared = any.share().unwrap();
+        assert_eq!(shared.shard(), state.shard());
+        assert_eq!(
+            shared.kv().get(b"apple").unwrap().as_deref(),
+            Some(&b"v"[..])
+        );
     }
 
     #[test]

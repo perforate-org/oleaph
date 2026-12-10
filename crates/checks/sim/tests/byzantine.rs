@@ -24,7 +24,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Client, Coordinator, Transacted};
 use oleaph_consensus::NodeId;
 use oleaph_history::{Checked, Element, Fate, History, Key, Txn, check};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::{Cluster, Committee, Faults, Lie, Rng, SimClock, each_seed};
 use openraft_rt_sim::SimRuntime;
 
@@ -168,7 +168,7 @@ async fn cut_off(committee: &Committee, member: Option<NodeId>) {
 fn run(seed: u64) -> (Checked, u64) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
-        let mut cluster = Cluster::start(seed, 4, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(seed, 4, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         // Each member lies in turn, every lie in turn: the first member,
         // whom clients ask first, in the first seeds.
@@ -184,7 +184,7 @@ fn run(seed: u64) -> (Checked, u64) {
             .unwrap();
         // The committee keeps what a client learns: the cluster's work is
         // done.
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
         let client = committee.client(seed);
         assert!(client.learn().await, "seed {seed}: the client learns");
         let mut planner = Planner { next: 0 };

@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、openraft を置き換える自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、1 台からのシャードの立ち上げ(`found`) |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
@@ -785,6 +785,9 @@ pre-vote と選挙の往復が要るので 2 倍の手数)・
 `changedVoters`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。`safety` のシミュレーションはインスタンスごとに
 コアの数に分け、目撃条件と並べて走らせる(`m4` 1 本だけで CI の 30 分制限に近づいたため)。
+目撃条件はまず `check.sh` に書いた種から 1 本だけ走らせる(届くと分かっている実行なので数秒)。
+ランダムに探すと `committedInALaterTerm` は 1 本見つけるのに手元でも 5 分半かかり、CI の 30 分を超えた。
+モデルを変えてその種で届かなくなったときだけランダムに探し、見つかった種を表示するので、それを `check.sh` に書く。
 
 `crates/replication/cft/src/core/trace.rs` がモデルの実行を 1 ステップずつ `Core` に渡す。再生器が
 ネットワークとディスクを演じ、`timeout` を時計の `Tick`(どの期限よりも後)、`sync` を書き込みの
@@ -865,16 +868,18 @@ npm install -g @informalsystems/quint@0.35.0   # Java 17 以上も(Apalache 用)
 specs/check.sh
 ```
 
-`specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外(CI の `quint` ジョブ)、
+`specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外で、次の 3 つを合わせたもの:
+`mutants` は型検査・シナリオ・感度分析、`simulate` はランダムシミュレーションと目撃条件、`replay` はトレースの再生
+(CI の `quint` ジョブは仕様ごと・この 3 つごとに別のジョブ)。
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる。bft の深さ 3 は約 30 分)、
-`replay` はトレースの再生だけ(`quint-verify.yml` が夜間に、`traces/` を持つ仕様を
+`replay` は夜間にも(`quint-verify.yml` が、`traces/` を持つ仕様を
 `QUINT_TRACES=1000 QUINT_TRACE_STEPS=80` で走らせ、失敗したら再生した実行を成果物に残す)、
 `inductive` は bft の帰納的不変条件の検査(2 つ目の引数で 1 つを選べる。`quint-verify.yml` が
 1 つずつ別のジョブで走らせる)、省略すると `inductive` 以外のすべて。仕様ごとのディレクトリの
 `check.sh`(`bft/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と
-インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様ごとに別のジョブで
+インスタンスごとのシミュレーションはコアの数だけ並べて走らせる。CI は仕様と部分ごとに別のジョブで
 並べて走らせ、仕様の一覧は `specs/list.sh` が `*/check.sh` から作る。新しい仕様はディレクトリと
 `check.sh` を足せば加わる。`bft` では型検査、シナリオ(`quint test`)、感度分析、ランダムシミュレーション
 (`quint run`)、トレースの再生(`bft`・`txn`・`registry`・`raft`。Rust のツールチェーンも要る)、Apalache による有界モデル検査

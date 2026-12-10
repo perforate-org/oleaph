@@ -4,6 +4,14 @@ exclude_re = [
     # that stops one waits forever on joining it: a timeout, not a failure.
     "replace <impl Inbox(<M::Output>)? for Shared<L, M>>::close with \\(\\)",
     "replace Disk::close( -> Result<\\(\\), Stopped>)? with (\\(\\)|Ok\\(\\(\\)\\))",
+    # The same for its imager's thread, which waits for images to take.
+    "replace Imager<T>::close with \\(\\)",
+    # A pile that hands out nothing at once never lets its taker wait: the
+    # courier, or the task that starts couriers, spins without yielding and
+    # starves its runtime, so every test on it runs out the clock. The
+    # outbox's own tests see the empty take at once, but not before the
+    # spinning ones time out.
+    "replace Pile<I>::take -> Option<Vec<I>> with Some\\(vec!\\[\\]\\)",
     # The simulation's seeds come from the environment of a CI job, which
     # no test sets; the choice they lead to is tested apart.
     "Chosen::from_env",
@@ -110,7 +118,7 @@ exclude_re = [
     # rest to the next round, a few seconds later: the console's spans hold
     # fewer keys than one step moves, so either round ends where it goes.
     "replace != with == in place",
-    # A replica on oleaph-cft syncs each operation before it answers, so a
+    # A replica that syncs each append before it answers, so a
     # crash loses nothing a clean stop keeps: no test can tell them apart.
     "replace == with != in Replica<C>::shutdown",
     # The election seed only spreads the replicas' timeouts; any seed
@@ -119,13 +127,10 @@ exclude_re = [
     # A change that waits while it leads until it settles and it no longer
     # leads never ends: a timeout, not a failure.
     "replace \\|\\| with && in Replica<C>::edit",
-    # A replica on oleaph-cft that a split sowed opens anyway when the
+    # A replica that a split sowed opens anyway when the
     # first mail for its shard comes; planting it sooner only spares that.
     "cft/store.rs:.*replace Store<C, T>::plant -> Result<\\(\\)> with Ok\\(\\(\\)\\)",
 ]
-# What the simulation runs only with the `cft` feature: mutation testing
-# builds without it, so no test could catch a mutant there.
-exclude_globs = ["crates/checks/sim/src/backend.rs"]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
 # every mutant runs the whole workspace's tests, not only its own crate's.

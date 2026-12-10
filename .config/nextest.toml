@@ -1,0 +1,17 @@
+# Lower layers' unit tests run first. A mutant in a low crate, such as the
+# storage's copy-on-write tree, usually fails its own unit tests at once,
+# but can make the tests of the crates above it hang or take all the memory
+# of the runner; with `--max-fail=1:immediate` (`.cargo/mutants.toml`), the
+# first failure ends the run before those start.
+
+[[profile.default.overrides]]
+filter = 'kind(lib) & deps(oleaph-shard)'
+priority = 40
+
+[[profile.default.overrides]]
+filter = 'kind(lib) & (deps(oleaph-consensus) | deps(oleaph-cft))'
+priority = 30
+
+[[profile.default.overrides]]
+filter = 'kind(lib)'
+priority = 20

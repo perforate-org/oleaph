@@ -7,7 +7,7 @@
 
 use oleaph_client::{Coordinator, Transacted};
 use oleaph_meta::{Assurance, Created, Durability, Keeping, Namespace, NamespaceName, Period};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
@@ -16,9 +16,7 @@ use openraft_rt_sim::SimRuntime;
 #[test]
 fn a_namespace_holds_its_own_keys_on_every_voter() {
     SimRuntime::with_seed(31).block_on(async {
-        let mut cluster = Cluster::start(31, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(31, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let payments: NamespaceName = "payments".parse().expect("a name");
         let first = cluster.create_namespace(&payments).await.expect("created");
@@ -49,7 +47,7 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
         assert_eq!(recorded.id(), id, "by name");
         assert_eq!(recorded.assurance(), Assurance::Cft, "crash fault tolerant");
         let leader = cluster.leader().expect("a leader");
-        cluster.crash(leader).await.expect("crash");
+        cluster.crash(leader).expect("crash");
         assert_eq!(
             cluster.write_in(id, put("again")).await,
             Outcome::Acked,
@@ -70,16 +68,14 @@ fn a_namespace_holds_its_own_keys_on_every_voter() {
                 "{node}: apart"
             );
         }
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn a_chartered_namespace_takes_only_ids_never_handed_out() {
     SimRuntime::with_seed(32).block_on(async {
-        let mut cluster = Cluster::start(32, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(32, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let name = |name: &str| -> NamespaceName { name.parse().expect("a name") };
         let ns = NamespaceId::new;
@@ -143,16 +139,14 @@ fn a_chartered_namespace_takes_only_ids_never_handed_out() {
             .expect("created");
         assert_eq!(made.namespace(), ns(9), "after the chartered namespaces");
         assert_eq!(made.id(), ShardId::new(42), "after the chartered shards");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
     SimRuntime::with_seed(33).block_on(async {
-        let mut cluster = Cluster::start(33, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(33, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let name = |name: &str| -> NamespaceName { name.parse().expect("a name") };
         let payments = cluster
@@ -222,16 +216,14 @@ fn a_crash_fault_tolerant_namespace_may_sync_only_so_often() {
             interval,
             "the default stays"
         );
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 
 #[test]
 fn a_transaction_spans_namespaces_alike_in_assurance() {
     SimRuntime::with_seed(33).block_on(async {
-        let mut cluster = Cluster::start(33, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(33, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let payments: NamespaceName = "payments".parse().expect("a name");
         let id = cluster
@@ -265,7 +257,7 @@ fn a_transaction_spans_namespaces_alike_in_assurance() {
             );
         }
         assert!(cluster.unlocked(), "no lock left");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }
 

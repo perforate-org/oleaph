@@ -13,24 +13,30 @@
 #                    (default a temporary one)
 
 # Which checks run, the first argument of specs/check.sh: `all` (the
-# default), `run` (the evaluator's: scenarios, mutants, simulations and
-# trace validation), `verify` (Apalache's bounded model checking),
-# `replay` (trace validation alone) or `inductive` (Apalache's checks of
-# an inductive invariant, which take hours, so `all` leaves them out). CI
-# runs `run` and `verify` as two jobs on every change, `replay` with many
-# more and longer runs each night, and `inductive` one check to a job.
+# default), `run` (the evaluator's: `mutants`, `simulate` and `replay`),
+# `mutants` (typecheck, scenarios and the mutants they must catch),
+# `simulate` (random simulations, and the witnesses that they reach the
+# states worth checking), `replay` (trace validation), `verify`
+# (Apalache's bounded model checking) or `inductive` (Apalache's checks
+# of an inductive invariant, which take hours, so `all` leaves them out).
+# CI runs `mutants`, `simulate`, `replay` and `verify` as jobs of their
+# own on every change, `replay` with many more and longer runs each
+# night, and `inductive` one check to a job.
 part="${1:-all}"
 case "$part" in
-  all | run | verify | replay | inductive) ;;
+  all | run | mutants | simulate | replay | verify | inductive) ;;
   *)
-    echo "usage: specs/check.sh [all | run | verify | replay | inductive [CHECK]]" >&2
+    echo "usage: specs/check.sh [all | run | mutants | simulate | replay | verify | inductive [CHECK]]" >&2
     exit 2
     ;;
 esac
-# Whether the checks of PART run: trace validation is part of `run`.
+# Whether the checks of PART run.
 runs() {
-  { [ "$part" = all ] && [ "$1" != inductive ]; } || [ "$part" = "$1" ] \
-    || { [ "$1" = replay ] && [ "$part" = run ]; }
+  case "$1" in
+    mutants | simulate | replay) [ "$part" = all ] || [ "$part" = run ] || [ "$part" = "$1" ] ;;
+    inductive) [ "$part" = inductive ] ;;
+    *) [ "$part" = all ] || [ "$part" = "$1" ] ;;
+  esac
 }
 
 samples="${QUINT_SAMPLES:-2000}"

@@ -63,6 +63,59 @@ pub trait Image: Send + 'static {
     fn chunk(&self, index: u32) -> io::Result<Option<Vec<u8>>>;
 }
 
+/// An image a machine started taking ([`Machine::hold`]), which it takes
+/// outside the replica's lock while the replica goes on applying.
+///
+/// [`Machine::hold`]: crate::Machine::hold
+pub trait Imaging: Send + 'static {
+    /// The image it takes.
+    type Image: Image;
+
+    /// Takes the image, durably: the machine keeps it as it keeps the
+    /// image [`Machine::image`](crate::Machine::image) takes.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn take(self) -> io::Result<Imaged<Self::Image>>;
+}
+
+/// What came of taking an image outside the replica's lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Imaged<I> {
+    /// The image of the state that holds the log up to this index: where
+    /// it was held, or later, if the state moved on meanwhile in a way
+    /// it could not take an image across, as a split.
+    At(Index, I),
+    /// The machine kept a newer image meanwhile, a leader's: this one is
+    /// not kept.
+    Overtaken,
+}
+
+/// An image taken already, under the replica's lock: the [`Imaging`] of
+/// a machine whose images are cheap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ready<I> {
+    at: Index,
+    image: I,
+}
+
+impl<I> Ready<I> {
+    /// `image`, of the state that holds the log up to `at`.
+    pub const fn new(at: Index, image: I) -> Self {
+        Self { at, image }
+    }
+}
+
+impl<I: Image> Imaging for Ready<I> {
+    type Image = I;
+
+    fn take(self) -> io::Result<Imaged<I>> {
+        Ok(Imaged::At(self.at, self.image))
+    }
+}
+
 /// A new state a machine is given chunk by chunk, to take in place of
 /// its own once every chunk is in.
 pub trait Stage: Send + 'static {
@@ -270,10 +323,18 @@ pub(crate) struct Held<I> {
     by_hash: HashMap<Hash, u32>,
 }
 
-impl<I: Image> Held<I> {
-    /// `image`, the machine's state where `base` ends, named chunk by
-    /// chunk.
-    pub(crate) fn name(base: Base, image: I) -> io::Result<Self> {
+/// An image named chunk by chunk, before it is known where its snapshot
+/// ends.
+pub(crate) struct Named<I> {
+    image: I,
+    manifest: Manifest,
+    /// Each chunk by its hash.
+    by_hash: HashMap<Hash, u32>,
+}
+
+impl<I: Image> Named<I> {
+    /// `image`, named chunk by chunk.
+    pub(crate) fn of(image: I) -> io::Result<Self> {
         let mut chunks = Vec::new();
         let mut by_hash = HashMap::new();
         for index in 0..image.count() {
@@ -285,11 +346,33 @@ impl<I: Image> Held<I> {
             chunks.push((named, u64::try_from(chunk.len()).unwrap_or(u64::MAX)));
         }
         Ok(Self {
-            base,
             image,
             manifest: Manifest { chunks },
             by_hash,
         })
+    }
+
+    /// The image of the snapshot `base`.
+    pub(crate) fn at(self, base: Base) -> Held<I> {
+        Held {
+            base,
+            image: self.image,
+            manifest: self.manifest,
+            by_hash: self.by_hash,
+        }
+    }
+}
+
+impl<I: Image> Held<I> {
+    /// `image`, the machine's state where `base` ends, named chunk by
+    /// chunk.
+    pub(crate) fn name(base: Base, image: I) -> io::Result<Self> {
+        Ok(Named::of(image)?.at(base))
+    }
+
+    /// How many bytes its chunks take.
+    pub(crate) fn size(&self) -> u64 {
+        self.manifest.total()
     }
 
     /// Whether it stands for the snapshot ending at `at`.

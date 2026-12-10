@@ -8,96 +8,38 @@
 //!
 //! ```text
 //! message   = shard u64 | request
-//! request   = 1 append | 2 vote | 3 pre-vote | 4 snapshot | 5 manifest
-//!           | 6 mail
-//! append    = vote | option(log id) prev | option(log id) commit
-//!             | count u32 bytes(entry)*
-//! vote      = vote | option(log id) last | option(vote) transfer from
-//! pre-vote  = as vote
-//! snapshot  = vote | chunk
-//! manifest  = vote | manifest
+//! request   = 1 mail
 //! mail      = node u64 from | peer | count u32 bytes(cft mail)*
 //!
-//! response  = 0 refusal | 1 appended | 2 voted | 3 pre-voted | 4 installed
-//!           | 5 received | 6 lacks
-//! refusal   = 1 stopped | 2 forged | 3 malformed | 4 out of order
-//! appended  = 0 option(log id) accepted
-//!           | 1 log id conflict | option(count u32 log id*) hint
-//!           | 2 vote higher vote
-//! voted     = vote | flag granted | option(log id) last
-//! installed = vote
-//! received  = (nothing)
-//! lacks     = count u32 index u32*
+//! response  = 0 refusal | 1 received
+//! refusal   = 1 stopped | 2 forged | 3 malformed
 //! ```
 //!
-//! `vote`, `log id`, `option`, `flag`, `entry` and `meta` are as in the
-//! Raft log (see `crate::codec`), `chunk` and `manifest` as in
-//! [`SnapshotChunk`] and [`SnapshotManifest`], `peer` as [`Peer::encode`]
-//! writes it, and `cft mail` as [`oleaph_cft::Mail::encode`]; `bytes(x)`
-//! is `x` behind a `u32` length, as `oleaph_codec::put_bytes` writes it.
+//! `peer` is as [`Peer::encode`] writes it, and `cft mail` as
+//! [`oleaph_cft::Mail::encode`]; `bytes(x)` is `x` behind a `u32` length,
+//! as `oleaph_codec::put_bytes` writes it.
 
 use std::fmt;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use openraft::raft::{
-    AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse, VoteRequest,
-    VoteResponse,
-};
-
-use super::chunk::{SnapshotChunk, SnapshotManifest};
-use crate::codec::{
-    entry, flag, log_id, option, put_entry, put_len, put_log_id, put_option, put_vote, vote,
-};
-use crate::config::Config;
-use crate::types::{LogId, NodeId, Peer, Vote};
 use oleaph_shard::ShardId;
 
+use crate::types::{NodeId, Peer};
+
 const REFUSED: u8 = 0;
-const APPEND: u8 = 1;
-const VOTE: u8 = 2;
-const PRE_VOTE: u8 = 3;
-const SNAPSHOT: u8 = 4;
-const RECEIVED: u8 = 5;
-const MANIFEST: u8 = 5;
-const LACKS: u8 = 6;
-const MAIL: u8 = 6;
+const MAIL: u8 = 1;
+const RECEIVED: u8 = 1;
 
-const ACCEPTED: u8 = 0;
-const CONFLICT: u8 = 1;
-const HIGHER_VOTE: u8 = 2;
-
-const NONE: u8 = 0;
-const SOME: u8 = 1;
+const STOPPED: u8 = 1;
+const FORGED: u8 = 2;
+const MALFORMED: u8 = 3;
 
 /// A message from one replica to another.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum Request<C: Config> {
-    /// Entries to append, or a heartbeat, from the leader.
-    AppendEntries(AppendEntriesRequest<C>),
-    /// A candidate asks for a vote.
-    Vote(VoteRequest<C>),
-    /// A would-be candidate asks whether it would get a vote.
-    PreVote(VoteRequest<C>),
-    /// The leader names the chunks of its snapshot to a replica that is
-    /// too far behind for its log. The replica answers with the chunks it
-    /// lacks, or installs the snapshot when it lacks none.
-    Manifest {
-        /// The leader's vote.
-        vote: Vote,
-        /// The snapshot's chunks.
-        manifest: SnapshotManifest,
-    },
-    /// The leader sends a chunk the replica lacks. The replica installs
-    /// the snapshot when the last chunk is in.
-    InstallSnapshot {
-        /// The leader's vote.
-        vote: Vote,
-        /// The chunk.
-        chunk: SnapshotChunk,
-    },
-    /// What an `oleaph_cft` replica sends another, oldest first: its
-    /// core's messages and its image's transfers. The receiver answers
+pub enum Request {
+    /// What a replica sends another, oldest first: its core's messages
+    /// and its image's transfers. The receiver answers
     /// [`Response::Received`] and hands them to its replica; whatever
     /// they call for comes back as mail of its own.
     Mail {
@@ -112,27 +54,13 @@ pub enum Request<C: Config> {
 }
 
 /// The answer to a [`Request`].
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Response<C: Config> {
+pub enum Response {
     /// The receiver did not handle the request.
     Refused(Refusal),
-    /// The answer to [`Request::AppendEntries`].
-    AppendEntries(AppendResult<C>),
-    /// The answer to [`Request::Vote`].
-    Vote(VoteResponse<C>),
-    /// The answer to [`Request::PreVote`].
-    PreVote(VoteResponse<C>),
-    /// The answer to the last chunk of a snapshot in
-    /// [`Request::InstallSnapshot`], to a manifest whose chunks the
-    /// receiver holds, or to either when the receiver holds a higher vote
-    /// than the sender's.
-    InstallSnapshot(SnapshotResponse<C>),
-    /// The answer to a chunk of a snapshot before the last: it was kept.
+    /// The receiver handed the mail to its replica.
     Received,
-    /// The answer to a [`Request::Manifest`]: the chunks the receiver
-    /// lacks, by index, in order.
-    Lacks(Vec<u32>),
 }
 
 /// Why a replica did not handle a request.
@@ -146,8 +74,6 @@ pub enum Refusal {
     Forged,
     /// The request does not decode.
     Malformed,
-    /// The snapshot chunk continues no snapshot the replica is receiving.
-    OutOfOrder,
 }
 
 impl fmt::Display for Refusal {
@@ -156,64 +82,28 @@ impl fmt::Display for Refusal {
             Self::Stopped => "the replica has stopped",
             Self::Forged => "the request claims another sender",
             Self::Malformed => "the request does not decode",
-            Self::OutOfOrder => "the snapshot chunk continues no snapshot being received",
         })
     }
 }
 
-impl<C: Config> Request<C> {
-    /// The replica the request claims to come from: the leader or
-    /// candidate whose vote it carries.
+impl Request {
+    /// The replica the request claims to come from.
     #[must_use]
     pub const fn sender(&self) -> NodeId {
-        let vote = match self {
-            Self::AppendEntries(request) => &request.vote,
-            Self::Vote(request) | Self::PreVote(request) => &request.vote,
-            Self::InstallSnapshot { vote, .. } | Self::Manifest { vote, .. } => vote,
-            Self::Mail { from, .. } => return *from,
-        };
-        vote.leader_id.node_id
+        match self {
+            Self::Mail { from, .. } => *from,
+        }
     }
 
     /// Appends the request as it goes over the wire.
     fn put(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
-            Self::AppendEntries(request) => {
-                out.push(APPEND);
-                put_vote(out, &request.vote);
-                put_option(out, request.prev_log_id.as_ref());
-                put_option(out, request.leader_commit.as_ref());
-                put_len(out, request.entries.len());
-                let mut encoded = Vec::new();
-                for entry in &request.entries {
-                    encoded.clear();
-                    put_entry(&mut encoded, entry);
-                    put_bytes(out, &encoded)?;
-                }
-            }
-            Self::Vote(request) => {
-                out.push(VOTE);
-                put_vote_request(out, request);
-            }
-            Self::PreVote(request) => {
-                out.push(PRE_VOTE);
-                put_vote_request(out, request);
-            }
-            Self::InstallSnapshot { vote, chunk } => {
-                out.push(SNAPSHOT);
-                put_vote(out, vote);
-                chunk.put(out)?;
-            }
-            Self::Manifest { vote, manifest } => {
-                out.push(MANIFEST);
-                put_vote(out, vote);
-                manifest.put(out)?;
-            }
             Self::Mail { from, peer, mails } => {
                 out.push(MAIL);
                 out.extend_from_slice(&from.get().to_le_bytes());
                 peer.encode(out);
-                put_len(out, mails.len());
+                let count = u32::try_from(mails.len()).map_err(std::io::Error::other)?;
+                out.extend_from_slice(&count.to_le_bytes());
                 let mut encoded = Vec::new();
                 for mail in mails {
                     encoded.clear();
@@ -227,34 +117,7 @@ impl<C: Config> Request<C> {
 
     /// Reads a request written by [`Request::put`].
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let request = match reader.read::<u8>()? {
-            APPEND => {
-                let vote = vote(reader)?;
-                let prev_log_id = option(reader)?;
-                let leader_commit = option(reader)?;
-                let mut entries = Vec::new();
-                for _ in 0..reader.read::<u32>()? {
-                    let mut encoded = Reader::new(reader.bytes()?);
-                    entries.push(entry(&mut encoded)?);
-                    encoded.finish()?;
-                }
-                Self::AppendEntries(AppendEntriesRequest {
-                    vote,
-                    prev_log_id,
-                    entries,
-                    leader_commit,
-                })
-            }
-            VOTE => Self::Vote(vote_request(reader)?),
-            PRE_VOTE => Self::PreVote(vote_request(reader)?),
-            SNAPSHOT => Self::InstallSnapshot {
-                vote: vote(reader)?,
-                chunk: SnapshotChunk::read(reader)?,
-            },
-            MANIFEST => Self::Manifest {
-                vote: vote(reader)?,
-                manifest: SnapshotManifest::read(reader)?,
-            },
+        match reader.read::<u8>()? {
             MAIL => {
                 let from = NodeId::new(reader.read()?);
                 let peer = Peer::decode(reader)?;
@@ -262,25 +125,24 @@ impl<C: Config> Request<C> {
                 for _ in 0..reader.read::<u32>()? {
                     mails.push(oleaph_cft::Mail::decode(reader.bytes()?)?);
                 }
-                Self::Mail { from, peer, mails }
+                Ok(Self::Mail { from, peer, mails })
             }
-            other => return Err(DecodeError::Tag(other)),
-        };
-        Ok(request)
+            other => Err(DecodeError::Tag(other)),
+        }
     }
 }
 
 /// A [`Request`] for one shard's replica on the receiving node.
 #[derive(Debug)]
-pub struct Message<C: Config> {
+pub struct Message {
     shard: ShardId,
-    request: Request<C>,
+    request: Request,
 }
 
-impl<C: Config> Message<C> {
+impl Message {
     /// `request` for the replica of `shard`.
     #[must_use]
-    pub const fn new(shard: ShardId, request: Request<C>) -> Self {
+    pub const fn new(shard: ShardId, request: Request) -> Self {
         Self { shard, request }
     }
 
@@ -298,7 +160,7 @@ impl<C: Config> Message<C> {
 
     /// The request.
     #[must_use]
-    pub fn into_request(self) -> Request<C> {
+    pub fn into_request(self) -> Request {
         self.request
     }
 
@@ -306,7 +168,8 @@ impl<C: Config> Message<C> {
     ///
     /// # Errors
     ///
-    /// When an entry or the snapshot is longer than `u32::MAX` bytes.
+    /// When it holds more than `u32::MAX` mails, or a mail longer than
+    /// `u32::MAX` bytes.
     pub fn encode(&self) -> std::io::Result<Vec<u8>> {
         let mut out = self.shard.get().to_le_bytes().to_vec();
         self.request.put(&mut out)?;
@@ -327,47 +190,21 @@ impl<C: Config> Message<C> {
     }
 }
 
-impl<C: Config> Response<C> {
+impl Response {
     /// The response as it goes over the wire.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
         match self {
-            Self::Refused(refusal) => {
-                out.push(REFUSED);
-                out.push(match refusal {
-                    Refusal::Stopped => 1,
-                    Refusal::Forged => 2,
-                    Refusal::Malformed => 3,
-                    Refusal::OutOfOrder => 4,
-                });
-            }
-            Self::AppendEntries(result) => {
-                out.push(APPEND);
-                put_append_result(&mut out, result);
-            }
-            Self::Vote(response) => {
-                out.push(VOTE);
-                put_vote_response(&mut out, response);
-            }
-            Self::PreVote(response) => {
-                out.push(PRE_VOTE);
-                put_vote_response(&mut out, response);
-            }
-            Self::InstallSnapshot(response) => {
-                out.push(SNAPSHOT);
-                put_vote(&mut out, &response.vote);
-            }
-            Self::Received => out.push(RECEIVED),
-            Self::Lacks(lacks) => {
-                out.push(LACKS);
-                put_len(&mut out, lacks.len());
-                for index in lacks {
-                    out.extend_from_slice(&index.to_le_bytes());
-                }
-            }
+            Self::Refused(refusal) => vec![
+                REFUSED,
+                match refusal {
+                    Refusal::Stopped => STOPPED,
+                    Refusal::Forged => FORGED,
+                    Refusal::Malformed => MALFORMED,
+                },
+            ],
+            Self::Received => vec![RECEIVED],
         }
-        out
     }
 
     /// Decodes what [`Response::encode`] wrote.
@@ -379,25 +216,12 @@ impl<C: Config> Response<C> {
         let mut reader = Reader::new(bytes);
         let response = match reader.read::<u8>()? {
             REFUSED => Self::Refused(match reader.read::<u8>()? {
-                1 => Refusal::Stopped,
-                2 => Refusal::Forged,
-                3 => Refusal::Malformed,
-                4 => Refusal::OutOfOrder,
+                STOPPED => Refusal::Stopped,
+                FORGED => Refusal::Forged,
+                MALFORMED => Refusal::Malformed,
                 other => return Err(DecodeError::Tag(other)),
             }),
-            APPEND => Self::AppendEntries(append_result(&mut reader)?),
-            VOTE => Self::Vote(vote_response(&mut reader)?),
-            PRE_VOTE => Self::PreVote(vote_response(&mut reader)?),
-            SNAPSHOT => Self::InstallSnapshot(SnapshotResponse::new(vote(&mut reader)?)),
             RECEIVED => Self::Received,
-            LACKS => {
-                let count = reader.read::<u32>()?;
-                Self::Lacks(
-                    (0..count)
-                        .map(|_| reader.read())
-                        .collect::<Result<_, _>>()?,
-                )
-            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -405,138 +229,18 @@ impl<C: Config> Response<C> {
     }
 }
 
-fn put_vote_request<C: Config>(out: &mut Vec<u8>, request: &VoteRequest<C>) {
-    put_vote(out, &request.vote);
-    put_option(out, request.last_log_id.as_ref());
-    match &request.leadership_transfer_from {
-        None => out.push(NONE),
-        Some(from) => {
-            out.push(SOME);
-            put_vote(out, from);
-        }
-    }
-}
-
-fn vote_request<C: Config>(reader: &mut Reader<'_>) -> Result<VoteRequest<C>, DecodeError> {
-    let vote = vote(reader)?;
-    let last_log_id = option(reader)?;
-    let leadership_transfer_from = match reader.read::<u8>()? {
-        NONE => None,
-        SOME => Some(self::vote(reader)?),
-        other => return Err(DecodeError::Tag(other)),
-    };
-    Ok(VoteRequest {
-        vote,
-        last_log_id,
-        leadership_transfer_from,
-    })
-}
-
-fn put_vote_response<C: Config>(out: &mut Vec<u8>, response: &VoteResponse<C>) {
-    put_vote(out, &response.vote);
-    out.push(u8::from(response.vote_granted));
-    put_option(out, response.last_log_id.as_ref());
-}
-
-fn vote_response<C: Config>(reader: &mut Reader<'_>) -> Result<VoteResponse<C>, DecodeError> {
-    Ok(VoteResponse {
-        vote: vote(reader)?,
-        vote_granted: flag(reader)?,
-        last_log_id: option(reader)?,
-    })
-}
-
-fn put_append_result<C: Config>(out: &mut Vec<u8>, result: &AppendResult<C>) {
-    match result {
-        Ok(accepted) => {
-            out.push(ACCEPTED);
-            put_option(out, accepted.as_ref());
-        }
-        Err(AppendError::Conflict { log_id, hint }) => {
-            out.push(CONFLICT);
-            put_log_id(out, log_id);
-            match hint {
-                None => out.push(NONE),
-                Some(hint) => {
-                    out.push(SOME);
-                    put_len(out, hint.log_ids.len());
-                    for sample in &hint.log_ids {
-                        put_log_id(out, sample);
-                    }
-                }
-            }
-        }
-        Err(AppendError::HigherVote(higher)) => {
-            out.push(HIGHER_VOTE);
-            put_vote(out, higher);
-        }
-    }
-}
-
-fn append_result<C: Config>(reader: &mut Reader<'_>) -> Result<AppendResult<C>, DecodeError> {
-    match reader.read::<u8>()? {
-        ACCEPTED => Ok(Ok(option(reader)?)),
-        CONFLICT => {
-            let conflict = log_id(reader)?;
-            let hint = match reader.read::<u8>()? {
-                NONE => None,
-                SOME => {
-                    let mut log_ids: Vec<LogId> = Vec::new();
-                    for _ in 0..reader.read::<u32>()? {
-                        log_ids.push(log_id(reader)?);
-                    }
-                    Some(ConflictHint::new(log_ids))
-                }
-                other => return Err(DecodeError::Tag(other)),
-            };
-            Ok(Err(AppendError::Conflict {
-                log_id: conflict,
-                hint,
-            }))
-        }
-        HIGHER_VOTE => Ok(Err(AppendError::HigherVote(vote(reader)?))),
-        other => Err(DecodeError::Tag(other)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use oleaph_cft::{Index, Message as Core, Position, Term, Transfer, Verdict};
     use oleaph_codec::DecodeError;
-    use oleaph_shard::ShardState;
-    use oleaph_storage::{Command, WriteBatch};
-    use openraft::EntryPayload;
-    use openraft::raft::{
-        AppendEntriesRequest, AppendError, ConflictHint, SnapshotResponse, VoteRequest,
-        VoteResponse,
-    };
+    use oleaph_shard::ShardId;
     use proptest::prelude::*;
 
     use super::{Message, Refusal, Request, Response};
-    use crate::config::Entry;
-    use crate::proposal::Proposal;
-
-    use crate::network::chunk::{Outgoing, SnapshotChunk, SnapshotManifest};
-    use crate::snapshot::{Snapshot, SnapshotBytes};
-    use crate::types::testing::{membership, peer};
-    use crate::types::{LeaderId, LogId, NodeId, SnapshotMeta, StoredMembership, Vote};
-    use oleaph_shard::ShardId;
-
-    crate::declare_config!(Test, openraft_rt_sim::SimRuntime);
-
-    fn log_id() -> impl Strategy<Value = LogId> {
-        (0_u64..4, 0_u64..4, 0_u64..1000).prop_map(|(term, node, index)| {
-            LogId::new(
-                LeaderId {
-                    term,
-                    node_id: NodeId::new(node),
-                },
-                index,
-            )
-        })
-    }
+    use crate::types::NodeId;
+    use crate::types::testing::peer;
 
     fn mail() -> impl Strategy<Value = oleaph_cft::Mail> {
-        use oleaph_cft::{Message as Core, Term, Transfer, Verdict};
         (
             any::<u64>(),
             any::<u32>(),
@@ -544,6 +248,7 @@ mod tests {
         )
             .prop_flat_map(|(term, index, bytes)| {
                 let term = Term::new(term);
+                let at = Position::new(Index::new(7), term);
                 prop_oneof![
                     Just(oleaph_cft::Mail::Core(Core::Vote {
                         term,
@@ -551,12 +256,12 @@ mod tests {
                     })),
                     Just(oleaph_cft::Mail::Image(Transfer::Want {
                         term,
-                        at: oleaph_cft::Position::new(oleaph_cft::Index::new(7), term),
+                        at,
                         lacks: vec![index],
                     })),
                     Just(oleaph_cft::Mail::Image(Transfer::Chunk {
                         term,
-                        at: oleaph_cft::Position::new(oleaph_cft::Index::new(7), term),
+                        at,
                         index,
                         bytes,
                     })),
@@ -564,157 +269,38 @@ mod tests {
             })
     }
 
-    fn vote() -> impl Strategy<Value = Vote> {
-        (0_u64..9, 0_u64..4, any::<bool>()).prop_map(|(term, node, committed)| {
-            let mut vote = Vote::new(term, NodeId::new(node));
-            vote.committed = committed;
-            vote
+    fn request() -> impl Strategy<Value = Request> {
+        (1..9_u64, proptest::collection::vec(mail(), 0..3)).prop_map(|(from, mails)| {
+            Request::Mail {
+                from: NodeId::new(from),
+                peer: peer(from),
+                mails,
+            }
         })
     }
 
-    fn entry() -> impl Strategy<Value = Entry> {
-        let bytes = || proptest::collection::vec(any::<u8>(), 0..8);
+    fn response() -> impl Strategy<Value = Response> {
         prop_oneof![
-            (log_id(), bytes(), bytes()).prop_map(|(log_id, key, value)| Entry {
-                log_id,
-                payload: EntryPayload::Normal(
-                    Proposal::new(
-                        Command::Kv(WriteBatch::new().put(key, value)),
-                        oleaph_storage::Deadline::new(0)
-                    )
-                    .unwrap()
-                ),
-            }),
-            log_id().prop_map(|log_id| Entry {
-                log_id,
-                payload: EntryPayload::Blank,
-            }),
-            log_id().prop_map(|log_id| Entry {
-                log_id,
-                payload: EntryPayload::Membership(membership(&[1, 2], &[3])),
-            }),
-        ]
-    }
-
-    fn vote_request() -> impl Strategy<Value = VoteRequest<Test>> {
-        (
-            vote(),
-            proptest::option::of(log_id()),
-            proptest::option::of(vote()),
-        )
-            .prop_map(
-                |(vote, last_log_id, leadership_transfer_from)| VoteRequest {
-                    vote,
-                    last_log_id,
-                    leadership_transfer_from,
-                },
-            )
-    }
-
-    fn vote_response() -> impl Strategy<Value = VoteResponse<Test>> {
-        (vote(), any::<bool>(), proptest::option::of(log_id())).prop_map(
-            |(vote, vote_granted, last_log_id)| VoteResponse {
-                vote,
-                vote_granted,
-                last_log_id,
-            },
-        )
-    }
-
-    fn chunk() -> impl Strategy<Value = SnapshotChunk> {
-        (snapshot(), any::<bool>()).prop_map(|(snapshot, head)| {
-            Outgoing::of(&snapshot)
-                .unwrap()
-                .chunk(u32::from(!head))
-                .unwrap()
-                .unwrap()
-        })
-    }
-
-    fn manifest() -> impl Strategy<Value = SnapshotManifest> {
-        snapshot().prop_map(|snapshot| Outgoing::of(&snapshot).unwrap().manifest().clone())
-    }
-
-    fn snapshot() -> impl Strategy<Value = Snapshot> {
-        (proptest::option::of(log_id()), log_id()).prop_map(|(last_log_id, membership_id)| {
-            let meta = SnapshotMeta {
-                last_log_id,
-                last_membership: StoredMembership::new(Some(membership_id), membership(&[1], &[2])),
-            };
-            let mut state = ShardState::default();
-            let _committed = state.apply(
-                oleaph_storage::Version::new(1),
-                Command::Kv(WriteBatch::new().put("k", "v")),
-            );
-            let snapshot = SnapshotBytes::encode(&meta, &state).unwrap().into();
-            Snapshot { meta, snapshot }
-        })
-    }
-
-    fn request() -> impl Strategy<Value = Request<Test>> {
-        prop_oneof![
-            (
-                vote(),
-                proptest::option::of(log_id()),
-                proptest::option::of(log_id()),
-                proptest::collection::vec(entry(), 0..4),
-            )
-                .prop_map(|(vote, prev_log_id, leader_commit, entries)| {
-                    Request::AppendEntries(AppendEntriesRequest {
-                        vote,
-                        prev_log_id,
-                        entries,
-                        leader_commit,
-                    })
-                }),
-            vote_request().prop_map(Request::Vote),
-            vote_request().prop_map(Request::PreVote),
-            (vote(), chunk()).prop_map(|(vote, chunk)| Request::InstallSnapshot { vote, chunk }),
-            (vote(), manifest()).prop_map(|(vote, manifest)| Request::Manifest { vote, manifest }),
-            (1..9_u64, proptest::collection::vec(mail(), 0..3)).prop_map(|(from, mails)| {
-                Request::Mail {
-                    from: NodeId::new(from),
-                    peer: peer(from),
-                    mails,
-                }
-            }),
-        ]
-    }
-
-    fn response() -> impl Strategy<Value = Response<Test>> {
-        prop_oneof![
+            Just(Response::Received),
             prop_oneof![
                 Just(Refusal::Stopped),
                 Just(Refusal::Forged),
                 Just(Refusal::Malformed),
-                Just(Refusal::OutOfOrder)
             ]
             .prop_map(Response::Refused),
-            proptest::option::of(log_id())
-                .prop_map(|accepted| Response::AppendEntries(Ok(accepted))),
-            (
-                log_id(),
-                proptest::option::of(proptest::collection::vec(log_id(), 0..4))
-            )
-                .prop_map(|(log_id, hint)| Response::AppendEntries(Err(
-                    AppendError::Conflict {
-                        log_id,
-                        hint: hint.map(ConflictHint::new),
-                    }
-                ))),
-            vote().prop_map(|vote| Response::AppendEntries(Err(AppendError::HigherVote(vote)))),
-            vote_response().prop_map(Response::Vote),
-            vote_response().prop_map(Response::PreVote),
-            vote().prop_map(|vote| Response::InstallSnapshot(SnapshotResponse::new(vote))),
-            Just(()).prop_map(|()| Response::Received),
-            proptest::collection::vec(any::<u32>(), 0..8).prop_map(Response::Lacks),
         ]
     }
 
     #[test]
-    fn a_request_names_the_sender_of_its_vote() {
-        let request = Request::<Test>::Vote(VoteRequest::new(Vote::new(3, NodeId::new(2)), None));
-        assert_eq!(request.sender(), NodeId::new(2), "candidate");
+    fn a_request_names_its_sender() {
+        let request = Request::Mail {
+            from: NodeId::new(2),
+            peer: peer(2),
+            mails: Vec::new(),
+        };
+        assert_eq!(request.sender(), NodeId::new(2));
+        let message = Message::new(ShardId::FIRST, request);
+        assert_eq!(message.sender(), NodeId::new(2));
     }
 
     #[test]
@@ -723,10 +309,6 @@ mod tests {
             (Refusal::Stopped, "the replica has stopped"),
             (Refusal::Forged, "the request claims another sender"),
             (Refusal::Malformed, "the request does not decode"),
-            (
-                Refusal::OutOfOrder,
-                "the snapshot chunk continues no snapshot being received",
-            ),
         ] {
             assert_eq!(refusal.to_string(), text, "{refusal:?}");
         }
@@ -734,24 +316,21 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_trailing_bytes_are_rejected() {
-        for bytes in [vec![9], vec![0, 5]] {
+        for bytes in [vec![9], vec![0, 4], vec![0, 0]] {
             assert!(
-                matches!(Response::<Test>::decode(&bytes), Err(DecodeError::Tag(_))),
+                matches!(Response::decode(&bytes), Err(DecodeError::Tag(_))),
                 "{bytes:?}"
             );
         }
         let unknown = [&1_u64.to_le_bytes()[..], &[0]].concat();
         assert!(
-            matches!(Message::<Test>::decode(&unknown), Err(DecodeError::Tag(0))),
+            matches!(Message::decode(&unknown), Err(DecodeError::Tag(0))),
             "request tag"
         );
-        let mut encoded = Response::<Test>::Refused(Refusal::Stopped).encode();
+        let mut encoded = Response::Refused(Refusal::Stopped).encode();
         encoded.push(0);
         assert!(
-            matches!(
-                Response::<Test>::decode(&encoded),
-                Err(DecodeError::Trailing)
-            ),
+            matches!(Response::decode(&encoded), Err(DecodeError::Trailing)),
             "trailing"
         );
     }
@@ -761,33 +340,32 @@ mod tests {
         fn messages_roundtrip(request in request(), shard in any::<u64>()) {
             let message = Message::new(ShardId::new(shard), request);
             let encoded = message.encode().unwrap();
-            let decoded = Message::<Test>::decode(&encoded).unwrap();
+            let decoded = Message::decode(&encoded).unwrap();
             prop_assert_eq!(decoded.shard(), message.shard());
             prop_assert_eq!(decoded.sender(), message.sender());
             prop_assert_eq!(decoded.encode().unwrap(), encoded);
             prop_assert_eq!(format!("{decoded:?}"), format!("{message:?}"));
-            prop_assert_eq!(format!("{:?}", decoded.into_request()), format!("{:?}", message.into_request()));
         }
 
         #[test]
         fn responses_roundtrip(response in response()) {
             let encoded = response.encode();
-            let decoded = Response::<Test>::decode(&encoded).unwrap();
+            let decoded = Response::decode(&encoded).unwrap();
             prop_assert_eq!(decoded.encode(), encoded);
             prop_assert_eq!(format!("{decoded:?}"), format!("{response:?}"));
         }
 
         #[test]
         fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..96)) {
-            drop(Message::<Test>::decode(&bytes));
-            drop(Response::<Test>::decode(&bytes));
+            drop(Message::decode(&bytes));
+            drop(Response::decode(&bytes));
         }
 
         #[test]
         fn every_cut_of_a_message_is_rejected(request in request(), cut in any::<prop::sample::Index>()) {
             let encoded = Message::new(ShardId::FIRST, request).encode().unwrap();
             let len = cut.index(encoded.len());
-            prop_assert!(Message::<Test>::decode(&encoded[..len]).is_err());
+            prop_assert!(Message::decode(&encoded[..len]).is_err());
         }
     }
 }

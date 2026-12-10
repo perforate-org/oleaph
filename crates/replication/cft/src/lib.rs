@@ -58,7 +58,7 @@ pub use crate::core::{
     ChangeError, CompactError, Config, Core, Event, FoundError, Hard, Keeping, NotLeader, Outgoing,
     Parts, Patience, Proposed, ReadError, Recall, Snapshot, Standing, Step, Time, Write, WriteId,
 };
-pub use crate::image::{Image, Manifest, Stage, Transfer};
+pub use crate::image::{Image, Imaged, Imaging, Manifest, Ready, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Base, Entry, Payload};
 pub use crate::members::{Edit, Members, Part};

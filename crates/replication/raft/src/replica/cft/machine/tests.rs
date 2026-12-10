@@ -323,11 +323,27 @@ fn pages_open_at_their_checkpoint_rather_than_an_older_stored_image() {
         applied: Index::new(3),
         ..Held::default()
     };
-    let state = crate::state_machine::empty(SHARD);
+    let state = crate::keys::empty(SHARD);
     snapshots
         .store(&SnapshotBytes::encode(&held, &state).unwrap())
         .unwrap();
     let opened = replica.open();
     assert_eq!(opened.applied(), checkpoint, "at the checkpoint");
     assert_eq!(keys(&opened).kv().len(), Ok(5));
+}
+
+#[test]
+fn pages_that_take_an_image_drop_the_one_stored_before() {
+    let leader = Replica::new(Keys::InMemory);
+    let follower = Replica::new(Keys::InPages);
+    // A seed stored before, as a founding or a split stores one.
+    let snapshots = SnapshotDir::open(&follower.layout.home(SHARD).snapshot()).unwrap();
+    let seed = Held::founding(Index::new(1), members(), std::collections::BTreeMap::new());
+    snapshots
+        .store(&SnapshotBytes::encode(&seed, &crate::keys::empty(SHARD)).unwrap())
+        .unwrap();
+    let mut sent = filled(&leader, 4);
+    let mut taken = follower.open();
+    send(&mut sent, &mut taken);
+    assert_eq!(snapshots.load().unwrap(), None, "its pages hold the image");
 }

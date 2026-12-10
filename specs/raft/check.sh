@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# The checks of raft.qnt, the CFT consensus that replaces openraft in
-# crates/replication/raft. Run through specs/check.sh, which runs every spec's checks.
+# The checks of raft.qnt, the CFT consensus of crates/replication/cft,
+# which crates/replication/raft runs shards on. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=raft.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -77,7 +77,9 @@ if runs run; then
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
+fi
 
+if runs simulate; then
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
   # m4's runs start at `ledInit`, with a leader that has committed an entry
@@ -90,12 +92,16 @@ if runs run; then
   # twice the steps.
   n3long=(--main n3 --max-steps "$((steps * 2))")
   # One simulation, "safety INSTANCE" for `safety` in a share of the
-  # runs, or "witness NAME INSTANCE" for a witness, which a simulation
-  # that never breaks it never reached the states it names.
+  # runs, or "witness NAME INSTANCE SEED" for a witness, which a
+  # simulation that never breaks it never reached the states it names.
+  # A witness first runs from SEED, a run known to reach its states, so
+  # that it takes seconds: at random, one took longer than CI waits. Only
+  # if that run no longer reaches them, after a change to the model, does
+  # it look at random; the seed it prints then is the one to put here.
   # (Plain arrays and `case`: macOS's bash 3.2 has no name references.)
   simulation() {
-    local kind name instance
-    read -r kind name instance <<< "$1"
+    local kind name instance seed
+    read -r kind name instance seed <<< "$1"
     local -a options
     case "${instance:-$name}" in
       n3) options=("${n3[@]}") ;;
@@ -108,14 +114,21 @@ if runs run; then
         --max-samples "$share" "$spec"
     else
       step "simulation reaches the states $name rules out"
+      if ! quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
+        --seed "$seed" --max-samples 1 "$spec" > /dev/null 2>&1; then
+        echo "the run from seed $seed reaches them"
+        return 0
+      fi
+      echo "the run from seed $seed no longer reaches them: looking at random"
       # A witness stops at the first run that reaches them, so three times
-      # the runs cost nothing when it is reached early, and keep a rare one
-      # (installedSnapshot) from failing CI now and then.
-      if quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
-        --max-samples "$((samples * 3))" "$spec" > /dev/null 2>&1; then
+      # the runs cost nothing when it is reached early.
+      local found
+      if found="$(quint run "${backend[@]}" "${options[@]}" --step progress \
+        --invariant "$name" --max-samples "$((samples * 3))" "$spec" 2>&1)"; then
         echo "no run broke $name"
         return 1
       fi
+      grep -- --seed <<< "$found"
     fi
   }
   # Each instance's runs for `safety` in a share per core, side by side
@@ -130,11 +143,11 @@ if runs run; then
     done
   done
   side_by_side simulation "${simulations[@]}" \
-    "witness installedSnapshot n3long" \
-    "witness committedInALaterTerm n3long" \
-    "witness heldLease n3" \
-    "witness committedSomething n3" \
-    "witness changedVoters m4"
+    "witness installedSnapshot n3long 0x1c842a234f9819" \
+    "witness committedInALaterTerm n3long 0x1974c0095671e9" \
+    "witness heldLease n3 0x8b1b4e1754792" \
+    "witness committedSomething n3 0x108964559d6626" \
+    "witness changedVoters m4 0x638392b203d65"
 fi
 
 if runs replay; then

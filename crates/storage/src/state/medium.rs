@@ -2,13 +2,15 @@
 //! on disk.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, btree_map};
 use std::convert::Infallible;
 use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
+use self::cow::CowMap;
 use super::{Footprint, Version, Versions, is_ordered};
+
+mod cow;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
@@ -177,7 +179,7 @@ pub trait Medium: Keys {
     /// When it cannot keep a key; it may then hold part of either.
     fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), Self::Error> {
         self.sweep(newest, |_, _| Swept::Gone)?;
-        for (key, versions) in keys.0 {
+        for (key, versions) in keys.0.into_entries() {
             self.write(key, newest, |kept| *kept = versions)?;
         }
         Ok(())
@@ -226,8 +228,11 @@ pub enum Swept {
 }
 
 /// Keys kept in memory, in key order.
+///
+/// A clone shares its keys with it, at the cost of a reference count:
+/// each copies only what the other changes after.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Memory(BTreeMap<Vec<u8>, Versions>);
+pub struct Memory(CowMap<Versions>);
 
 impl Keys for Memory {
     type Error = Infallible;
@@ -240,7 +245,7 @@ impl Keys for Memory {
     fn range<'a>(&'a self, start: Bound<&[u8]>, end: Bound<&[u8]>, _: Version) -> MemoryRange<'a> {
         MemoryRange(
             is_ordered(start, end)
-                .then(|| self.0.range::<[u8], _>((start, end)))
+                .then(|| self.0.range(start, end))
                 .into_iter()
                 .flatten(),
         )
@@ -259,7 +264,7 @@ impl Memory {
 
     /// Keeps `versions` as the versions of `key`.
     pub(super) fn keep(&mut self, key: Vec<u8>, versions: Versions) {
-        let _old = self.0.insert(key, versions);
+        self.0.update(key, |kept| *kept = versions);
     }
 }
 
@@ -270,7 +275,7 @@ impl Medium for Memory {
         _: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Infallible> {
-        change(self.0.entry(key).or_default());
+        self.0.update(key, change);
         Ok(())
     }
 
@@ -296,9 +301,7 @@ impl Medium for Memory {
 
 /// The keys of [`Memory`] between two bounds.
 #[derive(Debug)]
-pub struct MemoryRange<'a>(
-    std::iter::Flatten<std::option::IntoIter<btree_map::Range<'a, Vec<u8>, Versions>>>,
-);
+pub struct MemoryRange<'a>(std::iter::Flatten<std::option::IntoIter<cow::Range<'a, Versions>>>);
 
 impl<'a> Iterator for MemoryRange<'a> {
     type Item = Result<Record<'a>, Infallible>;

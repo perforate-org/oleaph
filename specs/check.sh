@@ -3,8 +3,8 @@
 # specs/ holds one spec and its check.sh, which uses specs/common.sh (run
 # sizes are set there). Needs `quint` on the PATH, Java 17 or later for
 # `quint verify`, and the Rust toolchain for trace validation. The first
-# argument, `all`, `run`, `verify`, `replay` or `inductive`, picks the
-# checks (see common.sh).
+# argument, `all`, `run`, `mutants`, `simulate`, `replay`, `verify` or
+# `inductive`, picks the checks (see common.sh).
 set -euo pipefail
 cd "$(dirname "$0")"
 for check in */check.sh; do

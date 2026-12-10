@@ -26,7 +26,7 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Collector, Coordinator, Reply, Shards as _, Transacted};
 use oleaph_consensus::Transaction as _;
 use oleaph_history::{Checked, Dependency, Element, Fate, History, Key, Txn, check};
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::{
@@ -319,24 +319,24 @@ async fn concurrently(
     }
 }
 
-async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.up()).copied() else {
         return;
     };
     // Half the crashes are power losses, which throw away what was not
     // durable yet.
     if rng.chance(500) {
-        cluster.lose_power(id).await.unwrap();
+        cluster.lose_power(id).unwrap();
     } else {
-        cluster.crash(id).await.unwrap();
+        cluster.crash(id).unwrap();
     }
 }
 
-async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.down()).copied() else {
         return;
     };
-    cluster.restart(id).await.unwrap();
+    cluster.restart(id).unwrap();
 }
 
 /// The two shards, the first holding the keys before [`SPLIT_AT`].
@@ -358,7 +358,7 @@ async fn split(cluster: &mut Cluster) -> [ShardId; 2] {
 fn run(seed: u64) -> (Checked, u64) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
-        let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut planner = Planner {
             shards: split(&mut cluster).await,
@@ -368,8 +368,8 @@ fn run(seed: u64) -> (Checked, u64) {
         for _ in 0..STEPS {
             match rng.below(100) {
                 0..65 => concurrently(&cluster, &mut planner, &mut rng, &mut history).await,
-                65..75 => crash_one(&mut cluster, &mut rng).await,
-                75..88 => restart_one(&mut cluster, &mut rng).await,
+                65..75 => crash_one(&mut cluster, &mut rng),
+                75..88 => restart_one(&mut cluster, &mut rng),
                 88..94 => cluster
                     .leader()
                     .into_iter()
@@ -400,7 +400,7 @@ fn run(seed: u64) -> (Checked, u64) {
         assert_eq!(fate, Fate::Committed, "seed {seed}: the last read");
         let _index = history.record(txn, fate);
         let echoes = cluster.echoes();
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
         let checked =
             check(&history).unwrap_or_else(|violations| panic!("seed {seed}: {violations}"));
         (checked, echoes)

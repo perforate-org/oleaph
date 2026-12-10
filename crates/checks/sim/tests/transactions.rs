@@ -19,7 +19,7 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_client::{Across, Collected, Collector, Coordinator, Error, Transacted};
 use oleaph_consensus::Transaction as _;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
 use oleaph_storage::WriteBatch;
@@ -158,24 +158,24 @@ async fn transfers(cluster: &Cluster, client: Client, rng: &mut Rng, tally: &mut
     tally.count(second);
 }
 
-async fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn crash_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.up()).copied() else {
         return;
     };
-    cluster.crash(id).await.unwrap();
+    cluster.crash(id).unwrap();
 }
 
-async fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
+fn restart_one(cluster: &mut Cluster, rng: &mut Rng) {
     let Some(id) = rng.pick(&cluster.down()).copied() else {
         return;
     };
-    cluster.restart(id).await.unwrap();
+    cluster.restart(id).unwrap();
 }
 
 fn run(client: Client, seed: u64) -> Tally {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
-        let mut cluster = Cluster::start(seed, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let opening = (0..ACCOUNTS).fold(WriteBatch::new(), |batch, index| {
             batch.put(account(index), OPENING.to_le_bytes())
@@ -191,8 +191,8 @@ fn run(client: Client, seed: u64) -> Tally {
         for _ in 0..STEPS {
             match rng.below(100) {
                 0..65 => transfers(&cluster, client, &mut rng, &mut tally).await,
-                65..75 => crash_one(&mut cluster, &mut rng).await,
-                75..88 => restart_one(&mut cluster, &mut rng).await,
+                65..75 => crash_one(&mut cluster, &mut rng),
+                75..88 => restart_one(&mut cluster, &mut rng),
                 88..94 => cluster
                     .leader()
                     .into_iter()
@@ -236,7 +236,7 @@ fn run(client: Client, seed: u64) -> Tally {
             ACCOUNTS * OPENING,
             "seed {seed}: no money made or lost"
         );
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
         tally
     })
 }

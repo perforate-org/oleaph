@@ -16,7 +16,7 @@ use std::ops::Bound::Unbounded;
 use oleaph_client::Transacted;
 use oleaph_consensus::Transaction as _;
 use oleaph_raft::NodeId;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Ceiling, NamespaceId, ShardId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{Version, WriteBatch};
@@ -60,7 +60,7 @@ fn agreed(cluster: &Cluster, acked: &BTreeSet<Vec<u8>>) -> Holdings {
 #[test]
 fn both_halves_keep_their_keys_and_take_writes() {
     SimRuntime::with_seed(11).block_on(async {
-        let mut cluster = Cluster::start(11, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(11, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..20).await;
         assert_eq!(cluster.split(b"key-010").await, Outcome::Acked, "split");
@@ -105,14 +105,14 @@ fn both_halves_keep_their_keys_and_take_writes() {
         let newest = held.shard(ShardId::new(4)).unwrap().kv().version();
         assert!(newest > first, "{newest} after {first}");
         assert!(first > Version::new(20), "{first}");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
     SimRuntime::with_seed(12).block_on(async {
-        let mut cluster = Cluster::start(12, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(12, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..20).await;
         let behind = cluster
@@ -120,7 +120,7 @@ fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
             .into_iter()
             .find(|id| Some(*id) != cluster.leader())
             .unwrap();
-        cluster.crash(behind).await.unwrap();
+        cluster.crash(behind).unwrap();
         assert_eq!(cluster.split(b"key-100").await, Outcome::Acked, "split");
         // Enough writes on both sides that both shards purge their logs:
         // the node that was down gets snapshots, not the split entry.
@@ -132,34 +132,34 @@ fn a_node_that_missed_the_split_comes_to_hold_both_halves() {
             .find(|(id, _)| Some(*id) == cluster.leader())
             .and_then(|(_, status)| status.purged());
         assert!(purged.is_some(), "the first shard purged its log");
-        cluster.restart(behind).await.unwrap();
+        cluster.restart(behind).unwrap();
         cluster.settle().await.unwrap();
         let held = agreed(&cluster, &acked);
         assert_eq!(held.shards().count(), 2, "both halves");
         let states = cluster.states().unwrap();
         assert_eq!(states[&behind], held, "the node that was down caught up");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_split_survives_a_crash_of_every_node() {
     SimRuntime::with_seed(13).block_on(async {
-        let mut cluster = Cluster::start(13, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(13, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..10).await;
         assert_eq!(cluster.split(b"key-005").await, Outcome::Acked, "split");
         for id in cluster.up() {
-            cluster.crash(id).await.unwrap();
+            cluster.crash(id).unwrap();
         }
         for id in cluster.ids() {
-            cluster.restart(id).await.unwrap();
+            cluster.restart(id).unwrap();
         }
         acked.extend(write_keys(&cluster, 0..10).await);
         cluster.settle().await.unwrap();
         let held = agreed(&cluster, &acked);
         assert_eq!(held.shards().count(), 2, "both halves");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
@@ -169,7 +169,7 @@ fn a_split_survives_a_crash_of_every_node() {
 #[test]
 fn replicas_in_pages_hold_what_replicas_in_memory_hold() {
     SimRuntime::with_seed(15).block_on(async {
-        let mut cluster = Cluster::start(15, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(15, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..60).await;
         assert_eq!(cluster.split(b"key-030").await, Outcome::Acked, "split");
@@ -190,24 +190,24 @@ fn replicas_in_pages_hold_what_replicas_in_memory_hold() {
             );
         }
         for id in cluster.up() {
-            cluster.crash(id).await.unwrap();
+            cluster.crash(id).unwrap();
         }
         for id in cluster.ids() {
-            cluster.restart(id).await.unwrap();
+            cluster.restart(id).unwrap();
         }
         acked.extend(write_keys(&cluster, 100..130).await);
         cluster.settle().await.unwrap();
         assert_eq!(cluster.checkpointed(), checkpointed, "after a crash");
         let held = agreed(&cluster, &acked);
         assert_eq!(held.shards().count(), 2, "both halves");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_single_node_splits_and_serves_both_halves() {
     SimRuntime::with_seed(14).block_on(async {
-        let mut cluster = Cluster::start(14, 1, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(14, 1, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..10).await;
         assert_eq!(cluster.split(b"key-005").await, Outcome::Acked, "split");
@@ -220,14 +220,14 @@ fn a_single_node_splits_and_serves_both_halves() {
             Some(NodeId::new(1)),
             "leads"
         );
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_node_that_joins_after_a_split_joins_every_shard() {
     SimRuntime::with_seed(15).block_on(async {
-        let mut cluster = Cluster::start(15, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(15, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = write_keys(&cluster, 0..20).await;
         assert_eq!(cluster.split(b"key-010").await, Outcome::Acked, "split");
@@ -238,14 +238,14 @@ fn a_node_that_joins_after_a_split_joins_every_shard() {
         let held = agreed(&cluster, &acked);
         assert_eq!(cluster.states().unwrap().len(), 4, "four nodes");
         assert_eq!(held.shards().count(), 2, "both halves on each");
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn a_transaction_reads_only_the_keys_of_its_shard() {
     SimRuntime::with_seed(16).block_on(async {
-        let mut cluster = Cluster::start(16, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(16, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let _acked = write_keys(&cluster, 0..20).await;
         assert_eq!(cluster.split(b"key-010").await, Outcome::Acked, "split");
@@ -279,14 +279,14 @@ fn a_transaction_reads_only_the_keys_of_its_shard() {
             matches!(beyond, Some(Err(oleaph_consensus::Error::Misrouted { .. }))),
             "a key of the other shard: {beyond:?}"
         );
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }
 
 #[test]
 fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
     SimRuntime::with_seed(17).block_on(async {
-        let mut cluster = Cluster::start(17, 3, Faults::default()).await.unwrap();
+        let mut cluster = Cluster::start(17, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         let mut acked = BTreeSet::new();
         for index in 0..64_u32 {
@@ -339,6 +339,6 @@ fn shards_split_at_their_middle_until_each_is_under_the_ceiling() {
             Some(4),
             "the registry tiles the keys with them"
         );
-        cluster.shutdown().await.unwrap();
+        cluster.shutdown().unwrap();
     });
 }

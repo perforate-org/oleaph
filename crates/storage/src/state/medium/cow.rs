@@ -1,0 +1,532 @@
+//! A B+ tree map from byte keys whose clones share its nodes: a clone
+//! costs one reference count, and a write copies only the nodes on its
+//! path that a clone still shares. So a state in memory is imaged from a
+//! clone taken in an instant, while it goes on taking writes.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::mem;
+use std::ops::Bound;
+use std::sync::Arc;
+
+/// The most entries of a leaf, and the most children of a branch.
+const MOST: usize = 16;
+/// The fewest a node keeps, after a removal, before it merges with a
+/// neighbour: a quarter of the most.
+const FEWEST: usize = MOST >> 2;
+/// How full a node built from sorted entries, three quarters of the
+/// most: room to grow before it splits, and to shrink before it merges.
+const FILL: usize = MOST - (MOST >> 2);
+
+// A node split in two keeps more than the fewest in each half, and one
+// built from sorted entries is fuller than the fewest, so it does not
+// merge at once, yet has room to grow before it splits.
+const _: () = assert!(
+    2 <= FEWEST && FEWEST < MOST >> 1 && FEWEST < FILL && FILL < MOST,
+    "the bounds of a node leave room between merging and splitting"
+);
+
+/// Byte keys in order, each with a value.
+#[derive(Clone)]
+pub(super) struct CowMap<V> {
+    root: Arc<Node<V>>,
+    len: usize,
+}
+
+#[derive(Clone)]
+enum Node<V> {
+    /// Entries in key order.
+    Leaf(Vec<(Vec<u8>, V)>),
+    Branch(Branch<V>),
+}
+
+/// Children in key order, each but the first after the key before it:
+/// the keys of child `i + 1` are at or past `lows[i]`, and those of
+/// child `i` before it.
+#[derive(Clone)]
+struct Branch<V> {
+    lows: Vec<Vec<u8>>,
+    children: Vec<Arc<Node<V>>>,
+}
+
+/// Whether a write added a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Added {
+    Key,
+    Nothing,
+}
+
+/// A node split off the right of one that grew too large, and its
+/// lowest key.
+type Split<V> = (Vec<u8>, Arc<Node<V>>);
+
+impl<V> Default for CowMap<V> {
+    fn default() -> Self {
+        Self {
+            root: Arc::new(Node::Leaf(Vec::new())),
+            len: 0,
+        }
+    }
+}
+
+impl<V: Clone> CowMap<V> {
+    /// How many keys it holds.
+    pub(super) const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The value of `key`, if it holds it.
+    pub(super) fn get(&self, key: &[u8]) -> Option<&V> {
+        let mut node = &*self.root;
+        loop {
+            match node {
+                Node::Leaf(entries) => {
+                    let at = find(entries, key);
+                    return entries.get(at.ok()?).map(|(_, value)| value);
+                }
+                Node::Branch(branch) => node = branch.children.get(branch.child_for(key))?,
+            }
+        }
+    }
+
+    /// Changes the value of `key` by `change`, starting from the default
+    /// value if it holds none.
+    pub(super) fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V))
+    where
+        V: Default,
+    {
+        let (added, split) = Arc::make_mut(&mut self.root).update(key, change);
+        if added == Added::Key {
+            self.len = self.len.saturating_add(1);
+        }
+        if let Some((low, right)) = split {
+            let left = mem::replace(&mut self.root, Arc::new(Node::Leaf(Vec::new())));
+            self.root = Arc::new(Node::Branch(Branch {
+                lows: vec![low],
+                children: vec![left, right],
+            }));
+        }
+    }
+
+    /// Takes `key` and its value out, if it holds it.
+    pub(super) fn remove(&mut self, key: &[u8]) -> Option<V> {
+        let removed = Arc::make_mut(&mut self.root).remove(key)?;
+        self.len = self.len.saturating_sub(1);
+        self.lower();
+        Some(removed)
+    }
+
+    /// Keeps only the keys `keep` says to, which may change their values.
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&[u8], &mut V) -> bool) {
+        self.len = Arc::make_mut(&mut self.root).retain(&mut keep);
+        self.lower();
+    }
+
+    /// Moves every key at or after `at` into a map of its own.
+    pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
+        let mut entries = mem::take(self).into_entries();
+        let right = entries.split_off(entries.partition_point(|(key, _)| key.as_slice() < at));
+        *self = Self::build(entries);
+        Self::build(right)
+    }
+
+    /// Its keys and values in key order, taken out where no clone shares
+    /// them, else copied.
+    pub(super) fn into_entries(self) -> Vec<(Vec<u8>, V)> {
+        let mut entries = Vec::with_capacity(self.len);
+        Node::drain(self.root, &mut entries);
+        entries
+    }
+
+    /// Its keys from `start` to `end`, in key order. An empty or reversed
+    /// range yields nothing.
+    pub(super) fn range(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Range<'_, V> {
+        let mut range = Range {
+            stack: Vec::new(),
+            leaf: &[],
+            end: end.map(<[u8]>::to_vec),
+        };
+        range.seek(&self.root, start);
+        range
+    }
+
+    /// The map of `entries`, which are in key order, each key once.
+    fn build(entries: Vec<(Vec<u8>, V)>) -> Self {
+        let len = entries.len();
+        let mut level: Vec<(Vec<u8>, Arc<Node<V>>)> = Vec::new();
+        let mut entries = entries.into_iter().peekable();
+        while let Some((low, _)) = entries.peek() {
+            let low = low.clone();
+            let leaf: Vec<_> = entries.by_ref().take(FILL).collect();
+            level.push((low, Arc::new(Node::Leaf(leaf))));
+        }
+        // Up a level while there is more than one node to hold.
+        while let [_, _, ..] = level.as_slice() {
+            let mut nodes = level.into_iter().peekable();
+            let mut above = Vec::new();
+            while let Some((low, _)) = nodes.peek() {
+                let low = low.clone();
+                let (mut lows, children): (Vec<_>, Vec<_>) = nodes.by_ref().take(FILL).unzip();
+                // A branch keeps no low for its first child.
+                drop(lows.drain(..1));
+                above.push((low, Arc::new(Node::Branch(Branch { lows, children }))));
+            }
+            level = above;
+        }
+        level
+            .pop()
+            .map_or_else(Self::default, |(_, root)| Self { root, len })
+    }
+
+    /// Puts the only child of a root branch in its place, until the root
+    /// is a leaf or has two children or more.
+    fn lower(&mut self) {
+        while let Node::Branch(branch) = &*self.root {
+            let only = match branch.children.as_slice() {
+                [] => Arc::new(Node::Leaf(Vec::new())),
+                [only] => Arc::clone(only),
+                _ => return,
+            };
+            self.root = only;
+        }
+    }
+}
+
+impl<V: Clone> Node<V> {
+    /// How many entries or children it has.
+    const fn size(&self) -> usize {
+        match self {
+            Self::Leaf(entries) => entries.len(),
+            Self::Branch(branch) => branch.children.len(),
+        }
+    }
+
+    fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V)) -> (Added, Option<Split<V>>)
+    where
+        V: Default,
+    {
+        match self {
+            Self::Leaf(entries) => update_leaf(entries, key, change),
+            Self::Branch(branch) => {
+                let at = branch.child_for(&key);
+                let Some(child) = branch.children.get_mut(at) else {
+                    return (Added::Nothing, None);
+                };
+                let (added, split) = Arc::make_mut(child).update(key, change);
+                if let Some((low, right)) = split {
+                    branch.lows.insert(at, low);
+                    branch.children.insert(at.saturating_add(1), right);
+                }
+                (added, branch.split())
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &[u8]) -> Option<V> {
+        match self {
+            Self::Leaf(entries) => {
+                let at = find(entries, key).ok()?;
+                Some(entries.remove(at).1)
+            }
+            Self::Branch(branch) => {
+                let at = branch.child_for(key);
+                let removed = Arc::make_mut(branch.children.get_mut(at)?).remove(key)?;
+                branch.mend(at);
+                Some(removed)
+            }
+        }
+    }
+
+    /// Keeps what `keep` says to, and tells how many entries are left.
+    fn retain(&mut self, keep: &mut impl FnMut(&[u8], &mut V) -> bool) -> usize {
+        match self {
+            Self::Leaf(entries) => {
+                entries.retain_mut(|(key, value)| keep(key, value));
+                entries.len()
+            }
+            Self::Branch(branch) => {
+                let mut left = 0_usize;
+                for child in &mut branch.children {
+                    left = left.saturating_add(Arc::make_mut(child).retain(keep));
+                }
+                branch.drop_empty();
+                left
+            }
+        }
+    }
+
+    /// Takes the entries or children of `right`, the node after it,
+    /// whose lowest key is `low`.
+    fn absorb(&mut self, low: Vec<u8>, right: Self) {
+        match (self, right) {
+            (Self::Leaf(entries), Self::Leaf(more)) => entries.extend(more),
+            (Self::Branch(branch), Self::Branch(more)) => {
+                branch.lows.push(low);
+                branch.lows.extend(more.lows);
+                branch.children.extend(more.children);
+            }
+            // Neighbours are at the same depth, so of the same kind.
+            (Self::Leaf(_) | Self::Branch(_), _) => {}
+        }
+    }
+
+    /// Moves the entries of `node` to the end of `into`, in key order.
+    fn drain(node: Arc<Self>, into: &mut Vec<(Vec<u8>, V)>) {
+        match Arc::unwrap_or_clone(node) {
+            Self::Leaf(entries) => into.extend(entries),
+            Self::Branch(branch) => {
+                for child in branch.children {
+                    Self::drain(child, into);
+                }
+            }
+        }
+    }
+}
+
+/// Changes the value of `key` among `entries`, a leaf's, as
+/// [`CowMap::update`] does, and splits off the leaf's right half if it
+/// grew too large.
+fn update_leaf<V: Clone + Default>(
+    entries: &mut Vec<(Vec<u8>, V)>,
+    key: Vec<u8>,
+    change: impl FnOnce(&mut V),
+) -> (Added, Option<Split<V>>) {
+    match find(entries, &key) {
+        Ok(at) => {
+            if let Some((_, value)) = entries.get_mut(at) {
+                change(value);
+            }
+            return (Added::Nothing, None);
+        }
+        Err(at) => {
+            let mut value = V::default();
+            change(&mut value);
+            entries.insert(at, (key, value));
+        }
+    }
+    if entries.len() <= MOST {
+        return (Added::Key, None);
+    }
+    // The right half.
+    let right = entries.split_off(entries.len() >> 1);
+    let low = right.first().map(|(low, _)| low.clone());
+    (
+        Added::Key,
+        low.map(|low| (low, Arc::new(Node::Leaf(right)))),
+    )
+}
+
+impl<V> Branch<V> {
+    /// The child whose keys `key` would be among.
+    fn child_for(&self, key: &[u8]) -> usize {
+        self.lows
+            .iter()
+            .take_while(|low| low.as_slice() <= key)
+            .count()
+    }
+}
+
+impl<V: Clone> Branch<V> {
+    /// Splits off its right half if it has too many children.
+    fn split(&mut self) -> Option<Split<V>> {
+        if self.children.len() <= MOST {
+            return None;
+        }
+        let half = self.children.len() >> 1;
+        let children = self.children.split_off(half);
+        // The low of the right half's first child goes up.
+        let mut lows = self.lows.split_off(half.checked_sub(1)?).into_iter();
+        let low = lows.next()?;
+        let right = Self {
+            lows: lows.collect(),
+            children,
+        };
+        Some((low, Arc::new(Node::Branch(right))))
+    }
+
+    /// Merges child `at`, after a removal, with a neighbour, if it is
+    /// left with too few and the two fit in one.
+    fn mend(&mut self, at: usize) {
+        let small = self
+            .children
+            .get(at)
+            .is_some_and(|child| child.size() < FEWEST);
+        if !small {
+            return;
+        }
+        // Merge with the right neighbour, or the left one for the last.
+        let left = if at.saturating_add(1) < self.children.len() {
+            at
+        } else {
+            match at.checked_sub(1) {
+                Some(left) => left,
+                None => return,
+            }
+        };
+        let right = left.saturating_add(1);
+        let fits = match (self.children.get(left), self.children.get(right)) {
+            (Some(one), Some(other)) => one.size().saturating_add(other.size()) <= MOST,
+            _ => false,
+        };
+        if !fits {
+            return;
+        }
+        let taken = self.children.remove(right);
+        let low = self.lows.remove(left);
+        if let Some(into) = self.children.get_mut(left) {
+            Arc::make_mut(into).absorb(low, Arc::unwrap_or_clone(taken));
+        }
+    }
+
+    /// Leaves out its children that hold nothing.
+    fn drop_empty(&mut self) {
+        let children = mem::take(&mut self.children);
+        let mut lows = mem::take(&mut self.lows).into_iter();
+        for (index, child) in children.into_iter().enumerate() {
+            // Every child but the first has a low.
+            let low = if index == 0 { None } else { lows.next() };
+            if child.size() == 0 {
+                continue;
+            }
+            // The first child kept needs no low; the others keep theirs.
+            if let (false, Some(low)) = (self.children.is_empty(), low) {
+                self.lows.push(low);
+            }
+            self.children.push(child);
+        }
+    }
+}
+
+/// Where `key` is among `entries`, or where it would go: a scan from the
+/// first, whose reads of the keys do not wait on each other as a binary
+/// search's do.
+fn find<V>(entries: &[(Vec<u8>, V)], key: &[u8]) -> Result<usize, usize> {
+    let at = entries
+        .iter()
+        .take_while(|(kept, _)| kept.as_slice() < key)
+        .count();
+    match entries.get(at) {
+        Some((kept, _)) if kept.as_slice() == key => Ok(at),
+        _ => Err(at),
+    }
+}
+
+/// Whether `key` comes before `start`.
+fn before(key: &[u8], start: Bound<&[u8]>) -> bool {
+    match start {
+        Bound::Included(start) => key < start,
+        Bound::Excluded(start) => key <= start,
+        Bound::Unbounded => false,
+    }
+}
+
+/// The keys of a [`CowMap`] between two bounds.
+pub(super) struct Range<'a, V> {
+    /// The branches above the leaf it reads, each with the next child to
+    /// read after it.
+    stack: Vec<(&'a Branch<V>, usize)>,
+    /// What is left of the leaf it reads.
+    leaf: &'a [(Vec<u8>, V)],
+    end: Bound<Vec<u8>>,
+}
+
+impl<'a, V> Range<'a, V> {
+    /// Goes down from `node` to the first key at or after `start`.
+    fn seek(&mut self, from: &'a Node<V>, start: Bound<&[u8]>) {
+        let mut next = Some(from);
+        while let Some(node) = next {
+            next = self.down(node, start);
+        }
+    }
+
+    /// Takes a step down from `node` towards the first key at or after
+    /// `start`: the child to go on to, or `None` at the leaf.
+    fn down(&mut self, node: &'a Node<V>, start: Bound<&[u8]>) -> Option<&'a Node<V>> {
+        match node {
+            Node::Leaf(entries) => {
+                let at = entries.partition_point(|(key, _)| before(key, start));
+                self.leaf = entries.get(at..).unwrap_or(&[]);
+                None
+            }
+            Node::Branch(branch) => {
+                let at = match start {
+                    Bound::Included(start) | Bound::Excluded(start) => branch.child_for(start),
+                    Bound::Unbounded => 0,
+                };
+                self.stack.push((branch, at.saturating_add(1)));
+                branch.children.get(at).map(|child| &**child)
+            }
+        }
+    }
+
+    /// The next child to read, from the lowest branch that has one left.
+    fn next_child(&mut self) -> Option<&'a Node<V>> {
+        loop {
+            let (branch, next) = self.stack.last_mut()?;
+            let branch: &'a Branch<V> = branch;
+            if let Some(child) = branch.children.get(*next) {
+                *next = next.saturating_add(1);
+                return Some(child);
+            }
+            let _done = self.stack.pop();
+        }
+    }
+
+    /// Whether `key` is past its end.
+    fn past(&self, key: &[u8]) -> bool {
+        match &self.end {
+            Bound::Included(end) => key.cmp(end) == Ordering::Greater,
+            Bound::Excluded(end) => key >= end.as_slice(),
+            Bound::Unbounded => false,
+        }
+    }
+}
+
+impl<'a, V> Iterator for Range<'a, V> {
+    type Item = (&'a Vec<u8>, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.leaf.is_empty() {
+            let child = self.next_child()?;
+            self.seek(child, Bound::Unbounded);
+        }
+        let ((key, value), rest) = self.leaf.split_first()?;
+        if self.past(key) {
+            self.leaf = &[];
+            self.stack.clear();
+            return None;
+        }
+        self.leaf = rest;
+        Some((key, value))
+    }
+}
+
+impl<V> fmt::Debug for Range<'_, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Range")
+            .field("end", &self.end)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<V: fmt::Debug + Clone> fmt::Debug for CowMap<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.range(Bound::Unbounded, Bound::Unbounded))
+            .finish()
+    }
+}
+
+impl<V: PartialEq + Clone> PartialEq for CowMap<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self
+                .range(Bound::Unbounded, Bound::Unbounded)
+                .eq(other.range(Bound::Unbounded, Bound::Unbounded))
+    }
+}
+
+impl<V: Eq + Clone> Eq for CowMap<V> {}
+
+#[cfg(test)]
+mod tests;

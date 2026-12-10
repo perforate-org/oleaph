@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use oleaph_raft::NodeId;
-use oleaph_raft::openraft::AsyncRuntime as _;
+use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::{Cluster, Faults, Outcome};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
@@ -89,9 +89,7 @@ async fn cut_off(cluster: &Cluster, round: u64, written: &mut Vec<Vec<u8>>, read
 #[test]
 fn a_leader_cut_off_reads_by_its_lease_and_never_misses_a_write() {
     SimRuntime::with_seed(71).block_on(async {
-        let mut cluster = Cluster::start(71, 3, Faults::default())
-            .await
-            .expect("start");
+        let mut cluster = Cluster::start(71, 3, Faults::default()).expect("start");
         cluster.settle().await.expect("settle");
         let mut written = Vec::new();
         let mut reads = Reads::default();
@@ -102,6 +100,6 @@ fn a_leader_cut_off_reads_by_its_lease_and_never_misses_a_write() {
         assert!(reads.by_lease > 0, "read by its lease alone: {reads:?}");
         assert!(reads.refused > 0, "and not once it ran out: {reads:?}");
         assert!(!written.is_empty(), "the others wrote meanwhile");
-        cluster.shutdown().await.expect("shutdown");
+        cluster.shutdown().expect("shutdown");
     });
 }

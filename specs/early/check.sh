@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=early.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -27,7 +27,9 @@ if runs run; then
     "a read that does not wait for the writes answered early|s/    commit >= floor,\n/    true,\n/"
   )
   check_mutants "$spec" w2k1
+fi
 
+if runs simulate; then
   simulate "$spec" w2k1
 
   # Witnesses: each state worth checking is reached at random.

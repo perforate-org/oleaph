@@ -148,7 +148,6 @@ pub async fn create(
     let shard = made(Meta::new(&meta, ask).create(creation).await?)?;
     store
         .found_shard(shard.clone(), voters)
-        .await
         .map_err(|error| Uncreated::Unstarted {
             shard: shard.clone(),
             error: Box::new(error),
@@ -259,7 +258,7 @@ pub fn keep(store: &Store) -> Result<(), Unkept> {
     let registry = meta.read_local(|state| Registry::read(state.kv()))?;
     for replica in held(store) {
         let namespace = replica.read_local(|state| state.shard().namespace());
-        replica.set_flush(flush(registry.durability(namespace)))?;
+        replica.set_flush(flush(registry.durability(namespace)));
     }
     Ok(())
 }

@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=move.qnt
 
-if runs run; then
+if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
@@ -32,7 +32,9 @@ if runs run; then
     "a copy that clears the source|s/(action copy: bool =\n.*\n    else all \{\n      source' = )source,/\${1}without(source, parcels.keys()),/"
   )
   check_mutants "$spec" w2k2s2 w2k2s1
+fi
 
+if runs simulate; then
   simulate "$spec" w2k2s2 w2k2s1
 fi
 

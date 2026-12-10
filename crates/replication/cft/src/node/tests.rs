@@ -12,6 +12,7 @@ use oleaph_wal::Options;
 
 use super::answer::channel;
 use super::disk::{Disk, Job, Restart, Until};
+use super::imager::{Busy, Imager};
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
     Wall,
@@ -19,7 +20,7 @@ use super::{
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
 };
-use crate::image::Assembly;
+use crate::image::{Assembly, Ready};
 use crate::journal::Journal;
 use crate::log::{Entry, Payload};
 use crate::members::Members;
@@ -124,6 +125,7 @@ impl Machine for Record {
     type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
+    type Imaging = Ready<Vec<Vec<u8>>>;
 
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
@@ -152,6 +154,10 @@ impl Machine for Record {
                 Ok(bytes)
             })
             .collect::<io::Result<_>>()
+    }
+
+    fn hold(&mut self, at: Index) -> io::Result<Ready<Vec<Vec<u8>>>> {
+        Ok(Ready::new(at, self.image(at)?))
     }
 
     fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
@@ -591,6 +597,7 @@ impl Machine for Fragile {
     type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
+    type Imaging = Ready<Vec<Vec<u8>>>;
 
     fn apply(&mut self, _index: Index, command: &[u8]) {
         if command == b"boom" {
@@ -605,6 +612,10 @@ impl Machine for Fragile {
 
     fn image(&mut self, _at: Index) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
+    }
+
+    fn hold(&mut self, at: Index) -> io::Result<Ready<Vec<Vec<u8>>>> {
+        Ok(Ready::new(at, self.image(at)?))
     }
 
     fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
@@ -737,6 +748,8 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
         held: None,
+        logged: 0,
+        imager: Imager::AtOnce,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
     }
@@ -1072,7 +1085,12 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     // lags behind the commits may take no snapshot for a while.
     let deadline = patience_ends();
     let mut n = 0_u8;
-    while cluster.machines[&lost].images.load(Ordering::SeqCst) == 0 {
+    // Its imager takes the image, then the core the snapshot.
+    let snapshotted = |of: &Cluster| {
+        let handle = of.handles.lock().unwrap()[&lost].clone();
+        handle.status().unwrap().snapshotted() > Index::ZERO
+    };
+    while !snapshotted(&cluster) {
         assert!(Instant::now() < deadline, "n3 never took a snapshot");
         let _at = cluster.commit(&[n]);
         n = n.wrapping_add(1);
@@ -1424,4 +1442,67 @@ fn a_fence_holds_up_only_what_was_checked_before_it_in_its_term() {
         "one of an earlier term may be gone from the log"
     );
     assert!(!Fence::None.after(Term::new(2), Index::ZERO), "none");
+}
+
+#[test]
+fn compaction_waits_for_its_entries_and_then_for_its_state() {
+    let base = Index::new(10);
+    let at = |entries: u64| Index::new(10 + entries);
+    let every = Compaction::every(4);
+    assert!(!every.due(base, at(3), (u64::MAX, 0)), "too few entries");
+    assert!(every.due(base, at(4), (0, u64::MAX)), "enough entries");
+    let state = Compaction::with_state(4, 100);
+    assert!(!state.due(base, at(3), (u64::MAX, 0)), "too few entries");
+    assert!(
+        !state.due(base, at(4), (49, 50)),
+        "fewer bytes than the image"
+    );
+    assert!(
+        state.due(base, at(4), (50, 50)),
+        "as many bytes as the image"
+    );
+    assert!(state.due(base, at(4), (100, 1000)), "the most bytes");
+    assert!(!state.due(base, at(4), (99, 1000)), "below the most bytes");
+    assert!(!Compaction::never().due(base, at(u64::MAX - 10), (u64::MAX, 0)));
+}
+
+#[test]
+fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
+    // Each command takes 2 bytes, and 14 in the image.
+    let images = |compaction| {
+        let cluster = Cluster::compacting(compaction);
+        for n in 0..60_u8 {
+            let _at = cluster.commit(&[b'c', n]);
+        }
+        cluster.machines[&cluster.leader()]
+            .images
+            .load(Ordering::SeqCst)
+    };
+    let growing = images(Compaction::with_state(1, u64::MAX));
+    assert!(
+        (1..=5).contains(&growing),
+        "{growing} images as its state grew"
+    );
+    let capped = images(Compaction::with_state(1, 4));
+    // Every 2 commands, but for those it skips while it takes one.
+    assert!(capped >= 10, "{capped} images every 4 bytes of commands");
+}
+
+#[test]
+fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
+    let mut driver = bare_driver();
+    assert!(
+        driver.core.compactable(driver.applied).is_err(),
+        "nothing applied"
+    );
+    driver.compact().unwrap();
+    assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_imager_takes_one_image_at_a_time() {
+    let (hand, _handed) = mpsc::channel::<Ready<Vec<Vec<u8>>>>();
+    assert!(Imager::<Ready<Vec<Vec<u8>>>>::AtOnce.idle());
+    assert!(Imager::Thread(Some(hand.clone()), Busy::Idle).idle());
+    assert!(!Imager::Thread(Some(hand), Busy::Taking).idle());
 }
