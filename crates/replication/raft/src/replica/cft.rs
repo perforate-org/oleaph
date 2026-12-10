@@ -248,22 +248,21 @@ impl<C: Config> Replica<C> {
 
     /// Appends `fast`, a write on the fast path that applies to the state
     /// as this replica applied it up to `checked`: where it went once its
-    /// disk holds it, if the voters stayed as they were `before`, with no
-    /// change under way. A change of members appended before it would
-    /// leave too few of the voters it names to take it back.
-    async fn appended(&self, fast: Fast, checked: Index, before: &Status) -> Option<Accepted> {
+    /// disk holds it, with no change of members under way then, and the
+    /// voters, if none is under way still. A change that completed since
+    /// committed the write first, so its voters are as good as those it
+    /// was appended among.
+    async fn appended(&self, fast: Fast, checked: Index) -> Option<Accepted> {
         let ticket = self.handle.accept(fast, checked);
         self.synced();
         let Some(Outcome::Appended(at)) = ticket.await else {
             return None;
         };
-        let after = self.core().ok()?;
-        let voters = before.voters();
-        let kept = after.settled() && after.voters() == voters && after.term() == at.term();
-        kept.then(|| Accepted::Appended {
+        let now = self.core().ok().filter(Status::settled)?;
+        Some(Accepted::Appended {
             term: at.term().get(),
             index: at.index().get(),
-            voters,
+            voters: now.voters(),
         })
     }
 
@@ -684,11 +683,10 @@ impl<C: Config> Replicated for Replica<C> {
         batch: WriteBatch,
         wait: Wait,
     ) -> oleaph_consensus::Result<Accepted> {
-        let before = self.core()?;
         let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
         let fast = fast(id, batch, C::now())?;
-        let early = wait == Wait::Appended && admission == Admission::Applies && before.settled();
-        if early && let Some(appended) = self.appended(fast.clone(), checked, &before).await {
+        let early = wait == Wait::Appended && admission == Admission::Applies;
+        if early && let Some(appended) = self.appended(fast.clone(), checked).await {
             return Ok(appended);
         }
         let ticket = self.handle.settle(fast);

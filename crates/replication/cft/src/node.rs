@@ -391,7 +391,7 @@ impl<O> Handle<O> {
     /// caller found would apply to the machine as it applied the log up to
     /// `checked`, and records it as a witness in its term: it answers as
     /// [`Handle::append`] does, once its disk holds the entry and the
-    /// record. The write is done once it answered
+    /// record, if no change of members is under way. The write is done once it answered
     /// [`Outcome::Appended`] and a superquorum of replicas, this one among
     /// them, witnessed it in the term it names (see [`Handle::witness`]);
     /// otherwise once it applied.
@@ -1259,7 +1259,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     answer.send(Outcome::Appended(Position::new(index, term)));
                     continue;
                 }
-                Awaits::Held(answer, checked) if self.settled(term, checked) => {
+                // A change of members under way could leave too few of
+                // the voters the writer counts to take it back.
+                Awaits::Held(answer, checked)
+                    if self.settled(term, checked)
+                        && Status::of(&self.core, self.applied).settled() =>
+                {
                     let _earlier = self.holding.insert(index, (term, answer));
                     continue;
                 }

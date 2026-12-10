@@ -1740,6 +1740,32 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
+        let appended = |voters: std::ops::Range<u64>| Reply::Appended {
+            term: 1,
+            index: 2,
+            voters: voters.map(NodeId::new).collect(),
+        };
+        let most = appended(0..256);
+        let bytes = most.encode().unwrap();
+        assert_eq!(Reply::decode(&bytes), Ok(most), "as many as may be");
+        let over = appended(0..257).encode().unwrap();
+        assert_eq!(
+            Reply::decode(&over),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "one too many"
+        );
+        let mut twice = appended(0..2).encode().unwrap();
+        let last = twice.len().checked_sub(8).unwrap();
+        drop(twice.splice(last.., 0_u64.to_le_bytes()));
+        assert_eq!(
+            Reply::decode(&twice),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "a voter named twice"
+        );
+    }
+
+    #[test]
     fn a_call_reads_at_most_so_many_latest_keys() {
         let call = |count: usize| {
             Request::Shard(ShardId::new(1), Call::Latest(vec![b"k".to_vec(); count]))

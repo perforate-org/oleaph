@@ -1,7 +1,7 @@
 //! Replicas on no threads of their own: a test paces them, with a clock,
 //! disks and a network that move only when it says.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future as _;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -520,5 +520,27 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
         recovered.testimony,
         [crate::log::Testimony::new(fast, term)],
         "its record is on its disk"
+    );
+}
+
+#[test]
+fn a_leader_answers_a_write_on_the_fast_path_once_applied_while_its_members_change() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    let voters: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
+    let _change = paced
+        .handle(1)
+        .change(voters, std::iter::once(node(4)).collect());
+    take(&paced);
+    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let accepted = paced.handle(1).accept(fast, applied);
+    take(&paced);
+    assert!(
+        accepted.try_take().is_none(),
+        "not answered as appended while the change is under way"
+    );
+    assert!(
+        matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
     );
 }
