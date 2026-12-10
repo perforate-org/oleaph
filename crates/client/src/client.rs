@@ -881,7 +881,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn fast(&self, shard: ShardId) -> Option<Witnesses> {
         let replicas = self.known.lock().fast.get(&shard)?.clone();
         let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let given_up = GivenUp::new(self.given_up.lock().iter().copied());
+        let given_up = self.given_up.lock().iter().copied().collect::<GivenUp>();
         Some(Witnesses::new(FastId::new(self.origin, seq), replicas).giving_up(given_up))
     }
 
@@ -892,7 +892,7 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         match end {
             Ended::GaveUp => drop(given_up.insert(write.id().seq())),
             Ended::Applied => {
-                for seq in write.given_up().seqs() {
+                for seq in write.given_up().clone() {
                     let _named = given_up.remove(&seq);
                 }
             }
@@ -1307,7 +1307,7 @@ mod tests {
         );
         let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
         assert!(client.learn().now_or_never().unwrap(), "learned");
-        let seqs = |write: &Witnesses| write.given_up().seqs().collect::<Vec<_>>();
+        let seqs = |write: &Witnesses| write.given_up().clone().into_iter().collect::<Vec<_>>();
         let first = client.fast(fast.id()).unwrap();
         let second = client.fast(fast.id()).unwrap();
         client.finished(&first, Ended::GaveUp);

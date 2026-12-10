@@ -70,14 +70,14 @@ impl Gates {
     /// Notes that the gateway `gate` gave up on the writes `given_up`: the
     /// state holds them from now on, so that none applies after, though a
     /// new leader may take one back.
-    pub(crate) fn give_up(&mut self, gate: u64, given_up: &GivenUp) {
-        if given_up.seqs().len() == 0 {
+    pub(crate) fn give_up(&mut self, gate: u64, given_up: GivenUp) {
+        let mut seqs = given_up.into_iter().peekable();
+        if seqs.peek().is_none() {
             return;
         }
         let gate = self.0.entry(gate).or_default();
         let floor = gate.top.saturating_sub(WINDOW);
-        gate.seen
-            .extend(given_up.seqs().filter(|&seq| seq >= floor));
+        gate.seen.extend(seqs.filter(|&seq| seq >= floor));
     }
 
     /// Appends its binary form to `out`.

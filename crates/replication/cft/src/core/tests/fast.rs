@@ -108,6 +108,64 @@ fn a_write_one_witness_recorded_is_not_taken_back() {
 }
 
 #[test]
+fn a_record_of_a_write_never_done_goes_once_a_new_leaders_blank_commits() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
+    let _recorded = core.witness(write(1, b"k"));
+    n2_takes_over(&mut cluster);
+    let leader = &cluster.replicas[&node(2)].core;
+    let blank = leader.last().index();
+    assert_eq!(
+        leader.entry(blank).map(|entry| entry.payload().clone()),
+        Some(Payload::Blank),
+        "the blank entry last"
+    );
+    // n3 still holds the record, which turns down a write of the key.
+    let holding = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
+    assert_eq!(
+        holding.witness(write(2, b"k")),
+        Witnessed::Clashes(FastId::new(9, 1))
+    );
+    replicate(&mut cluster, 2, Time::from_millis(5000));
+    let swept = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
+    assert!(swept.commit() >= blank, "the blank committed");
+    assert!(swept.testimony().is_empty(), "the record went");
+    let now = swept.term();
+    assert_eq!(swept.witness(write(2, b"k")), Witnessed::Recorded(now));
+}
+
+#[test]
+fn a_new_leader_appends_what_it_took_back_before_its_blank_entry() {
+    let mut cluster = committed_at_1000();
+    let (_, step) = cluster
+        .replicas
+        .get_mut(&node(1))
+        .unwrap()
+        .core
+        .accept(write(1, b"k"))
+        .unwrap();
+    cluster.carry(node(1), step);
+    for id in [2, 3] {
+        let core = &mut cluster.replicas.get_mut(&node(id)).unwrap().core;
+        let _recorded = core.witness(write(1, b"k"));
+    }
+    n2_takes_over(&mut cluster);
+    let leader = &cluster.replicas[&node(2)].core;
+    let last = leader.last().index();
+    let payloads: Vec<Payload> = [last.get() - 1, last.get()]
+        .into_iter()
+        .filter_map(|at| leader.entry(Index::new(at)))
+        .map(|entry| entry.payload().clone())
+        .collect();
+    assert_eq!(payloads, [Payload::Fast(write(1, b"k")), Payload::Blank]);
+    assert_eq!(
+        leader.led_from(),
+        Some(Index::new(last.get() - 1)),
+        "its term starts with what it took back"
+    );
+}
+
+#[test]
 fn a_record_made_after_the_vote_is_in_the_new_term() {
     let mut cluster = committed_at_1000();
     let before = cluster.replicas[&node(1)].core.term();

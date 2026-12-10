@@ -48,17 +48,20 @@ impl FastId {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct GivenUp(BTreeSet<u64>);
 
-impl GivenUp {
-    /// The writes numbered `seqs`.
-    #[must_use]
-    pub fn new(seqs: impl IntoIterator<Item = u64>) -> Self {
-        Self(seqs.into_iter().collect())
+/// The writes numbered so.
+impl FromIterator<u64> for GivenUp {
+    fn from_iter<I: IntoIterator<Item = u64>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
     }
+}
 
-    /// Their numbers, lowest first.
-    #[must_use]
-    pub fn seqs(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
-        self.0.iter().copied()
+/// Their numbers, lowest first.
+impl IntoIterator for GivenUp {
+    type Item = u64;
+    type IntoIter = std::collections::btree_set::IntoIter<u64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 

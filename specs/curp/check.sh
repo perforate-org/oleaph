@@ -15,7 +15,9 @@ if runs mutants; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a write done on the fast path before the log
   # commits it, one a new leader takes back, one short of the
-  # superquorum, and clashes turned down.
+  # superquorum, clashes turned down, a write given up on that a new
+  # leader takes back after a later one, and records of earlier terms
+  # forgotten once a new leader's blank entry commits.
   for main in n3 n5; do
     step "scenarios of $main"
     quint test "${backend[@]}" --main "$main" "$spec"
@@ -30,6 +32,11 @@ if runs mutants; then
     "a read does not wait for the commit|s/    not\(pending\(k\)\),\n//"
     "counts records of any term|s/recordedIn\(id, fast\.get\(id\)\) >= Superquorum/holders(Replicas, id) >= Superquorum/"
     "a vote does not move a replica on|s/if \(quorum\.contains\(r\)\) term \+ 1 else seen\.get\(r\)/seen.get(r)/"
+    "the state applies a write given up on|s/val held = acc\.held\.union\(sentNow\.get\(e\.id\)\.givenUp\)/val held = acc.held/"
+    "a writer counts a write it gave up on|s/    not\(given\.contains\(id\)\),\n    done' = done\.union/    done' = done.union/"
+    "a new leader's blank goes first|s/back\.fold\(\n        prefix,/back.fold(\n        prefix.append({ id: 0, key: 0, term: term + 1 }),/; s/\)\.append\(\{ id: 0, key: 0, term: term \+ 1 \}\),/),/"
+    "forgets a record of the blank's term|s/records\.get\(r\)\.get\(id\) < settledTerm/records.get(r).get(id) <= settledTerm/"
+    "forgets a record before a blank commits|s/records\.get\(r\)\.get\(id\) < settledTerm/records.get(r).get(id) < term/"
   )
   check_mutants "$spec" n3 n5
 fi
@@ -39,7 +46,7 @@ if runs simulate; then
 
   # Witnesses: each state worth checking is reached at random.
   for main in n3 n5; do
-    for witness in doneFast takenBack; do
+    for witness in doneFast takenBack givenUpHeld; do
       step "simulation of $main reaches: not $witness"
       if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
         --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

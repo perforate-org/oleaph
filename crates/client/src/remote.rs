@@ -498,8 +498,9 @@ impl Call {
                     Wait::Appended => APPENDED_FIRST,
                     Wait::Applied | _ => APPLIED_FIRST,
                 });
-                put_count(out, given_up.seqs().len())?;
-                for seq in given_up.seqs() {
+                let seqs: Vec<u64> = given_up.clone().into_iter().collect();
+                put_count(out, seqs.len())?;
+                for seq in seqs {
                     out.extend_from_slice(&seq.to_le_bytes());
                 }
             }
@@ -603,7 +604,7 @@ impl Call {
                 }
                 Ok(Self::Accept {
                     id,
-                    given_up: GivenUp::new(given_up),
+                    given_up: given_up.into_iter().collect::<GivenUp>(),
                     batch,
                     wait,
                 })
@@ -1661,7 +1662,7 @@ mod tests {
             )
                 .prop_map(|((gate, seq), given_up, key, value, early)| Call::Accept {
                     id: FastId::new(gate, seq),
-                    given_up: GivenUp::new(given_up),
+                    given_up: given_up.into_iter().collect::<GivenUp>(),
                     batch: WriteBatch::new().put(key, value),
                     wait: if early { Wait::Appended } else { Wait::Applied },
                 }),

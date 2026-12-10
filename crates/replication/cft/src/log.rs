@@ -452,10 +452,10 @@ impl Fast {
             put_bytes(out, key).map_err(|_| too_long(key.len()))?;
         }
         put_bytes(out, &self.command).map_err(|_| too_long(self.command.len()))?;
-        let given_up = u32::try_from(self.given_up.seqs().len())
-            .map_err(|_| too_long(self.given_up.seqs().len()))?;
-        out.extend_from_slice(&given_up.to_le_bytes());
-        for seq in self.given_up.seqs() {
+        let given_up: Vec<u64> = self.given_up.clone().into_iter().collect();
+        let given_up_count = u32::try_from(given_up.len()).map_err(|_| too_long(given_up.len()))?;
+        out.extend_from_slice(&given_up_count.to_le_bytes());
+        for seq in given_up {
             out.extend_from_slice(&seq.to_le_bytes());
         }
         Ok(())
@@ -478,7 +478,7 @@ impl Fast {
             id,
             keys,
             command,
-            given_up: GivenUp::new(given_up),
+            given_up: given_up.into_iter().collect::<GivenUp>(),
         })
     }
 }
@@ -563,8 +563,11 @@ mod tests {
         assert_eq!(fast.command(), b"set");
         assert_eq!(fast.keys(), &BTreeSet::from([b"k".to_vec()]));
         assert_eq!(fast.given_up(), &GivenUp::default(), "none given up");
-        let late = fast.giving_up(GivenUp::new([1, 2]));
-        assert_eq!(late.given_up().seqs().collect::<Vec<_>>(), [1, 2]);
+        let late = fast.giving_up([1, 2].into_iter().collect::<GivenUp>());
+        assert_eq!(
+            late.given_up().clone().into_iter().collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 
     #[test]

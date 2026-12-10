@@ -1446,7 +1446,7 @@ impl Shards for Cluster {
         let replicas = self.fast.lock().get(&shard)?.clone();
         let mut last = self.fast_writes.lock();
         *last = last.saturating_add(1);
-        let given_up = GivenUp::new(self.given_up.lock().iter().copied());
+        let given_up = self.given_up.lock().iter().copied().collect::<GivenUp>();
         Some(Witnesses::new(FastId::new(GATE, *last), replicas).giving_up(given_up))
     }
 
@@ -1457,7 +1457,7 @@ impl Shards for Cluster {
         match end {
             Ended::GaveUp => drop(given_up.insert(write.id().seq())),
             Ended::Applied | _ => {
-                for seq in write.given_up().seqs() {
+                for seq in write.given_up().clone() {
                     let _named = given_up.remove(&seq);
                 }
             }

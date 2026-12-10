@@ -321,10 +321,11 @@ enum Role {
         peers: BTreeMap<NodeId, Progress>,
         /// When it took the lead.
         since: Time,
-        /// Where its first entry, the blank one, sits.
+        /// Where its first entry sits: the first of the writes on the fast
+        /// path it took back, or else its blank entry.
         first: Index,
-        /// Where the writes on the fast path it took back, which follow
-        /// its blank entry, end: it reads nothing before they commit.
+        /// Where its blank entry, which follows the writes on the fast path
+        /// it took back, sits: it reads nothing before it commits.
         taken: Index,
     },
 }
@@ -814,15 +815,19 @@ impl Core {
     }
 
     /// Commits up to `upto`, if that is further, and forgets the records
-    /// of the writes on the fast path that commit with it.
+    /// of the writes on the fast path that commit with it, and, once a
+    /// leader's blank entry commits, those made in earlier terms: every
+    /// write done before its term committed before it.
     fn commit_to(&mut self, upto: Index) {
         if upto <= self.commit {
             return;
         }
         let count = upto.since(self.commit);
         for entry in self.log.after(self.commit).iter().take(count) {
-            if let Payload::Fast(fast) = entry.payload() {
-                self.pool.forget(fast.id());
+            match entry.payload() {
+                Payload::Fast(fast) => self.pool.forget(fast.id()),
+                Payload::Blank => self.pool.forget_before(entry.term()),
+                Payload::Command(_) | Payload::Change(_) => {}
             }
         }
         self.commit = upto;
@@ -1275,8 +1280,13 @@ impl Core {
             Role::Candidate { gathered, .. } => self.take_back(gathered),
             Role::Follower { .. } | Role::PreCandidate { .. } | Role::Leader { .. } => Vec::new(),
         };
+        // The blank entry last: once it commits, so did every write done
+        // on the fast path before this term, and the witnesses forget
+        // their records of earlier terms.
         let taken = self.append(
-            std::iter::once(Payload::Blank).chain(back.into_iter().map(Payload::Fast)),
+            back.into_iter()
+                .map(Payload::Fast)
+                .chain(std::iter::once(Payload::Blank)),
             step,
         );
         if let Role::Leader { taken: end, .. } = &mut self.role {

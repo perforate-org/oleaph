@@ -48,10 +48,10 @@ fn gates_round_trip() {
 #[test]
 fn a_write_given_up_on_is_held_from_then_on() {
     let mut gates = Gates::default();
-    gates.give_up(1, &GivenUp::default());
+    gates.give_up(1, GivenUp::default());
     assert_eq!(gates, Gates::default(), "none given up, nothing noted");
     assert!(gates.admit(FastId::new(1, WINDOW + 10)));
-    gates.give_up(1, &GivenUp::new([9, 10, WINDOW + 3]));
+    gates.give_up(1, [9, WINDOW + 3].into_iter().collect::<GivenUp>());
     assert!(gates.holds(FastId::new(1, WINDOW + 3)), "given up on");
     assert!(
         !gates.admit(FastId::new(1, WINDOW + 3)),

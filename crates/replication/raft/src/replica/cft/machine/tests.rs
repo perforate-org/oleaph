@@ -416,7 +416,8 @@ fn a_write_given_up_on_never_applies_after_a_later_one() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 0);
     let (given_up, later) = (oleaph_cft::FastId::new(4, 1), oleaph_cft::FastId::new(4, 2));
-    let after = fast_of(later, &put(b"b")).giving_up(oleaph_cft::GivenUp::new([1]));
+    let after =
+        fast_of(later, &put(b"b")).giving_up(std::iter::once(1).collect::<oleaph_cft::GivenUp>());
     assert!(machine.apply_fast(Index::new(3), &after).is_ok());
     assert!(machine.holds(given_up), "held once a later write applied");
     // A new leader took it back from the witnesses' records.

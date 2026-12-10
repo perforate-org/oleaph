@@ -386,7 +386,7 @@ impl Machine for ShardMachine {
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
         let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.lock();
-        inner.held.gates.give_up(id.gate(), fast.given_up());
+        inner.held.gates.give_up(id.gate(), fast.given_up().clone());
         let applied = if inner.held.gates.holds(id) {
             Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),

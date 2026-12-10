@@ -495,6 +495,7 @@ fn a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round() {
         [accept(&batch, Wait::Appended)],
         "one call to the leader, besides the witnesses"
     );
+    assert_eq!(*shards.finished.lock(), [Ended::Applied], "it applies");
 }
 
 #[test]
@@ -556,6 +557,7 @@ fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::Uncertain));
     assert_eq!(shards.calls.lock().len(), TRIES, "tried as often as any");
+    assert_eq!(*shards.finished.lock(), [Ended::GaveUp], "given up on");
 }
 
 #[test]
@@ -564,6 +566,7 @@ fn a_write_that_fails_otherwise_says_so() {
     let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::of(ran)));
+    assert_eq!(*shards.finished.lock(), [Ended::Applied], "it applied so");
 }
 
 #[test]
