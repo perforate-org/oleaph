@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use crate::core::{Hard, Time, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
-use crate::log::{Base, Entry};
+use crate::log::{Base, Entry, Testimony};
 
 use super::{Stopped, Syncs};
 
@@ -36,17 +36,25 @@ pub(super) struct Restart {
     hard: Hard,
     base: Base,
     entries: Vec<Entry>,
+    testimony: Vec<Testimony>,
     until: Until,
 }
 
 impl Restart {
-    /// A restart record of `hard`, `base` and the `entries` after it,
-    /// which a write waits for `until` it is queued or durable.
-    pub(super) const fn new(hard: Hard, base: Base, entries: Vec<Entry>, until: Until) -> Self {
+    /// A restart record of `hard`, `base`, the `entries` after it and the
+    /// records the replica holds as a witness, which a write waits for
+    /// `until` it is queued or durable.
+    pub(super) fn new(
+        hard: Hard,
+        (base, entries): (Base, Vec<Entry>),
+        testimony: Vec<Testimony>,
+        until: Until,
+    ) -> Self {
         Self {
             hard,
             base,
             entries,
+            testimony,
             until,
         }
     }
@@ -351,6 +359,7 @@ impl Job {
             hard: restart.hard,
             base: &restart.base,
             entries: &restart.entries,
+            testimony: &restart.testimony,
         });
         self.hard
             .map(Record::Hard)

@@ -1,0 +1,115 @@
+//! The records of witnesses and what a new leader takes back.
+
+use std::collections::BTreeSet;
+
+use oleaph_consensus::NodeId;
+
+use super::{Fast, FastId, Gathered, Pool, Testimony, Witnessed};
+use crate::members::Members;
+use crate::position::Term;
+
+fn write(seq: u64, keys: &[&[u8]]) -> Fast {
+    Fast::new(
+        FastId::new(7, seq),
+        keys.iter().map(|key| key.to_vec()),
+        vec![u8::try_from(seq).unwrap_or(0)],
+    )
+}
+
+fn nodes(ids: &[u64]) -> BTreeSet<NodeId> {
+    ids.iter().copied().map(NodeId::new).collect()
+}
+
+#[test]
+fn a_witness_turns_down_a_write_of_a_key_it_holds_another_of() {
+    let mut pool = Pool::default();
+    let term = Term::new(3);
+    assert_eq!(
+        pool.witness(write(1, &[b"a", b"b"]), term),
+        Witnessed::Recorded(term)
+    );
+    assert_eq!(
+        pool.witness(write(2, &[b"b"]), Term::new(4)),
+        Witnessed::Clashes(FastId::new(7, 1))
+    );
+    assert_eq!(
+        pool.witness(write(3, &[b"c"]), term),
+        Witnessed::Recorded(term)
+    );
+    // Sent again, a write keeps the term it was recorded in.
+    assert_eq!(
+        pool.witness(write(1, &[b"a", b"b"]), Term::new(5)),
+        Witnessed::Recorded(term)
+    );
+    pool.forget(FastId::new(7, 1));
+    assert!(!pool.holds(FastId::new(7, 1)));
+    assert_eq!(
+        pool.witness(write(2, &[b"b"]), Term::new(4)),
+        Witnessed::Recorded(Term::new(4))
+    );
+}
+
+#[test]
+fn forgetting_one_write_keeps_the_keys_of_another() {
+    let mut pool = Pool::default();
+    pool.accept(write(1, &[b"a"]), Term::new(1));
+    pool.accept(write(2, &[b"a"]), Term::new(1));
+    pool.forget(FastId::new(7, 1));
+    assert_eq!(
+        pool.witness(write(3, &[b"a"]), Term::new(1)),
+        Witnessed::Clashes(FastId::new(7, 2))
+    );
+    pool.forget(FastId::new(7, 2));
+    assert_eq!(
+        pool.witness(write(3, &[b"a"]), Term::new(1)),
+        Witnessed::Recorded(Term::new(1))
+    );
+}
+
+#[test]
+fn the_leader_records_anew_in_its_term() {
+    let mut pool = Pool::default();
+    let _witnessed = pool.witness(write(1, &[b"a"]), Term::new(1));
+    pool.accept(write(1, &[b"a"]), Term::new(2));
+    assert_eq!(
+        pool.testimony(),
+        [Testimony::new(write(1, &[b"a"]), Term::new(2))]
+    );
+}
+
+#[test]
+fn a_leader_takes_back_what_enough_of_its_voters_hold() {
+    let voters = Members::new(nodes(&[1, 2, 3, 4, 5]), BTreeSet::new());
+    let mut gathered = Gathered::default();
+    let held = |seqs: &[u64]| -> Vec<Testimony> {
+        seqs.iter()
+            .map(|seq| Testimony::new(write(*seq, &[b"k"]), Term::new(1)))
+            .collect()
+    };
+    gathered.take(NodeId::new(1), held(&[1, 2]));
+    gathered.take(NodeId::new(2), held(&[1]));
+    gathered.take(NodeId::new(3), held(&[3]));
+    // Write 1 is held by two of the three, which is ⌈f/2⌉ + 1 for f = 2;
+    // writes 2 and 3 by one each.
+    let back: Vec<FastId> = gathered.recovered(&voters).iter().map(Fast::id).collect();
+    assert_eq!(back, [FastId::new(7, 1)]);
+}
+
+#[test]
+fn under_a_joint_change_either_group_gives_a_write_back() {
+    let old = Members::new(nodes(&[1, 2, 3]), BTreeSet::new());
+    let joint = old.towards(nodes(&[3, 4, 5]), BTreeSet::new());
+    let mut gathered = Gathered::default();
+    let once = |seq| vec![Testimony::new(write(seq, &[b"k"]), Term::new(1))];
+    gathered.take(NodeId::new(4), once(1));
+    gathered.take(NodeId::new(5), once(1));
+    gathered.take(NodeId::new(1), once(2));
+    let back: Vec<FastId> = gathered
+        .clone()
+        .recovered(&joint)
+        .iter()
+        .map(Fast::id)
+        .collect();
+    assert_eq!(back, [FastId::new(7, 1)]);
+    assert!(gathered.recovered(&old).is_empty());
+}

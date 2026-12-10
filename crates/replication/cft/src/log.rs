@@ -1,5 +1,8 @@
-//! The entries a replica holds in memory, whatever its disk holds yet.
+//! The entries a replica holds in memory, whatever its disk holds yet,
+//! and the writes on the fast path (CURP) that entries and witnesses
+//! carry.
 
+use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -10,6 +13,7 @@ use crate::position::{Index, Position, Term};
 const BLANK: u8 = 0;
 const COMMAND: u8 = 1;
 const CHANGE: u8 = 2;
+const FAST: u8 = 3;
 
 const NO_CHANGE: u8 = 0;
 const SOME_CHANGE: u8 = 1;
@@ -38,6 +42,10 @@ pub enum Payload {
     /// A change of members, which a replica takes as soon as its log
     /// holds it, committed or not.
     Change(Members),
+    /// A client's write on the fast path, which the state machine reads as
+    /// a command: its id tells the witnesses which record to forget once
+    /// it commits.
+    Fast(Fast),
 }
 
 /// One entry of the log.
@@ -83,6 +91,10 @@ impl Entry {
                 out.push(CHANGE);
                 members.encode(out)?;
             }
+            Payload::Fast(fast) => {
+                out.push(FAST);
+                fast.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -99,6 +111,7 @@ impl Entry {
             BLANK => Payload::Blank,
             COMMAND => Payload::Command(reader.bytes()?.to_vec()),
             CHANGE => Payload::Change(Members::decode(reader)?),
+            FAST => Payload::Fast(Fast::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::new(term, payload))
@@ -291,7 +304,7 @@ impl Log {
             .rev()
             .find_map(|(at, entry)| match entry.payload() {
                 Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
-                Payload::Blank | Payload::Command(_) => None,
+                Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
             });
         found.or_else(|| {
             self.change
@@ -365,6 +378,155 @@ impl Log {
     }
 }
 
+/// Which write on the fast path: the gateway that sent it and the
+/// gateway's number for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FastId {
+    gate: u64,
+    seq: u64,
+}
+
+impl FastId {
+    /// The write `seq` of the gateway `gate`.
+    #[must_use]
+    pub const fn new(gate: u64, seq: u64) -> Self {
+        Self { gate, seq }
+    }
+
+    /// The gateway that sent it.
+    #[must_use]
+    pub const fn gate(self) -> u64 {
+        self.gate
+    }
+
+    /// The gateway's number for it.
+    #[must_use]
+    pub const fn seq(self) -> u64 {
+        self.seq
+    }
+
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        put_u64s(out, [self.gate, self.seq]);
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self::new(reader.read()?, reader.read()?))
+    }
+}
+
+/// A write on the fast path: its id, the keys it touches, which the
+/// state machine named, and the command the state machine reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fast {
+    id: FastId,
+    keys: BTreeSet<Vec<u8>>,
+    command: Vec<u8>,
+}
+
+impl Fast {
+    /// The write `id` of `command`, which touches `keys`.
+    #[must_use]
+    pub fn new(id: FastId, keys: impl IntoIterator<Item = Vec<u8>>, command: Vec<u8>) -> Self {
+        Self {
+            id,
+            keys: keys.into_iter().collect(),
+            command,
+        }
+    }
+
+    /// Its id.
+    #[must_use]
+    pub const fn id(&self) -> FastId {
+        self.id
+    }
+
+    /// The keys it touches.
+    #[must_use]
+    pub const fn keys(&self) -> &BTreeSet<Vec<u8>> {
+        &self.keys
+    }
+
+    /// The command.
+    #[must_use]
+    pub fn command(&self) -> &[u8] {
+        &self.command
+    }
+
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.id.encode(out);
+        let count = u32::try_from(self.keys.len()).map_err(|_| too_long(self.keys.len()))?;
+        out.extend_from_slice(&count.to_le_bytes());
+        for key in &self.keys {
+            put_bytes(out, key).map_err(|_| too_long(key.len()))?;
+        }
+        put_bytes(out, &self.command).map_err(|_| too_long(self.command.len()))
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let id = FastId::decode(reader)?;
+        let count: u32 = reader.read()?;
+        let mut keys = BTreeSet::new();
+        for _ in 0..count {
+            let _new: bool = keys.insert(reader.bytes()?.to_vec());
+        }
+        let command = reader.bytes()?.to_vec();
+        Ok(Self { id, keys, command })
+    }
+}
+
+/// A witness's testimony: its record of a write: the write, and the term the witness was
+/// in when it recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Testimony {
+    fast: Fast,
+    term: Term,
+}
+
+impl Testimony {
+    /// `fast`, recorded in `term`.
+    #[must_use]
+    pub const fn new(fast: Fast, term: Term) -> Self {
+        Self { fast, term }
+    }
+
+    /// The write.
+    #[must_use]
+    pub const fn fast(&self) -> &Fast {
+        &self.fast
+    }
+
+    /// The term the witness was in when it recorded it.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
+    pub(crate) fn into_parts(self) -> (Fast, Term) {
+        (self.fast, self.term)
+    }
+
+    /// Appends the record's binary form to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When it holds more than `u32::MAX` keys or a key or command is
+    /// longer than `u32::MAX` bytes.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_u64s(out, [self.term.get()]);
+        self.fast.encode(out)
+    }
+
+    /// Reads a record off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Truncated`] when the input ends inside it.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let term = Term::new(reader.read()?);
+        Ok(Self::new(Fast::decode(reader)?, term))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,11 +540,19 @@ mod tests {
     }
 
     fn change(term: u64, voter: u64) -> Entry {
-        let voters = std::collections::BTreeSet::from([oleaph_consensus::NodeId::new(voter)]);
+        let voters = BTreeSet::from([oleaph_consensus::NodeId::new(voter)]);
         Entry::new(
             Term::new(term),
-            Payload::Change(Members::new(voters, std::collections::BTreeSet::new())),
+            Payload::Change(Members::new(voters, BTreeSet::new())),
         )
+    }
+
+    #[test]
+    fn a_fast_write_keeps_its_parts() {
+        let fast = Fast::new(FastId::new(3, 4), [b"k".to_vec()], b"set".to_vec());
+        assert_eq!((fast.id().gate(), fast.id().seq()), (3, 4));
+        assert_eq!(fast.command(), b"set");
+        assert_eq!(fast.keys(), &BTreeSet::from([b"k".to_vec()]));
     }
 
     #[test]

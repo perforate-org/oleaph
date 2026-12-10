@@ -9,6 +9,8 @@
 //! recall:  0 whole, 1 forgetful
 //! writes:  1 | keep u64 | count u32 | entry...
 //! restart: 2 | hard (as above, without its tag) | base | count u32 | entry...
+//!            | count u32 | testimony...
+//! witness: 3 | testimony
 //! ```
 //!
 //! A `writes` record is one [`Write`]: the log keeps its first `keep`
@@ -17,9 +19,15 @@
 //! carries it. Opening the journal replays the records in order, the
 //! last `hard` record wins.
 //!
+//! A `witness` record is a record of a write on the fast path the
+//! replica witnessed ([`Testimony`]). Forgetting one is not journaled: a
+//! replica that starts forgets again the records of the writes it commits
+//! again.
+//!
 //! A `restart` record holds everything a replica keeps once a snapshot
 //! takes the place of its first entries: its term and vote, the
-//! snapshot's base and the entries after it. Nothing before it counts, so
+//! snapshot's base and the entries after it, and the records it holds as
+//! a witness. Nothing before it counts, so
 //! once it is synced the journal deletes what it can of the records
 //! before it.
 //!
@@ -35,12 +43,13 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use crate::core::{Hard, Keeping, Recall, Write};
-use crate::log::{Base, Entry};
+use crate::log::{Base, Entry, Testimony};
 use crate::position::{Incarnation, Index, Term};
 
 const HARD: u8 = 0;
 const WRITES: u8 = 1;
 const RESTART: u8 = 2;
+const WITNESS: u8 = 3;
 
 const NOBODY: u8 = 0;
 const VOTED: u8 = 1;
@@ -93,6 +102,9 @@ pub struct Recovered {
     pub base: Base,
     /// The log after the snapshot.
     pub entries: Vec<Entry>,
+    /// The records it held as a witness, some of which may be of writes
+    /// it committed.
+    pub testimony: Vec<Testimony>,
 }
 
 /// One thing to journal.
@@ -112,7 +124,11 @@ pub enum Record<'a> {
         base: &'a Base,
         /// The log after it.
         entries: &'a [Entry],
+        /// The records it holds as a witness.
+        testimony: &'a [Testimony],
     },
+    /// A record of a write on the fast path it witnessed.
+    Witness(&'a Testimony),
 }
 
 /// A replica's term, vote and log on disk.
@@ -179,9 +195,15 @@ impl Journal {
                     hard,
                     base,
                     entries,
+                    testimony,
                 } => {
                     restart = Some(self.records.len());
-                    encode_restart(hard, base, entries)?
+                    encode_restart(hard, base, entries, testimony)?
+                }
+                Record::Witness(record) => {
+                    let mut out = vec![WITNESS];
+                    record.encode(&mut out)?;
+                    out
                 }
             });
         }
@@ -245,11 +267,22 @@ fn encode_write(write: &Write) -> Result<Vec<u8>, JournalError> {
     Ok(out)
 }
 
-fn encode_restart(hard: Hard, base: &Base, entries: &[Entry]) -> Result<Vec<u8>, JournalError> {
+fn encode_restart(
+    hard: Hard,
+    base: &Base,
+    entries: &[Entry],
+    testimony: &[Testimony],
+) -> Result<Vec<u8>, JournalError> {
     let mut out = vec![RESTART];
     put_hard(&mut out, hard);
     base.encode(&mut out)?;
     put_entries(&mut out, entries)?;
+    let count = u32::try_from(testimony.len())
+        .map_err(|_| std::io::Error::other(format!("{} records in one record", testimony.len())))?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for record in testimony {
+        record.encode(&mut out)?;
+    }
     Ok(out)
 }
 
@@ -283,7 +316,17 @@ fn replay(recovered: &mut Recovered, lsn: Lsn, payload: &[u8]) -> Result<(), Jou
             recovered.base = Base::decode(&mut reader).map_err(undecodable)?;
             recovered.entries.clear();
             read_entries(&mut reader, &mut recovered.entries).map_err(undecodable)?;
+            recovered.testimony.clear();
+            let count: u32 = reader.read().map_err(undecodable)?;
+            for _ in 0..count {
+                recovered
+                    .testimony
+                    .push(Testimony::decode(&mut reader).map_err(undecodable)?);
+            }
         }
+        WITNESS => recovered
+            .testimony
+            .push(Testimony::decode(&mut reader).map_err(undecodable)?),
         other => return Err(undecodable(DecodeError::Tag(other))),
     }
     reader.finish().map_err(undecodable)

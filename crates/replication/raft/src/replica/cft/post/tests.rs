@@ -7,6 +7,7 @@ fn mail(term: u64) -> Mail {
     Mail::Core(Message::Vote {
         term: Term::new(term),
         verdict: Verdict::Granted,
+        testimony: Vec::new(),
     })
 }
 

@@ -4,7 +4,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::log::{Base, Entry, put_u64s, too_long};
+use crate::log::{Base, Entry, Testimony, put_u64s, too_long};
 use crate::position::{Incarnation, Index, Position, Term, Time};
 
 const REQUEST_VOTE: u8 = 0;
@@ -87,6 +87,9 @@ pub enum Message {
         term: Term,
         /// Its answer.
         verdict: Verdict,
+        /// With a granted vote, the voter's records of writes on the fast
+        /// path, from which the leader takes back those that may be done.
+        testimony: Vec<Testimony>,
     },
     /// A pre-candidate asks whether a voter would vote for it in `term`,
     /// the term after its own, which it has not started; its log ends at
@@ -161,7 +164,19 @@ impl Message {
                 });
             }
             Self::PreVote { term, last } => put_ask(out, PRE_VOTE, *term, *last),
-            Self::Vote { term, verdict } => put_verdict(out, VOTE, *term, *verdict),
+            Self::Vote {
+                term,
+                verdict,
+                testimony,
+            } => {
+                put_verdict(out, VOTE, *term, *verdict);
+                let count =
+                    u32::try_from(testimony.len()).map_err(|_| too_long(testimony.len()))?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for record in testimony {
+                    record.encode(out)?;
+                }
+            }
             Self::PreVoted { term, verdict } => put_verdict(out, PRE_VOTED, *term, *verdict),
             Self::Append(append) => {
                 out.push(APPEND);
@@ -248,10 +263,19 @@ impl Message {
                 term,
                 last: position(&mut reader)?,
             },
-            VOTE => Self::Vote {
-                term,
-                verdict: verdict(&mut reader)?,
-            },
+            VOTE => {
+                let verdict = verdict(&mut reader)?;
+                let count: u32 = reader.read()?;
+                let mut testimony = Vec::new();
+                for _ in 0..count {
+                    testimony.push(Testimony::decode(&mut reader)?);
+                }
+                Self::Vote {
+                    term,
+                    verdict,
+                    testimony,
+                }
+            }
             PRE_VOTED => Self::PreVoted {
                 term,
                 verdict: verdict(&mut reader)?,

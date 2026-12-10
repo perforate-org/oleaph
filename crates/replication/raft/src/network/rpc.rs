@@ -253,6 +253,7 @@ mod tests {
                     Just(oleaph_cft::Mail::Core(Core::Vote {
                         term,
                         verdict: Verdict::Granted,
+                        testimony: Vec::new(),
                     })),
                     Just(oleaph_cft::Mail::Image(Transfer::Want {
                         term,
