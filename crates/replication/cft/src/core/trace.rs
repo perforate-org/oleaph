@@ -208,7 +208,7 @@ fn base_of(entries: &[Entry]) -> Base {
         .rev()
         .find_map(|(at, entry)| match entry.payload() {
             Payload::Change(members) => Some((Index::new(1).plus(at).unwrap(), members.clone())),
-            Payload::Blank | Payload::Command(_) => None,
+            Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
         });
     Base::new(last, change)
 }
@@ -257,7 +257,11 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             let message = if tag == "PreVoted" {
                 Message::PreVoted { term, verdict }
             } else {
-                Message::Vote { term, verdict }
+                Message::Vote {
+                    term,
+                    verdict,
+                    testimony: Vec::new(),
+                }
             };
             (from, id(body.field("to")?.text()?), message)
         }
@@ -504,7 +508,7 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::Candidate { granted, plea } => {
+        Role::Candidate { granted, plea, .. } => {
             check("role", "Candidate".to_owned(), model.role.clone());
             check(
                 "granted",
@@ -785,6 +789,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
             message: Message::Vote {
                 term,
                 verdict: Verdict::Granted,
+                testimony: Vec::new(),
             },
         },
     );

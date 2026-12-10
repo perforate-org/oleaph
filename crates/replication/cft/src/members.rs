@@ -196,6 +196,16 @@ impl Members {
         majority(&self.old, holders) && majority(&self.new, holders)
     }
 
+    /// Whether a new leader takes back a write on the fast path that
+    /// `holders`, among the voters that elected it, recorded: ⌈f/2⌉ + 1 of
+    /// the old voters or of the new hold it, of 2f + 1 each. A write a
+    /// superquorum recorded is held by that many of any quorum.
+    pub(crate) fn takes_back(&self, holders: &BTreeSet<NodeId>) -> bool {
+        [&self.old, &self.new].into_iter().any(|group| {
+            !group.is_empty() && group.intersection(holders).count() >= recovers(group.len())
+        })
+    }
+
     /// How far a quorum holds the log, when each member holds it as far
     /// as `held` says.
     pub(crate) fn agreed(&self, held: impl Fn(NodeId) -> Index) -> Index {
@@ -234,6 +244,21 @@ impl Members {
 }
 
 /// Whether `holders` hold a majority of `group`; never for an empty one.
+/// How many of a quorum's records make a new leader take a write back, of
+/// `voters` = 2f + 1: ⌈f/2⌉ + 1.
+const fn recovers(voters: usize) -> usize {
+    let faults = voters.saturating_sub(1) >> 1;
+    faults.div_ceil(2).saturating_add(1)
+}
+
+/// How many records, the leader's among them, make a write done, of
+/// `voters` = 2f + 1: f + ⌈f/2⌉ + 1.
+#[must_use]
+pub const fn superquorum(voters: usize) -> usize {
+    let faults = voters.saturating_sub(1) >> 1;
+    faults.saturating_add(faults.div_ceil(2)).saturating_add(1)
+}
+
 fn majority(group: &BTreeSet<NodeId>, holders: &BTreeSet<NodeId>) -> bool {
     let held = group.intersection(holders).count();
     held.saturating_mul(2) > group.len()

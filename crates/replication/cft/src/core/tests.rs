@@ -14,6 +14,8 @@ use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 use crate::position::{Incarnation, Index, Position, Term};
 
+mod fast;
+
 const HEARTBEAT: u64 = 50;
 
 fn node(id: u64) -> NodeId {
@@ -221,7 +223,7 @@ impl Cluster {
             .rev()
             .find_map(|entry| match entry.payload() {
                 Payload::Change(members) => Some(members.new_voters().clone()),
-                Payload::Blank | Payload::Command(_) => None,
+                Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
             })
             .unwrap_or_default()
     }
@@ -1037,6 +1039,7 @@ fn echoes_are_ignored_and_strangers_heard() {
     let refusal = Message::Vote {
         term: Term::new(5),
         verdict: Verdict::Refused,
+        testimony: Vec::new(),
     };
     for message in [ask.clone(), refusal.clone()] {
         let echo = core.handle(Event::Received {

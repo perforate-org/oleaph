@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
-use super::{Edit, Members, Part};
+use super::{Edit, Members, Part, recovers, superquorum};
 use crate::position::Index;
 
 fn nodes(ids: &[u64]) -> BTreeSet<NodeId> {
@@ -165,4 +165,27 @@ proptest! {
         bytes.truncate(cut.index(bytes.len()));
         prop_assert_eq!(Members::decode(&mut Reader::new(&bytes)), Err(DecodeError::Truncated));
     }
+}
+
+#[test]
+fn the_fast_paths_thresholds_follow_the_faults_tolerated() {
+    let thresholds: Vec<(usize, usize)> = (1..=7)
+        .map(|voters| (superquorum(voters), recovers(voters)))
+        .collect();
+    assert_eq!(
+        thresholds,
+        [(1, 1), (1, 1), (3, 2), (3, 2), (4, 2), (4, 2), (6, 3)]
+    );
+}
+
+#[test]
+fn a_write_is_taken_back_from_either_group_of_a_joint_change() {
+    let members = joint();
+    assert!(members.takes_back(&nodes(&[1, 2])), "two of the old");
+    assert!(members.takes_back(&nodes(&[3, 4])), "two of the new");
+    assert!(
+        !members.takes_back(&nodes(&[1, 4, 5])),
+        "one of each, and a learner"
+    );
+    assert!(!Members::none().takes_back(&nodes(&[1])), "nobody votes");
 }

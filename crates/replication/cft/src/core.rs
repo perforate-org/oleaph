@@ -7,6 +7,7 @@ mod step;
 mod tests;
 #[cfg(test)]
 mod trace;
+mod witness;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +16,10 @@ use oleaph_consensus::NodeId;
 use self::disk::Disk;
 pub use self::disk::WriteId;
 pub use self::step::{Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Write};
+pub use self::witness::Witnessed;
+use self::witness::{Gathered, Pool};
 use crate::log::{Base, Entry, Log, Merged, Payload};
+use crate::log::{Fast, FastId, Testimony};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::position::Time;
@@ -299,6 +303,9 @@ enum Role {
         granted: BTreeSet<NodeId>,
         /// Whether it stands for a revival, which takes every voter.
         plea: Plea,
+        /// The records of writes on the fast path the voters that granted
+        /// their vote hold, its own among them.
+        gathered: Gathered,
     },
     Leader {
         peers: BTreeMap<NodeId, Progress>,
@@ -306,6 +313,9 @@ enum Role {
         since: Time,
         /// Where its first entry, the blank one, sits.
         first: Index,
+        /// Where the writes on the fast path it took back, which follow
+        /// its blank entry, end: it reads nothing before they commit.
+        taken: Index,
     },
 }
 
@@ -359,6 +369,16 @@ impl Role {
 ///   leader's snapshot instead, unless its disk holds the snapshot's last
 ///   entry, when it learns only that it is committed.
 ///
+/// - **The fast path (CURP).** A replica witnesses a write that touches
+///   no key of another write it holds ([`Core::witness`]); the leader
+///   appends one at once ([`Core::accept`]). A write a superquorum of
+///   replicas recorded in the term of the leader that appended it is
+///   done before it commits: a voter sends its records with its vote, and
+///   a new leader appends, after its blank entry, each write enough of its
+///   voters hold and its log lacks, and reads nothing before those commit.
+///   `witness` holds the records, which a replica forgets once it
+///   commits their write.
+///
 /// The core reads no clock and does no I/O: each [`Event`] returns a
 /// [`Step`] for the driver to carry out, which says what to write, what
 /// to send and how far to apply.
@@ -378,6 +398,8 @@ pub struct Core {
     tightening: Option<Index>,
     role: Role,
     commit: Index,
+    /// Its records of writes on the fast path, as a witness.
+    pool: Pool,
     now: Time,
     deadline: Time,
     draws: u64,
@@ -417,6 +439,7 @@ impl Core {
             tightening: None,
             role: Role::follower(None, Wait::Waiting),
             commit,
+            pool: Pool::default(),
             now: Time::default(),
             deadline: Time::default(),
             draws,
@@ -672,10 +695,82 @@ impl Core {
         I: IntoIterator<Item = Vec<u8>>,
     {
         self.leads()?;
+        Ok(self.put_forward(commands.into_iter().map(Payload::Command)))
+    }
+
+    // ------------------------------------------------------------------
+    // The fast path (CURP): it witnesses writes, the leader appends them,
+    // a new leader takes back those that may be done, and a replica
+    // forgets a write once it committed it. `witness` holds the
+    // records.
+    // ------------------------------------------------------------------
+    /// As a witness, records `fast` in its term unless it holds another
+    /// write of one of its keys. The writer counts the record if the term
+    /// is that of the leader that appended the write.
+    pub fn witness(&mut self, fast: Fast) -> Witnessed {
+        if matches!(self.role, Role::Leader { .. }) {
+            return Witnessed::Leads;
+        }
+        if !self.members.votes(self.config.me) {
+            return Witnessed::Outside;
+        }
+        self.pool.witness(fast, self.hard.term())
+    }
+
+    /// As the leader, appends `fast` to the log and records it in its
+    /// term, whatever it holds: the witnesses turn down a write of a key
+    /// another write they hold touches.
+    ///
+    /// # Errors
+    ///
+    /// [`NotLeader`] if it does not lead its term.
+    pub fn accept(&mut self, fast: Fast) -> Result<(Proposed, Step), NotLeader> {
+        self.leads()?;
+        self.pool.accept(fast.clone(), self.hard.term());
+        Ok(self.put_forward([Payload::Fast(fast)]))
+    }
+
+    /// The writes on the fast path a new leader takes back from the records
+    /// of the voters that elected it: each that enough of them hold and
+    /// its log lacks.
+    fn take_back(&self, gathered: Gathered) -> Vec<Fast> {
+        let held: BTreeSet<FastId> = self
+            .log
+            .after(self.log.start())
+            .iter()
+            .filter_map(|entry| match entry.payload() {
+                Payload::Fast(fast) => Some(fast.id()),
+                Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
+            })
+            .collect();
+        gathered
+            .recovered(&self.members)
+            .into_iter()
+            .filter(|fast| !held.contains(&fast.id()))
+            .collect()
+    }
+
+    /// Commits up to `upto`, if that is further, and forgets the records
+    /// of the writes on the fast path that commit with it.
+    fn commit_to(&mut self, upto: Index) {
+        if upto <= self.commit {
+            return;
+        }
+        let count = upto.since(self.commit);
+        for entry in self.log.after(self.commit).iter().take(count) {
+            if let Payload::Fast(fast) = entry.payload() {
+                self.pool.forget(fast.id());
+            }
+        }
+        self.commit = upto;
+    }
+
+    /// As the leader, appends `payloads` in one write and sends them.
+    fn put_forward(&mut self, payloads: impl IntoIterator<Item = Payload>) -> (Proposed, Step) {
         let before = (self.hard, self.commit);
         let mut step = Step::default();
         let after = self.log.last_index();
-        let last = self.append(commands.into_iter().map(Payload::Command), &mut step);
+        let last = self.append(payloads, &mut step);
         self.replicate_all(&mut step);
         self.advance();
         let proposed = Proposed {
@@ -683,7 +778,7 @@ impl Core {
             after,
             last,
         };
-        Ok((proposed, step.close(before, self.hard, self.commit)))
+        (proposed, step.close(before, self.hard, self.commit))
     }
 
     /// Founds a new shard with the voters `voters`: appends the log's
@@ -786,7 +881,13 @@ impl Core {
     pub fn read(&self) -> Result<Index, ReadError> {
         self.leads()?;
         let own = self.log.term_at(self.commit) == Some(self.hard.term());
-        if own && self.heard_within(self.config.lease()) {
+        let taken = match self.role {
+            Role::Leader { taken, .. } => taken,
+            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Candidate { .. } => {
+                Index::ZERO
+            }
+        };
+        if own && taken <= self.commit && self.heard_within(self.config.lease()) {
             Ok(self.commit)
         } else {
             Err(ReadError::Unsure)
@@ -1067,9 +1168,12 @@ impl Core {
             return;
         };
         self.hard = self.hard.voted(term, Some(self.config.me));
+        let mut gathered = Gathered::default();
+        gathered.take(self.config.me, self.pool.testimony());
         self.role = Role::Candidate {
             granted: BTreeSet::from([self.config.me]),
             plea,
+            gathered,
         };
         self.wait();
         let last = self.log.last();
@@ -1083,7 +1187,7 @@ impl Core {
     /// Becomes the leader once a quorum granted its vote, or every voter
     /// its revival: then it holds every entry a voter does.
     fn count(&mut self, step: &mut Step) {
-        let Role::Candidate { granted, plea } = &self.role else {
+        let Role::Candidate { granted, plea, .. } = &self.role else {
             return;
         };
         let elected = match plea {
@@ -1095,12 +1199,26 @@ impl Core {
         }
         self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         let first = self.log.last_index().next().unwrap_or_default();
-        self.role = Role::Leader {
-            peers: BTreeMap::new(),
-            since: self.now,
-            first,
+        let role = std::mem::replace(
+            &mut self.role,
+            Role::Leader {
+                peers: BTreeMap::new(),
+                since: self.now,
+                first,
+                taken: first,
+            },
+        );
+        let back = match role {
+            Role::Candidate { gathered, .. } => self.take_back(gathered),
+            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Leader { .. } => Vec::new(),
         };
-        let _blank = self.append([Payload::Blank], step);
+        let taken = self.append(
+            std::iter::once(Payload::Blank).chain(back.into_iter().map(Payload::Fast)),
+            step,
+        );
+        if let Role::Leader { taken: end, .. } = &mut self.role {
+            *end = taken;
+        }
         self.track();
         self.replicate_all(step);
         self.deadline = self.now.after(self.config.heartbeat);
@@ -1138,30 +1256,40 @@ impl Core {
             (Recall::Forgetful, Plea::Vote) => false,
         };
         let grant = term == self.hard.term() && free && pleads && last.covers(self.log.last());
-        let verdict = if grant {
+        let (verdict, testimony) = if grant {
             if self.hard.vote().is_none() {
                 self.hard = self.hard.voted(term, Some(from));
             }
             self.wait();
-            Verdict::Granted
+            (Verdict::Granted, self.pool.testimony())
         } else {
-            Verdict::Refused
+            (Verdict::Refused, Vec::new())
         };
         step.send(
             from,
             Message::Vote {
                 term: self.hard.term(),
                 verdict,
+                testimony,
             },
         );
     }
 
-    fn vote(&mut self, from: NodeId, term: Term, verdict: Verdict, step: &mut Step) {
+    fn vote(
+        &mut self,
+        from: NodeId,
+        (term, verdict, testimony): (Term, Verdict, Vec<Testimony>),
+        step: &mut Step,
+    ) {
         if term != self.hard.term() || verdict != Verdict::Granted {
             return;
         }
-        if let Role::Candidate { granted, .. } = &mut self.role {
+        if let Role::Candidate {
+            granted, gathered, ..
+        } = &mut self.role
+        {
             let _new: bool = granted.insert(from);
+            gathered.take(from, testimony);
             self.count(step);
         }
     }
@@ -1207,7 +1335,11 @@ impl Core {
             Message::RequestVote { term, last, plea } => {
                 self.request_vote(from, (term, last, plea), step);
             }
-            Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
+            Message::Vote {
+                term,
+                verdict,
+                testimony,
+            } => self.vote(from, (term, verdict, testimony), step),
             Message::Append(append) => self.take(from, &append, step),
             Message::Ack {
                 term,
@@ -1379,8 +1511,7 @@ impl Core {
         if append.incarnation() == Some(self.hard.incarnation()) {
             self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         }
-        let known = append.commit().min(last);
-        self.commit = self.commit.max(known);
+        self.commit_to(append.commit().min(last));
         let prompt = if entries.is_empty() {
             Prompt::Heartbeat
         } else {
@@ -1525,7 +1656,7 @@ impl Core {
             }
         });
         if self.log.term_at(quorum) == Some(self.hard.term()) {
-            self.commit = self.commit.max(quorum);
+            self.commit_to(quorum);
         }
     }
 }

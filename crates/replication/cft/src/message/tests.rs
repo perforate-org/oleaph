@@ -8,7 +8,7 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
 
 use super::{ACK, APPEND, SNAPSHOT, VOTE};
-use crate::log::{Base, Entry, Payload};
+use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 use crate::position::{Incarnation, Index, Position, Term, Time};
@@ -17,10 +17,27 @@ fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         Just(Payload::Blank),
         prop::collection::vec(any::<u8>(), 0..40).prop_map(Payload::Command),
+        testimony().prop_map(|record| Payload::Fast(record.fast().clone())),
         (nodes(), nodes(), nodes()).prop_map(|(old, new, learners)| {
             Payload::Change(Members::new(old, BTreeSet::new()).towards(new, learners))
         }),
     ]
+}
+
+fn testimony() -> impl Strategy<Value = Testimony> {
+    (
+        any::<u64>(),
+        any::<u64>(),
+        prop::collection::btree_set(prop::collection::vec(any::<u8>(), 0..8), 0..4),
+        prop::collection::vec(any::<u8>(), 0..16),
+        any::<u64>(),
+    )
+        .prop_map(|(gate, seq, keys, command, term)| {
+            Testimony::new(
+                Fast::new(FastId::new(gate, seq), keys, command),
+                Term::new(term),
+            )
+        })
 }
 
 fn entry() -> impl Strategy<Value = Entry> {
@@ -59,7 +76,16 @@ fn message() -> impl Strategy<Value = Message> {
         )
             .prop_map(|(term, last, plea)| Message::RequestVote { term, last, plea }),
         (term.clone(), place.clone()).prop_map(|(term, last)| Message::PreVote { term, last }),
-        (term.clone(), verdict()).prop_map(|(term, verdict)| Message::Vote { term, verdict }),
+        (
+            term.clone(),
+            verdict(),
+            prop::collection::vec(testimony(), 0..3)
+        )
+            .prop_map(|(term, verdict, testimony)| Message::Vote {
+                term,
+                verdict,
+                testimony
+            }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
         (
             term.clone(),
