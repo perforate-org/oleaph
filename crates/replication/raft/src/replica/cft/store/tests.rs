@@ -234,6 +234,7 @@ fn a_founded_cluster_spreads_its_shards_and_takes_writes() {
                 .read_local(|state| state.kv().checkpointed().is_some()),
             "n1 keeps the first shard in pages"
         );
+        assert!(format!("{one:?}").contains("replicas"), "{one:?}");
         let nodes = one.inbox().memberships().nodes();
         assert_eq!(
             nodes.keys().copied().collect::<Vec<_>>(),

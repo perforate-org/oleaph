@@ -116,6 +116,9 @@ exclude_re = [
     # The election seed only spreads the replicas' timeouts; any seed
     # elects a leader.
     "replace \\^ with [|&] in Replica<C>::open",
+    # A change that waits while it leads until it settles and it no longer
+    # leads never ends: a timeout, not a failure.
+    "replace \\|\\| with && in Replica<C>::edit",
 ]
 # What the simulation runs only with the `cft` feature: mutation testing
 # builds without it, so no test could catch a mutant there.

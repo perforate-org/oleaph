@@ -246,3 +246,6 @@ impl<C: Config, T: Transport<C>> Courier<C, T> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

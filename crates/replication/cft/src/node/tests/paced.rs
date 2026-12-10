@@ -258,6 +258,11 @@ fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
     assert_eq!(leader.applied(), index);
     assert_eq!(leader.snapshotted(), Index::ZERO);
     assert_eq!(leader.voters().len(), 3);
+    assert_eq!(
+        leader.everyone(),
+        (1..=3).map(node).collect(),
+        "everyone votes"
+    );
     assert!(leader.settled(), "the founding committed");
     assert_eq!(leader.part(node(2)), Part::Voter);
     assert_eq!(leader.part(node(4)), Part::Stranger);
