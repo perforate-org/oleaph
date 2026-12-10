@@ -14,7 +14,7 @@ use std::io;
 use std::mem;
 use std::sync::Arc;
 
-use oleaph_cft::{Base, Image, Index, Machine, Members, Position, Stage, Term};
+use oleaph_cft::{Base, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{AnyMedium, Outcome, Restrata, Spans, Version};
@@ -122,8 +122,40 @@ struct Inner {
     held: Held,
     /// Where the replica lives, and where its splits sow.
     home: Home,
-    /// Its encoded image, when it keeps its keys in memory.
-    snapshots: SnapshotDir,
+    /// Its encoded image, when it keeps its keys in memory. An image is
+    /// taken and stored outside the state's lock, so this has its own.
+    snapshots: Arc<Mutex<Stored>>,
+}
+
+/// The image a replica stores, and where its state ends.
+#[derive(Debug)]
+struct Stored {
+    dir: SnapshotDir,
+    /// The last index the stored image, or the pages' checkpoint that took
+    /// its place, holds the log up to.
+    at: Index,
+}
+
+impl Stored {
+    /// Stores `bytes`, the image that holds the log up to `at`, in place
+    /// of the one it stores, unless that one is newer: an image taken
+    /// outside the state's lock may come after a leader's.
+    fn store(&mut self, bytes: &SnapshotBytes, at: Index) -> Result<Imaged<()>> {
+        if self.at > at {
+            return Ok(Imaged::Overtaken);
+        }
+        self.dir.store(bytes)?;
+        self.at = at;
+        Ok(Imaged::At(at, ()))
+    }
+
+    /// Removes the stored image: the pages' checkpoint that holds the log
+    /// up to `at` takes its place.
+    fn remove(&mut self, at: Index) -> Result<()> {
+        self.dir.remove()?;
+        self.at = self.at.max(at);
+        Ok(())
+    }
 }
 
 impl AsMut<ShardStateOn<AnyMedium>> for Inner {
@@ -151,6 +183,10 @@ impl ShardMachine {
         };
         let (held, state, _) = ShardStateOn::open(keys_at(&home)?, start, Held::read, checkpointed)
             .map_err(Error::from)?;
+        let snapshots = Arc::new(Mutex::new(Stored {
+            dir: snapshots,
+            at: held.applied,
+        }));
         Ok(Self(Arc::new(Mutex::new(Inner {
             state,
             held,
@@ -285,11 +321,12 @@ impl Inner {
         )
         .map_err(Error::from)?;
         self.state = state;
+        let mut stored = self.snapshots.lock();
         if &opened != held {
-            return Err(self.snapshots.damaged(SnapshotDamage::MetaMismatch));
+            return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
         }
         self.held = opened;
-        self.snapshots.remove()
+        stored.remove(held.applied)
     }
 
     /// Takes `state` in place of the applied one, on the medium the
@@ -312,6 +349,7 @@ impl Machine for ShardMachine {
     type Output = Result<Applied>;
     type Image = ShardImage;
     type Stage = ShardStage;
+    type Imaging = ShardImaging;
 
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
         let mut inner = self.0.lock();
@@ -328,48 +366,26 @@ impl Machine for ShardMachine {
     }
 
     fn image(&mut self, at: Index) -> io::Result<ShardImage> {
-        {
-            // Entries that are no commands, blanks and changes of members,
-            // apply to the core alone: the state holds the log up to `at`
-            // as long as it applied no command past it.
-            let mut inner = self.0.lock();
-            if inner.held.applied > at {
-                return Err(io::Error::other(format!(
-                    "the state holds the log up to {}, past {at}",
-                    inner.held.applied
-                )));
-            }
-            inner.held.applied = at;
-        }
-        let (held, taken) = ShardStateOn::cut(
-            || self.0.lock(),
-            |inner: &Inner| {
-                let mut prefix = Vec::new();
-                inner.held.put(&mut prefix);
-                (inner.held.clone(), prefix)
-            },
-        )
-        .map_err(|error| Error::from(error).into_io())?;
-        let mut meta = Vec::new();
-        held.put(&mut meta);
-        let pieces = match taken {
-            Taken::Chunks(chunks) => {
-                let bytes = SnapshotBytes::of_chunks(&held, &chunks)?;
-                self.0
-                    .lock()
-                    .snapshots
-                    .store(&bytes)
-                    .map_err(Error::into_io)?;
-                Pieces::encoded::<Held>(&bytes, &mut |_| ())?.1
-            }
-            Taken::Checkpoint(checkpoint) => {
-                // The pages hold it durably: a stored image is older.
-                self.0.lock().snapshots.remove().map_err(Error::into_io)?;
-                Pieces::checkpoint(&checkpoint, &mut |_| ())?
-            }
-            other => return Err(io::Error::other(format!("{other:?}"))),
+        let Imaged::At(_, image) = self.hold(at)?.take()? else {
+            return Err(io::Error::other("a newer image was kept meanwhile"));
         };
-        Ok(ShardImage { meta, pieces })
+        Ok(image)
+    }
+
+    fn hold(&mut self, at: Index) -> io::Result<ShardImaging> {
+        // Entries that are no commands, blanks and changes of members,
+        // apply to the core alone: the state holds the log up to `at` as
+        // long as it applied no command past it.
+        let mut inner = self.0.lock();
+        if inner.held.applied > at {
+            return Err(io::Error::other(format!(
+                "the state holds the log up to {}, past {at}",
+                inner.held.applied
+            )));
+        }
+        inner.held.applied = at;
+        drop(inner);
+        Ok(ShardImaging(self.clone()))
     }
 
     fn stage(&mut self) -> io::Result<ShardStage> {
@@ -395,7 +411,12 @@ impl Machine for ShardMachine {
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
                 let bytes = SnapshotBytes::of_chunks(&held, &chunks)?;
-                inner.snapshots.store(&bytes).map_err(Error::into_io)
+                let _stored = inner
+                    .snapshots
+                    .lock()
+                    .store(&bytes, at)
+                    .map_err(Error::into_io)?;
+                Ok(())
             }
             Taking::Pages(staging) => {
                 let staged = staging.finish().map_err(Error::into_io)?;
@@ -405,6 +426,57 @@ impl Machine for ShardMachine {
             }
             Taking::IntoPages(_) => Err(io::Error::other(DecodeError::Truncated)),
         }
+    }
+}
+
+/// An image of a shard's state, taken outside the replica's lock: the
+/// state is held at a version, whose keys writes after it forget nothing
+/// of, and cut a chunk at a time, each under the state's lock, so the
+/// replica goes on applying meanwhile.
+#[derive(Debug)]
+pub(crate) struct ShardImaging(ShardMachine);
+
+impl Imaging for ShardImaging {
+    type Image = ShardImage;
+
+    fn take(self) -> io::Result<Imaged<ShardImage>> {
+        let machine = self.0;
+        let snapshots = Arc::clone(&machine.0.lock().snapshots);
+        // A split while it cuts starts it again, after the split.
+        let (held, taken) = ShardStateOn::cut(
+            || machine.0.lock(),
+            |inner: &Inner| {
+                let mut prefix = Vec::new();
+                inner.held.put(&mut prefix);
+                (inner.held.clone(), prefix)
+            },
+        )
+        .map_err(|error| Error::from(error).into_io())?;
+        let mut meta = Vec::new();
+        held.put(&mut meta);
+        let pieces = match taken {
+            Taken::Chunks(chunks) => {
+                let bytes = SnapshotBytes::of_chunks(&held, &chunks)?;
+                let stored = snapshots
+                    .lock()
+                    .store(&bytes, held.applied)
+                    .map_err(Error::into_io)?;
+                if stored == Imaged::Overtaken {
+                    return Ok(Imaged::Overtaken);
+                }
+                Pieces::encoded::<Held>(&bytes, &mut |_| ())?.1
+            }
+            Taken::Checkpoint(checkpoint) => {
+                // The pages hold it durably: a stored image is older.
+                snapshots
+                    .lock()
+                    .remove(held.applied)
+                    .map_err(Error::into_io)?;
+                Pieces::checkpoint(&checkpoint, &mut |_| ())?
+            }
+            other => return Err(io::Error::other(format!("{other:?}"))),
+        };
+        Ok(Imaged::At(held.applied, ShardImage { meta, pieces }))
     }
 }
 

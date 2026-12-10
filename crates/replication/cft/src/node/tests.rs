@@ -12,6 +12,7 @@ use oleaph_wal::Options;
 
 use super::answer::channel;
 use super::disk::{Disk, Job, Restart, Until};
+use super::imager::Imager;
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
     Wall,
@@ -19,7 +20,7 @@ use super::{
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
 };
-use crate::image::Assembly;
+use crate::image::{Assembly, Ready};
 use crate::journal::Journal;
 use crate::log::{Entry, Payload};
 use crate::members::Members;
@@ -124,6 +125,7 @@ impl Machine for Record {
     type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
+    type Imaging = Ready<Vec<Vec<u8>>>;
 
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
@@ -152,6 +154,10 @@ impl Machine for Record {
                 Ok(bytes)
             })
             .collect::<io::Result<_>>()
+    }
+
+    fn hold(&mut self, at: Index) -> io::Result<Ready<Vec<Vec<u8>>>> {
+        Ok(Ready::new(at, self.image(at)?))
     }
 
     fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
@@ -591,6 +597,7 @@ impl Machine for Fragile {
     type Output = ();
     type Image = Vec<Vec<u8>>;
     type Stage = Vec<Vec<u8>>;
+    type Imaging = Ready<Vec<Vec<u8>>>;
 
     fn apply(&mut self, _index: Index, command: &[u8]) {
         if command == b"boom" {
@@ -605,6 +612,10 @@ impl Machine for Fragile {
 
     fn image(&mut self, _at: Index) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
+    }
+
+    fn hold(&mut self, at: Index) -> io::Result<Ready<Vec<Vec<u8>>>> {
+        Ok(Ready::new(at, self.image(at)?))
     }
 
     fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
@@ -738,6 +749,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         clock: Box::new(Wall::new()),
         held: None,
         logged: 0,
+        imager: Imager::AtOnce,
         assembly: Assembly::default(),
         compaction: Compaction::never(),
     }
@@ -1073,7 +1085,12 @@ fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     // lags behind the commits may take no snapshot for a while.
     let deadline = patience_ends();
     let mut n = 0_u8;
-    while cluster.machines[&lost].images.load(Ordering::SeqCst) == 0 {
+    // Its imager takes the image, then the core the snapshot.
+    let snapshotted = |of: &Cluster| {
+        let handle = of.handles.lock().unwrap()[&lost].clone();
+        handle.status().unwrap().snapshotted() > Index::ZERO
+    };
+    while !snapshotted(&cluster) {
         assert!(Instant::now() < deadline, "n3 never took a snapshot");
         let _at = cluster.commit(&[n]);
         n = n.wrapping_add(1);
@@ -1467,5 +1484,6 @@ fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
         "{growing} images as its state grew"
     );
     let capped = images(Compaction::with_state(1, 4));
-    assert!(capped >= 20, "{capped} images every 4 bytes of commands");
+    // Every 2 commands, but for those it skips while it takes one.
+    assert!(capped >= 10, "{capped} images every 4 bytes of commands");
 }

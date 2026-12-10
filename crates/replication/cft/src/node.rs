@@ -50,7 +50,7 @@ use crate::core::{
     ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError,
     Snapshot, Step, Time, Write, WriteId,
 };
-use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
+use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Payload};
 use crate::members::Edit;
@@ -60,10 +60,12 @@ use crate::position::{Index, Position, Term};
 use self::answer::Answer;
 pub use self::answer::Ticket;
 use self::disk::{Disk, Restart, Told, Until};
+use self::imager::{Busy, Handed, Imager};
 pub use self::status::Status;
 
 mod answer;
 mod disk;
+mod imager;
 mod status;
 
 /// Carries messages to the other replicas of the shard.
@@ -132,6 +134,8 @@ pub trait Machine: Send + 'static {
     type Image: Image;
     /// A state a leader's image goes into.
     type Stage: Stage;
+    /// An image it takes outside the replica's lock.
+    type Imaging: Imaging<Image = Self::Image>;
 
     /// Applies the command committed at `index`. The replica that
     /// proposed it hands its proposer what it gives.
@@ -152,6 +156,17 @@ pub trait Machine: Send + 'static {
     ///
     /// When it cannot, which stops the replica.
     fn image(&mut self, at: Index) -> io::Result<Self::Image>;
+
+    /// Starts an image of its state, which holds the log up to `at`, to
+    /// take outside the replica's lock while it goes on applying: as
+    /// [`Machine::image`] does, but where the image costs about as much
+    /// as the state is large, the replica need not wait for it. A machine
+    /// whose images are cheap takes it here ([`Ready`]).
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn hold(&mut self, at: Index) -> io::Result<Self::Imaging>;
 
     /// An empty state to put a leader's image in.
     ///
@@ -552,6 +567,7 @@ enum Run {
 #[derive(Debug)]
 struct Threads {
     disk: JoinHandle<Result<(), JournalError>>,
+    imager: JoinHandle<()>,
     ticker: JoinHandle<()>,
     /// Dropping it wakes the ticker to end.
     ring: Sender<()>,
@@ -599,8 +615,8 @@ trait Paced: Send + Sync {
 
 impl<O: Send + 'static> Node<O> {
     /// Starts the replica of `parts` from what its journal held and what
-    /// its machine holds, on threads of its own: a ticker, and one that
-    /// syncs the journal.
+    /// its machine holds, on threads of its own: a ticker, one that syncs
+    /// the journal, and one that takes the machine's images.
     ///
     /// # Errors
     ///
@@ -609,13 +625,19 @@ impl<O: Send + 'static> Node<O> {
     pub fn start<L: Link, M: Machine<Output = O>>(start: Start<L, M>) -> Result<Self, Stopped> {
         let pulse = start.config.pulse();
         let (jobs, queue) = mpsc::channel();
-        let (journal, shared) = Shared::new(start, Box::new(Wall::new()), |journal| {
+        let (hand, handed) = mpsc::channel();
+        let way = Imager::Thread(Some(hand), Busy::Idle);
+        let (journal, shared) = Shared::new(start, Box::new(Wall::new()), way, |journal| {
             (Disk::Thread(Some(jobs)), Some(journal))
         })?;
         let disk = {
             let shared = Arc::clone(&shared);
             let journal = journal.ok_or(Stopped::DiskLost)?;
             thread::spawn(move || disk::sync(journal, queue, &*shared))
+        };
+        let imager = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || imager::serve(&handed, |imaged| shared.imaged(imaged)))
         };
         let (ring, bell) = mpsc::channel::<()>();
         let ticker = {
@@ -624,7 +646,12 @@ impl<O: Send + 'static> Node<O> {
         };
         Ok(Self {
             handle: Handle(shared),
-            run: Run::Threads(Threads { disk, ticker, ring }),
+            run: Run::Threads(Threads {
+                disk,
+                imager,
+                ticker,
+                ring,
+            }),
         })
     }
 
@@ -639,7 +666,7 @@ impl<O: Send + 'static> Node<O> {
         start: Start<L, M>,
         clock: impl Clock,
     ) -> Result<(Self, Pace), Stopped> {
-        let (_, shared) = Shared::new(start, Box::new(clock), |journal| {
+        let (_, shared) = Shared::new(start, Box::new(clock), Imager::AtOnce, |journal| {
             (Disk::paced(journal), None)
         })?;
         let paced: Arc<dyn Paced> = Arc::<Shared<L, M>>::clone(&shared);
@@ -675,15 +702,22 @@ impl<O: Send + 'static> Node<O> {
                 self.handle.0.close();
                 self.handle.0.failure().map_or(Ok(()), Err)
             }
-            Run::Threads(Threads { disk, ticker, ring }) => {
+            Run::Threads(Threads {
+                disk,
+                imager,
+                ticker,
+                ring,
+            }) => {
                 self.handle.0.close();
                 drop(ring);
                 let ticked = ticker.join().map_err(|_| Stopped::Panicked);
+                let imaged = imager.join().map_err(|_| Stopped::Panicked);
                 let synced = disk.join().map_err(|_| Stopped::Panicked);
                 if let Some(failure) = self.handle.0.failure() {
                     return Err(failure);
                 }
                 ticked?;
+                imaged?;
                 Ok(synced??)
             }
         }
@@ -694,12 +728,17 @@ impl<O> Drop for Node<O> {
     fn drop(&mut self) {
         // Closing again, after `stop`, finds nothing left to close.
         self.handle.0.close();
-        if let Run::Threads(Threads { disk, ticker, ring }) =
-            std::mem::replace(&mut self.run, Run::Over)
+        if let Run::Threads(Threads {
+            disk,
+            imager,
+            ticker,
+            ring,
+        }) = std::mem::replace(&mut self.run, Run::Over)
         {
             // Dropping cannot report; `stop` does.
             drop(ring);
             let _ticked = ticker.join();
+            let _imaged = imager.join();
             let _synced = disk.join();
         }
     }
@@ -736,6 +775,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
     fn new(
         start: Start<L, M>,
         clock: Box<dyn Clock>,
+        imager: Imager<M::Imaging>,
         disk: impl FnOnce(Journal) -> (Disk, Option<Journal>),
     ) -> Result<Opened<Self>, Stopped> {
         let Start {
@@ -776,6 +816,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 clock,
                 held: None,
                 logged: 0,
+                imager,
                 assembly: Assembly::default(),
                 compaction,
             }),
@@ -796,6 +837,15 @@ impl<L: Link, M: Machine> Shared<L, M> {
             let _kept = first.get_or_insert(failure);
         }
         self.stop();
+    }
+
+    /// Tells the core what came of taking an image on the imager's
+    /// thread.
+    fn imaged(&self, imaged: io::Result<Imaged<Named<M::Image>>>) {
+        match imaged {
+            Ok(imaged) => self.work(|driver| driver.imaged(imaged)),
+            Err(error) => self.fail(Stopped::Machine(error)),
+        }
     }
 
     /// Does `task` with the core, waiting for it, then hands it what
@@ -936,6 +986,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
     fn close(&self) {
         self.stop();
         let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
+        driver.imager.close();
         let closed = driver.disk.close();
         drop(driver);
         if let Err(failure) = closed {
@@ -1011,6 +1062,8 @@ struct Driver<L, M: Machine> {
     held: Option<Held<M::Image>>,
     /// How many bytes the commands it applied since its last image take.
     logged: u64,
+    /// Who takes its images.
+    imager: Imager<M::Imaging>,
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
     compaction: Compaction,
@@ -1206,15 +1259,33 @@ impl<L: Link, M: Machine> Driver<L, M> {
         Ok(())
     }
 
-    /// Puts a snapshot in place of the entries applied, if the core lets
-    /// it, with the machine's image of them: the image is durable before
-    /// the journal drops the entries.
+    /// Has the machine take an image of the entries applied, if the core
+    /// lets it put a snapshot in their place, and puts it there once it
+    /// is taken ([`Driver::imaged`]): the image is durable before the
+    /// journal drops the entries. A replica on threads of its own goes on
+    /// meanwhile.
     fn compact(&mut self) -> Result<(), Stopped> {
-        let Ok(step) = self.core.compact(self.applied) else {
+        if !self.imager.idle() || self.core.compactable(self.applied).is_err() {
+            return Ok(());
+        }
+        let imaging = self.machine.hold(self.applied).map_err(Stopped::Machine)?;
+        match self.imager.hand(imaging)? {
+            Handed::Taken(imaged) => self.imaged(imaged),
+            Handed::Later => Ok(()),
+        }
+    }
+
+    /// Puts a snapshot in place of the entries `imaged` holds, if the
+    /// core still lets it.
+    fn imaged(&mut self, imaged: Imaged<Named<M::Image>>) -> Result<(), Stopped> {
+        self.imager.done();
+        let Imaged::At(at, named) = imaged else {
             return Ok(());
         };
-        let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
-        self.held = Some(Held::name(self.core.base(), image).map_err(Stopped::Machine)?);
+        let Ok(step) = self.core.compact(at) else {
+            return Ok(());
+        };
+        self.held = Some(named.at(self.core.base()));
         self.logged = 0;
         self.carry(step)
     }

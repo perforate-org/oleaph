@@ -616,16 +616,30 @@ impl Core {
     /// or the log is not known committed up to there, or its disk does
     /// not hold it.
     pub fn compact(&mut self, upto: Index) -> Result<Step, CompactError> {
+        self.compactable(upto)?;
+        let (base, tail) = self.log.compact(upto).ok_or(CompactError::Held)?;
+        let mut step = Step::default();
+        step.put(Snapshot::Taken { base, tail });
+        Ok(step)
+    }
+
+    /// Whether [`Core::compact`] would put a snapshot in place of the
+    /// log up to `upto` now.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::compact`].
+    pub fn compactable(&self, upto: Index) -> Result<(), CompactError> {
         if upto > self.commit {
             return Err(CompactError::Uncommitted);
         }
         if upto > self.disk.durable() {
             return Err(CompactError::Undurable);
         }
-        let (base, tail) = self.log.compact(upto).ok_or(CompactError::Held)?;
-        let mut step = Step::default();
-        step.put(Snapshot::Taken { base, tail });
-        Ok(step)
+        if upto <= self.snapshotted() {
+            return Err(CompactError::Held);
+        }
+        Ok(())
     }
 
     /// Takes one event.
