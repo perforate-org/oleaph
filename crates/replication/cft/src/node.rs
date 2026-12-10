@@ -47,11 +47,11 @@ use oleaph_consensus::NodeId;
 use oleaph_codec::DecodeError;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, NotLeader, Proposed, ReadError, Snapshot, Step,
-    Time, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError,
+    Snapshot, Step, Time, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Stage, Transfer};
-use crate::journal::{Journal, JournalError, Recovered};
+use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Payload};
 use crate::members::Edit;
 use crate::message::Message;
@@ -250,6 +250,19 @@ pub enum Stopped {
     },
 }
 
+/// How often a replica syncs its journal, and so what it counts as held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Syncs {
+    /// After each write, before it counts it: an entry a quorum holds is
+    /// on a quorum's disks ([`Keeping::Synced`]).
+    #[default]
+    EachWrite,
+    /// At most this long after a write: it counts its log in memory, and
+    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`]).
+    Every(Duration),
+}
+
 /// Hands proposals and messages to a running replica whose machine
 /// gives `O` for a command. Cheap to clone.
 pub struct Handle<O = ()>(Arc<dyn Inbox<O>>);
@@ -309,6 +322,12 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// Syncs its journal as `syncs` says from now on (see
+    /// [`Core::keep`]).
+    pub fn keep(&self, syncs: Syncs) {
+        self.0.keep(syncs);
+    }
+
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
     /// before the ask, so that a read of it then is linearizable; or
@@ -345,6 +364,7 @@ trait Inbox<O>: Send + Sync {
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
     fn edit(&self, edit: Edit, answer: Reply<O>);
     fn read(&self, answer: Reply<O>);
+    fn keep(&self, syncs: Syncs);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn status(&self) -> Option<Status>;
     /// Stops taking work and lets the disk's thread go.
@@ -629,7 +649,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
     ) -> Result<Opened<Self>, Stopped> {
         let Start {
             config,
-            journal: (journal, recovered),
+            journal: (mut journal, recovered),
             link,
             machine,
             compaction,
@@ -642,10 +662,19 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 snapshot,
             });
         }
+        let kept = recovered.hard;
+        let core = Core::recover(config, kept, recovered.base, recovered.entries);
+        if core.hard() != kept {
+            // It comes back forgetful, in a new incarnation, which it must
+            // not start twice: an acknowledgement from the one before may
+            // tell of entries it lost.
+            journal.write([Record::Hard(core.hard())])?;
+            journal.sync()?;
+        }
         let (disk, journal) = disk(journal);
         let shared = Arc::new(Self {
             driver: Mutex::new(Driver {
-                core: Core::recover(config, recovered.hard, recovered.base, recovered.entries),
+                core,
                 link,
                 machine,
                 disk,
@@ -788,6 +817,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(|driver| driver.read(answer));
     }
 
+    fn keep(&self, syncs: Syncs) {
+        self.work(|driver| driver.keep(syncs));
+    }
+
     fn deliver(&self, from: NodeId, mail: Mail) {
         match mail {
             // A snapshot comes with its image, as an offer.
@@ -828,7 +861,10 @@ impl<L: Link, M: Machine> Paced for Shared<L, M> {
     }
 
     fn sync(&self) {
-        self.work(|driver| driver.disk.sync());
+        self.work(|driver| {
+            let now = driver.clock.now();
+            driver.disk.sync(now)
+        });
     }
 
     fn crash(&self) {
@@ -922,6 +958,18 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Ok(())
             }
         }
+    }
+
+    /// Has the disk sync as `syncs` says, and the core count as it may
+    /// then.
+    fn keep(&mut self, syncs: Syncs) -> Result<(), Stopped> {
+        let keeping = match syncs {
+            Syncs::EachWrite => Keeping::Synced,
+            Syncs::Every(_) => Keeping::Loose,
+        };
+        self.disk.pace(syncs)?;
+        let step = self.core.keep(keeping);
+        self.carry(step)
     }
 
     fn found(&mut self, voters: BTreeSet<NodeId>, answer: Reply<M::Output>) -> Result<(), Stopped> {

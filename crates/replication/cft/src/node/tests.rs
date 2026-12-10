@@ -1321,3 +1321,75 @@ fn proposals_of_a_member_stay_waiting() {
 }
 
 mod paced;
+
+#[test]
+fn a_loose_lone_replica_commits_from_memory_and_syncs_what_it_owes_when_stopped() {
+    let (started, dir) = lone(10, Record::default());
+    first_commit(&started.handle(), b"a");
+    started
+        .handle()
+        .keep(super::Syncs::Every(Duration::from_secs(3600)));
+    let deadline = patience_ends();
+    while started.handle().status().unwrap().keeping() != crate::core::Keeping::Loose {
+        assert!(Instant::now() < deadline, "it never loosened");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        matches!(
+            started.handle().propose(b"b".to_vec()).settle(),
+            Some(Outcome::Applied(..))
+        ),
+        "b commits before an hour is up"
+    );
+    started.stop().unwrap();
+    let (_, recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+    assert!(
+        recovered.entries.iter().any(|entry| matches!(
+            entry.payload(),
+            Payload::Command(command) if command == b"b"
+        )),
+        "stopping synced it"
+    );
+    assert_eq!(
+        recovered.hard.keeping(),
+        crate::core::Keeping::Loose,
+        "and it stays loose"
+    );
+}
+
+#[test]
+fn a_loose_replica_syncs_only_once_its_period_is_up() {
+    let (started, _dir) = lone(10, Record::default());
+    first_commit(&started.handle(), b"a");
+    let handle = started.handle();
+    handle.keep(super::Syncs::Every(Duration::from_secs(3600)));
+    let deadline = patience_ends();
+    while handle.status().unwrap().keeping() != crate::core::Keeping::Loose {
+        assert!(Instant::now() < deadline, "it never loosened");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Apart, so that the disk takes them in two batches.
+    for command in [b"b", b"c"] {
+        assert!(
+            matches!(
+                handle.propose(command.to_vec()).settle(),
+                Some(Outcome::Applied(..))
+            ),
+            "it commits from memory"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let status = handle.status().unwrap();
+    assert!(
+        status.durable() < status.last().index(),
+        "an hour is not up: {status:?}"
+    );
+    handle.keep(super::Syncs::Every(Duration::from_millis(20)));
+    let later = patience_ends();
+    while handle.status().unwrap().durable() < status.last().index() {
+        assert!(Instant::now() < later, "it never synced");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    started.stop().unwrap();
+}

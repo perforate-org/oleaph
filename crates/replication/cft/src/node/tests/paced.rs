@@ -281,3 +281,86 @@ fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
     stopped.stop().unwrap();
     assert_eq!(handle.status(), None, "a stopped replica tells nothing");
 }
+
+#[test]
+fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
+    let mut paced = Paced::new(1);
+    let founding = paced.handle(1).found(std::iter::once(node(1)).collect());
+    assert!(paced.until(&founding, 100).is_some(), "founded");
+    paced
+        .handle(1)
+        .keep(crate::node::Syncs::Every(std::time::Duration::from_secs(
+            3600,
+        )));
+    // Its pace syncs once at once, then not for an hour.
+    paced.turn();
+    let status = paced.handle(1).status().unwrap();
+    assert_eq!(status.keeping(), crate::core::Keeping::Loose, "loose");
+    let loose = paced.handle(1).propose(b"loose".to_vec());
+    assert!(
+        matches!(paced.until(&loose, 100), Some(Outcome::Applied(..))),
+        "a command commits from memory"
+    );
+    for _ in 0..10 {
+        paced.turn();
+    }
+    let (_, pace) = &paced.nodes[&node(1)];
+    pace.crash();
+    let (started, _) = paced.nodes.remove(&node(1)).unwrap();
+    assert!(started.stop().is_ok(), "the crash is no failure");
+    let journal = paced.dir.path().join("1");
+    let opened = Journal::open(&journal, Options::default()).unwrap();
+    assert!(
+        opened.1.entries.iter().all(|entry| !matches!(
+            entry.payload(),
+            crate::log::Payload::Command(command) if command == b"loose"
+        )),
+        "the command was never synced"
+    );
+    let (post, _posts) = mpsc::channel();
+    let wire = Wire { me: node(1), post };
+    let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+    let start = Start::new(config, opened, wire, Record::default());
+    let (again, _pace) = Node::paced(start, paced.clock.clone()).unwrap();
+    let back = again.handle().status().unwrap();
+    assert_eq!(
+        back.recall(),
+        crate::core::Recall::Forgetful,
+        "it may have lost what it acknowledged"
+    );
+    assert!(again.stop().is_ok());
+    let (_, recovered) = Journal::open(&journal, Options::default()).unwrap();
+    assert_eq!(
+        recovered.hard.incarnation().get(),
+        1,
+        "its new incarnation is on its disk before it starts"
+    );
+}
+
+#[test]
+fn a_loose_paced_replica_syncs_once_its_period_is_up() {
+    let mut paced = Paced::new(1);
+    let founding = paced.handle(1).found(std::iter::once(node(1)).collect());
+    assert!(paced.until(&founding, 100).is_some(), "founded");
+    paced
+        .handle(1)
+        .keep(crate::node::Syncs::Every(std::time::Duration::from_millis(
+            20,
+        )));
+    paced.turn();
+    let loose = paced.handle(1).propose(b"loose".to_vec());
+    assert!(paced.until(&loose, 100).is_some(), "committed");
+    let status = |seen: &Paced| seen.handle(1).status().unwrap();
+    assert!(
+        status(&paced).durable() < status(&paced).last().index(),
+        "not synced within its period"
+    );
+    for _ in 0..5 {
+        paced.turn();
+    }
+    assert_eq!(
+        status(&paced).durable(),
+        status(&paced).last().index(),
+        "synced once it is up"
+    );
+}

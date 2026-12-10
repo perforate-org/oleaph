@@ -381,10 +381,6 @@ fn random_faults_never_lose_an_acknowledged_write() {
 const PERIOD: Duration = Duration::from_millis(100);
 
 #[test]
-#[cfg_attr(
-    feature = "cft",
-    ignore = "replicas on oleaph-cft sync each append until R4d"
-)]
 fn logs_synced_every_so_often_lose_only_what_a_power_loss_caught() {
     let flush = Flush::Every(PERIOD);
     let runs = each_seed(&seeds(), |seed| {
@@ -555,11 +551,66 @@ fn every_acknowledged_write_survives_a_full_cluster_restart() {
     });
 }
 
+/// On oleaph-cft, a quorum that lost power while the third voter was cut
+/// off forgot what it acknowledged: it revives the shard only with every
+/// voter, and the one that kept the write keeps it for all.
 #[test]
-#[cfg_attr(
-    feature = "cft",
-    ignore = "replicas on oleaph-cft sync each append until R4d"
-)]
+#[cfg(feature = "cft")]
+fn a_quorum_that_forgot_waits_for_the_voter_that_kept_the_write() {
+    SimRuntime::with_seed(4).block_on(async {
+        let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();
+        cluster.settle().await.unwrap();
+        // Long enough that nothing below is synced by the timer.
+        cluster
+            .set_flush(Flush::Every(Duration::from_secs(60)))
+            .unwrap();
+        let kept = cluster
+            .write(WriteBatch::new().put(b"kept".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(kept, Outcome::Acked, "a write");
+        let lost = cluster
+            .write(WriteBatch::new().put(b"lost".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(lost, Outcome::Acked, "a write");
+        SimRuntime::sleep(Duration::from_millis(500)).await;
+        let ids = cluster.ids();
+        let (survivor, others) = ids.split_last().unwrap();
+        cluster.isolate(*survivor);
+        for id in others {
+            cluster.lose_power(*id).await.unwrap();
+        }
+        for id in others {
+            cluster.restart(*id).await.unwrap();
+        }
+        // The two forgot, and wait for the third.
+        SimRuntime::sleep(Duration::from_secs(5)).await;
+        let waiting = cluster
+            .write(WriteBatch::new().put(b"waiting".to_vec(), b"v".to_vec()))
+            .await;
+        assert_ne!(waiting, Outcome::Acked, "no quorum takes a write");
+        cluster.heal();
+        cluster.settle().await.unwrap();
+        let after = cluster
+            .write(WriteBatch::new().put(b"after".to_vec(), b"v".to_vec()))
+            .await;
+        assert_eq!(after, Outcome::Acked, "the revived shard writes");
+        cluster.settle().await.unwrap();
+        let states = cluster.states().unwrap();
+        let first = states.values().next().unwrap();
+        for (id, state) in &states {
+            assert_eq!(state, first, "{id} ends like the others");
+            for key in [&b"kept"[..], b"lost", b"after"] {
+                assert!(state.get(key).is_some(), "{id} holds {key:?}");
+            }
+        }
+        cluster.shutdown().await.unwrap();
+    });
+}
+
+/// On openraft, a quorum that lost power recovers without what it lost,
+/// and a replica that kept it starts over.
+#[test]
+#[cfg(not(feature = "cft"))]
 fn a_replica_that_kept_what_a_recovered_quorum_lost_ends_like_the_others() {
     SimRuntime::with_seed(4).block_on(async {
         let mut cluster = Cluster::start(4, 3, Faults::default()).await.unwrap();

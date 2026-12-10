@@ -26,11 +26,11 @@ use std::path::Path;
 use oleaph_consensus::NodeId;
 use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
 
-use super::{Config, Core, Event, Hard, Patience, Role, Snapshot, Time, Write};
+use super::{Config, Core, Event, Hard, Keeping, Patience, Recall, Role, Snapshot, Time, Write};
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Verdict};
-use crate::position::{Index, Position, Term};
+use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::position::{Incarnation, Index, Position, Term};
 
 /// The model's name for no replica.
 const NOBODY: &str = "";
@@ -104,14 +104,20 @@ struct Model {
     term: u64,
     voted: Option<NodeId>,
     disk: Vec<Entry>,
+    keeping: Keeping,
+    recall: Recall,
+    incarnation: Incarnation,
     base: u64,
     log: Vec<Entry>,
     role: String,
     leader: Option<NodeId>,
     waits: super::Wait,
     granted: BTreeSet<NodeId>,
+    forgot: BTreeSet<NodeId>,
+    reviving: Plea,
     verified: u64,
     matched: BTreeMap<NodeId, u64>,
+    incarnations: BTreeMap<NodeId, Option<Incarnation>>,
     commit: u64,
     stamp: Option<Time>,
     stamps: BTreeMap<NodeId, Option<Time>>,
@@ -123,6 +129,17 @@ impl Model {
             term: term.field("term")?.nat()?,
             voted: who(term.field("voted")?)?,
             disk: entries(term.field("disk")?)?,
+            keeping: if term.field("loose")?.boolean()? {
+                Keeping::Loose
+            } else {
+                Keeping::Synced
+            },
+            recall: if term.field("forgetful")?.boolean()? {
+                Recall::Forgetful
+            } else {
+                Recall::Whole
+            },
+            incarnation: Incarnation::new(term.field("incarnation")?.nat()?),
             base: term.field("base")?.nat()?,
             log: entries(term.field("log")?)?,
             role: term.field("role")?.variant()?.0.to_owned(),
@@ -132,16 +149,23 @@ impl Model {
             } else {
                 super::Wait::Over
             },
-            granted: term
-                .field("granted")?
-                .set()?
-                .map(|voter| voter.text().map(id))
-                .collect::<Result<_>>()?,
+            granted: voters(term.field("granted")?)?,
+            forgot: voters(term.field("forgot")?)?,
+            reviving: if term.field("reviving")?.boolean()? {
+                Plea::Revive
+            } else {
+                Plea::Vote
+            },
             verified: term.field("verified")?.nat()?,
             matched: term
                 .field("matched")?
                 .map()?
                 .map(|(peer, index)| Ok((id(peer.text()?), nat(index)?)))
+                .collect::<Result<_>>()?,
+            incarnations: term
+                .field("incarnations")?
+                .map()?
+                .map(|(peer, at)| Ok((id(peer.text()?), incarnation(at)?)))
                 .collect::<Result<_>>()?,
             commit: term.field("commit")?.nat()?,
             stamp: stamp(term.field("stamp")?)?,
@@ -152,6 +176,17 @@ impl Model {
                 .collect::<Result<_>>()?,
         })
     }
+}
+
+/// A set of replicas of the model.
+fn voters(term: ItfTerm<'_>) -> Result<BTreeSet<NodeId>> {
+    term.set()?.map(|voter| voter.text().map(id)).collect()
+}
+
+/// An incarnation of the model, -1 for none.
+fn incarnation(term: ItfTerm<'_>) -> Result<Option<Incarnation>> {
+    let raw = term.int()?;
+    Ok(u64::try_from(raw).ok().map(Incarnation::new))
 }
 
 /// A stamp of the model, -1 for none.
@@ -203,13 +238,20 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             let message = if tag == "PreVote" {
                 Message::PreVote { term, last }
             } else {
-                Message::RequestVote { term, last }
+                let plea = if body.field("revive")?.boolean()? {
+                    Plea::Revive
+                } else {
+                    Plea::Vote
+                };
+                Message::RequestVote { term, last, plea }
             };
             (from, id(step.pick("voter")?.text()?), message)
         }
         "Vote" | "PreVoted" => {
+            let forgot = tag == "PreVoted" && body.field("forgot")?.boolean()?;
             let verdict = match body.field("verdict")?.variant()?.0 {
                 "Granted" => Verdict::Granted,
+                _ if forgot => Verdict::Forgot,
                 _ => Verdict::Refused,
             };
             let message = if tag == "PreVoted" {
@@ -230,7 +272,8 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                 entries(body.field("entries")?)?,
                 Index::new(body.field("commit")?.nat()?),
             )
-            .stamped(Time::from_millis(body.field("stamp")?.nat()?));
+            .stamped(Time::from_millis(body.field("stamp")?.nat()?))
+            .addressed(incarnation(body.field("incarnation")?)?);
             (from, id(body.field("to")?.text()?), Message::Append(append))
         }
         "Ack" => {
@@ -242,6 +285,7 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                     term,
                     answer,
                     stamp: stamp(body.field("stamp")?)?,
+                    incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
                 },
             )
         }
@@ -317,6 +361,11 @@ impl Driven {
         self.carry(step);
     }
 
+    fn keep(&mut self, keeping: Keeping) {
+        let step = self.core.keep(keeping);
+        self.carry(step);
+    }
+
     fn sync(&mut self) {
         let Some(last) = self.unsynced.last().map(Write::id) else {
             return;
@@ -342,6 +391,8 @@ impl Driven {
         let start = self.base.last().index().since(Index::ZERO);
         let tail = self.disk.get(start..).unwrap_or_default().to_vec();
         self.core = Core::recover(self.config.clone(), self.hard, self.base.clone(), tail);
+        // The driver writes the new incarnation before anything else.
+        self.hard = self.core.hard();
     }
 
     /// Where the core and the model part, if they do.
@@ -385,6 +436,21 @@ impl Driven {
             format!("{:?}", model.disk),
         );
         check(
+            "keeping",
+            format!("{:?}", core.keeping()),
+            format!("{:?}", model.keeping),
+        );
+        check(
+            "recall",
+            format!("{:?}", core.recall()),
+            format!("{:?}", model.recall),
+        );
+        check(
+            "incarnation",
+            format!("{:?}", core.hard().incarnation()),
+            format!("{:?}", model.incarnation),
+        );
+        check(
             "durable",
             core.durable().get().to_string(),
             common(&model.log, &model.disk).to_string(),
@@ -424,22 +490,28 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::PreCandidate { granted } => {
+        Role::PreCandidate { granted, forgot } => {
             check("role", "PreCandidate".to_owned(), model.role.clone());
             check(
                 "granted",
                 format!("{granted:?}"),
                 format!("{:?}", model.granted),
             );
+            check(
+                "forgot",
+                format!("{forgot:?}"),
+                format!("{:?}", model.forgot),
+            );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::Candidate { granted } => {
+        Role::Candidate { granted, plea } => {
             check("role", "Candidate".to_owned(), model.role.clone());
             check(
                 "granted",
                 format!("{granted:?}"),
                 format!("{:?}", model.granted),
             );
+            check("plea", format!("{plea:?}"), format!("{:?}", model.reviving));
             commits(found, pace, core.commit(), model.commit);
         }
         Role::Leader { peers, .. } => {
@@ -450,6 +522,11 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
                     &format!("matched {peer}"),
                     progress.matched.get().to_string(),
                     theirs.to_string(),
+                );
+                check(
+                    &format!("incarnation of {peer}"),
+                    format!("{:?}", progress.incarnation),
+                    format!("{:?}", model.incarnations.get(peer).copied().flatten()),
                 );
                 check(
                     &format!("stamp of {peer}"),
@@ -599,6 +676,8 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 founder.carry(out.map_err(|error| parted(path, at, &error))?);
             }
             "seed" => driven.get_mut(&replica()?).unwrap().seed(voters.clone()),
+            "loosen" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Loose),
+            "tighten" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Synced),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
             "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {
@@ -692,7 +771,11 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
         n2,
         Event::Received {
             from: n1,
-            message: Message::RequestVote { term, last },
+            message: Message::RequestVote {
+                term,
+                last,
+                plea: Plea::Vote,
+            },
         },
     );
     at(
@@ -722,6 +805,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
             term,
             answer: Answer::Holds(Index::new(2)),
             stamp: Some(Time::from_millis(0)),
+            incarnation: Incarnation::new(0),
         },
     });
     now

@@ -2,13 +2,14 @@
 //! whatever queued up meanwhile, or, for a replica that something else
 //! paces, a queue its pace syncs.
 
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::time::Instant;
 
-use crate::core::{Hard, Write, WriteId};
+use crate::core::{Hard, Time, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
 use crate::log::{Base, Entry};
 
-use super::Stopped;
+use super::{Stopped, Syncs};
 
 /// The way to the journal.
 pub(super) enum Disk {
@@ -25,6 +26,9 @@ pub(super) struct Paced {
     queue: Vec<Job>,
     /// The last write synced that the core was not told of yet.
     synced: Option<WriteId>,
+    syncs: Syncs,
+    /// When its pace last synced it.
+    last: Option<Time>,
 }
 
 /// What a journal's restart record holds, and how long writing it waits.
@@ -67,6 +71,8 @@ pub(super) struct Job {
     writes: Vec<Write>,
     /// Told once a new term or vote, or a restart, is durable.
     durable: Option<SyncSender<()>>,
+    /// How often to sync from now on, if that changes.
+    syncs: Option<Syncs>,
 }
 
 /// What the disk's thread tells the replica.
@@ -84,6 +90,8 @@ impl Disk {
             journal: Some(journal),
             queue: Vec::new(),
             synced: None,
+            syncs: Syncs::EachWrite,
+            last: None,
         }))
     }
 
@@ -117,6 +125,7 @@ impl Disk {
                     restart,
                     writes,
                     durable,
+                    syncs: None,
                 })
                 .map_err(|_| Stopped::DiskLost)?;
                 if let Some(done) = done {
@@ -133,6 +142,7 @@ impl Disk {
                     restart,
                     writes,
                     durable: None,
+                    syncs: None,
                 });
                 if waits {
                     paced.sync()?;
@@ -142,12 +152,46 @@ impl Disk {
         }
     }
 
-    /// Syncs what a paced disk queued. The disk's thread syncs by
-    /// itself.
-    pub(super) fn sync(&mut self) -> Result<(), Stopped> {
+    /// Syncs the writes queued from now on as `syncs` says. A new term
+    /// or vote, or a restart, it syncs at once whatever it says.
+    pub(super) fn pace(&mut self, syncs: Syncs) -> Result<(), Stopped> {
+        match self {
+            Self::Thread(jobs) => jobs
+                .as_ref()
+                .ok_or(Stopped::DiskLost)?
+                .send(Job {
+                    hard: None,
+                    restart: None,
+                    writes: Vec::new(),
+                    durable: None,
+                    syncs: Some(syncs),
+                })
+                .map_err(|_| Stopped::DiskLost),
+            Self::Paced(paced) => {
+                paced.syncs = syncs;
+                Ok(())
+            }
+        }
+    }
+
+    /// Syncs what a paced disk queued, if its pace is due at `now`. The
+    /// disk's thread syncs by itself.
+    pub(super) fn sync(&mut self, now: Time) -> Result<(), Stopped> {
         match self {
             Self::Thread(_) => Ok(()),
-            Self::Paced(paced) => paced.sync(),
+            Self::Paced(paced) => {
+                let due = match paced.syncs {
+                    Syncs::EachWrite => true,
+                    Syncs::Every(period) => paced.last.is_none_or(|last| {
+                        now >= last.after(u64::try_from(period.as_millis()).unwrap_or(u64::MAX))
+                    }),
+                };
+                if due {
+                    paced.last = Some(now);
+                    paced.sync()?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -219,22 +263,72 @@ pub(super) fn sync(
 }
 
 /// Syncs every write that queued up while it synced the last ones, at
-/// once.
+/// once; or, while it syncs every so often, once that is up or a new term
+/// or vote, or a restart, waits for it. Syncs what it owes once the
+/// replica lets it go.
 fn serve(
     journal: &mut Journal,
     queue: &Receiver<Job>,
     told: &dyn Told,
 ) -> Result<(), JournalError> {
-    while let Ok(first) = queue.recv() {
+    let mut syncs = Syncs::EachWrite;
+    // The last write it wrote and did not sync, and since when it owes
+    // one.
+    let mut owed: Option<(WriteId, Instant)> = None;
+    loop {
+        let next = match (syncs, owed) {
+            (Syncs::Every(period), Some((_, since))) => {
+                queue.recv_timeout(period.saturating_sub(since.elapsed()))
+            }
+            (Syncs::EachWrite | Syncs::Every(_), _) => {
+                queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            }
+        };
+        let first = match next {
+            Ok(first) => first,
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some((id, _)) = owed.take() {
+                    journal.sync()?;
+                    told.synced(id);
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         let batch: Vec<Job> = std::iter::once(first).chain(queue.try_iter()).collect();
+        if let Some(changed) = batch.iter().filter_map(|job| job.syncs).next_back() {
+            syncs = changed;
+        }
         journal.write(batch.iter().flat_map(Job::records))?;
+        let last = batch
+            .iter()
+            .flat_map(|job| &job.writes)
+            .next_back()
+            .map(Write::id)
+            .or_else(|| owed.map(|(id, _)| id));
+        let waits = batch.iter().any(|job| job.durable.is_some());
+        let due = match (syncs, owed) {
+            (Syncs::EachWrite, _) => true,
+            (Syncs::Every(period), since) => {
+                since.is_some_and(|(_, since)| since.elapsed() >= period)
+            }
+        };
+        if waits || due {
+            journal.sync()?;
+            for durable in batch.iter().filter_map(|job| job.durable.as_ref()) {
+                let _told = durable.send(());
+            }
+            owed = None;
+            if let Some(last) = last {
+                told.synced(last);
+            }
+        } else if let Some(last) = last {
+            owed = Some((last, owed.map_or_else(Instant::now, |(_, since)| since)));
+        }
+    }
+    if let Some((id, _)) = owed {
         journal.sync()?;
-        for durable in batch.iter().filter_map(|job| job.durable.as_ref()) {
-            let _told = durable.send(());
-        }
-        if let Some(last) = batch.iter().flat_map(|job| &job.writes).next_back() {
-            told.synced(last.id());
-        }
+        told.synced(id);
     }
     Ok(())
 }

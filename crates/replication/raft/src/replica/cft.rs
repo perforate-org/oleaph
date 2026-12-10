@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_cft::{
     ChangeError, Compaction, Edit, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
-    Patience, Record, Standing, Start, Time,
+    Patience, Record, Standing, Start, Syncs, Time,
 };
 use oleaph_consensus::{Duty, Reads, Replicated, Role, Route};
 use oleaph_crypto::KeyPurpose;
@@ -38,7 +38,7 @@ use crate::network::Transport;
 use crate::proposal::Proposal;
 use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, Member, expose_shard, size};
-use crate::types::{NodeId, Peer, Progress};
+use crate::types::{Flush, NodeId, Peer, Progress, Recall};
 
 use self::machine::ShardMachine;
 use self::order::Order;
@@ -270,6 +270,26 @@ impl<C: Config> Replica<C> {
     /// read or kept.
     pub fn restrata(&self, paged: &Spans) -> Result<Restrata> {
         self.machine.restrata(paged)
+    }
+
+    /// Makes this replica sync its log as `flush` says from now on: after
+    /// each append, or every so often, counting what its log holds in
+    /// memory as held. A replica that crashes while it syncs every so
+    /// often comes back forgetful.
+    pub fn set_flush(&self, flush: Flush) {
+        self.handle.keep(match flush {
+            Flush::EachAppend => Syncs::EachWrite,
+            Flush::Every(every) => Syncs::Every(every),
+        });
+    }
+
+    /// Whether this replica's log holds every entry it acknowledged.
+    #[must_use]
+    pub fn recall(&self) -> Recall {
+        match self.core().map(|status| status.recall()) {
+            Ok(oleaph_cft::Recall::Forgetful) => Recall::Forgetful,
+            Ok(oleaph_cft::Recall::Whole | _) | Err(_) => Recall::Whole,
+        }
     }
 
     /// Where this replica stands.

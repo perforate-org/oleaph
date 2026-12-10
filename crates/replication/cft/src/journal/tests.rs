@@ -4,10 +4,10 @@ use oleaph_wal::{Options, Start, Wal};
 use std::collections::BTreeSet;
 
 use super::{Journal, JournalError, Record, Recovered};
-use crate::core::{Hard, Write, WriteId};
+use crate::core::{Hard, Keeping, Recall, Write, WriteId};
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::position::{Index, Position, Term};
+use crate::position::{Incarnation, Index, Position, Term};
 
 fn command(term: u64, byte: u8) -> Entry {
     Entry::new(Term::new(term), Payload::Command(vec![byte; 3]))
@@ -34,11 +34,15 @@ fn a_journal_gives_back_the_last_hard_state_and_the_log_with_its_cuts() {
             Record::Write(&first),
         ])
         .unwrap();
-    // A later leader cuts the last two and appends its own.
+    // A later leader cuts the last two and appends its own, after the
+    // replica loosened, crashed and forgot.
+    let loose = Hard::new(Term::new(2), None)
+        .kept(Keeping::Loose, Recall::Forgetful)
+        .incarnated(Incarnation::new(3));
     let (cut, more) = (write(1, vec![command(2, 3)]), write(2, vec![command(2, 4)]));
     journal
         .write([
-            Record::Hard(Hard::new(Term::new(2), None)),
+            Record::Hard(loose),
             Record::Write(&cut),
             Record::Write(&more),
         ])
@@ -47,9 +51,8 @@ fn a_journal_gives_back_the_last_hard_state_and_the_log_with_its_cuts() {
     drop(journal);
     let recovered = reopen(dir.path());
     assert_eq!(
-        recovered.hard,
-        Hard::new(Term::new(2), None),
-        "the last term, with no vote"
+        recovered.hard, loose,
+        "the last term, with no vote, loose, forgetful, in its incarnation"
     );
     assert_eq!(
         recovered.entries,

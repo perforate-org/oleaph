@@ -5,21 +5,83 @@ use oleaph_consensus::NodeId;
 use super::disk::WriteId;
 use crate::log::{Base, Entry};
 use crate::message::Message;
-use crate::position::{Index, Term};
+use crate::position::{Incarnation, Index, Term};
+
+/// How a replica keeps its log: in step with its disk, or loose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Keeping {
+    /// It counts only what its disk holds: a follower acknowledges it,
+    /// and a leader commits on a quorum's disks.
+    #[default]
+    Synced,
+    /// Its disk syncs now and then: a follower acknowledges what its log
+    /// holds in memory, and a leader commits on a quorum's memories. A
+    /// crash may lose what it acknowledged.
+    Loose,
+}
+
+/// Whether a replica still holds everything it acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Recall {
+    /// It does.
+    #[default]
+    Whole,
+    /// It crashed while loose and has not caught up with a leader since:
+    /// it may have lost entries it acknowledged, so it votes only for a
+    /// revival, and stands only for one.
+    Forgetful,
+}
 
 /// What a replica must not forget across a crash, besides its log: its
-/// term, and whom it voted for in it.
+/// term, whom it voted for in it, how it keeps its log, whether it forgot,
+/// and its incarnation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hard {
     term: Term,
     vote: Option<NodeId>,
+    keeping: Keeping,
+    recall: Recall,
+    incarnation: Incarnation,
 }
 
 impl Hard {
-    /// In `term`, having voted for `vote`.
+    /// In `term`, having voted for `vote`, its log synced and whole.
     #[must_use]
     pub const fn new(term: Term, vote: Option<NodeId>) -> Self {
-        Self { term, vote }
+        Self {
+            term,
+            vote,
+            keeping: Keeping::Synced,
+            recall: Recall::Whole,
+            incarnation: Incarnation::new(0),
+        }
+    }
+
+    /// As it is, but keeping its log as `keeping` says and recalling as
+    /// `recall` says.
+    #[must_use]
+    pub const fn kept(self, keeping: Keeping, recall: Recall) -> Self {
+        Self {
+            keeping,
+            recall,
+            ..self
+        }
+    }
+
+    /// As it is, but in `incarnation`.
+    #[must_use]
+    pub const fn incarnated(self, incarnation: Incarnation) -> Self {
+        Self {
+            incarnation,
+            ..self
+        }
+    }
+
+    /// As it is, but in `term` having voted for `vote`.
+    pub(crate) const fn voted(self, term: Term, vote: Option<NodeId>) -> Self {
+        Self { term, vote, ..self }
     }
 
     /// The term.
@@ -32,6 +94,24 @@ impl Hard {
     #[must_use]
     pub const fn vote(self) -> Option<NodeId> {
         self.vote
+    }
+
+    /// How it keeps its log.
+    #[must_use]
+    pub const fn keeping(self) -> Keeping {
+        self.keeping
+    }
+
+    /// Whether it forgot.
+    #[must_use]
+    pub const fn recall(self) -> Recall {
+        self.recall
+    }
+
+    /// How many times it crashed while loose.
+    #[must_use]
+    pub const fn incarnation(self) -> Incarnation {
+        self.incarnation
     }
 }
 

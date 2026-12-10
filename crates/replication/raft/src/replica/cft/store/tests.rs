@@ -21,7 +21,7 @@ use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::Member;
 use crate::types::testing::peer;
-use crate::types::{NodeId, Peer};
+use crate::types::{Flush, NodeId, Peer, Recall};
 
 crate::declare_config!(Test, SimRuntime);
 
@@ -357,5 +357,36 @@ fn a_store_founds_a_shard_once() {
         for each in stores {
             each.shutdown().await.unwrap();
         }
+    });
+}
+
+#[test]
+fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
+    SimRuntime::with_seed(7).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let mut stores = open(&root, &posts, &[1]).await;
+        let shard = Shard::whole(NamespaceId::new(4), ShardId::new(9));
+        let store = stores.remove(0);
+        store
+            .found_shard(shard.clone(), [(id(1), peer(1))])
+            .await
+            .unwrap();
+        let replica = store.replica(shard.id()).await.unwrap().unwrap();
+        replica.set_flush(Flush::Every(Duration::from_secs(3600)));
+        SimRuntime::sleep(Duration::from_millis(100)).await;
+        assert_eq!(replica.recall(), Recall::Whole, "it forgot nothing yet");
+        drop(replica);
+        store.crash().await.unwrap();
+        let again = open_as(&root, &posts, member(1)).await;
+        holds(&again, shard.id()).await;
+        let back = again.replica(shard.id()).await.unwrap().unwrap();
+        assert_eq!(
+            back.recall(),
+            Recall::Forgetful,
+            "it may have lost what it acknowledged"
+        );
+        drop(back);
+        again.shutdown().await.unwrap();
     });
 }
