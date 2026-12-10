@@ -24,6 +24,9 @@ use oleaph_storage::{
     Version, WriteBatch,
 };
 
+use oleaph_consensus::FastId;
+
+use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
 use crate::remote::{Call, MOST_LATEST, Reply};
 use crate::resolve::resolve_expired;
@@ -318,6 +321,61 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Applies `batch` to `namespace`, as [`Direct::write`] does, without
+    /// telling the version: so a batch that only sets or removes keys,
+    /// none for a while, on one shard of a namespace that takes writes on
+    /// the fast path, takes one round trip where it would take two.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::write`]. A write on the fast path that did not apply
+    /// is [`Error::Uncertain`]: a new leader may still take it back.
+    pub async fn store(self, namespace: NamespaceId, batch: WriteBatch) -> Result<(), Error> {
+        if batch.lasts()
+            && let Some(shard) = self.one_shard(namespace, batch.ops().iter().map(KvOp::key))?
+            && let Some(witnesses) = self.shards.fast(shard)
+        {
+            let (id, replicas) = witnesses.into_parts();
+            let sent = fast::send(self.shards, shard, id, &replicas, &batch).await;
+            return self.settle(namespace, (shard, id), batch, sent).await;
+        }
+        self.write(namespace, batch).await.map(drop)
+    }
+
+    /// Settles the write `id` of `batch` on `shard`, which came to `sent`:
+    /// asks its leader again, with the same id, until it applied.
+    async fn settle(
+        self,
+        namespace: NamespaceId,
+        (shard, id): (ShardId, FastId),
+        batch: WriteBatch,
+        mut sent: Sent,
+    ) -> Result<(), Error> {
+        let mut pauses = pauses();
+        loop {
+            let pauses_first = match sent {
+                Sent::Done | Sent::Applied(Outcome::Committed(_)) => return Ok(()),
+                // It changed nothing, and the shard never holds its keys
+                // again: it may go as any write now.
+                Sent::Misrouted(_) => return self.write(namespace, batch).await.map(drop),
+                // It changed nothing, and applies if it comes again, once
+                // what refused it may have passed.
+                Sent::Applied(Outcome::Aborted(abort)) => self
+                    .refused(shard, abort)
+                    .await
+                    .map_err(|_| Error::Uncertain)
+                    .map(|_| Pause::First)?,
+                Sent::Applied(other) => return Err(Error::of(Reply::Applied(other))),
+                Sent::Unsure => Pause::None,
+            };
+            let pause = pauses.next().ok_or(Error::Uncertain)?;
+            if pauses_first == Pause::First {
+                self.shards.pause(pause).await;
+            }
+            sent = fast::settle(self.shards, shard, id, &batch).await;
+        }
+    }
+
     /// Runs `script` on `namespace`, on the shard that holds all its keys,
     /// as one command: the shard runs its operations as it applies it, on
     /// the values the keys hold then, so it takes one round trip and one
@@ -592,6 +650,15 @@ fn pauses() -> Pauses {
     successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
 }
 
+/// Whether a write waits before it asks again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pause {
+    /// It asks again at once: nothing was in its way.
+    None,
+    /// It waits first.
+    First,
+}
+
 /// Where a key of [`Direct::get_all`] stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Slot {
@@ -620,5 +687,6 @@ const fn misrouted(error: Error) -> Result<Error, Error> {
     }
 }
 
+mod fast;
 #[cfg(test)]
 mod tests;

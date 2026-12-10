@@ -360,7 +360,8 @@ pub enum Reply {
     Digests(Vec<ParcelDigest>),
     /// The answer to [`Call::Accept`] while the write is not applied yet:
     /// the leader holds it durably at `index` of its log, in `term`, and
-    /// these are its voters, at most 256.
+    /// these are its voters, at most 256, `needed` of whom, the leader
+    /// among them, must record it.
     Appended {
         /// The leader's term.
         term: u64,
@@ -368,6 +369,9 @@ pub enum Reply {
         index: u64,
         /// The leader's voters.
         voters: BTreeSet<NodeId>,
+        /// How many records make it done: at least one, at most every
+        /// voter's.
+        needed: usize,
     },
     /// The answer to [`Call::Witness`].
     Witnessed(Witnessed),
@@ -716,7 +720,8 @@ impl Reply {
                 term,
                 index,
                 voters,
-            } => put_appended(&mut out, (*term, *index), voters)?,
+                needed,
+            } => put_appended(&mut out, (*term, *index), voters, *needed)?,
             Self::Witnessed(witnessed) => put_witnessed(&mut out, *witnessed),
         }
         Ok(out)
@@ -876,6 +881,7 @@ fn put_appended(
     out: &mut Vec<u8>,
     (term, index): (u64, u64),
     voters: &BTreeSet<NodeId>,
+    needed: usize,
 ) -> io::Result<()> {
     out.push(APPENDED);
     out.extend_from_slice(&term.to_le_bytes());
@@ -884,11 +890,11 @@ fn put_appended(
     for voter in voters {
         out.extend_from_slice(&voter.get().to_le_bytes());
     }
-    Ok(())
+    put_count(out, needed)
 }
 
 /// Reads what [`put_appended`] wrote after its tag: each voter once, at
-/// most [`MOST_VOTERS`].
+/// most [`MOST_VOTERS`], and from one to every voter's records needed.
 fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     let term = reader.read()?;
     let index = reader.read()?;
@@ -902,10 +908,15 @@ fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
             return Err(DecodeError::Invalid);
         }
     }
+    let needed = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
+    if needed == 0 || needed > voters.len() {
+        return Err(DecodeError::Invalid);
+    }
     Ok(Reply::Appended {
         term,
         index,
         voters,
+        needed,
     })
 }
 
@@ -1091,10 +1102,12 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 term,
                 index,
                 voters,
+                needed,
             }) => Reply::Appended {
                 term,
                 index,
                 voters,
+                needed,
             },
             Ok(Accepted::Applied(outcome)) => Reply::Applied(outcome),
             Ok(other) => Reply::Failed(format!("accepted as {other:?}")),
@@ -1347,6 +1360,7 @@ mod tests {
                     term: 1,
                     index: 9,
                     voters: (1..=3).map(NodeId::new).collect(),
+                    needed: 3,
                 });
             }
             Ok(Accepted::Applied(self.propose(Command::Kv(batch)).await?))
@@ -1502,7 +1516,8 @@ mod tests {
             Reply::Appended {
                 term: 1,
                 index: 9,
-                voters: (1..=3).map(NodeId::new).collect()
+                voters: (1..=3).map(NodeId::new).collect(),
+                needed: 3,
             },
             "appended"
         );
@@ -1665,11 +1680,13 @@ mod tests {
             }),
             (
                 any::<(u64, u64)>(),
-                proptest::collection::btree_set(any::<u64>(), 0..4)
+                proptest::collection::btree_set(any::<u64>(), 1..4),
+                any::<prop::sample::Index>()
             )
-                .prop_map(|((term, index), voters)| Reply::Appended {
+                .prop_map(|((term, index), voters, needed)| Reply::Appended {
                     term,
                     index,
+                    needed: needed.index(voters.len()).checked_add(1).unwrap(),
                     voters: voters.into_iter().map(NodeId::new).collect(),
                 }),
             proptest::option::of(any::<u64>()).prop_map(|term| {
@@ -1745,6 +1762,7 @@ mod tests {
             term: 1,
             index: 2,
             voters: voters.map(NodeId::new).collect(),
+            needed: 1,
         };
         let most = appended(0..256);
         let bytes = most.encode().unwrap();
@@ -1756,13 +1774,29 @@ mod tests {
             "one too many"
         );
         let mut twice = appended(0..2).encode().unwrap();
-        let last = twice.len().checked_sub(8).unwrap();
-        drop(twice.splice(last.., 0_u64.to_le_bytes()));
+        let last = twice.len().checked_sub(12).unwrap();
+        drop(twice.splice(last..last.checked_add(8).unwrap(), 0_u64.to_le_bytes()));
         assert_eq!(
             Reply::decode(&twice),
             Err(oleaph_codec::DecodeError::Invalid),
             "a voter named twice"
         );
+        let needing = |count: u32| {
+            let mut encoded = appended(0..3).encode().unwrap();
+            let at = encoded.len().checked_sub(4).unwrap();
+            drop(encoded.splice(at.., count.to_le_bytes()));
+            Reply::decode(&encoded)
+        };
+        let every = Reply::Appended {
+            term: 1,
+            index: 2,
+            voters: (0..3).map(NodeId::new).collect(),
+            needed: 3,
+        };
+        assert_eq!(needing(3), Ok(every), "every voter's record");
+        let invalid = Err(oleaph_codec::DecodeError::Invalid);
+        assert_eq!(needing(4), invalid, "more records than voters");
+        assert_eq!(needing(0), invalid, "none");
     }
 
     #[test]

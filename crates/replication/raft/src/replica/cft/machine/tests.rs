@@ -375,3 +375,25 @@ fn a_write_on_the_fast_path_applies_once_and_its_image_tells_it_held() {
     send(&mut machine, &mut taken);
     assert!(taken.holds(id), "its image says it holds the write");
 }
+
+#[test]
+fn a_write_on_the_fast_path_that_changed_nothing_is_not_held() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let applied = machine.apply(Index::new(3), &split(9).encode().unwrap());
+    assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    let id = oleaph_cft::FastId::new(4, 1);
+    let outside = machine.apply_fast(Index::new(4), id, &put(&[5]));
+    assert!(
+        matches!(outside, Ok(Applied::Misrouted(_))),
+        "the shard no longer holds the key: {outside:?}"
+    );
+    assert!(!machine.holds(id), "it changed nothing, so it is not held");
+    let inside = machine.apply_fast(Index::new(5), id, &put(&[1]));
+    assert!(
+        matches!(inside, Ok(Applied::Data(_))),
+        "coming again, it applies: {inside:?}"
+    );
+    assert!(machine.holds(id), "and is held");
+    assert_eq!(keys(&machine).kv().len(), Ok(1));
+}

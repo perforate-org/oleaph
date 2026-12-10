@@ -259,10 +259,15 @@ impl<C: Config> Replica<C> {
             return None;
         };
         let now = self.core().ok().filter(Status::settled)?;
-        Some(Accepted::Appended {
+        // The writer counts the leader's own record among the voters, so
+        // a leader that is not one of them, having removed itself, asks
+        // it to wait.
+        let voters = now.voters();
+        voters.contains(&self.id).then(|| Accepted::Appended {
             term: at.term().get(),
             index: at.index().get(),
-            voters: now.voters(),
+            needed: oleaph_cft::superquorum(voters.len()),
+            voters,
         })
     }
 

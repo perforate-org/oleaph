@@ -1,0 +1,189 @@
+//! Writes on the fast path (CURP): one round trip where a write takes
+//! two.
+//!
+//! The client sends a write to the leader of its shard and, at once, to
+//! every replica as a witness. It is done once the leader answers that it
+//! appended the write, durably, in a term, and enough of the voters the
+//! leader names, a superquorum with the leader among them, answer that
+//! they recorded it in that term: any quorum that elects a new leader
+//! then holds enough records for it to take the write back. With too few,
+//! the client asks the leader again, with the same id, to answer once it
+//! applied the write, which it applies once however often it comes.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use futures_util::StreamExt as _;
+use futures_util::future::Either;
+use futures_util::stream::FuturesUnordered;
+use oleaph_consensus::{FastId, NodeId, Wait, Witnessed};
+use oleaph_shard::{Shard, ShardId};
+use oleaph_storage::{Outcome, WriteBatch};
+
+use crate::remote::{Call, Reply};
+use crate::shards::Shards;
+
+/// What became of a write on the fast path, as far as the client heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Sent {
+    /// It is done: it applies, as the leader's state told.
+    Done,
+    /// The leader applied it, which did this.
+    Applied(Outcome),
+    /// The shard does not hold its keys: it split. The leader applied
+    /// it, which changed nothing.
+    Misrouted(Box<Shard>),
+    /// Too few recorded it, or the leader did not say: it may or may not
+    /// apply.
+    Unsure,
+}
+
+/// What one replica answered.
+enum Heard {
+    /// The leader, if one answered.
+    Leader(Option<Reply>),
+    /// The replica on this node, as a witness, if it answered.
+    Witness(NodeId, Option<Reply>),
+}
+
+/// The leader's answer that it appended the write.
+#[derive(Debug)]
+struct Appended {
+    /// Its term, which the records must be of.
+    term: u64,
+    /// Its voters, whose records count.
+    voters: BTreeSet<NodeId>,
+    /// How many records, its own among them, make the write done.
+    needed: usize,
+}
+
+/// The answers counted so far.
+#[derive(Debug, Default)]
+struct Count {
+    /// What the leader answered, once it appended the write.
+    appended: Option<Appended>,
+    /// The term each witness recorded it in.
+    records: BTreeMap<NodeId, u64>,
+}
+
+impl Count {
+    /// Whether the write is done: the leader appended it, and with the
+    /// leader's own record as many of its voters as it needs, a
+    /// superquorum, recorded it in its term.
+    fn done(&self) -> bool {
+        let Some(appended) = &self.appended else {
+            return false;
+        };
+        let recorded = self
+            .records
+            .iter()
+            .filter(|&(node, term)| appended.voters.contains(node) && *term == appended.term)
+            .count();
+        recorded.saturating_add(1) >= appended.needed
+    }
+}
+
+/// Sends the write `id` of `batch` to `shard`'s leader and, as a witness,
+/// to each of `replicas`, and counts what they answer.
+pub(super) async fn send<S: Shards>(
+    shards: &S,
+    shard: ShardId,
+    id: FastId,
+    replicas: &BTreeSet<NodeId>,
+    batch: &WriteBatch,
+) -> Sent {
+    let accept = Call::Accept {
+        id,
+        batch: batch.clone(),
+        wait: Wait::Appended,
+    };
+    let mut heard = FuturesUnordered::new();
+    heard.push(Either::Left(async move {
+        Heard::Leader(shards.call(shard, accept).await)
+    }));
+    for &node in replicas {
+        let witness = Call::Witness {
+            id,
+            batch: batch.clone(),
+        };
+        heard.push(Either::Right(async move {
+            Heard::Witness(node, shards.call_on(shard, node, witness).await)
+        }));
+    }
+    let mut count = Count::default();
+    while let Some(one) = heard.next().await {
+        match one {
+            Heard::Leader(Some(Reply::Appended {
+                term,
+                voters,
+                needed,
+                ..
+            })) => {
+                count.appended = Some(Appended {
+                    term,
+                    voters,
+                    needed,
+                });
+            }
+            Heard::Leader(Some(reply)) => return settled(reply),
+            Heard::Leader(None) => return Sent::Unsure,
+            Heard::Witness(node, Some(Reply::Witnessed(Witnessed::Recorded(term)))) => {
+                let _earlier = count.records.insert(node, term);
+            }
+            Heard::Witness(..) => {}
+        }
+        if count.done() {
+            return Sent::Done;
+        }
+    }
+    Sent::Unsure
+}
+
+/// Asks `shard`'s leader to append the write `id` of `batch` again, and
+/// to answer once it applied it.
+pub(super) async fn settle<S: Shards>(
+    shards: &S,
+    shard: ShardId,
+    id: FastId,
+    batch: &WriteBatch,
+) -> Sent {
+    let call = Call::Accept {
+        id,
+        batch: batch.clone(),
+        wait: Wait::Applied,
+    };
+    shards.call(shard, call).await.map_or(Sent::Unsure, settled)
+}
+
+/// What the leader's `reply`, other than that it appended the write,
+/// tells of it.
+fn settled(reply: Reply) -> Sent {
+    match reply {
+        Reply::Applied(outcome) => Sent::Applied(outcome),
+        Reply::Misrouted(shard) => Sent::Misrouted(Box::new(shard)),
+        // Dropped for a new leader, or refused: it may still apply.
+        Reply::Map { .. }
+        | Reply::Begun { .. }
+        | Reply::Value(_)
+        | Reply::Values(_)
+        | Reply::Entries(_)
+        | Reply::NotLeader(_)
+        | Reply::Discarded(_)
+        | Reply::Refused(_)
+        | Reply::NoReplica
+        | Reply::Failed(_)
+        | Reply::Status(_)
+        | Reply::Certified(_)
+        | Reply::Uncertified
+        | Reply::Vouchers(_)
+        | Reply::Listed(_)
+        | Reply::Successions(_)
+        | Reply::Divided(_)
+        | Reply::Parcel(_)
+        | Reply::Digests(_)
+        | Reply::Appended { .. }
+        | Reply::Witnessed(_) => Sent::Unsure,
+    }
+}
+
+#[cfg(test)]
+mod tests;

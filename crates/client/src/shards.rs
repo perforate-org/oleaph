@@ -1,9 +1,11 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
+use oleaph_consensus::{FastId, NodeId};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Abort, Deadline, TxnId};
@@ -41,6 +43,47 @@ pub trait Shards: Sync {
 
     /// An id that no other transaction has.
     fn next_txn(&self) -> TxnId;
+
+    /// Where a write on the fast path to `shard` goes, with an id no
+    /// other write has, when its namespace takes writes on the fast path:
+    /// `None` when it does not, or this client does not know.
+    fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
+        None
+    }
+
+    /// Makes `call` on the replica of `shard` on `node` alone, following
+    /// no leader it names: its reply, or `None` when it did not answer in
+    /// time.
+    fn call_on(
+        &self,
+        _shard: ShardId,
+        _node: NodeId,
+        _call: Call,
+    ) -> impl Future<Output = Option<Reply>> + Send {
+        async { None }
+    }
+}
+
+/// A write on the fast path, about to go: its id, and the replicas it
+/// goes to as a witness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Witnesses {
+    id: FastId,
+    replicas: BTreeSet<NodeId>,
+}
+
+impl Witnesses {
+    /// The write `id`, to go to `replicas`.
+    #[must_use]
+    pub const fn new(id: FastId, replicas: BTreeSet<NodeId>) -> Self {
+        Self { id, replicas }
+    }
+
+    /// Its id and the replicas.
+    #[must_use]
+    pub fn into_parts(self) -> (FastId, BTreeSet<NodeId>) {
+        (self.id, self.replicas)
+    }
 }
 
 /// Why a step of a transaction failed. The transaction should be dropped.

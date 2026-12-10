@@ -1,11 +1,12 @@
 //! What `Direct` sends for each command, against shards that answer from
 //! a script, and how it gives up.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
+use oleaph_consensus::{FastId, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{
@@ -16,7 +17,7 @@ use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
 use crate::remote::{Call, Reply};
-use crate::shards::{Error, Shards};
+use crate::shards::{Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
@@ -28,6 +29,9 @@ struct Scripted {
     replies: Mutex<VecDeque<Reply>>,
     calls: Mutex<Vec<Call>>,
     pauses: Mutex<Vec<Duration>>,
+    /// What each replica answers a write on the fast path as a witness,
+    /// when the namespace takes them.
+    witnesses: Option<BTreeMap<NodeId, Reply>>,
 }
 
 impl Scripted {
@@ -70,6 +74,15 @@ impl Shards for Scripted {
 
     fn next_txn(&self) -> TxnId {
         TxnId::new(1)
+    }
+
+    fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
+        let replicas = self.witnesses.as_ref()?.keys().copied().collect();
+        Some(Witnesses::new(FastId::new(9, 1), replicas))
+    }
+
+    async fn call_on(&self, _shard: ShardId, node: NodeId, _call: Call) -> Option<Reply> {
+        self.witnesses.as_ref()?.get(&node).cloned()
     }
 }
 
@@ -420,4 +433,141 @@ fn a_cft_read_is_one_call() {
         [Call::Latest(vec![b"a".to_vec()])],
         "latest"
     );
+}
+
+/// Shards whose namespace takes writes on the fast path: the replicas on
+/// nodes 1 to 3, of which 2 and 3 give `answers`, and whose leader
+/// answers from a script.
+fn fast(answers: [Witnessed; 2], replies: impl IntoIterator<Item = Reply>) -> Scripted {
+    let [second, third] = answers.map(Reply::Witnessed);
+    let witnesses = BTreeMap::from([
+        (NodeId::new(1), Reply::Witnessed(Witnessed::Declined)),
+        (NodeId::new(2), second),
+        (NodeId::new(3), third),
+    ]);
+    Scripted {
+        witnesses: Some(witnesses),
+        ..Scripted::new(replies)
+    }
+}
+
+/// The leader's answer that it appended a write in term 3, among nodes 1
+/// to 3, all of whose records it needs.
+fn appended() -> Reply {
+    Reply::Appended {
+        term: 3,
+        index: 8,
+        voters: [1, 2, 3].into_iter().map(NodeId::new).collect(),
+        needed: 3,
+    }
+}
+
+fn accept(batch: &WriteBatch, wait: Wait) -> Call {
+    Call::Accept {
+        id: FastId::new(9, 1),
+        batch: batch.clone(),
+        wait,
+    }
+}
+
+fn store(shards: &Scripted, batch: WriteBatch) -> Result<(), Error> {
+    Direct::new(shards)
+        .store(NamespaceId::DEFAULT, batch)
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round() {
+    let recorded = Witnessed::Recorded(3);
+    let shards = fast([recorded; 2], [appended()]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch.clone()), Ok(()));
+    assert_eq!(
+        *shards.calls.lock(),
+        [accept(&batch, Wait::Appended)],
+        "one call to the leader, besides the witnesses"
+    );
+}
+
+#[test]
+fn a_write_too_few_recorded_waits_until_it_applied() {
+    for witnessed in [
+        [Witnessed::Recorded(3), Witnessed::Declined],
+        [Witnessed::Recorded(3), Witnessed::Recorded(2)],
+    ] {
+        let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
+        let shards = fast(witnessed, [appended(), committed]);
+        let batch = WriteBatch::new().put("a", "1");
+        assert_eq!(store(&shards, batch.clone()), Ok(()), "{witnessed:?}");
+        assert_eq!(
+            *shards.calls.lock(),
+            [
+                accept(&batch, Wait::Appended),
+                accept(&batch, Wait::Applied)
+            ],
+            "asked again with the same id: {witnessed:?}"
+        );
+        assert!(shards.pauses.lock().is_empty(), "at once");
+    }
+}
+
+#[test]
+fn a_write_that_aborted_comes_again_with_the_same_id_after_a_pause() {
+    let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
+    let shards = fast([Witnessed::Recorded(3); 2], [conflict(), committed]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch.clone()), Ok(()));
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            accept(&batch, Wait::Appended),
+            accept(&batch, Wait::Applied)
+        ]
+    );
+    assert_eq!(*shards.pauses.lock(), [Duration::from_millis(1)], "paused");
+}
+
+#[test]
+fn a_write_that_did_not_fit_goes_as_any_write() {
+    let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
+    let shards = fast([Witnessed::Recorded(3); 2], [misrouted(), committed]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch.clone()), Ok(()));
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            accept(&batch, Wait::Appended),
+            Call::Propose(Command::Kv(batch))
+        ]
+    );
+}
+
+#[test]
+fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
+    let shards = fast([Witnessed::Recorded(3); 2], []);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch), Err(Error::Uncertain));
+    assert_eq!(shards.calls.lock().len(), TRIES, "tried as often as any");
+}
+
+#[test]
+fn a_write_that_fails_otherwise_says_so() {
+    let ran = Reply::Applied(Outcome::Prepared(Version::new(5)));
+    let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&shards, batch), Err(Error::of(ran)));
+}
+
+#[test]
+fn a_write_whose_values_expire_or_that_the_namespace_keeps_otherwise_goes_as_any() {
+    let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
+    let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::new(9)));
+    let shards = fast([Witnessed::Recorded(3); 2], [committed()]);
+    assert_eq!(store(&shards, expiring.clone()), Ok(()));
+    assert_eq!(*shards.calls.lock(), [Call::Propose(Command::Kv(expiring))]);
+    let slow = Scripted::new([committed()]);
+    let batch = WriteBatch::new().put("a", "1");
+    assert_eq!(store(&slow, batch.clone()), Ok(()));
+    assert_eq!(*slow.calls.lock(), [Call::Propose(Command::Kv(batch))]);
 }

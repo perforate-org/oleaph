@@ -378,14 +378,21 @@ impl Machine for ShardMachine {
         applied
     }
 
+    /// Applies the write `id` unless the state holds it. It holds a write
+    /// once it committed: one that aborted, or did not fit the shard,
+    /// changed nothing, and applies if it comes again.
     fn apply_fast(&mut self, index: Index, id: FastId, command: &[u8]) -> Result<Applied> {
         let mut inner = self.0.lock();
-        let applied = if inner.held.gates.admit(id) {
-            inner.apply(index, command)
-        } else {
+        let applied = if inner.held.gates.holds(id) {
             Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),
             )))
+        } else {
+            let applied = inner.apply(index, command);
+            if matches!(applied, Ok(Applied::Data(Outcome::Committed(_)))) {
+                let _new = inner.held.gates.admit(id);
+            }
+            applied
         };
         inner.held.applied = index;
         inner.held.founding = None;
