@@ -28,7 +28,7 @@ if runs mutants; then
     "a superquorum of a quorum|s/pure val Superquorum: int = Faults \+ \(Faults \+ 1\) \/ 2 \+ 1/pure val Superquorum: int = Faults + 1/"
     "takes back a write one record short|s/pure val Recovered: int = \(Faults \+ 1\) \/ 2 \+ 1/pure val Recovered: int = (Faults + 1) \/ 2/"
     "a witness records a clash|s/    not\(clashes\(id, records\.get\(r\)\.keys\(\)\)\),\n//"
-    "forgets a record before the commit|s/    committed\.contains\(id\),\n    records' = records\.setBy\(r/    records' = records.setBy(r/"
+    "forgets a record before the commit|s/    committed\.union\(dropped\)\.contains\(id\),\n    records' = records\.setBy\(r/    records' = records.setBy(r/"
     "takes back what the log holds|s/ and not\(ids\(kept\)\.contains\(id\)\)//"
     "a read does not wait for the commit|s/    not\(pending\(k\)\),\n//"
     "counts records of any term|s/recordedIn\(id, fast\.get\(id\)\) >= Superquorum/holders(Replicas, id) >= Superquorum/"
