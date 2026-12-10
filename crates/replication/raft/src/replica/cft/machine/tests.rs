@@ -264,10 +264,13 @@ fn a_stage_refuses_a_first_chunk_that_is_no_meta() {
 #[test]
 fn held_reads_back_as_written() {
     let peers = [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))];
+    let mut gates = super::Gates::default();
+    let _new = gates.admit(oleaph_cft::FastId::new(2, 7));
     let unfounded = Held {
         applied: Index::new(9),
         peers: peers.clone().into(),
         founding: None,
+        gates,
     };
     let founded = Held::founding(Index::new(4), members(), peers.into());
     for held in [unfounded, founded] {
@@ -287,8 +290,10 @@ fn held_reads_back_as_written() {
 fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
     crate::codec::Meta::put(&Held::default(), &mut out);
-    // The mark comes last when no base follows.
-    *out.last_mut().unwrap() = 7;
+    // The mark comes before the gates, which are a count of none, when no
+    // base follows.
+    let mark = out.len() - 5;
+    out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(
         <Held as crate::codec::Meta>::read(&mut reader),
@@ -346,4 +351,27 @@ fn pages_that_take_an_image_drop_the_one_stored_before() {
     let mut taken = follower.open();
     send(&mut sent, &mut taken);
     assert_eq!(snapshots.load().unwrap(), None, "its pages hold the image");
+}
+
+#[test]
+fn a_write_on_the_fast_path_applies_once_and_its_image_tells_it_held() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let id = oleaph_cft::FastId::new(4, 1);
+    assert!(!machine.holds(id));
+    assert!(machine.apply_fast(Index::new(3), id, &put(b"a")).is_ok());
+    assert!(machine.holds(id));
+    assert!(machine.apply(Index::new(4), &put(b"b")).is_ok());
+    // A new leader that held it in its snapshot alone took it back.
+    assert!(machine.apply_fast(Index::new(5), id, &put(b"c")).is_ok());
+    assert_eq!(
+        machine.applied(),
+        Index::new(5),
+        "applied as far as the log"
+    );
+    assert_eq!(keys(&machine).kv().len(), Ok(2), "the second time, nothing");
+    let follower = Replica::new(Keys::InMemory);
+    let mut taken = follower.open();
+    send(&mut machine, &mut taken);
+    assert!(taken.holds(id), "its image says it holds the write");
 }

@@ -726,6 +726,13 @@ impl Core {
         }
     }
 
+    /// Forgets the records of writes on the fast path its machine holds
+    /// already, by `held`: those of a snapshot it took from a leader, whose
+    /// entries it never commits itself.
+    pub fn sweep(&mut self, held: impl Fn(FastId) -> bool) {
+        self.pool.retain(|id| !held(id));
+    }
+
     /// Its records of writes on the fast path, as a witness.
     #[must_use]
     pub fn testimony(&self) -> Vec<Testimony> {
