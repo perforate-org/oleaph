@@ -56,9 +56,9 @@ pub enum Wait {
 #[non_exhaustive]
 pub enum Accepted {
     /// It appended it to its log, durably, in `term` at `index`, and it
-    /// applies as its state tells: done once a superquorum of `voters`,
-    /// the leader among them, recorded it in `term`. No change of members
-    /// was under way.
+    /// applies as its state tells: done once `needed` of `voters`, a
+    /// superquorum with the leader among them, recorded it in `term`. No
+    /// change of members was under way.
     Appended {
         /// The leader's term.
         term: u64,
@@ -66,6 +66,8 @@ pub enum Accepted {
         index: u64,
         /// The voters as the leader appended it.
         voters: BTreeSet<NodeId>,
+        /// How many of `voters`, the leader among them, must record it.
+        needed: usize,
     },
     /// It committed and applied it, which did this: done, whatever the
     /// witnesses recorded.

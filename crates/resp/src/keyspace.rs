@@ -68,10 +68,7 @@ impl<S: Shards> Keyspace for Namespaced<S> {
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
-        self.direct()
-            .write(self.namespace, batch)
-            .await
-            .map(|_version| ())
+        self.direct().store(self.namespace, batch).await
     }
 
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {

@@ -574,12 +574,14 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             term: appended,
             index,
             voters,
+            needed,
         }) = Replicated::accept(&*leader, write, batch.clone(), Wait::Appended).await
         else {
             panic!("the leader appends it");
         };
         assert_eq!(appended, term, "in its term");
         assert_eq!(voters, (1..=3).map(id).collect(), "among its voters");
+        assert_eq!(needed, 3, "all three of them");
         let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
         for &node in &others {
             let witnessed =

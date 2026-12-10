@@ -529,7 +529,7 @@ const fn flush(durability: Durability) -> Flush {
     match durability {
         Durability::Interval(period) => Flush::Every(period.get()),
         Durability::Leader(period) => Flush::Leader(period.get()),
-        Durability::Sync | _ => Flush::EachAppend,
+        Durability::Sync | Durability::Fast | _ => Flush::EachAppend,
     }
 }
 
@@ -883,6 +883,7 @@ mod tests {
     #[test]
     fn a_durability_is_a_flush() {
         assert_eq!(flush(Durability::Sync), Flush::EachAppend, "sync");
+        assert_eq!(flush(Durability::Fast), Flush::EachAppend, "fast");
         let period = Period::from_millis(40).unwrap();
         assert_eq!(
             flush(Durability::Interval(period)),

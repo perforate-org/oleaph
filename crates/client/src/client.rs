@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{NodeId, Peer};
-use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Registry};
+use oleaph_consensus::{FastId, NodeId, Peer};
+use oleaph_meta::{Assurance, Durability, Mix, Namespace, NamespaceName, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
@@ -23,7 +23,7 @@ use crate::agree::Tally;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
-use crate::shards::Shards;
+use crate::shards::{Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
 #[cfg(feature = "bft")]
@@ -85,6 +85,9 @@ pub struct Client<R, T> {
     origin: u64,
     /// The low half of the last transaction id.
     txns: AtomicU64,
+    /// The number of the last write on the fast path: the gateway each
+    /// goes from is `origin`.
+    fasts: AtomicU64,
     /// Who this client writes to Byzantine fault tolerant shards as, if
     /// it signs its writes.
     #[cfg(feature = "bft")]
@@ -114,6 +117,9 @@ struct Known {
     leaders: BTreeMap<ShardId, NodeId>,
     /// The committee of each Byzantine fault tolerant shard.
     committees: BTreeMap<ShardId, BTreeSet<NodeId>>,
+    /// The replicas of each shard whose namespace takes writes on the
+    /// fast path.
+    fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
 }
 
 impl Known {
@@ -159,9 +165,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                 members: BTreeMap::new(),
                 leaders: BTreeMap::new(),
                 committees: BTreeMap::new(),
+                fast: BTreeMap::new(),
             }),
             origin,
             txns: AtomicU64::new(0),
+            fasts: AtomicU64::new(0),
             #[cfg(feature = "bft")]
             signer: None,
             #[cfg(feature = "bft")]
@@ -470,14 +478,13 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .map(|(name, namespace)| (name.clone(), *namespace)),
         );
         known.mixes = registry.mixed().copied().collect();
-        let committees: Vec<_> = registry
-            .namespaces()
-            .filter(|(_, namespace)| namespace.assurance() == Assurance::Bft)
-            .filter_map(|(_, namespace)| registry.map(namespace.id()))
-            .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
-            .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
-            .collect();
-        known.committees.extend(committees);
+        known.committees.extend(replicas(registry, |namespace| {
+            namespace.assurance() == Assurance::Bft
+        }));
+        known.fast = replicas(registry, |namespace| {
+            namespace.assurance() == Assurance::Cft
+                && registry.durability(namespace.id()) == Durability::Fast
+        });
         for (_, namespace) in registry.namespaces() {
             if let Some(map) = registry.map(namespace.id()) {
                 drop(known.maps.insert(namespace.id(), map));
@@ -776,6 +783,21 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 }
 
+/// The replicas of each shard of the namespaces in `registry` that
+/// `chosen` picks.
+fn replicas(
+    registry: &Registry,
+    chosen: impl Fn(&Namespace) -> bool,
+) -> BTreeMap<ShardId, BTreeSet<NodeId>> {
+    registry
+        .namespaces()
+        .filter(|(_, namespace)| chosen(namespace))
+        .filter_map(|(_, namespace)| registry.map(namespace.id()))
+        .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
+        .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
+        .collect()
+}
+
 impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
@@ -849,6 +871,20 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         // The low half of `high` is zero, so the sum is exact.
         TxnId::new(high.saturating_add(u128::from(low)))
     }
+
+    /// The shard's replicas, as the registry the client learned last
+    /// places them, when its namespace takes writes on the fast path.
+    fn fast(&self, shard: ShardId) -> Option<Witnesses> {
+        let replicas = self.known.lock().fast.get(&shard)?.clone();
+        let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        Some(Witnesses::new(FastId::new(self.origin, seq), replicas))
+    }
+
+    async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
+        let (id, peer) = self.reached(node)?;
+        self.ask_member(id, peer, &Request::Shard(shard, call))
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -861,7 +897,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_codec::{Reader, put_bytes};
-    use oleaph_consensus::{NodeId, Peer};
+    use oleaph_consensus::{FastId, NodeId, Peer};
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Placement, Registry};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
@@ -937,6 +973,18 @@ mod tests {
         namespaces: &[(NamespaceName, Namespace)],
         mixes: &[Mix],
     ) -> Registry {
+        laid(shards, nodes, namespaces, mixes, &[])
+    }
+
+    /// A registry as [`placed`] gives, whose namespaces `fast` take
+    /// writes on the fast path.
+    fn laid(
+        shards: &[Shard],
+        nodes: &[u8],
+        namespaces: &[(NamespaceName, Namespace)],
+        mixes: &[Mix],
+        fast: &[NamespaceId],
+    ) -> Registry {
         let mut out = 3_u64.to_le_bytes().to_vec();
         out.extend_from_slice(&u32::try_from(shards.len()).unwrap().to_le_bytes());
         for shard in shards {
@@ -960,7 +1008,11 @@ mod tests {
             out.extend_from_slice(&low.get().to_le_bytes());
             out.extend_from_slice(&high.get().to_le_bytes());
         }
-        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(fast.len()).unwrap().to_le_bytes());
+        for id in fast {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            out.push(3);
+        }
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -1170,6 +1222,52 @@ mod tests {
         );
         assert_eq!(client.mixed(ledger, id), None, "no leave");
         assert_eq!(client.mixed(ledger, ledger), None, "not with itself");
+    }
+
+    #[test]
+    fn a_client_writes_on_the_fast_path_where_the_namespace_says_so() {
+        let quick = NamespaceId::new(1);
+        let slow = NamespaceId::new(2);
+        let fast = Shard::whole(quick, ShardId::new(3));
+        let plain = Shard::whole(slow, ShardId::new(4));
+        let bft = Shard::whole(NamespaceId::new(4), ShardId::new(5));
+        let namespaces = [
+            (
+                "quick".parse().unwrap(),
+                Namespace::new(quick, Assurance::Cft),
+            ),
+            (
+                "slow".parse().unwrap(),
+                Namespace::new(slow, Assurance::Cft),
+            ),
+        ];
+        let registry = laid(
+            &[fast.clone(), plain.clone()],
+            &[1, 2, 3],
+            &namespaces,
+            &[],
+            &[quick],
+        );
+        let reply = Reply::Value(None);
+        let nodes = Nodes::new(
+            &[(1, Node::Leads), (2, Node::Says(reply.clone()))],
+            registry,
+        );
+        let client = client(nodes, &[1]);
+        assert!(client.fast(fast.id()).is_none(), "not learned yet");
+        assert!(client.learn().now_or_never().unwrap(), "learned");
+        let (first, replicas) = client.fast(fast.id()).unwrap().into_parts();
+        let (second, _) = client.fast(fast.id()).unwrap().into_parts();
+        assert_eq!(first, FastId::new(7, 1), "this client's first");
+        assert_eq!(second, FastId::new(7, 2), "then the next");
+        let all: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
+        assert_eq!(replicas, all, "every replica witnesses");
+        assert!(client.fast(plain.id()).is_none(), "not asked for");
+        assert!(client.fast(bft.id()).is_none(), "unknown");
+        let asked = client.call_on(fast.id(), node(2), Call::Begin);
+        assert_eq!(asked.now_or_never().flatten(), Some(reply), "that node");
+        let down = client.call_on(fast.id(), node(3), Call::Begin);
+        assert_eq!(down.now_or_never().flatten(), None, "down");
     }
 
     #[test]

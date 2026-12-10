@@ -45,6 +45,6 @@ pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
 pub use remote::{Call, MOST_LATEST, Reach, Reply, Request, Status, answer};
 pub use resolve::{Lock, resolve_expired};
-pub use shards::{Error, Shards};
+pub use shards::{Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Signer, answer_bft};

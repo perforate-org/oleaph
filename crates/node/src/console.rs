@@ -22,6 +22,10 @@
 //! durability <name> interval <ms>
 //!                          have a cft namespace's replicas sync acknowledged writes at most <ms> after:
 //!                          a power loss of a quorum within it loses them
+//! durability <name> leader <ms>
+//!                          as interval, and the leader answers a write once its own log holds it
+//! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,
+//!                          takes one round trip: a superquorum of voters records it as the leader appends it
 //! operator [<key>]         hand the region to <key>, or claim it for this node's caller key
 //! move <name> <start>..[<end>] to memory|pages
 //!                          keep a cft namespace's span of keys in that medium; the operator's node signs it
@@ -222,7 +226,7 @@ pub enum Reply {
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
-                    | durability <name> sync|interval <ms> \
+                    | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | status | members | add <id> <addr> <key> | promote <id> \

@@ -40,6 +40,16 @@ pub enum Durability {
     /// answered so to commit. Only a crash fault tolerant namespace may
     /// be kept so.
     Leader(Period),
+    /// As [`Durability::Sync`], and a write that only sets or removes
+    /// keys, none of them for a while, takes one round trip where the
+    /// others take two: the client sends it to the leader and to every
+    /// other voter at once, and it is done once the leader holds it and a
+    /// superquorum of voters recorded it. Writes of one key from several
+    /// clients at once may each go the slow way. Only a crash fault
+    /// tolerant namespace may be kept so; across regions, keep it on five
+    /// replicas, of which four make the superquorum where three would of
+    /// three.
+    Fast,
 }
 
 /// How long a replica may hold acknowledged writes before it syncs them:
@@ -72,6 +82,8 @@ const SYNC: u8 = 0;
 const INTERVAL: u8 = 1;
 /// The tag of [`Durability::Leader`].
 const LEADER: u8 = 2;
+/// The tag of [`Durability::Fast`].
+const FAST: u8 = 3;
 
 impl Durability {
     /// The key of the record of `namespace`'s durability.
@@ -87,10 +99,11 @@ impl Durability {
     }
 
     /// Writes `0` for [`Durability::Sync`], `1 millis u64` for an
-    /// interval, `2 millis u64` for the leader's.
+    /// interval, `2 millis u64` for the leader's, `3` for the fast path.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
         let (tag, period) = match self {
             Self::Sync => return out.push(SYNC),
+            Self::Fast => return out.push(FAST),
             Self::Interval(period) => (INTERVAL, period),
             Self::Leader(period) => (LEADER, period),
         };
@@ -118,6 +131,7 @@ impl Durability {
             LEADER => Period::from_millis(reader.read()?)
                 .map(Self::Leader)
                 .ok_or(DecodeError::Invalid),
+            FAST => Ok(Self::Fast),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -131,28 +145,29 @@ impl Durability {
     }
 }
 
-/// `sync`, `interval 100ms` or `leader 100ms`.
+/// `sync`, `interval 100ms`, `leader 100ms` or `fast`.
 impl fmt::Display for Durability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sync => f.write_str("sync"),
+            Self::Fast => f.write_str("fast"),
             Self::Interval(period) => write!(f, "interval {}ms", period.millis()),
             Self::Leader(period) => write!(f, "leader {}ms", period.millis()),
         }
     }
 }
 
-/// A durability that is none of `sync`, `interval <ms>` and
-/// `leader <ms>`.
+/// A durability that is none of `sync`, `interval <ms>`, `leader <ms>`
+/// and `fast`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error(
-    "the durability is `sync`, `interval <milliseconds>` or `leader <milliseconds>`, at least 1"
+    "the durability is `sync`, `interval <milliseconds>`, `leader <milliseconds>` (at least 1) or `fast`"
 )]
 pub struct BadDurability;
 
-/// `sync`, `interval <ms>` or `leader <ms>`, with or without the `ms`,
-/// as [`Durability`]'s `Display` writes it.
+/// `sync`, `interval <ms>`, `leader <ms>`, with or without the `ms`, or
+/// `fast`, as [`Durability`]'s `Display` writes it.
 impl FromStr for Durability {
     type Err = BadDurability;
 
@@ -160,6 +175,7 @@ impl FromStr for Durability {
         let words: Vec<&str> = text.split_whitespace().collect();
         match words.as_slice() {
             ["sync"] => Ok(Self::Sync),
+            ["fast"] => Ok(Self::Fast),
             ["interval", millis] => period(millis).map(Self::Interval),
             ["leader", millis] => period(millis).map(Self::Leader),
             _ => Err(BadDurability),
@@ -185,6 +201,7 @@ pub(crate) mod tests {
     pub(crate) fn durabilities() -> impl Strategy<Value = Durability> {
         prop_oneof![
             Just(Durability::Sync),
+            Just(Durability::Fast),
             (1..=u64::MAX)
                 .prop_map(|millis| { Durability::Interval(Period::from_millis(millis).unwrap()) }),
             (1..=u64::MAX)
@@ -231,6 +248,7 @@ pub(crate) mod tests {
             "leader"
         );
         assert_eq!(Durability::Sync.record(), None, "sync has none");
+        assert_eq!(Durability::Fast.record(), Some(vec![3]), "fast");
         assert_eq!(
             Durability::key(NamespaceId::new(2)),
             b"durability/\0\0\0\x02".to_vec()
@@ -245,7 +263,7 @@ pub(crate) mod tests {
             assert_eq!(Durability::from_record(&zero), Err(DecodeError::Invalid));
         }
         assert_eq!(Durability::from_record(&[0]), Ok(Durability::Sync));
-        assert_eq!(Durability::from_record(&[3]), Err(DecodeError::Tag(3)));
+        assert_eq!(Durability::from_record(&[4]), Err(DecodeError::Tag(4)));
         let long = [&[1][..], &1_u64.to_le_bytes(), &[0]].concat();
         assert!(Durability::from_record(&long).is_err(), "trailing");
         for key in [&b"durability/\0\0\x02"[..], b"durabilitY/\0\0\0\x02"] {
@@ -271,12 +289,15 @@ pub(crate) mod tests {
             ("leader", Err(BadDurability)),
             ("none", Err(BadDurability)),
             ("sync now", Err(BadDurability)),
+            ("fast", Ok(Durability::Fast)),
+            ("fast 5", Err(BadDurability)),
         ] {
             assert_eq!(text.parse::<Durability>(), durability, "{text}");
         }
         assert_eq!(period(100).to_string(), "interval 100ms");
         assert_eq!(leader(100).to_string(), "leader 100ms");
         assert_eq!(Durability::Sync.to_string(), "sync");
+        assert_eq!(Durability::Fast.to_string(), "fast");
         assert_eq!(Durability::default(), Durability::Sync);
     }
 }
