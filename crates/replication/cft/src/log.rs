@@ -15,6 +15,7 @@ const BLANK: u8 = 0;
 const COMMAND: u8 = 1;
 const CHANGE: u8 = 2;
 const FAST: u8 = 3;
+const DROP: u8 = 4;
 
 const NO_CHANGE: u8 = 0;
 const SOME_CHANGE: u8 = 1;
@@ -47,6 +48,11 @@ pub enum Payload {
     /// a command: its id tells the witnesses which record to forget once
     /// it commits.
     Fast(Fast),
+    /// The leader drops the write on the fast path with this id, which
+    /// its log did not hold: the state machine never applies it from
+    /// then on, and the witnesses forget their records of it once it
+    /// commits.
+    Drop(FastId),
 }
 
 /// One entry of the log.
@@ -96,6 +102,10 @@ impl Entry {
                 out.push(FAST);
                 fast.encode(out)?;
             }
+            Payload::Drop(id) => {
+                out.push(DROP);
+                encode_id(*id, out);
+            }
         }
         Ok(())
     }
@@ -113,6 +123,7 @@ impl Entry {
             COMMAND => Payload::Command(reader.bytes()?.to_vec()),
             CHANGE => Payload::Change(Members::decode(reader)?),
             FAST => Payload::Fast(Fast::decode(reader)?),
+            DROP => Payload::Drop(decode_id(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::new(term, payload))
@@ -305,7 +316,7 @@ impl Log {
             .rev()
             .find_map(|(at, entry)| match entry.payload() {
                 Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
-                Payload::Blank | Payload::Command(_) | Payload::Fast(_) => None,
+                Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
             });
         found.or_else(|| {
             self.change

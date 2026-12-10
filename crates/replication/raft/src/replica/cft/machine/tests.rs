@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _, Term};
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Deadline, WriteBatch};
+use oleaph_storage::{Abort, Command, Deadline, Outcome, WriteBatch};
 
 use super::{Held, ShardMachine};
 use crate::layout::{Layout, Seed};
@@ -421,10 +421,33 @@ fn a_write_given_up_on_never_applies_after_a_later_one() {
     assert!(machine.apply_fast(Index::new(3), &after).is_ok());
     assert!(machine.holds(given_up), "held once a later write applied");
     // A new leader took it back from the witnesses' records.
-    assert!(
-        machine
-            .apply_fast(Index::new(4), &fast_of(given_up, &put(b"a")))
-            .is_ok()
-    );
+    assert!(matches!(
+        machine.apply_fast(Index::new(4), &fast_of(given_up, &put(b"a"))),
+        Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
+    ));
     assert_eq!(keys(&machine).kv().len(), Ok(1), "it changed nothing");
+}
+
+#[test]
+fn a_write_a_leader_dropped_never_applies() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let dropped = oleaph_cft::FastId::new(4, 1);
+    machine.withhold(Index::new(3), dropped);
+    assert_eq!(machine.applied(), Index::new(3), "it holds the log so far");
+    assert!(machine.holds(dropped), "held once the drop applied");
+    assert!(matches!(
+        machine.apply_fast(Index::new(4), &fast_of(dropped, &put(b"a"))),
+        Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
+    ));
+    assert_eq!(keys(&machine).kv().len(), Ok(0), "it changed nothing");
+    let applied = fast_of(oleaph_cft::FastId::new(4, 2), &put(b"b"));
+    assert!(machine.apply_fast(Index::new(5), &applied).is_ok());
+    assert!(
+        matches!(
+            machine.apply_fast(Index::new(6), &applied),
+            Ok(Applied::Data(Outcome::Committed(_)))
+        ),
+        "a write applied before, again"
+    );
 }

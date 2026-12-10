@@ -23,6 +23,13 @@
 /// sent it, and the state applies none of them after it applied that
 /// write, though a new leader may take one back from the records.
 ///
+/// The leader may drop a write its log does not hold, such as one whose
+/// writer reached the witnesses but not the leader: it appends a drop
+/// entry, and turns the write down from then on. The state applies no
+/// write after a drop of it, and once the drop commits, the replicas
+/// forget their records of it, so a write that was never done does not
+/// linger until the next leader takes it back.
+///
 /// The model is at the level of one shard's log, its leaders and the
 /// records of its replicas, as `specs/early` is:
 ///
@@ -70,7 +77,8 @@ module curp {
   // Types
   // ------------------------------------------------------------------
 
-  /// An entry: a write's id and key, 0 and 0 for a leader's blank.
+  /// An entry: a write's id and key, 0 and 0 for a leader's blank, and
+  /// -id and 0 for the drop of a write.
   type Entry = { id: int, key: int, term: int }
 
   /// A read: its key, how far the log was committed, and the writes done
@@ -112,7 +120,11 @@ module curp {
 
   /// The ids in `entries`.
   pure def ids(entries: List[Entry]): Set[int] =
-    entries.foldl(Set(), (s, e) => if (e.id == 0) s else s.union(Set(e.id)))
+    entries.foldl(Set(), (s, e) => if (e.id > 0) s.union(Set(e.id)) else s)
+
+  /// The ids `entries` drop.
+  pure def drops(entries: List[Entry]): Set[int] =
+    entries.foldl(Set(), (s, e) => if (e.id < 0) s.union(Set(-e.id)) else s)
 
   /// The index of the write `id` in `entries`, or 0.
   pure def indexOf(entries: List[Entry], id: int): int =
@@ -122,10 +134,12 @@ module curp {
   def committed: Set[int] = ids(log.slice(0, commit))
 
   /// The writes the state applies of `entries`, in order: each once,
-  /// unless a write applied before named it as given up on.
+  /// unless a write applied before named it as given up on, or a drop
+  /// before dropped it.
   pure def appliedOf(entries: List[Entry], sentNow: int -> { key: int, after: Set[int], givenUp: Set[int] }): List[int] =
     entries.foldl({ applied: List(), held: Set() }, (acc, e) =>
       if (e.id == 0) acc
+      else if (e.id < 0) acc.with("held", acc.held.union(Set(-e.id)))
       else {
         val held = acc.held.union(sentNow.get(e.id).givenUp)
         if (held.contains(e.id)) acc.with("held", held)
@@ -135,6 +149,9 @@ module curp {
 
   /// The writes the state applied, in order.
   def applied: List[int] = appliedOf(log.slice(0, commit), sent)
+
+  /// The writes the log committed a drop of.
+  def dropped: Set[int] = drops(log.slice(0, commit))
 
   /// The term of the last blank entry the log committed, or 0.
   def settledTerm: int =
@@ -202,6 +219,7 @@ module curp {
   action accept(id: int): bool = all {
     sent.keys().contains(id),
     not(ids(log).contains(id)),
+    not(drops(log).contains(id)),
     log.length() < MaxLog,
     log' = log.append({ id: id, key: sent.get(id).key, term: term }),
     records' = records.setBy(leader, held => held.put(id, term)),
@@ -258,7 +276,8 @@ module curp {
   action advance: bool = all {
     commit < log.length(),
     commit' = commit + 1,
-    done' = if (log[commit].id == 0 or given.contains(log[commit].id)) done
+    done' = if (log[commit].id <= 0 or given.contains(log[commit].id)
+                or appliedOf(log.slice(0, commit + 1), sent).length() == applied.length()) done
             else done.union(Set(log[commit].id)),
     log' = log,
     term' = term,
@@ -271,10 +290,11 @@ module curp {
     given' = given,
   }
 
-  /// Replica `r` forgets its record of `id`, which the log committed.
+  /// Replica `r` forgets its record of `id`, which the log committed, or
+  /// committed a drop of.
   action forget(r: str, id: int): bool = all {
     records.get(r).keys().contains(id),
-    committed.contains(id),
+    committed.union(dropped).contains(id),
     records' = records.setBy(r, held => held.keys().exclude(Set(id)).mapBy(k => held.get(k))),
     seen' = seen,
     log' = log,
@@ -307,6 +327,25 @@ module curp {
     given' = given,
   }
 
+  /// The leader drops the write `id`, which its log does not hold.
+  action drop(id: int): bool = all {
+    sent.keys().contains(id),
+    not(ids(log).contains(id)),
+    not(drops(log).contains(id)),
+    log.length() < MaxLog,
+    log' = log.append({ id: -id, key: 0, term: term }),
+    records' = records,
+    seen' = seen,
+    fast' = fast,
+    commit' = commit,
+    term' = term,
+    leader' = leader,
+    sent' = sent,
+    done' = done,
+    reads' = reads,
+    given' = given,
+  }
+
   /// The writer of `id` gives up on it, not having heard it was done.
   action giveUp(id: int): bool = all {
     sent.keys().contains(id),
@@ -331,6 +370,7 @@ module curp {
     quorum
       .fold(Set(), (heard, r) => heard.union(records.get(r).keys()))
       .filter(id => holders(quorum, id) >= Recovered and not(ids(kept).contains(id)))
+      .exclude(drops(kept))
 
   /// `chosen`, voted for by `quorum`, leads: it keeps the log up to `kept`,
   /// at or past the commit, appends the writes the quorum's records give
@@ -415,6 +455,7 @@ module curp {
       advance,
       forget(r, id),
       sweep(r, id),
+      drop(id),
       giveUp(id),
       elect(chosen, quorum, kept),
       read(k),
@@ -461,8 +502,12 @@ module curp {
     applied.indices().forall(j => j <= i or not(sent.get(applied[i]).givenUp.contains(applied[j])))
   )
 
+  /// No write is done once the log committed a drop of it.
+  val droppedNotDone: bool = dropped.forall(id => not(done.contains(id)))
+
   val safety: bool =
     doneStays and doneInOrder and readsSeeDone and once and doneApplies and givenUpStaysBehind
+      and droppedNotDone
 
   // Witnesses: a simulation finds a state where each is false.
   /// A write done on the fast path before the log committed it.
@@ -470,10 +515,12 @@ module curp {
   /// A write given up on that the log committed after a later write that
   /// named it, which the state does not apply.
   val givenUpHeld: bool = not(log.slice(0, commit).indices().exists(i =>
-    log[i].id != 0 and log.slice(0, i).indices().exists(j =>
-      log[j].id != 0 and sent.get(log[j].id).givenUp.contains(log[i].id)
+    log[i].id > 0 and log.slice(0, i).indices().exists(j =>
+      log[j].id > 0 and sent.get(log[j].id).givenUp.contains(log[i].id)
     )
   ))
+  /// A write the witnesses recorded that the log committed a drop of.
+  val droppedRecorded: bool = not(dropped.exists(id => holders(Replicas, id) > 0))
   /// A write done on the fast path, taken back by a new leader.
   val takenBack: bool = not(done.exists(id =>
     fast.keys().contains(id) and log.indices().exists(i => log[i].id == id and log[i].term > fast.get(id))
@@ -591,6 +638,48 @@ module n3 {
       .then(witness("b", 1))
       .then(advance)
       .then(sweep("b", 1))
+      .fail()
+
+  /// A write the leader did not hear of, dropped, never applies: not even
+  /// when a new leader that kept the drop hears of it on the slow path.
+  run aDroppedWriteNeverAppliesTest =
+    start("a")
+      .then(send(1, 1))
+      .then(witness("b", 1))
+      .then(witness("c", 1))
+      .then(drop(1))
+      .then(advance)
+      .then(advance)
+      .then(all { assert(dropped == Set(1)), forget("b", 1) })
+      .then(elect("c", Set("c", "a"), 2))
+      .then(all { assert(ids(log) == Set()), propose(1) })
+      .then(advance)
+      .then(advance)
+      .then(all { assert(committed == Set(1)), assert(applied == []), assert(done == Set()), assert(safety), read(1) })
+
+  /// The leader turns down a write it dropped on the fast path.
+  run aDroppedWriteIsNotAcceptedTest =
+    start("a")
+      .then(send(1, 1))
+      .then(drop(1))
+      .then(accept(1))
+      .fail()
+
+  /// A replica keeps its record until the drop commits.
+  run aRecordOfADroppedWriteStaysUntilTheDropCommitsTest =
+    start("a")
+      .then(send(1, 1))
+      .then(witness("b", 1))
+      .then(drop(1))
+      .then(forget("b", 1))
+      .fail()
+
+  /// The leader does not drop a write its log holds.
+  run aWriteTheLogHoldsIsNotDroppedTest =
+    start("a")
+      .then(send(1, 1))
+      .then(accept(1))
+      .then(drop(1))
       .fail()
 
   /// A replica that holds a write of the key turns down another.

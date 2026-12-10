@@ -77,3 +77,17 @@ fn a_witness_keeps_its_record_across_a_restart() {
         "its journal held the record"
     );
 }
+
+#[test]
+fn a_leader_answers_a_write_its_machine_holds_once_applied_not_appended() {
+    let cluster = Cluster::new();
+    let first = cluster.commit(b"first");
+    let leader = cluster.leader();
+    let handle = cluster.handles.lock().unwrap()[&leader].clone();
+    let held = Fast::new(FastId::new(1, super::HELD), [b"k".to_vec()], b"k".to_vec());
+    let outcome = handle.accept(held, first).settle();
+    assert!(
+        matches!(outcome, Some(Outcome::Applied(..))),
+        "it may be withheld, which its machine tells: {outcome:?}"
+    );
+}

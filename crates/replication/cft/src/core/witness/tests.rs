@@ -6,7 +6,7 @@ use oleaph_consensus::NodeId;
 
 use super::{Fast, FastId, Gathered, Pool, Testimony, Witnessed};
 use crate::members::Members;
-use crate::position::Term;
+use crate::position::{Term, Time};
 
 fn write(seq: u64, keys: &[&[u8]]) -> Fast {
     Fast::new(
@@ -25,26 +25,26 @@ fn a_witness_turns_down_a_write_of_a_key_it_holds_another_of() {
     let mut pool = Pool::default();
     let term = Term::new(3);
     assert_eq!(
-        pool.witness(write(1, &[b"a", b"b"]), term),
+        pool.witness(write(1, &[b"a", b"b"]), term, Time::default()),
         Witnessed::Recorded(term)
     );
     assert_eq!(
-        pool.witness(write(2, &[b"b"]), Term::new(4)),
+        pool.witness(write(2, &[b"b"]), Term::new(4), Time::default()),
         Witnessed::Clashes(FastId::new(7, 1))
     );
     assert_eq!(
-        pool.witness(write(3, &[b"c"]), term),
+        pool.witness(write(3, &[b"c"]), term, Time::default()),
         Witnessed::Recorded(term)
     );
     // Sent again, a write keeps the term it was recorded in.
     assert_eq!(
-        pool.witness(write(1, &[b"a", b"b"]), Term::new(5)),
+        pool.witness(write(1, &[b"a", b"b"]), Term::new(5), Time::default()),
         Witnessed::Recorded(term)
     );
     pool.forget(FastId::new(7, 1));
     assert!(!pool.holds(FastId::new(7, 1)));
     assert_eq!(
-        pool.witness(write(2, &[b"b"]), Term::new(4)),
+        pool.witness(write(2, &[b"b"]), Term::new(4), Time::default()),
         Witnessed::Recorded(Term::new(4))
     );
 }
@@ -52,16 +52,16 @@ fn a_witness_turns_down_a_write_of_a_key_it_holds_another_of() {
 #[test]
 fn forgetting_one_write_keeps_the_keys_of_another() {
     let mut pool = Pool::default();
-    pool.accept(write(1, &[b"a"]), Term::new(1));
-    pool.accept(write(2, &[b"a"]), Term::new(1));
+    pool.accept(write(1, &[b"a"]), Term::new(1), Time::default());
+    pool.accept(write(2, &[b"a"]), Term::new(1), Time::default());
     pool.forget(FastId::new(7, 1));
     assert_eq!(
-        pool.witness(write(3, &[b"a"]), Term::new(1)),
+        pool.witness(write(3, &[b"a"]), Term::new(1), Time::default()),
         Witnessed::Clashes(FastId::new(7, 2))
     );
     pool.forget(FastId::new(7, 2));
     assert_eq!(
-        pool.witness(write(3, &[b"a"]), Term::new(1)),
+        pool.witness(write(3, &[b"a"]), Term::new(1), Time::default()),
         Witnessed::Recorded(Term::new(1))
     );
 }
@@ -69,8 +69,8 @@ fn forgetting_one_write_keeps_the_keys_of_another() {
 #[test]
 fn the_leader_records_anew_in_its_term() {
     let mut pool = Pool::default();
-    let _witnessed = pool.witness(write(1, &[b"a"]), Term::new(1));
-    pool.accept(write(1, &[b"a"]), Term::new(2));
+    let _witnessed = pool.witness(write(1, &[b"a"]), Term::new(1), Time::default());
+    pool.accept(write(1, &[b"a"]), Term::new(2), Time::default());
     assert_eq!(
         pool.testimony(),
         [Testimony::new(write(1, &[b"a"]), Term::new(2))]
@@ -112,4 +112,37 @@ fn under_a_joint_change_either_group_gives_a_write_back() {
         .collect();
     assert_eq!(back, [FastId::new(7, 1)]);
     assert!(gathered.recovered(&old).is_empty());
+}
+
+#[test]
+fn a_witness_tells_of_a_record_it_held_for_long_once_a_while() {
+    let mut pool = Pool::default();
+    let term = Term::new(2);
+    let at = |millis| Time::from_millis(millis);
+    let _first = pool.witness(write(1, &[b"a"]), term, at(10));
+    let _second = pool.witness(write(2, &[b"b"]), term, at(20));
+    assert!(pool.unheard(at(9), at(30)).is_empty(), "none that old");
+    assert_eq!(
+        pool.unheard(at(10), at(30)),
+        [FastId::new(7, 1)],
+        "the first"
+    );
+    assert_eq!(
+        pool.unheard(at(20), at(40)),
+        [FastId::new(7, 2)],
+        "told of the first since"
+    );
+    assert_eq!(
+        pool.unheard(at(30), at(50)),
+        [FastId::new(7, 1)],
+        "the first again, a while after"
+    );
+    for seq in 3..=70 {
+        let _held = pool.witness(write(seq, &[&seq.to_le_bytes()]), term, at(60));
+    }
+    assert_eq!(
+        pool.unheard(at(60), at(70)).len(),
+        crate::message::MOST_UNHEARD,
+        "so many at once"
+    );
 }

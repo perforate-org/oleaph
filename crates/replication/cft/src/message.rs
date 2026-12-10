@@ -4,7 +4,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::log::{Base, Entry, Testimony, put_u64s, too_long};
+use crate::log::{Base, Entry, FastId, Testimony, put_u64s, too_long};
 use crate::position::{Incarnation, Index, Position, Term, Time};
 
 const REQUEST_VOTE: u8 = 0;
@@ -14,6 +14,11 @@ const ACK: u8 = 3;
 const SNAPSHOT: u8 = 4;
 const PRE_VOTE: u8 = 5;
 const PRE_VOTED: u8 = 6;
+const UNHEARD: u8 = 7;
+
+/// The most writes a replica tells the leader of in one
+/// [`Message::Unheard`].
+pub(crate) const MOST_UNHEARD: usize = 64;
 
 const GRANTED: u8 = 0;
 const REFUSED: u8 = 1;
@@ -122,6 +127,15 @@ pub enum Message {
         /// tell of entries it lost since.
         incarnation: Incarnation,
     },
+    /// A witness tells the leader of records it held for long, of writes
+    /// on the fast path its log does not hold: the leader drops those its
+    /// log does not hold either.
+    Unheard {
+        /// The witness's term.
+        term: Term,
+        /// The writes, at most 64 of them.
+        writes: Vec<FastId>,
+    },
     /// The leader's snapshot, for a follower that lacks entries the
     /// leader no longer holds. The state it stands for travels beside it,
     /// as the driver carries it.
@@ -143,6 +157,7 @@ impl Message {
             | Self::PreVote { term, .. }
             | Self::PreVoted { term, .. }
             | Self::Ack { term, .. }
+            | Self::Unheard { term, .. }
             | Self::Snapshot { term, .. } => *term,
             Self::Append(append) => append.term,
         }
@@ -227,6 +242,15 @@ impl Message {
                     None => out.push(UNSTAMPED),
                 }
                 put_u64s(out, [incarnation.get()]);
+            }
+            Self::Unheard { term, writes } => {
+                out.push(UNHEARD);
+                put_u64s(out, [term.get()]);
+                let count = u32::try_from(writes.len()).map_err(|_| too_long(writes.len()))?;
+                out.extend_from_slice(&count.to_le_bytes());
+                for id in writes {
+                    put_u64s(out, [id.gate(), id.seq()]);
+                }
             }
             Self::Snapshot { term, base } => {
                 out.push(SNAPSHOT);
@@ -319,6 +343,17 @@ impl Message {
                     stamp,
                     incarnation: Incarnation::new(reader.read()?),
                 }
+            }
+            UNHEARD => {
+                let count = reader.read::<u32>()?;
+                if usize::try_from(count).map_or(true, |count| count > MOST_UNHEARD) {
+                    return Err(DecodeError::Invalid);
+                }
+                let mut writes = Vec::new();
+                for _ in 0..count {
+                    writes.push(FastId::new(reader.read()?, reader.read()?));
+                }
+                Self::Unheard { term, writes }
             }
             SNAPSHOT => Self::Snapshot {
                 term,

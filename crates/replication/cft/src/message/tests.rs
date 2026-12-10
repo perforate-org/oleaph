@@ -18,6 +18,7 @@ fn payload() -> impl Strategy<Value = Payload> {
         Just(Payload::Blank),
         prop::collection::vec(any::<u8>(), 0..40).prop_map(Payload::Command),
         testimony().prop_map(|record| Payload::Fast(record.fast().clone())),
+        (any::<u64>(), any::<u64>()).prop_map(|(gate, seq)| Payload::Drop(FastId::new(gate, seq))),
         (nodes(), nodes(), nodes()).prop_map(|(old, new, learners)| {
             Payload::Change(Members::new(old, BTreeSet::new()).towards(new, learners))
         }),
@@ -87,6 +88,14 @@ fn message() -> impl Strategy<Value = Message> {
                 testimony
             }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
+        (
+            term.clone(),
+            prop::collection::vec(
+                (any::<u64>(), any::<u64>()).prop_map(|(gate, seq)| FastId::new(gate, seq)),
+                0..4
+            )
+        )
+            .prop_map(|(term, writes)| Message::Unheard { term, writes }),
         (
             term.clone(),
             place.clone(),
@@ -186,7 +195,7 @@ fn unknown_tags_are_refused() {
     append.extend_from_slice(&[0; 40]);
     append.extend_from_slice(&1_u32.to_le_bytes());
     append.extend_from_slice(&[0; 8]);
-    append.push(4);
+    append.push(5);
     let mut addressed = vec![APPEND];
     addressed.extend_from_slice(&[0; 40]);
     addressed.push(2);
@@ -198,7 +207,7 @@ fn unknown_tags_are_refused() {
     append.insert(41, 0);
     assert_eq!(
         Message::decode(&append),
-        Err(DecodeError::Tag(4)),
+        Err(DecodeError::Tag(5)),
         "a payload"
     );
     let mut snapshot = vec![SNAPSHOT];
@@ -208,5 +217,24 @@ fn unknown_tags_are_refused() {
         Message::decode(&snapshot),
         Err(DecodeError::Tag(3)),
         "a snapshot's change"
+    );
+}
+
+#[test]
+fn a_witness_tells_of_at_most_so_many_writes() {
+    let unheard = |count| Message::Unheard {
+        term: Term::new(3),
+        writes: (0..count).map(|seq| FastId::new(1, seq)).collect(),
+    };
+    let most = unheard(64);
+    let mut bytes = Vec::new();
+    most.encode(&mut bytes).unwrap();
+    assert_eq!(Message::decode(&bytes), Ok(most), "as many as may be");
+    let mut more = Vec::new();
+    unheard(65).encode(&mut more).unwrap();
+    assert_eq!(
+        Message::decode(&more),
+        Err(DecodeError::Invalid),
+        "one too many"
     );
 }

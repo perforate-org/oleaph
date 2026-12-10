@@ -150,6 +150,8 @@ impl Machine for Kv {
         self.apply(index, fast.command());
     }
 
+    fn withhold(&mut self, _index: Index, _id: FastId) {}
+
     fn holds(&self, _id: FastId) -> bool {
         false
     }

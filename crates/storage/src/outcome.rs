@@ -12,6 +12,7 @@
 //!         | 5 held txn primary deadline
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
 //!         | 9 expiring bytes(key)
+//!         | 10 withheld
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
@@ -46,6 +47,7 @@ const UNREADABLE: u8 = 6;
 const UNLISTED: u8 = 7;
 const FAILED: u8 = 8;
 const EXPIRING: u8 = 9;
+const WITHHELD: u8 = 10;
 
 const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
@@ -239,6 +241,11 @@ pub enum Abort {
     /// a deadline.
     #[error("{0:?} expires, and a transaction across shards cannot hold it")]
     Expiring(Vec<u8>),
+    /// A write on the fast path that its gateway gave up on, or that the
+    /// shard's leader dropped, having never appended it: the shard never
+    /// applies it.
+    #[error("the write was given up on or dropped, and never applies")]
+    Withheld,
 }
 
 impl Abort {
@@ -301,6 +308,7 @@ impl Abort {
                 out.push(EXPIRING);
                 put_bytes(out, key)?;
             }
+            Self::Withheld => out.push(WITHHELD),
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 let (tag, at, other) = match *unreadable {
@@ -335,6 +343,7 @@ impl Abort {
             FENCED => Self::Fenced(TxnId::decode(reader)?),
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
+            WITHHELD => Self::Withheld,
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
                 primary: Primary::decode(reader)?,
@@ -473,6 +482,7 @@ mod tests {
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::Overflow(key))),
             key.prop_map(Abort::Expiring),
+            Just(Abort::Withheld),
         ]
     }
 

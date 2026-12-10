@@ -19,7 +19,7 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{AnyMedium, Outcome, Restrata, Spans, Version};
+use oleaph_storage::{Abort, AnyMedium, Outcome, Restrata, Spans, Version};
 use parking_lot::Mutex;
 
 use crate::codec::Meta;
@@ -382,12 +382,15 @@ impl Machine for ShardMachine {
     /// write once it committed: one that aborted, or did not fit the
     /// shard, changed nothing, and applies if it comes again. It holds
     /// too, whatever became of `fast`, each write its gateway gave up on
-    /// before it sent it.
+    /// before it sent it, which it withholds: one of those, or one a
+    /// leader dropped, aborts as withheld.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
         let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.lock();
         inner.held.gates.give_up(id.gate(), fast.given_up().clone());
-        let applied = if inner.held.gates.holds(id) {
+        let applied = if inner.held.gates.withholds(id) {
+            Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
+        } else if inner.held.gates.holds(id) {
             Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),
             )))
@@ -401,6 +404,13 @@ impl Machine for ShardMachine {
         inner.held.applied = index;
         inner.held.founding = None;
         applied
+    }
+
+    fn withhold(&mut self, index: Index, id: FastId) {
+        let mut inner = self.0.lock();
+        inner.held.gates.drop_write(id);
+        inner.held.applied = index;
+        inner.held.founding = None;
     }
 
     fn holds(&self, id: FastId) -> bool {

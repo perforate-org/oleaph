@@ -28,8 +28,9 @@ fn writes_far_below_the_top_count_as_held() {
     assert!(gates.holds(FastId::new(1, 11)), "now below the window");
     let mut out = Vec::new();
     gates.put(&mut out);
-    // The gateway, the top, one number kept: the one just applied.
-    assert_eq!(out.len(), 4 + 8 + 8 + 4 + 8);
+    // The gateway, the top, one number kept: the one just applied, and
+    // none withheld.
+    assert_eq!(out.len(), 4 + 8 + 8 + 4 + 8 + 4);
 }
 
 #[test]
@@ -38,6 +39,7 @@ fn gates_round_trip() {
     for (gate, seq) in [(1, 4), (1, 9), (7, 2)] {
         assert!(gates.admit(FastId::new(gate, seq)));
     }
+    gates.drop_write(FastId::new(7, 3));
     let mut out = Vec::new();
     gates.put(&mut out);
     let mut reader = Reader::new(&out);
@@ -53,6 +55,8 @@ fn a_write_given_up_on_is_held_from_then_on() {
     assert!(gates.admit(FastId::new(1, WINDOW + 10)));
     gates.give_up(1, [9, WINDOW + 3].into_iter().collect::<GivenUp>());
     assert!(gates.holds(FastId::new(1, WINDOW + 3)), "given up on");
+    assert!(gates.withholds(FastId::new(1, WINDOW + 3)), "withheld");
+    assert!(!gates.withholds(FastId::new(1, WINDOW + 10)), "applied");
     assert!(
         !gates.admit(FastId::new(1, WINDOW + 3)),
         "so it never applies"
@@ -66,5 +70,24 @@ fn a_write_given_up_on_is_held_from_then_on() {
     gates.put(&mut out);
     // The gateway, the top, two numbers: the one applied and the one
     // given up on, inside the window.
-    assert_eq!(out.len(), 4 + 8 + 8 + 4 + 2 * 8);
+    assert_eq!(out.len(), 4 + 8 + 8 + 4 + 8 + 4 + 8);
+    gates.give_up(1, std::iter::once(WINDOW + 10).collect::<GivenUp>());
+    assert!(
+        !gates.withholds(FastId::new(1, WINDOW + 10)),
+        "applied before"
+    );
+}
+
+#[test]
+fn a_write_dropped_is_withheld_until_below_the_window() {
+    let mut gates = Gates::default();
+    let id = FastId::new(1, 5);
+    gates.drop_write(id);
+    assert!(gates.withholds(id), "dropped");
+    assert!(!gates.admit(id), "so it never applies");
+    assert!(gates.admit(FastId::new(1, WINDOW + 4)));
+    assert!(gates.withholds(id), "within the window");
+    assert!(gates.admit(FastId::new(1, WINDOW + 6)));
+    assert!(!gates.withholds(id), "below it, held as any");
+    assert!(gates.holds(id));
 }

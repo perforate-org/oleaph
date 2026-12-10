@@ -189,7 +189,8 @@ fn a_paced_replica_that_crashes_loses_what_it_did_not_sync() {
             crate::log::Payload::Command(command) => Some(command.as_slice()),
             crate::log::Payload::Blank
             | crate::log::Payload::Change(_)
-            | crate::log::Payload::Fast(_) => None,
+            | crate::log::Payload::Fast(_)
+            | crate::log::Payload::Drop(_) => None,
         })
         .collect();
     assert_eq!(commands, vec![b"kept".as_slice()], "only what it synced");
