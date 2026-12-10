@@ -13,7 +13,8 @@ use oleaph_wal::Options;
 use super::answer::channel;
 use super::disk::{Disk, Job, Restart, Until};
 use super::{
-    Compaction, Driver, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket, Wall,
+    Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
+    Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
@@ -733,7 +734,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         applied: Index::ZERO,
         waiting: BTreeMap::new(),
         reads: Reads::default(),
-        fence: None,
+        fence: Fence::default(),
         clock: Box::new(Wall::new()),
         held: None,
         assembly: Assembly::default(),
@@ -1408,4 +1409,19 @@ fn a_read_waits_only_for_the_writes_answered_early_in_its_term() {
         Index::ZERO,
         "one answered in an earlier term may be gone from the log"
     );
+}
+
+#[test]
+fn a_fence_holds_up_only_what_was_checked_before_it_in_its_term() {
+    let fence = Fence::At(Term::new(2), Index::new(10));
+    assert!(
+        fence.after(Term::new(2), Index::new(9)),
+        "checked before it"
+    );
+    assert!(!fence.after(Term::new(2), Index::new(10)), "checked at it");
+    assert!(
+        !fence.after(Term::new(3), Index::new(7)),
+        "one of an earlier term may be gone from the log"
+    );
+    assert!(!Fence::None.after(Term::new(2), Index::ZERO), "none");
 }

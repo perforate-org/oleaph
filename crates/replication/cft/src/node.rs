@@ -731,7 +731,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 applied,
                 waiting: BTreeMap::new(),
                 reads: Reads::default(),
-                fence: None,
+                fence: Fence::default(),
                 clock,
                 held: None,
                 assembly: Assembly::default(),
@@ -961,8 +961,8 @@ struct Driver<L, M: Machine> {
     waiting: BTreeMap<Index, (Term, Reply<M::Output>)>,
     /// The reads waiting for a lease.
     reads: Reads<M::Output>,
-    /// The last fence proposed here, and the term it went to the log in.
-    fence: Option<(Term, Index)>,
+    /// The last fence proposed here.
+    fence: Fence,
     clock: Box<dyn Clock>,
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
@@ -1081,7 +1081,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     continue;
                 }
                 Awaits::Fence(answer) => {
-                    self.fence = Some((term, index));
+                    self.fence = Fence::At(term, index);
                     answer
                 }
                 Awaits::Applied(answer) | Awaits::Appended(answer, _) => answer,
@@ -1096,11 +1096,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// is in, and every fence it proposed since is too.
     fn settled(&self, term: Term, checked: Index) -> bool {
         let began = self.core.led_from().is_some_and(|first| first <= checked);
-        let fenced = match self.fence {
-            Some((fenced, at)) if fenced == term => at > checked,
-            Some(_) | None => false,
-        };
-        began && !fenced
+        began && !self.fence.after(term, checked)
     }
 
     /// Carries out `step` in the order the core asks for: the term and
@@ -1363,6 +1359,27 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Outcome::Committed(index)
             };
             answer.send(outcome);
+        }
+    }
+}
+
+/// The last fence a leader proposed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Fence {
+    #[default]
+    None,
+    /// In this term, at this index.
+    At(Term, Index),
+}
+
+impl Fence {
+    /// Whether it sits after `checked` in `term`. One proposed in an
+    /// earlier term is before the term's first entry, or gone from the
+    /// log.
+    fn after(self, term: Term, checked: Index) -> bool {
+        match self {
+            Self::At(fenced, at) if fenced == term => at > checked,
+            Self::At(..) | Self::None => false,
         }
     }
 }
