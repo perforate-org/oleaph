@@ -1,0 +1,79 @@
+//! The fast path through running replicas: witnesses answer once their
+//! disks hold the record, the leader appends at once, and a restart keeps
+//! the records.
+
+use crate::core::Witnessed;
+use crate::log::{Fast, FastId};
+use std::time::{Duration, Instant};
+
+use super::{Cluster, Outcome, node};
+
+fn write(seq: u64, key: &[u8]) -> Fast {
+    Fast::new(FastId::new(1, seq), [key.to_vec()], key.to_vec())
+}
+
+#[test]
+fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
+    let mut cluster = Cluster::new();
+    let first = cluster.commit(b"first");
+    let leader = cluster.leader();
+    let handles = cluster.handles.lock().unwrap().clone();
+    let Some(Outcome::Appended(at)) = handles[&leader].accept(write(1, b"k"), first).settle()
+    else {
+        panic!("the leader appended it at once");
+    };
+    for (id, handle) in &handles {
+        let witnessed = handle.witness(write(1, b"k")).settle();
+        if *id == leader {
+            assert_eq!(witnessed, Some(Witnessed::Leads));
+        } else {
+            assert_eq!(
+                witnessed,
+                Some(Witnessed::Recorded(at.term())),
+                "in the leader's term"
+            );
+        }
+    }
+    for id in 1..=3 {
+        assert!(cluster.applies(node(id), b"k"), "n{id} applied it");
+    }
+    // A witness that restarts takes its record back from its journal, and
+    // forgets it again once it commits the write again.
+    let other = (1..=3).map(node).find(|id| *id != leader).unwrap();
+    let _committed = cluster.commit(b"after");
+    assert!(cluster.applies(other, b"after"));
+    cluster.stop(other);
+    cluster.start(other);
+    let handle = cluster.handles.lock().unwrap()[&other].clone();
+    let deadline = super::patience_ends();
+    loop {
+        match handle.witness(write(2, b"k")).settle() {
+            Some(Witnessed::Recorded(_)) => break,
+            Some(Witnessed::Clashes(id)) if Instant::now() < deadline => {
+                assert_eq!(id, FastId::new(1, 1), "only the first write's record");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            outcome => panic!("a write of the same key came to {outcome:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_witness_keeps_its_record_across_a_restart() {
+    let mut cluster = Cluster::new();
+    let _first = cluster.commit(b"first");
+    let leader = cluster.leader();
+    let other = (1..=3).map(node).find(|id| *id != leader).unwrap();
+    let before = cluster.handles.lock().unwrap()[&other].clone();
+    let Some(Witnessed::Recorded(_)) = before.witness(write(1, b"k")).settle() else {
+        panic!("recorded");
+    };
+    cluster.stop(other);
+    cluster.start(other);
+    let after = cluster.handles.lock().unwrap()[&other].clone();
+    assert_eq!(
+        after.witness(write(2, b"k")).settle(),
+        Some(Witnessed::Clashes(FastId::new(1, 1))),
+        "its journal held the record"
+    );
+}

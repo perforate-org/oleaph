@@ -153,6 +153,16 @@ impl Proposed {
     }
 }
 
+/// What a client asks the leader to append.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Request {
+    /// A command, which is done once it commits.
+    Command(Vec<u8>),
+    /// A write on the fast path, done once a superquorum witnessed it.
+    Fast(Fast),
+}
+
 /// Why a replica took no command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -694,8 +704,33 @@ impl Core {
     where
         I: IntoIterator<Item = Vec<u8>>,
     {
+        self.submit(commands.into_iter().map(Request::Command))
+    }
+
+    /// As the leader, appends `requests` to the log, in order and in one
+    /// write, as [`Core::propose`] does commands, and records each write
+    /// on the fast path among them in its term (see [`Core::accept`]).
+    ///
+    /// # Errors
+    ///
+    /// [`NotLeader`] if it does not lead its term.
+    pub fn submit<I>(&mut self, requests: I) -> Result<(Proposed, Step), NotLeader>
+    where
+        I: IntoIterator<Item = Request>,
+    {
         self.leads()?;
-        Ok(self.put_forward(commands.into_iter().map(Payload::Command)))
+        let term = self.hard.term();
+        let payloads: Vec<Payload> = requests
+            .into_iter()
+            .map(|request| match request {
+                Request::Command(command) => Payload::Command(command),
+                Request::Fast(fast) => {
+                    self.pool.accept(fast.clone(), term);
+                    Payload::Fast(fast)
+                }
+            })
+            .collect();
+        Ok(self.put_forward(payloads))
     }
 
     // ------------------------------------------------------------------
@@ -726,6 +761,13 @@ impl Core {
         }
     }
 
+    /// Forgets the records of writes on the fast path its machine holds
+    /// already, by `held`: those of a snapshot it took from a leader, whose
+    /// entries it never commits itself.
+    pub fn sweep(&mut self, held: impl Fn(FastId) -> bool) {
+        self.pool.retain(|id| !held(id));
+    }
+
     /// Its records of writes on the fast path, as a witness.
     #[must_use]
     pub fn testimony(&self) -> Vec<Testimony> {
@@ -740,9 +782,7 @@ impl Core {
     ///
     /// [`NotLeader`] if it does not lead its term.
     pub fn accept(&mut self, fast: Fast) -> Result<(Proposed, Step), NotLeader> {
-        self.leads()?;
-        self.pool.accept(fast.clone(), self.hard.term());
-        Ok(self.put_forward([Payload::Fast(fast)]))
+        self.submit([Request::Fast(fast)])
     }
 
     /// The writes on the fast path a new leader takes back from the records

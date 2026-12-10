@@ -85,6 +85,19 @@ impl Pool {
         }
     }
 
+    /// Keeps the records of the writes `keep` names, and forgets the rest.
+    pub(crate) fn retain(&mut self, keep: impl Fn(FastId) -> bool) {
+        let gone: Vec<FastId> = self
+            .records
+            .keys()
+            .copied()
+            .filter(|id| !keep(*id))
+            .collect();
+        for id in gone {
+            self.forget(id);
+        }
+    }
+
     /// Its records, for a vote.
     pub(crate) fn testimony(&self) -> Vec<Testimony> {
         self.records.values().cloned().collect()

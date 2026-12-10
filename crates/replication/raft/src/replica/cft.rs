@@ -236,7 +236,7 @@ impl<C: Config> Replica<C> {
         let ticket = self.handle.append(order.encode()?, checked);
         self.synced();
         match ticket.await {
-            Some(Outcome::Appended(index)) => Ok(index.get()),
+            Some(Outcome::Appended(at)) => Ok(at.index().get()),
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
                 let _version = version(applied?)?;

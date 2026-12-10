@@ -14,7 +14,9 @@ use std::io;
 use std::mem;
 use std::sync::Arc;
 
-use oleaph_cft::{Base, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term};
+use oleaph_cft::{
+    Base, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
+};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{AnyMedium, Outcome, Restrata, Spans, Version};
@@ -29,16 +31,21 @@ use crate::snapshot::staging::Staging;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
+use self::gates::Gates;
 use super::order::Order;
+
+mod gates;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log, where the shard's members are reached and, for the first state of
 /// a shard, where its log starts.
 ///
 /// ```text
-/// held = applied u64 | count u32 (node u64 | peer)* | 0
-///      | applied u64 | count u32 (node u64 | peer)* | 1 | base
+/// held = applied u64 | count u32 (node u64 | peer)* | 0 | gates
+///      | applied u64 | count u32 (node u64 | peer)* | 1 | base | gates
 /// ```
+///
+/// `gates` are the writes on the fast path it applied ([`Gates`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Held {
     applied: Index,
@@ -47,6 +54,8 @@ pub(crate) struct Held {
     /// starts its log after this base, which names its first members. A
     /// replica with an empty journal starts from it.
     founding: Option<Base>,
+    /// The writes on the fast path it applied, by gateway.
+    gates: Gates,
 }
 
 const UNFOUNDED: u8 = 0;
@@ -65,6 +74,7 @@ impl Held {
             applied: index,
             peers,
             founding: Some(Base::new(last, Some((index, members)))),
+            gates: Gates::new(),
         }
     }
 }
@@ -87,6 +97,7 @@ impl Meta for Held {
                 let _encoded = base.encode(out);
             }
         }
+        self.gates.put(out);
     }
 
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
@@ -107,6 +118,7 @@ impl Meta for Held {
             applied,
             peers,
             founding,
+            gates: Gates::read(reader)?,
         })
     }
 }
@@ -364,6 +376,24 @@ impl Machine for ShardMachine {
         inner.held.applied = index;
         inner.held.founding = None;
         applied
+    }
+
+    fn apply_fast(&mut self, index: Index, id: FastId, command: &[u8]) -> Result<Applied> {
+        let mut inner = self.0.lock();
+        let applied = if inner.held.gates.admit(id) {
+            inner.apply(index, command)
+        } else {
+            Ok(Applied::Data(Outcome::Committed(
+                inner.state.kv().version(),
+            )))
+        };
+        inner.held.applied = index;
+        inner.held.founding = None;
+        applied
+    }
+
+    fn holds(&self, id: FastId) -> bool {
+        self.0.lock().held.gates.holds(id)
     }
 
     fn applied(&self) -> Index {

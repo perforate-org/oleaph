@@ -365,3 +365,18 @@ fn a_witness_tells_its_records_and_takes_them_back_as_it_starts() {
         [Testimony::new(write(1, b"k"), term)]
     );
 }
+
+#[test]
+fn a_witness_forgets_the_records_its_machine_holds() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
+    let term = core.term();
+    for seq in [1, 2] {
+        let _recorded = core.witness(write(seq, &[b'k', u8::try_from(seq).unwrap()]));
+    }
+    core.sweep(|id| id.seq() == 1);
+    assert_eq!(
+        core.testimony(),
+        [Testimony::new(write(2, &[b'k', 2]), term)]
+    );
+}

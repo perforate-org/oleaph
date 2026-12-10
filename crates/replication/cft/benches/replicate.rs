@@ -27,8 +27,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Config, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome, Patience, Ready,
-    Start,
+    Config, FastId, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
+    Patience, Ready, Start,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -144,6 +144,14 @@ impl Machine for Kv {
         let (key, value) = command.split_at(16);
         let _former = self.map.insert(key.to_vec(), value.to_vec());
         self.at = index;
+    }
+
+    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
+        self.apply(index, command);
+    }
+
+    fn holds(&self, _id: FastId) -> bool {
+        false
     }
 
     fn applied(&self) -> Index {

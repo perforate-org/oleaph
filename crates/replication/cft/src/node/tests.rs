@@ -22,7 +22,7 @@ use crate::core::{
 };
 use crate::image::{Assembly, Ready};
 use crate::journal::Journal;
-use crate::log::{Entry, Payload};
+use crate::log::{Entry, FastId, Payload};
 use crate::members::Members;
 use crate::message::Message;
 use crate::position::{Index, Term};
@@ -130,6 +130,14 @@ impl Machine for Record {
     fn apply(&mut self, index: Index, command: &[u8]) {
         self.applied.lock().unwrap().push((index, command.to_vec()));
         self.at.store(index.get(), Ordering::SeqCst);
+    }
+
+    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
+        self.apply(index, command);
+    }
+
+    fn holds(&self, _id: FastId) -> bool {
+        false
     }
 
     fn applied(&self) -> Index {
@@ -606,6 +614,14 @@ impl Machine for Fragile {
         }
     }
 
+    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
+        self.apply(index, command);
+    }
+
+    fn holds(&self, _id: FastId) -> bool {
+        false
+    }
+
     fn applied(&self) -> Index {
         Index::ZERO
     }
@@ -950,7 +966,11 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
             let (answer, _ticket) = channel();
-            super::Inbox::propose(&*shared, b"a".to_vec(), super::Awaits::Applied(answer));
+            super::Inbox::propose(
+                &*shared,
+                crate::core::Request::Command(b"a".to_vec()),
+                super::Awaits::Applied(answer),
+            );
             let _told = done.send(super::Inbox::failure(&*shared));
         })
     };
@@ -1342,6 +1362,7 @@ fn proposals_of_a_member_stay_waiting() {
     assert_eq!(driver.waiting.len(), 1);
 }
 
+mod fast;
 mod paced;
 
 #[test]

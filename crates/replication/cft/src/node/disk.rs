@@ -5,10 +5,11 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::Instant;
 
-use crate::core::{Hard, Time, Write, WriteId};
+use crate::core::{Hard, Time, Witnessed, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
 use crate::log::{Base, Entry, Testimony};
 
+use super::answer::Answer;
 use super::{Stopped, Syncs};
 
 /// The way to the journal.
@@ -81,6 +82,9 @@ pub(super) struct Job {
     durable: Option<SyncSender<()>>,
     /// How often to sync from now on, if that changes.
     syncs: Option<Syncs>,
+    /// Records of writes on the fast path, each with the writer's answer,
+    /// which goes once the record is durable.
+    witnessed: Vec<(Testimony, Witnessed, Answer<Witnessed>)>,
 }
 
 /// What the disk's thread tells the replica.
@@ -134,6 +138,7 @@ impl Disk {
                     writes,
                     durable,
                     syncs: None,
+                    witnessed: Vec::new(),
                 })
                 .map_err(|_| Stopped::DiskLost)?;
                 if let Some(done) = done {
@@ -151,6 +156,7 @@ impl Disk {
                     writes,
                     durable: None,
                     syncs: None,
+                    witnessed: Vec::new(),
                 });
                 if waits {
                     paced.sync()?;
@@ -173,11 +179,42 @@ impl Disk {
                     writes: Vec::new(),
                     durable: None,
                     syncs: Some(syncs),
+                    witnessed: Vec::new(),
                 })
                 .map_err(|_| Stopped::DiskLost),
             Self::Paced(paced) => {
                 paced.syncs = syncs;
                 Ok(())
+            }
+        }
+    }
+
+    /// Writes `testimony`, a record of a write on the fast path, and
+    /// answers `answer` with `witnessed` once it is durable, whatever the
+    /// pace: a witness counts only what its disk holds.
+    pub(super) fn witness(
+        &mut self,
+        testimony: Testimony,
+        witnessed: Witnessed,
+        answer: Answer<Witnessed>,
+    ) -> Result<(), Stopped> {
+        let job = Job {
+            hard: None,
+            restart: None,
+            writes: Vec::new(),
+            durable: None,
+            syncs: None,
+            witnessed: vec![(testimony, witnessed, answer)],
+        };
+        match self {
+            Self::Thread(jobs) => jobs
+                .as_ref()
+                .ok_or(Stopped::DiskLost)?
+                .send(job)
+                .map_err(|_| Stopped::DiskLost),
+            Self::Paced(paced) => {
+                paced.queue.push(job);
+                paced.sync()
             }
         }
     }
@@ -250,6 +287,7 @@ impl Paced {
         if let Some(last) = batch.iter().flat_map(|job| &job.writes).next_back() {
             self.synced = Some(last.id());
         }
+        answer(batch);
         Ok(())
     }
 }
@@ -314,7 +352,9 @@ fn serve(
             .next_back()
             .map(Write::id)
             .or_else(|| owed.map(|(id, _)| id));
-        let waits = batch.iter().any(|job| job.durable.is_some());
+        let waits = batch
+            .iter()
+            .any(|job| job.durable.is_some() || !job.witnessed.is_empty());
         let due = match (syncs, owed) {
             (Syncs::EachWrite, _) => true,
             (Syncs::Every(period), since) => {
@@ -330,6 +370,7 @@ fn serve(
             if let Some(last) = last {
                 told.synced(last);
             }
+            answer(batch);
         } else if let Some(last) = last {
             owed = Some((last, owed.map_or_else(Instant::now, |(_, since)| since)));
         }
@@ -339,6 +380,15 @@ fn serve(
         told.synced(id);
     }
     Ok(())
+}
+
+/// Answers the writers whose records `batch` made durable.
+fn answer(batch: Vec<Job>) {
+    for job in batch {
+        for (_, witnessed, answer) in job.witnessed {
+            answer.send(witnessed);
+        }
+    }
 }
 
 impl Job {
@@ -366,5 +416,10 @@ impl Job {
             .into_iter()
             .chain(restart)
             .chain(self.writes.iter().map(Record::Write))
+            .chain(
+                self.witnessed
+                    .iter()
+                    .map(|(record, ..)| Record::Witness(record)),
+            )
     }
 }
