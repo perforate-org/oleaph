@@ -200,6 +200,11 @@ fn a_retain_leaves_no_empty_node() {
     map.retain(|kept, _| kept.last().is_some_and(|last| last % 32 < 4));
     assert_eq!(map.len(), (MOST * MOST) >> 3);
     assert!(narrowest(&map.root) > 0);
+    // Emptied, it is one empty leaf again, which takes keys.
+    map.retain(|_, _| false);
+    assert_eq!((depth(&map), map.len()), (1, 0));
+    map.update(b"a".to_vec(), |kept| *kept = 1);
+    assert_eq!(map.get(b"a"), Some(&1));
 }
 
 #[test]
