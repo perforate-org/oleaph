@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_consensus::NodeId;
 
 use super::{
-    CompactError, Config, Core, Event, Hard, NotLeader, Patience, ReadError, Snapshot, Standing,
-    Time, Write, WriteId,
+    CompactError, Config, Core, Event, Hard, Keeping, NotLeader, Patience, ReadError, Recall,
+    Snapshot, Standing, Time, Write, WriteId,
 };
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message};
-use crate::position::{Index, Position, Term};
+use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::position::{Incarnation, Index, Position, Term};
 
 const HEARTBEAT: u64 = 50;
 
@@ -227,7 +227,23 @@ impl Cluster {
     }
 
     fn handle(&mut self, id: NodeId, event: Event) {
-        let step = self.replicas.get_mut(&id).unwrap().core.handle(event);
+        let core = &mut self.replicas.get_mut(&id).unwrap().core;
+        let forgot = core.recall() == Recall::Forgetful;
+        let step = core.handle(event);
+        if forgot && core.standing() == Standing::Leader {
+            // Every voter forgot, and the shard revived under the most up
+            // to date of them: what it does not hold, none of them does,
+            // and is lost.
+            self.committed.retain(|at, entry| {
+                core.entry(*at).is_none_or(|held| held == entry) && *at <= core.last().index()
+            });
+        }
+        self.carry(id, step);
+    }
+
+    /// `id` keeps its log as `keeping` says from now on.
+    fn keep(&mut self, id: NodeId, keeping: Keeping) {
+        let step = self.replicas.get_mut(&id).unwrap().core.keep(keeping);
         self.carry(id, step);
     }
 
@@ -257,6 +273,8 @@ impl Cluster {
             .get(start.since(Index::ZERO)..)
             .unwrap_or_default();
         replica.core = Core::recover(replica.config.clone(), replica.hard, base, tail.to_vec());
+        // The driver writes the new incarnation before anything else.
+        replica.hard = replica.core.hard();
         // The machine keeps its snapshot.
         replica.applied = start;
         let now = self.now;
@@ -310,8 +328,9 @@ impl Cluster {
         );
     }
 
-    /// What `id` takes as committed was committed, and a quorum's disks
-    /// hold it.
+    /// What `id` takes as committed was committed, and a quorum holds it:
+    /// on disk, or in memory while loose, or forgot it and so stands for
+    /// nothing until it holds it again.
     fn check_commit(&mut self, id: NodeId) {
         let replica = self.replicas.get_mut(&id).unwrap();
         let commit = replica.core.commit();
@@ -335,11 +354,14 @@ impl Cluster {
                         .disk
                         .get(usize::try_from(at.get().saturating_sub(1)).unwrap())
                         == Some(entry)
+                        || (other.core.keeping() == Keeping::Loose
+                            && other.core.entry(*at) == Some(entry))
+                        || other.core.recall() == Recall::Forgetful
                 })
                 .count();
             assert!(
                 holders >= quorum,
-                "only {holders} disks hold the entry committed at {at}"
+                "only {holders} replicas hold the entry committed at {at}"
             );
         }
     }
@@ -377,11 +399,12 @@ impl Cluster {
     }
 
     /// One random step: a message delivered, dropped or duplicated, a
-    /// tick, a sync, a proposal, a snapshot, or (if `crashes`) a crash.
+    /// tick, a sync, a proposal, a snapshot, a log kept loose or synced,
+    /// or (if `crashes`) a crash.
     fn step(&mut self, draws: &mut Draws, crashes: Crashes) {
         let ids: Vec<NodeId> = self.replicas.keys().copied().collect();
         let id = ids[draws.below(ids.len())];
-        match draws.below(11) {
+        match draws.below(12) {
             0..=3 if !self.flight.is_empty() => {
                 let at = draws.below(self.flight.len());
                 let (from, to, message) = if draws.chance(5) {
@@ -410,6 +433,14 @@ impl Cluster {
             9 if crashes == Crashes::Some && draws.chance(10) => self.crash(id),
             10 if draws.chance(20) => self.compact(id),
             10 => self.read(id),
+            11 if draws.chance(5) => {
+                let keeping = if draws.chance(50) {
+                    Keeping::Loose
+                } else {
+                    Keeping::Synced
+                };
+                self.keep(id, keeping);
+            }
             _ => {}
         }
     }
@@ -791,6 +822,7 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
         Message::RequestVote {
             term: Term::new(2),
             last,
+            plea: Plea::Vote,
         },
     ] {
         cluster.handle(
@@ -807,7 +839,7 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
         matches!(
             message,
             Message::PreVoted {
-                verdict: crate::message::Verdict::Refused,
+                verdict: Verdict::Refused,
                 ..
             }
         )
@@ -815,7 +847,7 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
         matches!(
             message,
             Message::Vote {
-                verdict: crate::message::Verdict::Refused,
+                verdict: Verdict::Refused,
                 ..
             }
         )
@@ -1004,7 +1036,7 @@ fn echoes_are_ignored_and_strangers_heard() {
     };
     let refusal = Message::Vote {
         term: Term::new(5),
-        verdict: crate::message::Verdict::Refused,
+        verdict: Verdict::Refused,
     };
     for message in [ask.clone(), refusal.clone()] {
         let echo = core.handle(Event::Received {
@@ -1037,7 +1069,7 @@ fn a_pre_candidate_takes_the_term_of_a_later_refusal() {
         from: node(2),
         message: Message::PreVoted {
             term: Term::new(4),
-            verdict: crate::message::Verdict::Refused,
+            verdict: Verdict::Refused,
         },
     });
     assert_eq!(core.term(), Term::new(4), "n2's term");
@@ -1079,13 +1111,13 @@ fn a_replica_would_vote_only_once_free_and_only_in_a_later_term() {
             }
         })
     };
-    let refused = Some(crate::message::Verdict::Refused);
+    let refused = Some(Verdict::Refused);
     assert_eq!(answer(&mut cluster, 2), refused, "n2 waits for n1");
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
     assert_eq!(answer(&mut cluster, 1), refused, "n2's own term");
     assert_eq!(
         answer(&mut cluster, 2),
-        Some(crate::message::Verdict::Granted),
+        Some(Verdict::Granted),
         "n2 waits no more"
     );
 }
@@ -1097,6 +1129,7 @@ fn a_follower_that_waits_reads_no_request_for_votes() {
     let request = |term| Message::RequestVote {
         term: Term::new(term),
         last: Position::ORIGIN,
+        plea: Plea::Vote,
     };
     let deadline = cluster.replicas[&node(2)].core.deadline;
     cluster.flight.clear();
@@ -1120,6 +1153,7 @@ fn a_refused_vote_of_a_later_term_keeps_the_followers_wait() {
     let request = |term| Message::RequestVote {
         term: Term::new(term),
         last: Position::ORIGIN,
+        plea: Plea::Vote,
     };
     // n2 stops waiting for n1, then a later term makes it follow nobody.
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
@@ -1476,5 +1510,228 @@ fn a_write_names_the_terms_it_puts_after_what_it_keeps() {
     assert_eq!(
         terms,
         vec![None, None, Some(Term::new(1)), Some(Term::new(3)), None]
+    );
+}
+
+/// n1 elected, n1 and n2 loose: they commit the blank entry from memory.
+fn loose_commit() -> Cluster {
+    let mut cluster = elected();
+    cluster.keep(node(1), Keeping::Loose);
+    cluster.keep(node(2), Keeping::Loose);
+    deliver(&mut cluster);
+    deliver(&mut cluster);
+    cluster
+}
+
+#[test]
+fn a_loose_quorum_commits_from_memory() {
+    let cluster = loose_commit();
+    assert_eq!(
+        cluster.replicas[&node(1)].core.commit(),
+        Index::new(2),
+        "the founding entry and the blank one"
+    );
+    assert!(cluster.replicas[&node(2)].disk.is_empty(), "n2 synced none");
+}
+
+#[test]
+fn a_loose_replica_that_crashes_forgets_in_a_new_incarnation() {
+    let mut cluster = loose_commit();
+    cluster.crash(node(2));
+    let hard = cluster.replicas[&node(2)].hard;
+    assert_eq!(hard.recall(), Recall::Forgetful, "it may have lost entries");
+    assert_eq!(hard.keeping(), Keeping::Loose, "it stays loose");
+    assert_eq!(hard.incarnation().get(), 1, "a new incarnation");
+    cluster.crash(node(3));
+    let synced = cluster.replicas[&node(3)].hard;
+    assert_eq!(
+        synced.recall(),
+        Recall::Whole,
+        "a synced crash forgets nothing"
+    );
+    assert_eq!(synced.incarnation().get(), 0, "and starts no incarnation");
+}
+
+#[test]
+fn a_forgetful_replica_votes_only_for_a_revival() {
+    let mut cluster = loose_commit();
+    cluster.crash(node(2));
+    cluster.flight.clear();
+    cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
+    cluster.flight.clear();
+    let ask = |plea| Event::Received {
+        from: node(3),
+        message: Message::RequestVote {
+            term: Term::new(9),
+            last: Position::new(Index::new(2), Term::new(1)),
+            plea,
+        },
+    };
+    cluster.handle(node(2), ask(Plea::Vote));
+    cluster.handle(node(2), ask(Plea::Revive));
+    let verdicts: Vec<_> = std::mem::take(&mut cluster.flight)
+        .into_iter()
+        .filter_map(|(_, _, message)| {
+            if let Message::Vote { verdict, .. } = message {
+                Some(verdict)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        verdicts,
+        [Verdict::Refused, Verdict::Granted],
+        "{verdicts:?}"
+    );
+}
+
+#[test]
+fn a_forgetful_replica_says_it_forgot_to_a_pre_candidate() {
+    let mut cluster = loose_commit();
+    cluster.crash(node(2));
+    cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
+    cluster.flight.clear();
+    let ask = |index| Event::Received {
+        from: node(3),
+        message: Message::PreVote {
+            term: Term::new(9),
+            last: Position::new(Index::new(index), Term::new(1)),
+        },
+    };
+    // n2 holds nothing: a pre-candidate holds no less.
+    cluster.handle(node(2), ask(0));
+    let verdicts: Vec<_> = std::mem::take(&mut cluster.flight)
+        .into_iter()
+        .filter_map(|(_, _, message)| {
+            if let Message::PreVoted { verdict, .. } = message {
+                Some(verdict)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(verdicts, [Verdict::Forgot], "{verdicts:?}");
+}
+
+#[test]
+fn a_forgetful_replica_catches_up_once_the_leader_heard_its_incarnation() {
+    let mut cluster = loose_commit();
+    cluster.crash(node(2));
+    cluster.flight.clear();
+    let heartbeat = cluster.replicas[&node(1)].core.deadline;
+    cluster.handle(node(1), Event::Tick(heartbeat));
+    let to_n2 = |seen: &Cluster| {
+        seen.flight
+            .iter()
+            .filter(|(_, to, _)| *to == node(2))
+            .filter_map(|(_, _, message)| {
+                if let Message::Append(append) = message {
+                    Some(append.incarnation())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        to_n2(&cluster),
+        [Some(Incarnation::new(0))],
+        "the leader knows n2's first incarnation"
+    );
+    deliver(&mut cluster);
+    assert_eq!(
+        cluster.replicas[&node(2)].core.recall(),
+        Recall::Forgetful,
+        "an append to an earlier incarnation leaves it forgetful"
+    );
+    // The leader hears that n2 lacks what it sent.
+    deliver(&mut cluster);
+    assert_eq!(
+        cluster.replicas[&node(1)].core.matched().get(&node(2)),
+        Some(&Index::ZERO),
+        "what n2 told before counts for nothing"
+    );
+    assert_eq!(
+        to_n2(&cluster),
+        [Some(Incarnation::new(1))],
+        "the leader sends its whole log to the new incarnation"
+    );
+    deliver(&mut cluster);
+    assert_eq!(
+        cluster.replicas[&node(2)].core.recall(),
+        Recall::Whole,
+        "n2 holds all the leader counted it for"
+    );
+}
+
+#[test]
+fn an_acknowledgement_from_an_earlier_incarnation_tells_nothing() {
+    let mut cluster = loose_commit();
+    cluster.crash(node(2));
+    cluster.flight.clear();
+    let ack = |index, incarnation| Event::Received {
+        from: node(2),
+        message: Message::Ack {
+            term: Term::new(1),
+            answer: Answer::Holds(Index::new(index)),
+            stamp: None,
+            incarnation: Incarnation::new(incarnation),
+        },
+    };
+    cluster.handle(node(1), ack(1, 1));
+    cluster.handle(node(1), ack(2, 0));
+    assert_eq!(
+        cluster.replicas[&node(1)].core.matched().get(&node(2)),
+        Some(&Index::new(1)),
+        "the later incarnation's"
+    );
+    cluster.handle(node(1), ack(2, 1));
+    cluster.handle(node(1), ack(1, 1));
+    assert_eq!(
+        cluster.replicas[&node(1)].core.matched().get(&node(2)),
+        Some(&Index::new(2)),
+        "a late answer of the same incarnation takes nothing back"
+    );
+}
+
+#[test]
+fn a_shard_whose_voters_all_forgot_revives_with_every_voter() {
+    let mut cluster = loose_commit();
+    cluster.keep(node(3), Keeping::Loose);
+    cluster.sync(node(1));
+    for id in 1..=3 {
+        cluster.crash(node(id));
+    }
+    cluster.flight.clear();
+    for id in 1..=3 {
+        cluster.handle(node(id), Event::Tick(Time::from_millis(5000)));
+    }
+    // Two voters are not every voter.
+    for _ in 0..6 {
+        for (from, to, message) in std::mem::take(&mut cluster.flight) {
+            if from != node(3) && to != node(3) {
+                cluster.handle(to, Event::Received { from, message });
+            }
+        }
+    }
+    assert_eq!(cluster.leader(), None, "no revival without n3");
+    for id in 1..=3 {
+        cluster.handle(node(id), Event::Tick(Time::from_millis(10_000)));
+    }
+    for _ in 0..6 {
+        deliver(&mut cluster);
+    }
+    let leader = cluster.leader().expect("a revived leader");
+    assert_eq!(leader, node(1), "the one that synced the blank entry");
+    assert_eq!(
+        cluster.replicas[&leader].core.recall(),
+        Recall::Whole,
+        "it holds what it leads"
+    );
+    assert_eq!(
+        cluster.committed.get(&Index::new(2)),
+        Some(&Entry::new(Term::new(1), Payload::Blank)),
+        "the blank entry n1 kept"
     );
 }

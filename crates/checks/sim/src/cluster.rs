@@ -25,7 +25,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
-use crate::backend::{Replica, Store};
+use crate::backend::{self, Replica, Store};
 use crate::clock::now;
 use crate::holdings::Holdings;
 use crate::network::{Endpoint, Faults, Garbled, Network};
@@ -54,9 +54,6 @@ pub enum SimError {
     /// The meta shard did not charter a committee's namespace.
     #[error("the meta shard did not charter the committee's namespace")]
     Uncharted,
-    /// The replicas cannot do what the simulation asked.
-    #[error("unsupported: {0}")]
-    Unsupported(&'static str),
     /// The cluster did not settle in time.
     #[error("the cluster did not settle: {0:?}")]
     Unsettled(BTreeMap<ShardId, Vec<(NodeId, Status)>>),
@@ -798,13 +795,11 @@ impl Cluster {
     /// # Errors
     ///
     /// When a log fails.
-    #[cfg(not(feature = "cft"))]
     pub fn set_flush(&self, flush: oleaph_raft::Flush) -> Result<(), SimError> {
         for (id, store) in &self.up {
             let replicas = store.replicas().into_iter();
             for replica in replicas.filter(|replica| replica.shard_id() != ShardId::META) {
-                replica
-                    .set_flush(flush)
+                backend::set_flush(&replica, flush)
                     .map_err(|source| SimError::Replica { node: *id, source })?;
             }
         }

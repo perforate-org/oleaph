@@ -62,6 +62,31 @@ impl fmt::Display for Term {
     }
 }
 
+/// How many times a replica crashed while it kept its log loose: what it
+/// acknowledged before the latest of those crashes it may have lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Incarnation(u64);
+
+impl Incarnation {
+    /// Wraps a raw incarnation.
+    #[must_use]
+    pub const fn new(incarnation: u64) -> Self {
+        Self(incarnation)
+    }
+
+    /// The raw incarnation.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The incarnation after this one; the last stays the last.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
 /// The index of an entry in the log, counted from 1; index 0 stands
 /// before the first entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

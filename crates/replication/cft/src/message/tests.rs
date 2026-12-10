@@ -10,8 +10,8 @@ use oleaph_consensus::NodeId;
 use super::{ACK, APPEND, SNAPSHOT, VOTE};
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Verdict};
-use crate::position::{Index, Position, Term, Time};
+use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::position::{Incarnation, Index, Position, Term, Time};
 
 fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
@@ -35,8 +35,16 @@ fn time() -> impl Strategy<Value = Time> {
     any::<u64>().prop_map(Time::from_millis)
 }
 
+fn incarnation() -> impl Strategy<Value = Incarnation> {
+    any::<u64>().prop_map(Incarnation::new)
+}
+
 fn verdict() -> impl Strategy<Value = Verdict> {
-    prop_oneof![Just(Verdict::Granted), Just(Verdict::Refused)]
+    prop_oneof![
+        Just(Verdict::Granted),
+        Just(Verdict::Refused),
+        Just(Verdict::Forgot)
+    ]
 }
 
 fn message() -> impl Strategy<Value = Message> {
@@ -44,7 +52,12 @@ fn message() -> impl Strategy<Value = Message> {
     let index = any::<u64>().prop_map(Index::new);
     let place = (index.clone(), term.clone()).prop_map(|(i, t)| Position::new(i, t));
     prop_oneof![
-        (term.clone(), place.clone()).prop_map(|(term, last)| Message::RequestVote { term, last }),
+        (
+            term.clone(),
+            place.clone(),
+            prop_oneof![Just(Plea::Vote), Just(Plea::Revive)]
+        )
+            .prop_map(|(term, last, plea)| Message::RequestVote { term, last, plea }),
         (term.clone(), place.clone()).prop_map(|(term, last)| Message::PreVote { term, last }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::Vote { term, verdict }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
@@ -53,10 +66,15 @@ fn message() -> impl Strategy<Value = Message> {
             place.clone(),
             prop::collection::vec(entry(), 0..5),
             index.clone(),
-            time()
+            time(),
+            prop::option::of(incarnation())
         )
-            .prop_map(|(term, prev, entries, commit, stamp)| {
-                Message::Append(Append::new(term, prev, entries, commit).stamped(stamp))
+            .prop_map(|(term, prev, entries, commit, stamp, incarnation)| {
+                Message::Append(
+                    Append::new(term, prev, entries, commit)
+                        .stamped(stamp)
+                        .addressed(incarnation),
+                )
             }),
         (
             term.clone(),
@@ -70,8 +88,14 @@ fn message() -> impl Strategy<Value = Message> {
                     change.map(|(at, voters, learners)| (at, Members::new(voters, learners))),
                 ),
             }),
-        (term, index, any::<bool>(), prop::option::of(time())).prop_map(
-            |(term, index, holds, stamp)| Message::Ack {
+        (
+            term,
+            index,
+            any::<bool>(),
+            prop::option::of(time()),
+            incarnation()
+        )
+            .prop_map(|(term, index, holds, stamp, incarnation)| Message::Ack {
                 term,
                 answer: if holds {
                     Answer::Holds(index)
@@ -79,8 +103,8 @@ fn message() -> impl Strategy<Value = Message> {
                     Answer::Lacks(index)
                 },
                 stamp,
-            }
-        ),
+                incarnation,
+            }),
     ]
 }
 
@@ -137,6 +161,15 @@ fn unknown_tags_are_refused() {
     append.extend_from_slice(&1_u32.to_le_bytes());
     append.extend_from_slice(&[0; 8]);
     append.push(4);
+    let mut addressed = vec![APPEND];
+    addressed.extend_from_slice(&[0; 40]);
+    addressed.push(2);
+    assert_eq!(
+        Message::decode(&addressed),
+        Err(DecodeError::Tag(2)),
+        "an incarnation"
+    );
+    append.insert(41, 0);
     assert_eq!(
         Message::decode(&append),
         Err(DecodeError::Tag(4)),

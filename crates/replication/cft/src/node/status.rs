@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use crate::core::{Core, Standing};
+use crate::core::{Core, Keeping, Recall, Standing};
 use crate::members::{Members, Part};
 use crate::position::{Index, Position, Term};
 
@@ -16,11 +16,14 @@ pub struct Status {
     leader: Option<NodeId>,
     commit: Index,
     last: Position,
+    durable: Index,
     snapshotted: Index,
     applied: Index,
     members: Members,
     changed: Index,
     matched: BTreeMap<NodeId, Index>,
+    keeping: Keeping,
+    recall: Recall,
 }
 
 impl Status {
@@ -32,11 +35,14 @@ impl Status {
             leader: core.leader(),
             commit: core.commit(),
             last: core.last(),
+            durable: core.durable(),
             snapshotted: core.snapshotted(),
             applied,
             members: core.members().clone(),
             changed: core.changed(),
             matched: core.matched(),
+            keeping: core.keeping(),
+            recall: core.recall(),
         }
     }
 
@@ -70,6 +76,12 @@ impl Status {
         self.last
     }
 
+    /// How much of its log its disk holds.
+    #[must_use]
+    pub const fn durable(&self) -> Index {
+        self.durable
+    }
+
     /// The index of the last entry its snapshot holds.
     #[must_use]
     pub const fn snapshotted(&self) -> Index {
@@ -80,6 +92,18 @@ impl Status {
     #[must_use]
     pub const fn applied(&self) -> Index {
         self.applied
+    }
+
+    /// How it keeps its log, as a crash would find it.
+    #[must_use]
+    pub const fn keeping(&self) -> Keeping {
+        self.keeping
+    }
+
+    /// Whether it still holds everything it acknowledged.
+    #[must_use]
+    pub const fn recall(&self) -> Recall {
+        self.recall
     }
 
     /// The part `node` plays among the members its log's last change

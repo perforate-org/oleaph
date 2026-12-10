@@ -2,8 +2,11 @@
 //! records of a write-ahead log.
 //!
 //! ```text
-//! hard:    0 | term u64 | 0                  (no vote)
-//!          0 | term u64 | 1 | voter u64
+//! hard:    0 | term u64 | vote | keeping u8 | recall u8 | incarnation u64
+//! vote:    0                                  (no vote)
+//!          1 | voter u64
+//! keeping: 0 synced, 1 loose
+//! recall:  0 whole, 1 forgetful
 //! writes:  1 | keep u64 | count u32 | entry...
 //! restart: 2 | hard (as above, without its tag) | base | count u32 | entry...
 //! ```
@@ -31,9 +34,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use crate::core::{Hard, Write};
+use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry};
-use crate::position::{Index, Term};
+use crate::position::{Incarnation, Index, Term};
 
 const HARD: u8 = 0;
 const WRITES: u8 = 1;
@@ -41,6 +44,12 @@ const RESTART: u8 = 2;
 
 const NOBODY: u8 = 0;
 const VOTED: u8 = 1;
+
+const SYNCED: u8 = 0;
+const LOOSE: u8 = 1;
+
+const WHOLE: u8 = 0;
+const FORGETFUL: u8 = 1;
 
 /// Why a journal could not be opened or written.
 #[derive(Debug, thiserror::Error)]
@@ -218,6 +227,15 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
             out.extend_from_slice(&voter.get().to_le_bytes());
         }
     }
+    out.push(match hard.keeping() {
+        Keeping::Synced => SYNCED,
+        Keeping::Loose => LOOSE,
+    });
+    out.push(match hard.recall() {
+        Recall::Whole => WHOLE,
+        Recall::Forgetful => FORGETFUL,
+    });
+    out.extend_from_slice(&hard.incarnation().get().to_le_bytes());
 }
 
 fn encode_write(write: &Write) -> Result<Vec<u8>, JournalError> {
@@ -278,7 +296,20 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
         VOTED => Some(NodeId::new(reader.read()?)),
         other => return Err(DecodeError::Tag(other)),
     };
-    Ok(Hard::new(term, vote))
+    let keeping = match reader.read::<u8>()? {
+        SYNCED => Keeping::Synced,
+        LOOSE => Keeping::Loose,
+        other => return Err(DecodeError::Tag(other)),
+    };
+    let recall = match reader.read::<u8>()? {
+        WHOLE => Recall::Whole,
+        FORGETFUL => Recall::Forgetful,
+        other => return Err(DecodeError::Tag(other)),
+    };
+    let incarnation = Incarnation::new(reader.read()?);
+    Ok(Hard::new(term, vote)
+        .kept(keeping, recall)
+        .incarnated(incarnation))
 }
 
 fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {

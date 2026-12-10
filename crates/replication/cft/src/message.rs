@@ -5,7 +5,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::log::{Base, Entry, put_u64s, too_long};
-use crate::position::{Index, Position, Term, Time};
+use crate::position::{Incarnation, Index, Position, Term, Time};
 
 const REQUEST_VOTE: u8 = 0;
 const VOTE: u8 = 1;
@@ -17,12 +17,19 @@ const PRE_VOTED: u8 = 6;
 
 const GRANTED: u8 = 0;
 const REFUSED: u8 = 1;
+const FORGOT: u8 = 2;
+
+const VOTE_FOR: u8 = 0;
+const REVIVE: u8 = 1;
 
 const HOLDS: u8 = 0;
 const LACKS: u8 = 1;
 
 const UNSTAMPED: u8 = 0;
 const STAMPED: u8 = 1;
+
+const UNKNOWN: u8 = 0;
+const KNOWN: u8 = 1;
 
 /// A voter's answer to a request for its vote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +39,22 @@ pub enum Verdict {
     Granted,
     /// It does not: it voted for another, or its log is more up to date.
     Refused,
+    /// To a pre-vote: it does not, because it forgot what it
+    /// acknowledged, and its log is no more up to date than the
+    /// pre-candidate's. A pre-candidate that forgot too stands once every
+    /// voter answered so.
+    Forgot,
+}
+
+/// What a candidate asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Plea {
+    /// A vote, from a voter that did not forget.
+    Vote,
+    /// A vote to revive the shard, which every voter forgot: from every
+    /// voter, which grants it even though it forgot.
+    Revive,
 }
 
 /// A follower's answer to entries from a leader.
@@ -55,6 +78,8 @@ pub enum Message {
         term: Term,
         /// Where its log ends.
         last: Position,
+        /// What it asks for.
+        plea: Plea,
     },
     /// A voter's answer.
     Vote {
@@ -90,6 +115,9 @@ pub enum Message {
         /// The latest stamp of an append from the leader it waits for
         /// since it took that append, if it took one in this term.
         stamp: Option<Time>,
+        /// The follower's incarnation: an answer from an earlier one may
+        /// tell of entries it lost since.
+        incarnation: Incarnation,
     },
     /// The leader's snapshot, for a follower that lacks entries the
     /// leader no longer holds. The state it stands for travels beside it,
@@ -125,7 +153,13 @@ impl Message {
     /// more than `u32::MAX` entries.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::RequestVote { term, last } => put_ask(out, REQUEST_VOTE, *term, *last),
+            Self::RequestVote { term, last, plea } => {
+                put_ask(out, REQUEST_VOTE, *term, *last);
+                out.push(match plea {
+                    Plea::Vote => VOTE_FOR,
+                    Plea::Revive => REVIVE,
+                });
+            }
             Self::PreVote { term, last } => put_ask(out, PRE_VOTE, *term, *last),
             Self::Vote { term, verdict } => put_verdict(out, VOTE, *term, *verdict),
             Self::PreVoted { term, verdict } => put_verdict(out, PRE_VOTED, *term, *verdict),
@@ -142,6 +176,13 @@ impl Message {
                         append.stamp().as_millis(),
                     ],
                 );
+                match append.incarnation() {
+                    Some(incarnation) => {
+                        out.push(KNOWN);
+                        put_u64s(out, [incarnation.get()]);
+                    }
+                    None => out.push(UNKNOWN),
+                }
                 let entries = append.entries();
                 let count = u32::try_from(entries.len()).map_err(|_| too_long(entries.len()))?;
                 out.extend_from_slice(&count.to_le_bytes());
@@ -153,6 +194,7 @@ impl Message {
                 term,
                 answer,
                 stamp,
+                incarnation,
             } => {
                 out.push(ACK);
                 put_u64s(out, [term.get()]);
@@ -169,6 +211,7 @@ impl Message {
                     }
                     None => out.push(UNSTAMPED),
                 }
+                put_u64s(out, [incarnation.get()]);
             }
             Self::Snapshot { term, base } => {
                 out.push(SNAPSHOT);
@@ -195,6 +238,11 @@ impl Message {
             REQUEST_VOTE => Self::RequestVote {
                 term,
                 last: position(&mut reader)?,
+                plea: match reader.read::<u8>()? {
+                    VOTE_FOR => Plea::Vote,
+                    REVIVE => Plea::Revive,
+                    other => return Err(DecodeError::Tag(other)),
+                },
             },
             PRE_VOTE => Self::PreVote {
                 term,
@@ -212,12 +260,21 @@ impl Message {
                 let prev = position(&mut reader)?;
                 let commit = Index::new(reader.read()?);
                 let stamp = Time::from_millis(reader.read()?);
+                let incarnation = match reader.read::<u8>()? {
+                    UNKNOWN => None,
+                    KNOWN => Some(Incarnation::new(reader.read()?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
                 let count: u32 = reader.read()?;
                 let mut entries = Vec::new();
                 for _ in 0..count {
                     entries.push(Entry::decode(&mut reader)?);
                 }
-                Self::Append(Append::new(term, prev, entries, commit).stamped(stamp))
+                Self::Append(
+                    Append::new(term, prev, entries, commit)
+                        .stamped(stamp)
+                        .addressed(incarnation),
+                )
             }
             ACK => {
                 let kind: u8 = reader.read()?;
@@ -236,6 +293,7 @@ impl Message {
                     term,
                     answer,
                     stamp,
+                    incarnation: Incarnation::new(reader.read()?),
                 }
             }
             SNAPSHOT => Self::Snapshot {
@@ -250,8 +308,8 @@ impl Message {
 }
 
 /// The leader of `term` sends the entries that follow `prev` in its log,
-/// how far it knows the log is committed, and when its clock says it sent
-/// them.
+/// how far it knows the log is committed, when its clock says it sent
+/// them, and the follower's latest incarnation it heard from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Append {
     term: Term,
@@ -259,11 +317,13 @@ pub struct Append {
     entries: Vec<Entry>,
     commit: Index,
     stamp: Time,
+    incarnation: Option<Incarnation>,
 }
 
 impl Append {
     /// `entries` after `prev`, from the leader of `term`, which knows the
-    /// log committed up to `commit`, stamped at the origin.
+    /// log committed up to `commit`, stamped at the origin, to a follower
+    /// it heard from in no incarnation.
     #[must_use]
     pub const fn new(term: Term, prev: Position, entries: Vec<Entry>, commit: Index) -> Self {
         Self {
@@ -272,6 +332,7 @@ impl Append {
             entries,
             commit,
             stamp: Time::from_millis(0),
+            incarnation: None,
         }
     }
 
@@ -279,6 +340,22 @@ impl Append {
     #[must_use]
     pub fn stamped(self, stamp: Time) -> Self {
         Self { stamp, ..self }
+    }
+
+    /// The same, to a follower whose latest incarnation the leader heard
+    /// from is `incarnation`.
+    #[must_use]
+    pub fn addressed(self, incarnation: Option<Incarnation>) -> Self {
+        Self {
+            incarnation,
+            ..self
+        }
+    }
+
+    /// The follower's latest incarnation the leader heard from, if any.
+    #[must_use]
+    pub const fn incarnation(&self) -> Option<Incarnation> {
+        self.incarnation
     }
 
     /// When the leader's clock says it sent it.
@@ -334,6 +411,7 @@ fn put_verdict(out: &mut Vec<u8>, tag: u8, term: Term, verdict: Verdict) {
     out.push(match verdict {
         Verdict::Granted => GRANTED,
         Verdict::Refused => REFUSED,
+        Verdict::Forgot => FORGOT,
     });
 }
 
@@ -341,6 +419,7 @@ fn verdict(reader: &mut Reader<'_>) -> Result<Verdict, DecodeError> {
     match reader.read::<u8>()? {
         GRANTED => Ok(Verdict::Granted),
         REFUSED => Ok(Verdict::Refused),
+        FORGOT => Ok(Verdict::Forgot),
         other => Err(DecodeError::Tag(other)),
     }
 }

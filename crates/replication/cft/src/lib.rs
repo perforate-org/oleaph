@@ -55,16 +55,16 @@ mod node;
 mod position;
 
 pub use crate::core::{
-    ChangeError, CompactError, Config, Core, Event, FoundError, Hard, NotLeader, Outgoing, Parts,
-    Patience, Proposed, ReadError, Snapshot, Standing, Step, Time, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, FoundError, Hard, Keeping, NotLeader, Outgoing,
+    Parts, Patience, Proposed, ReadError, Recall, Snapshot, Standing, Step, Time, Write, WriteId,
 };
 pub use crate::image::{Image, Manifest, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Base, Entry, Payload};
 pub use crate::members::{Edit, Members, Part};
-pub use crate::message::{Answer, Append, Message, Verdict};
+pub use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::node::{
     Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Status, Stopped,
-    Ticket, Wall,
+    Syncs, Ticket, Wall,
 };
-pub use crate::position::{Index, Position, Term};
+pub use crate::position::{Incarnation, Index, Position, Term};

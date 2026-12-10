@@ -14,12 +14,12 @@ use oleaph_consensus::NodeId;
 
 use self::disk::Disk;
 pub use self::disk::WriteId;
-pub use self::step::{Hard, Outgoing, Parts, Snapshot, Step, Write};
+pub use self::step::{Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Write};
 use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Verdict};
+use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::position::Time;
-use crate::position::{Index, Position, Term};
+use crate::position::{Incarnation, Index, Position, Term};
 
 /// How long a follower waits for its leader before it stands for
 /// election: a time drawn anew each wait between `min` and `max`
@@ -226,8 +226,11 @@ pub enum CompactError {
 struct Progress {
     /// The index of the next entry to send.
     next: Index,
-    /// How much of the leader's log the follower's disk holds.
+    /// How much of the leader's log the follower holds, as its latest
+    /// incarnation the leader heard from told.
     matched: Index,
+    /// The follower's latest incarnation the leader heard from.
+    incarnation: Option<Incarnation>,
     /// The latest stamp it echoed: since the leader's clock read it, the
     /// follower has waited for the leader and voted for nobody.
     stamp: Option<Time>,
@@ -249,6 +252,7 @@ struct Ack {
     term: Term,
     answer: Answer,
     stamp: Option<Time>,
+    incarnation: Incarnation,
 }
 
 /// Why a follower may acknowledge.
@@ -285,10 +289,16 @@ enum Role {
         stamp: Option<Time>,
     },
     PreCandidate {
+        /// The voters that would vote for it.
         granted: BTreeSet<NodeId>,
+        /// The voters that forgot and hold no more than it does, itself
+        /// among them when it forgot.
+        forgot: BTreeSet<NodeId>,
     },
     Candidate {
         granted: BTreeSet<NodeId>,
+        /// Whether it stands for a revival, which takes every voter.
+        plea: Plea,
     },
     Leader {
         peers: BTreeMap<NodeId, Progress>,
@@ -360,6 +370,10 @@ pub struct Core {
     members: Members,
     changed: Index,
     disk: Disk,
+    /// While it goes from a loose log to a synced one: counting its disk
+    /// already, it stays loose on disk until the disk holds its log up to
+    /// here, which it may have acknowledged from memory.
+    tightening: Option<Index>,
     role: Role,
     commit: Index,
     now: Time,
@@ -376,9 +390,16 @@ impl Core {
 
     /// A replica that starts from what its disk held: its term and vote,
     /// its snapshot's base and the entries after it. The snapshot is
-    /// committed.
+    /// committed. If it kept its log loose, it may have lost entries it
+    /// acknowledged: it forgot.
     #[must_use]
     pub fn recover(config: Config, hard: Hard, base: Base, entries: Vec<Entry>) -> Self {
+        let hard = match hard.keeping() {
+            Keeping::Loose => hard
+                .kept(Keeping::Loose, Recall::Forgetful)
+                .incarnated(hard.incarnation().next()),
+            Keeping::Synced => hard,
+        };
         let log = Log::new(base, entries);
         let disk = Disk::new(log.last_index());
         let draws = config.seed;
@@ -391,6 +412,7 @@ impl Core {
             members,
             changed: Index::ZERO,
             disk,
+            tightening: None,
             role: Role::follower(None, Wait::Waiting),
             commit,
             now: Time::default(),
@@ -445,6 +467,65 @@ impl Core {
     #[must_use]
     pub const fn durable(&self) -> Index {
         self.disk.durable()
+    }
+
+    /// How it keeps its log, as a crash would find it.
+    #[must_use]
+    pub const fn keeping(&self) -> Keeping {
+        self.hard.keeping()
+    }
+
+    /// Whether it still holds everything it acknowledged.
+    #[must_use]
+    pub const fn recall(&self) -> Recall {
+        self.hard.recall()
+    }
+
+    /// How much of its log it counts as held: what its disk holds, or
+    /// its whole log while it keeps it loose.
+    fn held(&self) -> Index {
+        match (self.hard.keeping(), self.tightening) {
+            (Keeping::Loose, None) => self.log.last_index(),
+            (Keeping::Synced, _) | (Keeping::Loose, Some(_)) => self.disk.durable(),
+        }
+    }
+
+    /// Keeps its log as `keeping` says from now on. Loose, it counts its
+    /// log in memory once its disk records that it does, so that a crash
+    /// finds it forgetful. Synced, it counts its disk at once, and is no
+    /// longer loose on disk once the disk holds what it may have counted
+    /// from memory.
+    pub fn keep(&mut self, keeping: Keeping) -> Step {
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        match keeping {
+            Keeping::Loose => {
+                self.tightening = None;
+                self.hard = self.hard.kept(Keeping::Loose, self.hard.recall());
+                self.advance();
+                self.acknowledge(Prompt::Growth, &mut step);
+            }
+            Keeping::Synced => match (self.hard.keeping(), self.tightening) {
+                (Keeping::Loose, None) => {
+                    self.tightening = Some(self.log.last_index());
+                    self.tighten();
+                }
+                (Keeping::Synced, _) | (Keeping::Loose, Some(_)) => {}
+            },
+        }
+        step.close(before, self.hard, self.commit)
+    }
+
+    /// Is no longer loose on disk once the disk holds what it may have
+    /// counted from memory before it tightened.
+    fn tighten(&mut self) {
+        let Some(upto) = self.tightening else {
+            return;
+        };
+        if self.disk.durable() >= upto.min(self.log.last_index()) {
+            self.tightening = None;
+            self.hard = self.hard.kept(Keeping::Synced, self.hard.recall());
+        }
     }
 
     /// Which replica it is.
@@ -789,6 +870,7 @@ impl Core {
                 let _progress = peers.entry(peer).or_insert(Progress {
                     next,
                     matched: Index::ZERO,
+                    incarnation: None,
                     stamp: None,
                 });
             }
@@ -855,8 +937,16 @@ impl Core {
         let Some(term) = self.hard.term().next() else {
             return;
         };
-        self.role = Role::PreCandidate {
-            granted: BTreeSet::from([self.config.me]),
+        let itself = BTreeSet::from([self.config.me]);
+        self.role = match self.hard.recall() {
+            Recall::Whole => Role::PreCandidate {
+                granted: itself,
+                forgot: BTreeSet::new(),
+            },
+            Recall::Forgetful => Role::PreCandidate {
+                granted: BTreeSet::new(),
+                forgot: itself,
+            },
         };
         self.wait();
         let last = self.log.last();
@@ -867,32 +957,49 @@ impl Core {
         self.count_pre(step);
     }
 
-    /// Stands once a quorum would vote for it.
+    /// Stands once a quorum would vote for it, unless it forgot; or, for
+    /// a revival, once every voter would or forgot.
     fn count_pre(&mut self, step: &mut Step) {
-        let Role::PreCandidate { granted } = &self.role else {
+        let Role::PreCandidate { granted, forgot } = &self.role else {
             return;
         };
-        if self.members.quorum(granted) {
-            self.stand(step);
+        let carried = match self.hard.recall() {
+            Recall::Whole => self.members.quorum(granted),
+            Recall::Forgetful => false,
+        };
+        if carried {
+            self.stand(Plea::Vote, step);
+        } else if self.everyone(|voter| granted.contains(voter) || forgot.contains(voter)) {
+            self.stand(Plea::Revive, step);
         }
+    }
+
+    /// Whether every voter is one that `answered`.
+    fn everyone(&self, answered: impl Fn(&NodeId) -> bool) -> bool {
+        self.members.voters().all(|voter| answered(&voter))
     }
 
     /// Answers a pre-candidate, and changes nothing: it would vote for it
     /// in `term` unless it waits for a leader or leads, its term is `term`
-    /// or later, or its log is more up to date. A refusal carries its own
-    /// term, which a pre-candidate behind it takes.
+    /// or later, its log is more up to date, or it forgot. A refusal
+    /// carries its own term, which a pre-candidate behind it takes; a
+    /// replica that forgot says so, in `term`, if its log is no more up to
+    /// date.
     fn pre_vote(&self, from: NodeId, term: Term, last: Position, step: &mut Step) {
-        let grant = self.free() && last.covers(self.log.last()) && term > self.hard.term();
-        let answer = if grant {
-            Message::PreVoted {
+        let behind = last.covers(self.log.last()) && term > self.hard.term();
+        let answer = match self.hard.recall() {
+            Recall::Whole if self.free() && behind => Message::PreVoted {
                 term,
                 verdict: Verdict::Granted,
-            }
-        } else {
-            Message::PreVoted {
+            },
+            Recall::Forgetful if behind => Message::PreVoted {
+                term,
+                verdict: Verdict::Forgot,
+            },
+            Recall::Whole | Recall::Forgetful => Message::PreVoted {
                 term: self.hard.term(),
                 verdict: Verdict::Refused,
-            }
+            },
         };
         step.send(from, answer);
     }
@@ -906,50 +1013,61 @@ impl Core {
         }
     }
 
-    /// Counts a grant of its pre-vote for `term`, or takes the later term
-    /// of a refusal: asking again in a term the voter has seen would never
-    /// win it.
+    /// Counts a grant of its pre-vote for `term`, or a voter that forgot,
+    /// or takes the later term of a refusal: asking again in a term the
+    /// voter has seen would never win it.
     fn pre_voted(&mut self, from: NodeId, term: Term, verdict: Verdict, step: &mut Step) {
-        match verdict {
-            Verdict::Refused => self.observe(term),
-            Verdict::Granted => {
-                if Some(term) != self.hard.term().next() {
-                    return;
-                }
-                if let Role::PreCandidate { granted } = &mut self.role {
-                    let _new: bool = granted.insert(from);
-                    self.count_pre(step);
-                }
-            }
+        if verdict == Verdict::Refused {
+            self.observe(term);
+            return;
+        }
+        if Some(term) != self.hard.term().next() {
+            return;
+        }
+        if let Role::PreCandidate { granted, forgot } = &mut self.role {
+            let answered = if verdict == Verdict::Granted {
+                granted
+            } else {
+                forgot
+            };
+            let _new: bool = answered.insert(from);
+            self.count_pre(step);
         }
     }
 
-    /// Stands for election in the next term.
-    fn stand(&mut self, step: &mut Step) {
+    /// Stands for election in the next term, for a revival or not.
+    fn stand(&mut self, plea: Plea, step: &mut Step) {
         let Some(term) = self.hard.term().next() else {
             return;
         };
-        self.hard = Hard::new(term, Some(self.config.me));
+        self.hard = self.hard.voted(term, Some(self.config.me));
         self.role = Role::Candidate {
             granted: BTreeSet::from([self.config.me]),
+            plea,
         };
         self.wait();
         let last = self.log.last();
         let me = self.config.me;
         for voter in self.members.voters().filter(|voter| *voter != me) {
-            step.send(voter, Message::RequestVote { term, last });
+            step.send(voter, Message::RequestVote { term, last, plea });
         }
         self.count(step);
     }
 
-    /// Becomes the leader once a quorum granted its vote.
+    /// Becomes the leader once a quorum granted its vote, or every voter
+    /// its revival: then it holds every entry a voter does.
     fn count(&mut self, step: &mut Step) {
-        let Role::Candidate { granted } = &self.role else {
+        let Role::Candidate { granted, plea } = &self.role else {
             return;
         };
-        if !self.members.quorum(granted) {
+        let elected = match plea {
+            Plea::Vote => self.members.quorum(granted),
+            Plea::Revive => self.everyone(|voter| granted.contains(voter)),
+        };
+        if !elected {
             return;
         }
+        self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
         self.role = Role::Leader {
             peers: BTreeMap::new(),
             since: self.now,
@@ -967,7 +1085,7 @@ impl Core {
     /// told its leader it holds entries, which the leader's lease rests on.
     fn observe(&mut self, term: Term) {
         if term > self.hard.term() {
-            self.hard = Hard::new(term, None);
+            self.hard = self.hard.voted(term, None);
             let wait = match self.role {
                 Role::Follower { wait, .. } => wait,
                 Role::PreCandidate { .. } | Role::Candidate { .. } | Role::Leader { .. } => {
@@ -979,12 +1097,22 @@ impl Core {
         }
     }
 
-    fn request_vote(&mut self, from: NodeId, term: Term, last: Position, step: &mut Step) {
+    /// A replica that forgot grants only a revival.
+    fn request_vote(
+        &mut self,
+        from: NodeId,
+        (term, last, plea): (Term, Position, Plea),
+        step: &mut Step,
+    ) {
         let free = self.hard.vote().is_none_or(|voted| voted == from);
-        let grant = term == self.hard.term() && free && last.covers(self.log.last());
+        let pleads = match (self.hard.recall(), plea) {
+            (Recall::Whole, _) | (Recall::Forgetful, Plea::Revive) => true,
+            (Recall::Forgetful, Plea::Vote) => false,
+        };
+        let grant = term == self.hard.term() && free && pleads && last.covers(self.log.last());
         let verdict = if grant {
             if self.hard.vote().is_none() {
-                self.hard = Hard::new(term, Some(from));
+                self.hard = self.hard.voted(term, Some(from));
             }
             self.wait();
             Verdict::Granted
@@ -1004,7 +1132,7 @@ impl Core {
         if term != self.hard.term() || verdict != Verdict::Granted {
             return;
         }
-        if let Role::Candidate { granted } = &mut self.role {
+        if let Role::Candidate { granted, .. } = &mut self.role {
             let _new: bool = granted.insert(from);
             self.count(step);
         }
@@ -1023,15 +1151,16 @@ impl Core {
             Message::PreVote { term, last } => self.pre_vote(from, term, last, step),
             Message::PreVoted { term, verdict } => self.pre_voted(from, term, verdict, step),
             // A follower that waits for its leader reads no request for
-            // votes.
-            Message::RequestVote { .. }
+            // votes, but for a revival when it forgot: no voter holds a
+            // lease then.
+            Message::RequestVote { plea, .. }
                 if matches!(
                     self.role,
                     Role::Follower {
                         wait: Wait::Waiting,
                         ..
                     }
-                ) => {}
+                ) && (plea, self.hard.recall()) != (Plea::Revive, Recall::Forgetful) => {}
             message @ (Message::RequestVote { .. }
             | Message::Vote { .. }
             | Message::Append(_)
@@ -1047,19 +1176,23 @@ impl Core {
     /// Takes a message whose term it observed.
     fn heed(&mut self, from: NodeId, message: Message, step: &mut Step) -> Option<Snapshot> {
         match message {
-            Message::RequestVote { term, last } => self.request_vote(from, term, last, step),
+            Message::RequestVote { term, last, plea } => {
+                self.request_vote(from, (term, last, plea), step);
+            }
             Message::Vote { term, verdict } => self.vote(from, term, verdict, step),
             Message::Append(append) => self.take(from, &append, step),
             Message::Ack {
                 term,
                 answer,
                 stamp,
+                incarnation,
             } => self.acked(
                 from,
                 Ack {
                     term,
                     answer,
                     stamp,
+                    incarnation,
                 },
                 step,
             ),
@@ -1133,7 +1266,11 @@ impl Core {
         progress.next = last.next().unwrap_or(last);
         step.send(
             peer,
-            Message::Append(Append::new(term, prev, entries, commit).stamped(now)),
+            Message::Append(
+                Append::new(term, prev, entries, commit)
+                    .stamped(now)
+                    .addressed(progress.incarnation),
+            ),
         );
     }
 
@@ -1149,6 +1286,7 @@ impl Core {
                     term: self.hard.term(),
                     answer: Answer::Lacks(self.log.last_index()),
                     stamp: None,
+                    incarnation: self.hard.incarnation(),
                 },
             );
             return Heard::Stale;
@@ -1191,6 +1329,7 @@ impl Core {
                     term,
                     answer: Answer::Lacks(hint),
                     stamp: Some(append.stamp()),
+                    incarnation: self.hard.incarnation(),
                 },
             );
             return;
@@ -1206,6 +1345,12 @@ impl Core {
             return;
         };
         *verified = (*verified).max(last);
+        // The leader sent this once it heard from this incarnation, and
+        // it runs to the end of the leader's log, which holds every entry
+        // the leader counted this replica for.
+        if append.incarnation() == Some(self.hard.incarnation()) {
+            self.hard = self.hard.kept(self.hard.keeping(), Recall::Whole);
+        }
         let known = append.commit().min(last);
         self.commit = self.commit.max(known);
         let prompt = if entries.is_empty() {
@@ -1235,7 +1380,7 @@ impl Core {
         let last = base.last();
         let mut received = None;
         if last.index() > self.commit {
-            if !self.log.holds(last) || self.disk.durable() < last.index() {
+            if !self.log.holds(last) || self.held() < last.index() {
                 self.log.reset(base.clone());
                 self.disk.reset(last.index());
                 self.rebase();
@@ -1250,11 +1395,12 @@ impl Core {
         received
     }
 
-    /// As a follower, tells its leader how much of the leader's log its
-    /// disk holds, if that grew or the leader sent a heartbeat.
+    /// As a follower, tells its leader how much of the leader's log it
+    /// holds, if that grew or the leader sent a heartbeat.
     fn acknowledge(&mut self, prompt: Prompt, step: &mut Step) {
-        let durable = self.disk.durable();
+        let held = self.held();
         let term = self.hard.term();
+        let incarnation = self.hard.incarnation();
         let Role::Follower {
             leader: Some(leader),
             verified,
@@ -1265,7 +1411,7 @@ impl Core {
         else {
             return;
         };
-        let holds = (*verified).min(durable);
+        let holds = (*verified).min(held);
         if holds > *acked || prompt == Prompt::Heartbeat {
             *acked = holds;
             step.send(
@@ -1274,6 +1420,7 @@ impl Core {
                     term,
                     answer: Answer::Holds(holds),
                     stamp: *stamp,
+                    incarnation,
                 },
             );
         }
@@ -1281,6 +1428,7 @@ impl Core {
 
     fn synced(&mut self, id: WriteId, step: &mut Step) {
         self.disk.synced(id);
+        self.tighten();
         match self.role {
             Role::Follower { .. } => self.acknowledge(Prompt::Growth, step),
             Role::Leader { .. } => self.advance(),
@@ -1293,6 +1441,7 @@ impl Core {
             term,
             answer,
             stamp,
+            incarnation,
         } = ack;
         if term != self.hard.term() {
             return;
@@ -1304,6 +1453,16 @@ impl Core {
             return;
         };
         progress.stamp = progress.stamp.max(stamp);
+        // A later incarnation may have lost what an earlier one told; an
+        // earlier one tells nothing.
+        let heard = Some(incarnation);
+        if heard < progress.incarnation {
+            return;
+        }
+        if heard > progress.incarnation {
+            progress.incarnation = heard;
+            progress.matched = Index::ZERO;
+        }
         match answer {
             Answer::Holds(index) => {
                 progress.matched = progress.matched.max(index);
@@ -1320,17 +1479,17 @@ impl Core {
         }
     }
 
-    /// As the leader, commits as far as a quorum's disks hold its log,
-    /// up to an entry of its own term.
+    /// As the leader, commits as far as a quorum holds its log, up to an
+    /// entry of its own term.
     fn advance(&mut self) {
+        let held = self.held();
         let Role::Leader { peers, .. } = &self.role else {
             return;
         };
         let me = self.config.me;
-        let durable = self.disk.durable();
         let quorum = self.members.agreed(|node| {
             if node == me {
-                durable
+                held
             } else {
                 peers
                     .get(&node)
