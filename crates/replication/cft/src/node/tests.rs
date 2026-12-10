@@ -12,7 +12,7 @@ use oleaph_wal::Options;
 
 use super::answer::channel;
 use super::disk::{Disk, Job, Restart, Until};
-use super::imager::Imager;
+use super::imager::{Busy, Imager};
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
     Wall,
@@ -1497,9 +1497,12 @@ fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
     );
     driver.compact().unwrap();
     assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
-    // Nor while its imager's thread takes one.
-    let (hand, handed) = mpsc::channel();
-    driver.imager = Imager::Thread(Some(hand), super::imager::Busy::Taking);
-    driver.compact().unwrap();
-    assert!(handed.try_recv().is_err(), "nothing handed");
+}
+
+#[test]
+fn an_imager_takes_one_image_at_a_time() {
+    let (hand, _handed) = mpsc::channel::<Ready<Vec<Vec<u8>>>>();
+    assert!(Imager::<Ready<Vec<Vec<u8>>>>::AtOnce.idle());
+    assert!(Imager::Thread(Some(hand.clone()), Busy::Idle).idle());
+    assert!(!Imager::Thread(Some(hand), Busy::Taking).idle());
 }

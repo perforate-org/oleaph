@@ -12,6 +12,11 @@ exclude_re = [
     # outbox's own tests see the empty take at once, but not before the
     # spinning ones time out.
     "replace Pile<I>::take -> Option<Vec<I>> with Some\\(vec!\\[\\]\\)",
+    # A branch of the copy-on-write tree that never splits still maps every
+    # key, only in one wide node: the tree's bounds test sees it at once,
+    # but the tests of large states copy that node on every write and run
+    # out the clock first.
+    "replace Branch<V>::split -> Option<Split<V>> with None",
     # The simulation's seeds come from the environment of a CI job, which
     # no test sets; the choice they lead to is tested apart.
     "Chosen::from_env",

@@ -257,7 +257,12 @@ impl Inner {
             Order::Command(proposal) => match proposal.into_body() {
                 Body::Command(moment, encoded) => self
                     .state
-                    .apply_at(Version::new(index.get()), moment, encoded.into_command())
+                    .apply_noting(
+                        Version::new(index.get()),
+                        moment,
+                        encoded.into_command(),
+                        |_| {},
+                    )
                     .map_err(Error::Medium)?,
                 Body::Split(..) => return Err(misordered()),
             },
@@ -384,8 +389,17 @@ impl Machine for ShardMachine {
             )));
         }
         inner.held.applied = at;
+        // Keys in memory alone are copied in an instant, sharing what
+        // neither changes, and cut from the copy without the state's lock.
+        let shared = inner.state.share().map(|state| Frozen {
+            state,
+            held: inner.held.clone(),
+        });
         drop(inner);
-        Ok(ShardImaging(self.clone()))
+        Ok(ShardImaging {
+            machine: self.clone(),
+            shared,
+        })
     }
 
     fn stage(&mut self) -> io::Result<ShardStage> {
@@ -434,24 +448,47 @@ impl Machine for ShardMachine {
 /// of, and cut a chunk at a time, each under the state's lock, so the
 /// replica goes on applying meanwhile.
 #[derive(Debug)]
-pub(crate) struct ShardImaging(ShardMachine);
+pub(crate) struct ShardImaging {
+    machine: ShardMachine,
+    /// A copy of its state in memory, when it keeps its keys there alone.
+    shared: Option<Frozen>,
+}
+
+/// A copy of a machine's state, as it was when it was held.
+#[derive(Debug)]
+struct Frozen {
+    state: ShardStateOn<AnyMedium>,
+    held: Held,
+}
+
+impl AsMut<ShardStateOn<AnyMedium>> for Frozen {
+    fn as_mut(&mut self) -> &mut ShardStateOn<AnyMedium> {
+        &mut self.state
+    }
+}
+
+/// What `held` says, before the chunks: an image's meta.
+fn meta_of(held: &Held) -> (Held, Vec<u8>) {
+    let mut prefix = Vec::new();
+    held.put(&mut prefix);
+    (held.clone(), prefix)
+}
 
 impl Imaging for ShardImaging {
     type Image = ShardImage;
 
     fn take(self) -> io::Result<Imaged<ShardImage>> {
-        let machine = self.0;
+        let Self { machine, shared } = self;
         let snapshots = Arc::clone(&machine.0.lock().snapshots);
-        // A split while it cuts starts it again, after the split.
-        let (held, taken) = ShardStateOn::cut(
-            || machine.0.lock(),
-            |inner: &Inner| {
-                let mut prefix = Vec::new();
-                inner.held.put(&mut prefix);
-                (inner.held.clone(), prefix)
+        let cut = shared.map_or_else(
+            // A split while it cuts starts it again, after the split.
+            || ShardStateOn::cut(|| machine.0.lock(), |inner: &Inner| meta_of(&inner.held)),
+            |frozen| {
+                let frozen = Mutex::new(frozen);
+                ShardStateOn::cut(|| frozen.lock(), |frozen: &Frozen| meta_of(&frozen.held))
             },
-        )
-        .map_err(|error| Error::from(error).into_io())?;
+        );
+        let (held, taken) = cut.map_err(|error| Error::from(error).into_io())?;
         let mut meta = Vec::new();
         held.put(&mut meta);
         let pieces = match taken {

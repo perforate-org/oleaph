@@ -123,6 +123,23 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 
 impl<M: Eq> Eq for KvStateOn<M> {}
 
+impl KvStateOn<AnyMedium> {
+    /// A copy as it is now, that shares its keys if they are in memory
+    /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
+    /// holds no version for a reader.
+    #[must_use]
+    pub fn share(&self) -> Option<Self> {
+        Some(Self {
+            keys: self.keys.share()?,
+            version: self.version,
+            retention: self.retention,
+            clock: self.clock.clone(),
+            locks: self.locks.clone(),
+            held: None,
+        })
+    }
+}
+
 impl<M: Medium + Default> Default for KvStateOn<M> {
     fn default() -> Self {
         Self::new(Retention::DEFAULT)

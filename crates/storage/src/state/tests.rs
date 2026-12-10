@@ -1048,6 +1048,31 @@ fn a_state_on_any_medium_reads_what_it_kept() {
     }
 }
 
+#[test]
+fn a_shared_state_keeps_what_it_held_while_the_other_changes() {
+    let mut in_memory = KvState::new(retention(2));
+    let _put = in_memory
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("a", "1")),
+        )
+        .sure();
+    let mut state: KvStateOn<AnyMedium> = in_memory.into_medium();
+    let shared = state.share().unwrap();
+    let _changed = state
+        .apply(
+            Version::new(2),
+            Command::Kv(WriteBatch::new().put("a", "2")),
+        )
+        .unwrap();
+    assert_eq!(shared.version(), Version::new(1));
+    assert_eq!(shared.get(b"a").unwrap().as_deref(), Some(&b"1"[..]));
+    assert_eq!(state.get(b"a").unwrap().as_deref(), Some(&b"2"[..]));
+    let dir = tempfile::tempdir().unwrap();
+    let on_pages: KvStateOn<AnyMedium> = paged(dir.path(), 2).into_medium();
+    assert!(on_pages.share().is_none(), "pages are not shared");
+}
+
 /// Checkpoints the pages of `state` with its head as meta.
 fn checkpoint<M: Medium>(state: &mut KvStateOn<M>)
 where
