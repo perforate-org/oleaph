@@ -274,7 +274,7 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         let writes = match command {
-            Command::Kv(batch) => match self.locks.conflict(&ReadSet::default(), &batch) {
+            Command::Kv(batch) => match self.blocks(&batch) {
                 None => batch,
                 Some(abort) => return Ok(Outcome::Aborted(abort)),
             },
@@ -539,6 +539,13 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub fn is_locked(&self) -> bool {
         self.locks.is_locked()
+    }
+
+    /// The first lock of a transaction across shards prepared here that a
+    /// write of `batch` runs into, which would abort it now.
+    #[must_use]
+    pub fn blocks(&self, batch: &WriteBatch) -> Option<Abort> {
+        self.locks.conflict(&ReadSet::default(), batch)
     }
 
     /// The transactions across shards prepared here and not decided yet:

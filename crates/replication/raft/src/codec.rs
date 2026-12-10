@@ -109,7 +109,7 @@ impl Record {
                 put_option(&mut out, log_id.as_ref());
             }
             Self::Flush(Flush::EachAppend) => out.extend([FLUSH, EACH_APPEND]),
-            Self::Flush(Flush::Every(period)) => {
+            Self::Flush(Flush::Every(period) | Flush::Leader(period)) => {
                 out.extend([FLUSH, EVERY]);
                 let millis = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
                 out.extend(millis.to_le_bytes());

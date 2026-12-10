@@ -1060,8 +1060,8 @@ mod tests {
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
         assert_eq!(Call::decode(&[13]), Err(DecodeError::Tag(13)), "call");
         assert_eq!(
-            Call::decode(&[7, 1, 0, 0, 0, b'a', 2]),
-            Err(DecodeError::Tag(2)),
+            Call::decode(&[7, 1, 0, 0, 0, b'a', 3]),
+            Err(DecodeError::Tag(3)),
             "durability"
         );
         assert_eq!(Answer::decode(&[14]), Err(DecodeError::Tag(14)), "answer");

@@ -8,12 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use std::borrow::Cow;
+use std::pin::{Pin, pin};
+use std::task::Poll;
 
 use oleaph_cft::{Index, Members, Standing};
 use oleaph_consensus::{Duty, Replicated, Role, Route};
 use oleaph_crypto::NodeSecret;
+use oleaph_shard::NamespaceId;
 use oleaph_shard::{Applied, ShardId};
-use oleaph_storage::{Command, WriteBatch};
+use oleaph_storage::{Command, Deadline, Draft, KvStateOn, Prepare, Primary, TxnId, WriteBatch};
 use openraft::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -28,7 +31,7 @@ use crate::replica::{Member, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::state_machine::empty;
 use crate::types::testing::peer;
-use crate::types::{NodeId, Peer, Progress};
+use crate::types::{Flush, NodeId, Peer, Progress};
 
 crate::declare_config!(Test, SimRuntime);
 
@@ -422,5 +425,128 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
         assert_eq!(keys(&leader).len(), 2, "the left half kept the rest");
         assert_eq!(leader.shard_id(), SHARD);
         assert_eq!(leads.shard_id(), right);
+    });
+}
+
+/// A prepare of a transaction on this one shard, read at `at`, that
+/// locks `key`.
+fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
+    let mut draft = Draft::new(at);
+    draft.put(key, "locked");
+    let primary = Primary::new(NamespaceId::DEFAULT, key);
+    let deadline = Deadline::new(1 << 62);
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
+}
+
+/// Polls `future` once: what it gives, if it is ready.
+async fn once<F: Future>(future: Pin<&mut F>) -> Option<F::Output> {
+    let mut future = Some(future);
+    std::future::poll_fn(|cx| {
+        let polled = future.take().unwrap().poll(cx);
+        Poll::Ready(match polled {
+            Poll::Ready(output) => Some(output),
+            Poll::Pending => None,
+        })
+    })
+    .await
+}
+
+#[test]
+fn a_leader_kept_so_answers_a_write_it_alone_holds() {
+    SimRuntime::with_seed(11).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("k")).await.unwrap();
+        leader.set_flush(Flush::Leader(Duration::from_secs(3600)));
+        let alone = leader.id().get();
+        for node in (1..=3).filter(|&node| node != alone) {
+            cluster.stop(node, Stop::AsACrash);
+        }
+        let mut write = pin!(leader.write(WriteBatch::new().put("a", "1")));
+        let Some(Ok(index)) = once(write.as_mut()).await else {
+            panic!("not answered at once");
+        };
+        assert!(
+            leader.core().unwrap().commit().get() < index,
+            "answered before a quorum held it"
+        );
+        let outside = leader.write(WriteBatch::new().put("b", "2"));
+        let mut outside = pin!(outside);
+        assert!(
+            matches!(once(outside.as_mut()).await, Some(Ok(_))),
+            "and the next"
+        );
+    });
+}
+
+#[test]
+fn a_leader_kept_so_waits_for_a_prepare_under_way_before_it_answers_a_write() {
+    SimRuntime::with_seed(12).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("k")).await.unwrap();
+        leader.set_flush(Flush::Leader(Duration::from_secs(3600)));
+        let at = Replicated::read(&*leader, KvStateOn::version)
+            .await
+            .unwrap();
+        let alone = leader.id().get();
+        for node in (1..=3).filter(|&node| node != alone) {
+            cluster.stop(node, Stop::AsACrash);
+        }
+        let mut prepared = pin!(leader.replicate(prepare(at, "a")));
+        assert!(
+            once(prepared.as_mut()).await.is_none(),
+            "the prepare waits for a quorum"
+        );
+        let mut write = pin!(leader.write(WriteBatch::new().put("a", "1")));
+        assert!(
+            once(write.as_mut()).await.is_none(),
+            "the write may run into its lock: it waits to apply"
+        );
+        let mut other = pin!(leader.write(WriteBatch::new().put("b", "1")));
+        assert!(
+            once(other.as_mut()).await.is_none(),
+            "so does any write checked before it applied"
+        );
+    });
+}
+
+#[test]
+fn a_leader_kept_so_aborts_a_write_its_state_tells_runs_into_a_lock() {
+    SimRuntime::with_seed(13).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let at = Replicated::read(&*leader, KvStateOn::version)
+            .await
+            .unwrap();
+        let (_, prepared) = leader.replicate(prepare(at, "a")).await.unwrap();
+        assert!(
+            matches!(
+                prepared,
+                Applied::Data(oleaph_storage::Outcome::Prepared(_))
+            ),
+            "{prepared:?}"
+        );
+        leader.set_flush(Flush::Leader(Duration::from_secs(3600)));
+        let aborted = leader
+            .write(WriteBatch::new().put("a", "1"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(aborted, Error::Storage(_)),
+            "the write applies and aborts: {aborted:?}"
+        );
+        let written = leader.write(WriteBatch::new().put("b", "1")).await;
+        assert!(written.is_ok(), "a key it does not lock: {written:?}");
     });
 }

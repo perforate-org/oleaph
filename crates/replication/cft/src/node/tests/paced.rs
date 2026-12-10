@@ -364,3 +364,103 @@ fn a_loose_paced_replica_syncs_once_its_period_is_up() {
         "synced once it is up"
     );
 }
+
+/// A shard of three founded by 1, which leads and applied a command: how
+/// far it applied.
+fn led(paced: &mut Paced) -> Index {
+    let founding = paced.handle(1).found((1..=3).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    let proposed = paced.handle(1).propose(b"a".to_vec());
+    match paced.until(&proposed, 200) {
+        Some(Outcome::Applied(index, ())) => index,
+        other => panic!("a proposal came to {other:?}"),
+    }
+}
+
+/// Has 1 take the proposals it was handed, without a turn: no message
+/// goes out, and nothing more commits.
+fn take(paced: &Paced) {
+    paced.nodes[&node(1)].1.sync();
+}
+
+#[test]
+fn a_leader_answers_a_write_once_it_appended_it_and_a_read_waits_for_it() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    let status = paced.handle(1).status().unwrap();
+    assert!(
+        status.led_from().is_some_and(|first| first <= applied),
+        "its term began at or before what it applied"
+    );
+    let appended = paced.handle(1).append(b"early".to_vec(), applied);
+    take(&paced);
+    let Some(Outcome::Appended(index)) = appended.try_take() else {
+        panic!("not answered as appended");
+    };
+    assert!(
+        paced.handle(1).status().unwrap().commit() < index,
+        "answered before it committed"
+    );
+    let read = paced.handle(1).read();
+    take(&paced);
+    assert!(read.try_take().is_none(), "a read waits for it to commit");
+    assert!(
+        matches!(paced.until(&read, 200), Some(Outcome::Readable(at)) if at >= index),
+        "then reads it"
+    );
+}
+
+#[test]
+fn a_write_checked_before_the_leaders_term_began_waits_until_it_applies() {
+    let mut paced = Paced::new(3);
+    let _applied = led(&mut paced);
+    let first = paced.handle(1).status().unwrap().led_from().unwrap();
+    let before = Index::new(first.get() - 1);
+    let appended = paced.handle(1).append(b"late".to_vec(), before);
+    take(&paced);
+    assert!(appended.try_take().is_none(), "not answered as appended");
+    assert!(
+        matches!(paced.until(&appended, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
+    );
+    let from = paced.handle(1).append(b"from".to_vec(), first);
+    take(&paced);
+    assert!(
+        matches!(from.try_take(), Some(Outcome::Appended(_))),
+        "checked once its first entry applied, answered as appended"
+    );
+}
+
+#[test]
+fn a_write_after_a_fence_waits_until_it_applies_and_one_checked_after_it_does_not() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    let fence = paced.handle(1).fence(b"lock".to_vec());
+    let held = paced.handle(1).append(b"held".to_vec(), applied);
+    take(&paced);
+    assert!(held.try_take().is_none(), "not answered as appended");
+    let Some(Outcome::Applied(fenced, ())) = paced.until(&fence, 200) else {
+        panic!("the fence applies");
+    };
+    assert!(
+        matches!(paced.until(&held, 200), Some(Outcome::Applied(..))),
+        "answered once applied"
+    );
+    let after = paced.handle(1).append(b"after".to_vec(), fenced);
+    take(&paced);
+    assert!(
+        matches!(after.try_take(), Some(Outcome::Appended(_))),
+        "checked after the fence, answered as appended"
+    );
+}
+
+#[test]
+fn a_follower_refuses_a_write_to_append() {
+    let mut paced = Paced::new(3);
+    let applied = led(&mut paced);
+    let refused = paced.handle(2).append(b"no".to_vec(), applied);
+    assert!(
+        matches!(paced.until(&refused, 10), Some(Outcome::Refused(_))),
+        "only the leader appends"
+    );
+}

@@ -247,7 +247,7 @@ impl Flusher {
         log.sync()?;
         Ok(match log.flush {
             Flush::EachAppend => None,
-            Flush::Every(period) => Some(period),
+            Flush::Every(period) | Flush::Leader(period) => Some(period),
         })
     }
 }

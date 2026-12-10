@@ -24,7 +24,7 @@ use oleaph_cft::{
 use oleaph_consensus::{Duty, Reads, Replicated, Role, Route};
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
-use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
+use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{AnyMedium, Command, KvStateOn, Restrata, Spans, WriteBatch};
 use oleaph_wal::Integrity;
 use openraft::type_config::TypeConfigExt as _;
@@ -82,6 +82,8 @@ pub struct Replica<C: Config> {
     pulse: Duration,
     /// The running node, until it stops.
     node: Mutex<Option<Node<Output>>>,
+    /// When it answers a write it leads.
+    answers: Mutex<Answers>,
     machine: ShardMachine,
     directory: Directory,
     /// How long each proposal took from this replica, as the leader, to
@@ -148,6 +150,7 @@ impl<C: Config> Replica<C> {
             pace,
             pulse,
             node: Mutex::new(Some(node)),
+            answers: Mutex::new(Answers::Applied),
             machine,
             directory,
             commits: Histogram::default(),
@@ -183,12 +186,15 @@ impl<C: Config> Replica<C> {
     /// lead to one whose log does not hold it, and [`Error::Discarded`]
     /// when it lost its lead before it learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
+        let effect = Effect::of(&command);
         let order = Order::Command(Proposal::new(command, C::now())?);
-        self.order(&order).await
+        self.order(&order, effect).await
     }
 
     /// Replicates `batch` and applies it. Returns once a quorum holds it
-    /// durably and this replica applied it: the index it went to.
+    /// durably and this replica applied it: the index it went to. Under
+    /// [`Flush::Leader`] it returns as soon as this replica, the leader,
+    /// appended it, if its state tells already that it applies.
     ///
     /// # Errors
     ///
@@ -198,9 +204,34 @@ impl<C: Config> Replica<C> {
     /// [`Error::Misrouted`] when a key is not in the shard: it split
     /// meanwhile. Nothing is written.
     pub async fn write(&self, batch: WriteBatch) -> Result<u64> {
+        if *self.answers.lock() == Answers::Appended {
+            let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
+            if admission == Admission::Applies {
+                return self.append(Command::Kv(batch), checked).await;
+            }
+        }
         let (index, applied) = self.replicate(Command::Kv(batch)).await?;
         let _version = version(applied)?;
         Ok(index.get())
+    }
+
+    /// Appends `command`, which applies to the state as this replica
+    /// applied it up to `checked`, and returns once the leader appended
+    /// it, or, if something since may change that, once it applied it.
+    async fn append(&self, command: Command, checked: Index) -> Result<u64> {
+        let order = Order::Command(Proposal::new(command, C::now())?);
+        let started = Instant::now();
+        let ticket = self.handle.append(order.encode()?, checked);
+        self.pace.sync();
+        match ticket.await {
+            Some(Outcome::Appended(index)) => Ok(index.get()),
+            Some(Outcome::Applied(index, applied)) => {
+                self.commits.record(started.elapsed());
+                let _version = version(applied?)?;
+                Ok(index.get())
+            }
+            other => Err(self.failed(other.as_ref())),
+        }
     }
 
     /// Splits the shard at `at` into the new shard `right`, whose replicas
@@ -214,7 +245,10 @@ impl<C: Config> Replica<C> {
         let epoch = self.machine.read(|state| state.shard().epoch());
         let proposal = Proposal::split(Split::new(at, right, epoch))?;
         let members = self.core()?.settling();
-        match self.order(&Order::Split(proposal, members)).await? {
+        match self
+            .order(&Order::Split(proposal, members), Effect::Reshapes)
+            .await?
+        {
             (_, Applied::Split(halves)) => Ok(halves),
             (_, Applied::Misrouted(shard)) => Err(Error::Misrouted {
                 shard: Box::new(shard),
@@ -224,11 +258,15 @@ impl<C: Config> Replica<C> {
         }
     }
 
-    /// Replicates `order` and waits until this replica applied it,
-    /// counting how long it took in its commits.
-    async fn order(&self, order: &Order) -> Result<(Index, Applied)> {
+    /// Replicates `order`, which has `effect`, and waits until this
+    /// replica applied it, counting how long it took in its commits.
+    async fn order(&self, order: &Order, effect: Effect) -> Result<(Index, Applied)> {
         let started = Instant::now();
-        let ticket = self.handle.propose(order.encode()?);
+        let encoded = order.encode()?;
+        let ticket = match effect {
+            Effect::Writes => self.handle.propose(encoded),
+            Effect::Reshapes => self.handle.fence(encoded),
+        };
         self.pace.sync();
         match ticket.await {
             Some(Outcome::Applied(index, applied)) => {
@@ -277,10 +315,13 @@ impl<C: Config> Replica<C> {
     /// memory as held. A replica that crashes while it syncs every so
     /// often comes back forgetful.
     pub fn set_flush(&self, flush: Flush) {
-        self.handle.keep(match flush {
-            Flush::EachAppend => Syncs::EachWrite,
-            Flush::Every(every) => Syncs::Every(every),
-        });
+        let (syncs, answers) = match flush {
+            Flush::EachAppend => (Syncs::EachWrite, Answers::Applied),
+            Flush::Every(every) => (Syncs::Every(every), Answers::Applied),
+            Flush::Leader(every) => (Syncs::Every(every), Answers::Appended),
+        };
+        *self.answers.lock() = answers;
+        self.handle.keep(syncs);
     }
 
     /// Whether this replica's log holds every entry it acknowledged.
@@ -359,7 +400,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let _met = self.order(&Order::Meet(id, peer)).await?;
+        let _met = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
         self.edit(Edit::Learn(id)).await
     }
 
@@ -586,6 +627,39 @@ impl<C: Config> Replicated for Replica<C> {
             Applied::Data(outcome) => Ok(outcome),
             Applied::Misrouted(shard) => Err(misrouted(shard).into()),
             Applied::Split(_) | _ => Err(Error::Raft("a command applied as a split".into()).into()),
+        }
+    }
+}
+
+/// When a replica answers a write of keys it leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    /// Once it applied it.
+    Applied,
+    /// Once it appended it, if its state tells already that it applies.
+    Appended,
+}
+
+/// What an order may do to the orders after it.
+#[derive(Debug, Clone, Copy)]
+enum Effect {
+    /// Nothing: whether a write applies stays as it was.
+    Writes,
+    /// It may change whether a write applies: it splits the shard, or
+    /// prepares a transaction across shards that locks keys.
+    Reshapes,
+}
+
+impl Effect {
+    const fn of(command: &Command) -> Self {
+        match command {
+            Command::Kv(_)
+            | Command::Txn(_)
+            | Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Script(_) => Self::Writes,
+            // A command this does not know may lock keys too.
+            Command::Prepare(_) | _ => Self::Reshapes,
         }
     }
 }
