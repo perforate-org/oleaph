@@ -1396,3 +1396,16 @@ fn a_loose_replica_syncs_only_once_its_period_is_up() {
     }
     started.stop().unwrap();
 }
+
+#[test]
+fn a_read_waits_only_for_the_writes_answered_early_in_its_term() {
+    let mut reads = Reads::<()>::default();
+    assert_eq!(reads.floor(Term::new(1)), Index::ZERO, "none answered");
+    reads.appended(Term::new(1), Index::new(5));
+    assert_eq!(reads.floor(Term::new(1)), Index::new(5), "in its term");
+    assert_eq!(
+        reads.floor(Term::new(2)),
+        Index::ZERO,
+        "one answered in an earlier term may be gone from the log"
+    );
+}
