@@ -61,7 +61,8 @@ if runs run; then
     "a leader sends entries from inside its snapshot|s/      s\.base <= prev,\n//"
     "a crash forgets that the snapshot is committed|s/    commit: s\.base,\n  \}/    commit: 0,\n  }/"
     "a replica nobody founded stands|s/  pure val Start: Members = \{ old: Set\(\), new: Set\(\), learners: Set\(\) \}/  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }/"
-    "founds a shard that is under way|s/    Replicas\.forall\(q => replicas\.get\(q\)\.log == \[\] and replicas\.get\(q\)\.disk == \[\]\),\n//"
+    "founds a shard that is under way|s/  val unfounded: bool = Replicas\.forall\(q => replicas\.get\(q\)\.log == \[\] and replicas\.get\(q\)\.disk == \[\]\)/  val unfounded: bool = true/"
+    "a seed is not in its snapshot|s/disk: \[Founding\], base: 1 \}/disk: [Founding], base: 0 }/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -96,8 +97,11 @@ if runs run; then
         --max-samples "$share" "$spec"
     else
       step "simulation reaches the states $name rules out"
+      # A witness stops at the first run that reaches them, so three times
+      # the runs cost nothing when it is reached early, and keep a rare one
+      # (installedSnapshot) from failing CI now and then.
       if quint run "${backend[@]}" "${options[@]}" --step progress --invariant "$name" \
-        --max-samples "$samples" "$spec" > /dev/null 2>&1; then
+        --max-samples "$((samples * 3))" "$spec" > /dev/null 2>&1; then
         echo "no run broke $name"
         return 1
       fi

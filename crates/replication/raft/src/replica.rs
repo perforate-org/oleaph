@@ -1,21 +1,20 @@
 //! A replica: one Raft node with its log store and state machine.
 
 mod amnesia;
-mod cft;
+pub(crate) mod cft;
 pub(crate) mod log_store;
+pub(crate) mod txn;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::ops::Bound;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
+use oleaph_consensus::{Duty, Members, Reads, Replicated, Role, Route};
 use oleaph_metrics::{Exposition, Histogram, Histograms, Label, Values};
 use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{
-    AnyMedium, Command, Draft, Finished, KeyValue, KvStateOn, Outcome, PagedError, Restrata, Spans,
-    Version, WriteBatch,
+    AnyMedium, Command, KvStateOn, Outcome, PagedError, Restrata, Spans, Version, WriteBatch,
 };
 use openraft::error::{ClientWriteError, Fatal, InitializeError, LinearizableReadError, RaftError};
 use openraft::network::NetSnapshot;
@@ -36,6 +35,7 @@ use crate::types::{Flush, LogId, Membership, NodeId, Peer, Progress, Recall, Vot
 
 use self::amnesia::{Amnesia, Ballot};
 use self::log_store::LogStore;
+use self::txn::{Holder, Txn, misrouted, version};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey};
 use oleaph_wal::disk;
 
@@ -45,13 +45,33 @@ use oleaph_wal::disk;
 pub struct Member {
     id: NodeId,
     secret: NodeSecret,
+    /// Where it listens, once it does.
+    addr: Option<SocketAddr>,
 }
 
 impl Member {
     /// The member `id`, holding `secret`.
     #[must_use]
     pub const fn new(id: NodeId, secret: NodeSecret) -> Self {
-        Self { id, secret }
+        Self {
+            id,
+            secret,
+            addr: None,
+        }
+    }
+
+    /// The member, listening on `addr`: the others reach it at
+    /// [`Member::peer`] of it.
+    #[must_use]
+    pub const fn at(mut self, addr: SocketAddr) -> Self {
+        self.addr = Some(addr);
+        self
+    }
+
+    /// How others reach it, once it listens.
+    #[must_use]
+    pub fn reached(&self) -> Option<Peer> {
+        self.addr.map(|addr| self.peer(addr))
     }
 
     /// Its id.
@@ -111,9 +131,9 @@ pub struct Status {
     term: u64,
     leader: Option<NodeId>,
     last_log: Option<u64>,
-    applied: Option<LogId>,
-    snapshot: Option<LogId>,
-    purged: Option<LogId>,
+    applied: Option<u64>,
+    snapshot: Option<u64>,
+    purged: Option<u64>,
 }
 
 impl Status {
@@ -141,21 +161,21 @@ impl Status {
         self.last_log
     }
 
-    /// The last entry applied to the state machine.
+    /// The index of the last entry applied to the state machine.
     #[must_use]
-    pub const fn applied(&self) -> Option<LogId> {
+    pub const fn applied(&self) -> Option<u64> {
         self.applied
     }
 
-    /// The last entry the stored snapshot holds.
+    /// The index of the last entry the stored snapshot holds.
     #[must_use]
-    pub const fn snapshot(&self) -> Option<LogId> {
+    pub const fn snapshot(&self) -> Option<u64> {
         self.snapshot
     }
 
-    /// The last entry purged from the log.
+    /// The index of the last entry purged from the log.
     #[must_use]
-    pub const fn purged(&self) -> Option<LogId> {
+    pub const fn purged(&self) -> Option<u64> {
         self.purged
     }
 }
@@ -231,11 +251,11 @@ impl<C: Config> Replica<C> {
     ///
     /// [`Error::Misrouted`] when a key is not in the shard: it split
     /// meanwhile. Nothing is written.
-    pub async fn write(&self, batch: WriteBatch) -> Result<LogId> {
+    pub async fn write(&self, batch: WriteBatch) -> Result<u64> {
         let proposal = Proposal::new(Command::Kv(batch), C::now())?;
         let response = self.replicate(proposal).await?;
         let _version: Version = version(response.data)?;
-        Ok(response.log_id)
+        Ok(response.log_id.index)
     }
 
     /// Splits the shard at `at`: once the split applies, the keys from `at`
@@ -285,8 +305,8 @@ impl<C: Config> Replica<C> {
     /// # Errors
     ///
     /// [`Error::NotLeader`] when this replica cannot change the membership.
-    pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<LogId> {
-        written(self.raft.add_learner(id, peer, false).await).map(|response| response.log_id)
+    pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
+        written(self.raft.add_learner(id, peer, false).await).map(|response| response.log_id.index)
     }
 
     /// How far `id` is from holding everything the leader committed.
@@ -304,9 +324,10 @@ impl<C: Config> Replica<C> {
         let Some(replication) = metrics.replication.as_ref() else {
             return Progress::Unknown;
         };
-        let matched = replication.get(&id).copied().flatten();
-        let committed = metrics.cluster_committed;
-        if matched.map(|log_id| log_id.index) >= committed.map(|log_id| log_id.index) {
+        let index = |log_id: Option<LogId>| log_id.map_or(0, |log_id| log_id.index);
+        let matched = index(replication.get(&id).copied().flatten());
+        let committed = index(metrics.cluster_committed);
+        if matched >= committed {
             Progress::CaughtUp
         } else {
             Progress::Behind { matched, committed }
@@ -320,7 +341,7 @@ impl<C: Config> Replica<C> {
     ///
     /// [`Error::NotCaughtUp`] when `id` is not a learner that caught up, and
     /// [`Error::NotLeader`] when this replica cannot change the membership.
-    pub async fn promote(&self, id: NodeId) -> Result<LogId> {
+    pub async fn promote(&self, id: NodeId) -> Result<u64> {
         match self.progress(id) {
             Progress::CaughtUp => {}
             Progress::Unknown => return Err(self.not_leader()),
@@ -329,7 +350,8 @@ impl<C: Config> Replica<C> {
             }
         }
         let edit = MembershipEdit::AddVoterIds(BTreeSet::from([id]));
-        written(self.raft.change_membership(edit, false).await).map(|response| response.log_id)
+        written(self.raft.change_membership(edit, false).await)
+            .map(|response| response.log_id.index)
     }
 
     /// Removes `id` from the cluster, voter or learner. Once the change
@@ -340,7 +362,7 @@ impl<C: Config> Replica<C> {
     ///
     /// [`Error::NotLeader`] when this replica cannot change the membership,
     /// and [`Error::Raft`] when `id` is the last voter.
-    pub async fn remove(&self, id: NodeId) -> Result<LogId> {
+    pub async fn remove(&self, id: NodeId) -> Result<u64> {
         let ids = BTreeSet::from([id]);
         let edit = match self.progress(id) {
             Progress::Voter => MembershipEdit::RemoveVoters(ids),
@@ -349,7 +371,8 @@ impl<C: Config> Replica<C> {
                 MembershipEdit::RemoveNodes(ids)
             }
         };
-        written(self.raft.change_membership(edit, false).await).map(|response| response.log_id)
+        written(self.raft.change_membership(edit, false).await)
+            .map(|response| response.log_id.index)
     }
 
     /// The membership this replica knows of, committed or not: who may
@@ -362,6 +385,14 @@ impl<C: Config> Replica<C> {
             .membership_config
             .membership()
             .clone()
+    }
+
+    /// The members of the shard as this replica's log names them, unless
+    /// a change of voters is under way.
+    #[must_use]
+    pub fn settled_members(&self) -> Option<Members> {
+        let settled = self.membership().get_joint_config().len() == 1;
+        settled.then(|| Replicated::members(self))
     }
 
     /// The log entry the membership of [`Replica::membership`] comes from,
@@ -417,27 +448,14 @@ impl<C: Config> Replica<C> {
     pub(crate) fn expose(&self, out: &mut Exposition) {
         let shard = [Label::new("shard", &self.shard.get())];
         let status = self.status();
-        out.value(&LEADER, &shard, u64::from(status.role == Role::Leader));
-        out.value(&TERM, &shard, status.term);
-        out.value(&LAST_LOG, &shard, status.last_log.unwrap_or_default());
-        out.value(
-            &APPLIED,
-            &shard,
-            status.applied.map_or(0, |log_id| log_id.index),
-        );
-        let walked = self.state.read(|state| {
-            let kv = state.kv();
-            let keys = kv
-                .keys()
-                .try_fold(0_u64, |keys, key| key.map(|_| keys.saturating_add(1)))?;
-            Ok::<_, PagedError>((kv.footprint()?.bytes(), keys))
-        });
-        // A medium that fails to read leaves the shard's size unknown, and
-        // unsaid.
-        if let Ok((footprint, keys)) = walked {
-            out.value(&FOOTPRINT, &shard, footprint);
-            out.value(&KEYS, &shard, keys);
-        }
+        let gauges = [
+            u64::from(status.role == Role::Leader),
+            status.term,
+            status.last_log.unwrap_or_default(),
+            status.applied.unwrap_or_default(),
+        ];
+        let size = self.state.read(|state| size(state.kv()).ok());
+        expose_shard(out, &shard, gauges, size);
         let flush = match self.log.flush() {
             Flush::Every(period) => u64::try_from(period.as_millis()).unwrap_or(u64::MAX),
             Flush::EachAppend => 0,
@@ -464,9 +482,9 @@ impl<C: Config> Replica<C> {
             term: metrics.current_term,
             leader: metrics.current_leader,
             last_log: metrics.last_log_index,
-            applied: self.state.applied(),
-            snapshot: metrics.snapshot,
-            purged: metrics.purged,
+            applied: self.state.applied().map(|log_id| log_id.index),
+            snapshot: metrics.snapshot.map(|log_id| log_id.index),
+            purged: metrics.purged.map(|log_id| log_id.index),
         }
     }
 
@@ -564,6 +582,8 @@ impl<C: Config> Replica<C> {
             },
             Request::InstallSnapshot { vote, chunk } => return self.receive(vote, chunk).await,
             Request::Manifest { vote, manifest } => return self.manifest(vote, manifest).await,
+            // Mail is for a replica of `oleaph_cft`, which this is not.
+            Request::Mail { .. } => return Ok(Response::Refused(Refusal::Malformed)),
         };
         Ok(response.unwrap_or(Response::Refused(Refusal::Stopped)))
     }
@@ -755,46 +775,6 @@ fn flush_every_so_often<C: Config>(log: &LogStore) {
     }));
 }
 
-/// A transaction on a replicated state: it reads one version from its
-/// replica, holds its writes back, and commits them as one log entry that
-/// every replica checks for conflicts as it applies it.
-///
-/// Dropping it without committing writes nothing.
-#[derive(Debug)]
-#[must_use = "a transaction writes nothing until it commits"]
-pub struct Txn<'replica, C: Config> {
-    replica: &'replica Replica<C>,
-    /// The shard as the transaction began: it reads only keys in its span.
-    shard: Shard,
-    draft: Draft,
-}
-
-impl<C: Config> Txn<'_, C> {
-    /// The version its reads see.
-    #[must_use]
-    pub const fn read_at(&self) -> Version {
-        self.draft.read_at()
-    }
-}
-
-/// The version a command's writes made, or why it made none.
-fn version(applied: Applied) -> Result<Version> {
-    match applied {
-        Applied::Data(Outcome::Committed(version) | Outcome::Prepared(version)) => Ok(version),
-        Applied::Data(Outcome::Aborted(abort)) => Err(oleaph_storage::Error::from(abort).into()),
-        Applied::Misrouted(shard) => Err(misrouted(shard)),
-        Applied::Split(_) | Applied::Data(_) | _ => {
-            Err(Error::Raft("a command applied as a split".into()))
-        }
-    }
-}
-
-fn misrouted(shard: Shard) -> Error {
-    Error::Misrouted {
-        shard: Box::new(shard),
-    }
-}
-
 /// What applying a write did, or why it failed.
 fn written<C: Config>(
     result: Result<ClientWriteResponse<C>, RaftError<C, ClientWriteError<C>>>,
@@ -820,9 +800,20 @@ fn stopped<C: Config>(fatal: Fatal<C>) -> Error {
     Error::Stopped(Box::new(fatal))
 }
 
+impl<C: Config> Holder for Replica<C> {
+    fn state<T>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> T) -> T {
+        self.state.read(read)
+    }
+
+    async fn commit(&self, command: Command) -> Result<Applied> {
+        let response = self.replicate(Proposal::new(command, C::now())?).await?;
+        Ok(response.data)
+    }
+}
+
 impl<C: Config> Replicated for Replica<C> {
     type Medium = AnyMedium;
-    type Txn<'replica> = Txn<'replica, C>;
+    type Txn<'replica> = Txn<'replica, Self>;
 
     fn node(&self) -> NodeId {
         self.id
@@ -882,11 +873,7 @@ impl<C: Config> Replicated for Replica<C> {
     /// [`Error::NotLeader`] when this replica is not the leader.
     async fn begin(&self) -> oleaph_consensus::Result<Self::Txn<'_>> {
         let read_at = self.read(KvStateOn::version).await?;
-        Ok(Txn {
-            replica: self,
-            shard: self.shard(),
-            draft: Draft::new(read_at),
-        })
+        Ok(Txn::new(self, self.shard(), read_at))
     }
 
     /// Runs `read` against a state that reflects every write that returned
@@ -932,87 +919,6 @@ impl<C: Config> Replicated for Replica<C> {
     }
 }
 
-impl<C: Config> Transaction for Txn<'_, C> {
-    /// The value of `key`, with the transaction's own writes applied.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Misrouted`] when `key` is not in the shard, and
-    /// [`Error::Storage`] when so many writes committed since the
-    /// transaction began that its version is forgotten.
-    fn get(&mut self, key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
-        if !self.shard.span().contains(key) {
-            return Err(misrouted(self.shard.clone()).into());
-        }
-        let value = self
-            .replica
-            .state
-            .read(|state| self.draft.get(state.kv(), key))
-            .map_err(Error::Medium)?;
-        Ok(value.map_err(oleaph_storage::Error::from)?)
-    }
-
-    /// The entries between `start` and `end` that the shard holds, in key
-    /// order, with the transaction's own writes applied.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Storage`] when the version is forgotten, as for
-    /// [`Transaction::get`].
-    fn range(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> oleaph_consensus::Result<Vec<KeyValue>> {
-        let (start, end) = self.shard.span().clip(start, end);
-        let entries = self
-            .replica
-            .state
-            .read(|state| self.draft.range(state.kv(), start, end))
-            .map_err(Error::Medium)?;
-        Ok(entries.map_err(oleaph_storage::Error::from)?)
-    }
-
-    /// Sets `key` to `value` when the transaction commits.
-    fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.draft.put(key, value);
-    }
-
-    /// Removes `key` when the transaction commits.
-    fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.draft.delete(key);
-    }
-
-    /// Replicates the transaction and returns the version its writes made,
-    /// once a quorum holds it and this replica applied it. A transaction
-    /// that wrote nothing logs nothing: it is confirmed on this replica's
-    /// state ([`KvStateOn::confirm`]) and
-    /// returns its read version.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Storage`] with [`oleaph_storage::Error::Aborted`] when a
-    /// write after the read version touched what it read: it wrote
-    /// nothing, and running it again may succeed. Otherwise as
-    /// [`Replica::write`]; [`Error::Misrouted`] means the shard split
-    /// before the transaction applied, and a key it touched moved.
-    async fn commit(self) -> oleaph_consensus::Result<Version> {
-        let transaction = match self.draft.finish() {
-            Finished::Writes(transaction) => transaction,
-            Finished::Reads(read) => {
-                let confirmed = self
-                    .replica
-                    .state
-                    .read(|state| state.kv().confirm(&read))
-                    .map_err(Error::Medium)?;
-                return Ok(confirmed.map_err(oleaph_storage::Error::from)?);
-            }
-        };
-        let proposal = Proposal::new(Command::Txn(transaction), C::now())?;
-        let response = self.replica.replicate(proposal).await?;
-        Ok(version(response.data)?)
-    }
-}
 const LEADER: Values = Values::gauge(
     "oleaph_shard_leader",
     "1 while this node's replica of the shard leads it, 0 otherwise.",
@@ -1045,10 +951,41 @@ const SYNCS: Histograms = Histograms::new(
     "oleaph_wal_sync_seconds",
     "How long each fdatasync of the replica's log took.",
 );
-const COMMITS: Histograms = Histograms::new(
+pub(crate) const COMMITS: Histograms = Histograms::new(
     "oleaph_commit_seconds",
     "How long each proposal this replica made as the leader took to commit and apply.",
 );
+
+/// Adds to `out`, labelled `shard`, what every replica tells: `gauges`,
+/// whether it leads, its term, the index of the last entry of its log and
+/// of the last it applied, and its shard's `size`, its footprint and its
+/// keys, if it could tell it.
+pub(crate) fn expose_shard(
+    out: &mut Exposition,
+    shard: &[Label],
+    gauges: [u64; 4],
+    size: Option<(u64, u64)>,
+) {
+    let [leads, term, last_log, applied] = gauges;
+    out.value(&LEADER, shard, leads);
+    out.value(&TERM, shard, term);
+    out.value(&LAST_LOG, shard, last_log);
+    out.value(&APPLIED, shard, applied);
+    // A medium that fails to read leaves the shard's size unknown, and
+    // unsaid.
+    if let Some((footprint, keys)) = size {
+        out.value(&FOOTPRINT, shard, footprint);
+        out.value(&KEYS, shard, keys);
+    }
+}
+
+/// The bytes `kv` takes and the keys it keeps, walking them.
+pub(crate) fn size(kv: &KvStateOn<AnyMedium>) -> std::result::Result<(u64, u64), PagedError> {
+    let keys = kv
+        .keys()
+        .try_fold(0_u64, |keys, key| key.map(|_| keys.saturating_add(1)))?;
+    Ok((kv.footprint()?.bytes(), keys))
+}
 
 /// How a read under `config` makes sure its replica still leads: by a
 /// quorum's answer to a message sent less than the shortest election
@@ -1067,7 +1004,7 @@ fn lease(config: &openraft::Config) -> LinearizerOption {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lineage, diverges};
+    use super::{Lineage, Member, diverges};
     use crate::types::{LeaderId, LogId, NodeId};
 
     fn log_id(term: u64, index: u64) -> LogId {
@@ -1078,6 +1015,16 @@ mod tests {
             },
             index,
         )
+    }
+
+    #[test]
+    fn a_member_is_reached_once_it_listens() {
+        let secret = oleaph_crypto::NodeSecret::from_seed([7; 32]);
+        let member = Member::new(NodeId::new(7), secret);
+        assert_eq!(member.reached(), None, "it listens nowhere yet");
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 7));
+        let listening = member.at(addr);
+        assert_eq!(listening.reached(), Some(listening.peer(addr)));
     }
 
     #[test]

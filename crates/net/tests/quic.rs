@@ -165,7 +165,7 @@ async fn change_membership(
     nodes: &BTreeMap<u64, Node>,
     what: &str,
     done: impl Fn(&Replica) -> bool,
-    change: impl AsyncFn(&Replica) -> oleaph_raft::Result<oleaph_raft::LogId>,
+    change: impl AsyncFn(&Replica) -> oleaph_raft::Result<u64>,
 ) {
     for _ in 0..100 {
         if let Some(replica) = leader(nodes) {

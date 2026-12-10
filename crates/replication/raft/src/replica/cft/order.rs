@@ -2,34 +2,37 @@
 //!
 //! ```text
 //! order = 0 | moment u64 | command   a client's command
-//!       | 1 | split                  a split of the shard
+//!       | 1 | members | split        a split of the shard, and the
+//!                                    members the new shard starts with
 //!       | 2 | node u64 | peer        where a member is reached
-//!       | 3 | shard                  the shard a new log begins, empty
 //! ```
+//!
+//! `members` are as [`Members::encode`] writes them.
 
+use oleaph_cft::Members;
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::Shard;
 
 use crate::proposal::{Body, Proposal};
 use crate::types::{NodeId, Peer};
 
-const PROPOSAL_COMMAND: u8 = 0;
-const PROPOSAL_SPLIT: u8 = 1;
+const COMMAND: u8 = 0;
+const SPLIT: u8 = 1;
 const MEET: u8 = 2;
-const BEGIN: u8 = 3;
 
 /// One command of a shard's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Order {
-    /// A client's proposal: a command for the keys, or a split.
-    Proposal(Proposal),
+    /// A client's command for the keys: a proposal of
+    /// [`Proposal::new`].
+    Command(Proposal),
+    /// A split of the shard, a proposal of [`Proposal::split`], with the
+    /// members the new shard starts with: those of the log the split is
+    /// in, as its leader appended it.
+    Split(Proposal, Members),
     /// A member is reached at a peer. A leader orders it before the
     /// change that brings the member in, so every replica of the change
     /// can reach it.
     Meet(NodeId, Peer),
-    /// The shard the log begins, holding no key yet: the first order after
-    /// a new namespace's shard was founded.
-    Begin(Shard),
 }
 
 impl Order {
@@ -37,26 +40,30 @@ impl Order {
     ///
     /// # Errors
     ///
-    /// When a key of the shard's span is too long for its prefix.
+    /// When the members are too many, or the proposal is not of the kind
+    /// its order names.
     pub(crate) fn encode(&self) -> std::io::Result<Vec<u8>> {
         let mut out = Vec::new();
         match self {
-            Self::Proposal(proposal) => {
-                let tag = match proposal.body() {
-                    Body::Command(..) => PROPOSAL_COMMAND,
-                    Body::Split(..) => PROPOSAL_SPLIT,
+            Self::Command(proposal) => {
+                let Body::Command(..) = proposal.body() else {
+                    return Err(mismatched());
                 };
-                out.push(tag);
+                out.push(COMMAND);
+                proposal.body().put(&mut out);
+            }
+            Self::Split(proposal, members) => {
+                let Body::Split(..) = proposal.body() else {
+                    return Err(mismatched());
+                };
+                out.push(SPLIT);
+                members.encode(&mut out)?;
                 proposal.body().put(&mut out);
             }
             Self::Meet(id, peer) => {
                 out.push(MEET);
                 out.extend_from_slice(&id.get().to_le_bytes());
                 peer.encode(&mut out);
-            }
-            Self::Begin(shard) => {
-                out.push(BEGIN);
-                shard.encode(&mut out)?;
             }
         }
         Ok(out)
@@ -71,13 +78,16 @@ impl Order {
         let (&tag, rest) = bytes.split_first().ok_or(DecodeError::Truncated)?;
         let mut reader = Reader::new(rest);
         let order = match tag {
-            PROPOSAL_COMMAND => Self::Proposal(Proposal::decode_command(&mut reader)?),
-            PROPOSAL_SPLIT => return Proposal::decode_split(rest.to_vec()).map(Self::Proposal),
+            COMMAND => Self::Command(Proposal::decode_command(&mut reader)?),
+            SPLIT => {
+                let members = Members::decode(&mut reader)?;
+                let split = Proposal::decode_split(reader.rest().to_vec())?;
+                return Ok(Self::Split(split, members));
+            }
             MEET => {
                 let id = NodeId::new(reader.read()?);
                 Self::Meet(id, Peer::decode(&mut reader)?)
             }
-            BEGIN => Self::Begin(Shard::decode(&mut reader)?),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -85,10 +95,21 @@ impl Order {
     }
 }
 
+/// The error of an order whose proposal is of another kind.
+fn mismatched() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "the proposal is not of the order's kind",
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_cft::Members;
     use oleaph_codec::DecodeError;
-    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId, Split};
+    use oleaph_shard::{Epoch, ShardId, Split};
     use oleaph_storage::{Command, Deadline, WriteBatch};
 
     use super::Order;
@@ -96,15 +117,28 @@ mod tests {
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
+    fn command() -> Proposal {
+        Proposal::new(
+            Command::Kv(WriteBatch::new().put("k", "v")),
+            Deadline::new(7),
+        )
+        .unwrap()
+    }
+
+    fn split() -> Proposal {
+        Proposal::split(Split::new("m", ShardId::new(2), Epoch::ZERO)).unwrap()
+    }
+
+    fn members() -> Members {
+        let voters: BTreeSet<NodeId> = [1, 2, 3].map(NodeId::new).into();
+        Members::new(voters, [NodeId::new(4)].into())
+    }
+
     fn orders() -> Vec<Order> {
-        let command = Command::Kv(WriteBatch::new().put("k", "v"));
         vec![
-            Order::Proposal(Proposal::new(command, Deadline::new(7)).unwrap()),
-            Order::Proposal(
-                Proposal::split(Split::new("m", ShardId::new(2), Epoch::ZERO)).unwrap(),
-            ),
+            Order::Command(command()),
+            Order::Split(split(), members()),
             Order::Meet(NodeId::new(3), peer(3)),
-            Order::Begin(Shard::whole(NamespaceId::new(4), ShardId::new(5))),
         ]
     }
 
@@ -113,6 +147,18 @@ mod tests {
         for order in orders() {
             let bytes = order.encode().unwrap();
             assert_eq!(Order::decode(&bytes), Ok(order), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_proposal_goes_only_in_an_order_of_its_kind() {
+        for order in [Order::Command(split()), Order::Split(command(), members())] {
+            let refused = order.encode().unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{order:?}"
+            );
         }
     }
 

@@ -14,10 +14,10 @@ use std::io;
 use std::mem;
 use std::sync::Arc;
 
-use oleaph_cft::{Image, Index, Machine, Stage};
+use oleaph_cft::{Base, Image, Index, Machine, Members, Position, Stage, Term};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{Applied, Shard, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{AnyMedium, KvState, Outcome, Version};
+use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
+use oleaph_storage::{AnyMedium, Outcome, Restrata, Spans, Version};
 use parking_lot::Mutex;
 
 use crate::codec::Meta;
@@ -26,17 +26,47 @@ use crate::layout::Home;
 use crate::network::chunk::staging::Staging;
 use crate::proposal::Body;
 use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
-use crate::state_machine::{empty, keys_at, paged_at, sow_pages};
+use crate::state_machine::{empty, keys_at, paged_at, restrata, sow_pages};
 use crate::types::{NodeId, Peer};
 
 use super::order::Order;
 
 /// What a replica's state holds besides its keys: how far it holds the
-/// log, and where the shard's members are reached.
+/// log, where the shard's members are reached and, for the first state of
+/// a shard, where its log starts.
+///
+/// ```text
+/// held = applied u64 | count u32 (node u64 | peer)* | 0
+///      | applied u64 | count u32 (node u64 | peer)* | 1 | base
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Held {
     applied: Index,
     peers: BTreeMap<NodeId, Peer>,
+    /// The first state of a shard, which a split or a founding sowed,
+    /// starts its log after this base, which names its first members. A
+    /// replica with an empty journal starts from it.
+    founding: Option<Base>,
+}
+
+const UNFOUNDED: u8 = 0;
+const FOUNDED: u8 = 1;
+
+impl Held {
+    /// The first state of a shard whose log starts after `index`, with the
+    /// members `members`, reached at `peers`.
+    pub(crate) const fn founding(
+        index: Index,
+        members: Members,
+        peers: BTreeMap<NodeId, Peer>,
+    ) -> Self {
+        let last = Position::new(index, Term::ZERO);
+        Self {
+            applied: index,
+            peers,
+            founding: Some(Base::new(last, Some((index, members)))),
+        }
+    }
 }
 
 impl Meta for Held {
@@ -47,6 +77,15 @@ impl Meta for Held {
         for (id, peer) in &self.peers {
             out.extend_from_slice(&id.get().to_le_bytes());
             peer.encode(out);
+        }
+        match &self.founding {
+            None => out.push(UNFOUNDED),
+            Some(base) => {
+                out.push(FOUNDED);
+                // A base names at most the members a log holds, which an
+                // entry held before.
+                let _encoded = base.encode(out);
+            }
         }
     }
 
@@ -59,7 +98,16 @@ impl Meta for Held {
                 return Err(DecodeError::Invalid);
             }
         }
-        Ok(Self { applied, peers })
+        let founding = match reader.read::<u8>()? {
+            UNFOUNDED => None,
+            FOUNDED => Some(Base::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self {
+            applied,
+            peers,
+            founding,
+        })
     }
 }
 
@@ -116,10 +164,36 @@ impl ShardMachine {
         read(&self.0.lock().state)
     }
 
+    /// Moves its keys a step towards keeping the keys of the spans
+    /// `paged` in pages and the rest in memory (see
+    /// [`restrata`](crate::state_machine::restrata)).
+    ///
+    /// # Errors
+    ///
+    /// When the pages cannot be made, or the keys cannot be read or kept.
+    pub(crate) fn restrata(&self, paged: &Spans) -> Result<Restrata> {
+        let mut inner = self.0.lock();
+        let Inner { state, home, .. } = &mut *inner;
+        let restrata = restrata(state, home, paged);
+        drop(inner);
+        restrata
+    }
+
     /// Where the shard's members are reached, as far as it applied.
     pub(crate) fn peers(&self) -> BTreeMap<NodeId, Peer> {
         self.0.lock().held.peers.clone()
     }
+
+    /// Where the log of a shard whose first state it holds starts, until
+    /// it applies an entry.
+    pub(crate) fn founding(&self) -> Option<Base> {
+        self.0.lock().held.founding.clone()
+    }
+}
+
+/// The error of an order that no leader writes.
+fn misordered() -> Error {
+    Error::Io(io::Error::other("a proposal in an order of another kind"))
 }
 
 /// Whether a checkpoint is as new as a stored image: always, as a
@@ -134,19 +208,19 @@ impl Inner {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Order::decode(command).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
-            Order::Proposal(proposal) => match proposal.into_body() {
+            Order::Command(proposal) => match proposal.into_body() {
                 Body::Command(moment, encoded) => self
                     .state
                     .apply_at(Version::new(index.get()), moment, encoded.into_command())
                     .map_err(Error::Medium)?,
-                Body::Split(split, _) => self.split(index, &split)?,
+                Body::Split(..) => return Err(misordered()),
+            },
+            Order::Split(proposal, members) => match proposal.into_body() {
+                Body::Split(split, _) => self.split(index, &split, members)?,
+                Body::Command(..) => return Err(misordered()),
             },
             Order::Meet(id, peer) => {
                 let _former = self.held.peers.insert(id, peer);
-                unchanged
-            }
-            Order::Begin(shard) => {
-                self.begin(shard)?;
                 unchanged
             }
         };
@@ -154,12 +228,10 @@ impl Inner {
     }
 
     /// Splits the shard at `index` and sows the right half: its state as
-    /// of that entry, with this shard's peers.
-    fn split(&mut self, index: Index, split: &Split) -> Result<Applied> {
-        let seed = Held {
-            applied: index,
-            peers: self.held.peers.clone(),
-        };
+    /// of that entry, whose log starts there with `members`, reached at
+    /// this shard's peers.
+    fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
+        let seed = Held::founding(index, members, self.held.peers.clone());
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let scratch = self
@@ -184,11 +256,6 @@ impl Inner {
                 .sow(halves.right().id(), &SnapshotBytes::encode(&seed, &right)?)?;
         }
         Ok(Applied::Split(halves))
-    }
-
-    /// Takes the shard `shard`, empty, in place of the state.
-    fn begin(&mut self, shard: Shard) -> Result<()> {
-        self.install(ShardState::new(shard, KvState::default()))
     }
 
     /// Takes the pages staged in `dir`, whose checkpoint is `held`, in
@@ -240,8 +307,9 @@ impl Machine for ShardMachine {
         let mut inner = self.0.lock();
         let applied = inner.apply(index, command);
         // An order that failed failed alike on every replica: it is
-        // applied as far as the log goes.
+        // applied as far as the log goes, which a journal holds now.
         inner.held.applied = index;
+        inner.held.founding = None;
         applied
     }
 
@@ -250,6 +318,19 @@ impl Machine for ShardMachine {
     }
 
     fn image(&mut self, at: Index) -> io::Result<ShardImage> {
+        {
+            // Entries that are no commands, blanks and changes of members,
+            // apply to the core alone: the state holds the log up to `at`
+            // as long as it applied no command past it.
+            let mut inner = self.0.lock();
+            if inner.held.applied > at {
+                return Err(io::Error::other(format!(
+                    "the state holds the log up to {}, past {at}",
+                    inner.held.applied
+                )));
+            }
+            inner.held.applied = at;
+        }
         let (held, taken) = ShardStateOn::cut(
             || self.0.lock(),
             |inner: &Inner| {
@@ -259,12 +340,6 @@ impl Machine for ShardMachine {
             },
         )
         .map_err(|error| Error::from(error).into_io())?;
-        if held.applied != at {
-            return Err(io::Error::other(format!(
-                "the state holds the log up to {}, not {at}",
-                held.applied
-            )));
-        }
         let mut meta = Vec::new();
         held.put(&mut meta);
         let pieces = match taken {

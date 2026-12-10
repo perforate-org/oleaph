@@ -11,6 +11,31 @@ use crate::position::Index;
 #[cfg(test)]
 mod tests;
 
+/// A change of one member, which [`Handle::edit`](crate::Handle::edit)
+/// makes to the members as they are then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Edit {
+    /// The node joins as a learner.
+    Learn(NodeId),
+    /// The node, a learner or not, joins the voters.
+    Vote(NodeId),
+    /// The node leaves, voter or learner.
+    Leave(NodeId),
+}
+
+/// The part a node plays among the members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Part {
+    /// It votes, before or after the change under way.
+    Voter,
+    /// It takes the log and votes for nobody.
+    Learner,
+    /// It is no member.
+    Stranger,
+}
+
 /// The voters and learners of a shard.
 ///
 /// Under a joint entry, on the way from the voters `old` to `new`, a
@@ -98,6 +123,39 @@ impl Members {
         }
     }
 
+    /// The voters and the learners once `edit` is made to the members
+    /// that the change under way, if any, leaves.
+    pub(crate) fn edited(&self, edit: Edit) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        let mut voters = self.new.clone();
+        let mut learners = self.learners.clone();
+        match edit {
+            Edit::Learn(node) => {
+                let _new = learners.insert(node);
+            }
+            Edit::Vote(node) => {
+                let _was = learners.remove(&node);
+                let _new = voters.insert(node);
+            }
+            Edit::Leave(node) => {
+                let _was_voter = voters.remove(&node);
+                let _was_learner = learners.remove(&node);
+            }
+        }
+        (voters, learners)
+    }
+
+    /// The part `node` plays.
+    #[must_use]
+    pub fn part(&self, node: NodeId) -> Part {
+        if self.votes(node) {
+            Part::Voter
+        } else if self.learners.contains(&node) {
+            Part::Learner
+        } else {
+            Part::Stranger
+        }
+    }
+
     /// The members once the change under way is over: `new` alone.
     pub(crate) fn left(&self) -> Self {
         Self::new(self.new.clone(), self.learners.clone())
@@ -109,12 +167,14 @@ impl Members {
     }
 
     /// Whether `node` votes or learns.
-    pub(crate) fn includes(&self, node: NodeId) -> bool {
+    #[must_use]
+    pub fn includes(&self, node: NodeId) -> bool {
         self.votes(node) || self.learners.contains(&node)
     }
 
     /// Every voter and learner.
-    pub(crate) fn everyone(&self) -> BTreeSet<NodeId> {
+    #[must_use]
+    pub fn everyone(&self) -> BTreeSet<NodeId> {
         self.old
             .iter()
             .chain(&self.new)
@@ -123,8 +183,8 @@ impl Members {
             .collect()
     }
 
-    /// Every voter.
-    pub(crate) fn voters(&self) -> impl Iterator<Item = NodeId> + '_ {
+    /// Every voter, old or new.
+    pub fn voters(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.old
             .iter()
             .chain(self.new.difference(&self.old))
@@ -143,7 +203,11 @@ impl Members {
     }
 
     /// Appends the members' binary form to `out`.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When a set of them holds more than `u32::MAX` members.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         for set in [&self.old, &self.new, &self.learners] {
             let count = u32::try_from(set.len())
                 .map_err(|_| io::Error::other(format!("{} members are too many", set.len())))?;
@@ -156,7 +220,11 @@ impl Members {
     }
 
     /// Reads members off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When `reader` ends inside them.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             old: set(reader)?,
             new: set(reader)?,

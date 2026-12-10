@@ -11,6 +11,11 @@ keywords.workspace = true
 categories.workspace = true
 publish = false
 
+[features]
+# Runs the replicas on oleaph-cft, OleaphDB's own Raft core, instead of
+# openraft, while both are kept.
+cft = []
+
 [dependencies]
 oleaph-bft.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }

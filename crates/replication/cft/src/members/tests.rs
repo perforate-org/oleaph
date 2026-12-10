@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
-use super::Members;
+use super::{Edit, Members, Part};
 use crate::position::Index;
 
 fn nodes(ids: &[u64]) -> BTreeSet<NodeId> {
@@ -106,6 +106,41 @@ fn a_learner_that_votes_is_a_voter() {
     let same = members.towards(nodes(&[1, 2]), nodes(&[4]));
     assert!(!same.is_joint(), "the voters stay");
     assert_eq!(same.learners(), &nodes(&[4]), "the learners change");
+}
+
+#[test]
+fn an_edit_changes_one_member_of_the_members_a_change_leaves() {
+    let members = Members::new(nodes(&[1, 2, 3]), nodes(&[4]));
+    assert_eq!(
+        members.edited(Edit::Learn(NodeId::new(5))),
+        (nodes(&[1, 2, 3]), nodes(&[4, 5]))
+    );
+    assert_eq!(
+        members.edited(Edit::Vote(NodeId::new(4))),
+        (nodes(&[1, 2, 3, 4]), nodes(&[]))
+    );
+    assert_eq!(
+        members.edited(Edit::Leave(NodeId::new(4))),
+        (nodes(&[1, 2, 3]), nodes(&[]))
+    );
+    assert_eq!(
+        members.edited(Edit::Leave(NodeId::new(2))),
+        (nodes(&[1, 3]), nodes(&[4]))
+    );
+    // Under way from 1, 2, 3 to 2, 3, 4: an edit starts from 2, 3, 4.
+    assert_eq!(
+        joint().edited(Edit::Leave(NodeId::new(3))),
+        (nodes(&[2, 4]), nodes(&[5]))
+    );
+}
+
+#[test]
+fn a_node_votes_before_or_after_a_change_learns_or_is_a_stranger() {
+    let members = joint();
+    assert_eq!(members.part(NodeId::new(1)), Part::Voter, "an old voter");
+    assert_eq!(members.part(NodeId::new(4)), Part::Voter, "a new voter");
+    assert_eq!(members.part(NodeId::new(5)), Part::Learner);
+    assert_eq!(members.part(NodeId::new(6)), Part::Stranger);
 }
 
 fn members() -> impl Strategy<Value = Members> {

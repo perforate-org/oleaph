@@ -46,10 +46,10 @@ pub enum Progress {
     Voter,
     /// The learner holds less than the leader has committed.
     Behind {
-        /// The last entry the learner holds.
-        matched: Option<LogId>,
-        /// The last entry the leader committed.
-        committed: Option<LogId>,
+        /// The index of the last entry the learner holds, 0 for none.
+        matched: u64,
+        /// The index of the last entry the leader committed.
+        committed: u64,
     },
     /// The learner holds everything the leader committed: it can vote
     /// without holding back commits.

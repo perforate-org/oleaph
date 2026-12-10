@@ -56,6 +56,13 @@ mod state_machine;
 mod store;
 mod types;
 
+/// Shard replication on `oleaph-cft`, OleaphDB's own Raft core, which
+/// takes the place of openraft: the same API as the crate's root.
+pub mod cft {
+    pub use crate::replica::cft::Replica;
+    pub use crate::replica::cft::store::{Inbox, Memberships, Store};
+}
+
 pub use backup::Backup;
 pub use config::{Clock, Config, Entry, MembershipEdit, Payload, settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
@@ -68,7 +75,8 @@ pub use oleaph_storage::Deadline;
 pub use openraft;
 pub use proposal::Proposal;
 pub use replica::log_store::{Flusher, LogStore};
-pub use replica::{Member, Replica, Status, Txn};
+pub use replica::txn::{Holder, Txn};
+pub use replica::{Member, Replica, Status};
 pub use snapshot::{Snapshot, SnapshotBytes, SnapshotData};
 pub use state_machine::StateMachine;
 pub use store::{Inbox, Memberships, Store};

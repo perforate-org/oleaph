@@ -14,13 +14,12 @@ use std::time::Duration;
 
 use oleaph_codec::DecodeError;
 use oleaph_raft::openraft::AsyncRuntime as _;
-use oleaph_raft::{
-    Connection, Failure, Inbox, Message, NodeId, Peer, Refusal, Response, Transport,
-};
+use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Refusal, Response, Transport};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use crate::Sim;
+use crate::backend::Inbox;
 use crate::rng::Rng;
 
 /// How unreliable the network is.

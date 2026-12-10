@@ -1,0 +1,133 @@
+//! What a running replica can tell of itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_consensus::NodeId;
+
+use crate::core::{Core, Standing};
+use crate::members::{Members, Part};
+use crate::position::{Index, Position, Term};
+
+/// Where a replica stands, as its core and machine had it when asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    standing: Standing,
+    term: Term,
+    leader: Option<NodeId>,
+    commit: Index,
+    last: Position,
+    snapshotted: Index,
+    applied: Index,
+    members: Members,
+    changed: Index,
+    matched: BTreeMap<NodeId, Index>,
+}
+
+impl Status {
+    /// What `core` says, with a machine that applied up to `applied`.
+    pub(super) fn of(core: &Core, applied: Index) -> Self {
+        Self {
+            standing: core.standing(),
+            term: core.term(),
+            leader: core.leader(),
+            commit: core.commit(),
+            last: core.last(),
+            snapshotted: core.snapshotted(),
+            applied,
+            members: core.members().clone(),
+            changed: core.changed(),
+            matched: core.matched(),
+        }
+    }
+
+    /// The part it plays in its term.
+    #[must_use]
+    pub const fn standing(&self) -> Standing {
+        self.standing
+    }
+
+    /// Its term.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
+    /// The leader of its term, once known.
+    #[must_use]
+    pub const fn leader(&self) -> Option<NodeId> {
+        self.leader
+    }
+
+    /// How far it knows the log is committed.
+    #[must_use]
+    pub const fn commit(&self) -> Index {
+        self.commit
+    }
+
+    /// Where its log ends.
+    #[must_use]
+    pub const fn last(&self) -> Position {
+        self.last
+    }
+
+    /// The index of the last entry its snapshot holds.
+    #[must_use]
+    pub const fn snapshotted(&self) -> Index {
+        self.snapshotted
+    }
+
+    /// How far its machine applied the log.
+    #[must_use]
+    pub const fn applied(&self) -> Index {
+        self.applied
+    }
+
+    /// The part `node` plays among the members its log's last change
+    /// names, committed or not.
+    #[must_use]
+    pub fn part(&self, node: NodeId) -> Part {
+        self.members.part(node)
+    }
+
+    /// Every voter and learner its log's last change names.
+    #[must_use]
+    pub fn everyone(&self) -> BTreeSet<NodeId> {
+        self.members.everyone()
+    }
+
+    /// Every voter its log's last change names, before or after the
+    /// change under way.
+    #[must_use]
+    pub fn voters(&self) -> BTreeSet<NodeId> {
+        self.members.voters().collect()
+    }
+
+    /// The members once the change under way, if any, is over.
+    #[must_use]
+    pub fn settling(&self) -> Members {
+        self.members.left()
+    }
+
+    /// Whether no change of members is under way as far as it knows: the
+    /// last change committed, and it was no joint entry on the way to
+    /// other voters. The next change can start then.
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        !self.members.is_joint() && self.changed <= self.commit
+    }
+
+    /// The index of the change its members come from, 0 for none: a
+    /// later change has a later index.
+    #[must_use]
+    pub const fn changed(&self) -> Index {
+        self.changed
+    }
+
+    /// While it leads, how much of its log `peer`'s disk holds, as far as
+    /// it heard; `None` for a replica that is no other member, or when it
+    /// does not lead.
+    #[must_use]
+    pub fn matched(&self, peer: NodeId) -> Option<Index> {
+        self.matched.get(&peer).copied()
+    }
+}

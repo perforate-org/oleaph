@@ -452,7 +452,10 @@ mod tests {
             let sent = match message.into_request() {
                 Request::Manifest { .. } => Sent::Manifest,
                 Request::InstallSnapshot { chunk, .. } => Sent::Chunk(index(&chunk)),
-                Request::AppendEntries(_) | Request::Vote(_) | Request::PreVote(_) => {
+                Request::AppendEntries(_)
+                | Request::Vote(_)
+                | Request::PreVote(_)
+                | Request::Mail { .. } => {
                     return Ok(Response::Refused(Refusal::Malformed));
                 }
             };

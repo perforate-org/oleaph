@@ -1,14 +1,664 @@
 //! Shard replication on `oleaph-cft`, OleaphDB's own Raft core, which
 //! takes the place of openraft step by step: a shard's state as the
-//! core's [`Machine`](oleaph_cft::Machine), and the orders its log holds.
+//! core's [`Machine`](oleaph_cft::Machine), the orders its log holds, the
+//! post that carries its mail, and the replica that runs them.
+//!
+//! A replica runs on no threads of its own ([`Node::paced`]): a task of
+//! the async runtime tells it the time every pulse, and whoever hands it
+//! work, a proposal or mail, syncs its journal right after. So it runs
+//! alike on Tokio and on the deterministic simulator.
+//!
+//! A shard's log starts after the base its first state names
+//! ([`machine::Held::founding`]): a founding or a split sows that state
+//! on the replicas that start the shard, which elect a leader among
+//! themselves; a replica that holds nothing takes the shard as the
+//! leader's snapshot.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the replica on oleaph-cft that uses them comes next"
-    )
-)]
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use oleaph_cft::{
+    ChangeError, Compaction, Edit, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
+    Patience, Record, Standing, Start, Time,
+};
+use oleaph_consensus::{Duty, Reads, Replicated, Role, Route};
+use oleaph_crypto::KeyPurpose;
+use oleaph_metrics::{Exposition, Histogram, Label};
+use oleaph_shard::{Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
+use oleaph_storage::{AnyMedium, Command, KvStateOn, Restrata, Spans, WriteBatch};
+use oleaph_wal::Integrity;
+use openraft::type_config::TypeConfigExt as _;
+use openraft::{Instant as _, SnapshotPolicy};
+use parking_lot::Mutex;
+
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::layout::Home;
+use crate::network::Transport;
+use crate::proposal::Proposal;
+use crate::replica::txn::{Holder, Txn, misrouted, version};
+use crate::replica::{COMMITS, Member, expose_shard, size};
+use crate::types::{NodeId, Peer, Progress};
+
+use self::machine::ShardMachine;
+use self::order::Order;
+use self::post::{Directory, Post, Sender};
 
 mod machine;
 mod order;
+mod post;
+pub(crate) mod store;
+
+/// How a node's replicas reach the others: through `transport`, at the
+/// peers `directory` knows, telling them that they are reached at `me`.
+#[derive(Debug, Clone)]
+pub(crate) struct Reach<T> {
+    transport: T,
+    directory: Directory,
+    me: Peer,
+}
+
+impl<T> Reach<T> {
+    pub(crate) const fn new(transport: T, directory: Directory, me: Peer) -> Self {
+        Self {
+            transport,
+            directory,
+            me,
+        }
+    }
+}
+
+/// What a replica's machine gives for an order.
+type Output = Result<Applied>;
+
+/// One node's replica of one shard, on `oleaph-cft`.
+#[derive(Debug)]
+pub struct Replica<C: Config> {
+    id: NodeId,
+    shard: ShardId,
+    handle: Handle<Output>,
+    pace: Pace,
+    /// How often its clock is read.
+    pulse: Duration,
+    /// The running node, until it stops.
+    node: Mutex<Option<Node<Output>>>,
+    machine: ShardMachine,
+    directory: Directory,
+    /// How long each proposal took from this replica, as the leader, to
+    /// being committed and applied. Proposals that failed are not counted.
+    commits: Histogram,
+    config: std::marker::PhantomData<fn() -> C>,
+}
+
+impl<C: Config> Replica<C> {
+    /// Opens `member`'s replica of `shard` at `home`, as `settings` time
+    /// it, and starts it. It reaches the others as `reach` says.
+    ///
+    /// # Errors
+    ///
+    /// When its journal or state is damaged, or its state holds less than
+    /// its journal's snapshot.
+    pub(crate) fn open<T: Transport<C>>(
+        member: &Member,
+        shard: ShardId,
+        home: &Home,
+        settings: &openraft::Config,
+        reach: Reach<T>,
+    ) -> Result<Self> {
+        let Reach {
+            transport,
+            directory,
+            me,
+        } = reach;
+        let id = member.id();
+        // The journal first: opening it makes the home.
+        let mut options = oleaph_wal::Options::default();
+        options.integrity = Integrity::Signed(member.secret().signing_key(KeyPurpose::WalSigning));
+        let journal = Journal::open(home.log(), options);
+        let machine = ShardMachine::open(home.clone(), shard)?;
+        for (peer_id, peer) in machine.peers() {
+            directory.learn(peer_id, &peer);
+        }
+        let opened = founded(journal, &machine)?;
+        let patience = Patience::new(settings.election_timeout_min, settings.election_timeout_max);
+        let config = oleaph_cft::Config::new(
+            id,
+            patience,
+            settings.heartbeat_interval,
+            id.get() ^ shard.get(),
+        );
+        let pulse = config.pulse();
+        let sender = Sender::new(shard, id, me);
+        let deadline = Duration::from_millis(settings.election_timeout_max);
+        let post = Post::<C, T>::new(
+            sender,
+            (transport, directory.clone()),
+            machine.clone(),
+            deadline,
+        );
+        let start = Start::new(config, opened, post, machine.clone())
+            .compaction(compaction(&settings.snapshot_policy));
+        let (node, pace) = Node::paced(start, Ticks::<C>::default()).map_err(stopped)?;
+        let handle = node.handle();
+        drop(C::spawn(beat::<C>(handle.clone(), pace.clone(), pulse)));
+        Ok(Self {
+            id,
+            shard,
+            handle,
+            pace,
+            pulse,
+            node: Mutex::new(Some(node)),
+            machine,
+            directory,
+            commits: Histogram::default(),
+            config: std::marker::PhantomData,
+        })
+    }
+
+    /// The id of the node it runs on.
+    pub const fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// The id of the shard it replicates.
+    pub const fn shard_id(&self) -> ShardId {
+        self.shard
+    }
+
+    /// Hands it `mails` from `from`, reached at `peer`.
+    pub(crate) fn deliver(&self, from: NodeId, peer: &Peer, mails: Vec<oleaph_cft::Mail>) {
+        self.directory.learn(from, peer);
+        for mail in mails {
+            self.handle.deliver(from, mail);
+        }
+        self.pace.sync();
+    }
+
+    /// Replicates `command` and applies it. Returns once a quorum holds it
+    /// durably and this replica applied it: where it went and what it did.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when this replica cannot take it, or lost its
+    /// lead to one whose log does not hold it, and [`Error::Discarded`]
+    /// when it lost its lead before it learned whether it commits.
+    pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
+        let order = Order::Command(Proposal::new(command, C::now())?);
+        self.order(&order).await
+    }
+
+    /// Replicates `batch` and applies it. Returns once a quorum holds it
+    /// durably and this replica applied it: the index it went to.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when this replica cannot take it, or lost its
+    /// lead to one whose log does not hold it, and [`Error::Discarded`]
+    /// when it lost its lead before it learned whether it commits.
+    /// [`Error::Misrouted`] when a key is not in the shard: it split
+    /// meanwhile. Nothing is written.
+    pub async fn write(&self, batch: WriteBatch) -> Result<u64> {
+        let (index, applied) = self.replicate(Command::Kv(batch)).await?;
+        let _version = version(applied)?;
+        Ok(index.get())
+    }
+
+    /// Splits the shard at `at` into the new shard `right`, whose replicas
+    /// start where this shard's members are. Returns the two halves.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Misrouted`] when the split does not apply to the shard as
+    /// it is now, and otherwise as [`Replica::replicate`].
+    pub(crate) async fn split(&self, at: &[u8], right: ShardId) -> Result<Halves> {
+        let epoch = self.machine.read(|state| state.shard().epoch());
+        let proposal = Proposal::split(Split::new(at, right, epoch))?;
+        let members = self.core()?.settling();
+        match self.order(&Order::Split(proposal, members)).await? {
+            (_, Applied::Split(halves)) => Ok(halves),
+            (_, Applied::Misrouted(shard)) => Err(Error::Misrouted {
+                shard: Box::new(shard),
+            }),
+            (_, Applied::Locked) => Err(Error::Locked),
+            (_, Applied::Data(_) | _) => Err(Error::Raft("a split applied as a command".into())),
+        }
+    }
+
+    /// Replicates `order` and waits until this replica applied it,
+    /// counting how long it took in its commits.
+    async fn order(&self, order: &Order) -> Result<(Index, Applied)> {
+        let started = Instant::now();
+        let ticket = self.handle.propose(order.encode()?);
+        self.pace.sync();
+        match ticket.await {
+            Some(Outcome::Applied(index, applied)) => {
+                self.commits.record(started.elapsed());
+                Ok((index, applied?))
+            }
+            other => Err(self.failed(other.as_ref())),
+        }
+    }
+
+    /// Whether it holds a state yet: one it was seeded with, a snapshot it
+    /// received, or entries it applied. A replica that mail opened holds
+    /// none until the leader sends it a snapshot.
+    pub fn is_initialized(&self) -> bool {
+        self.handle
+            .status()
+            .is_some_and(|status| status.last().index() > Index::ZERO)
+    }
+
+    /// A copy in memory of the shard's state as this replica applied it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Medium`] when the keys cannot be read.
+    pub fn copied(&self) -> Result<ShardState> {
+        self.machine.read(|state| {
+            let kv = state.kv().to_memory().map_err(Error::Medium)?;
+            Ok(ShardState::new(state.shard().clone(), kv))
+        })
+    }
+
+    /// Moves this replica's keys a step towards keeping the keys of the
+    /// spans `paged` in pages and the rest in memory: call it again while
+    /// it says [`Restrata::Going`].
+    ///
+    /// # Errors
+    ///
+    /// When the replica's pages cannot be made, or its keys cannot be
+    /// read or kept.
+    pub fn restrata(&self, paged: &Spans) -> Result<Restrata> {
+        self.machine.restrata(paged)
+    }
+
+    /// Where this replica stands.
+    #[must_use]
+    pub fn status(&self) -> super::Status {
+        let Ok(core) = self.core() else {
+            return super::Status {
+                role: Role::Stopped,
+                term: 0,
+                leader: None,
+                last_log: None,
+                applied: None,
+                snapshot: None,
+                purged: None,
+            };
+        };
+        let role = match core.standing() {
+            Standing::Leader => Role::Leader,
+            Standing::Candidate | Standing::PreCandidate => Role::Candidate,
+            Standing::Follower if core.part(self.id) == Part::Voter => Role::Follower,
+            Standing::Follower | _ => Role::Learner,
+        };
+        let snapshotted = Some(core.snapshotted().get()).filter(|&index| index > 0);
+        super::Status {
+            role,
+            term: core.term().get(),
+            leader: core.leader(),
+            last_log: Some(core.last().index().get()),
+            applied: Some(core.applied().get()),
+            snapshot: snapshotted,
+            purged: snapshotted,
+        }
+    }
+
+    /// Adds what this replica is doing to `out`, labelled by its shard:
+    /// whether it leads, its term, its log positions, the shard's size and
+    /// how long its commits took.
+    pub(crate) fn expose(&self, out: &mut Exposition) {
+        let shard = [Label::new("shard", &self.shard.get())];
+        let Ok(status) = self.core() else {
+            return;
+        };
+        let gauges = [
+            u64::from(status.standing() == Standing::Leader),
+            status.term().get(),
+            status.last().index().get(),
+            status.applied().get(),
+        ];
+        let size = self.machine.read(|state| size(state.kv()).ok());
+        expose_shard(out, &shard, gauges, size);
+        out.histogram(&COMMITS, &shard, &self.commits);
+    }
+
+    /// Runs `read` against the state as this replica applied it, which
+    /// may lag the shard.
+    pub fn read_local<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
+        self.machine.read(read)
+    }
+
+    /// Adds `id`, reached as `peer`, as a learner: once every replica can
+    /// reach it, the leader starts sending it the log, or its snapshot. It
+    /// does not vote. Returns once the change committed;
+    /// [`Replica::progress`] then tells when it caught up.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when this replica does not lead, and
+    /// [`Error::Raft`] while another change is under way.
+    pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
+        let _met = self.order(&Order::Meet(id, peer)).await?;
+        self.edit(Edit::Learn(id)).await
+    }
+
+    /// How far `id` is from holding everything the leader committed.
+    pub fn progress(&self, id: NodeId) -> Progress {
+        let Ok(status) = self.core() else {
+            return Progress::Unknown;
+        };
+        if status.leader() != Some(self.id) {
+            return Progress::Unknown;
+        }
+        progress(&status, id)
+    }
+
+    /// Makes the learner `id` a voter, once it caught up.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotCaughtUp`] when `id` is not a learner that caught up,
+    /// and otherwise as [`Replica::add_learner`].
+    pub async fn promote(&self, id: NodeId) -> Result<u64> {
+        match self.progress(id) {
+            Progress::CaughtUp => {}
+            Progress::Unknown => return Err(self.not_leader()),
+            progress @ (Progress::Stranger | Progress::Voter | Progress::Behind { .. }) => {
+                return Err(Error::NotCaughtUp { node: id, progress });
+            }
+        }
+        self.edit(Edit::Vote(id)).await
+    }
+
+    /// Removes `id`, voter or learner. Once the change commits, `id` gets
+    /// no more entries and its votes no longer count.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::add_learner`], and [`Error::Raft`] when `id` is the
+    /// last voter.
+    pub async fn remove(&self, id: NodeId) -> Result<u64> {
+        self.edit(Edit::Leave(id)).await
+    }
+
+    /// Makes `edit` to the members. A change of voters goes on to the new
+    /// voters alone by itself once it commits; this waits until that
+    /// commits too, while it leads, so that the next change can start.
+    async fn edit(&self, edit: Edit) -> Result<u64> {
+        let ticket = self.handle.edit(edit);
+        self.pace.sync();
+        let index = match ticket.await {
+            Some(Outcome::Committed(index)) => index,
+            other => return Err(self.failed(other.as_ref())),
+        };
+        loop {
+            let status = self.core()?;
+            if status.settled() || status.leader() != Some(self.id) {
+                return Ok(index.get());
+            }
+            C::sleep(self.pulse).await;
+        }
+    }
+
+    /// Every voter and learner its log names, committed or not: none
+    /// once it stopped.
+    pub(crate) fn everyone(&self) -> BTreeSet<NodeId> {
+        self.core()
+            .map(|status| status.everyone())
+            .unwrap_or_default()
+    }
+
+    /// The members of the shard as this replica's log names them, unless
+    /// a change of members is under way.
+    #[must_use]
+    pub fn settled_members(&self) -> Option<oleaph_consensus::Members> {
+        let settled = self.core().ok()?.settled();
+        settled.then(|| Replicated::members(self))
+    }
+
+    /// Where `id` is reached, if its node knows.
+    pub(crate) fn peer(&self, id: NodeId) -> Option<Peer> {
+        self.directory.find(id)
+    }
+
+    /// Where its core stands.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Stopped`] once it stopped.
+    fn core(&self) -> Result<oleaph_cft::Status> {
+        self.handle
+            .status()
+            .ok_or_else(|| Error::Stopped("the replica stopped".into()))
+    }
+
+    /// Stops it: as a crash would, losing what it did not sync, or
+    /// syncing what it wrote first.
+    pub(crate) fn shutdown(&self, stop: super::Stop) -> Result<()> {
+        if stop == super::Stop::AsACrash {
+            self.pace.crash();
+        }
+        self.node
+            .lock()
+            .take()
+            .map_or(Ok(()), |node| node.stop().map_err(stopped))
+    }
+
+    /// The error of a proposal, change or read that came to `outcome`.
+    fn failed<O>(&self, outcome: Option<&Outcome<O>>) -> Error {
+        match outcome {
+            Some(Outcome::Refused(NotLeader::Follows(leader))) => Error::NotLeader {
+                leader: Some(*leader),
+            },
+            // Lost to a leader whose log does not hold it: it never commits.
+            Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost) => self.not_leader(),
+            Some(Outcome::Unknown) => Error::Discarded {
+                leader: self.handle.status().and_then(|status| status.leader()),
+            },
+            Some(Outcome::Declined(ChangeError::NotLeader(NotLeader::Follows(leader)))) => {
+                Error::NotLeader {
+                    leader: Some(*leader),
+                }
+            }
+            Some(Outcome::Declined(declined)) => Error::Raft(Box::new(*declined)),
+            Some(Outcome::NotFounded(unfounded)) => Error::Raft(Box::new(*unfounded)),
+            Some(Outcome::Applied(..) | Outcome::Committed(_) | Outcome::Readable(_) | _) => {
+                Error::Raft("an outcome of another kind of request".into())
+            }
+            None => Error::Stopped("the replica stopped".into()),
+        }
+    }
+
+    fn not_leader(&self) -> Error {
+        Error::NotLeader {
+            leader: self.handle.status().and_then(|status| status.leader()),
+        }
+    }
+}
+
+impl<C: Config> Holder for Replica<C> {
+    fn state<T>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> T) -> T {
+        self.machine.read(read)
+    }
+
+    async fn commit(&self, command: Command) -> Result<Applied> {
+        self.replicate(command).await.map(|(_, applied)| applied)
+    }
+}
+
+impl<C: Config> Replicated for Replica<C> {
+    type Medium = AnyMedium;
+    type Txn<'replica> = Txn<'replica, Self>;
+
+    fn node(&self) -> NodeId {
+        self.id
+    }
+
+    /// The shard as this replica last applied it.
+    fn shard(&self) -> Shard {
+        self.machine.read(|state| state.shard().clone())
+    }
+
+    const READS: Reads = Reads::Linearizable;
+
+    /// Here when this replica leads, else the leader it knows of.
+    fn route(&self) -> Route {
+        match self.core().ok().and_then(|status| status.leader()) {
+            Some(leader) if leader == self.id => Route::Here,
+            Some(leader) => Route::Leader(leader),
+            None => Route::Unknown,
+        }
+    }
+
+    /// Mine while this replica leads.
+    fn duty(&self) -> Duty {
+        if self.route() == Route::Here {
+            Duty::Mine
+        } else {
+            Duty::Others
+        }
+    }
+
+    fn members(&self) -> oleaph_consensus::Members {
+        let Ok(status) = self.core() else {
+            return oleaph_consensus::Members::new(BTreeSet::new(), BTreeMap::new(), 0);
+        };
+        let peers = status
+            .everyone()
+            .into_iter()
+            .filter_map(|id| Some((id, self.peer(id)?)))
+            .collect();
+        oleaph_consensus::Members::new(status.voters(), peers, status.changed().get())
+    }
+
+    /// Starts a transaction that reads the newest version this shard
+    /// committed, as [`Replicated::read`] makes sure of.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when this replica is not the leader.
+    async fn begin(&self) -> oleaph_consensus::Result<Self::Txn<'_>> {
+        let read_at = Replicated::read(self, KvStateOn::version).await?;
+        Ok(Txn::new(self, self.shard(), read_at))
+    }
+
+    /// Runs `read` against a state that reflects every write that returned
+    /// before this call: this replica leads, and its lease or a quorum's
+    /// answer makes sure no other leader committed anything. The state
+    /// holds the keys of the shard's span only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when this replica is not the leader.
+    async fn read<R: Send>(
+        &self,
+        read: impl FnOnce(&KvStateOn<AnyMedium>) -> R + Send,
+    ) -> oleaph_consensus::Result<R> {
+        match self.handle.read().await {
+            Some(Outcome::Readable(_)) => Ok(self.machine.read(|state| read(state.kv()))),
+            other => Err(self.failed(other.as_ref()).into()),
+        }
+    }
+
+    async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
+        match self.replicate(command).await?.1 {
+            Applied::Data(outcome) => Ok(outcome),
+            Applied::Misrouted(shard) => Err(misrouted(shard).into()),
+            Applied::Split(_) | _ => Err(Error::Raft("a command applied as a split".into()).into()),
+        }
+    }
+}
+
+/// How far `id` is from holding what a leader, which says `status`,
+/// committed.
+fn progress(status: &oleaph_cft::Status, id: NodeId) -> Progress {
+    match status.part(id) {
+        Part::Voter => return Progress::Voter,
+        Part::Stranger => return Progress::Stranger,
+        Part::Learner | _ => {}
+    }
+    let matched = status.matched(id).unwrap_or(Index::ZERO).get();
+    let committed = status.commit().get();
+    if matched >= committed {
+        Progress::CaughtUp
+    } else {
+        Progress::Behind { matched, committed }
+    }
+}
+
+/// The journal `opened`, which starts after the base `machine`'s first
+/// state names, when it holds nothing yet: that base is synced into it
+/// first.
+fn founded(
+    opened: std::result::Result<(Journal, oleaph_cft::Recovered), oleaph_cft::JournalError>,
+    machine: &ShardMachine,
+) -> Result<(Journal, oleaph_cft::Recovered)> {
+    let (mut journal, mut recovered) = opened.map_err(journal_failed)?;
+    let fresh = recovered == oleaph_cft::Recovered::default();
+    let Some(base) = machine.founding().filter(|_| fresh) else {
+        return Ok((journal, recovered));
+    };
+    journal
+        .write([Record::Restart {
+            hard: recovered.hard,
+            base: &base,
+            entries: &[],
+        }])
+        .and_then(|()| journal.sync())
+        .map_err(journal_failed)?;
+    recovered.base = base;
+    Ok((journal, recovered))
+}
+
+/// When a replica takes snapshots, as `policy` says.
+const fn compaction(policy: &SnapshotPolicy) -> Compaction {
+    match policy {
+        SnapshotPolicy::LogsSinceLast(entries) => Compaction::every(*entries),
+        SnapshotPolicy::Never => Compaction::never(),
+    }
+}
+
+/// Tells `handle`'s replica the time every `pulse`, and syncs its journal,
+/// until it stops.
+async fn beat<C: Config>(handle: Handle<Output>, pace: Pace, pulse: Duration) {
+    loop {
+        C::sleep(pulse).await;
+        if handle.status().is_none() {
+            return;
+        }
+        pace.tick();
+        pace.sync();
+    }
+}
+
+/// The instants of `C`'s runtime.
+type RuntimeInstant<C> =
+    <<C as openraft::RaftTypeConfig>::AsyncRuntime as openraft::AsyncRuntime>::Instant;
+
+/// The runtime's clock, from when the replica started.
+struct Ticks<C: Config>(RuntimeInstant<C>);
+
+impl<C: Config> Default for Ticks<C> {
+    fn default() -> Self {
+        Self(<RuntimeInstant<C> as openraft::Instant>::now())
+    }
+}
+
+impl<C: Config> oleaph_cft::Clock for Ticks<C> {
+    fn now(&self) -> Time {
+        let millis = self.0.elapsed().as_millis();
+        Time::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+}
+
+fn stopped(stopped: oleaph_cft::Stopped) -> Error {
+    Error::Stopped(Box::new(stopped))
+}
+
+fn journal_failed(failed: oleaph_cft::JournalError) -> Error {
+    Error::Stopped(Box::new(failed))
+}
+
+#[cfg(test)]
+mod tests;

@@ -19,10 +19,9 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_client::{Across, Collected, Collector, Coordinator, Error, Transacted};
 use oleaph_consensus::Transaction as _;
-use oleaph_raft::Txn;
 use oleaph_raft::openraft::AsyncRuntime as _;
 use oleaph_shard::NamespaceId;
-use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, Sim, each_seed};
+use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
 
@@ -47,7 +46,7 @@ fn amount(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(bytes.try_into().expect("an amount"))
 }
 
-fn balance(txn: &mut Txn<'_, Sim>, index: u64) -> oleaph_consensus::Result<u64> {
+fn balance(txn: &mut SimTxn<'_>, index: u64) -> oleaph_consensus::Result<u64> {
     Ok(txn.get(&account(index))?.map_or(0, |bytes| amount(&bytes)))
 }
 

@@ -61,10 +61,10 @@ pub use crate::core::{
 pub use crate::image::{Image, Manifest, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};
 pub use crate::log::{Base, Entry, Payload};
-pub use crate::members::Members;
+pub use crate::members::{Edit, Members, Part};
 pub use crate::message::{Answer, Append, Message, Verdict};
 pub use crate::node::{
-    Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Stopped, Ticket,
-    Wall,
+    Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Status, Stopped,
+    Ticket, Wall,
 };
 pub use crate::position::{Index, Position, Term};
