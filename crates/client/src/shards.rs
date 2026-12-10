@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
-use oleaph_consensus::{FastId, NodeId};
+use oleaph_consensus::{FastId, GivenUp, NodeId};
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Abort, Deadline, TxnId};
@@ -62,27 +62,67 @@ pub trait Shards: Sync {
     ) -> impl Future<Output = Option<Reply>> + Send {
         async { None }
     }
+
+    /// Hears how the write on the fast path `write` [`Shards::fast`] gave
+    /// ended: the writes it carried as given up on are no longer needed
+    /// once it applied, and the write itself is given up on if its writer
+    /// did not learn whether it applies.
+    fn finished(&self, _write: &Witnesses, _end: Ended) {}
 }
 
-/// A write on the fast path, about to go: its id, and the replicas it
-/// goes to as a witness.
+/// How a write on the fast path ended, as its writer heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ended {
+    /// It applied, or the leader appended it and it is done.
+    Applied,
+    /// Its writer gave up on it: it may or may not apply.
+    GaveUp,
+}
+
+/// A write on the fast path, about to go: its id, the writes of its
+/// gateway given up on before it, and the replicas it goes to as a
+/// witness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Witnesses {
     id: FastId,
+    given_up: GivenUp,
     replicas: BTreeSet<NodeId>,
 }
 
 impl Witnesses {
-    /// The write `id`, to go to `replicas`.
+    /// The write `id`, to go to `replicas`, with none given up on.
     #[must_use]
-    pub const fn new(id: FastId, replicas: BTreeSet<NodeId>) -> Self {
-        Self { id, replicas }
+    pub fn new(id: FastId, replicas: BTreeSet<NodeId>) -> Self {
+        Self {
+            id,
+            given_up: GivenUp::default(),
+            replicas,
+        }
     }
 
-    /// Its id and the replicas.
+    /// The write, sent once its gateway had `given_up` on others.
     #[must_use]
-    pub fn into_parts(self) -> (FastId, BTreeSet<NodeId>) {
-        (self.id, self.replicas)
+    pub fn giving_up(self, given_up: GivenUp) -> Self {
+        Self { given_up, ..self }
+    }
+
+    /// Its id.
+    #[must_use]
+    pub const fn id(&self) -> FastId {
+        self.id
+    }
+
+    /// The writes of its gateway given up on before it.
+    #[must_use]
+    pub const fn given_up(&self) -> &GivenUp {
+        &self.given_up
+    }
+
+    /// The replicas it goes to as a witness.
+    #[must_use]
+    pub const fn replicas(&self) -> &BTreeSet<NodeId> {
+        &self.replicas
     }
 }
 

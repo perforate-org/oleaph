@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-pub use oleaph_consensus::FastId;
+pub use oleaph_consensus::{FastId, GivenUp};
 
 use crate::members::Members;
 use crate::position::{Index, Position, Term};
@@ -391,11 +391,15 @@ fn decode_id(reader: &mut Reader<'_>) -> Result<FastId, DecodeError> {
 
 /// A write on the fast path: its id, the keys it touches, which the
 /// state machine named, and the command the state machine reads.
+///
+/// It names too the writes its gateway gave up on before it sent it,
+/// which the state machine applies none of after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fast {
     id: FastId,
     keys: BTreeSet<Vec<u8>>,
     command: Vec<u8>,
+    given_up: GivenUp,
 }
 
 impl Fast {
@@ -406,7 +410,20 @@ impl Fast {
             id,
             keys: keys.into_iter().collect(),
             command,
+            given_up: GivenUp::default(),
         }
+    }
+
+    /// The write, sent once its gateway had `given_up` on others.
+    #[must_use]
+    pub fn giving_up(self, given_up: GivenUp) -> Self {
+        Self { given_up, ..self }
+    }
+
+    /// The writes its gateway gave up on before it sent it.
+    #[must_use]
+    pub const fn given_up(&self) -> &GivenUp {
+        &self.given_up
     }
 
     /// Its id.
@@ -434,7 +451,14 @@ impl Fast {
         for key in &self.keys {
             put_bytes(out, key).map_err(|_| too_long(key.len()))?;
         }
-        put_bytes(out, &self.command).map_err(|_| too_long(self.command.len()))
+        put_bytes(out, &self.command).map_err(|_| too_long(self.command.len()))?;
+        let given_up: Vec<u64> = self.given_up.clone().into_iter().collect();
+        let given_up_count = u32::try_from(given_up.len()).map_err(|_| too_long(given_up.len()))?;
+        out.extend_from_slice(&given_up_count.to_le_bytes());
+        for seq in given_up {
+            out.extend_from_slice(&seq.to_le_bytes());
+        }
+        Ok(())
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -445,7 +469,17 @@ impl Fast {
             let _new: bool = keys.insert(reader.bytes()?.to_vec());
         }
         let command = reader.bytes()?.to_vec();
-        Ok(Self { id, keys, command })
+        let given_up_count: u32 = reader.read()?;
+        let mut given_up = Vec::new();
+        for _ in 0..given_up_count {
+            given_up.push(reader.read()?);
+        }
+        Ok(Self {
+            id,
+            keys,
+            command,
+            given_up: given_up.into_iter().collect::<GivenUp>(),
+        })
     }
 }
 
@@ -528,6 +562,12 @@ mod tests {
         assert_eq!((fast.id().gate(), fast.id().seq()), (3, 4));
         assert_eq!(fast.command(), b"set");
         assert_eq!(fast.keys(), &BTreeSet::from([b"k".to_vec()]));
+        assert_eq!(fast.given_up(), &GivenUp::default(), "none given up");
+        let late = fast.giving_up([1, 2].into_iter().collect::<GivenUp>());
+        assert_eq!(
+            late.given_up().clone().into_iter().collect::<Vec<_>>(),
+            [1, 2]
+        );
     }
 
     #[test]

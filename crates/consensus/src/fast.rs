@@ -19,6 +19,11 @@ pub struct FastId {
 }
 
 impl FastId {
+    /// A gateway has fewer than this many writes under way at once, so a
+    /// shard holds a write numbered this many or more below the highest it
+    /// applied from that gateway as done or given up long ago.
+    pub const WINDOW: u64 = 1 << 16;
+
     /// The write `seq` of the gateway `gate`.
     #[must_use]
     pub const fn new(gate: u64, seq: u64) -> Self {
@@ -35,6 +40,33 @@ impl FastId {
     #[must_use]
     pub const fn seq(self) -> u64 {
         self.seq
+    }
+}
+
+/// The writes of a gateway, by number, it gave up on before it sent a
+/// write: it told their writers they may or may not apply.
+///
+/// A replica that
+/// applies the write applies none of them after, so a write given up on
+/// never lands after a later write of the same gateway, as a new leader
+/// may otherwise take it back from the witnesses' records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct GivenUp(BTreeSet<u64>);
+
+/// The writes numbered so.
+impl FromIterator<u64> for GivenUp {
+    fn from_iter<I: IntoIterator<Item = u64>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+/// Their numbers, lowest first.
+impl IntoIterator for GivenUp {
+    type Item = u64;
+    type IntoIter = std::collections::btree_set::IntoIter<u64>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 

@@ -22,7 +22,7 @@ use crate::core::{
 };
 use crate::image::{Assembly, Ready};
 use crate::journal::Journal;
-use crate::log::{Entry, FastId, Payload};
+use crate::log::{Entry, Fast, FastId, Payload};
 use crate::members::Members;
 use crate::message::Message;
 use crate::position::{Index, Term};
@@ -132,8 +132,8 @@ impl Machine for Record {
         self.at.store(index.get(), Ordering::SeqCst);
     }
 
-    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
-        self.apply(index, command);
+    fn apply_fast(&mut self, index: Index, fast: &Fast) {
+        self.apply(index, fast.command());
     }
 
     fn holds(&self, _id: FastId) -> bool {
@@ -614,8 +614,8 @@ impl Machine for Fragile {
         }
     }
 
-    fn apply_fast(&mut self, index: Index, _id: FastId, command: &[u8]) {
-        self.apply(index, command);
+    fn apply_fast(&mut self, index: Index, fast: &Fast) {
+        self.apply(index, fast.command());
     }
 
     fn holds(&self, _id: FastId) -> bool {

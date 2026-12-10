@@ -1,6 +1,6 @@
 //! Each write once, and the binary form.
 
-use oleaph_cft::FastId;
+use oleaph_cft::{FastId, GivenUp};
 use oleaph_codec::Reader;
 
 use super::{Gates, WINDOW};
@@ -43,4 +43,28 @@ fn gates_round_trip() {
     let mut reader = Reader::new(&out);
     assert_eq!(Gates::read(&mut reader).unwrap(), gates);
     assert!(reader.finish().is_ok());
+}
+
+#[test]
+fn a_write_given_up_on_is_held_from_then_on() {
+    let mut gates = Gates::default();
+    gates.give_up(1, GivenUp::default());
+    assert_eq!(gates, Gates::default(), "none given up, nothing noted");
+    assert!(gates.admit(FastId::new(1, WINDOW + 10)));
+    gates.give_up(1, [9, WINDOW + 3].into_iter().collect::<GivenUp>());
+    assert!(gates.holds(FastId::new(1, WINDOW + 3)), "given up on");
+    assert!(
+        !gates.admit(FastId::new(1, WINDOW + 3)),
+        "so it never applies"
+    );
+    assert!(
+        !gates.holds(FastId::new(2, WINDOW + 3)),
+        "another gateway's"
+    );
+    assert!(gates.holds(FastId::new(1, 9)), "below the window anyway");
+    let mut out = Vec::new();
+    gates.put(&mut out);
+    // The gateway, the top, two numbers: the one applied and the one
+    // given up on, inside the window.
+    assert_eq!(out.len(), 4 + 8 + 8 + 4 + 2 * 8);
 }

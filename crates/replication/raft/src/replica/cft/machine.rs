@@ -15,7 +15,7 @@ use std::mem;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Base, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
+    Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
@@ -378,11 +378,15 @@ impl Machine for ShardMachine {
         applied
     }
 
-    /// Applies the write `id` unless the state holds it. It holds a write
-    /// once it committed: one that aborted, or did not fit the shard,
-    /// changed nothing, and applies if it comes again.
-    fn apply_fast(&mut self, index: Index, id: FastId, command: &[u8]) -> Result<Applied> {
+    /// Applies the write `fast` unless the state holds it. It holds a
+    /// write once it committed: one that aborted, or did not fit the
+    /// shard, changed nothing, and applies if it comes again. It holds
+    /// too, whatever became of `fast`, each write its gateway gave up on
+    /// before it sent it.
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
+        let (id, command) = (fast.id(), fast.command());
         let mut inner = self.0.lock();
+        inner.held.gates.give_up(id.gate(), fast.given_up().clone());
         let applied = if inner.held.gates.holds(id) {
             Ok(Applied::Data(Outcome::Committed(
                 inner.state.kv().version(),

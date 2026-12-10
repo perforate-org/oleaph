@@ -353,17 +353,30 @@ fn pages_that_take_an_image_drop_the_one_stored_before() {
     assert_eq!(snapshots.load().unwrap(), None, "its pages hold the image");
 }
 
+/// The write `id` on the fast path of `command`.
+fn fast_of(id: oleaph_cft::FastId, command: &[u8]) -> oleaph_cft::Fast {
+    oleaph_cft::Fast::new(id, [], command.to_vec())
+}
+
 #[test]
 fn a_write_on_the_fast_path_applies_once_and_its_image_tells_it_held() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 0);
     let id = oleaph_cft::FastId::new(4, 1);
     assert!(!machine.holds(id));
-    assert!(machine.apply_fast(Index::new(3), id, &put(b"a")).is_ok());
+    assert!(
+        machine
+            .apply_fast(Index::new(3), &fast_of(id, &put(b"a")))
+            .is_ok()
+    );
     assert!(machine.holds(id));
     assert!(machine.apply(Index::new(4), &put(b"b")).is_ok());
     // A new leader that held it in its snapshot alone took it back.
-    assert!(machine.apply_fast(Index::new(5), id, &put(b"c")).is_ok());
+    assert!(
+        machine
+            .apply_fast(Index::new(5), &fast_of(id, &put(b"c")))
+            .is_ok()
+    );
     assert_eq!(
         machine.applied(),
         Index::new(5),
@@ -383,17 +396,35 @@ fn a_write_on_the_fast_path_that_changed_nothing_is_not_held() {
     let applied = machine.apply(Index::new(3), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
     let id = oleaph_cft::FastId::new(4, 1);
-    let outside = machine.apply_fast(Index::new(4), id, &put(&[5]));
+    let outside = machine.apply_fast(Index::new(4), &fast_of(id, &put(&[5])));
     assert!(
         matches!(outside, Ok(Applied::Misrouted(_))),
         "the shard no longer holds the key: {outside:?}"
     );
     assert!(!machine.holds(id), "it changed nothing, so it is not held");
-    let inside = machine.apply_fast(Index::new(5), id, &put(&[1]));
+    let inside = machine.apply_fast(Index::new(5), &fast_of(id, &put(&[1])));
     assert!(
         matches!(inside, Ok(Applied::Data(_))),
         "coming again, it applies: {inside:?}"
     );
     assert!(machine.holds(id), "and is held");
     assert_eq!(keys(&machine).kv().len(), Ok(1));
+}
+
+#[test]
+fn a_write_given_up_on_never_applies_after_a_later_one() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let (given_up, later) = (oleaph_cft::FastId::new(4, 1), oleaph_cft::FastId::new(4, 2));
+    let after =
+        fast_of(later, &put(b"b")).giving_up(std::iter::once(1).collect::<oleaph_cft::GivenUp>());
+    assert!(machine.apply_fast(Index::new(3), &after).is_ok());
+    assert!(machine.holds(given_up), "held once a later write applied");
+    // A new leader took it back from the witnesses' records.
+    assert!(
+        machine
+            .apply_fast(Index::new(4), &fast_of(given_up, &put(b"a")))
+            .is_ok()
+    );
+    assert_eq!(keys(&machine).kv().len(), Ok(1), "it changed nothing");
 }

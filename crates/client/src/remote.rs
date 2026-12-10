@@ -44,7 +44,7 @@ use std::ops::Bound;
 use std::time::SystemTime;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::{Accepted, FastId, NodeId, Peer, Replicated, Wait, Witnessed};
+use oleaph_consensus::{Accepted, FastId, GivenUp, NodeId, Peer, Replicated, Wait, Witnessed};
 use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
@@ -105,6 +105,10 @@ const APPLIED_FIRST: u8 = 1;
 
 /// The most voters a [`Reply::Appended`] names.
 const MOST_VOTERS: usize = 1 << 8;
+
+/// The most writes a [`Call::Accept`] names as given up on: those within
+/// the window below the write, as a client names no more.
+const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
 /// The most spans one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
@@ -242,6 +246,8 @@ pub enum Call {
     Accept {
         /// Which write.
         id: FastId,
+        /// The writes of its gateway given up on before it, at most 1024.
+        given_up: GivenUp,
         /// What it writes.
         batch: WriteBatch,
         /// How long the leader waits.
@@ -482,12 +488,22 @@ impl Call {
                 out.push(DIGESTS);
                 span.encode(out)?;
             }
-            Self::Accept { id, batch, wait } => {
+            Self::Accept {
+                id,
+                given_up,
+                batch,
+                wait,
+            } => {
                 put_fast(out, ACCEPT, *id, batch)?;
                 out.push(match wait {
                     Wait::Appended => APPENDED_FIRST,
                     Wait::Applied | _ => APPLIED_FIRST,
                 });
+                let seqs: Vec<u64> = given_up.clone().into_iter().collect();
+                put_count(out, seqs.len())?;
+                for seq in seqs {
+                    out.extend_from_slice(&seq.to_le_bytes());
+                }
             }
             Self::Witness { id, batch } => put_fast(out, WITNESS, *id, batch)?,
         }
@@ -579,7 +595,20 @@ impl Call {
                     APPLIED_FIRST => Wait::Applied,
                     other => return Err(DecodeError::Tag(other)),
                 };
-                Ok(Self::Accept { id, batch, wait })
+                let count = reader.read::<u32>()?;
+                if u64::from(count) > MOST_GIVEN_UP {
+                    return Err(DecodeError::Invalid);
+                }
+                let mut given_up = Vec::new();
+                for _ in 0..count {
+                    given_up.push(reader.read()?);
+                }
+                Ok(Self::Accept {
+                    id,
+                    given_up: given_up.into_iter().collect::<GivenUp>(),
+                    batch,
+                    wait,
+                })
             }
             WITNESS => {
                 let (id, batch) = read_fast(reader)?;
@@ -1097,7 +1126,12 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             held(replica, |held| held.holds(start, end), read, Reply::Digests)
         }
         Call::Propose(command) => propose(replica, command).await,
-        Call::Accept { id, batch, wait } => match replica.accept(id, batch, wait).await {
+        Call::Accept {
+            id,
+            given_up,
+            batch,
+            wait,
+        } => match replica.accept(id, given_up, batch, wait).await {
             Ok(Accepted::Appended {
                 term,
                 index,
@@ -1221,8 +1255,8 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{
-        Accepted, Duty, FastId, Members, NodeId, Peer, Reads, Replicated, Route, Transaction, Wait,
-        Witnessed,
+        Accepted, Duty, FastId, GivenUp, Members, NodeId, Peer, Reads, Replicated, Route,
+        Transaction, Wait, Witnessed,
     };
     use oleaph_crypto::{Algorithm, SigningKey};
     use oleaph_meta::Registry;
@@ -1351,6 +1385,7 @@ mod tests {
         async fn accept(
             &self,
             _id: FastId,
+            _given_up: GivenUp,
             batch: WriteBatch,
             wait: Wait,
         ) -> oleaph_consensus::Result<Accepted> {
@@ -1508,6 +1543,7 @@ mod tests {
         let batch = WriteBatch::new().put("a", "1");
         let accept = |wait| Call::Accept {
             id: FastId::new(7, 1),
+            given_up: GivenUp::default(),
             batch: batch.clone(),
             wait,
         };
@@ -1543,6 +1579,7 @@ mod tests {
         );
         let elsewhere = Call::Accept {
             id: FastId::new(7, 3),
+            given_up: GivenUp::default(),
             batch: WriteBatch::new().put("x", "1"),
             wait: Wait::Applied,
         };
@@ -1617,13 +1654,19 @@ mod tests {
                 span: left().span().clone()
             }),
             Just(Call::Digests(left().span().clone())),
-            (any::<(u64, u64)>(), bytes(), bytes(), any::<bool>()).prop_map(
-                |((gate, seq), key, value, early)| Call::Accept {
+            (
+                any::<(u64, u64)>(),
+                proptest::collection::vec(any::<u64>(), 0..3),
+                bytes(),
+                bytes(),
+                any::<bool>()
+            )
+                .prop_map(|((gate, seq), given_up, key, value, early)| Call::Accept {
                     id: FastId::new(gate, seq),
+                    given_up: given_up.into_iter().collect::<GivenUp>(),
                     batch: WriteBatch::new().put(key, value),
                     wait: if early { Wait::Appended } else { Wait::Applied },
-                }
-            ),
+                }),
             (any::<(u64, u64)>(), bytes()).prop_map(|((gate, seq), key)| Call::Witness {
                 id: FastId::new(gate, seq),
                 batch: WriteBatch::new().delete(key),
@@ -1799,22 +1842,58 @@ mod tests {
         assert_eq!(needing(0), invalid, "none");
     }
 
-    #[test]
-    fn a_call_reads_at_most_so_many_latest_keys() {
-        let call = |count: usize| {
-            Request::Shard(ShardId::new(1), Call::Latest(vec![b"k".to_vec(); count]))
-        };
-        let most = call(super::MOST_LATEST);
+    /// Asserts that a request holding `most` of something decodes, and one
+    /// holding one more does not.
+    fn holds_at_most(request: impl Fn(usize) -> Request, most: usize) {
+        let at_most = request(most);
+        let decoded = Request::decode(&at_most.encode().unwrap());
+        assert_eq!(decoded, Ok(at_most), "as many as may be");
+        let more = Request::decode(&request(most.checked_add(1).unwrap()).encode().unwrap());
         assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many as may be"
-        );
-        assert_eq!(
-            Request::decode(&call(super::MOST_LATEST + 1).encode().unwrap()),
+            more,
             Err(oleaph_codec::DecodeError::Invalid),
             "one too many"
         );
+    }
+
+    #[test]
+    fn a_write_names_at_most_so_many_given_up_on() {
+        let accept = |count: usize| {
+            let count = u64::try_from(count).unwrap();
+            let call = Call::Accept {
+                id: FastId::new(1, count.checked_add(1).unwrap()),
+                given_up: (1..=count).collect::<GivenUp>(),
+                batch: WriteBatch::new().put("a", "1"),
+                wait: Wait::Appended,
+            };
+            Request::Shard(ShardId::new(1), call)
+        };
+        holds_at_most(accept, usize::try_from(super::MOST_GIVEN_UP).unwrap());
+    }
+
+    #[test]
+    fn a_call_reads_at_most_so_many_latest_keys() {
+        let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
+        holds_at_most(
+            |count| Request::Shard(ShardId::new(1), latest(count)),
+            super::MOST_LATEST,
+        );
+    }
+
+    #[test]
+    fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
+        let listed = |count| Call::Listed(vec![Span::FULL; count]);
+        holds_at_most(|count| Request::Shard(ShardId::new(3), listed(count)), 16);
+    }
+
+    #[test]
+    fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
+        let grounded = |count| {
+            let command = Command::Kv(WriteBatch::new().put("k", "v"));
+            let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
+            Request::Shard(ShardId::new(3), call)
+        };
+        holds_at_most(grounded, oleaph_storage::MAX_PARTS);
     }
 
     #[test]
@@ -1869,45 +1948,6 @@ mod tests {
                 "{call:?}"
             );
         }
-    }
-
-    #[test]
-    fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
-        let listed =
-            |count: usize| Request::Shard(ShardId::new(3), Call::Listed(vec![Span::FULL; count]));
-        let most = listed(16);
-        assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many"
-        );
-        let more = listed(17);
-        assert_eq!(
-            Request::decode(&more.encode().unwrap()),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "one more"
-        );
-    }
-
-    #[test]
-    fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
-        let grounded = |count: usize| {
-            let command = Command::Kv(WriteBatch::new().put("k", "v"));
-            let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
-            Request::Shard(ShardId::new(3), call)
-        };
-        let most = grounded(oleaph_storage::MAX_PARTS);
-        assert_eq!(
-            Request::decode(&most.encode().unwrap()),
-            Ok(most),
-            "as many"
-        );
-        let more = grounded(oleaph_storage::MAX_PARTS.checked_add(1).unwrap());
-        assert_eq!(
-            Request::decode(&more.encode().unwrap()),
-            Err(oleaph_codec::DecodeError::Invalid),
-            "one more"
-        );
     }
 
     #[test]

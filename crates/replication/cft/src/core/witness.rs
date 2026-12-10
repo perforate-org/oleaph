@@ -8,9 +8,11 @@
 //! appended it and a superquorum of replicas, f + ⌈f/2⌉ + 1 of n = 2f + 1,
 //! the leader among them, recorded it in the leader's term. A replica
 //! forgets a record once its log committed the write. A voter sends its
-//! records with its vote, and a new leader appends, after its blank
-//! entry, each write that ⌈f/2⌉ + 1 of a quorum's voters hold and its log
-//! lacks. `specs/curp/curp.qnt` models it.
+//! records with its vote, and a new leader appends each write that
+//! ⌈f/2⌉ + 1 of a quorum's voters hold and its log lacks, and then its
+//! blank entry: once that commits, so did every write done before its
+//! term, and a replica forgets its records of earlier terms, of writes
+//! never done. `specs/curp/curp.qnt` models it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,6 +84,19 @@ impl Pool {
             if self.keys.get(key) == Some(&id) {
                 let _gone = self.keys.remove(key);
             }
+        }
+    }
+
+    /// Forgets the records made in terms before `term`.
+    pub(crate) fn forget_before(&mut self, term: Term) {
+        let gone: Vec<FastId> = self
+            .records
+            .iter()
+            .filter(|(_, record)| record.term() < term)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.forget(id);
         }
     }
 

@@ -21,7 +21,9 @@ use oleaph_cft::{
     ChangeError, Edit, Fast, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
     Patience, Record, Standing, Start, Status, Syncs, Time,
 };
-use oleaph_consensus::{Accepted, Duty, FastId, Reads, Replicated, Role, Route, Wait, Witnessed};
+use oleaph_consensus::{
+    Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
+};
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
@@ -685,11 +687,12 @@ impl<C: Config> Replicated for Replica<C> {
     async fn accept(
         &self,
         id: FastId,
+        given_up: GivenUp,
         batch: WriteBatch,
         wait: Wait,
     ) -> oleaph_consensus::Result<Accepted> {
         let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
-        let fast = fast(id, batch, C::now())?;
+        let fast = fast(id, batch, C::now())?.giving_up(given_up);
         let early = wait == Wait::Appended && admission == Admission::Applies;
         if early && let Some(appended) = self.appended(fast.clone(), checked).await {
             return Ok(appended);

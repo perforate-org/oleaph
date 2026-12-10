@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{FastId, NodeId, Peer};
+use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
 use oleaph_meta::{Assurance, Durability, Mix, Namespace, NamespaceName, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, TxnId};
@@ -23,7 +23,7 @@ use crate::agree::Tally;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
-use crate::shards::{Shards, Witnesses};
+use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
 #[cfg(feature = "bft")]
@@ -88,6 +88,9 @@ pub struct Client<R, T> {
     /// The number of the last write on the fast path: the gateway each
     /// goes from is `origin`.
     fasts: AtomicU64,
+    /// The writes on the fast path this client gave up on, by number, that
+    /// no write of it that applied since named.
+    given_up: Mutex<BTreeSet<u64>>,
     /// Who this client writes to Byzantine fault tolerant shards as, if
     /// it signs its writes.
     #[cfg(feature = "bft")]
@@ -170,6 +173,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             origin,
             txns: AtomicU64::new(0),
             fasts: AtomicU64::new(0),
+            given_up: Mutex::new(BTreeSet::new()),
             #[cfg(feature = "bft")]
             signer: None,
             #[cfg(feature = "bft")]
@@ -877,7 +881,27 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn fast(&self, shard: ShardId) -> Option<Witnesses> {
         let replicas = self.known.lock().fast.get(&shard)?.clone();
         let seq = self.fasts.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        Some(Witnesses::new(FastId::new(self.origin, seq), replicas))
+        let given_up = {
+            let mut given_up = self.given_up.lock();
+            // A shard holds what lies a window below this write once it applied.
+            given_up.retain(|&gave_up| gave_up.saturating_add(FastId::WINDOW) > seq);
+            given_up.iter().copied().collect::<GivenUp>()
+        };
+        Some(Witnesses::new(FastId::new(self.origin, seq), replicas).giving_up(given_up))
+    }
+
+    /// Names a write given up on in every write after, until one of them
+    /// applied.
+    fn finished(&self, write: &Witnesses, end: Ended) {
+        let mut given_up = self.given_up.lock();
+        match end {
+            Ended::GaveUp => drop(given_up.insert(write.id().seq())),
+            Ended::Applied => {
+                for seq in write.given_up().clone() {
+                    let _named = given_up.remove(&seq);
+                }
+            }
+        }
     }
 
     async fn call_on(&self, shard: ShardId, node: NodeId, call: Call) -> Option<Reply> {
@@ -908,7 +932,7 @@ mod tests {
 
     use super::{Client, ROUTE_TRIES, Time};
     use crate::remote::{Call, Reach, Reply, Request};
-    use crate::shards::Shards as _;
+    use crate::shards::{Ended, Shards as _, Witnesses};
 
     fn peer(id: u8) -> Peer {
         let key = SigningKey::from_seed(Algorithm::Ed25519, [id; 32]).verifying_key();
@@ -1256,10 +1280,11 @@ mod tests {
         let client = client(nodes, &[1]);
         assert!(client.fast(fast.id()).is_none(), "not learned yet");
         assert!(client.learn().now_or_never().unwrap(), "learned");
-        let (first, replicas) = client.fast(fast.id()).unwrap().into_parts();
-        let (second, _) = client.fast(fast.id()).unwrap().into_parts();
-        assert_eq!(first, FastId::new(7, 1), "this client's first");
-        assert_eq!(second, FastId::new(7, 2), "then the next");
+        let first = client.fast(fast.id()).unwrap();
+        let second = client.fast(fast.id()).unwrap();
+        let replicas = first.replicas().clone();
+        assert_eq!(first.id(), FastId::new(7, 1), "this client's first");
+        assert_eq!(second.id(), FastId::new(7, 2), "then the next");
         let all: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
         assert_eq!(replicas, all, "every replica witnesses");
         assert!(client.fast(plain.id()).is_none(), "not asked for");
@@ -1268,6 +1293,48 @@ mod tests {
         assert_eq!(asked.now_or_never().flatten(), Some(reply), "that node");
         let down = client.call_on(fast.id(), node(3), Call::Begin);
         assert_eq!(down.now_or_never().flatten(), None, "down");
+    }
+
+    #[test]
+    fn a_client_names_the_writes_it_gave_up_on_until_one_after_applied() {
+        let quick = NamespaceId::new(1);
+        let fast = Shard::whole(quick, ShardId::new(3));
+        let namespace = (
+            "quick".parse().unwrap(),
+            Namespace::new(quick, Assurance::Cft),
+        );
+        let registry = laid(
+            std::slice::from_ref(&fast),
+            &[1, 2, 3],
+            &[namespace],
+            &[],
+            &[quick],
+        );
+        let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
+        assert!(client.learn().now_or_never().unwrap(), "learned");
+        let seqs = |write: &Witnesses| write.given_up().clone().into_iter().collect::<Vec<_>>();
+        let first = client.fast(fast.id()).unwrap();
+        let second = client.fast(fast.id()).unwrap();
+        client.finished(&first, Ended::GaveUp);
+        client.finished(&second, Ended::GaveUp);
+        let third = client.fast(fast.id()).unwrap();
+        assert_eq!(seqs(&third), [1, 2], "both given up on");
+        client.finished(&third, Ended::GaveUp);
+        let fourth = client.fast(fast.id()).unwrap();
+        assert_eq!(seqs(&fourth), [1, 2, 3], "and the third");
+        client.finished(&fourth, Ended::Applied);
+        let fifth = client.fast(fast.id()).unwrap();
+        assert!(seqs(&fifth).is_empty(), "a write that named them applied");
+        client.finished(&fifth, Ended::GaveUp);
+        // The fifth write was number 5: skip to the last write within its window.
+        let _skipped = client
+            .fasts
+            .fetch_add(FastId::WINDOW - 2, std::sync::atomic::Ordering::Relaxed);
+        let within = client.fast(fast.id()).unwrap();
+        assert_eq!(within.id().seq(), FastId::WINDOW + 4);
+        assert_eq!(seqs(&within), [5], "the window still holds it");
+        let beyond = client.fast(fast.id()).unwrap();
+        assert!(seqs(&beyond).is_empty(), "a shard holds it by the window");
     }
 
     #[test]
