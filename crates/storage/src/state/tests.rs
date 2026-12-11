@@ -1218,6 +1218,20 @@ fn a_state_on_any_medium_reads_what_it_kept() {
         assert!(state.versions(b"a").unwrap().is_some(), "{why}");
         assert_eq!(everything(&state), expected, "{why}");
         assert_eq!(state.to_memory().unwrap(), copy, "{why}: copied");
+        let latest = state.latest();
+        assert_eq!(
+            latest.count_stored(Excluded(b"a"), Unbounded).unwrap(),
+            1,
+            "{why}"
+        );
+        assert_eq!(
+            latest
+                .nth_stored(Unbounded, Unbounded, 1)
+                .unwrap()
+                .as_deref(),
+            Some(&b"b"[..]),
+            "{why}: ranked"
+        );
     }
 }
 
