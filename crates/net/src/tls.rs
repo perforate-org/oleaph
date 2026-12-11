@@ -21,7 +21,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, SigningKey, VerifyingKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, ResolvesClientCert};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
@@ -72,8 +72,12 @@ pub(crate) struct Identity {
 impl Identity {
     /// The transport identity derived from `secret`.
     pub(crate) fn new(secret: &NodeSecret) -> Result<Self, Error> {
+        Self::holding(&secret.signing_key(KeyPurpose::Transport))
+    }
+
+    /// The transport identity of `signing`, of any algorithm TLS names.
+    fn holding(signing: &SigningKey) -> Result<Self, Error> {
         let provider = Arc::new(provider());
-        let signing = secret.signing_key(KeyPurpose::Transport);
         let signer = provider
             .key_provider
             .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
@@ -261,7 +265,7 @@ impl ClientCertVerifier for Trusted {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, SigningKey, VerifyingKey};
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::ServerName;
     use rustls::server::AlwaysResolvesServerRawPublicKeys;
@@ -295,23 +299,40 @@ mod tests {
             while client.wants_write() {
                 let _: usize = client.write_tls(&mut bytes)?;
             }
-            let _: usize = server.read_tls(&mut bytes.as_slice())?;
-            let _: IoState = server.process_new_packets()?;
+            deliver(&mut server, &bytes)?;
             bytes.clear();
             while server.wants_write() {
                 let _: usize = server.write_tls(&mut bytes)?;
             }
-            let _: usize = client.read_tls(&mut bytes.as_slice())?;
-            let _: IoState = client.process_new_packets()?;
+            deliver(&mut client, &bytes)?;
         }
         Ok(client)
+    }
+
+    /// Hands `connection` all of `bytes`, which may be more than one read
+    /// takes: an ML-DSA flight is.
+    fn deliver<D>(
+        connection: &mut rustls::ConnectionCommon<D>,
+        mut bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        while !bytes.is_empty() {
+            let _: usize = connection.read_tls(&mut bytes)?;
+            let _: IoState = connection.process_new_packets()?;
+        }
+        Ok(())
     }
 
     /// A client with `provider` that expects `secret`'s server and
     /// presents no key of its own.
     fn client(provider: Arc<CryptoProvider>, secret: &NodeSecret) -> rustls::ClientConfig {
+        expecting(provider, &secret.public_key(KeyPurpose::Transport))
+    }
+
+    /// A client with `provider` that expects the server holding `key` and
+    /// presents no key of its own.
+    fn expecting(provider: Arc<CryptoProvider>, key: &VerifyingKey) -> rustls::ClientConfig {
         let verifier = Arc::new(Expected {
-            spki: secret.public_key(KeyPurpose::Transport).to_spki(),
+            spki: key.to_spki(),
             provider: Arc::clone(&provider),
         });
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -335,6 +356,27 @@ mod tests {
                 .map(SupportedKxGroup::name),
             Some(NamedGroup::X25519MLKEM768),
             "hybrid X25519 and ML-KEM-768"
+        );
+    }
+
+    #[test]
+    fn a_replica_with_an_ml_dsa_key_signs_its_handshakes_with_it() {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
+        let identity = Identity::holding(&key).unwrap();
+        let replica = expecting(Arc::clone(&identity.provider), &key.verifying_key());
+        let done = handshake(replica, server(&identity)).unwrap();
+        assert_eq!(
+            done.peer_certificates()
+                .and_then(|spki| spki.first())
+                .and_then(|spki| super::presented_key(spki)),
+            Some(key.verifying_key()),
+            "the server presented its ML-DSA key"
+        );
+        let other = SigningKey::from_seed(Algorithm::MlDsa65, [6; 32]).verifying_key();
+        let wrong = expecting(Arc::clone(&identity.provider), &other);
+        assert!(
+            handshake(wrong, server(&identity)).is_err(),
+            "another key is refused"
         );
     }
 
@@ -372,9 +414,10 @@ mod tests {
             schemes(),
             vec![
                 SignatureScheme::ED25519,
-                SignatureScheme::ECDSA_NISTP256_SHA256
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ML_DSA_65,
             ],
-            "Ed25519 and ECDSA on P-256, not on secp256k1"
+            "Ed25519, ECDSA on P-256 and ML-DSA-65, not ECDSA on secp256k1"
         );
         let transport = scheme(KeyPurpose::Transport.algorithm()).unwrap();
         assert!(schemes().contains(&transport), "{transport:?}");

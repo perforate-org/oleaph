@@ -119,7 +119,7 @@ mod tests {
             "payload then seal"
         );
         let payload = vec![0; super::MAX_PAYLOAD_LEN];
-        let seal = [0; crate::seal::MAX_SEAL_LEN];
+        let seal = vec![0; crate::seal::MAX_SEAL_LEN];
         out.clear();
         encode(Lsn::new(1), &payload, &seal, &mut out).unwrap();
         assert!(

@@ -25,23 +25,36 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 oleaph-codec.workspace = true
 k256.workspace = true
+ml-dsa.workspace = true
 p256.workspace = true
 sha2.workspace = true
+shake.workspace = true
+slh-dsa.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }
 thiserror.workspace = true
 verus_builtin_macros.workspace = true
 vstd = { workspace = true, optional = true }
+zeroize.workspace = true
 
 [dev-dependencies]
+# A second implementation of ML-DSA, which checks this crate's keys,
+# signatures and encodings.
+aws-lc-rs.workspace = true
 criterion.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
+ml-dsa = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
+pkcs8 = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 
 [[bench]]
 name = "merkle"
+harness = false
+
+[[bench]]
+name = "signatures"
 harness = false
 
 [package.metadata.verus]

@@ -7,10 +7,14 @@
 //! new records are signed with another, and a membership can list peers
 //! whose transport keys use different algorithms while they migrate.
 //!
-//! The algorithms are Ed25519, which every node key uses, and ECDSA on
-//! P-256 and on secp256k1, which callers' keys may use: browsers' Web
-//! Crypto and Internet Identity's session keys sign with P-256, and many
-//! wallets with secp256k1. Adding one means a new
+//! The algorithms are Ed25519, which every node key uses, ECDSA on P-256
+//! and on secp256k1, which callers' keys may use: browsers' Web Crypto and
+//! Internet Identity's session keys sign with P-256, and many wallets with
+//! secp256k1; ML-DSA-65, which a quantum computer does not break; and
+//! the composite of ML-DSA-65 and Ed25519, which holds while either
+//! does; and SLH-DSA-SHA2-128f, which rests on hashing alone, should
+//! ML-DSA fail.
+//! Adding one means a new
 //! [`Algorithm`] variant, its key types behind [`SigningKey`] and
 //! [`VerifyingKey`], its DER encodings, and a derivation context per
 //! [`KeyPurpose`]; nothing that stores or sends keys changes shape.
@@ -42,9 +46,11 @@
 mod algorithm;
 mod delegation;
 mod der;
+mod hashed;
 #[cfg(feature = "ic")]
 pub mod ic;
 mod key;
+mod lattice;
 pub mod merkle;
 mod principal;
 mod secret;

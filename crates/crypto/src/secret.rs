@@ -53,36 +53,23 @@ impl KeyPurpose {
         }
     }
 
-    /// The BLAKE3 derivation context of this purpose's `algorithm` keys.
-    /// Fixed forever: see the module docs.
-    const fn context(self, algorithm: Algorithm) -> &'static str {
-        match (self, algorithm) {
-            (Self::WalSigning, Algorithm::Ed25519) => "oleaph 2026-11 replica WAL signing key",
-            (Self::Transport, Algorithm::Ed25519) => "oleaph 2026-11 replica transport key",
-            (Self::Consensus, Algorithm::Ed25519) => "oleaph 2026-11 replica consensus key",
-            (Self::Caller, Algorithm::Ed25519) => "oleaph 2026-11 node caller key",
-            (Self::WalSigning, Algorithm::EcdsaP256) => {
-                "oleaph 2026-11 replica WAL signing key ecdsa-p256"
-            }
-            (Self::Transport, Algorithm::EcdsaP256) => {
-                "oleaph 2026-11 replica transport key ecdsa-p256"
-            }
-            (Self::Consensus, Algorithm::EcdsaP256) => {
-                "oleaph 2026-11 replica consensus key ecdsa-p256"
-            }
-            (Self::Caller, Algorithm::EcdsaP256) => "oleaph 2026-11 node caller key ecdsa-p256",
-            (Self::WalSigning, Algorithm::EcdsaSecp256k1) => {
-                "oleaph 2026-11 replica WAL signing key ecdsa-secp256k1"
-            }
-            (Self::Transport, Algorithm::EcdsaSecp256k1) => {
-                "oleaph 2026-11 replica transport key ecdsa-secp256k1"
-            }
-            (Self::Consensus, Algorithm::EcdsaSecp256k1) => {
-                "oleaph 2026-11 replica consensus key ecdsa-secp256k1"
-            }
-            (Self::Caller, Algorithm::EcdsaSecp256k1) => {
-                "oleaph 2026-11 node caller key ecdsa-secp256k1"
-            }
+    /// The BLAKE3 derivation context of this purpose's `algorithm` keys:
+    /// the purpose's own, then, for any algorithm but Ed25519, a space and
+    /// the algorithm's name. Fixed forever: see the module docs.
+    fn context(self, algorithm: Algorithm) -> String {
+        let purpose = match self {
+            Self::WalSigning => "oleaph 2026-11 replica WAL signing key",
+            Self::Transport => "oleaph 2026-11 replica transport key",
+            Self::Consensus => "oleaph 2026-11 replica consensus key",
+            Self::Caller => "oleaph 2026-11 node caller key",
+        };
+        match algorithm {
+            Algorithm::Ed25519 => purpose.to_owned(),
+            Algorithm::EcdsaP256
+            | Algorithm::EcdsaSecp256k1
+            | Algorithm::MlDsa65
+            | Algorithm::MlDsa65Ed25519
+            | Algorithm::SlhDsaSha2_128f => format!("{purpose} {algorithm}"),
         }
     }
 }
@@ -103,7 +90,7 @@ impl NodeSecret {
 
     /// The seed of the key for `purpose`.
     fn derive(&self, purpose: KeyPurpose, algorithm: Algorithm) -> [u8; 32] {
-        blake3::derive_key(purpose.context(algorithm), &self.0)
+        blake3::derive_key(&purpose.context(algorithm), &self.0)
     }
 
     /// The signing key for `purpose`, of [`KeyPurpose::algorithm`].
@@ -201,6 +188,44 @@ mod tests {
             CONSENSUS_KEY_OF_ZERO_SEED,
             "consensus"
         );
+    }
+
+    #[test]
+    fn contexts_name_the_purpose_then_the_algorithm() {
+        let fixed = [
+            (
+                KeyPurpose::WalSigning,
+                Algorithm::Ed25519,
+                "oleaph 2026-11 replica WAL signing key",
+            ),
+            (
+                KeyPurpose::Transport,
+                Algorithm::EcdsaP256,
+                "oleaph 2026-11 replica transport key ecdsa-p256",
+            ),
+            (
+                KeyPurpose::Consensus,
+                Algorithm::EcdsaSecp256k1,
+                "oleaph 2026-11 replica consensus key ecdsa-secp256k1",
+            ),
+            (
+                KeyPurpose::Caller,
+                Algorithm::MlDsa65,
+                "oleaph 2026-11 node caller key ml-dsa-65",
+            ),
+            (
+                KeyPurpose::Consensus,
+                Algorithm::MlDsa65Ed25519,
+                "oleaph 2026-11 replica consensus key ml-dsa-65-ed25519",
+            ),
+        ];
+        for (purpose, algorithm, context) in fixed {
+            assert_eq!(
+                purpose.context(algorithm),
+                context,
+                "{purpose:?} {algorithm}"
+            );
+        }
     }
 
     const TRANSPORT_KEY_OF_ZERO_SEED: &str =

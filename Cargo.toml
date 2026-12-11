@@ -51,6 +51,18 @@ oleaph-tree = { path = "crates/disk/tree" }
 crc32c = "0.6.9"
 blake3 = "1.8.7"
 ed25519-dalek = "3.0.0"
+# AWS-LC, which rustls uses: tests check ML-DSA against it.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# ML-DSA (FIPS 204), the post-quantum signature algorithm.
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize"] }
+# SLH-DSA (FIPS 205), the hash-based fallback signature algorithm.
+slh-dsa = "0.2.0"
+# PKCS #8 and SPKI parsers, which tests check this crate's encodings with.
+pkcs8 = "0.11"
+# SHAKE256, which ML-DSA hashes with.
+shake = "0.1"
+# Zeroes secrets on drop.
+zeroize = "1.8"
 k256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 sha2 = "0.11"
