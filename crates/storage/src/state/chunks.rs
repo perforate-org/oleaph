@@ -25,6 +25,28 @@ use std::ops::Bound;
 
 use super::{Footprint, Keys, Record, Version, Versions, put_record};
 
+/// Why a held version was not cut into chunks.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Uncut {
+    /// The state no longer holds the version: it split, was held again or
+    /// was replaced since.
+    #[error("the state moved on since it was held")]
+    Moved,
+    /// A key, value or lock is too long for its prefix.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+impl From<Uncut> for io::Error {
+    fn from(uncut: Uncut) -> Self {
+        match uncut {
+            Uncut::Io(error) => error,
+            other @ Uncut::Moved => Self::other(other),
+        }
+    }
+}
+
 /// Where a state's chunks end: about every `target` bytes of records, and
 /// at the latest once a chunk holds `most`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

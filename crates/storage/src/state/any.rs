@@ -120,6 +120,30 @@ impl Keys for AnyMedium {
         }
     }
 
+    fn holding(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Result<u64, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.holding(start, end, newest).sure()),
+            Self::Strata(paged) => paged.holding(start, end, newest),
+        }
+    }
+
+    fn nth_holding(
+        &self,
+        start: Bound<&[u8]>,
+        index: u64,
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.nth_holding(start, index, newest).sure()),
+            Self::Strata(paged) => paged.nth_holding(start, index, newest),
+        }
+    }
+
     fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
         match self {
             Self::Memory(memory) => Ok(memory.footprint(newest).sure()),
