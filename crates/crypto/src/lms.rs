@@ -430,17 +430,13 @@ impl Secret {
     /// seconds on four cores, which it uses.
     #[must_use]
     pub fn from_seed(seed: &[u8; 32], height: Height) -> Self {
-        let mut expanded = Zeroizing::new([0; ID_LEN + N]);
-        blake3::Hasher::new_derive_key(EXPAND)
+        let mut expanded = blake3::Hasher::new_derive_key(EXPAND)
             .update(seed)
-            .finalize_xof()
-            .fill(expanded.as_mut_slice());
+            .finalize_xof();
         let mut id = [0; ID_LEN];
         let mut secret = Zeroizing::new([0; N]);
-        id.iter_mut()
-            .chain(secret.iter_mut())
-            .zip(expanded.iter())
-            .for_each(|(to, from)| *to = *from);
+        expanded.fill(&mut id);
+        expanded.fill(secret.as_mut_slice());
         let mut key = Self {
             frame: Frame { height, id },
             seed: secret,
@@ -599,9 +595,11 @@ impl Secret {
     }
 
     /// Computes ahead of time the subtree [`sign`](Self::sign) will need
-    /// for `leaf`, so that signing with it does not wait.
-    pub fn prepare(&self, leaf: Leaf) {
-        let _path = self.path(leaf);
+    /// for `leaf`, so that signing with it does not wait, and tells
+    /// whether the key has the leaf.
+    #[must_use = "a key without the leaf cannot sign with it"]
+    pub fn prepare(&self, leaf: Leaf) -> bool {
+        self.path(leaf).is_some()
     }
 
     /// The signature of `message` with `leaf`, or `None` past the key's
@@ -789,8 +787,9 @@ mod tests {
     fn signing_is_deterministic_and_preparing_changes_nothing() {
         let key = key(Height::H10);
         let first = key.sign(Leaf::new(500), b"vote").unwrap();
-        key.prepare(Leaf::new(900));
-        key.prepare(Leaf::new(64));
+        assert!(key.prepare(Leaf::new(900)), "a leaf of the key");
+        assert!(key.prepare(Leaf::new(64)), "another");
+        assert!(!key.prepare(Leaf::new(1024)), "past the last");
         assert_eq!(key.sign(Leaf::new(500), b"vote").unwrap(), first, "again");
         assert_eq!(
             Secret::from_seed(&[7; 32], Height::H10).public(),
@@ -833,6 +832,37 @@ mod tests {
         other = bytes;
         other[3] = 0x0f;
         assert_eq!(Public::from_bytes(&other), None, "an unknown height");
+    }
+
+    #[test]
+    fn a_key_signs_across_its_subtrees_in_any_order() {
+        let key = key(Height::H10);
+        let public = key.public();
+        for q in [0, 64, 900, 1, 64, 65, 0, 1023] {
+            let signature = key.sign(Leaf::new(q), b"vote").unwrap();
+            assert!(public.verify(Leaf::new(q), b"vote", &signature), "leaf {q}");
+        }
+        assert_eq!(Leaf::new(900).index(), 900, "the index");
+    }
+
+    #[test]
+    fn a_seed_makes_the_same_key_as_ever() {
+        let public = key(Height::H5).public();
+        assert_eq!(
+            public.to_bytes()[..8],
+            [0, 0, 0, 0x0a, 0, 0, 0, 7],
+            "the types of the tree and its one-time keys"
+        );
+        assert_eq!(
+            format!("{public:?}"),
+            "lms:H5:3faf80b1035e5e255792a61bc5bd30ea3fb7a0a4aa62ce3cc801e154c261a09bdac6230ebbaeb45e",
+            "debug"
+        );
+        assert_eq!(
+            format!("{:?}", key(Height::H5)),
+            "Secret(lms:H5:3faf80b1035e5e255792a61bc5bd30ea3fb7a0a4aa62ce3cc801e154c261a09bdac6230ebbaeb45e)",
+            "secret debug"
+        );
     }
 
     #[test]
