@@ -1642,3 +1642,5 @@ mod sim;
 mod step;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod trace;

@@ -15,8 +15,8 @@ use oleaph_shard::ShardState;
 use oleaph_storage::{Command, Version, WriteBatch};
 use {
     blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_consensus as _,
-    oleaph_crypto as _, oleaph_wal as _, parking_lot as _, proptest as _, tempfile as _,
-    thiserror as _,
+    oleaph_crypto as _, oleaph_itf as _, oleaph_wal as _, parking_lot as _, proptest as _,
+    tempfile as _, thiserror as _,
 };
 
 /// A state of `keys` keys of 16 bytes, each with a value of 64 bytes.
