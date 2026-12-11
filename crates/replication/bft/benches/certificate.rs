@@ -2,7 +2,9 @@
 //! consensus key may use: its size in a block, and the time a replica
 //! takes to check it, by committee size. Every block carries its parent's
 //! certificate, and every replica checks it. The throughput is in the
-//! bytes of a proposal of an empty block, which carries one.
+//! bytes of a proposal of an empty block, which carries one. Beside the
+//! algorithms, members with Ed25519 identity keys whose introduced LMS
+//! keys sign the votes, with leaves.
 #![expect(
     clippy::unwrap_used,
     reason = "benchmark setup: a failure should panic"
@@ -13,10 +15,11 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_bft::{
-    Block, BlockId, Certificate, Committee, Domain, Introductions, Justify, Message, Proposal,
-    Time, View, Vote,
+    Annals, Ballot, Block, BlockId, Certificate, Committee, Deed, Domain, Epoch, Introduction,
+    Introductions, Justify, Message, Order, Proposal, Sign, Time, View, Vote,
 };
 use oleaph_consensus::NodeId;
+use oleaph_crypto::lms::{self, Height};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_shard::ShardId;
 use {
@@ -68,6 +71,80 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
     (committee, domain, justify, length)
 }
 
+/// The view the LMS keys start in.
+const SINCE: View = View::new(1);
+
+/// A member's LMS key, which signs its votes from [`SINCE`].
+struct Leaves(lms::Secret);
+
+impl Sign for Leaves {
+    fn ballot(&self, view: View, step: Deed, message: &[u8]) -> Ballot {
+        let leaf = step.leaf(SINCE, view).unwrap();
+        Ballot::Leaf {
+            since: SINCE,
+            signature: self.0.sign(leaf, message).unwrap(),
+        }
+    }
+}
+
+/// As [`certified`], for a committee of `size` members with Ed25519
+/// identity keys whose LMS keys of `height` sign the votes, with the
+/// introductions a replica checks them against.
+fn leaf_certified(height: Height, size: u64) -> (Committee, Domain, Justify, usize, Introductions) {
+    let keys: BTreeMap<NodeId, (SigningKey, Leaves)> = (1..=size)
+        .map(|node| {
+            let seed = [u8::try_from(node).unwrap(); 32];
+            let identity = SigningKey::from_seed(Algorithm::Ed25519, seed);
+            (
+                NodeId::new(node),
+                (identity, Leaves(lms::Secret::from_seed(&seed, height))),
+            )
+        })
+        .collect();
+    let committee = Committee::new(
+        keys.iter()
+            .map(|(node, (identity, _))| (*node, identity.verifying_key()))
+            .collect(),
+    )
+    .unwrap();
+    let domain = Domain::of(ShardId::new(1), &committee);
+    let introduced = keys
+        .iter()
+        .map(|(node, (identity, leaves))| {
+            let introduction =
+                Introduction::sign(identity, domain, *node, SINCE, leaves.0.public());
+            Order::Introduce(introduction).encode()
+        })
+        .collect();
+    let mut annals = Annals::default();
+    let holding = Block::new(SINCE, Justify::Genesis, Time::new(0), introduced);
+    annals.record(&committee, domain, Epoch::FIRST, &holding);
+    let (view, block) = (View::new(7), BlockId::new([9; 32]));
+    let signatures = keys
+        .iter()
+        .take(committee.quorum())
+        .map(|(node, (_, leaves))| {
+            let vote = Vote::sign(leaves, domain, *node, view, block);
+            (*node, vote.ballot().clone())
+        })
+        .collect();
+    let justify = Justify::Certified(Certificate::new(view, block, signatures));
+    justify
+        .verify(&committee, annals.introduced(), domain)
+        .unwrap();
+    let empty = Block::new(View::new(8), justify.clone(), Time::new(0), Vec::new());
+    let (proposer, (_, leaves)) = keys.first_key_value().unwrap();
+    let proposal = Proposal::sign(leaves, domain, *proposer, empty, None);
+    let length = Message::Proposal(proposal).encode().unwrap().len();
+    (
+        committee,
+        domain,
+        justify,
+        length,
+        annals.introduced().clone(),
+    )
+}
+
 fn certificates(c: &mut Criterion) {
     let mut group = c.benchmark_group("certificate");
     for size in [4_u64, 7, 13, 31] {
@@ -78,6 +155,16 @@ fn certificates(c: &mut Criterion) {
             let _: &mut _ = group.throughput(Throughput::Bytes(u64::try_from(length).unwrap()));
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/{}", algorithm.name()), size),
+                |bench| {
+                    bench.iter(|| black_box(&justify).verify(&committee, &introductions, domain));
+                },
+            );
+        }
+        for height in [Height::H10, Height::H15] {
+            let (committee, domain, justify, length, introductions) = leaf_certified(height, size);
+            let _: &mut _ = group.throughput(Throughput::Bytes(u64::try_from(length).unwrap()));
+            let _: &mut _ = group.bench_function(
+                BenchmarkId::new(format!("verify/lms-{height:?}"), size),
                 |bench| {
                     bench.iter(|| black_box(&justify).verify(&committee, &introductions, domain));
                 },

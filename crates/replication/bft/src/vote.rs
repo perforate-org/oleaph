@@ -369,6 +369,19 @@ pub enum Deed {
 }
 
 impl Deed {
+    /// The leaf a member signs this deed of `view` with, under the key it
+    /// started using in view `since`: `4 (view - since) + step`, if the
+    /// view is not before `since` and the leaf fits in a `u32`.
+    #[must_use]
+    pub fn leaf(self, since: View, view: View) -> Option<Leaf> {
+        let index = view
+            .get()
+            .checked_sub(since.get())?
+            .checked_mul(Self::PER_VIEW)?
+            .checked_add(self.offset())?;
+        u32::try_from(index).ok().map(Leaf::new)
+    }
+
     /// How many leaves each view takes: one proposal, and room for
     /// [`Deed::VOTES`] votes, so that a member may later vote for the
     /// blocks of more than one ranked proposer in a view without another
@@ -386,19 +399,6 @@ impl Deed {
             Self::Vote => 1,
         }
     }
-}
-
-/// The leaf a member signs `step` of `view` with, under the key it
-/// started using in view `since`: `4 (view - since) + step`, if the view
-/// is not before `since` and the leaf fits in a `u32`.
-#[must_use]
-pub(crate) fn leaf(since: View, view: View, step: Deed) -> Option<Leaf> {
-    let index = view
-        .get()
-        .checked_sub(since.get())?
-        .checked_mul(Deed::PER_VIEW)?
-        .checked_add(step.offset())?;
-    u32::try_from(index).ok().map(Leaf::new)
 }
 
 /// The bytes an introduction of `root` from `since` by `node` signs.
@@ -666,7 +666,7 @@ impl Ballot {
                 if keys.is_empty() {
                     return Err(Rejection::Unintroduced(signer, *since));
                 }
-                let valid = leaf(*since, view, step).is_some_and(|leaf| {
+                let valid = step.leaf(*since, view).is_some_and(|leaf| {
                     keys.iter()
                         .any(|key| key.verifies(leaf, message, signature))
                 });
@@ -760,7 +760,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_crypto::lms::{self, Height};
 
-    use super::{Deed, Introduction, Introductions, leaf};
+    use super::{Deed, Introduction, Introductions};
     use crate::block::Order;
     use crate::core::Recipe;
     use crate::fixture::mint;
@@ -870,8 +870,10 @@ mod tests {
 
     #[test]
     fn a_view_takes_a_proposal_and_three_votes() {
-        let at =
-            |since, view, step| leaf(View::new(since), View::new(view), step).map(lms::Leaf::index);
+        let at = |since, view, step: Deed| {
+            step.leaf(View::new(since), View::new(view))
+                .map(lms::Leaf::index)
+        };
         assert_eq!(at(3, 3, Deed::Propose), Some(0), "the first view");
         assert_eq!(at(3, 3, Deed::Vote), Some(1), "its vote");
         assert_eq!(at(3, 5, Deed::Propose), Some(8), "two views on");

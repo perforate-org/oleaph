@@ -13,7 +13,7 @@ use oleaph_crypto::SigningKey;
 use oleaph_crypto::lms::{self, Height, Leaf};
 
 use crate::view::View;
-use crate::vote::{Ballot, Deed, Sign, leaf};
+use crate::vote::{Ballot, Deed, Sign};
 
 /// What signs a replica's proposals and votes: a leaf of its newest key
 /// that `ready` says a decided block introduces, or its identity key.
@@ -82,7 +82,7 @@ impl Leaves {
             .rev()
             .filter(|(since, (_, secret))| ready(**since, &secret.public()))
             .find_map(|(since, (_, secret))| {
-                let leaf = leaf(*since, view, step)?;
+                let leaf = step.leaf(*since, view)?;
                 (leaf.index() < secret.public().height().leaves()).then_some((
                     *since,
                     leaf,
