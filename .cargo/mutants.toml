@@ -21,6 +21,9 @@ exclude_re = [
     # returning 1 is the same function. A second algorithm makes it
     # observable through the round-trip test.
     "replace Algorithm::id -> u8 with 1",
+    # RFC 8554 refuses a leaf past the last before it hashes; without the
+    # check, the root such a leaf leads to differs from the key's anyway.
+    "replace < with <= in Frame::leaf_node",
     # Kani harnesses and the checksum stand-in they use run under `cargo kani`.
     "proofs::",
     # Whether a sync reaches the disk is beyond what a test can see on a

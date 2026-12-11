@@ -28,6 +28,10 @@
 //! With the `ic` feature, the [`ic`] module checks the canister
 //! signatures that Internet Identity signs those delegations with.
 //!
+//! The [`lms`] module holds Leighton–Micali keys, which rest on hashing
+//! alone and sign fast, but whose every leaf signs one message: they suit
+//! a signer that may say one thing per slot, such as a consensus vote.
+//!
 //! The [`merkle`] module holds the ordered Merkle tree a Byzantine fault
 //! tolerant shard names its state by, and the witnesses that prove what
 //! a range of its keys holds.
@@ -51,6 +55,7 @@ mod hashed;
 pub mod ic;
 mod key;
 mod lattice;
+pub mod lms;
 pub mod merkle;
 mod principal;
 mod secret;
