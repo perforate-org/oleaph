@@ -8,12 +8,14 @@ use std::time::Duration;
 use std::{cmp, mem};
 
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Signature, SigningKey};
+use oleaph_crypto::{Signature, SigningKey, lms};
 
 use crate::block::{Block, Order, Proposal, prune};
 use oleaph_crypto::merkle::Digest;
 
 pub use self::annals::Annals;
+pub use self::leaves::{Forge, Forged, Recipe};
+use self::leaves::{Leaves, Signer};
 pub use self::schedule::{LAG, OWN_TURNS, Schedule, TURNS, Track};
 pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
@@ -29,7 +31,7 @@ use crate::rejection::Rejection;
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
 use crate::view::{Time, View};
-use crate::vote::{BlockId, Certificate, Justify, Vote};
+use crate::vote::{Ballot, BlockId, Certificate, Introduction, Introductions, Justify, Vote};
 
 /// How far past its own clock a replica lets the time of a block it votes
 /// for run.
@@ -90,6 +92,9 @@ pub enum Event {
     /// The replica's state reached a checkpoint, for the committee to
     /// certify.
     Reached(Checkpoint),
+    /// The driver made the LMS key the replica asked for with a
+    /// [`Forge`].
+    Forged(Forged),
     /// The replica applied the blocks up to a height, and its state there
     /// has an attested root, for the committee to attest.
     Stated(Height, Digest),
@@ -152,7 +157,7 @@ pub struct Core {
     /// the committee is faulty.
     certified: BTreeMap<View, BlockId>,
     /// Votes it collects as the next view's leader.
-    votes: BTreeMap<View, BTreeMap<BlockId, BTreeMap<NodeId, Signature>>>,
+    votes: BTreeMap<View, BTreeMap<BlockId, BTreeMap<NodeId, Ballot>>>,
     /// Timeouts of the current view.
     timeouts: BTreeMap<NodeId, Timeout>,
     /// Commands submitted and not yet decided.
@@ -177,12 +182,34 @@ pub struct Core {
     /// What the decided blocks record: who leads each view, and the
     /// endorsements of a change.
     annals: Annals,
+    /// The LMS keys it checks votes and proposals against: those the
+    /// decided blocks introduce, and those of every block it holds of
+    /// its epoch.
+    known: Introductions,
+    /// Its own LMS keys of the epoch.
+    leaves: Leaves,
+    /// Whether it asked for a new key that has not come yet.
+    forging: Forging,
+    /// The keys it asked to have made again, by the view each signs
+    /// from, that have not come yet.
+    awaiting: BTreeSet<View>,
+    /// How it made the new keys the event in hand brought, to write down.
+    made: Vec<(View, Recipe)>,
     /// The latest time its node's clock told it.
     now: Time,
     /// Blocks the event in hand taught it, to write down.
     learned: Vec<Block>,
     /// What the event in hand asks of the driver.
     effects: Effects,
+}
+
+/// Whether a replica asked its driver for a new LMS key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Forging {
+    /// It did not, or the key came.
+    Idle,
+    /// It did, and the key has not come.
+    Asked,
 }
 
 /// The state a replica that follows a handoff must take before it moves
@@ -210,6 +237,7 @@ impl Core {
     #[must_use]
     pub fn recover(config: Config, recovered: Recovered) -> Self {
         let decided: Vec<Block> = recovered.decided().into_iter().cloned().collect();
+        let leaves: Vec<(View, Recipe)> = recovered.leaves().collect();
         let annals = recovered.annals().clone();
         let (safety, blocks, committed, certified, eras) = recovered.into_parts();
         let mut core = Self {
@@ -236,6 +264,11 @@ impl Core {
             ending: None,
             handed: BTreeSet::new(),
             annals: Annals::default(),
+            known: Introductions::default(),
+            leaves: Leaves::default(),
+            forging: Forging::Idle,
+            awaiting: BTreeSet::new(),
+            made: Vec::new(),
             now: Time::ZERO,
             learned: Vec::new(),
             effects: Effects::default(),
@@ -256,7 +289,41 @@ impl Core {
             .get(&core.committed.0)
             .and_then(|block| core.change_in(block));
         core.take_up();
+        core.reknow();
+        // Its keys of the epoch, made again away from the replica.
+        for (since, recipe) in leaves {
+            let _asked = core.awaiting.insert(since);
+            core.effects.forge(Forge::Again(since, recipe));
+        }
         core
+    }
+
+    /// Gathers again the keys it checks ballots against: after its
+    /// annals, its committee or its domain changed.
+    fn reknow(&mut self) {
+        self.known = self.annals.introduced().clone();
+        let blocks: Vec<BlockId> = self.blocks.keys().copied().collect();
+        for id in blocks {
+            self.hear(id);
+        }
+    }
+
+    /// Takes in the keys the block `id`, which it holds, introduces in
+    /// its epoch: an introduction signed in another's domain is not.
+    fn hear(&mut self, id: BlockId) {
+        let Some(block) = self.blocks.get(&id) else {
+            return;
+        };
+        let (committee, domain) = (&self.config.committee, self.config.domain);
+        for introduction in block
+            .commands()
+            .iter()
+            .filter_map(|command| Order::introduction(command))
+        {
+            if introduction.verify(committee, domain).is_ok() {
+                self.known.hear(&introduction);
+            }
+        }
     }
 
     /// Moves on to the epoch that `succession` starts.
@@ -264,6 +331,7 @@ impl Core {
         self.config.committee = succession.change().committee().clone();
         self.config.domain = succession.domain();
         self.eras.push(succession);
+        self.reknow();
     }
 
     /// The first change in `block` that the committee can make, if any.
@@ -288,6 +356,7 @@ impl Core {
         annals: Annals,
     ) -> Vec<Record> {
         self.annals = annals;
+        self.reknow();
         self.committed = cmp::max_by_key(
             self.committed,
             (certificate.block(), certificate.view()),
@@ -317,6 +386,11 @@ impl Core {
         records.push(Record::Safety(self.safety()));
         records.push(Record::Committed(self.committed.0, self.committed.1));
         records.push(Record::Checkpoint(certificate.clone()));
+        records.extend(
+            self.leaves
+                .recipes()
+                .map(|(since, recipe)| Record::Leaf(since, recipe)),
+        );
         records
     }
 
@@ -364,6 +438,12 @@ impl Core {
         self.ending = None;
         self.handed.clear();
         self.annals = Annals::default();
+        self.reknow();
+        // Views start over: a key of the epoch before would sign in a
+        // view twice.
+        self.leaves.clear();
+        self.forging = Forging::Idle;
+        self.awaiting.clear();
     }
 
     /// Follows `successions` past the epoch it decides in, as a member of
@@ -654,6 +734,7 @@ impl Core {
             | Event::Expired(_)
             | Event::Submitted(_)
             | Event::Reached(_)
+            | Event::Forged(_)
             | Event::Stated(..) => None,
         };
         let handled = match event {
@@ -690,7 +771,12 @@ impl Core {
                 self.attest();
                 Ok(())
             }
+            Event::Forged(forged) => {
+                self.equip(forged);
+                Ok(())
+            }
         };
+        self.restock();
         if let Err(rejection) = handled {
             // Signed by its sender, but not in this epoch's domain.
             if let (Some(from), Rejection::Forged(signer) | Rejection::Stranger(signer)) =
@@ -712,6 +798,11 @@ impl Core {
         if committed != self.committed {
             records.push(Record::Committed(self.committed.0, self.committed.1));
         }
+        records.extend(
+            mem::take(&mut self.made)
+                .into_iter()
+                .map(|(since, recipe)| Record::Leaf(since, recipe)),
+        );
         Step::new(records, mem::take(&mut self.effects))
     }
 
@@ -758,7 +849,7 @@ impl Core {
                 Ok(())
             }
             Message::Skip(certificate) => {
-                certificate.verify(&self.config.committee, self.config.domain)?;
+                certificate.verify(&self.config.committee, &self.known, self.config.domain)?;
                 self.timed_out(certificate);
                 Ok(())
             }
@@ -973,7 +1064,7 @@ impl Core {
     }
 
     fn on_timeout(&mut self, timeout: Timeout) -> Result<(), Rejection> {
-        timeout.verify(&self.config.committee, self.config.domain)?;
+        timeout.verify(&self.config.committee, &self.known, self.config.domain)?;
         self.observe(timeout.high().clone());
         if timeout.view() != self.view {
             return Err(Rejection::OtherView(timeout.view(), self.view));
@@ -1114,6 +1205,7 @@ impl Core {
     fn take_turns(&mut self, block: &Block) {
         if self.change_in(block).is_some() {
             self.annals = Annals::default();
+            self.reknow();
         } else {
             let (committee, domain) = (&self.config.committee, self.config.domain);
             self.annals.record(committee, domain, self.epoch(), block);
@@ -1140,11 +1232,80 @@ impl Core {
         if let Entry::Vacant(entry) = self.blocks.entry(id) {
             self.learned.push(block.clone());
             let _stored: &mut Block = entry.insert(block);
+            self.hear(id);
         }
         self.find_commit();
     }
 
     // --- Proposing and voting ---
+
+    /// What signs its proposals and votes.
+    fn signer(&self) -> Signer<'_, impl Fn(View, &lms::Public) -> bool + '_> {
+        let node = self.node();
+        Signer::new(&self.config.key, &self.leaves, move |since, root| {
+            self.annals.introduces(node, since, root)
+        })
+    }
+
+    /// Asks for a new LMS key when its newest runs short of views, or it
+    /// holds none, unless it asked already or the epoch is ending.
+    fn restock(&mut self) {
+        if self.forging == Forging::Idle && self.ending.is_none() && self.leaves.short(self.view) {
+            self.forging = Forging::Asked;
+            self.effects.forge(Forge::Fresh);
+        }
+    }
+
+    /// The latest view it is in, signed in, or holds a key of its own
+    /// from: a new key starts after it.
+    fn unsigned(&self) -> View {
+        [
+            Some(self.view),
+            Some(self.voted),
+            Some(self.proposed),
+            self.leaves.last(),
+            self.known.last(self.node()),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(View::GENESIS)
+    }
+
+    /// Takes `forged`, the key it asked for: a new one it starts in a
+    /// view after any it signed in and any key of its own known, or one
+    /// it made before and lost as it stopped. It introduces the key
+    /// unless the decided blocks already do; a key it asked to have made
+    /// again in an epoch that has since ended it drops.
+    fn equip(&mut self, forged: Forged) {
+        let (again, recipe, secret) = forged.into_parts();
+        let since = if let Some(since) = again {
+            if !self.awaiting.remove(&since) {
+                return;
+            }
+            since
+        } else {
+            self.forging = Forging::Idle;
+            let Some(since) = self.unsigned().next() else {
+                return;
+            };
+            self.made.push((since, recipe));
+            since
+        };
+        let public = secret.public();
+        self.leaves.hold(since, recipe, secret);
+        if !self.annals.introduces(self.node(), since, &public) {
+            let introduction = Introduction::sign(
+                &self.config.key,
+                self.config.domain,
+                self.node(),
+                since,
+                public,
+            );
+            self.hold(vec![Order::Introduce(introduction).encode()]);
+            self.offer(self.lock.block());
+        }
+    }
 
     /// Proposes a block in `view`, once, when there is something to
     /// decide: commands no block proposes yet, or blocks of commands the
@@ -1166,7 +1327,7 @@ impl Core {
         self.proposed = view;
         let block = Block::new(view, self.lock.clone(), self.now, commands);
         let proposal = Proposal::sign(
-            &self.config.key,
+            &self.signer(),
             self.config.domain,
             self.node(),
             block,
@@ -1227,10 +1388,12 @@ impl Core {
     }
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
-        let (block, timeout) =
-            proposal.open(&self.config.committee, self.config.domain, |view| {
-                self.leader_of(view)
-            })?;
+        let (block, timeout) = proposal.open(
+            &self.config.committee,
+            &self.known,
+            self.config.domain,
+            |view| self.leader_of(view),
+        )?;
         self.observe(block.justify().clone());
         if let Some(certificate) = timeout {
             self.timed_out(certificate);
@@ -1240,7 +1403,7 @@ impl Core {
         self.store(block);
         self.check_vote(view, extends, time)?;
         self.voted = view;
-        let vote = Vote::sign(&self.config.key, self.config.domain, self.node(), view, id);
+        let vote = Vote::sign(&self.signer(), self.config.domain, self.node(), view, id);
         let counted = match view.next().and_then(|next| self.leader_of(next)) {
             Some(leader) if leader == self.node() => self.on_vote(vote),
             Some(leader) => {
@@ -1286,7 +1449,7 @@ impl Core {
         if next.is_none_or(|next| next < self.view) {
             return Err(Rejection::OtherView(view, self.view));
         }
-        vote.verify(&self.config.committee, self.config.domain)?;
+        vote.verify(&self.config.committee, &self.known, self.config.domain)?;
         let block = vote.block();
         let voter = vote.voter();
         let ballot = self
@@ -1295,7 +1458,7 @@ impl Core {
             .or_default()
             .entry(block)
             .or_default();
-        drop(ballot.insert(voter, vote.into_signature()));
+        drop(ballot.insert(voter, vote.into_ballot()));
         if ballot.len() >= self.config.committee.quorum() {
             let certificate = Certificate::new(view, block, ballot.clone());
             self.observe(Justify::Certified(certificate));
@@ -1305,6 +1468,7 @@ impl Core {
 }
 
 mod annals;
+mod leaves;
 mod schedule;
 #[cfg(test)]
 mod sim;

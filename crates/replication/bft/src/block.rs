@@ -14,7 +14,7 @@ use crate::committee::{Change, ChangeCertificate, Committee, Division, Domain, E
 use crate::rejection::Rejection;
 use crate::timeout::TimeoutCertificate;
 use crate::view::{Time, View};
-use crate::vote::{BlockId, Justify};
+use crate::vote::{Ballot, BlockId, Deed, Introduction, Introductions, Justify, Sign};
 use crate::wire::{
     put_chain, put_commands, put_node, put_signature, put_view, read_chain, read_commands,
     read_node, read_signature, read_view,
@@ -167,6 +167,10 @@ pub enum Order {
     /// [`Grounds`](crate::Grounds) a settle needs, which anyone may attach
     /// as to [`Order::Grounded`]; any other step needs none.
     Import(SignedIngress, Vec<u8>),
+    /// A member's introduction of the LMS key it will sign its votes
+    /// and proposals with, once a decided block holds it
+    /// ([`Ballot`](crate::Ballot)).
+    Introduce(Introduction),
 }
 
 const COMMAND: u8 = 0;
@@ -177,6 +181,7 @@ const LIST: u8 = 4;
 const ENDORSE: u8 = 5;
 const DIVIDE: u8 = 6;
 const IMPORT: u8 = 7;
+const INTRODUCE: u8 = 8;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -215,6 +220,25 @@ impl Order {
                 let _endorsement = endorsement.encode(&mut out);
                 out
             }
+            Self::Introduce(introduction) => {
+                let mut out = vec![INTRODUCE];
+                // Writing to a vector does not fail.
+                let _introduction = introduction.encode(&mut out);
+                out
+            }
+        }
+    }
+
+    /// The introduction `bytes` encode, if they encode one: without
+    /// reading any other order past its tag.
+    #[must_use]
+    pub fn introduction(bytes: &[u8]) -> Option<Introduction> {
+        match bytes.first() {
+            Some(&INTRODUCE) => match Self::decode(bytes) {
+                Ok(Self::Introduce(introduction)) => Some(introduction),
+                Ok(_) | Err(_) => None,
+            },
+            Some(_) | None => None,
         }
     }
 
@@ -253,6 +277,11 @@ impl Order {
                 let endorsement = Endorsement::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Divide(division, endorsement))
+            }
+            INTRODUCE => {
+                let introduction = Introduction::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Introduce(introduction))
             }
             other => Err(DecodeError::Tag(other)),
         }
@@ -590,7 +619,7 @@ pub struct Proposal {
     block: Block,
     timeout: Option<TimeoutCertificate>,
     proposer: NodeId,
-    signature: Signature,
+    ballot: Ballot,
 }
 
 impl Proposal {
@@ -598,18 +627,18 @@ impl Proposal {
     /// before timed out.
     #[must_use]
     pub fn sign(
-        key: &SigningKey,
+        key: &impl Sign,
         domain: Domain,
         proposer: NodeId,
         block: Block,
         timeout: Option<TimeoutCertificate>,
     ) -> Self {
-        let signature = key.sign(&statement(domain, block.id()));
+        let ballot = key.ballot(block.view, Deed::Propose, &statement(domain, block.id()));
         Self {
             block,
             timeout,
             proposer,
-            signature,
+            ballot,
         }
     }
 
@@ -646,6 +675,7 @@ impl Proposal {
     pub fn verify(
         &self,
         committee: &Committee,
+        introductions: &Introductions,
         domain: Domain,
         leaders: impl Fn(View) -> Option<NodeId>,
     ) -> Result<(), Rejection> {
@@ -654,7 +684,12 @@ impl Proposal {
             return Err(Rejection::NotLeader(self.proposer, view));
         }
         let message = statement(domain, self.block.id);
-        committee.check(self.proposer, &message, &self.signature)?;
+        self.ballot.check(
+            committee,
+            introductions,
+            (self.proposer, view, Deed::Propose),
+            &message,
+        )?;
         let extends = self.block.justify.view();
         let after_timeout = self
             .timeout
@@ -663,10 +698,12 @@ impl Proposal {
         if !view.follows(extends) && !after_timeout {
             return Err(Rejection::Unjustified(view));
         }
-        self.block.justify.verify(committee, domain)?;
-        self.timeout
-            .as_ref()
-            .map_or(Ok(()), |timeout| timeout.verify(committee, domain))
+        self.block
+            .justify
+            .verify(committee, introductions, domain)?;
+        self.timeout.as_ref().map_or(Ok(()), |timeout| {
+            timeout.verify(committee, introductions, domain)
+        })
     }
 
     /// The block and the timeout certificate, once [`Proposal::verify`]
@@ -678,10 +715,11 @@ impl Proposal {
     pub fn open(
         self,
         committee: &Committee,
+        introductions: &Introductions,
         domain: Domain,
         leaders: impl Fn(View) -> Option<NodeId>,
     ) -> Result<(Block, Option<TimeoutCertificate>), Rejection> {
-        self.verify(committee, domain, leaders)?;
+        self.verify(committee, introductions, domain, leaders)?;
         Ok((self.block, self.timeout))
     }
 
@@ -695,7 +733,7 @@ impl Proposal {
             }
         }
         put_node(out, self.proposer)?;
-        put_signature(out, &self.signature)
+        self.ballot.encode(out)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -709,7 +747,7 @@ impl Proposal {
             block,
             timeout,
             proposer: read_node(reader)?,
-            signature: read_signature(reader)?,
+            ballot: Ballot::decode(reader)?,
         })
     }
 }
@@ -953,7 +991,7 @@ mod orders {
             Err(DecodeError::Trailing),
             "trailing"
         );
-        assert_eq!(Order::decode(&[8, 1]), Err(DecodeError::Tag(8)), "unknown");
+        assert_eq!(Order::decode(&[9, 1]), Err(DecodeError::Tag(9)), "unknown");
         assert!(Order::decode(&[]).is_err(), "empty");
         let certificate = change_to(1, &[1, 2, 3]);
         let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
@@ -1015,6 +1053,7 @@ mod orders {
 #[cfg(test)]
 mod tests {
     use crate::fixture::{DOMAIN, committee, key, leaders};
+    use crate::vote::Introductions;
     use std::collections::BTreeMap;
 
     use super::{Block, Proposal, prune};
@@ -1093,20 +1132,20 @@ mod tests {
         );
         assert_eq!(proposal.timeout(), Some(&short), "its timeout");
         assert_eq!(
-            proposal.verify(&committee(), DOMAIN, leaders),
+            proposal.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
             Err(Rejection::Short { have: 0, need: 3 }),
             "timeout"
         );
         let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
         let second = Proposal::sign(&key(leader.get()), DOMAIN, leader, bad_justify, None);
         assert_eq!(
-            second.verify(&committee(), DOMAIN, leaders),
+            second.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
             Err(Rejection::Short { have: 0, need: 3 }),
             "justify"
         );
         let third = Proposal::sign(&key(leader.get()), DOMAIN, leader, block, None);
         assert_eq!(
-            third.verify(&committee(), DOMAIN, leaders),
+            third.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
             Err(Rejection::Unjustified(View::new(5))),
             "skips views"
         );
@@ -1114,18 +1153,23 @@ mod tests {
         let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
         let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone(), None);
         assert_eq!(
-            fourth.verify(&committee(), DOMAIN, leaders),
+            fourth.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
             Ok(()),
             "valid"
         );
         assert_eq!(fourth.timeout(), None, "no timeout");
         assert_eq!(
-            fourth.verify(&committee(), Domain::new([9; 32]), leaders),
+            fourth.verify(
+                &committee(),
+                &Introductions::default(),
+                Domain::new([9; 32]),
+                leaders
+            ),
             Err(Rejection::Forged(first)),
             "another shard's"
         );
         assert_eq!(
-            fourth.open(&committee(), DOMAIN, leaders),
+            fourth.open(&committee(), &Introductions::default(), DOMAIN, leaders),
             Ok((valid, None)),
             "opened"
         );

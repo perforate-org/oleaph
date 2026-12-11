@@ -428,7 +428,7 @@ impl Sim {
         let signatures = (0..n)
             .map(|i| {
                 let vote = Vote::sign(key, self.domain, id(i), view, proposal.block().id());
-                (id(i), vote.into_signature())
+                (id(i), vote.into_ballot())
             })
             .collect();
         let certificate = Certificate::new(view, proposal.block().id(), signatures);

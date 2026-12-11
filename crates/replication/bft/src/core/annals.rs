@@ -12,6 +12,10 @@
 //! checkpoint, gathered the same endorsements, so each offers the same
 //! bytes.
 //!
+//! The decided blocks also introduce the members' LMS keys
+//! ([`Order::Introduce`]), which the annals keep, so that a checkpoint
+//! carries them.
+//!
 //! A split, an [`Order::Divide`], the committee does not make itself: the
 //! registry does, once a member registers the split with the signatures
 //! of a quorum, which the annals gather as they gather a change's.
@@ -21,6 +25,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::lms;
 
 use super::schedule::{Schedule, Track};
 use crate::block::{Block, Order};
@@ -28,6 +33,7 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures,
 };
 use crate::view::{Epoch, View};
+use crate::vote::Introductions;
 use crate::wire::{put_count, read_count};
 
 /// What the decided blocks of an epoch record: the turns on record, and
@@ -40,6 +46,8 @@ pub struct Annals {
     endorsed: Latest<Change>,
     /// Each member's latest endorsement, of the split it endorses.
     divided: Latest<Division>,
+    /// The LMS keys the decided blocks introduce.
+    introduced: Introductions,
 }
 
 /// Each member's latest endorsement, of what it endorses.
@@ -83,6 +91,11 @@ impl Annals {
                     let _last = self
                         .divided
                         .insert(endorsement.signer(), (division, endorsement));
+                }
+                Ok(Order::Introduce(introduction))
+                    if introduction.verify(committee, domain).is_ok() =>
+                {
+                    self.introduced.decide(&introduction);
                 }
                 Ok(_) | Err(_) => {}
             }
@@ -150,6 +163,19 @@ impl Annals {
             .is_some_and(|(divided, _)| divided == division)
     }
 
+    /// The LMS keys the decided blocks introduce.
+    #[must_use]
+    pub const fn introduced(&self) -> &Introductions {
+        &self.introduced
+    }
+
+    /// Whether a decided block introduces `node`'s key of `root` from
+    /// `since`.
+    #[must_use]
+    pub fn introduces(&self, node: NodeId, since: View, root: &lms::Public) -> bool {
+        self.introduced.introduces(node, since, root)
+    }
+
     /// Whether `member`'s latest endorsement on record is of `change`.
     #[must_use]
     pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
@@ -160,7 +186,7 @@ impl Annals {
 
     /// Writes the turns on record, then the count of endorsements of a
     /// change, `u32`, and each change and its endorsement, in signer
-    /// order; then the splits' likewise.
+    /// order; then the splits' likewise; then the keys introduced.
     ///
     /// # Errors
     ///
@@ -168,7 +194,8 @@ impl Annals {
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.schedule.encode(out)?;
         put_latest(out, &self.endorsed, Change::encode)?;
-        put_latest(out, &self.divided, Division::encode)
+        put_latest(out, &self.divided, Division::encode)?;
+        self.introduced.encode(out)
     }
 
     /// Reads what [`Annals::encode`] wrote.
@@ -182,6 +209,7 @@ impl Annals {
             schedule: Schedule::decode(reader)?,
             endorsed: read_latest(reader, Change::decode)?,
             divided: read_latest(reader, Division::decode)?,
+            introduced: Introductions::decode(reader)?,
         })
     }
 }

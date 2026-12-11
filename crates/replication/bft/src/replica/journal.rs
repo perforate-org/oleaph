@@ -46,6 +46,7 @@ use crate::block::Block;
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
 };
+use crate::core::Recipe;
 use crate::core::{Effects, Record, Recovered, Safety, Step};
 use crate::vote::{BlockId, Justify};
 use crate::wire::{put_view, read_view};
@@ -57,6 +58,7 @@ const SAFETY: u8 = 2;
 const COMMITTED: u8 = 3;
 const CHECKPOINT: u8 = 4;
 const EPOCH: u8 = 5;
+const LEAF: u8 = 6;
 
 impl Record {
     fn encode(&self) -> io::Result<Vec<u8>> {
@@ -84,6 +86,11 @@ impl Record {
                 out.write_all(&[EPOCH])?;
                 succession.encode(out)
             }
+            Self::Leaf(since, recipe) => {
+                out.write_all(&[LEAF])?;
+                put_view(out, *since)?;
+                recipe.encode(out)
+            }
         })
     }
 
@@ -102,6 +109,10 @@ impl Record {
             }
             CHECKPOINT => Self::Checkpoint(CheckpointCertificate::decode(&mut reader)?),
             EPOCH => Self::Epoch(Succession::decode(&mut reader)?),
+            LEAF => {
+                let since = read_view(&mut reader)?;
+                Self::Leaf(since, Recipe::decode(&mut reader)?)
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

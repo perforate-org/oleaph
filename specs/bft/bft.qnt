@@ -7,7 +7,14 @@
 /// The model is at the level of the protocol, not of the bytes:
 ///
 /// - Signatures are unforgeable, so a message names its signer, and only
-///   the faulty replicas sign what the protocol does not say.
+///   the faulty replicas sign what the protocol does not say. A member
+///   signs its votes and proposals with a one-time leaf of a
+///   Leighton-Micali key once a decided block introduces the key
+///   (`vote::Ballot`, `core::leaves`): the leaf is fixed by the view and
+///   whether it proposes or votes, and a leaf that signs twice lets anyone
+///   sign more under it. So the assumption rests on `voteOnce` and
+///   `proposesOnce` below, crashes included, and on a key serving one
+///   epoch only (`Core::begin` drops the keys), since views start over.
 /// - The network is a pool of every message ever sent. Any replica may read
 ///   any of them, at any time, in any order, or never: delays, reordering,
 ///   duplication and loss.
@@ -639,7 +646,8 @@ module bft {
       blocks.get(a).height == blocks.get(b).height implies a == b
     )
 
-  /// A correct replica votes once in a view at most.
+  /// A correct replica votes once in a view at most: so it signs with
+  /// each leaf of its keys once at most.
   val voteOnce: bool =
     votes.forall(a => votes.forall(b =>
       (Correct.contains(a.voter) and a.voter == b.voter and a.view == b.view) implies a == b
@@ -712,7 +720,8 @@ module bft {
   }
 
   /// A correct leader proposes one block in a view at most, crashes or
-  /// not: two blocks of one view are what a faulty leader is caught by.
+  /// not: two blocks of one view are what a faulty leader is caught by,
+  /// and two signatures with one leaf what would let anyone sign more.
   val proposesOnce: bool = not(equivocated)
 
   // ------------------------------------------------------------------

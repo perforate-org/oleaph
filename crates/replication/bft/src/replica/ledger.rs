@@ -54,6 +54,9 @@ pub enum Settled {
     /// One member's endorsement of a committee change, which the core
     /// gathers: it takes no version.
     Endorsed,
+    /// A member's introduction of its LMS key, which the core gathers:
+    /// it takes no version.
+    Introduced,
     /// A committee change or an amendment the committee did not make, for
     /// the reason given: it changes nothing.
     Refused(Rejection),
@@ -678,6 +681,7 @@ impl Ledger {
             }
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
+            Ok(Order::Introduce(_)) => return Settled::Introduced,
             Ok(Order::Amend(bytes)) => {
                 let mut reader = Reader::new(&bytes);
                 let Ok(certificate) = AmendmentCertificate::decode(&mut reader)

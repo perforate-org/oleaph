@@ -208,6 +208,11 @@ debug = true
 [profile.dev.package."*"]
 opt-level = 3
 
+# The workspace's own hash-based signatures likewise: a replica's tests sign
+# and check thousands of votes with them.
+[profile.dev.package.oleaph-crypto]
+opt-level = 3
+
 # Mutation testing builds every mutant once: its tests only need to fail,
 # so they go without debug info, which makes each build and link faster.
 [profile.mutants]

@@ -135,7 +135,8 @@ impl Height {
     }
 
     /// The `LMS_SHA256_M24_H*` type code of SP 800-208.
-    const fn code(self) -> u32 {
+    #[must_use]
+    pub const fn code(self) -> u32 {
         match self {
             Self::H5 => 0x0a,
             Self::H10 => 0x0b,
@@ -145,7 +146,9 @@ impl Height {
         }
     }
 
-    fn of_code(code: u32) -> Option<Self> {
+    /// The height whose type code is `code`, if any is.
+    #[must_use]
+    pub fn of_code(code: u32) -> Option<Self> {
         Self::ALL.into_iter().find(|height| height.code() == code)
     }
 

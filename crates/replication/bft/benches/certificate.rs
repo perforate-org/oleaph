@@ -13,7 +13,8 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_bft::{
-    Block, BlockId, Certificate, Committee, Domain, Justify, Message, Proposal, Time, View, Vote,
+    Block, BlockId, Certificate, Committee, Domain, Introductions, Justify, Message, Proposal,
+    Time, View, Vote,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -56,7 +57,7 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
         .take(committee.quorum())
         .map(|(node, key)| {
             let vote = Vote::sign(key, domain, *node, view, block);
-            (*node, vote.signature().clone())
+            (*node, vote.ballot().clone())
         })
         .collect();
     let justify = Justify::Certified(Certificate::new(view, block, signatures));
@@ -72,11 +73,14 @@ fn certificates(c: &mut Criterion) {
     for size in [4_u64, 7, 13, 31] {
         for algorithm in ALGORITHMS {
             let (committee, domain, justify, length) = certified(algorithm, size);
+            let introductions = Introductions::default();
             // Throughput in the proposal's bytes: the size it travels as.
             let _: &mut _ = group.throughput(Throughput::Bytes(u64::try_from(length).unwrap()));
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/{}", algorithm.name()), size),
-                |bench| bench.iter(|| black_box(&justify).verify(&committee, domain)),
+                |bench| {
+                    bench.iter(|| black_box(&justify).verify(&committee, &introductions, domain));
+                },
             );
         }
     }

@@ -14,6 +14,10 @@ pub enum Rejection {
     /// Signed by a node that is not a member.
     #[error("{0} is not a member")]
     Stranger(NodeId),
+    /// A signature under a key the member introduced from a view no
+    /// block this replica holds introduces.
+    #[error("{0} signed with a key from {1} that no block introduces")]
+    Unintroduced(NodeId, View),
     /// A signature that is not its signer's.
     #[error("a signature claimed by {0} is not theirs")]
     Forged(NodeId),
