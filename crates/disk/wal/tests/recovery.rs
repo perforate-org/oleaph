@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use oleaph_wal::{Corruption, Error, InvalidFrame, Lsn, Options, Start, TailDamage, Wal};
+use oleaph_wal::{Corruption, Error, InvalidFrame, Lsn, Options, Start, TailDamage, Tidy, Wal};
 use proptest as _;
 
 type Records = Vec<(u64, Vec<u8>)>;
@@ -240,6 +240,63 @@ fn segments_roll_and_purge_keeps_what_is_needed() {
     );
     let (_, records, _) = open_with(dir.path(), small_segments(), 3).unwrap();
     assert_eq!(records.len(), 1, "record 4");
+}
+
+fn purged(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "purged"))
+        .map(|path| {
+            let len = fs::metadata(&path).unwrap().len();
+            (path, len)
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// A segment of `len` bytes, purged.
+fn one_purged(dir: &Path, len: usize) -> Wal {
+    let mut options = Options::default();
+    options.segment_size = 1;
+    let (mut wal, _, _) = open_with(dir, options, 0).unwrap();
+    let _ = wal.append_batch([vec![1_u8; len]]).unwrap();
+    let _ = wal.append_batch([b"next"]).unwrap();
+    assert_eq!(wal.purge_through(Lsn::new(1)).unwrap(), 1, "the first");
+    wal
+}
+
+#[test]
+fn a_purged_segment_goes_a_step_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = one_purged(dir.path(), 2 << 20);
+    assert_eq!(segments(dir.path()).len(), 1, "out of the log at once");
+    let whole = purged(dir.path());
+    assert_eq!(whole.len(), 1, "renamed");
+    assert_eq!(wal.tidiness(), Tidy::Untidy, "left to remove");
+    assert_eq!(wal.tidy().unwrap(), Tidy::Untidy, "a step");
+    let cut = purged(dir.path());
+    assert_eq!(
+        cut.first().map(|(_, len)| *len),
+        whole.first().map(|(_, len)| len - (1 << 20)),
+        "a mebibyte shorter"
+    );
+    assert_eq!(wal.tidy().unwrap(), Tidy::Untidy, "another");
+    assert_eq!(wal.tidy().unwrap(), Tidy::Clean, "the rest, removed");
+    assert!(purged(dir.path()).is_empty(), "gone");
+    assert_eq!(wal.tidy().unwrap(), Tidy::Clean, "nothing left");
+}
+
+#[test]
+fn a_reopened_log_removes_what_it_purged_before() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(one_purged(dir.path(), 64));
+    let (mut wal, records, _) = open(dir.path(), 1).unwrap();
+    assert_eq!(records.len(), 1, "the purged segment is not read");
+    assert_eq!(wal.tidiness(), Tidy::Untidy, "found");
+    assert_eq!(wal.tidy().unwrap(), Tidy::Clean, "removed");
+    assert!(purged(dir.path()).is_empty(), "gone");
 }
 
 #[test]

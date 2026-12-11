@@ -1,4 +1,6 @@
 //! Segment files: `<first lsn as 20 digits>.wal`, a header, then frames.
+//! A purged segment is renamed `<first lsn as 20 digits>.purged`, and cut
+//! down a step at a time until it goes: see [`Purged`].
 //!
 //! ```text
 //! header: magic "OLWL" | version u16 | flags u16 | first lsn u64 | anchor?
@@ -8,7 +10,7 @@
 //! digest of the record before its first one: the anchor its chain starts
 //! from.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,13 @@ const MAGIC: [u8; 4] = *b"OLWL";
 const VERSION: u16 = 1;
 const FLAG_SIGNED: u16 = 1;
 const FILES: LsnFiles = LsnFiles::new(".wal");
+const PURGED: LsnFiles = LsnFiles::new(".purged");
+
+/// How much of a purged segment one [`Purged::shrink`] cuts off. Freeing
+/// a file's blocks takes time in proportion to how many there are (13 to
+/// 36 ms for a whole 64 MiB segment on ext4), which every sync of the log
+/// waits behind; a step of this size takes under a millisecond.
+const STEP: u64 = 1 << 20;
 
 /// How the records of a segment are protected, as its header says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,24 +104,44 @@ impl Segment {
         &self.path
     }
 
-    /// The segments in `dir`, oldest first. Other files are ignored.
-    pub(crate) fn list(dir: &Path) -> io::Result<Vec<Self>> {
+    /// The segments in `dir`, oldest first, and the purged ones not gone
+    /// yet. Other files are ignored.
+    pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Self>, Vec<Purged>)> {
         let mut segments = Vec::new();
+        let mut purged = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            if let Some(first) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| FILES.parse(name))
-            {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(first) = FILES.parse(&name) {
                 segments.push(Self {
                     first,
                     path: entry.path(),
                 });
+            } else if let Some(first) = PURGED.parse(&name) {
+                purged.push((first, Purged::open(entry.path())?));
             }
         }
         segments.sort_unstable_by_key(Self::first);
-        Ok(segments)
+        purged.sort_unstable_by_key(|(first, _)| *first);
+        Ok((
+            segments,
+            purged.into_iter().map(|(_, purged)| purged).collect(),
+        ))
+    }
+
+    /// Takes the segment out of the log: renamed, so that no one reads it
+    /// again, to be cut down and removed a step at a time. The rename is
+    /// durable once the directory is synced; until then a crash may leave
+    /// the segment whole, which the log purges again.
+    pub(crate) fn purge(self) -> io::Result<Purged> {
+        let to = self.path.with_file_name(PURGED.name(self.first));
+        match disk::rename(&self.path, &to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            renamed => renamed?,
+        }
+        Purged::open(to)
     }
 
     /// Creates the segment for `first` in `dir`, writes and syncs its header,
@@ -141,6 +170,53 @@ impl Segment {
         match disk::remove_file(&self.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
+        }
+    }
+}
+
+/// A purged segment, on its way out: see [`Purged::shrink`].
+#[derive(Debug)]
+pub(crate) struct Purged {
+    path: PathBuf,
+    /// The file, while it is there.
+    file: Option<File>,
+}
+
+/// What one [`Purged::shrink`] left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shrunk {
+    /// More of the file, for later steps.
+    Some,
+    /// Nothing: the file is gone.
+    Gone,
+}
+
+impl Purged {
+    fn open(path: PathBuf) -> io::Result<Self> {
+        let file = match OpenOptions::new().write(true).open(&path) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self { path, file })
+    }
+
+    /// Cuts the last [`STEP`] bytes off the file, or removes it once no
+    /// more than that is left. What it cut need not be durable: the log
+    /// never reads a purged segment.
+    pub(crate) fn shrink(&mut self) -> io::Result<Shrunk> {
+        let Some(file) = &self.file else {
+            return Ok(Shrunk::Gone);
+        };
+        let len = file.metadata()?.len();
+        if let Some(left) = len.checked_sub(STEP).filter(|left| *left > 0) {
+            file.set_len(left)?;
+            return Ok(Shrunk::Some);
+        }
+        self.file = None;
+        match disk::remove_file(&self.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(Shrunk::Gone),
         }
     }
 }
@@ -180,7 +256,7 @@ pub(crate) fn parse_header(buf: &[u8]) -> Option<Header> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, Format, Header, Segment, header, parse_header};
+    use super::{FILES, Format, Header, Purged, STEP, Segment, Shrunk, header, parse_header};
     use crate::lsn::Lsn;
     use crate::seal::{Digest, Protection};
 
@@ -235,5 +311,34 @@ mod tests {
         let name = segment.path().file_name().unwrap().to_str().unwrap();
         assert_eq!(name, "00000000000000000042.wal", "name");
         assert_eq!(FILES.parse(name), Some(Lsn::new(42)), "parse");
+    }
+
+    fn purged(len: u64) -> (tempfile::TempDir, std::path::PathBuf, Purged) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("00000000000000000001.purged");
+        std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+        let purged = Purged::open(path.clone()).unwrap();
+        (dir, path, purged)
+    }
+
+    #[test]
+    fn a_purged_file_goes_a_step_at_a_time() {
+        let (_dir, path, mut purged) = purged(2 * STEP);
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Some, "one step");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), STEP, "cut");
+        assert_eq!(
+            purged.shrink().unwrap(),
+            Shrunk::Gone,
+            "a step's worth left goes whole"
+        );
+        assert!(!path.exists(), "removed");
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "and stays gone");
+    }
+
+    #[test]
+    fn a_purged_file_someone_removed_counts_as_gone() {
+        let (_dir, path, mut purged) = purged(STEP);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "gone");
     }
 }
