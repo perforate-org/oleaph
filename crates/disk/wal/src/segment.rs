@@ -409,6 +409,19 @@ mod tests {
     }
 
     #[test]
+    fn a_spare_someone_removed_purges_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let segment = Segment::in_dir(dir.path(), Lsn::new(3));
+        std::fs::write(segment.path(), b"old").unwrap();
+        let spare = segment.spare().unwrap().unwrap();
+        std::fs::remove_file(dir.path().join("00000000000000000003.spare")).unwrap();
+        let mut purged = spare.purge().unwrap();
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "nothing to remove");
+        let gone = Segment::in_dir(dir.path(), Lsn::new(4));
+        assert!(gone.spare().unwrap().is_none(), "no file, no spare");
+    }
+
+    #[test]
     fn a_purged_file_someone_removed_counts_as_gone() {
         let (_dir, path, mut purged) = purged(STEP);
         std::fs::remove_file(&path).unwrap();
