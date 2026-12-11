@@ -223,23 +223,6 @@ fn a_leader_writes_and_reads_at_the_version_asked() {
         Reply::Entries(vec![(b"a".to_vec(), b"2".to_vec())]),
         "the newest"
     );
-    let ranked = |ask| Call::LatestRanking(Ranking::new(oleaph_storage::Scores::new("a"), ask));
-    assert_eq!(
-        ask(&replica, ranked(Ask::Rank(b"m".to_vec()))),
-        Reply::Ranked(Ranked::Rank(None)),
-        "a set of two that does not hold the member"
-    );
-    assert_eq!(
-        ask(
-            &replica,
-            ranked(Ask::Count {
-                low: Bound::Unbounded,
-                high: Bound::Unbounded
-            })
-        ),
-        Reply::Ranked(Ranked::Count(0)),
-        "nothing in score order"
-    );
     let parcel = |start: &str| Call::Parcel {
         at: Version::new(1),
         span: Span::new(start, End::Before(b"b".to_vec())).unwrap(),
@@ -276,6 +259,29 @@ fn a_leader_writes_and_reads_at_the_version_asked() {
         ask(&replica, digests("a\0")),
         Reply::Digests(Vec::new()),
         "none after"
+    );
+}
+
+#[test]
+fn a_leader_reads_a_sorted_set_as_it_is_now() {
+    let replica = Fake::new(Route::Here);
+    let _written = ask(&replica, put("a", "2"));
+    let ranked = |ask| Call::LatestRanking(Ranking::new(oleaph_storage::Scores::new("a"), ask));
+    assert_eq!(
+        ask(&replica, ranked(Ask::Rank(b"m".to_vec()))),
+        Reply::Ranked(Ranked::Rank(None)),
+        "a set of two that does not hold the member"
+    );
+    assert_eq!(
+        ask(
+            &replica,
+            ranked(Ask::Count {
+                low: Bound::Unbounded,
+                high: Bound::Unbounded
+            })
+        ),
+        Reply::Ranked(Ranked::Count(0)),
+        "nothing in score order"
     );
 }
 

@@ -3,27 +3,32 @@
 //! So commands that come in a row can run together, the reads at one
 //! version and the operations in one script, in their order.
 //!
-//! A Redis key is a string or a hash, never both ([`part`]): a write of a
-//! string removes the hash's head, a command on a string refuses a key
-//! that holds a hash and one on a hash a key that holds a string.
+//! A Redis key holds one kind of value, a string, a hash or a sorted set
+//! ([`part`]): a write of a string removes the heads of the others, and a
+//! command on one kind refuses a key that holds another.
 
 mod hash;
+mod sorted;
 
 use std::borrow::Cow;
 
 use oleaph_storage::{Answer as Said, Deadline, Lifetime, Op, WriteBatch};
 
 pub(super) use self::hash::Fielded;
+pub(super) use self::sorted::reply_found;
+use self::sorted::{Ranked as RankedShape, Scored};
 use super::{telling, unexpected};
-use crate::command::{Answer, Command, Control, Ends, Lives, Multi, Renew, Told, When, Whole};
+use crate::command::{
+    Answer, Ask, Command, Control, Ends, Lives, Multi, Reading, Renew, Told, When, Whole,
+};
 use crate::part;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
 
-/// How many keys tell what a Redis key holds: its string and its hash's
-/// head ([`part::kinds`]).
-const KINDS: usize = 2;
+/// How many keys tell what a Redis key holds: its string and the heads
+/// of its hash and its sorted set ([`part::kinds`]).
+use crate::part::KINDS;
 
 /// A command that touches keys, planned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +58,9 @@ pub(super) enum Alone {
     Keys(Pattern),
     /// `HGETALL` and its kin: every field of a hash, read as a range.
     Whole(Vec<u8>, Whole),
+    /// `ZRANGE` and its kin: a read of the sorted set of a name by rank
+    /// or score.
+    Ranking(Vec<u8>, Ask, Reading),
 }
 
 /// What a plan does with the keys.
@@ -105,6 +113,11 @@ enum Shape {
     Taken,
     /// From a hash's fields, read after its kinds: `HGET` and its kin.
     Fields(Fielded),
+    /// From a sorted set's members, read after its kinds: `ZSCORE` and
+    /// its kin.
+    Scores(Scored),
+    /// From what scores were put, added to or taken: `ZADD` and its kin.
+    Ranked(RankedShape),
 }
 
 impl Plan {
@@ -141,14 +154,7 @@ impl Plan {
                 Shape::SetNx,
             ),
             Command::GetDel(name) => (on_string(&name, |key| Op::Take { key }), Shape::Old),
-            Command::Del(names) => {
-                let removals = names.iter().flat_map(|name| {
-                    let key = part::string(name);
-                    let members = part::fields(name);
-                    [Op::Take { key }, Op::Clear { members }]
-                });
-                (How::Run(removals.collect()), Shape::Removed)
-            }
+            Command::Del(names) => (removing(&names), Shape::Removed),
             Command::IncrBy { key, by, within } => (
                 on_string(&key, |key| Op::Add { key, by, within }),
                 Shape::Integer,
@@ -157,20 +163,7 @@ impl Plan {
                 on_string(&key, |key| Op::Append { key, value }),
                 Shape::Integer,
             ),
-            Command::Expire { key, ends, when } => {
-                let string = Op::Expire {
-                    key: part::string(&key),
-                    ends,
-                    when,
-                };
-                // A hash's fields live as long as its head.
-                let hash = Op::ExpireMembers {
-                    members: part::fields(&key),
-                    ends,
-                    when,
-                };
-                (How::Run(vec![string, hash]), Shape::Renewed)
-            }
+            Command::Expire { key, ends, when } => (expiring(&key, ends, when), Shape::Renewed),
             Command::Lifetime(key, told) => {
                 let lifetimes = part::kinds(&key).map(|key| Op::Lifetime { key });
                 (How::Run(lifetimes.into()), Shape::Lifetime(told))
@@ -183,12 +176,12 @@ impl Plan {
                     ends,
                     when: Renew::Always,
                 };
-                let refuse = Op::Refuse {
-                    key: part::head(&name),
-                };
-                (How::Run(vec![get, expire, refuse]), Shape::First)
+                let refuse = refusing(&name, part::Kind::String);
+                let ops = [get, expire].into_iter().chain(refuse);
+                (How::Run(ops.collect()), Shape::First)
             }
             Command::Hash(command) => hash::plan(command)?,
+            Command::Sorted(command) => sorted::plan(command)?,
             Command::Control(control) => return Err(Alone::Control(control)),
             Command::Multi(multi) => return Err(Alone::Multi(multi)),
             Command::Scan {
@@ -248,12 +241,11 @@ impl Plan {
             ),
             Shape::Values => Reply::Array(values.into_iter().map(Reply::value).collect()),
             Shape::Length => Reply::count(first().map_or(0, |value| value.len())),
-            Shape::Kind => Reply::Status(Cow::Borrowed(match values.as_slice() {
-                [Some(_), _] => part::Kind::String.name(),
-                [None, Some(_)] => part::Kind::Hash.name(),
-                _ => "none",
-            })),
+            Shape::Kind => Reply::Status(Cow::Borrowed(
+                part::Kind::held(&values).map_or("none", part::Kind::name),
+            )),
             Shape::Fields(fielded) => fielded.reply(values)?,
+            Shape::Scores(scored) => scored.reply(values)?,
             Shape::Written
             | Shape::Set(..)
             | Shape::SetNx
@@ -264,7 +256,8 @@ impl Plan {
             | Shape::Lifetime(_)
             | Shape::First
             | Shape::Added
-            | Shape::Taken => return Err(unexpected(None)),
+            | Shape::Taken
+            | Shape::Ranked(_) => return Err(unexpected(None)),
         })
     }
 
@@ -281,7 +274,9 @@ impl Plan {
             | Shape::Values
             | Shape::Length
             | Shape::Kind
-            | Shape::Fields(_) => self.reply_read(values_of(answers)?)?,
+            | Shape::Fields(_)
+            | Shape::Scores(_) => self.reply_read(values_of(answers)?)?,
+            Shape::Ranked(ranked) => ranked.reply(answers)?,
             Shape::Written => Reply::OK,
             Shape::Set(when, Answer::Done) if when.admits(old()?.as_deref()) => Reply::OK,
             Shape::Set(_, Answer::Done) => Reply::Nil,
@@ -380,6 +375,7 @@ pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
                 | Op::Clear { .. }
                 | Op::Refuse { .. }
                 | Op::ExpireMembers { .. }
+                | Op::Score { .. }
                 | _ => None,
             }),
             _ => None,
@@ -430,27 +426,62 @@ const LASTING: Lives = Lives::Ending(Ends::Never);
 /// A write of `value` to the string `name` names, if `when` admits it:
 /// a write whatever it held also removes a hash of that name, and one
 /// only where it holds nothing refuses one.
-fn set(name: &[u8], value: Vec<u8>, when: When, lives: Lives) -> [Op; 2] {
+fn set(name: &[u8], value: Vec<u8>, when: When, lives: Lives) -> [Op; KINDS] {
     let put = Op::Put {
         key: part::string(name),
         value,
         when,
         lives,
     };
-    let key = part::head(name);
-    let hash = match when {
+    let [hash, sorted] = [part::head(name), part::board(name)].map(|key| match when {
         When::Absent => Op::Refuse { key },
         When::Always | When::Present | _ => Op::Take { key },
-    };
-    [put, hash]
+    });
+    [put, hash, sorted]
 }
 
-/// `op` on the string `name` names, which refuses a hash of that name.
-fn on_string(name: &[u8], op: impl FnOnce(Vec<u8>) -> Op) -> How {
-    let refuse = Op::Refuse {
-        key: part::head(name),
+/// Removals of what each of `names` holds, a part for each name: its
+/// string, and its hash and sorted set with their members.
+fn removing(names: &[Vec<u8>]) -> How {
+    let removals = names.iter().flat_map(|name| {
+        let key = part::string(name);
+        let fields = part::fields(name);
+        let scores = part::scores(name).members().clone();
+        [
+            Op::Take { key },
+            Op::Clear { members: fields },
+            Op::Clear { members: scores },
+        ]
+    });
+    How::Run(removals.collect())
+}
+
+/// A new lifetime, ending as `ends` says, for what `name` holds, when
+/// its lifetime admits it: members live as long as their head.
+fn expiring(name: &[u8], ends: Ends, when: Renew) -> How {
+    let string = Op::Expire {
+        key: part::string(name),
+        ends,
+        when,
     };
-    How::Run(vec![op(part::string(name)), refuse])
+    let members = [part::fields(name), part::scores(name).members().clone()];
+    let heads = members.map(|members| Op::ExpireMembers {
+        members,
+        ends,
+        when,
+    });
+    How::Run(std::iter::once(string).chain(heads).collect())
+}
+
+/// `op` on the string `name` names, which refuses the other kinds.
+fn on_string(name: &[u8], op: impl FnOnce(Vec<u8>) -> Op) -> How {
+    let ops = std::iter::once(op(part::string(name))).chain(refusing(name, part::Kind::String));
+    How::Run(ops.collect())
+}
+
+/// Operations that refuse whatever `name` holds other than `kind`.
+fn refusing(name: &[u8], kind: part::Kind) -> impl Iterator<Item = Op> {
+    part::others(name, kind).map(|key| Op::Refuse { key })
 }
 
 /// A read of the strings `names` name.

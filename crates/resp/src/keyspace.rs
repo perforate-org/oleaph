@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use oleaph_client::{Direct, Error, Page, Shards};
+use oleaph_client::{Direct, Error, Page, Ranked, Ranking, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, KeyValue, Script, Span, Version, WriteBatch};
 
@@ -42,6 +42,10 @@ pub trait Keyspace: Sync {
     /// The entries of `span`, in key order, at one version of the shard
     /// that holds them all.
     fn range(&self, span: &Span) -> impl Future<Output = Result<Vec<KeyValue>, Error>> + Send;
+
+    /// What `ranking` finds in its sorted set, as of one version of the
+    /// shard that holds it.
+    fn rank(&self, ranking: &Ranking) -> impl Future<Output = Result<Ranked, Error>> + Send;
 }
 
 /// A namespace of the shards `S` reaches.
@@ -96,5 +100,9 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
         self.direct().range(self.namespace, span).await
+    }
+
+    async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
+        self.direct().rank(self.namespace, ranking).await
     }
 }

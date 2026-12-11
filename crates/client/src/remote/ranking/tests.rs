@@ -110,7 +110,8 @@ fn modelled(members: &BTreeMap<Vec<u8>, Score>, ask: &Ask) -> Ranked {
 
 fn score() -> impl Strategy<Value = Score> {
     prop_oneof![
-        (-3_i8..4).prop_map(|value| Score::new(f64::from(value) / 2.0).unwrap()),
+        prop::sample::select(vec![-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5])
+            .prop_map(|value| Score::new(value).unwrap()),
         Just(Score::new(f64::INFINITY).unwrap()),
         Just(Score::new(f64::NEG_INFINITY).unwrap()),
     ]
@@ -198,11 +199,11 @@ proptest! {
             Ranked::Rank(None),
             Ranked::Refused(refused.concat()),
         ] {
-            let mut out = Vec::new();
-            ranked.encode(&mut out).unwrap();
-            let mut reader = Reader::new(&out);
-            prop_assert_eq!(Ranked::decode(&mut reader), Ok(ranked));
-            prop_assert_eq!(reader.finish(), Ok(()));
+            let mut found = Vec::new();
+            ranked.encode(&mut found).unwrap();
+            let mut back = Reader::new(&found);
+            prop_assert_eq!(Ranked::decode(&mut back), Ok(ranked));
+            prop_assert_eq!(back.finish(), Ok(()));
         }
     }
 

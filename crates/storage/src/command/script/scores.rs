@@ -68,13 +68,13 @@ impl Scores {
 
     /// Where the keys in score order begin.
     #[must_use]
-    pub fn ranks(&self) -> Vec<u8> {
+    pub(super) fn ranks(&self) -> Vec<u8> {
         [self.members.prefix(), &[BY_SCORE]].concat()
     }
 
     /// The first key after every key in score order.
     #[must_use]
-    pub fn ranks_end(&self) -> Vec<u8> {
+    pub(super) fn ranks_end(&self) -> Vec<u8> {
         [self.members.prefix(), &[BY_SCORE.saturating_add(1)]].concat()
     }
 
@@ -85,7 +85,8 @@ impl Scores {
     }
 
     /// The first key in score order of a member whose score is past
-    /// `low`: [`Scores::ranks`] when it is unbounded.
+    /// `low`: where the keys in score order begin when it is
+    /// unbounded.
     #[must_use]
     pub fn start(&self, low: Bound<Score>) -> Vec<u8> {
         match low {
@@ -96,7 +97,7 @@ impl Scores {
     }
 
     /// The first key in score order after every member's whose score is
-    /// within `high`: [`Scores::ranks_end`] when it is unbounded.
+    /// within `high`: the first key after them all when it is unbounded.
     #[must_use]
     pub fn end(&self, high: Bound<Score>) -> Vec<u8> {
         match high {
@@ -145,7 +146,7 @@ impl Scored {
 
     /// The sorted set it is one of.
     #[must_use]
-    pub fn scores(&self) -> Scores {
+    pub(super) fn scores(&self) -> Scores {
         Scores {
             members: self.member.members().clone(),
         }

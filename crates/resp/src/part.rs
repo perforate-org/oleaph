@@ -3,7 +3,7 @@
 //! one Redis key, and the parts of names lie apart from keys written
 //! other ways.
 
-use oleaph_storage::{Members, group};
+use oleaph_storage::{Members, Scores, group};
 
 /// The kind of value a Redis key holds, as `TYPE` and `SCAN TYPE` name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,14 +13,41 @@ pub(crate) enum Kind {
     /// A hash: a head that counts its fields, and a key for each field
     /// just after it ([`Members`]).
     Hash,
+    /// A sorted set: a head that counts its members, and two keys for
+    /// each member just after it, one by name and one by score
+    /// ([`Scores`]).
+    Sorted,
 }
 
 impl Kind {
+    /// Every kind, in the order of their keys.
+    pub(crate) const ALL: [Self; KINDS] = [Self::String, Self::Hash, Self::Sorted];
+
+    /// The kind whose key holds something, of the values `kinds` read
+    /// in the order of [`Kind::ALL`].
+    pub(crate) fn held(kinds: &[Option<Vec<u8>>]) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .zip(kinds)
+            .find_map(|(kind, value)| value.as_ref().map(|_| kind))
+    }
+
+    /// What its key held, of the values `kinds` read in the order of
+    /// [`Kind::ALL`].
+    pub(crate) fn of(self, kinds: Vec<Option<Vec<u8>>>) -> Option<Vec<u8>> {
+        Self::ALL
+            .into_iter()
+            .zip(kinds)
+            .find_map(|(kind, value)| (kind == self).then_some(value))
+            .flatten()
+    }
+
     /// What the rest of the key that holds it starts with.
     const fn tag(self) -> u8 {
         match self {
             Self::String => b's',
             Self::Hash => b'h',
+            Self::Sorted => b'z',
         }
     }
 
@@ -29,6 +56,7 @@ impl Kind {
         match self {
             Self::String => "string",
             Self::Hash => "hash",
+            Self::Sorted => "zset",
         }
     }
 
@@ -37,6 +65,7 @@ impl Kind {
         match tag {
             b's' => Some(Self::String),
             b'h' => Some(Self::Hash),
+            b'z' => Some(Self::Sorted),
             _ => None,
         }
     }
@@ -57,11 +86,33 @@ pub(crate) fn fields(name: &[u8]) -> Members {
     Members::new(head(name))
 }
 
-/// The keys that tell what `name` holds, a string or a hash: the string
-/// and the head.
-pub(crate) fn kinds(name: &[u8]) -> [Vec<u8>; 2] {
-    [string(name), head(name)]
+/// The key that holds the head of the sorted set `name` names.
+pub(crate) fn board(name: &[u8]) -> Vec<u8> {
+    group::key(name, &[Kind::Sorted.tag()])
 }
+
+/// The members of the sorted set `name` names.
+pub(crate) fn scores(name: &[u8]) -> Scores {
+    Scores::new(board(name))
+}
+
+/// The keys that tell what `name` holds, a string, a hash or a sorted
+/// set: the string and the heads, in the order of [`Kind::ALL`].
+pub(crate) fn kinds(name: &[u8]) -> [Vec<u8>; KINDS] {
+    Kind::ALL.map(|kind| group::key(name, &[kind.tag()]))
+}
+
+/// The keys that hold what `name` holds when it holds something other
+/// than `kind`.
+pub(crate) fn others(name: &[u8], kind: Kind) -> impl Iterator<Item = Vec<u8>> {
+    Kind::ALL
+        .into_iter()
+        .filter(move |other| *other != kind)
+        .map(|other| group::key(name, &[other.tag()]))
+}
+
+/// How many kinds of value a Redis key may hold.
+pub(crate) const KINDS: usize = 3;
 
 /// The Redis key `key` tells of, and what it holds; `None` for a key
 /// that tells of none, as one the gateway did not write.
@@ -90,7 +141,32 @@ mod tests {
         assert_eq!(Kind::Hash.name(), "hash");
         let field = fields(b"h").member(b"gold");
         assert_eq!(named(field.key()), None, "a field is no key of its own");
-        assert_eq!(kinds(b"h"), [string(b"h"), head(b"h")]);
+        assert_eq!(kinds(b"h"), [string(b"h"), head(b"h"), board(b"h")]);
+        assert_eq!(
+            others(b"h", Kind::Hash).collect::<Vec<_>>(),
+            [string(b"h"), board(b"h")]
+        );
+    }
+
+    #[test]
+    fn a_sorted_set_comes_back_by_its_head_alone() {
+        assert_eq!(named(&board(b"z")), Some((b"z".to_vec(), Kind::Sorted)));
+        assert_eq!(Kind::Sorted.name(), "zset");
+        let member = scores(b"z").scored(b"ann");
+        assert_eq!(named(member.key()), None, "a member is no key of its own");
+        assert_eq!(scores(b"z").members().head(), board(b"z"));
+        assert_eq!(
+            Kind::held(&[None, None, Some(Vec::new())]),
+            Some(Kind::Sorted)
+        );
+        assert_eq!(
+            Kind::held(&[Some(Vec::new()), Some(Vec::new())]),
+            Some(Kind::String)
+        );
+        assert_eq!(Kind::held(&[None, None, None]), None);
+        let read = vec![None, Some(b"2".to_vec()), None];
+        assert_eq!(Kind::Hash.of(read.clone()), Some(b"2".to_vec()));
+        assert_eq!(Kind::Sorted.of(read), None);
     }
 
     #[test]

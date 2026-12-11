@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 
 mod plan;
 
-use oleaph_client::Error;
+use oleaph_client::{Error, Ranking};
 use oleaph_storage::{
     Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, Version, Watch, group,
 };
 use parking_lot::Mutex;
 
 use self::plan::{Alone, Plan};
-use crate::command::{Catalog, Command, Control, Multi, Told, Whole};
+use crate::command::{Ask, Catalog, Command, Control, Multi, Reading, Told, Whole};
 use crate::keyspace::Keyspace;
 use crate::part;
 use crate::pattern::Pattern;
@@ -419,6 +419,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
             Alone::Whole(name, whole) => self.whole(&name, whole).await,
+            Alone::Ranking(name, ask, reading) => self.ranking(&name, ask, reading).await,
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -510,8 +511,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             other => other?,
         };
         let members = part::fields(name);
-        let (string, head) = (part::string(name), members.head().to_vec());
-        if entries.iter().any(|(key, _)| *key == string) {
+        let head = members.head().to_vec();
+        let others: Vec<_> = part::others(name, part::Kind::Hash).collect();
+        if entries.iter().any(|(key, _)| others.contains(key)) {
             return Err(Refusal::WrongType);
         }
         if !entries.iter().any(|(key, _)| *key == head) {
@@ -530,6 +532,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Whole::Fields => Reply::Array(fields.map(|(field, _)| Reply::Bulk(field)).collect()),
             Whole::Values => Reply::Array(fields.map(|(_, value)| Reply::Bulk(value)).collect()),
         })
+    }
+
+    /// `ZRANGE` and its kin: a read of the sorted set `name` names by rank
+    /// or score, at one version, refused when `name` holds another kind.
+    async fn ranking(&self, name: &[u8], ask: Ask, reading: Reading) -> Result<Reply, Refusal> {
+        let others = part::others(name, part::Kind::Sorted);
+        let ranking = Ranking::new(part::scores(name), ask).refusing(others);
+        let found = match self.keyspace.rank(&ranking).await {
+            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
+            other => other?,
+        };
+        plan::reply_found(found, reading)
     }
 
     async fn keys(&self, pattern: &Pattern) -> Result<Reply, Refusal> {

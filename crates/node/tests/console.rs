@@ -628,8 +628,14 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
     // do not see it.
     talk(
         &addr,
-        "GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\nHSET h f x\r\nHGETALL h\r\n",
-        "$-1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
+        concat!(
+            "GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\nHSET h f x\r\nHGETALL h\r\n",
+            "ZADD z 2 a 1 b\r\nZREVRANGE z 0 0\r\nZRANK z a\r\n",
+        ),
+        concat!(
+            "$-1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
+            ":2\r\n*1\r\n$1\r\na\r\n:1\r\n",
+        ),
     );
     gateway.kill().unwrap();
     let _status = gateway.wait().unwrap();
@@ -673,8 +679,14 @@ fn a_node_serves_redis_clients_itself() {
     // It answers once the cluster has a leader and names the namespace.
     talk(
         addr,
-        "SET k v\r\nGET k\r\nINCR n\r\nMGET k n\r\nHSET h f x\r\nHGETALL h\r\n",
-        "+OK\r\n$1\r\nv\r\n:1\r\n*2\r\n$1\r\nv\r\n$1\r\n1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
+        concat!(
+            "SET k v\r\nGET k\r\nINCR n\r\nMGET k n\r\nHSET h f x\r\nHGETALL h\r\n",
+            "ZADD z 2 a 1 b\r\nZRANGE z 0 -1 WITHSCORES\r\nZCOUNT z (1 +inf\r\n",
+        ),
+        concat!(
+            "+OK\r\n$1\r\nv\r\n:1\r\n*2\r\n$1\r\nv\r\n$1\r\n1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
+            ":2\r\n*4\r\n$1\r\nb\r\n$1\r\n1\r\n$1\r\na\r\n$1\r\n2\r\n:1\r\n",
+        ),
     );
     assert!(console.quit().is_empty(), "nothing more");
 }

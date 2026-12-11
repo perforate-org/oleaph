@@ -4,10 +4,12 @@
 use oleaph_storage::Deadline;
 
 mod hash;
+mod sorted;
 
+use self::sorted::By;
 use crate::command::{
-    Added, Answer, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Multi, Renew, Told, When,
-    Whole,
+    Added, Answer, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Multi, Order, Renew,
+    Sorted, Told, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -266,6 +268,27 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("hgetall", |words| hash::all(words, Whole::Pairs)),
     ("hkeys", |words| hash::all(words, Whole::Fields)),
     ("hvals", |words| hash::all(words, Whole::Values)),
+    ("zadd", sorted::add),
+    ("zincrby", sorted::incr_by),
+    ("zrem", sorted::rem),
+    ("zscore", |words| sorted::scores(words, Many::One)),
+    ("zmscore", |words| sorted::scores(words, Many::Many)),
+    ("zcard", |words| {
+        Ok(Command::Sorted(Sorted::Card(words.last()?)))
+    }),
+    ("zcount", sorted::count),
+    ("zrank", |words| sorted::rank(words, Order::Rising)),
+    ("zrevrank", |words| sorted::rank(words, Order::Falling)),
+    ("zrange", |words| sorted::range(words, None)),
+    ("zrevrange", |words| {
+        sorted::range(words, Some((By::Rank, Order::Falling)))
+    }),
+    ("zrangebyscore", |words| {
+        sorted::range(words, Some((By::Score, Order::Rising)))
+    }),
+    ("zrevrangebyscore", |words| {
+        sorted::range(words, Some((By::Score, Order::Falling)))
+    }),
 ];
 
 /// The command `request` asks for.

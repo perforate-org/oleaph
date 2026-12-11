@@ -222,7 +222,8 @@ impl Ranking {
                 let Some(score) = held.as_deref().and_then(Score::decode) else {
                     return Ok(Ranked::Rank(None));
                 };
-                let rank = source.count(&self.set.ranks(), &self.set.ranked(score, name))?;
+                let lowest = self.set.start(Bound::Unbounded);
+                let rank = source.count(&lowest, &self.set.ranked(score, name))?;
                 Ranked::Rank(Some(Standing { score, rank, count }))
             }
         })
