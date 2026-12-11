@@ -16,16 +16,15 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_bft::{
     Annals, Ballot, Block, BlockId, Certificate, Committee, Deed, Domain, Epoch, Introduction,
-    Introductions, Justify, Message, Order, Proposal, Sign, Time, View, Vote,
+    Introductions, Justify, Message, Order, Proposal, Rank, Sign, Stage, Time, View, Vote,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::lms::{self, Height};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_shard::ShardId;
 use {
-    blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_itf as _,
-    oleaph_storage as _, oleaph_wal as _, parking_lot as _, proptest as _, tempfile as _,
-    thiserror as _,
+    blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_storage as _,
+    oleaph_wal as _, parking_lot as _, proptest as _, tempfile as _, thiserror as _,
 };
 
 /// The algorithms a consensus key may move to, and Ed25519, which it
@@ -59,17 +58,26 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
         .iter()
         .take(committee.quorum())
         .map(|(node, key)| {
-            let vote = Vote::sign(key, domain, *node, view, block);
+            let vote = Vote::sign(key, domain, *node, (view, NOTARIZE), block);
             (*node, vote.ballot().clone())
         })
         .collect();
-    let justify = Justify::Certified(Certificate::new(view, block, signatures));
-    let empty = Block::new(View::new(8), justify.clone(), Time::new(0), Vec::new());
+    let justify = Justify::Certified(Certificate::new((view, NOTARIZE), block, signatures));
+    let empty = Block::new(
+        (View::new(8), Rank::TOP),
+        justify.clone(),
+        Time::new(0),
+        Vec::new(),
+    );
     let (proposer, key) = keys.first_key_value().unwrap();
-    let proposal = Proposal::sign(key, domain, *proposer, empty, None);
+    let proposal = Proposal::sign(key, domain, *proposer, empty);
     let length = Message::Proposal(proposal).encode().unwrap().len();
     (committee, domain, justify, length)
 }
+
+/// The stage of the votes in the certificates: the top rank's
+/// notarization.
+const NOTARIZE: Stage = Stage::Notarize(Rank::TOP);
 
 /// The view the LMS keys start in.
 const SINCE: View = View::new(1);
@@ -117,24 +125,34 @@ fn leaf_certified(height: Height, size: u64) -> (Committee, Domain, Justify, usi
         })
         .collect();
     let mut annals = Annals::default();
-    let holding = Block::new(SINCE, Justify::Genesis, Time::new(0), introduced);
+    let holding = Block::new(
+        (SINCE, Rank::TOP),
+        Justify::Genesis,
+        Time::new(0),
+        introduced,
+    );
     annals.record(&committee, domain, Epoch::FIRST, &holding);
     let (view, block) = (View::new(7), BlockId::new([9; 32]));
     let signatures = keys
         .iter()
         .take(committee.quorum())
         .map(|(node, (_, leaves))| {
-            let vote = Vote::sign(leaves, domain, *node, view, block);
+            let vote = Vote::sign(leaves, domain, *node, (view, NOTARIZE), block);
             (*node, vote.ballot().clone())
         })
         .collect();
-    let justify = Justify::Certified(Certificate::new(view, block, signatures));
+    let justify = Justify::Certified(Certificate::new((view, NOTARIZE), block, signatures));
     justify
         .verify(&committee, annals.introduced(), domain)
         .unwrap();
-    let empty = Block::new(View::new(8), justify.clone(), Time::new(0), Vec::new());
+    let empty = Block::new(
+        (View::new(8), Rank::TOP),
+        justify.clone(),
+        Time::new(0),
+        Vec::new(),
+    );
     let (proposer, (_, leaves)) = keys.first_key_value().unwrap();
-    let proposal = Proposal::sign(leaves, domain, *proposer, empty, None);
+    let proposal = Proposal::sign(leaves, domain, *proposer, empty);
     let length = Message::Proposal(proposal).encode().unwrap().len();
     (
         committee,

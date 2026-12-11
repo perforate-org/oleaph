@@ -6,7 +6,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_wal::Options;
 
-use super::{Annals, Config, Core, DRIFT, Event, Following};
+use super::{Annals, Config, Core, DRIFT, Event, Following, Wait};
 use super::{Forge, Forged, Recipe};
 use crate::attest::Attestation;
 use crate::block::{Block, Order, Proposal};
@@ -17,26 +17,35 @@ use crate::committee::{ChangeCertificate, Domain};
 use crate::core::{Effects, Safety, To};
 use crate::core::{Record, Recovered};
 use crate::fixture::{
-    DOMAIN, certify_in, change_to, committee, key, leaders, succession_in, succession_to,
+    DOMAIN, certify_in, change_to, committee, key, ranking, succession_in, succession_to,
 };
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::replica::Journal;
-use crate::timeout::{Timeout, TimeoutCertificate};
-use crate::view::Epoch;
-use crate::view::{Time, View};
+use crate::view::{Epoch, Rank, Time, View};
 use crate::vote::{Ballot, Introductions};
-use crate::vote::{BlockId, Certificate, Justify, Vote};
+use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
-fn leader(view: u64) -> NodeId {
-    committee().leader(View::new(view)).unwrap()
+/// The second rank.
+fn second() -> Rank {
+    Rank::TOP.next().unwrap()
 }
 
-/// A member that does not lead `views`.
+/// The proposer of `rank` in `view`.
+fn at(view: u64, rank: Rank) -> NodeId {
+    committee().ranking(View::new(view)).at(rank).unwrap()
+}
+
+/// The top-ranked proposer of `view`.
+fn top(view: u64) -> NodeId {
+    at(view, Rank::TOP)
+}
+
+/// A member that is the top-ranked proposer of none of `views`.
 fn follower(views: &[u64]) -> NodeId {
     (1..=4)
         .map(NodeId::new)
-        .find(|node| views.iter().all(|view| leader(*view) != *node))
+        .find(|node| views.iter().all(|view| top(*view) != *node))
         .unwrap()
 }
 
@@ -48,7 +57,7 @@ fn core(node: NodeId) -> Core {
     Core::new(config(node))
 }
 
-/// A replica holding a command, so that it proposes when it leads.
+/// A replica holding a command, so that it proposes when its turn comes.
 fn holding(node: NodeId) -> Core {
     let mut core = core(node);
     let _held = core
@@ -63,193 +72,62 @@ fn started(node: NodeId) -> Core {
     core
 }
 
-fn proposal(view: u64, justify: Justify, timeout: Option<TimeoutCertificate>) -> Proposal {
-    let view = View::new(view);
-    let leader = committee().leader(view).unwrap();
-    let block = Block::untimed(view, justify, vec![b"command".to_vec()]);
-    Proposal::sign(&key(leader.get()), DOMAIN, leader, block, timeout)
+/// The proposal of `rank` in `view` on `justify`, holding `command`.
+fn ranked(view: u64, rank: Rank, justify: Justify, command: &[u8]) -> Proposal {
+    let proposer = at(view, rank);
+    let block = Block::new(
+        (View::new(view), rank),
+        justify,
+        Time::ZERO,
+        vec![command.to_vec()],
+    );
+    Proposal::sign(&key(proposer.get()), DOMAIN, proposer, block)
 }
 
-/// A certificate for `block` in `view`, signed by nodes 1 to 3.
+/// The top-ranked proposal of `view` on `justify`.
+fn proposal(view: u64, justify: Justify) -> Proposal {
+    ranked(view, Rank::TOP, justify, b"command")
+}
+
+/// A vote of `stage` for `block` in `view`, by `node`.
+fn vote(node: NodeId, (view, stage): (u64, Stage), block: BlockId) -> Vote {
+    Vote::sign(
+        &key(node.get()),
+        DOMAIN,
+        node,
+        (View::new(view), stage),
+        block,
+    )
+}
+
+/// A notarization of `block` in `view`, signed by nodes 1 to 3.
 fn certify(view: u64, block: BlockId) -> Justify {
-    let view = View::new(view);
+    let stage = Stage::Notarize(Rank::TOP);
     let signatures = (1..=3)
-        .map(|node| {
-            let vote = Vote::sign(&key(node), DOMAIN, NodeId::new(node), view, block);
-            (NodeId::new(node), vote.into_ballot())
-        })
+        .map(NodeId::new)
+        .map(|node| (node, vote(node, (view, stage), block).into_ballot()))
         .collect();
-    Justify::Certified(Certificate::new(view, block, signatures))
+    Justify::Certified(Certificate::new(
+        (View::new(view), stage),
+        block,
+        signatures,
+    ))
 }
 
-/// A timeout certificate for `view`, by nodes 1 to 3 that each knew
-/// `high` as their newest certificate.
-fn timed_out(view: u64, high: &Justify) -> TimeoutCertificate {
-    let timeouts = (1..=3).map(|node| {
-        Timeout::sign(
-            &key(node),
-            DOMAIN,
-            NodeId::new(node),
-            View::new(view),
-            high.clone(),
-        )
-    });
-    TimeoutCertificate::gather(View::new(view), timeouts)
+/// The votes of `stage` for `block` in `view` of two members other than
+/// `node`: with its own, a quorum.
+fn two_votes(node: NodeId, (view, stage): (u64, Stage), block: BlockId) -> Vec<Message> {
+    (1..=4)
+        .map(NodeId::new)
+        .filter(|other| *other != node)
+        .take(2)
+        .map(|other| Message::Vote(vote(other, (view, stage), block)))
+        .collect()
 }
 
 fn receive(core: &mut Core, message: Message) -> Effects {
-    let from = leader(1);
+    let from = top(1);
     core.handle(Event::Received { from, message }).persisted()
-}
-
-#[test]
-fn the_first_leader_proposes_on_start() {
-    let mut first = holding(leader(1));
-    let step = first.handle(Event::Start);
-    assert_eq!(
-        step.safety().map(Safety::voted),
-        Some(View::new(1)),
-        "voted for its own block"
-    );
-    assert_eq!(
-        step.safety().map(Safety::proposed),
-        Some(View::new(1)),
-        "and proposed it, before it sends it"
-    );
-    let effects = step.persisted();
-    assert_eq!(first.view(), View::new(1), "in the first view");
-    assert_eq!(
-        effects.timer().map(|timer| timer.view()),
-        Some(View::new(1)),
-        "timer"
-    );
-    assert_eq!(
-        effects.timer().map(|timer| timer.attempt()),
-        Some(0),
-        "first attempt"
-    );
-    let Message::Proposal(proposal) = effects.messages()[0].message() else {
-        panic!("not a proposal: {effects:?}");
-    };
-    assert_eq!(effects.messages()[0].to(), To::Others, "to everyone");
-    assert_eq!(proposal.block().justify(), &Justify::Genesis, "on genesis");
-    assert_eq!(proposal.proposer(), leader(1), "signed by the leader");
-    assert!(
-        proposal
-            .verify(&committee(), &Introductions::default(), DOMAIN, leaders)
-            .is_ok(),
-        "valid"
-    );
-    assert_eq!(first.node(), leader(1), "node");
-}
-
-#[test]
-fn others_wait_on_start() {
-    let mut other = core(follower(&[1]));
-    let step = other.handle(Event::Start);
-    assert!(step.safety().is_none(), "nothing to persist");
-    let effects = step.persisted();
-    assert!(effects.messages().is_empty(), "nothing to say");
-    assert_eq!(
-        effects.timer().map(|timer| timer.view()),
-        Some(View::new(1)),
-        "timer"
-    );
-    let _again = other.handle(Event::Start).persisted();
-    assert_eq!(other.view(), View::new(1), "starts once");
-}
-
-#[test]
-fn a_replica_votes_once_in_a_view_for_its_leader() {
-    let node = follower(&[1, 2]);
-    let mut replica = started(node);
-    let proposal = proposal(1, Justify::Genesis, None);
-    let step = replica.handle(Event::Received {
-        from: leader(1),
-        message: Message::Proposal(proposal.clone()),
-    });
-    let safety = step.safety().cloned().unwrap();
-    assert_eq!(safety.voted(), View::new(1), "voted");
-    assert_eq!(safety.lock(), &Justify::Genesis, "lock");
-    let effects = step.persisted();
-    let [outgoing] = effects.messages() else {
-        panic!("one vote: {effects:?}");
-    };
-    assert_eq!(outgoing.to(), To::One(leader(2)), "to the next leader");
-    let Message::Vote(vote) = outgoing.message() else {
-        panic!("not a vote");
-    };
-    assert_eq!(
-        (vote.view(), vote.block(), vote.voter()),
-        (View::new(1), proposal.block().id(), node),
-        "its vote"
-    );
-    assert!(
-        vote.verify(&committee(), &Introductions::default(), DOMAIN)
-            .is_ok(),
-        "signed"
-    );
-    let again = receive(&mut replica, Message::Proposal(proposal));
-    assert_eq!(
-        again.rejected(),
-        Some(Rejection::Voted(View::new(1))),
-        "once"
-    );
-    assert!(again.messages().is_empty(), "no second vote");
-}
-
-#[test]
-fn proposals_need_their_leaders_signature_and_a_quorum() {
-    let mut replica = started(follower(&[1]));
-    let block = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
-    let impostor = follower(&[1]);
-    let not_leader = Proposal::sign(&key(impostor.get()), DOMAIN, impostor, block.clone(), None);
-    let effects = receive(&mut replica, Message::Proposal(not_leader));
-    assert_eq!(
-        effects.rejected(),
-        Some(Rejection::NotLeader(impostor, View::new(1))),
-        "not the leader"
-    );
-    let forged = Proposal::sign(&key(impostor.get()), DOMAIN, leader(1), block, None);
-    let second = receive(&mut replica, Message::Proposal(forged));
-    assert_eq!(
-        second.rejected(),
-        Some(Rejection::Forged(leader(1))),
-        "not its key"
-    );
-    let short = Justify::Certified(Certificate::new(
-        View::new(1),
-        BlockId::new([5; 32]),
-        BTreeMap::new(),
-    ));
-    let third = receive(&mut replica, Message::Proposal(proposal(2, short, None)));
-    assert_eq!(
-        third.rejected(),
-        Some(Rejection::Short { have: 0, need: 3 }),
-        "no quorum"
-    );
-    assert_eq!(replica.view(), View::new(1), "still in the first view");
-}
-
-#[test]
-fn strangers_sign_nothing() {
-    let mut replica = started(follower(&[1]));
-    let stranger = NodeId::new(9);
-    let vote = Vote::sign(&key(9), DOMAIN, stranger, View::new(1), BlockId::GENESIS);
-    let effects = receive(&mut replica, Message::Vote(vote));
-    let expected = if leader(2) == replica.node() {
-        Rejection::Stranger(stranger)
-    } else {
-        Rejection::Misdirected(View::new(1))
-    };
-    assert_eq!(effects.rejected(), Some(expected), "stranger");
-    let timeout = Timeout::sign(&key(9), DOMAIN, stranger, View::new(1), Justify::Genesis);
-    let second = receive(&mut replica, Message::Timeout(timeout));
-    assert_eq!(
-        second.rejected(),
-        Some(Rejection::Stranger(stranger)),
-        "stranger's timeout"
-    );
 }
 
 /// The proposal `effects` send, if any.
@@ -262,158 +140,379 @@ fn proposal_in(effects: &Effects) -> Option<Proposal> {
     })
 }
 
-#[test]
-fn the_next_leader_certifies_a_quorum_of_votes_and_proposes() {
-    let mut next = started(leader(2));
-    let block = proposal(1, Justify::Genesis, None);
-    let _vote = receive(&mut next, Message::Proposal(block.clone()));
-    let id = block.block().id();
-    let mut proposed = None;
-    for voter in (1..=4).map(NodeId::new).filter(|voter| *voter != leader(2)) {
-        let vote = Vote::sign(&key(voter.get()), DOMAIN, voter, View::new(1), id);
-        let effects = receive(&mut next, Message::Vote(vote));
-        assert_eq!(effects.rejected(), None, "a member's vote");
-        proposed = proposed.or_else(|| proposal_in(&effects));
+/// The votes `effects` send, by stage and block.
+fn votes_in(effects: &Effects) -> Vec<(View, Stage, BlockId)> {
+    effects
+        .messages()
+        .iter()
+        .filter_map(|outgoing| {
+            let Message::Vote(vote) = outgoing.message() else {
+                return None;
+            };
+            assert_eq!(outgoing.to(), To::Others, "to every replica");
+            Some((vote.view(), vote.stage(), vote.block()))
+        })
+        .collect()
+}
+
+/// The timer `effects` arm, as what it waits for.
+fn waits(effects: &Effects) -> Option<(View, Wait)> {
+    effects.timer().map(|timer| (timer.view(), timer.wait()))
+}
+
+/// Lets every rank's turn in `core`'s view pass, then the view stall
+/// once: what it does as it stalls.
+fn stall(core: &mut Core) -> Effects {
+    for _ in 0..8 {
+        let view = core.view();
+        let effects = core.handle(Event::Expired(view)).persisted();
+        if matches!(waits(&effects), Some((_, Wait::Stall(_)))) {
+            return core.handle(Event::Expired(view)).persisted();
+        }
     }
-    let proposal = proposed.unwrap();
-    assert_eq!(proposal.block().view(), View::new(2), "in the next view");
-    assert_eq!(proposal.block().parent(), id, "on the certified block");
-    assert_eq!(next.view(), View::new(2), "moved on");
-    let late = Vote::sign(
-        &key(1),
-        DOMAIN,
-        NodeId::new(1),
-        View::new(0),
-        BlockId::GENESIS,
-    );
-    let second = receive(&mut next, Message::Vote(late));
-    let expected = if leader(1) == next.node() {
-        Rejection::OtherView(View::new(0), View::new(2))
-    } else {
-        Rejection::Misdirected(View::new(0))
-    };
-    assert_eq!(second.rejected(), Some(expected), "too late");
+    panic!("never stalls");
 }
 
 #[test]
-fn votes_go_to_the_next_leader_only() {
-    let node = follower(&[2]);
-    let mut replica = started(node);
-    let vote = Vote::sign(
-        &key(1),
-        DOMAIN,
-        NodeId::new(1),
+fn the_top_proposer_proposes_on_start() {
+    let mut first = holding(top(1));
+    let step = first.handle(Event::Start);
+    let safety = step.safety().cloned().unwrap();
+    assert_eq!(safety.view(), View::new(1), "in the first view");
+    assert_eq!(
+        safety.proposed(),
         View::new(1),
-        BlockId::GENESIS,
+        "proposed, before it sends it"
     );
-    let effects = receive(&mut replica, Message::Vote(vote));
+    let effects = step.persisted();
+    let proposal = proposal_in(&effects).unwrap();
+    assert_eq!(
+        safety.noted().get(&Rank::TOP),
+        Some(&proposal.block().id()),
+        "and notarizes its own block"
+    );
+    assert_eq!(first.view(), View::new(1), "in the first view");
+    assert_eq!(
+        waits(&effects),
+        Some((View::new(1), Wait::Rank)),
+        "the next rank's turn"
+    );
+    assert_eq!(effects.messages()[0].to(), To::Others, "to everyone");
+    assert_eq!(proposal.block().justify(), &Justify::Genesis, "on genesis");
+    assert_eq!(proposal.block().rank(), Rank::TOP, "of the top rank");
+    assert_eq!(proposal.proposer(), top(1), "signed by its proposer");
+    assert!(
+        proposal
+            .verify(&committee(), &Introductions::default(), DOMAIN, ranking)
+            .is_ok(),
+        "valid"
+    );
+    assert_eq!(
+        votes_in(&effects),
+        [(
+            View::new(1),
+            Stage::Notarize(Rank::TOP),
+            proposal.block().id()
+        )],
+        "its share"
+    );
+    assert_eq!(first.node(), top(1), "node");
+}
+
+#[test]
+fn others_wait_on_start() {
+    let mut other = core(follower(&[1]));
+    let step = other.handle(Event::Start);
+    assert_eq!(
+        step.safety().map(Safety::view),
+        Some(View::new(1)),
+        "in the first view"
+    );
+    let effects = step.persisted();
+    assert!(effects.messages().is_empty(), "nothing to say");
+    assert_eq!(waits(&effects), Some((View::new(1), Wait::Rank)), "timer");
+    let _again = other.handle(Event::Start).persisted();
+    assert_eq!(other.view(), View::new(1), "starts once");
+}
+
+#[test]
+fn a_replica_notarizes_once_a_rank() {
+    let node = follower(&[1]);
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    let proposal = proposal(1, Justify::Genesis);
+    let id = proposal.block().id();
+    let step = replica.handle(Event::Received {
+        from: top(1),
+        message: Message::Proposal(proposal.clone()),
+    });
+    let safety = step.safety().cloned().unwrap();
+    assert_eq!(safety.noted().get(&Rank::TOP), Some(&id), "noted");
+    let effects = step.persisted();
+    let [outgoing] = effects.messages() else {
+        panic!("one share: {effects:?}");
+    };
+    let Message::Vote(vote) = outgoing.message() else {
+        panic!("not a vote");
+    };
+    assert_eq!(outgoing.to(), To::Others, "to everyone");
+    assert_eq!(
+        (vote.view(), vote.stage(), vote.block(), vote.voter()),
+        (View::new(1), Stage::Notarize(Rank::TOP), id, node),
+        "its share"
+    );
+    assert!(
+        vote.verify(&committee(), &Introductions::default(), DOMAIN)
+            .is_ok(),
+        "signed"
+    );
+    let again = receive(&mut replica, Message::Proposal(proposal));
+    assert!(again.messages().is_empty(), "no second share");
+    // Another block of the same rank: its proposer equivocated.
+    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
+    let twice = receive(&mut replica, Message::Proposal(twin));
+    assert_eq!(
+        twice.rejected(),
+        Some(Rejection::Voted(View::new(1), Rank::TOP)),
+        "once a rank"
+    );
+}
+
+#[test]
+fn proposals_need_their_ranks_signature_and_the_view_before() {
+    let mut replica = started(follower(&[1]));
+    let block = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
+    let impostor = follower(&[1]);
+    let not_ranked = Proposal::sign(&key(impostor.get()), DOMAIN, impostor, block.clone());
+    let effects = receive(&mut replica, Message::Proposal(not_ranked));
     assert_eq!(
         effects.rejected(),
-        Some(Rejection::Misdirected(View::new(1))),
-        "misdirected"
+        Some(Rejection::NotLeader(impostor, View::new(1))),
+        "not the top rank's proposer"
     );
-}
-
-#[test]
-fn a_view_without_a_certificate_needs_a_timeout_certificate() {
-    let node = follower(&[1, 2, 3]);
-    let mut replica = started(node);
-    // Without a certificate for view 2, view 3 cannot follow genesis.
-    let skip = Message::Skip(timed_out(2, &Justify::Genesis));
-    let effects = receive(&mut replica, skip);
-    assert_eq!(effects.rejected(), None, "a valid timeout certificate");
-    assert_eq!(replica.view(), View::new(3), "skipped to view 3");
+    let forged = Proposal::sign(&key(impostor.get()), DOMAIN, top(1), block);
+    let second = receive(&mut replica, Message::Proposal(forged));
     assert_eq!(
-        effects.timer().map(|timer| timer.attempt()),
-        Some(1),
-        "one view timed out"
+        second.rejected(),
+        Some(Rejection::Forged(top(1))),
+        "not its key"
     );
-    let bare = receive(
+    let short = Justify::Certified(Certificate::new(
+        (View::new(1), Stage::Notarize(Rank::TOP)),
+        BlockId::new([5; 32]),
+        BTreeMap::new(),
+    ));
+    let third = receive(&mut replica, Message::Proposal(proposal(2, short)));
+    assert_eq!(
+        third.rejected(),
+        Some(Rejection::Short { have: 0, need: 3 }),
+        "no quorum"
+    );
+    let gap = receive(
         &mut replica,
-        Message::Proposal(proposal(3, Justify::Genesis, None)),
+        Message::Proposal(proposal(3, certify(1, BlockId::new([5; 32])))),
     );
     assert_eq!(
-        bare.rejected(),
+        gap.rejected(),
         Some(Rejection::Unjustified(View::new(3))),
-        "no certificate"
+        "not on the view before"
     );
-    let wrong = receive(
-        &mut replica,
-        Message::Proposal(proposal(
-            3,
-            Justify::Genesis,
-            Some(timed_out(1, &Justify::Genesis)),
-        )),
-    );
+    let finalized = Justify::Certified(Certificate::new(
+        (View::new(1), Stage::Finalize),
+        BlockId::new([5; 32]),
+        BTreeMap::new(),
+    ));
+    let wrong = receive(&mut replica, Message::Proposal(proposal(2, finalized)));
     assert_eq!(
         wrong.rejected(),
-        Some(Rejection::Unjustified(View::new(3))),
-        "another view's"
+        Some(Rejection::Unjustified(View::new(1))),
+        "not a notarization"
     );
-    let shown = receive(
-        &mut replica,
-        Message::Proposal(proposal(
-            3,
-            Justify::Genesis,
-            Some(timed_out(2, &Justify::Genesis)),
-        )),
-    );
-    assert_eq!(shown.rejected(), None, "justified by the timeout");
-    assert!(
-        matches!(shown.messages()[0].message(), Message::Vote(_)),
-        "votes"
-    );
+    assert_eq!(replica.view(), View::new(1), "still in the first view");
 }
 
 #[test]
-fn a_leader_skipped_in_proposes_on_the_newest_certificate_a_quorum_knew() {
-    let node = leader(3);
-    let mut replica = started(node);
-    let first = proposal(1, Justify::Genesis, None);
-    let certified = certify(1, first.block().id());
-    // It never heard of view 1's certificate: the timeout certificate
-    // shows it.
-    let step = replica.handle(Event::Received {
-        from: leader(2),
-        message: Message::Skip(timed_out(2, &certified)),
-    });
-    let proposed = step.safety().map(Safety::proposed);
-    let effects = step.persisted();
-    assert_eq!(replica.view(), View::new(3), "in view 3");
-    let ours = proposal_in(&effects).unwrap();
-    assert_eq!(ours.block().justify(), &certified, "on that certificate");
-    assert!(
-        ours.verify(&committee(), &Introductions::default(), DOMAIN, leaders)
-            .is_ok(),
-        "justified"
+fn strangers_sign_nothing() {
+    let mut replica = started(follower(&[1]));
+    let stranger = NodeId::new(9);
+    let stage = (1, Stage::Notarize(Rank::TOP));
+    let share = Vote::sign(
+        &key(9),
+        DOMAIN,
+        stranger,
+        (View::new(stage.0), stage.1),
+        BlockId::GENESIS,
     );
-    assert_eq!(effects.rejected(), None, "it votes for it too");
-    assert_eq!(proposed, Some(View::new(3)), "and remembers it proposed");
-}
-
-#[test]
-fn a_timeout_certificate_cannot_hide_a_newer_certificate() {
-    let node = follower(&[1, 2, 3]);
-    let mut replica = started(node);
-    let first = proposal(1, Justify::Genesis, None);
-    let certified = certify(1, first.block().id());
-    let skip = Message::Skip(timed_out(2, &certified));
-    let _skip = receive(&mut replica, skip);
-    let stale = timed_out(2, &certified);
-    let effects = receive(
-        &mut replica,
-        Message::Proposal(proposal(3, Justify::Genesis, Some(stale))),
-    );
+    let effects = receive(&mut replica, Message::Vote(share));
     assert_eq!(
         effects.rejected(),
-        Some(Rejection::Unjustified(View::new(3))),
-        "older than a signer's"
+        Some(Rejection::Stranger(stranger)),
+        "stranger"
     );
 }
 
 #[test]
-fn a_leader_dates_its_block_by_its_clock_which_never_runs_back() {
-    let mut first = holding(leader(1));
+fn a_quorum_of_shares_notarizes_and_then_finalizes() {
+    let node = follower(&[1, 2]);
+    let mut replica = started(node);
+    let first = proposal(1, Justify::Genesis);
+    let id = first.block().id();
+    let _noted = receive(&mut replica, Message::Proposal(first));
+    let notarize = (1, Stage::Notarize(Rank::TOP));
+    let [one, two] = two_votes(node, notarize, id).try_into().unwrap();
+    let counted = receive(&mut replica, one);
+    assert_eq!(counted.rejected(), None, "a member's share");
+    assert_eq!(replica.view(), View::new(1), "two of three");
+    let step = replica.handle(Event::Received {
+        from: top(1),
+        message: two,
+    });
+    assert_eq!(
+        step.safety().map(Safety::view),
+        Some(View::new(2)),
+        "the next view is durable before it finalizes"
+    );
+    let effects = step.persisted();
+    assert_eq!(replica.view(), View::new(2), "moved on");
+    assert_eq!(
+        waits(&effects),
+        Some((View::new(2), Wait::Rank)),
+        "the next view's turns"
+    );
+    assert!(
+        votes_in(&effects).contains(&(View::new(1), Stage::Finalize, id)),
+        "finalizes the block it left on: {effects:?}"
+    );
+    assert!(effects.decided().is_empty(), "not yet decided");
+    let mut decided = Vec::new();
+    for share in two_votes(node, (1, Stage::Finalize), id) {
+        let finalizing = receive(&mut replica, share);
+        decided.extend(finalizing.decided().iter().map(Block::id));
+    }
+    assert_eq!(decided, [id], "decided");
+    assert_eq!(replica.committed(), id, "committed");
+    let late = receive(
+        &mut replica,
+        Message::Vote(vote(NodeId::new(1), notarize, id)),
+    );
+    assert_eq!(late.rejected(), None, "a late share is no fault");
+    assert!(late.messages().is_empty(), "and changes nothing");
+}
+
+#[test]
+fn a_notarization_alone_moves_a_replica_on() {
+    let node = follower(&[1, 2]);
+    let mut replica = started(node);
+    let first = proposal(1, Justify::Genesis);
+    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
+        panic!("a notarization");
+    };
+    let effects = receive(&mut replica, Message::Certificate(certificate.clone()));
+    assert_eq!(effects.rejected(), None, "valid");
+    assert_eq!(replica.view(), View::new(2), "moved on");
+    assert!(
+        effects
+            .messages()
+            .iter()
+            .any(|out| out.message() == &Message::Fetch(first.block().id())),
+        "asks for the block"
+    );
+    assert_eq!(
+        votes_in(&effects),
+        [(View::new(1), Stage::Finalize, first.block().id())],
+        "it noted no other block of the view it leaves"
+    );
+    // A stalled view shows the notarization it entered on.
+    let stalled = stall(&mut replica);
+    assert!(
+        stalled
+            .messages()
+            .iter()
+            .any(|out| out.message() == &Message::Certificate(certificate.clone())),
+        "{stalled:?}"
+    );
+    let unsigned = Certificate::new(
+        (View::new(2), Stage::Notarize(Rank::TOP)),
+        BlockId::new([5; 32]),
+        BTreeMap::new(),
+    );
+    assert_eq!(
+        receive(&mut replica, Message::Certificate(unsigned)).rejected(),
+        Some(Rejection::Short { have: 0, need: 3 }),
+        "a quorum signs it"
+    );
+}
+
+#[test]
+fn a_later_rank_waits_its_turn_and_gives_way_to_lower_ones() {
+    let node = (1..=4)
+        .map(NodeId::new)
+        .find(|node| ![Rank::TOP, second()].map(|rank| at(1, rank)).contains(node))
+        .unwrap();
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    let later = ranked(1, second(), Justify::Genesis, b"later");
+    let early = receive(&mut replica, Message::Proposal(later.clone()));
+    assert_eq!(early.rejected(), None, "kept for its turn");
+    assert!(votes_in(&early).is_empty(), "not yet");
+    let turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    assert_eq!(
+        votes_in(&turn),
+        [(View::new(1), Stage::Notarize(second()), later.block().id())],
+        "its turn came"
+    );
+    // The top rank's block comes late: still preferred.
+    let first = proposal(1, Justify::Genesis);
+    let lower = receive(&mut replica, Message::Proposal(first.clone()));
+    assert_eq!(
+        votes_in(&lower),
+        [(View::new(1), Stage::Notarize(Rank::TOP), first.block().id())],
+        "a lower rank"
+    );
+    // A higher rank, once its turn comes, is outranked.
+    let third = second().next().unwrap();
+    let _turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    let higher = ranked(1, third, Justify::Genesis, b"higher");
+    let effects = receive(&mut replica, Message::Proposal(higher));
+    assert_eq!(
+        effects.rejected(),
+        Some(Rejection::Outranked(View::new(1), third)),
+        "outranked"
+    );
+    // It notarized two blocks: it finalizes neither.
+    let left = {
+        let mut last = Effects::default();
+        for share in two_votes(node, (1, Stage::Notarize(Rank::TOP)), first.block().id()) {
+            last = receive(&mut replica, share);
+        }
+        last
+    };
+    assert_eq!(replica.view(), View::new(2), "moved on");
+    assert!(votes_in(&left).is_empty(), "no finalization: {left:?}");
+}
+
+#[test]
+fn a_rank_that_proposed_twice_gives_way_to_the_next() {
+    let node = follower(&[1]);
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    let one = ranked(1, Rank::TOP, Justify::Genesis, b"one");
+    let other = ranked(1, Rank::TOP, Justify::Genesis, b"other");
+    let _noted = receive(&mut replica, Message::Proposal(one));
+    let _twice = receive(&mut replica, Message::Proposal(other));
+    let next = ranked(1, second(), Justify::Genesis, b"next");
+    let _kept = receive(&mut replica, Message::Proposal(next.clone()));
+    let turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    assert_eq!(
+        votes_in(&turn),
+        [(View::new(1), Stage::Notarize(second()), next.block().id())],
+        "the top rank does not outrank it"
+    );
+}
+
+#[test]
+fn a_proposer_dates_its_block_by_its_clock_which_never_runs_back() {
+    let mut first = holding(top(1));
     first.tick(Time::new(7));
     first.tick(Time::new(3));
     let effects = first.handle(Event::Start).persisted();
@@ -422,23 +521,27 @@ fn a_leader_dates_its_block_by_its_clock_which_never_runs_back() {
 }
 
 #[test]
-fn a_replica_votes_for_no_block_dated_past_its_clock_and_drift() {
-    let node = follower(&[1, 2]);
+fn a_replica_notarizes_no_block_dated_past_its_clock_and_drift() {
+    let node = follower(&[1]);
     let now = Time::new(1_000);
     let dated = |time: Time| {
-        let view = View::new(1);
-        let leader = leader(1);
-        let block = Block::new(view, Justify::Genesis, time, vec![b"command".to_vec()]);
+        let proposer = top(1);
+        let block = Block::new(
+            (View::new(1), Rank::TOP),
+            Justify::Genesis,
+            time,
+            vec![b"command".to_vec()],
+        );
         Message::Proposal(Proposal::sign(
-            &key(leader.get()),
+            &key(proposer.get()),
             DOMAIN,
-            leader,
+            proposer,
             block,
-            None,
         ))
     };
     let early = now.after(DRIFT).after(std::time::Duration::from_nanos(1));
-    let mut ahead = started(node);
+    let mut ahead = core(node);
+    let _start = ahead.handle(Event::Start).persisted();
     ahead.tick(now);
     let refused = receive(&mut ahead, dated(early));
     assert_eq!(
@@ -446,144 +549,100 @@ fn a_replica_votes_for_no_block_dated_past_its_clock_and_drift() {
         Some(Rejection::Early(early, now)),
         "too far ahead"
     );
-    assert!(refused.messages().is_empty(), "no vote");
-    let mut replica = started(node);
+    assert!(refused.messages().is_empty(), "no share");
+    let mut replica = core(node);
+    let _started = replica.handle(Event::Start).persisted();
     replica.tick(now);
     let effects = receive(&mut replica, dated(now.after(DRIFT)));
     assert_eq!(effects.rejected(), None, "just in time");
-    assert_eq!(effects.messages().len(), 1, "a vote");
+    assert_eq!(votes_in(&effects).len(), 1, "a share");
 }
 
 #[test]
-fn a_replica_never_votes_against_its_lock() {
-    let node = follower(&[1, 2, 3]);
+fn proposals_for_other_views_get_no_share() {
+    let node = follower(&[1, 2]);
     let mut replica = started(node);
-    let first = proposal(1, Justify::Genesis, None);
-    let certified = certify(1, first.block().id());
-    // It learns the certificate from a timeout, then a timeout
-    // certificate whose signers knew none hides it from the leader.
-    let timeout = Timeout::sign(&key(1), DOMAIN, NodeId::new(1), View::new(2), certified);
-    let _learn = receive(&mut replica, Message::Timeout(timeout));
-    assert_eq!(replica.view(), View::new(2), "the certificate moves it on");
-    let _skip = receive(&mut replica, Message::Skip(timed_out(2, &Justify::Genesis)));
-    let effects = receive(
-        &mut replica,
-        Message::Proposal(proposal(
-            3,
-            Justify::Genesis,
-            Some(timed_out(2, &Justify::Genesis)),
-        )),
-    );
+    let first = proposal(1, Justify::Genesis);
+    let Justify::Certified(certificate) = certify(1, BlockId::new([4; 32])) else {
+        panic!("a notarization");
+    };
+    let _moved = receive(&mut replica, Message::Certificate(certificate));
+    let effects = receive(&mut replica, Message::Proposal(first));
     assert_eq!(
         effects.rejected(),
-        Some(Rejection::Unsafe(View::GENESIS, View::new(1))),
-        "unsafe"
-    );
-}
-
-#[test]
-fn proposals_for_other_views_get_no_vote() {
-    let node = follower(&[1, 2, 3]);
-    let mut replica = started(node);
-    let _skip = receive(&mut replica, Message::Skip(timed_out(2, &Justify::Genesis)));
-    let effects = receive(
-        &mut replica,
-        Message::Proposal(proposal(1, Justify::Genesis, None)),
-    );
-    assert_eq!(
-        effects.rejected(),
-        Some(Rejection::OtherView(View::new(1), View::new(3))),
+        Some(Rejection::OtherView(View::new(1), View::new(2))),
         "behind"
     );
 }
 
 #[test]
-fn an_expired_timer_gives_up_on_its_view_only() {
-    let node = follower(&[1]);
-    let mut replica = started(node);
+fn an_expired_timer_moves_its_view_through_the_ranks_then_stalls() {
+    let node = top(1);
+    let mut replica = holding(node);
+    let proposed = proposal_in(&replica.handle(Event::Start).persisted());
+    assert!(proposed.is_some(), "proposes");
     let other = replica.handle(Event::Expired(View::new(4)));
     assert!(other.safety().is_none(), "another view's timer");
-    assert!(other.persisted().messages().is_empty(), "says nothing");
-    let step = replica.handle(Event::Expired(View::new(1)));
-    assert_eq!(
-        step.safety().map(Safety::voted),
-        Some(View::new(1)),
-        "no more votes in it"
-    );
-    let effects = step.persisted();
-    let Message::Timeout(timeout) = effects.messages()[0].message() else {
-        panic!("not a timeout: {effects:?}");
+    let other = other.persisted();
+    assert!(other.messages().is_empty(), "says nothing");
+    assert!(other.timer().is_none(), "arms nothing");
+    let mut expire = || {
+        let effects = replica.handle(Event::Expired(View::new(1))).persisted();
+        let wait = waits(&effects).map(|(_, wait)| wait);
+        (wait, effects)
     };
+    let turns: Vec<_> = (1..4).map(|_| expire().0).collect();
     assert_eq!(
-        (timeout.view(), timeout.voter()),
-        (View::new(1), node),
-        "its timeout"
+        turns,
+        [Some(Wait::Rank), Some(Wait::Rank), Some(Wait::Stall(0))],
+        "a turn for each of the four ranks"
+    );
+    let (wait, stalled) = expire();
+    assert_eq!(wait, Some(Wait::Rank), "the ranks take their turns again");
+    assert!(
+        matches!(
+            votes_in(&stalled).as_slice(),
+            [(_, Stage::Notarize(Rank::TOP), _)]
+        ),
+        "sends its share again: {stalled:?}"
     );
     assert_eq!(
-        timeout.high(),
-        &Justify::Genesis,
-        "with its newest certificate"
+        proposal_in(&stalled),
+        proposed,
+        "and the proposal it notarized, its own"
     );
+    let again: Vec<_> = (1..4).map(|_| expire().0).collect();
     assert_eq!(
-        effects.timer().map(|timer| timer.attempt()),
-        Some(1),
-        "tries again later"
-    );
-    let late = receive(
-        &mut replica,
-        Message::Proposal(proposal(1, Justify::Genesis, None)),
-    );
-    assert_eq!(
-        late.rejected(),
-        Some(Rejection::Voted(View::new(1))),
-        "gave up"
+        again,
+        [Some(Wait::Rank), Some(Wait::Rank), Some(Wait::Stall(1))],
+        "then waits longer"
     );
 }
 
 #[test]
-fn a_quorum_of_timeouts_moves_every_replica_on() {
-    let node = follower(&[1, 2]);
-    let mut replica = started(node);
-    let others: Vec<NodeId> = (1..=4)
-        .map(NodeId::new)
-        .filter(|other| *other != node)
-        .collect();
-    for (count, other) in others.iter().enumerate() {
-        let timeout = Timeout::sign(
-            &key(other.get()),
-            DOMAIN,
-            *other,
-            View::new(1),
-            Justify::Genesis,
-        );
-        let effects = receive(&mut replica, Message::Timeout(timeout));
-        assert_eq!(effects.rejected(), None, "a member's timeout");
-        let expected = if count < 2 { 1 } else { 2 };
-        assert_eq!(
-            replica.view(),
-            View::new(expected),
-            "after {} timeouts",
-            count + 1
-        );
-    }
-    let late = Timeout::sign(
-        &key(others[0].get()),
-        DOMAIN,
-        others[0],
-        View::new(1),
-        Justify::Genesis,
-    );
-    let second = receive(&mut replica, Message::Timeout(late));
+fn a_stalled_view_proposes_an_empty_block_to_finalize_those_before() {
+    let node = top(2);
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    let first = proposal(1, Justify::Genesis);
+    let _noted = receive(&mut replica, Message::Proposal(first.clone()));
+    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
+        panic!("a notarization");
+    };
+    let entered = receive(&mut replica, Message::Certificate(certificate));
+    assert_eq!(replica.view(), View::new(2), "moved on");
+    assert!(proposal_in(&entered).is_none(), "nothing to propose");
+    let stalled = stall(&mut replica);
+    let empty = proposal_in(&stalled).expect("an empty block");
+    assert!(empty.block().commands().is_empty(), "empty");
     assert_eq!(
-        second.rejected(),
-        Some(Rejection::OtherView(View::new(1), View::new(2))),
-        "too late"
+        empty.block().parent(),
+        first.block().id(),
+        "after the first"
     );
-    // Its next timeout shows the certificate it moved on with.
-    let third = replica.handle(Event::Expired(View::new(2))).persisted();
     assert!(
-        third.messages().iter().any(|outgoing| matches!(outgoing.message(), Message::Skip(certificate) if certificate.view() == View::new(1))),
-        "shows the timeout certificate: {third:?}"
+        votes_in(&stalled).contains(&(View::new(1), Stage::Finalize, first.block().id())),
+        "and its finalization share again: {stalled:?}"
     );
 }
 
@@ -594,7 +653,7 @@ fn blocks_are_delivered_only_to_who_asked() {
     let block = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
     let effects = receive(&mut replica, Message::Deliver(block));
     assert_eq!(effects.rejected(), Some(Rejection::Unwanted), "unasked");
-    let first = proposal(1, Justify::Genesis, None);
+    let first = proposal(1, Justify::Genesis);
     let _vote = receive(&mut replica, Message::Proposal(first.clone()));
     let asked = receive(&mut replica, Message::Fetch(first.block().id()));
     assert_eq!(
@@ -602,7 +661,7 @@ fn blocks_are_delivered_only_to_who_asked() {
         &Message::Deliver(first.block().clone()),
         "delivered"
     );
-    assert_eq!(asked.messages()[0].to(), To::One(leader(1)), "to who asked");
+    assert_eq!(asked.messages()[0].to(), To::One(top(1)), "to who asked");
     let unknown = receive(&mut replica, Message::Fetch(BlockId::new([3; 32])));
     assert!(unknown.messages().is_empty(), "nothing to deliver");
 }
@@ -629,8 +688,8 @@ fn a_block_let_go_is_answered_with_the_checkpoint_after_it() {
         StateRoot::new([1; 32]),
     );
     let certificate = certified(checkpoint);
-    let asker = leader(1);
-    let mut replica = started(NodeId::new(1));
+    let asker = top(1);
+    let mut replica = started(follower(&[1]));
     let before = receive(&mut replica, Message::Fetch(BlockId::new([3; 32])));
     assert!(before.messages().is_empty(), "nothing certified yet");
     let taken = receive(&mut replica, Message::Certified(certificate.clone()));
@@ -720,7 +779,7 @@ fn run(cores: &mut BTreeMap<NodeId, Core>, rounds: usize) -> BTreeMap<NodeId, Ve
 }
 
 #[test]
-fn a_block_commits_once_its_child_in_the_next_view_is_certified() {
+fn a_chain_of_views_is_decided_once_a_quorum_finalizes_its_last_block() {
     let mut cores: BTreeMap<NodeId, Core> = (1..=4)
         .map(|node| (NodeId::new(node), core(NodeId::new(node))))
         .collect();
@@ -729,11 +788,19 @@ fn a_block_commits_once_its_child_in_the_next_view_is_certified() {
     assert!(!first.is_empty(), "decides");
     assert_eq!(first[0].view(), View::new(1), "the first block first");
     for blocks in decided.values() {
-        let common = blocks.len().min(first.len());
-        assert_eq!(blocks[..common], first[..common], "the same blocks");
+        assert_eq!(blocks, first, "the same blocks");
         for pair in blocks.windows(2) {
             assert_eq!(pair[1].parent(), pair[0].id(), "a chain");
+            assert_eq!(
+                pair[0].view().next(),
+                Some(pair[1].view()),
+                "of views in a row"
+            );
         }
+        assert!(
+            blocks.iter().all(|block| !block.commands().is_empty()),
+            "and no empty block"
+        );
     }
     let commands: Vec<&Vec<u8>> = first.iter().flat_map(Block::commands).collect();
     for node in 1..=4 {
@@ -744,51 +811,17 @@ fn a_block_commits_once_its_child_in_the_next_view_is_certified() {
             "{node}'s command once"
         );
     }
-    let core = &cores[&NodeId::new(1)];
-    assert_eq!(
-        core.committed(),
-        first.last().unwrap().id(),
-        "the last decided"
-    );
-}
-
-#[test]
-fn a_leader_of_two_views_in_a_row_counts_its_own_vote() {
-    let view = (2..100)
-        .find(|view| leader(*view) == leader(view.saturating_add(1)))
-        .unwrap();
-    let node = leader(view);
-    let mut replica = started(node);
-    let effects = receive(
-        &mut replica,
-        Message::Skip(timed_out(view.saturating_sub(1), &Justify::Genesis)),
-    );
-    let proposed = proposal_in(&effects).unwrap();
-    assert!(
-        effects
-            .messages()
-            .iter()
-            .all(|outgoing| !matches!(outgoing.message(), Message::Vote(_))),
-        "keeps its vote"
-    );
-    let block = proposed.block().id();
-    let others = (1..=4).map(NodeId::new).filter(|other| *other != node);
-    let mut next = None;
-    for other in others.take(2) {
-        let vote = Vote::sign(&key(other.get()), DOMAIN, other, View::new(view), block);
-        next = proposal_in(&receive(&mut replica, Message::Vote(vote)));
+    let last = first.last().unwrap();
+    for core in cores.values() {
+        assert_eq!(core.committed(), last.id(), "the last decided");
+        assert_eq!(core.view().get(), last.view().get() + 1, "idle after it");
     }
-    assert_eq!(
-        next.map(|next| next.block().view()),
-        Some(View::new(view.saturating_add(1))),
-        "two more votes make a quorum"
-    );
 }
 
 #[test]
-fn a_replica_remembers_its_votes_across_a_restart() {
+fn a_replica_remembers_its_shares_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let node = leader(1);
+    let node = top(1);
     let (mut journal, fresh) = Journal::open(dir.path(), Options::default()).unwrap();
     assert_eq!(fresh, Recovered::default(), "nothing yet");
     let mut replica = Core::recover(config(node), fresh);
@@ -803,33 +836,22 @@ fn a_replica_remembers_its_votes_across_a_restart() {
     let again = restarted.handle(Event::Start).persisted();
     assert_eq!(restarted.view(), View::new(1), "back in its view");
     assert!(proposal_in(&again).is_none(), "proposes once a view");
-    let twin = Proposal::sign(
-        &key(node.get()),
-        DOMAIN,
-        node,
-        Block::untimed(View::new(1), Justify::Genesis, vec![b"twin".to_vec()]),
-        None,
-    );
+    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
     assert_ne!(twin.block().id(), proposed.block().id(), "another block");
     let effects = receive(&mut restarted, Message::Proposal(twin));
     assert_eq!(
         effects.rejected(),
-        Some(Rejection::Voted(View::new(1))),
-        "votes once a view"
+        Some(Rejection::Voted(View::new(1), Rank::TOP)),
+        "notarizes once a rank"
     );
 }
 
 #[test]
-fn an_idle_leader_proposes_nothing_and_waits_out_its_view() {
-    let mut first = core(leader(1));
+fn an_idle_proposer_proposes_nothing_and_stays_in_its_view() {
+    let mut first = core(top(1));
     let effects = first.handle(Event::Start).persisted();
     assert_eq!(first.view(), View::new(1), "in the first view");
     assert!(proposal_in(&effects).is_none(), "nothing to decide");
-    assert_eq!(
-        effects.timer().map(|timer| timer.view()),
-        Some(View::new(1)),
-        "the view times out"
-    );
 
     // A command forwarded to it is proposed at once.
     let command = b"forwarded".to_vec();
@@ -838,8 +860,22 @@ fn an_idle_leader_proposes_nothing_and_waits_out_its_view() {
     assert_eq!(proposed.block().commands(), [command], "proposes it");
 }
 
+/// Where `effects` forward commands, and which.
+fn forwards(effects: &Effects) -> Vec<(To, Vec<Vec<u8>>)> {
+    effects
+        .messages()
+        .iter()
+        .filter_map(|outgoing| {
+            let Message::Forward(commands) = outgoing.message() else {
+                return None;
+            };
+            Some((outgoing.to(), commands.clone()))
+        })
+        .collect()
+}
+
 #[test]
-fn a_command_goes_to_the_leader_of_the_view() {
+fn a_command_goes_to_the_proposers_of_the_view() {
     let node = follower(&[1]);
     let mut replica = core(node);
     let _start = replica.handle(Event::Start).persisted();
@@ -847,15 +883,13 @@ fn a_command_goes_to_the_leader_of_the_view() {
     let effects = replica
         .handle(Event::Submitted(command.clone()))
         .persisted();
-    let [outgoing] = effects.messages() else {
-        panic!("one message: {:?}", effects.messages());
-    };
-    assert_eq!(outgoing.to(), To::One(leader(1)), "to the leader");
-    assert_eq!(
-        outgoing.message(),
-        &Message::Forward(vec![command]),
-        "the command"
-    );
+    let expected: Vec<(To, Vec<Vec<u8>>)> = committee()
+        .ranking(View::new(1))
+        .proposers()
+        .filter(|(_, proposer)| *proposer != node)
+        .map(|(_, proposer)| (To::One(proposer), vec![command.clone()]))
+        .collect();
+    assert_eq!(forwards(&effects), expected, "to each other proposer");
 
     // Forwarded commands go no further.
     let other = b"other".to_vec();
@@ -863,115 +897,23 @@ fn a_command_goes_to_the_leader_of_the_view() {
     assert!(kept.messages().is_empty(), "kept for later");
 }
 
-/// The votes of two members other than `node` for `block` in `view`.
-fn two_votes(node: NodeId, view: u64, block: BlockId) -> impl Iterator<Item = Message> {
-    (1..=4)
-        .map(NodeId::new)
-        .filter(move |other| *other != node)
-        .take(2)
-        .map(move |other| {
-            let vote = Vote::sign(&key(other.get()), DOMAIN, other, View::new(view), block);
-            Message::Vote(vote)
-        })
-}
-
 #[test]
-fn a_leader_proposes_after_commands_until_they_decide_then_idles() {
-    let first = proposal(1, Justify::Genesis, None);
-    let commands = first.block().id();
-
-    // The leader of view 2 certifies the block of commands, and proposes
-    // an empty block after it: only that one's certificate commits it.
-    let node = leader(2);
-    let mut replica = core(node);
-    let _start = replica.handle(Event::Start).persisted();
-    let mut effects = receive(&mut replica, Message::Proposal(first.clone()));
-    for vote in two_votes(node, 1, commands) {
-        effects = receive(&mut replica, vote);
-    }
-    let after = proposal_in(&effects).unwrap();
-    assert_eq!(after.block().view(), View::new(2), "in the next view");
-    assert!(after.block().commands().is_empty(), "empty");
-
-    // The leader of view 3 decides the commands, and proposes once more,
-    // to show the others the certificate that decides them.
-    let (shown, decided) = next_leader(&[&first, &after], 3);
-    assert_eq!(decided, [commands], "decides the commands");
-    assert!(shown.block().commands().is_empty(), "empty");
-
-    // The leader of view 4 has nothing more to show.
-    let (idle, _decided) = next_leader(&[&first, &after, &shown], 4);
-    assert!(idle.block().view() < View::new(4), "idles");
-}
-
-/// The leader of `view`, a fresh replica, once it saw `chain` and the
-/// votes that certify its last block in the view before: what it proposes
-/// next, the last of the chain if nothing, and what it decided.
-fn next_leader(chain: &[&Proposal], view: u64) -> (Proposal, Vec<BlockId>) {
-    let node = leader(view);
-    let mut replica = core(node);
-    let _start = replica.handle(Event::Start).persisted();
-    for proposal in chain {
-        let _voted = receive(&mut replica, Message::Proposal((*proposal).clone()));
-    }
-    let last = chain.last().unwrap();
-    let mut decided = Vec::new();
-    let mut proposed = None;
-    for vote in two_votes(node, view.saturating_sub(1), last.block().id()) {
-        let effects = receive(&mut replica, vote);
-        decided.extend(effects.decided().iter().map(Block::id));
-        proposed = proposed.or_else(|| proposal_in(&effects));
-    }
-    assert_eq!(replica.view(), View::new(view), "in view {view}");
-    (proposed.unwrap_or_else(|| (*last).clone()), decided)
-}
-
-#[test]
-fn the_commands_a_block_leaves_out_go_with_the_vote() {
-    let node = follower(&[1, 2]);
-    let mut replica = started(node);
-    let other = Proposal::sign(
-        &key(leader(1).get()),
-        DOMAIN,
-        leader(1),
-        Block::untimed(View::new(1), Justify::Genesis, vec![b"other".to_vec()]),
-        None,
-    );
-    let effects = receive(&mut replica, Message::Proposal(other));
-    let sent: Vec<(To, &Message)> = effects
-        .messages()
-        .iter()
-        .map(|outgoing| (outgoing.to(), outgoing.message()))
-        .collect();
-    let forward = Message::Forward(vec![b"command".to_vec()]);
-    assert_eq!(sent.len(), 2, "a vote and its commands: {sent:?}");
-    assert!(
-        matches!(sent[0], (To::One(to), Message::Vote(_)) if to == leader(2)),
-        "the vote"
-    );
-    assert_eq!(sent[1], (To::One(leader(2)), &forward), "the commands");
-}
-
-#[test]
-fn a_leader_that_proposed_hands_later_commands_on() {
-    let node = leader(1);
-    assert_ne!(leader(2), node, "another leader next");
+fn a_proposer_that_proposed_hands_later_commands_on() {
+    let node = top(1);
     let mut first = started(node);
     let late = b"late".to_vec();
     let effects = first.handle(Event::Submitted(late.clone())).persisted();
-    let [outgoing] = effects.messages() else {
-        panic!("one message: {:?}", effects.messages());
-    };
-    assert_eq!(outgoing.to(), To::One(leader(2)), "to the next leader");
-    let Message::Forward(commands) = outgoing.message() else {
-        panic!("forwards: {outgoing:?}");
-    };
-    // Its own block is not certified yet: its commands go along too.
-    assert!(commands.contains(&late), "the command: {commands:?}");
+    let forwarded = forwards(&effects);
+    assert_eq!(forwarded.len(), 3, "to the other proposers: {forwarded:?}");
+    for (to, commands) in forwarded {
+        assert_ne!(to, To::One(node), "not itself");
+        // Its own block is not notarized yet: its commands go along too.
+        assert!(commands.contains(&late), "the command: {commands:?}");
+    }
 }
 
 #[test]
-fn more_than_f_attestations_certify_a_state_and_timeouts_renew_them() {
+fn more_than_f_attestations_certify_a_state_and_stalls_renew_them() {
     let root = Digest::new([6; 32]);
     let state = (Height::new(3), root);
     let mut ours = started(NodeId::new(1));
@@ -1016,9 +958,9 @@ fn more_than_f_attestations_certify_a_state_and_timeouts_renew_them() {
     assert_eq!(certificate.root(), root, "our root");
     assert_eq!(certificate.time(), Time::new(10), "as fresh as ours");
 
-    // A view that times out attests again, fresher.
+    // A view that stalls attests again, fresher.
     ours.tick(Time::new(50));
-    let expired = ours.handle(Event::Expired(ours.view())).persisted();
+    let expired = stall(&mut ours);
     let renewed = expired.messages().iter().find_map(|outgoing| {
         if let Message::Attestation(attestation) = outgoing.message() {
             Some(attestation.clone())
@@ -1281,10 +1223,9 @@ fn a_change_the_committee_admits_ends_the_epoch_at_its_block() {
             Message::Proposal(proposal) => proposal.block().commands().contains(&late),
             Message::Forward(commands) => commands.contains(&late),
             Message::Vote(_)
-            | Message::Timeout(_)
             | Message::Fetch(_)
             | Message::Deliver(_)
-            | Message::Skip(_)
+            | Message::Certificate(_)
             | Message::Checkpoint(_)
             | Message::Certified(_)
             | Message::Want(..)
@@ -1337,25 +1278,31 @@ fn a_replica_restarted_at_the_end_of_its_epoch_takes_the_state_there_again() {
 }
 
 #[test]
-fn a_restarted_replica_draws_the_leaders_it_drew() {
-    // Decided: view 1, then view 3, whose leader of view 2 missed its turn.
+fn a_restarted_replica_draws_the_proposers_it_drew() {
+    // Decided: view 1, then view 2 of the second rank, whose top missed
+    // its turn.
     let first = Block::untimed(View::new(1), Justify::Genesis, vec![b"a".to_vec()]);
-    let third = Block::untimed(View::new(3), certify(1, first.id()), vec![b"b".to_vec()]);
+    let second = Block::new(
+        (View::new(2), second()),
+        certify(1, first.id()),
+        Time::ZERO,
+        vec![b"b".to_vec()],
+    );
     let mut recovered = Recovered::default();
-    for block in [&first, &third] {
+    for block in [&first, &second] {
         recovered.note(Record::Block(block.clone()));
     }
-    recovered.note(Record::Committed(third.id(), third.view()));
+    recovered.note(Record::Committed(second.id(), second.view()));
     let mut expected = Annals::default();
     expected.record(&committee(), DOMAIN, Epoch::FIRST, &first);
-    expected.record(&committee(), DOMAIN, Epoch::FIRST, &third);
+    expected.record(&committee(), DOMAIN, Epoch::FIRST, &second);
     assert_ne!(expected, Annals::default(), "turns on record");
     let restarted = Core::recover(config(NodeId::new(1)), recovered);
     assert_eq!(restarted.annals, expected, "the turns it decided");
-    let silent = committee().leader(View::new(2));
+    let silent = top(2);
     assert!(
-        (11..200).all(|view| restarted.leader_of(View::new(view)) != silent),
-        "the leader that missed is drawn no more"
+        (11..200).all(|view| restarted.ranking_of(View::new(view)).of(silent).is_none()),
+        "the proposer that missed is drawn no more"
     );
 
     // Restarted at the end of its epoch, it draws afresh.
@@ -1482,31 +1429,28 @@ fn a_replica_answers_a_handoff_from_one_further_behind() {
     };
     assert_eq!(answers(&mut ahead, handoff(vec![first])), 0, "level");
     assert_eq!(answers(&mut ahead, handoff(Vec::new())), 1, "behind");
-    assert_eq!(
-        answers(&mut ahead, handoff(Vec::new())),
-        0,
-        "once a timeout"
-    );
+    assert_eq!(answers(&mut ahead, handoff(Vec::new())), 0, "once a stall");
 }
 
 #[test]
-fn a_replica_shows_one_that_missed_an_epoch_how_it_ended_once_a_timeout() {
+fn a_replica_shows_one_that_missed_an_epoch_how_it_ended_once_a_stall() {
     let first = succession_to(1, &[1, 2, 3], BlockId::new([1; 32]));
     let mut recovered = Recovered::default();
     recovered.note(Record::Epoch(first));
     let mut ahead = Core::recover(config(NodeId::new(1)), recovered);
     let _started = ahead.handle(Event::Start).persisted();
-    // A timeout signed in the epoch before, by a member and by one the
+    // A share signed in the epoch before, by a member and by one the
     // next committee left out.
+    let share = |node: u64| {
+        Message::Vote(vote(
+            NodeId::new(node),
+            (3, Stage::Notarize(Rank::TOP)),
+            BlockId::GENESIS,
+        ))
+    };
     let stale = |node: u64| Event::Received {
         from: NodeId::new(node),
-        message: Message::Timeout(Timeout::sign(
-            &key(node),
-            DOMAIN,
-            NodeId::new(node),
-            View::new(3),
-            Justify::Genesis,
-        )),
+        message: share(node),
     };
     let handed = |core: &mut Core, event| {
         let step = core.handle(event).persisted();
@@ -1516,24 +1460,17 @@ fn a_replica_shows_one_that_missed_an_epoch_how_it_ended_once_a_timeout() {
             .count()
     };
     assert_eq!(handed(&mut ahead, stale(2)), 1, "a member");
-    assert_eq!(handed(&mut ahead, stale(2)), 0, "once a timeout");
+    assert_eq!(handed(&mut ahead, stale(2)), 0, "once a stall");
     assert_eq!(handed(&mut ahead, stale(4)), 1, "one left out");
-    let view = ahead.view();
-    let _expired = ahead.handle(Event::Expired(view)).persisted();
+    let _stalled = stall(&mut ahead);
     assert_eq!(
         handed(&mut ahead, stale(2)),
         1,
-        "again once its timer fires"
+        "again once its view stalls"
     );
     let forwarded = Event::Received {
         from: NodeId::new(3),
-        message: Message::Timeout(Timeout::sign(
-            &key(2),
-            DOMAIN,
-            NodeId::new(2),
-            View::new(3),
-            Justify::Genesis,
-        )),
+        message: share(2),
     };
     assert_eq!(handed(&mut ahead, forwarded), 0, "not its sender's");
 
@@ -1567,7 +1504,7 @@ fn a_restarted_replica_offers_the_change_its_blocks_endorse() {
     assert_eq!(restarted.pending, vec![offered], "three do");
 }
 
-/// A key of height 5, which lasts 8 views, for `node`, from `nonce`.
+/// A key of height 5, which lasts 4 views, for `node`, from `nonce`.
 fn forged_for(node: NodeId, forge: Forge, nonce: u8) -> Forged {
     let recipe = Recipe::new([nonce; 16], oleaph_crypto::lms::Height::H5);
     Forged::new(
@@ -1700,11 +1637,7 @@ fn a_replica_that_missed_the_introductions_fetches_them_and_follows() {
     // A replica that took part in none of it: the newest certificate
     // holds leaves of keys only the blocks it lacks introduce.
     let mut behind = started(NodeId::new(4));
-    let next = proposal(
-        last.justify().view().get() + 1,
-        last.justify().clone(),
-        None,
-    );
+    let next = proposal(last.view().get(), last.justify().clone());
     let mut answer = receive(&mut behind, Message::Proposal(next.clone()));
     assert!(
         matches!(answer.rejected(), Some(Rejection::Unintroduced(..))),
@@ -1734,7 +1667,7 @@ fn a_replica_that_missed_the_introductions_fetches_them_and_follows() {
 }
 
 #[test]
-fn a_fetched_block_leads_back_only_to_older_views() {
+fn a_fetched_block_leads_back_only_to_undecided_views() {
     let fetches = |effects: &Effects| {
         effects
             .messages()
@@ -1745,22 +1678,21 @@ fn a_fetched_block_leads_back_only_to_older_views() {
             .count()
     };
     let mut core = started(NodeId::new(4));
-    for (view, extends) in [(5, 4), (6, 6)] {
-        let block = Block::untimed(
-            View::new(view),
-            certify(extends, BlockId::new([7; 32])),
-            Vec::new(),
-        );
-        core.trace(block.id());
-        let delivered = receive(&mut core, Message::Deliver(block));
-        assert_eq!(delivered.rejected(), None, "wanted");
-        assert_eq!(
-            fetches(&delivered),
-            usize::from(extends < view),
-            "{view} extends {extends}"
-        );
-        core.wanted.clear();
-    }
+    let block = Block::untimed(View::new(5), certify(4, BlockId::new([7; 32])), Vec::new());
+    core.trace(block.id());
+    let delivered = receive(&mut core, Message::Deliver(block));
+    assert_eq!(delivered.rejected(), None, "wanted");
+    assert_eq!(fetches(&delivered), 1, "its parent");
+    core.wanted.clear();
+    core.committed = (BlockId::new([7; 32]), View::new(4));
+    let child = Block::untimed(
+        View::new(5),
+        certify(4, BlockId::new([7; 32])),
+        vec![b"x".to_vec()],
+    );
+    core.trace(child.id());
+    let answered = receive(&mut core, Message::Deliver(child));
+    assert_eq!(fetches(&answered), 0, "decided already");
 }
 
 #[test]
@@ -1803,9 +1735,8 @@ fn a_replica_asks_again_for_the_keys_that_never_came() {
         "{:?}",
         started.forges()
     );
-    // Neither key comes, and the view runs out.
-    let view = core.view;
-    let expired = core.handle(Event::Expired(view)).persisted();
+    // Neither key comes, and the view stalls.
+    let expired = stall(&mut core);
     assert!(
         asked.iter().all(|forge| expired.forges().contains(forge)),
         "asked again: {:?}",

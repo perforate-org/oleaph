@@ -6,28 +6,33 @@
 //! `f` of them may lie, stay silent or sign two things at once without the
 //! others deciding differently.
 //!
-//! The protocol is `HotStuff` with a two-chain commit, as `HotStuff-2` and
-//! Jolteon run it:
+//! The protocol runs in rounds, as the Internet Computer's consensus does:
 //!
-//! - each [`View`] has its own leader, drawn from the [`Committee`]'s
-//!   members less those that the decided blocks' [`Schedule`] shows
-//!   missed their last turn, who proposes one [`Block`] on top of the
-//!   newest certified block;
-//! - replicas send their [`Vote`]s to the next view's leader, whose
-//!   quorum of them is a [`Certificate`] that starts the next view;
-//! - a replica that waits too long sends a [`Timeout`], and a quorum of
-//!   those is a [`TimeoutCertificate`] that starts the next view instead;
-//! - a block commits once its child from the very next view is certified.
+//! - each [`View`] ranks up to [`Rank::COUNT`] proposers, drawn from the
+//!   [`Committee`]'s members less those that the decided blocks'
+//!   [`Schedule`] shows missed their last turn; each proposes one
+//!   [`Block`] on a notarized block of the view before, the lower its
+//!   rank the sooner;
+//! - every replica shares notarization, a [`Vote`] of
+//!   [`Stage::Notarize`] sent to every replica, for the block of the
+//!   lowest rank it holds once that rank's turn came, and for no block
+//!   of a higher rank after it; a quorum of shares for a block is a
+//!   [`Certificate`] that notarizes it and starts the next view;
+//! - a replica that leaves a view on a block, having shared notarization
+//!   for no other there, shares its finalization ([`Stage::Finalize`]);
+//!   a quorum of those decides the block and its ancestors;
+//! - a view that stalls sends again what it sent, and its proposers then
+//!   propose even an empty block, to finalize the blocks before.
 //!
 //! A replica is a [`Core`]: a deterministic state machine that takes an
 //! [`Event`] and returns a [`Step`]. It reads no clock and does no I/O, so
 //! a simulation drives exactly the code a node runs. A step's messages
-//! may include a vote, which binds the replica never to vote again in that
-//! view, so they are handed over only once what the event changed is
-//! durable: a [`Journal`] writes the step's records to a write-ahead log
+//! may include a share, which binds the replica never to share again for
+//! that rank in that view, so they are handed over only once what the
+//! event changed is durable: a [`Journal`] writes the step's records to a write-ahead log
 //! and only then hands over its [`Effects`]. After a crash,
 //! [`Journal::open`] reads them back into a [`Recovered`] replica, which
-//! [`Core::recover`] restarts without voting twice in a view, and a
+//! [`Core::recover`] restarts without sharing twice for a rank, and a
 //! [`Ledger`] applies the decided blocks' commands to the shard's state.
 //!
 //! A [`Replica`] puts these together on a node: its [`Host`] carries the
@@ -56,7 +61,6 @@ mod core;
 mod message;
 mod rejection;
 mod replica;
-mod timeout;
 mod view;
 mod vote;
 mod wire;
@@ -68,12 +72,12 @@ pub use checkpoint::{
     StateRoot, Succession,
 };
 pub use committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Signatures,
-    Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Ranking,
+    Signatures, Unfit, Vouchers,
 };
 pub use core::{
     Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Recipe,
-    Recovered, Safety, Schedule, Step, TURNS, Timer, To, Track,
+    Recovered, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
 };
 pub use message::Message;
 pub use rejection::Rejection;
@@ -89,10 +93,9 @@ pub use replica::{
 };
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
-pub use timeout::{Timeout, TimeoutCertificate};
-pub use view::{Epoch, Time, View};
+pub use view::{Epoch, Rank, Time, View};
 pub use vote::{
-    Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Sign, Vote,
+    Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Sign, Stage, Vote,
 };
 
 /// What the tests share: four members with keys from their ids, in one
@@ -111,7 +114,9 @@ mod fixture {
     use crate::checkpoint::{
         Checkpoint, CheckpointCertificate, Height, Share, StateRoot, Succession, Tally,
     };
-    use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
+    use crate::committee::{
+        Change, ChangeCertificate, Committee, Domain, Endorsement, Ranking, Vouchers,
+    };
     use crate::view::{Epoch, Time, View};
     use crate::vote::BlockId;
 
@@ -169,9 +174,10 @@ mod fixture {
         Vouchers::new(committee(), DOMAIN)
     }
 
-    /// The leader of `view` in [`committee`], with no turns on record.
-    pub(crate) fn leaders(view: View) -> Option<NodeId> {
-        committee().leader(view)
+    /// The proposers of `view` in [`committee`] by rank, with no turns
+    /// on record.
+    pub(crate) fn ranking(view: View) -> Ranking {
+        committee().ranking(view)
     }
 
     /// Where each of `members` listens: on its own port of the loopback

@@ -1028,7 +1028,7 @@ mod tests {
     use crate::replica::terms::{Amendment, AmendmentCertificate, Peers, Setting, Taking, Terms};
     use crate::view::Epoch;
     use crate::view::Time;
-    use crate::view::View;
+    use crate::view::{Rank, View};
     use crate::vote::{BlockId, Justify};
 
     use std::num::NonZeroU64;
@@ -1104,7 +1104,7 @@ mod tests {
     fn ruled_commands_apply_as_the_rules_read_them_or_not_at_all() {
         let claim = |expiry, key: &str| order(&ingress(expiry, 0, key.as_bytes().to_vec()));
         let block = Block::new(
-            View::new(1),
+            (View::new(1), Rank::TOP),
             Justify::Genesis,
             Time::ZERO,
             vec![claim(5, "a"), claim(6, "a"), claim(7, "b")],
@@ -1161,7 +1161,7 @@ mod tests {
         let ingress = |expiry| ingress(expiry, 1, bytes.clone());
         let twice = ingress(2);
         let first = Block::new(
-            View::new(1),
+            (View::new(1), Rank::TOP),
             Justify::Genesis,
             Time::new(1),
             vec![order(&twice), order(&twice), order(&ingress(0))],
@@ -1179,7 +1179,7 @@ mod tests {
             "once, and not past its expiry"
         );
         let later = Block::new(
-            View::new(2),
+            (View::new(2), Rank::TOP),
             Justify::Genesis,
             Time::new(2),
             vec![order(&twice)],
@@ -1216,7 +1216,7 @@ mod tests {
         let bytes = Command::Script(script).encode().unwrap().payload().to_vec();
         let sent = ingress(2, 1, bytes);
         let block = Block::new(
-            View::new(1),
+            (View::new(1), Rank::TOP),
             Justify::Genesis,
             Time::new(1),
             vec![order(&sent)],
@@ -1248,8 +1248,14 @@ mod tests {
         let genuine = ingress(5, 1, bytes);
         let forged =
             Order::Command(SignedIngress::sign(&key(1), &shard(), genuine.clone())).encode();
-        let block =
-            |view, commands| Block::new(View::new(view), Justify::Genesis, Time::ZERO, commands);
+        let block = |view, commands| {
+            Block::new(
+                (View::new(view), Rank::TOP),
+                Justify::Genesis,
+                Time::ZERO,
+                commands,
+            )
+        };
         let mut open = Ledger::new(ShardState::default());
         assert_eq!(
             open.apply(&block(1, vec![forged]), &vouchers()),
@@ -1617,7 +1623,7 @@ mod tests {
                         order(&ingress(time.checked_add(minutes).unwrap(), nonce, command))
                     })
                     .collect();
-                let block = Block::new(View::new(view), Justify::Genesis, Time::new(time), commands);
+                let block = Block::new((View::new(view), Rank::TOP), Justify::Genesis, Time::new(time), commands);
                 let _settled = ledger.apply(&block, &vouchers());
                 prop_assert_eq!(
                     ledger.tree.attested(&ledger.summary()),

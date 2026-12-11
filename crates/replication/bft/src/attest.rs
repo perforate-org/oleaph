@@ -1,11 +1,11 @@
 //! Attestations: each member's word for the state the shard's blocks
 //! made, and the certificate enough of them make.
 //!
-//! After each block it applies, and again each time a view times out, a
+//! After each block it applies, and again each time a view stalls, a
 //! member signs an [`Attestation`]: at this time by its clock, it had
 //! applied the blocks up to this [`Height`], and its state's attested
 //! root (see [`Proof`](crate::Proof)) is this. A committee that decides
-//! nothing makes no blocks, so the timeouts keep the attestations fresh.
+//! nothing makes no blocks, so the stalls keep the attestations fresh.
 //!
 //! Every honest member that reached a height holds the same state there,
 //! so `f + 1` members that attest the same root at the same height are a

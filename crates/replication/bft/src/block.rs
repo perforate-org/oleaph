@@ -1,4 +1,4 @@
-//! Blocks of commands, and a leader's proposal of one.
+//! Blocks of commands, and a ranked proposer's proposal of one.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
@@ -10,10 +10,11 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
-use crate::committee::{Change, ChangeCertificate, Committee, Division, Domain, Endorsement};
+use crate::committee::{
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking,
+};
 use crate::rejection::Rejection;
-use crate::timeout::TimeoutCertificate;
-use crate::view::{Time, View};
+use crate::view::{Rank, Time, View};
 use crate::vote::{Ballot, BlockId, Deed, Introduction, Introductions, Justify, Sign};
 use crate::wire::{
     put_chain, put_commands, put_node, put_signature, put_view, read_chain, read_commands,
@@ -34,14 +35,18 @@ const ID_CONTEXT: &str = "oleaph 2026-11 bft block id";
 /// What a proposal's signature is over, after the domain.
 const PROPOSAL: &[u8] = b"oleaph-bft proposal";
 
-/// Commands proposed in a view, on top of the block its certificate
-/// certifies: the parent. Blocks chain by their parents back to genesis.
+/// Commands proposed in a view by the proposer of a rank.
+///
+/// It extends the block of the view before that its certificate
+/// notarizes: the parent. Blocks chain by their parents back to genesis,
+/// a block in every view.
 ///
 /// The commands are opaque here: the shard above decides what they mean,
 /// and applies them in the order their blocks commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     view: View,
+    rank: Rank,
     justify: Justify,
     time: Time,
     commands: Vec<Vec<u8>>,
@@ -49,13 +54,20 @@ pub struct Block {
 }
 
 impl Block {
-    /// The block of `commands` in `view`, extending the block `justify`
-    /// certifies, proposed at `time` by its leader's clock.
+    /// The block of `commands` in `view`, by its proposer of `rank`,
+    /// extending the block `justify` notarizes, proposed at `time` by its
+    /// proposer's clock.
     #[must_use]
-    pub fn new(view: View, justify: Justify, time: Time, commands: Vec<Vec<u8>>) -> Self {
-        let id = id(view, &justify, time, &commands);
+    pub fn new(
+        (view, rank): (View, Rank),
+        justify: Justify,
+        time: Time,
+        commands: Vec<Vec<u8>>,
+    ) -> Self {
+        let id = id((view, rank), &justify, time, &commands);
         Self {
             view,
+            rank,
             justify,
             time,
             commands,
@@ -66,12 +78,12 @@ impl Block {
     /// The block of `commands` in `view`, at the start of time.
     #[cfg(test)]
     pub(crate) fn untimed(view: View, justify: Justify, commands: Vec<Vec<u8>>) -> Self {
-        Self::new(view, justify, Time::ZERO, commands)
+        Self::new((view, Rank::TOP), justify, Time::ZERO, commands)
     }
 
-    /// When its leader proposed it, by the leader's clock: no later than
+    /// When its proposer proposed it, by the proposer's clock: no later than
     /// [`DRIFT`](crate::DRIFT) past the clock of any correct replica that
-    /// voted for it, but maybe earlier than its parent.
+    /// notarized it, but maybe earlier than its parent.
     #[must_use]
     pub const fn time(&self) -> Time {
         self.time
@@ -87,6 +99,12 @@ impl Block {
     #[must_use]
     pub const fn view(&self) -> View {
         self.view
+    }
+
+    /// The rank of its proposer in its view.
+    #[must_use]
+    pub const fn rank(&self) -> Rank {
+        self.rank
     }
 
     /// The certificate of its parent.
@@ -109,6 +127,7 @@ impl Block {
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_view(out, self.view)?;
+        out.write_all(&[self.rank.get()])?;
         self.justify.encode(out)?;
         out.write_all(&self.time.get().to_le_bytes())?;
         put_commands(out, &self.commands)
@@ -116,9 +135,15 @@ impl Block {
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let view = read_view(reader)?;
+        let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let justify = Justify::decode(reader)?;
         let time = Time::new(reader.read()?);
-        Ok(Self::new(view, justify, time, read_commands(reader)?))
+        Ok(Self::new(
+            (view, rank),
+            justify,
+            time,
+            read_commands(reader)?,
+        ))
     }
 }
 
@@ -246,7 +271,7 @@ impl Order {
     ///
     /// # Errors
     ///
-    /// When they encode none: a faulty leader proposed them.
+    /// When they encode none: a faulty proposer proposed them.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         match reader.read::<u8>()? {
@@ -373,7 +398,7 @@ impl IngressId {
 /// principal it applies as.
 ///
 /// A client may hand the same ingress to several replicas, since it
-/// cannot tell which of them lie, and a faulty leader may propose one that
+/// cannot tell which of them lie, and a faulty proposer may propose one that
 /// was decided before; the [`Ledger`](crate::Ledger) applies it once. The
 /// nonce tells apart two submissions of the same command.
 ///
@@ -584,12 +609,12 @@ fn signed(shard: &Shard, ingress: &Ingress) -> Vec<u8> {
 
 /// The id of a block: a hash over every field, each length-prefixed so
 /// that no two blocks share an encoding. The certificate counts by its
-/// view and block alone, since every certificate of one view certifies the
-/// same block.
-fn id(view: View, justify: &Justify, time: Time, commands: &[Vec<u8>]) -> BlockId {
+/// view and block alone: any of them shows the parent notarized.
+fn id((view, rank): (View, Rank), justify: &Justify, time: Time, commands: &[Vec<u8>]) -> BlockId {
     let mut hasher = blake3::Hasher::new_derive_key(ID_CONTEXT);
     let _header = hasher
         .update(&view.get().to_le_bytes())
+        .update(&[rank.get()])
         .update(&justify.view().get().to_le_bytes())
         .update(justify.block().as_bytes())
         .update(&time.get().to_le_bytes())
@@ -612,31 +637,21 @@ fn statement(domain: Domain, block: BlockId) -> Vec<u8> {
     [domain.as_bytes().as_slice(), PROPOSAL, block.as_bytes()].concat()
 }
 
-/// A leader proposes a block in its view. When the view before ended in a
-/// timeout, it shows the timeout certificate that let it start.
+/// A ranked proposer proposes a block in its view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     block: Block,
-    timeout: Option<TimeoutCertificate>,
     proposer: NodeId,
     ballot: Ballot,
 }
 
 impl Proposal {
-    /// `proposer`'s proposal of `block`, after `timeout` when the view
-    /// before timed out.
+    /// `proposer`'s proposal of `block`.
     #[must_use]
-    pub fn sign(
-        key: &impl Sign,
-        domain: Domain,
-        proposer: NodeId,
-        block: Block,
-        timeout: Option<TimeoutCertificate>,
-    ) -> Self {
+    pub fn sign(key: &impl Sign, domain: Domain, proposer: NodeId, block: Block) -> Self {
         let ballot = key.ballot(block.view, Deed::Propose, &statement(domain, block.id()));
         Self {
             block,
-            timeout,
             proposer,
             ballot,
         }
@@ -655,39 +670,30 @@ impl Proposal {
         &self.block
     }
 
-    /// The timeout certificate of the view before, if it timed out.
-    #[must_use]
-    pub const fn timeout(&self) -> Option<&TimeoutCertificate> {
-        self.timeout.as_ref()
-    }
-
     /// Who proposed it.
     #[must_use]
     pub const fn proposer(&self) -> NodeId {
         self.proposer
     }
 
-    /// Checks that the leader of the block's view, as `leaders` draws it,
-    /// signed it, that every
-    /// certificate it carries checks out, and that they justify the view:
-    /// the block extends a certificate from the view right before, or the
-    /// view before timed out and the block extends a certificate at least
-    /// as new as any signer of the timeout knew.
+    /// Checks that the proposer of the block's rank in its view, as
+    /// `ranking` draws them, signed it, and that the block extends a
+    /// block of the view right before that its certificate notarizes.
     ///
     /// # Errors
     ///
-    /// When the proposer does not lead the view, the signature is not
-    /// theirs, a certificate does not check out, or they do not justify
-    /// the view.
+    /// When the proposer does not hold the block's rank, the signature is
+    /// not theirs, the parent is not of the view before, or its
+    /// certificate does not check out.
     pub fn verify(
         &self,
         committee: &Committee,
         introductions: &Introductions,
         domain: Domain,
-        leaders: impl Fn(View) -> Option<NodeId>,
+        ranking: impl Fn(View) -> Ranking,
     ) -> Result<(), Rejection> {
         let view = self.block.view;
-        if leaders(view) != Some(self.proposer) {
+        if ranking(view).at(self.block.rank) != Some(self.proposer) {
             return Err(Rejection::NotLeader(self.proposer, view));
         }
         let message = statement(domain, self.block.id);
@@ -697,24 +703,13 @@ impl Proposal {
             (self.proposer, view, Deed::Propose),
             &message,
         )?;
-        let extends = self.block.justify.view();
-        let after_timeout = self
-            .timeout
-            .as_ref()
-            .is_some_and(|timeout| timeout.justifies(view, extends));
-        if !view.follows(extends) && !after_timeout {
+        if !view.follows(self.block.justify.view()) {
             return Err(Rejection::Unjustified(view));
         }
-        self.block
-            .justify
-            .verify(committee, introductions, domain)?;
-        self.timeout.as_ref().map_or(Ok(()), |timeout| {
-            timeout.verify(committee, introductions, domain)
-        })
+        self.block.justify.verify(committee, introductions, domain)
     }
 
-    /// The block and the timeout certificate, once [`Proposal::verify`]
-    /// finds them valid.
+    /// The block, once [`Proposal::verify`] finds it valid.
     ///
     /// # Errors
     ///
@@ -724,35 +719,21 @@ impl Proposal {
         committee: &Committee,
         introductions: &Introductions,
         domain: Domain,
-        leaders: impl Fn(View) -> Option<NodeId>,
-    ) -> Result<(Block, Option<TimeoutCertificate>), Rejection> {
-        self.verify(committee, introductions, domain, leaders)?;
-        Ok((self.block, self.timeout))
+        ranking: impl Fn(View) -> Ranking,
+    ) -> Result<Block, Rejection> {
+        self.verify(committee, introductions, domain, ranking)?;
+        Ok(self.block)
     }
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.block.encode(out)?;
-        match &self.timeout {
-            None => out.write_all(&[0])?,
-            Some(timeout) => {
-                out.write_all(&[1])?;
-                timeout.encode(out)?;
-            }
-        }
         put_node(out, self.proposer)?;
         self.ballot.encode(out)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let block = Block::decode(reader)?;
-        let timeout = match reader.read::<u8>()? {
-            0 => None,
-            1 => Some(TimeoutCertificate::decode(reader)?),
-            other => return Err(DecodeError::Tag(other)),
-        };
         Ok(Self {
-            block,
-            timeout,
+            block: Block::decode(reader)?,
             proposer: read_node(reader)?,
             ballot: Ballot::decode(reader)?,
         })
@@ -1059,21 +1040,20 @@ mod orders {
 
 #[cfg(test)]
 mod tests {
-    use crate::fixture::{DOMAIN, committee, key, leaders};
+    use crate::fixture::{DOMAIN, committee, key, ranking};
     use crate::vote::Introductions;
     use std::collections::BTreeMap;
 
     use super::{Block, Proposal, prune};
     use crate::committee::Domain;
     use crate::rejection::Rejection;
-    use crate::timeout::TimeoutCertificate;
     use crate::view::Time;
-    use crate::view::View;
-    use crate::vote::{BlockId, Certificate, Justify};
+    use crate::view::{Rank, View};
+    use crate::vote::{BlockId, Certificate, Justify, Stage};
 
     fn certified(view: u64, block: u8) -> Justify {
         Justify::Certified(Certificate::new(
-            View::new(view),
+            (View::new(view), Stage::Notarize(Rank::TOP)),
             BlockId::new([block; 32]),
             BTreeMap::new(),
         ))
@@ -1097,9 +1077,15 @@ mod tests {
             Block::untimed(View::new(5), certified(4, 1), vec![b"abc".to_vec()]),
             Block::untimed(View::new(5), certified(4, 1), Vec::new()),
             Block::new(
-                View::new(5),
+                (View::new(5), Rank::TOP),
                 certified(4, 1),
                 Time::new(1),
+                commands.clone(),
+            ),
+            Block::new(
+                (View::new(5), Rank::new(1).unwrap()),
+                certified(4, 1),
+                Time::ZERO,
                 commands.clone(),
             ),
         ];
@@ -1127,57 +1113,58 @@ mod tests {
 
     #[test]
     fn a_proposal_checks_what_it_carries() {
-        let leader = committee().leader(View::new(5)).unwrap();
-        let block = Block::untimed(View::new(5), Justify::Genesis, Vec::new());
-        let short = TimeoutCertificate::new(View::new(4), BTreeMap::new(), Justify::Genesis);
-        let proposal = Proposal::sign(
-            &key(leader.get()),
-            DOMAIN,
-            leader,
-            block.clone(),
-            Some(short.clone()),
-        );
-        assert_eq!(proposal.timeout(), Some(&short), "its timeout");
-        assert_eq!(
-            proposal.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
-            Err(Rejection::Short { have: 0, need: 3 }),
-            "timeout"
-        );
+        let top = ranking(View::new(5)).top().unwrap();
+        let none = Introductions::default();
         let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
-        let second = Proposal::sign(&key(leader.get()), DOMAIN, leader, bad_justify, None);
+        let second = Proposal::sign(&key(top.get()), DOMAIN, top, bad_justify);
         assert_eq!(
-            second.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
+            second.verify(&committee(), &none, DOMAIN, ranking),
             Err(Rejection::Short { have: 0, need: 3 }),
             "justify"
         );
-        let third = Proposal::sign(&key(leader.get()), DOMAIN, leader, block, None);
+        let finalized = Justify::Certified(Certificate::new(
+            (View::new(4), Stage::Finalize),
+            BlockId::new([1; 32]),
+            BTreeMap::new(),
+        ));
+        let on_finalized = Block::untimed(View::new(5), finalized, Vec::new());
+        let finalization = Proposal::sign(&key(top.get()), DOMAIN, top, on_finalized);
         assert_eq!(
-            third.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
+            finalization.verify(&committee(), &none, DOMAIN, ranking),
+            Err(Rejection::Unjustified(View::new(4))),
+            "a finalization is no notarization"
+        );
+        let block = Block::untimed(View::new(5), Justify::Genesis, Vec::new());
+        let third = Proposal::sign(&key(top.get()), DOMAIN, top, block);
+        assert_eq!(
+            third.verify(&committee(), &none, DOMAIN, ranking),
             Err(Rejection::Unjustified(View::new(5))),
             "skips views"
         );
-        let first = committee().leader(View::new(1)).unwrap();
+        let first = ranking(View::new(1)).top().unwrap();
         let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
-        let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone(), None);
+        let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone());
         assert_eq!(
-            fourth.verify(&committee(), &Introductions::default(), DOMAIN, leaders),
+            fourth.verify(&committee(), &none, DOMAIN, ranking),
             Ok(()),
             "valid"
         );
-        assert_eq!(fourth.timeout(), None, "no timeout");
+        assert_eq!(fourth.proposer(), first, "its proposer");
+        let second_rank = ranking(View::new(1)).at(Rank::new(1).unwrap()).unwrap();
+        let ranked = Proposal::sign(&key(second_rank.get()), DOMAIN, second_rank, valid.clone());
         assert_eq!(
-            fourth.verify(
-                &committee(),
-                &Introductions::default(),
-                Domain::new([9; 32]),
-                leaders
-            ),
+            ranked.verify(&committee(), &none, DOMAIN, ranking),
+            Err(Rejection::NotLeader(second_rank, View::new(1))),
+            "of another rank"
+        );
+        assert_eq!(
+            fourth.verify(&committee(), &none, Domain::new([9; 32]), ranking),
             Err(Rejection::Forged(first)),
             "another shard's"
         );
         assert_eq!(
-            fourth.open(&committee(), &Introductions::default(), DOMAIN, leaders),
-            Ok((valid, None)),
+            fourth.open(&committee(), &none, DOMAIN, ranking),
+            Ok(valid),
             "opened"
         );
     }

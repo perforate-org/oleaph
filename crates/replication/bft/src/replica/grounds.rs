@@ -222,7 +222,7 @@ mod tests {
     use crate::fixture::{caller, committee, ingress, key, vouchers};
     use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
-    use crate::view::{Time, View};
+    use crate::view::{Rank, Time, View};
     use crate::vote::Justify;
 
     const ID: TxnId = TxnId::new(7);
@@ -298,7 +298,7 @@ mod tests {
     fn apply(ledger: &mut Ledger, command: Vec<u8>) -> Settled {
         let view = ledger.height().get().checked_add(1).unwrap();
         let block = Block::new(
-            View::new(view),
+            (View::new(view), Rank::TOP),
             Justify::Genesis,
             Time::new(view),
             vec![command],

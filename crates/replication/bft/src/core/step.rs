@@ -11,35 +11,50 @@ use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::committee::Vouchers;
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::view::View;
-use crate::vote::{BlockId, Justify};
+use std::io::{self, Write};
 
-/// What a replica must not forget across a crash.
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::view::{Rank, View};
+use crate::vote::BlockId;
+use crate::wire::{put_count, put_view, read_count, read_view};
+
+/// What a replica must not forget across a crash, so that it signs with
+/// no LMS leaf twice and keeps its word.
 ///
-/// The last view it voted or gave up in, so it never votes twice in a
-/// view; the last view it proposed in, so it never proposes two blocks in
-/// a view; and the newest certificate it knows, so it never votes against
-/// a commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The view it is in, so that it never shares notarization in a view it
+/// left, nor finalization in one it left before; the block of each rank
+/// it shared notarization for there, so that it shares for no second one
+/// of a rank, and shares finalization only for a block it notarized
+/// alone; and the last view it proposed in, so that it never proposes two
+/// blocks in a view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Safety {
-    voted: View,
+    view: View,
+    noted: BTreeMap<Rank, BlockId>,
     proposed: View,
-    lock: Justify,
 }
 
 impl Safety {
-    pub(crate) const fn new(voted: View, proposed: View, lock: Justify) -> Self {
+    pub(crate) const fn new(view: View, noted: BTreeMap<Rank, BlockId>, proposed: View) -> Self {
         Self {
-            voted,
+            view,
+            noted,
             proposed,
-            lock,
         }
     }
 
-    /// The last view the replica voted or gave up in.
+    /// The view the replica is in.
     #[must_use]
-    pub const fn voted(&self) -> View {
-        self.voted
+    pub const fn view(&self) -> View {
+        self.view
+    }
+
+    /// The block of each rank the replica shared notarization for in its
+    /// view.
+    #[must_use]
+    pub const fn noted(&self) -> &BTreeMap<Rank, BlockId> {
+        &self.noted
     }
 
     /// The last view the replica proposed in.
@@ -48,10 +63,35 @@ impl Safety {
         self.proposed
     }
 
-    /// The newest certificate the replica knows.
-    #[must_use]
-    pub const fn lock(&self) -> &Justify {
-        &self.lock
+    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_view(out, self.view)?;
+        put_view(out, self.proposed)?;
+        put_count(out, self.noted.len())?;
+        self.noted.iter().try_for_each(|(rank, block)| {
+            out.write_all(&[rank.get()])?;
+            block.encode(out)
+        })
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view = read_view(reader)?;
+        let proposed = read_view(reader)?;
+        let mut noted = BTreeMap::new();
+        for _ in 0..read_count(reader)? {
+            let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
+            if noted
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= rank)
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _first = noted.insert(rank, BlockId::decode(reader)?);
+        }
+        Ok(Self {
+            view,
+            noted,
+            proposed,
+        })
     }
 }
 
@@ -93,18 +133,28 @@ impl Outgoing {
 /// A timer to arm.
 ///
 /// When it expires, the driver hands the replica
-/// [`Event::Expired`](crate::Event::Expired) with its view. Its length is
-/// the driver's base timeout doubled `attempt` times, so that views grow
-/// long enough to succeed once the network settles.
+/// [`Event::Expired`](crate::Event::Expired) with its view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Timer {
     view: View,
-    attempt: u32,
+    wait: Wait,
+}
+
+/// How long a timer runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Wait {
+    /// The driver's delay between ranks: the next rank's turn comes.
+    Rank,
+    /// The driver's base timeout doubled this many times, at most three:
+    /// the view made no progress, and the replica sends again what it
+    /// sent, in case it was lost.
+    Stall(u32),
 }
 
 impl Timer {
-    pub(crate) const fn new(view: View, attempt: u32) -> Self {
-        Self { view, attempt }
+    pub(crate) const fn new(view: View, wait: Wait) -> Self {
+        Self { view, wait }
     }
 
     /// The view it is for.
@@ -113,10 +163,10 @@ impl Timer {
         self.view
     }
 
-    /// How many views in a row timed out before this one.
+    /// How long it runs.
     #[must_use]
-    pub const fn attempt(&self) -> u32 {
-        self.attempt
+    pub const fn wait(&self) -> Wait {
+        self.wait
     }
 }
 
@@ -352,7 +402,7 @@ impl Default for Recovered {
     /// A replica that never ran.
     fn default() -> Self {
         Self {
-            safety: Safety::new(View::GENESIS, View::GENESIS, Justify::Genesis),
+            safety: Safety::default(),
             blocks: BTreeMap::new(),
             committed: (BlockId::GENESIS, View::GENESIS),
             base: None,

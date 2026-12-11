@@ -30,7 +30,7 @@ use oleaph_crypto::lms;
 use super::schedule::{Schedule, Track};
 use crate::block::{Block, Order};
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
 };
 use crate::view::{Epoch, View};
 use crate::vote::Introductions;
@@ -54,11 +54,11 @@ pub struct Annals {
 type Latest<T> = BTreeMap<NodeId, (T, Endorsement)>;
 
 impl Annals {
-    /// The leader of `view` in `committee`, as [`Schedule::leader`] draws
-    /// it.
+    /// The proposers of `view` in `committee` by rank, as
+    /// [`Schedule::ranking`] draws them.
     #[must_use]
-    pub fn leader(&self, committee: &Committee, view: View) -> Option<NodeId> {
-        self.schedule.leader(committee, view)
+    pub fn ranking(&self, committee: &Committee, view: View) -> Ranking {
+        self.schedule.ranking(committee, view)
     }
 
     /// Each member's own last turns on record, by member.

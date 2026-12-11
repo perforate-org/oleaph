@@ -19,7 +19,7 @@ use oleaph_crypto::{Signature, SigningKey, VerifyingKey};
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
-use crate::view::{Epoch, View};
+use crate::view::{Epoch, Rank, View};
 use crate::wire::{
     put_count, put_key, put_node, put_signature, read_count, read_key, read_node, read_signature,
 };
@@ -320,34 +320,74 @@ impl Committee {
         Self::new(members).map_err(|_unfit| DecodeError::Invalid)
     }
 
-    /// The leader of `view`, drawn from the members by a hash of the
-    /// view, so that a leader that stalls or censors holds up one view
-    /// only, and no member always follows the same one.
+    /// The proposers of `view` by rank, drawn from the members by a hash
+    /// of the view, so that a proposer that stalls or censors holds up
+    /// no view for long, and no member always follows the same one.
     ///
-    /// A fixed turn would not do: a block commits once the leaders of the
-    /// next two views certify it and its child, so a member always
-    /// followed by a silent one would never see its blocks commit.
-    ///
-    /// This is the leader with no turns on record: a replica draws by
-    /// its [`Schedule`](crate::Schedule), which leaves out members that
+    /// This is the order with no turns on record: a replica draws by its
+    /// [`Schedule`](crate::Schedule), which leaves out members that
     /// missed their last turn.
     #[must_use]
-    pub fn leader(&self, view: View) -> Option<NodeId> {
-        draw(view, self.members())
+    pub fn ranking(&self, view: View) -> Ranking {
+        rank(view, self.members())
     }
 }
 
-/// The one of `candidates`, in order, that a hash of `view` draws.
-pub(crate) fn draw(view: View, candidates: impl Iterator<Item = NodeId> + Clone) -> Option<NodeId> {
-    let size = u64::try_from(candidates.clone().count()).ok()?;
-    let hash = blake3::derive_key(LEADER_CONTEXT, &view.get().to_le_bytes());
-    let draw = u64::from_le_bytes(hash.first_chunk::<8>().copied()?);
-    let turn = usize::try_from(draw.checked_rem(size)?).ok()?;
-    let mut candidates = candidates;
-    candidates.nth(turn)
+/// A view's proposers by rank, the first the top: up to [`Rank::COUNT`]
+/// of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ranking(Vec<NodeId>);
+
+impl Ranking {
+    /// The rank of `node` in the view, if it proposes there.
+    #[must_use]
+    pub fn of(&self, node: NodeId) -> Option<Rank> {
+        let place = self.0.iter().position(|proposer| *proposer == node)?;
+        Rank::new(u8::try_from(place).ok()?)
+    }
+
+    /// The proposer of `rank`, if the view has one.
+    #[must_use]
+    pub fn at(&self, rank: Rank) -> Option<NodeId> {
+        self.0.get(usize::from(rank.get())).copied()
+    }
+
+    /// The proposer of the top rank.
+    #[must_use]
+    pub fn top(&self) -> Option<NodeId> {
+        self.0.first().copied()
+    }
+
+    /// Each proposer with its rank, the top first.
+    pub fn proposers(&self) -> impl Iterator<Item = (Rank, NodeId)> + '_ {
+        Rank::all().zip(self.0.iter().copied())
+    }
 }
 
-/// The key derivation context of the leader schedule. Fixed forever.
+/// Ranks up to [`Rank::COUNT`] of `candidates`, in order, by hashes of
+/// `view`: each rank draws one of those left.
+pub(crate) fn rank(view: View, candidates: impl Iterator<Item = NodeId>) -> Ranking {
+    let mut left: Vec<NodeId> = candidates.collect();
+    let mut ranked = Vec::new();
+    for rank in Rank::all() {
+        let seed = [view.get().to_le_bytes().as_slice(), &[rank.get()]].concat();
+        let hash = blake3::derive_key(LEADER_CONTEXT, &seed);
+        let Some(drawn) = hash
+            .first_chunk::<8>()
+            .map(|bytes| u64::from_le_bytes(*bytes))
+            .and_then(|draw| draw.checked_rem(u64::try_from(left.len()).ok()?))
+            .and_then(|place| usize::try_from(place).ok())
+            .and_then(|place| left.get(place).copied())
+        else {
+            break;
+        };
+        left.retain(|candidate| *candidate != drawn);
+        ranked.push(drawn);
+    }
+    Ranking(ranked)
+}
+
+/// The key derivation context of the proposers' ranking. Fixed forever.
 const LEADER_CONTEXT: &str = "oleaph 2026-11 bft leader schedule";
 
 /// What a signature on a change is over, after the domain.
@@ -804,7 +844,7 @@ mod tests {
     use super::{Change, ChangeCertificate, Committee, Domain, Endorsement, Unfit};
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::rejection::Rejection;
-    use crate::view::{Epoch, View};
+    use crate::view::{Epoch, Rank, View};
     use crate::wire::{put_count, put_node};
 
     fn committee(size: u64) -> Committee {
@@ -846,18 +886,13 @@ mod tests {
     #[test]
     fn every_member_leads_and_no_one_always_follows_another() {
         let four = committee(4);
-        let leaders: Vec<u64> = (0..400)
-            .map(|view| four.leader(View::new(view)).unwrap().get())
+        let tops: Vec<u64> = (0..400)
+            .map(|view| four.ranking(View::new(view)).top().unwrap().get())
             .collect();
-        assert_eq!(
-            &leaders[..8],
-            [40, 20, 40, 20, 40, 20, 20, 10],
-            "fixed schedule"
-        );
         for member in [10, 20, 30, 40] {
-            let led = leaders.iter().filter(|leader| **leader == member).count();
+            let led = tops.iter().filter(|top| **top == member).count();
             assert!((70..130).contains(&led), "{member} leads {led} of 400");
-            let next: std::collections::BTreeSet<u64> = leaders
+            let next: std::collections::BTreeSet<u64> = tops
                 .windows(2)
                 .filter(|pair| pair[0] == member)
                 .map(|pair| pair[1])
@@ -868,6 +903,34 @@ mod tests {
         assert!(four.key(NodeId::new(25)).is_none(), "a stranger");
         assert_eq!(four.members().count(), 4, "members");
         assert_eq!(Committee::new(BTreeMap::new()), Err(Unfit::Empty), "nobody");
+    }
+
+    #[test]
+    fn a_ranking_orders_every_member_once_up_to_the_ranks() {
+        let four = committee(4);
+        let ranking = four.ranking(View::new(7));
+        let ranked: Vec<(Rank, NodeId)> = ranking.proposers().collect();
+        assert_eq!(ranked.len(), 4, "all four");
+        let members: std::collections::BTreeSet<NodeId> =
+            ranked.iter().map(|(_, member)| *member).collect();
+        assert_eq!(members.len(), 4, "each once");
+        for (rank, member) in &ranked {
+            assert_eq!(ranking.of(*member), Some(*rank), "its rank");
+            assert_eq!(ranking.at(*rank), Some(*member), "at its rank");
+        }
+        assert_eq!(ranking.top(), ranked.first().map(|(_, member)| *member));
+        assert_eq!(ranking.of(NodeId::new(25)), None, "a stranger");
+        assert_ne!(
+            four.ranking(View::new(8)),
+            ranking,
+            "another view, another order"
+        );
+        let thirteen = committee(13);
+        assert_eq!(
+            thirteen.ranking(View::new(7)).proposers().count(),
+            usize::from(Rank::COUNT),
+            "no more than the ranks"
+        );
     }
 
     #[test]

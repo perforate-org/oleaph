@@ -5,9 +5,9 @@
 //! above consensus.
 //!
 //! Every replica takes writes: a command goes from the replica it was
-//! given to on to the leader who proposes next, and returns once a block
+//! given to on to the proposers of its view, and returns once a block
 //! that holds it is decided and applied. A committee with nothing to
-//! decide proposes nothing, and its views time out. Reads see the
+//! decide proposes nothing, and stays in its view. Reads see the
 //! replica's own decided state ([`Reads::Decided`]).
 
 use oleaph_storage::Sure as _;
@@ -37,7 +37,7 @@ use crate::checkpoint::{
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
 };
-use crate::core::{Act, Record, Timer, To};
+use crate::core::{Act, Record, Timer, To, Wait};
 use crate::core::{Annals, Core, Event, Following, Track};
 use crate::core::{Forge, Forged};
 use crate::message::Message;
@@ -74,9 +74,14 @@ mod rules;
 mod states;
 mod terms;
 
-/// How long a view's timer runs before its first timeout. Each timeout
-/// in a row doubles it, up to eight times as long.
+/// How long a view runs before the replica sends again what it sent in
+/// it. Each stall in a row doubles it, up to eight times as long.
 const BASE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long after a rank's turn the next rank's comes: long enough for
+/// a proposal and its shares to cross the network, so that a live
+/// proposer of a lower rank is seldom passed over.
+const RANK_DELAY: Duration = Duration::from_millis(200);
 
 /// What a replica needs from the node it runs on.
 ///
@@ -599,9 +604,11 @@ impl<H: Host> Act for Acting<'_, H> {
     }
 
     fn wait(&mut self, timer: Timer) {
-        let doubling = 1_u32 << timer.attempt().min(3);
-        self.host
-            .wake(timer.view(), BASE_TIMEOUT.saturating_mul(doubling));
+        let after = match timer.wait() {
+            Wait::Rank => RANK_DELAY,
+            Wait::Stall(attempt) => BASE_TIMEOUT.saturating_mul(1_u32 << attempt.min(3)),
+        };
+        self.host.wake(timer.view(), after);
     }
 
     fn forge(&mut self, forge: Forge) {
@@ -737,10 +744,9 @@ impl<H: Host> Replica<H> {
             }
             message @ (Message::Proposal(_)
             | Message::Vote(_)
-            | Message::Timeout(_)
+            | Message::Certificate(_)
             | Message::Fetch(_)
             | Message::Deliver(_)
-            | Message::Skip(_)
             | Message::Forward(_)
             | Message::Checkpoint(_)
             | Message::Attestation(_)) => self.handle(inner, Event::Received { from, message }),
@@ -762,10 +768,9 @@ impl<H: Host> Replica<H> {
             Message::Want(..)
             | Message::Proposal(_)
             | Message::Vote(_)
-            | Message::Timeout(_)
+            | Message::Certificate(_)
             | Message::Fetch(_)
             | Message::Deliver(_)
-            | Message::Skip(_)
             | Message::Forward(_)
             | Message::Checkpoint(_)
             | Message::Attestation(_) => {}
@@ -1312,10 +1317,10 @@ impl<H: Host> Replicated for Replica<H> {
         Route::Here
     }
 
-    /// Mine while this replica leads the view it is in.
+    /// Mine while this replica proposes first in the view it is in.
     fn duty(&self) -> Duty {
         let inner = self.inner.lock();
-        if inner.core.leader() == Some(inner.core.node()) {
+        if inner.core.ranking().top() == Some(inner.core.node()) {
             Duty::Mine
         } else {
             Duty::Others

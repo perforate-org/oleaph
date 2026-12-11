@@ -2,7 +2,7 @@
 
 use oleaph_consensus::NodeId;
 
-use crate::view::{Epoch, Time, View};
+use crate::view::{Epoch, Rank, Time, View};
 
 /// Why a replica ignored what it was sent.
 ///
@@ -32,41 +32,37 @@ pub enum Rejection {
     /// A genesis certificate for a block that is not the genesis block.
     #[error("a genesis certificate for another block")]
     NotGenesis,
-    /// A proposal from a node that does not lead its view.
-    #[error("{0} does not lead {1}")]
+    /// A proposal from a node that does not hold its rank in its view.
+    #[error("{0} does not hold its rank in {1}")]
     NotLeader(NodeId, View),
     /// About a view this replica has left, or not reached.
     #[error("about {0}, while this replica is in {1}")]
     OtherView(View, View),
-    /// A proposal that follows neither a certificate for the view before
-    /// it nor a timeout certificate for that view that its certificate is
-    /// at least as new as every signer's.
+    /// A proposal that does not extend a notarization of the view right
+    /// before it, or a finalization where a notarization belongs.
     #[error("a proposal in {0} that does not follow from the view before")]
     Unjustified(View),
-    /// A proposal that extends a block older than this replica's lock: a
-    /// vote for it could undo a commit.
-    #[error("a proposal on {0}, older than the lock at {1}")]
-    Unsafe(View, View),
-    /// A second proposal or vote in a view this replica already voted or
-    /// gave up in.
-    #[error("already voted in {0}")]
-    Voted(View),
-    /// A vote sent to a replica that does not lead the next view.
-    #[error("a vote in {0} for a replica that does not lead the next view")]
-    Misdirected(View),
+    /// A block of a rank this replica shared notarization for already in
+    /// its view, or whose proposer proposed twice there.
+    #[error("already voted for rank {1:?} in {0}")]
+    Voted(View, Rank),
+    /// A block of a rank below which this replica holds a block, of a
+    /// proposer that did not propose twice.
+    #[error("a block of rank {1:?} in {0}, below a block of a lower rank")]
+    Outranked(View, Rank),
+    /// A block of a rank whose turn has not come in this replica's view:
+    /// it waits.
+    #[error("a block of rank {1:?} in {0}, before its turn")]
+    Untimely(View, Rank),
     /// A proposal of a block dated the first time, more than
     /// [`DRIFT`](crate::DRIFT) past this replica's clock, at the second:
-    /// a vote for it would let a faulty leader run the shard's clock
+    /// a share for it would let a faulty proposer run the shard's clock
     /// ahead and expire every ingress.
     #[error("a block dated {0}, while this replica's clock reads {1}")]
     Early(Time, Time),
     /// A block nobody asked for.
     #[error("a block nobody asked for")]
     Unwanted,
-    /// A timeout certificate whose certificate, of the first view, is
-    /// older than one a signer knew, of the second.
-    #[error("a timeout certificate showing a certificate of {0} where a signer knew {1}")]
-    Outdated(View, View),
     /// A committee change that starts the first epoch, from the second,
     /// which is not the one before it.
     #[error("a change to {0} from {1}")]

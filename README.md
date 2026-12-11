@@ -91,8 +91,8 @@ OleaphDB はそのデータベース本体を指す。
 | `crates/node` | `oleaph` バイナリ: ノード 1 つ(全シャードのレプリカ)をプロセスとして動かすコンソール |
 
 プロトコルの仕様は `specs/` に [Quint](https://quint-lang.org/) で書き、`specs/check.sh` で
-シミュレーションとモデル検査にかける(今は `bft/bft.qnt`: BFT 合意の安全性、ビュー切り替え、
-クラッシュ復旧。詳細は `specs/README.md`)。依存のない小さな純粋関数は `verus/check.sh` で
+シミュレーションとモデル検査にかける(BFT 合意 `rounds`、CFT 合意 `raft`・`curp`、
+シャード横断トランザクション `txn` など。詳細は `specs/README.md`)。依存のない小さな純粋関数は `verus/check.sh` で
 [Verus](https://github.com/verus-lang/verus) がすべての入力について証明する(詳細は `verus/README.md`)。
 
 シミュレーションは既定で 12 シード。`OLEAPH_SIM_SEEDS=500 cargo test -p oleaph-sim --release`

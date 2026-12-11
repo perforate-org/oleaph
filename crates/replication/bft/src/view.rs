@@ -1,13 +1,17 @@
-//! Views, the numbered turns of the protocol, each with its own leader;
+//! Views, the numbered rounds of the protocol, each with its own ranked
+//! proposers;
 //! epochs, the turns of a shard's committees; and the time clocks tell,
 //! by which blocks are dated.
 
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// A turn of the protocol. Each view has one leader, who may propose one
-/// block in it; every replica votes at most once in a view, and moves to
-/// the next view once it sees a certificate for this one.
+/// A round of the protocol.
+///
+/// Each view has its ranked proposers, who may propose one block each in
+/// it; every replica shares notarization at most once for each rank in a
+/// view, and moves to the next view once it sees a notarization of a
+/// block of this one.
 ///
 /// View 0 is the genesis block's: nobody proposes in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -125,6 +129,47 @@ impl Time {
 impl fmt::Display for Time {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ns after the epoch", self.0)
+    }
+}
+
+/// A proposer's place in a view's order, the first [`Rank::TOP`]: the
+/// lower its rank, the sooner a proposer proposes, and the more its block
+/// is preferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rank(u8);
+
+impl Rank {
+    /// The first proposer of a view.
+    pub const TOP: Self = Self(0);
+
+    /// How many proposers a view has at most.
+    pub const COUNT: u8 = 6;
+
+    /// The rank `rank`, or `None` past the last.
+    #[must_use]
+    pub const fn new(rank: u8) -> Option<Self> {
+        if rank < Self::COUNT {
+            Some(Self(rank))
+        } else {
+            None
+        }
+    }
+
+    /// Its place, from 0.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// The rank after it, or `None` after the last.
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        Self::new(self.0.saturating_add(1))
+    }
+
+    /// The ranks, from the top.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..Self::COUNT).map(Self)
     }
 }
 

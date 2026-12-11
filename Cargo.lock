@@ -985,7 +985,6 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
- "oleaph-itf",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

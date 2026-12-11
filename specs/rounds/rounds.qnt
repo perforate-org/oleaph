@@ -1,8 +1,9 @@
 // -*- mode: Bluespec; -*-
 
 /// The BFT consensus of `oleaph-bft` in rounds of ranked proposers, as the
-/// Internet Computer's consensus runs them: the protocol that replaces the
-/// `HotStuff-2` of `specs/bft` (see the design, "ICP-style rounds").
+/// Internet Computer's consensus runs them (see the design, "ICP-style
+/// rounds"): `Core` in `crates/replication/bft/src/core.rs`, whose views
+/// are the rounds, `propose`, `notarize`, `leave` and `observe`.
 ///
 /// Each round has up to R proposers in an order its seed draws, rank 0
 /// first. A correct proposer of rank k proposes once in the round, on a
