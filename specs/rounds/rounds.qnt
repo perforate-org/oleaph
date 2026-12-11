@@ -52,7 +52,10 @@
 /// - A correct proposer proposes when it has commands, which the model
 ///   leaves to chance: once its turn came, it may propose on the
 ///   notarization it entered its round on, unless a lower rank's block it
-///   holds is in the way.
+///   holds is in the way. Commands that reach a replica whose round is
+///   idle, holding no block, start the turns again from the top (`rouse`):
+///   the turns passed with nothing to propose, and the top proposer, which
+///   the commands reach too, should propose first, not every rank at once.
 /// - Faults are counted by operator: one replica per operator, so the
 ///   faulty set is a set of replicas.
 /// - The model runs one epoch; changes of the committee come later.
@@ -364,6 +367,22 @@ module rounds {
     }
   }
 
+  /// Commands reach `r` while its round is idle, as it holds no block of
+  /// it: its turns start again from the top (`Core::take`). A top
+  /// proposer proposes at once instead, which `propose` takes.
+  action rouse(r: str): bool = {
+    val s = replicas.get(r)
+    all {
+      s.turn > 0,
+      s.seen.forall(b => roundOf(b) != s.round),
+      not(ranksOf(r, s.round).contains(0)),
+      replicas' = replicas.set(r, { ...s, turn: 0 }),
+      notes' = notes,
+      blocks' = blocks,
+      finals' = finals,
+    }
+  }
+
   /// The next rank's turn comes in `r`'s round.
   action wait(r: str): bool = {
     val s = replicas.get(r)
@@ -539,6 +558,7 @@ module rounds {
         propose(r),
         all { arrived != Set(), nondet b = arrived.oneOf() receive(r, b) },
         wait(r),
+        rouse(r),
         all { ahead != Set(), nondet b = ahead.oneOf() advance(r, b) },
         all { learned != Set(), nondet b = learned.oneOf() finalize(r, b) },
         all { luck == 0, crash(r) },
@@ -1222,6 +1242,10 @@ module n4f1r2 {
   action waitStep: bool = {
     nondet r = Correct.oneOf()
     all { stepped' = true, replicas.get(r).round <= MaxRound, wait(r) }
+  }
+  action rouseStep: bool = {
+    nondet r = Correct.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, rouse(r) }
   }
   action advanceStep: bool = {
     nondet r = Correct.oneOf()

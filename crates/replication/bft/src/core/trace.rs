@@ -7,7 +7,9 @@
 //! The replay is the network and the faulty replicas. It keeps a `Core` for
 //! each correct replica and hands it the event the action stands for: a
 //! command when the model proposes, which it then takes back, as the model
-//! leaves to chance whether a proposer has any; a proposal; a rank's turn;
+//! leaves to chance whether a proposer has any, and which it holds before
+//! it comes, as the model rouses an idle round with an action of its own;
+//! a command alone when the model rouses; a proposal; a rank's turn;
 //! a notarization or finalization, signed with the members' keys by the
 //! shares the model's pools hold; a restart from its journal. It answers
 //! every request for a block, as the model takes every body to be at hand,
@@ -193,6 +195,12 @@ impl Replay {
 
     // --- Driving the code ---
 
+    /// A command no replica was given before.
+    fn command(&mut self) -> Vec<u8> {
+        self.commands = self.commands.saturating_add(1);
+        format!("command {}", self.commands).into_bytes()
+    }
+
     fn node(&mut self, name: &str) -> &mut Node {
         self.nodes
             .get_mut(name)
@@ -285,7 +293,7 @@ impl Replay {
     fn step(&mut self, before: &State, after: &State) -> BTreeMap<Name, Sent> {
         let mut sent = BTreeMap::new();
         match after.action.as_str() {
-            "propose" | "receive" | "wait" | "advance" | "finalize" | "crash" => {
+            "propose" | "receive" | "wait" | "rouse" | "advance" | "finalize" | "crash" => {
                 let name = after.replica();
                 let mut out = Sent::default();
                 self.correct(before, after, &name, &mut out);
@@ -300,10 +308,17 @@ impl Replay {
     fn correct(&mut self, before: &State, after: &State, name: &str, sent: &mut Sent) {
         match after.action.as_str() {
             "propose" => {
-                self.commands = self.commands.saturating_add(1);
-                let command = format!("command {}", self.commands).into_bytes();
+                let command = self.command();
+                // Held before it comes, so that it rouses no idle round:
+                // the model rouses with an action of its own.
+                self.node(name).core.hold(vec![command.clone()]);
                 self.run(name, Event::Submitted(command), sent);
                 // The proposer has no more commands, as the model has it.
+                self.node(name).core.pending.clear();
+            }
+            "rouse" => {
+                let command = self.command();
+                self.run(name, Event::Submitted(command), sent);
                 self.node(name).core.pending.clear();
             }
             "receive" => {

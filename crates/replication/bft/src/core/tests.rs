@@ -646,6 +646,70 @@ fn an_expired_timer_moves_its_view_through_the_ranks_then_stalls() {
 }
 
 #[test]
+fn commands_that_rouse_an_idle_view_start_its_turns_again_from_the_top() {
+    // The second rank of view 1, idle: every rank's turn passed.
+    let node = at(1, second());
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    for _ in 0..3 {
+        let _turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    }
+    assert_eq!(
+        replica.turn,
+        Rank::new(3).unwrap(),
+        "every rank's turn passed"
+    );
+    let roused = replica
+        .handle(Event::Submitted(b"late".to_vec()))
+        .persisted();
+    assert_eq!(replica.turn, Rank::TOP, "the turns start again");
+    assert_eq!(waits(&roused), Some((View::new(1), Wait::Rank)));
+    assert_eq!(proposal_in(&roused), None, "the top proposes first");
+    let turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    assert!(proposal_in(&turn).is_some(), "then its own turn comes");
+    // Holding a block of its view, it is not idle: more commands keep the
+    // turn where it is.
+    let more = replica
+        .handle(Event::Submitted(b"more".to_vec()))
+        .persisted();
+    assert_eq!(replica.turn, second(), "kept");
+    assert!(more.timer().is_none(), "no timer armed anew");
+}
+
+#[test]
+fn commands_rouse_no_view_that_holds_a_block() {
+    let mut replica = core(at(1, second()));
+    let _start = replica.handle(Event::Start).persisted();
+    let _turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    let _top = receive(
+        &mut replica,
+        Message::Proposal(proposal(1, Justify::Genesis)),
+    );
+    let more = replica
+        .handle(Event::Submitted(b"more".to_vec()))
+        .persisted();
+    assert_eq!(replica.turn, second(), "kept");
+    assert!(more.timer().is_none(), "no timer armed anew");
+}
+
+#[test]
+fn the_top_proposer_of_an_idle_view_proposes_commands_at_once() {
+    let node = top(1);
+    let mut replica = core(node);
+    let _start = replica.handle(Event::Start).persisted();
+    for _ in 0..2 {
+        let _turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    }
+    let rank = Rank::new(2).unwrap();
+    assert_eq!(replica.turn, rank, "turns passed");
+    let roused = replica
+        .handle(Event::Submitted(b"late".to_vec()))
+        .persisted();
+    assert!(proposal_in(&roused).is_some(), "it proposes");
+    assert_eq!(replica.turn, rank, "with the turns left where they were");
+}
+
+#[test]
 fn a_stalled_view_proposes_an_empty_block_to_finalize_those_before() {
     let node = top(2);
     let mut replica = core(node);
