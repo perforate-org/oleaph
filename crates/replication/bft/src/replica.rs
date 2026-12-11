@@ -78,11 +78,6 @@ mod terms;
 /// it. Each stall in a row doubles it, up to eight times as long.
 const BASE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// How long after a rank's turn the next rank's comes: long enough for
-/// a proposal and its shares to cross the network, so that a live
-/// proposer of a lower rank is seldom passed over.
-const RANK_DELAY: Duration = Duration::from_millis(200);
-
 /// What a replica needs from the node it runs on.
 ///
 /// Both calls are made while the replica handles an event, so they must
@@ -605,7 +600,7 @@ impl<H: Host> Act for Acting<'_, H> {
 
     fn wait(&mut self, timer: Timer) {
         let after = match timer.wait() {
-            Wait::Rank => RANK_DELAY,
+            Wait::Rank => self.inner.core.pace().rank(),
             Wait::Stall(attempt) => BASE_TIMEOUT.saturating_mul(1_u32 << attempt.min(3)),
         };
         self.host.wake(timer.view(), after);

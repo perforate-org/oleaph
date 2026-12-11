@@ -26,7 +26,7 @@ use super::{
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::{Division, Vouchers};
-use crate::core::{Config, Core, Forge};
+use crate::core::{Config, Core, Forge, Pace};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
 use crate::message::Message;
 use crate::rejection::Rejection;
@@ -102,17 +102,24 @@ fn open_on(
     ledger: Ledger,
     interval: Interval,
 ) -> Replica<Loopback> {
-    open_keeping(dir, wire, node, (ledger, interval), Keeping::Inline)
+    open_keeping(
+        dir,
+        wire,
+        node,
+        (ledger, interval),
+        (Keeping::Inline, Pace::DEFAULT),
+    )
 }
 
 /// Opens node `node`'s replica, starting from `ledger` with a checkpoint
-/// at every `interval`, keeping the states as `keeping` says.
+/// at every `interval`, keeping the states as `keeping` says, its ranks
+/// taking turns at `pace`.
 fn open_keeping(
     dir: &TempDir,
     wire: &Wire,
     node: NodeId,
     (ledger, interval): (Ledger, Interval),
-    keeping: Keeping,
+    (keeping, pace): (Keeping, Pace),
 ) -> Replica<Loopback> {
     let path = dir.path().join(node.to_string());
     let (journal, recovered) = Journal::open(path, Options::default()).unwrap();
@@ -121,7 +128,7 @@ fn open_keeping(
         .replay(&recovered, vouchers())
         .unwrap()
         .every(interval);
-    let config = Config::new(node, key(node.get()), committee(), DOMAIN);
+    let config = Config::new(node, key(node.get()), committee(), DOMAIN).paced(pace);
     let core = Core::recover(config, recovered);
     let host = Loopback {
         node,
@@ -442,6 +449,23 @@ fn a_view_without_progress_waits_for_each_rank_then_ever_more_slowly() {
     assert_eq!(replica.host.wakes.lock().last(), Some(&again), "backs off");
 }
 
+#[test]
+fn ranks_take_turns_at_the_pace_the_replica_is_given() {
+    let (dir, wire) = (tempfile::tempdir().unwrap(), Wire::default());
+    let pace = Pace::new(Duration::from_millis(30));
+    let replica = open_keeping(
+        &dir,
+        &wire,
+        NodeId::new(1),
+        (Ledger::new(ShardState::default()), Interval::DEFAULT),
+        (Keeping::Inline, pace),
+    );
+    let rank = (View::new(1), pace.rank());
+    assert_eq!(replica.host.wakes.lock().last(), Some(&rank), "on start");
+    replica.expire(View::new(1));
+    assert_eq!(replica.host.wakes.lock().last(), Some(&rank), "the next");
+}
+
 /// A checkpoint at every decided block.
 fn every_block() -> Interval {
     Interval::new(std::num::NonZeroU64::MIN)
@@ -724,7 +748,13 @@ fn a_committee_certifies_states_written_behind_and_restarts_from_them() {
     let wire = Wire::default();
     let open = |node| {
         let ledger = Ledger::new(ShardState::default());
-        open_keeping(&dir, &wire, node, (ledger, every_block()), Keeping::Behind)
+        open_keeping(
+            &dir,
+            &wire,
+            node,
+            (ledger, every_block()),
+            (Keeping::Behind, Pace::DEFAULT),
+        )
     };
     let replicas = (1..=4).map(NodeId::new).map(|node| (node, open(node)));
     let mut cluster = Cluster {
