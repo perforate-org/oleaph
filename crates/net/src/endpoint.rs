@@ -297,9 +297,11 @@ fn cut_off(connection: &quinn::Connection) {
 /// rest of it cannot be trusted either.
 async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     let mut tag = [0];
-    if recv.read_exact(&mut tag).await.is_err()
-        || Channel::split(&tag) != Some((Channel::Raft, &[]))
-    {
+    let Ok(()) = recv.read_exact(&mut tag).await else {
+        return;
+    };
+    // Only Raft mail is posted.
+    if Channel::split(&tag) != Some((Channel::Raft, &[])) {
         return;
     }
     while let Ok(Some(message)) = frame::next(&mut recv).await {
