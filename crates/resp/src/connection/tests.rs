@@ -458,9 +458,33 @@ fn a_row_across_shards_runs_each_on_its_own() {
             ("DEL a z x", ":2\r\n"),
         ],
     );
-    // The row; then each: one, one, a script and a write, a script and a removal of each key.
-    assert_eq!(rounds, 1 + 1 + 1 + 2 + 4, "rounds");
+    // The row; then each: one, one, a write, a script and a removal of each key.
+    assert_eq!(rounds, 1 + 1 + 1 + 1 + 4, "rounds");
     assert_eq!(memory.keys().len(), 2, "b and y: {:?}", memory.keys());
+}
+
+#[test]
+fn a_set_that_answers_ok_is_a_write_not_a_script() {
+    let memory = Memory::default();
+    let plain = check_row(
+        &memory,
+        &[("SET a 1", "+OK\r\n"), ("MSET b 2 c 3", "+OK\r\n")],
+    );
+    assert_eq!((plain, memory.scripts()), (1, 0), "one write");
+    let reading = check_row(
+        &memory,
+        &[("SET a 4 KEEPTTL", "+OK\r\n"), ("SET d 5 NX", "+OK\r\n")],
+    );
+    assert_eq!((reading, memory.scripts()), (1, 1), "these read first");
+    assert_eq!(memory.keys().len(), 4, "a to d: {:?}", memory.keys());
+}
+
+#[test]
+fn a_row_of_sets_across_shards_is_one_write() {
+    let memory = Memory::split(b"m");
+    let rounds = check_row(&memory, &[("SET a 1", "+OK\r\n"), ("SET z 2", "+OK\r\n")]);
+    assert_eq!(rounds, 1, "one write");
+    assert_eq!(memory.keys().len(), 2, "a and z: {:?}", memory.keys());
 }
 
 #[test]

@@ -832,10 +832,7 @@ impl Core {
     /// as a write done on the fast path.
     #[must_use]
     pub fn drops(&self, id: FastId) -> bool {
-        self.log
-            .after(self.log.start())
-            .iter()
-            .any(|entry| entry.payload() == &Payload::Drop(id))
+        self.log.drops(id)
     }
 
     /// As the leader, drops each write of `writes` its log neither holds

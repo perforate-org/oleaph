@@ -25,6 +25,8 @@ pub(crate) struct Memory {
     /// How many times commands reached the keys: each read, write and
     /// script, as each would be a round to a shard.
     rounds: Mutex<usize>,
+    /// How many of those rounds ran a script.
+    scripts: Mutex<usize>,
 }
 
 impl Memory {
@@ -45,6 +47,11 @@ impl Memory {
     /// How many times commands reached the keys so far.
     pub(crate) fn rounds(&self) -> usize {
         *self.rounds.lock()
+    }
+
+    /// How many scripts commands ran so far.
+    pub(crate) fn scripts(&self) -> usize {
+        *self.scripts.lock()
     }
 
     fn round(&self) {
@@ -108,6 +115,10 @@ impl Keyspace for Memory {
 
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
         self.round();
+        {
+            let mut scripts = self.scripts.lock();
+            *scripts = scripts.saturating_add(1);
+        }
         let sides = script
             .ops()
             .iter()
