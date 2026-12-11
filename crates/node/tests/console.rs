@@ -624,10 +624,12 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
         .strip_prefix("serving default to Redis clients at ")
         .unwrap_or_else(|| panic!("serving: {ready:?}"))
         .to_owned();
+    // `a` was written as a plain key, not as a Redis key: Redis clients
+    // do not see it.
     talk(
         &addr,
         "GET a\r\nSET r v\r\nGET r\r\nSET e v PX 1\r\nPTTL r\r\n",
-        "$1\r\n1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n",
+        "$-1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n",
     );
     gateway.kill().unwrap();
     let _status = gateway.wait().unwrap();

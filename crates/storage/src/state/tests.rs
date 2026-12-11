@@ -11,7 +11,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, LoggedState, Medium, Memory, Noted, Paged,
+    AnyMedium, Cut, Entry, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
     PagedCheckpoint, PagedState, Sure, Versions, View,
 };
 use crate::across::Deadline;
@@ -24,23 +24,18 @@ use crate::outcome::{Answer, Failure};
 use crate::span::NamespaceId;
 use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_wal::Lsn;
 
-fn logged() -> LoggedState {
-    let mut state = LoggedState::default();
+fn state() -> KvState {
+    let mut state = KvState::default();
     let _first = state.apply(
-        Lsn::new(1),
+        Version::new(1),
         Command::Kv(WriteBatch::new().put("a", "1").put("b", "2").put("c", "3")),
     );
     let _second = state.apply(
-        Lsn::new(2),
+        Version::new(2),
         Command::Kv(WriteBatch::new().delete("b").put("a", "9")),
     );
     state
-}
-
-fn state() -> KvState {
-    logged().state().clone()
 }
 
 fn keys<'a>(entries: impl Iterator<Item = (Cow<'a, [u8]>, Cow<'a, [u8]>)>) -> Vec<Vec<u8>> {
@@ -74,7 +69,6 @@ type Written<'a> = &'a [(u64, u8)];
 
 #[test]
 fn batches_apply_in_order() {
-    assert_eq!(logged().applied(), Lsn::new(2), "applied");
     let state = state();
     assert_eq!(state.version(), Version::new(2), "version");
     assert_eq!(

@@ -4,10 +4,11 @@ use std::fmt::Write as _;
 use futures_util::FutureExt as _;
 use proptest::prelude::*;
 
-use oleaph_storage::integer;
+use oleaph_storage::{WriteBatch, integer};
 
 use super::{After, Connection, Cursors, MOST_PAGES};
 use crate::frame::{Request, words};
+use crate::keyspace::Keyspace as _;
 use crate::memory::Memory;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
@@ -282,6 +283,18 @@ fn scans_go_on_from_their_cursor() {
     let all = "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n";
     assert_eq!(replies[6], all, "every key");
     assert_eq!(replies[7], all, "every key of one byte");
+}
+
+#[test]
+fn keys_written_other_ways_are_no_redis_keys() {
+    let memory = Memory::default();
+    let raw = WriteBatch::new()
+        .put(b"a".to_vec(), b"raw".to_vec())
+        .put(oleaph_storage::group::key(b"a", b"x"), b"part".to_vec());
+    memory.write(raw).now_or_never().unwrap().unwrap();
+    let replies = session(&memory, &["GET a", "SET b 1", "KEYS *"]);
+    assert_eq!(replies[0], "$-1\r\n", "not the raw key");
+    assert_eq!(replies[2], "*1\r\n$1\r\nb\r\n", "only b");
 }
 
 #[test]

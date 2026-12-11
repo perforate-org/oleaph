@@ -4,6 +4,7 @@
 mod commit;
 mod core;
 mod lock;
+mod logged;
 mod snapshot;
 
 use std::num::NonZeroUsize;

@@ -27,7 +27,7 @@ use oleaph_resp::frame::Request;
 use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
-use oleaph_storage::{Script, WriteBatch};
+use oleaph_storage::{Script, WriteBatch, group};
 use openraft_rt_sim::SimRuntime;
 
 const DEFAULT_SEEDS: u64 = 8;
@@ -223,7 +223,8 @@ fn redis_commands_reach_keys_on_both_shards() {
     SimRuntime::with_seed(2).block_on(async {
         let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let split = cluster.split(&counter(SPLIT_AT)).await;
+        // Each Redis key lies under its name's group.
+        let split = cluster.split(&group::prefix(&counter(SPLIT_AT))).await;
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);

@@ -8,11 +8,12 @@ use std::sync::Arc;
 use oleaph_wal::{Lsn, LsnRange, RecoveryReport, Start, Tidy, Wal};
 use parking_lot::{Mutex, RwLock};
 
+use super::logged::LoggedState;
 use super::snapshot::Snapshots;
 use crate::command::{Command, Encoded};
 use crate::error::{Error, Result};
 use crate::outcome::Outcome;
-use crate::state::{KvState, LoggedState, Sure as _};
+use crate::state::{KvState, Sure as _};
 
 /// Everything a database shares between the commit thread and callers.
 ///

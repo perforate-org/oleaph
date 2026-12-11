@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use self::plan::{Alone, Plan};
 use crate::command::{Catalog, Command, Control, Multi, Told};
 use crate::keyspace::Keyspace;
+use crate::part;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
@@ -401,7 +402,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             }
             Multi::Exec => Err(Refusal::WithoutMulti("EXEC")),
             Multi::Discard => Err(Refusal::WithoutMulti("DISCARD")),
-            Multi::Watch(keys) => {
+            Multi::Watch(names) => {
+                let keys: Vec<_> = names.iter().map(|name| part::string(name)).collect();
                 let at = match self.keyspace.watch(&keys).await {
                     Ok(at) => at,
                     Err(Error::Scattered) => return Err(Refusal::CrossSlot),
@@ -496,13 +498,12 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     ) -> Result<Reply, Refusal> {
         let start = self.cursors.start(cursor).ok_or(Refusal::Cursor)?;
         let (entries, next) = self.keyspace.page(&start).await?.into_parts();
-        // Every key is a string.
-        let strings = kind.is_none_or(|kind| kind.eq_ignore_ascii_case(b"string"));
-        let keys = entries
-            .into_iter()
-            .map(|(key, _)| key)
-            .filter(|key| strings && pattern.is_none_or(|pattern| pattern.matches(key)))
-            .map(Reply::Bulk)
+        let keys = names(entries)
+            .filter(|(name, held)| {
+                kind.is_none_or(|kind| kind.eq_ignore_ascii_case(held.name().as_bytes()))
+                    && pattern.is_none_or(|pattern| pattern.matches(name))
+            })
+            .map(|(name, _)| Reply::Bulk(name))
             .collect();
         let next = next.map_or(0, |next| self.cursors.keep(next));
         Ok(Reply::Array(vec![
@@ -517,11 +518,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         for _ in 0..MOST_PAGES {
             let (entries, next) = self.keyspace.page(&start).await?.into_parts();
             keys.extend(
-                entries
-                    .into_iter()
-                    .map(|(key, _)| key)
-                    .filter(|key| pattern.matches(key))
-                    .map(Reply::Bulk),
+                names(entries)
+                    .filter(|(name, _)| pattern.matches(name))
+                    .map(|(name, _)| Reply::Bulk(name)),
             );
             let Some(next) = next else {
                 return Ok(Reply::Array(keys));
@@ -530,6 +529,12 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
         Err(Refusal::TooManyKeys(MOST_PAGES))
     }
+}
+
+/// The Redis keys `entries` of a page tell of, in their order, and what
+/// each holds.
+fn names(entries: Vec<(Vec<u8>, Vec<u8>)>) -> impl Iterator<Item = (Vec<u8>, part::Kind)> {
+    entries.into_iter().filter_map(|(key, _)| part::named(&key))
 }
 
 /// What `before` watched and `keys`, watched at `at`: the older version

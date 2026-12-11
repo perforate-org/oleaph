@@ -20,8 +20,9 @@ use oleaph_wal::{Lsn, LsnFiles, disk};
 
 use oleaph_codec::{DecodeError, Format};
 
+use super::logged::LoggedState;
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::state::{KvState, LoggedState};
+use crate::state::KvState;
 
 /// Version 2 keeps every readable version of each key.
 const FORMAT: Format = Format::new(*b"OLSN", 1);
@@ -130,8 +131,8 @@ mod tests {
     use super::Snapshots;
     use crate::command::Command;
     use crate::command::batch::WriteBatch;
+    use crate::db::logged::LoggedState;
     use crate::error::{Error, SnapshotDamage};
-    use crate::state::LoggedState;
     use oleaph_wal::Lsn;
 
     fn state(lsn: u64) -> LoggedState {

@@ -43,6 +43,7 @@ mod command;
 mod db;
 mod draft;
 mod error;
+pub mod group;
 mod lifetime;
 mod outcome;
 mod span;
