@@ -36,11 +36,15 @@ pub enum NetError {
     Quic(#[from] quinn::crypto::rustls::NoInitialCipherSuite),
 }
 
-/// How often an idle connection is kept alive.
-const KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// How often an idle connection is kept alive: a few times within
+/// [`IDLE_TIMEOUT`], so that a live peer is never taken for a dead one.
+const KEEP_ALIVE: Duration = Duration::from_millis(250);
 
-/// How long a connection may stay silent before it counts as broken.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a connection may stay silent before it counts as broken. A
+/// request to a peer that died waits this long for its answer before the
+/// client asks another node: a few elections' worth, not much more, so a
+/// leader's death stops requests for about as long as electing the next.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// A replica's QUIC endpoint: it connects to peers from the moment it is
 /// bound, and listens once it serves a replica, authenticated by the
