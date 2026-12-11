@@ -111,6 +111,19 @@ fn a_hash_expires_whole() {
 }
 
 #[test]
+fn fields_a_string_left_behind_read_as_no_hash() {
+    check_timed(&[
+        ("HSET h a 1", ":1\r\n"),
+        ("SET h x PX 10", "+OK\r\n"),
+        ("WAIT 10", ""),
+        ("HGETALL h", "*0\r\n"),
+        ("HLEN h", ":0\r\n"),
+        ("HSET h b 2", ":1\r\n"),
+        ("HKEYS h", "*1\r\n$1\r\nb\r\n"),
+    ]);
+}
+
+#[test]
 fn persisting_a_hash_keeps_its_fields() {
     check_timed(&[
         ("HSET h a 1", ":1\r\n"),
