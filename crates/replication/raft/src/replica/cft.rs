@@ -153,8 +153,9 @@ impl<C: Config> Replica<C> {
             machine.clone(),
             deadline,
         );
-        let start =
-            Start::new(config, opened, post, machine.clone()).compaction(settings.compaction());
+        let start = Start::new(config, opened, post, machine.clone())
+            .compaction(settings.compaction())
+            .waiting(settings.waiting());
         let (node, pace) = match C::DRIVE {
             Drive::Threads => (Node::start(start).map_err(stopped)?, None),
             Drive::Runtime => {

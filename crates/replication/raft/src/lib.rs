@@ -66,7 +66,7 @@ pub use config::{BadSettings, Clock, Config, Drive, Settings, wall};
 pub use error::{BoxedError, Error, Result, SnapshotDamage};
 pub use network::rpc::{Message, Refusal, Request, Response};
 pub use network::{Connection, Failure, Transport};
-pub use oleaph_cft::Compaction;
+pub use oleaph_cft::{Compaction, Waiting};
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
 pub use oleaph_storage::Deadline;

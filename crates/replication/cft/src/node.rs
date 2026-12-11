@@ -58,8 +58,8 @@ use crate::members::{Edit, Members};
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
-use self::answer::Answer;
-pub use self::answer::Ticket;
+use self::answer::{Answer, Lookout};
+pub use self::answer::{Ticket, Waiting};
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
 use self::status::Published;
@@ -360,7 +360,7 @@ impl<O> std::fmt::Debug for Handle<O> {
 impl<O> Handle<O> {
     /// Proposes `command`. The ticket tells what became of it.
     pub fn propose(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         // A stopped replica drops `answer`, which the ticket reports.
         self.0
             .propose(Request::Command(command), Awaits::Applied(answer));
@@ -372,7 +372,7 @@ impl<O> Handle<O> {
     /// [`Handle::propose`], and [`Handle::append`] answers none after it
     /// early until the machine applied it.
     pub fn fence(&self, command: Vec<u8>) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
             .propose(Request::Command(command), Awaits::Fence(answer));
         ticket
@@ -388,7 +388,7 @@ impl<O> Handle<O> {
     /// answered as appended commits: a leader that crashes or loses its
     /// lead first may lose it.
     pub fn append(&self, command: Vec<u8>, checked: Index) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
             .propose(Request::Command(command), Awaits::Appended(answer, checked));
         ticket
@@ -403,7 +403,7 @@ impl<O> Handle<O> {
     /// them, witnessed it in the term it names (see [`Handle::witness`]);
     /// otherwise once it applied.
     pub fn accept(&self, fast: Fast, checked: Index) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
             .propose(Request::Fast(fast), Awaits::Held(answer, checked));
         ticket
@@ -414,7 +414,7 @@ impl<O> Handle<O> {
     /// the caller found it may not apply as the writer asked, so it is
     /// not done before.
     pub fn settle(&self, fast: Fast) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.propose(Request::Fast(fast), Awaits::Applied(answer));
         ticket
     }
@@ -423,7 +423,7 @@ impl<O> Handle<O> {
     /// holds another write of one of its keys (see [`Core::witness`]). The
     /// ticket answers once its disk holds the record.
     pub fn witness(&self, fast: Fast) -> Ticket<Witnessed> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.witness(fast, answer);
         ticket
     }
@@ -434,7 +434,7 @@ impl<O> Handle<O> {
     /// commits, which takes this replica's election and a quorum of
     /// voters that took its first entries.
     pub fn found(&self, voters: BTreeSet<NodeId>) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.found(voters, answer);
         ticket
     }
@@ -448,7 +448,7 @@ impl<O> Handle<O> {
         voters: BTreeSet<NodeId>,
         learners: BTreeSet<NodeId>,
     ) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.change(voters, learners, answer);
         ticket
     }
@@ -457,7 +457,7 @@ impl<O> Handle<O> {
     /// reaches the core, once the change under way, if any, is over: as
     /// [`Handle::change`] to those voters and learners.
     pub fn edit(&self, edit: Edit) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.edit(edit, answer);
         ticket
     }
@@ -485,7 +485,7 @@ impl<O> Handle<O> {
     /// is not sure yet that it is the only one (see [`Core::read`]) waits
     /// until it is, or until it steps down.
     pub fn read(&self) -> Ticket<Outcome<O>> {
-        let (answer, ticket) = answer::channel();
+        let (answer, ticket) = answer::channel(self.0.lookout());
         self.0.read(answer);
         ticket
     }
@@ -560,6 +560,8 @@ trait Inbox<O>: Send + Sync {
     fn deliver(&self, from: NodeId, mail: Mail);
     fn status(&self) -> Option<Status>;
     fn members(&self) -> Option<Arc<Members>>;
+    /// How tasks that await its answers wait.
+    fn lookout(&self) -> &Lookout;
     fn runs(&self) -> bool;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -608,6 +610,7 @@ pub struct Start<L, M> {
     link: L,
     machine: M,
     compaction: Compaction,
+    waiting: Waiting,
 }
 
 impl<L, M> Start<L, M> {
@@ -622,6 +625,7 @@ impl<L, M> Start<L, M> {
             link,
             machine,
             compaction: Compaction::never(),
+            waiting: Waiting::Asleep,
         }
     }
 
@@ -629,6 +633,13 @@ impl<L, M> Start<L, M> {
     #[must_use]
     pub const fn compaction(mut self, compaction: Compaction) -> Self {
         self.compaction = compaction;
+        self
+    }
+
+    /// Tasks that await its answers wait as `waiting` says.
+    #[must_use]
+    pub const fn waiting(mut self, waiting: Waiting) -> Self {
+        self.waiting = waiting;
         self
     }
 }
@@ -851,6 +862,7 @@ struct Shared<L, M: Machine> {
     /// The core's members as it last let go of them, for those that must
     /// not wait for it.
     members: Published,
+    lookout: Lookout,
     stopped: AtomicBool,
     failure: Mutex<Option<Stopped>>,
 }
@@ -875,6 +887,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             link,
             machine,
             compaction,
+            waiting,
         } = start;
         let snapshot = recovered.base.last().index();
         let applied = machine.applied();
@@ -915,6 +928,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
         };
         let shared = Arc::new(Self {
             members: Published::new(driver.core.members().clone()),
+            lookout: Lookout::new(waiting),
             driver: Mutex::new(driver),
             proposals: Mutex::new(Vec::new()),
             synced: Mutex::new(None),
@@ -1093,6 +1107,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn runs(&self) -> bool {
         !self.stopped()
+    }
+
+    fn lookout(&self) -> &Lookout {
+        &self.lookout
     }
 
     fn members(&self) -> Option<Arc<Members>> {

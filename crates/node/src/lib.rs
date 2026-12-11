@@ -389,7 +389,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     let store = Store::open(
         member.at(me.addr()),
         settings.dir(),
-        oleaph_raft::Settings::default(),
+        oleaph_raft::Settings::default().awaiting(settings.waiting()),
         endpoint.transport(),
     )?;
     let quic = endpoint.transport();
