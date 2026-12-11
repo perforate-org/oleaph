@@ -3,8 +3,11 @@
 
 use oleaph_storage::Deadline;
 
+mod hash;
+
 use crate::command::{
-    Answer, Bounds, Catalog, Command, Control, Ends, Lives, Multi, Renew, Told, When,
+    Added, Answer, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Multi, Renew, Told, When,
+    Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -250,6 +253,19 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("pexpiretime", |words| {
         Ok(Command::Lifetime(words.last()?, Told::MillisAt))
     }),
+    ("hset", |words| hash::set(words, Added::Count)),
+    ("hmset", |words| hash::set(words, Added::Done)),
+    ("hsetnx", hash::set_nx),
+    ("hget", hash::get),
+    ("hmget", hash::mget),
+    ("hexists", hash::exists),
+    ("hstrlen", hash::strlen),
+    ("hlen", |words| Ok(Command::Hash(Hash::Len(words.last()?)))),
+    ("hdel", hash::del),
+    ("hincrby", hash::incr_by),
+    ("hgetall", |words| hash::all(words, Whole::Pairs)),
+    ("hkeys", |words| hash::all(words, Whole::Fields)),
+    ("hvals", |words| hash::all(words, Whole::Values)),
 ];
 
 /// The command `request` asks for.
@@ -375,6 +391,13 @@ fn incr_by(mut words: Words, by: Option<i64>) -> Result<Command, Refusal> {
         Some(by) => by,
         None => integer(&words.next()?)?,
     };
+    let within = bounds(words)?;
+    Ok(Command::IncrBy { key, by, within })
+}
+
+/// `[MIN n] [MAX n]`, each at most once, and nothing after: the bounds
+/// of an add.
+fn bounds(mut words: Words) -> Result<Bounds, Refusal> {
     let (mut least, mut most) = (None, None);
     while let Some(option) = words.words.next() {
         let end = if is(&option, "min") {
@@ -389,9 +412,7 @@ fn incr_by(mut words: Words, by: Option<i64>) -> Result<Command, Refusal> {
             return Err(Refusal::Syntax);
         }
     }
-    let within =
-        Bounds::new(least.unwrap_or(i64::MIN), most.unwrap_or(i64::MAX)).ok_or(Refusal::Syntax)?;
-    Ok(Command::IncrBy { key, by, within })
+    Bounds::new(least.unwrap_or(i64::MIN), most.unwrap_or(i64::MAX)).ok_or(Refusal::Syntax)
 }
 
 /// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`.

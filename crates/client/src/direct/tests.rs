@@ -664,3 +664,56 @@ fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     assert_eq!(*unsure.calls.lock(), [empty], "the write was not sent");
     assert_eq!(*unsure.finished.lock(), [Ended::GaveUp]);
 }
+
+fn members() -> oleaph_storage::Span {
+    oleaph_storage::Span::new("f:", oleaph_storage::End::Before(b"f;".to_vec())).unwrap()
+}
+
+fn range(shards: &Scripted) -> Result<Vec<oleaph_storage::KeyValue>, Error> {
+    Direct::new(shards)
+        .range(NamespaceId::DEFAULT, &members())
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_range_on_a_cft_shard_is_one_call() {
+    let entries = vec![(b"f:a".to_vec(), b"1".to_vec())];
+    let shards = Scripted::new([Reply::Entries(entries.clone())]);
+    assert_eq!(range(&shards), Ok(entries));
+    assert_eq!(*shards.calls.lock(), [Call::LatestRange(members())]);
+}
+
+#[test]
+fn a_range_on_a_byzantine_shard_is_read_at_the_version_begun() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Entries(Vec::new())])
+    };
+    assert_eq!(range(&shards), Ok(Vec::new()));
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            Call::Begin,
+            Call::Scan {
+                at: Version::new(4),
+                span: members(),
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_range_moves_on_from_a_split_and_stops_at_other_failures() {
+    let shards = Scripted::new([misrouted(), Reply::Entries(Vec::new())]);
+    assert_eq!(range(&shards), Ok(Vec::new()), "again after the split");
+    assert_eq!(shards.pauses.lock().len(), 1, "after one pause");
+    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
+    assert!(range(&failing).is_err());
+    assert_eq!(failing.calls.lock().len(), 1, "not tried again");
+    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    assert!(
+        matches!(range(&splitting), Err(Error::Misrouted(_))),
+        "gives up"
+    );
+}

@@ -13,7 +13,7 @@ use oleaph_tree::{Checkpoints, TreeError};
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::script::Script;
+use crate::command::script::{Holding, Script};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored};
@@ -338,7 +338,7 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        let effect = script.run(self.clock.now(), |key| self.stored(key))?;
+        let effect = script.run(self.clock.now(), &mut &*self)?;
         let nothing = WriteBatch::new();
         let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
         if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
@@ -1897,6 +1897,30 @@ enum Forgot {
 }
 
 } // verus!
+
+/// A state's keys as a script that applies to it runs on them.
+impl<M: Keys> Holding for &KvStateOn<M> {
+    type Error = M::Error;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        self.stored(key)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, M::Error> {
+        let mut keys = Vec::new();
+        for record in self.histories(start, end) {
+            let (key, history) = record?;
+            if value_at(history, self.version).is_some() {
+                keys.push(key.into_owned());
+            }
+        }
+        Ok(keys)
+    }
+}
 
 /// The value `history` reads at `at`, lent when `history` is.
 fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {

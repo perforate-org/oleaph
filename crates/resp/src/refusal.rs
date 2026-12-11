@@ -83,6 +83,10 @@ pub enum Refusal {
     /// nothing of the transaction was written.
     #[error("ERR increment or decrement would leave its bounds")]
     OutOfBounds,
+    /// A command on one kind of value, such as a hash, named a key that
+    /// holds another, such as a string.
+    #[error("WRONGTYPE Operation against a key holding the wrong kind of value")]
+    WrongType,
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),
@@ -98,6 +102,7 @@ impl From<oleaph_client::Error> for Refusal {
         match failure {
             Failure::NotInteger(_) => Self::NotInteger,
             Failure::OutOfBounds(_) => Self::OutOfBounds,
+            Failure::Taken(_) => Self::WrongType,
             Failure::Overflow(_) | _ => Self::Overflow,
         }
     }
@@ -142,6 +147,11 @@ mod tests {
             failed(Failure::OutOfBounds(b"k".to_vec())),
             Refusal::OutOfBounds,
             "bounds"
+        );
+        assert_eq!(
+            failed(Failure::Taken(b"k".to_vec())),
+            Refusal::WrongType,
+            "another kind"
         );
         assert_eq!(
             Refusal::from(Error::Contended),

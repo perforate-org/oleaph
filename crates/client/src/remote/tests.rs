@@ -217,6 +217,12 @@ fn a_leader_writes_and_reads_at_the_version_asked() {
         Reply::Entries(vec![(b"a".to_vec(), b"1".to_vec())]),
         "scan"
     );
+    let newest = Call::LatestRange(Span::new("", End::Before(b"b".to_vec())).unwrap());
+    assert_eq!(
+        ask(&replica, newest),
+        Reply::Entries(vec![(b"a".to_vec(), b"2".to_vec())]),
+        "the newest"
+    );
     let parcel = |start: &str| Call::Parcel {
         at: Version::new(1),
         span: Span::new(start, End::Before(b"b".to_vec())).unwrap(),
@@ -269,6 +275,8 @@ fn what_the_shard_does_not_hold_is_misrouted() {
         span: Span::FULL,
     };
     assert_eq!(ask(&replica, scan), Reply::Misrouted(left()), "scan");
+    let newest = Call::LatestRange(Span::FULL);
+    assert_eq!(ask(&replica, newest), Reply::Misrouted(left()), "newest");
     let parcel = Call::Parcel {
         at: Version::ZERO,
         span: Span::FULL,
@@ -382,6 +390,7 @@ fn call() -> impl Strategy<Value = Call> {
             key
         }),
         proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
+        Just(Call::LatestRange(left().span().clone())),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
             span: left().span().clone()

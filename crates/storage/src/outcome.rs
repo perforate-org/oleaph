@@ -57,6 +57,7 @@ const STALE_UNREADABLE: u8 = 2;
 const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
 const OUT_OF_BOUNDS: u8 = 3;
+const TAKEN: u8 = 4;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -181,6 +182,11 @@ pub enum Failure {
     /// enough to spend from.
     #[error("{0:?} would leave its bounds")]
     OutOfBounds(Vec<u8>),
+    /// [`Op::Refuse`](crate::Op::Refuse) found the key holding a value:
+    /// what the script meant to make is already there as something else,
+    /// as a Redis string where a hash was to be.
+    #[error("{0:?} holds a value already")]
+    Taken(Vec<u8>),
 }
 
 /// Why a transaction aborted.
@@ -347,6 +353,7 @@ impl Abort {
                     Failure::NotInteger(key) => (NOT_INTEGER, key),
                     Failure::Overflow(key) => (OVERFLOW, key),
                     Failure::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
+                    Failure::Taken(key) => (TAKEN, key),
                 };
                 out.push(tag);
                 put_bytes(out, key)?;
@@ -413,6 +420,7 @@ impl Abort {
                 NOT_INTEGER => Failure::NotInteger(reader.bytes()?.to_vec()),
                 OVERFLOW => Failure::Overflow(reader.bytes()?.to_vec()),
                 OUT_OF_BOUNDS => Failure::OutOfBounds(reader.bytes()?.to_vec()),
+                TAKEN => Failure::Taken(reader.bytes()?.to_vec()),
                 other => return Err(DecodeError::Tag(other)),
             }),
             other => return Err(DecodeError::Tag(other)),
@@ -561,6 +569,8 @@ mod tests {
                 .prop_map(|key| Abort::Failed(Failure::Overflow(key))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::OutOfBounds(key))),
+            key.clone()
+                .prop_map(|key| Abort::Failed(Failure::Taken(key))),
             key.prop_map(Abort::Expiring),
             Just(Abort::Withheld),
         ]

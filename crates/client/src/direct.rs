@@ -290,6 +290,44 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// The entries of `span` of `namespace`, in key order, all at one
+    /// version of the shard that holds them: the newest its leader
+    /// applied, in one round on a crash fault tolerant shard. A Byzantine
+    /// fault tolerant shard's members agree on a version first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Misrouted`] when no one shard holds all of `span`, as when
+    /// it runs past where its first key's shard ends, and as
+    /// [`Direct::get`].
+    pub async fn range(self, namespace: NamespaceId, span: &Span) -> Result<Vec<KeyValue>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, span.start())?;
+            let reply = match self.shards.assurance(namespace) {
+                Some(Assurance::Cft) => self.call(shard, Call::LatestRange(span.clone())).await?,
+                Some(Assurance::Bft | _) => {
+                    let (held, at) = self.begin(shard).await?;
+                    let at_version = Call::Scan {
+                        at,
+                        span: span.clone(),
+                    };
+                    self.call(held.id(), at_version).await?
+                }
+                None => return Err(Error::Unmapped(namespace)),
+            };
+            let error = if let Reply::Entries(entries) = reply {
+                return Ok(entries);
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
     /// Applies `batch` to `namespace`: as one command when one shard
     /// holds all its keys, otherwise as one transaction across the shards
     /// that do. The version it applied at on the shard that decided.
