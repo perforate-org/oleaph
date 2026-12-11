@@ -62,6 +62,7 @@ use oleaph_bft::{
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
+use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{
     KeyPurpose, NodeSecret, Principal, Signature, SigningKey, Trust, VerifyingKey,
 };
@@ -532,6 +533,7 @@ impl Seat<'_> {
             node: self.node,
             consensus: key.clone(),
             caller: self.secret.signing_key(KeyPurpose::Caller),
+            mint: self.secret.mint(),
             writers: writers.clone(),
             trust: trust.clone(),
             quic: quic.clone(),
@@ -551,10 +553,17 @@ impl Seat<'_> {
             drop(births.send(Birth::new(shard, parted)));
         })?;
         let core = Core::recover(config, recovered);
-        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?;
+        let wiring = Wiring::new(quic, shard, kin.caller.clone(), births)?
+            .forging(kin.mint.clone(), LEAF_HEIGHT);
         Ok((wiring.start(core, journal, ledger, peers), kin))
     }
 }
+
+/// How tall a tree each LMS key a replica signs its votes with grows:
+/// 2^15 leaves, four a view, last 8192 views, and take about a second to
+/// make. Making a key costs the same for each leaf at any height; a taller
+/// tree only introduces keys less often.
+const LEAF_HEIGHT: Height = Height::H15;
 
 /// How a node starts its replicas of the shards a chartered shard's
 /// splits make.
@@ -568,6 +577,7 @@ pub struct Kin {
     node: NodeId,
     consensus: SigningKey,
     caller: SigningKey,
+    mint: Mint,
     writers: Writers,
     trust: Trust,
     quic: Quic,
@@ -649,7 +659,8 @@ impl Kin {
             })?;
         let core = Core::recover(config, recovered);
         let (quic, births) = (self.quic.clone(), self.births.clone());
-        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?;
+        let wiring = Wiring::new(quic, shard, self.caller.clone(), births)?
+            .forging(self.mint.clone(), LEAF_HEIGHT);
         Ok(wiring.start(core, journal, ledger, peers))
     }
 }

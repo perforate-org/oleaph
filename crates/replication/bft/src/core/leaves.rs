@@ -183,6 +183,21 @@ pub enum Forge {
     Again(View, Recipe),
 }
 
+impl Forge {
+    /// Makes the key it asks for with `mint`: the one its recipe makes,
+    /// or a new one that `fresh` gives the recipe of, whose nonce the
+    /// node never used before, if it gives one. A tall tree takes
+    /// seconds.
+    #[must_use]
+    pub fn make(self, mint: &lms::Mint, fresh: impl FnOnce() -> Option<Recipe>) -> Option<Forged> {
+        let recipe = match self {
+            Self::Fresh => fresh()?,
+            Self::Again(_, recipe) => recipe,
+        };
+        Some(Forged::new(self, recipe, recipe.make(mint)))
+    }
+}
+
 /// An LMS key the driver made, as the replica asked with a [`Forge`].
 #[derive(Clone)]
 pub struct Forged {

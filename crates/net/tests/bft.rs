@@ -149,8 +149,10 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let core = Core::recover(config, recovered);
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
+    // Short LMS keys, so that members introduce new ones as they run.
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, births)
         .unwrap()
+        .forging(secret(id).mint(), oleaph_crypto::lms::Height::H5)
         .start(core, journal, ledger, charter);
     let replicas = Replicas::default();
     let taken = replicas.insert(SHARD, Arc::clone(&replica));
