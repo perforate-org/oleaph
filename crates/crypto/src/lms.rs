@@ -369,6 +369,39 @@ impl fmt::Debug for Public {
     }
 }
 
+/// Makes a node's LMS keys from one secret: each key from that secret
+/// and a nonce, so that a node that lost its state, and with it the
+/// nonces it used, makes new keys rather than old ones again.
+#[derive(Clone)]
+pub struct Mint(Zeroizing<[u8; 32]>);
+
+impl Mint {
+    /// The mint of `secret`, which must stay secret.
+    #[must_use]
+    pub fn new(secret: [u8; 32]) -> Self {
+        Self(Zeroizing::new(secret))
+    }
+
+    /// The key of `height` for `nonce`. As [`Secret::from_seed`], this
+    /// takes seconds for a tall tree.
+    #[must_use]
+    pub fn secret(&self, nonce: &[u8; 16], height: Height) -> Secret {
+        let seed = Zeroizing::new(
+            *blake3::Hasher::new_keyed(&self.0)
+                .update(nonce)
+                .finalize()
+                .as_bytes(),
+        );
+        Secret::from_seed(&seed, height)
+    }
+}
+
+impl fmt::Debug for Mint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Mint(..)")
+    }
+}
+
 /// One subtree's [`Height::bottom`] levels, leaves first.
 struct Subtree {
     /// Which subtree: its leaves are `index * 2^bottom ..`.

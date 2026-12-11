@@ -74,6 +74,9 @@ impl KeyPurpose {
     }
 }
 
+/// The derivation context of [`NodeSecret::mint`]'s secret. Fixed forever.
+const MINT_CONTEXT: &str = "oleaph 2026-12 replica consensus leaf mint";
+
 impl NodeSecret {
     /// The secret `seed`. It must come from a cryptographically secure
     /// source and stay secret.
@@ -98,6 +101,13 @@ impl NodeSecret {
     pub fn signing_key(&self, purpose: KeyPurpose) -> SigningKey {
         let algorithm = purpose.algorithm();
         SigningKey::from_seed(algorithm, self.derive(purpose, algorithm))
+    }
+
+    /// What makes the node's Leighton-Micali keys for consensus votes,
+    /// one per nonce ([`lms`](crate::lms)).
+    #[must_use]
+    pub fn mint(&self) -> crate::lms::Mint {
+        crate::lms::Mint::new(blake3::derive_key(MINT_CONTEXT, &self.0))
     }
 
     /// The public key for `purpose`.
