@@ -495,6 +495,8 @@ mod tests {
                 Algorithm::EcdsaSecp256k1 => {
                     "918018fa0659241493464e089a9a547354ba5822b39cc69a6f144db2603ea2a1"
                 }
+                // The Internet Computer's agents know no ML-DSA keys.
+                Algorithm::MlDsa65 => continue,
             };
             let session = key(algorithm, 2).verifying_key();
             let ours = Delegation::new(session, 1_800_000_000_000_000_000).signed();

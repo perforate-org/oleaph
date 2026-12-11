@@ -5,6 +5,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use p256::elliptic_curve::ops::ReduceNonZero as _;
 
@@ -25,7 +26,21 @@ enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     EcdsaP256(Box<p256::ecdsa::SigningKey>),
     EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
+    MlDsa65(Box<Lattice>),
 }
+
+/// An ML-DSA-65 secret key. `ml_dsa` compares its keys in constant time
+/// but does not call them `Eq`; this does, since the comparison is total.
+#[derive(Clone)]
+struct Lattice(ml_dsa::SigningKey<ml_dsa::MlDsa65>);
+
+impl PartialEq for Lattice {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Lattice {}
 
 impl SigningKey {
     /// The `algorithm` key whose secret is `seed`. The seed must come from
@@ -48,6 +63,10 @@ impl SigningKey {
                     &k256::FieldBytes::from(seed),
                 )),
             ))),
+            // The seed is FIPS 204's `ξ`, as PKCS #8 stores it.
+            Algorithm::MlDsa65 => Self(Secret::MlDsa65(Box::new(Lattice(
+                ml_dsa::SigningKey::from_seed(&seed.into()),
+            )))),
         }
     }
 
@@ -58,6 +77,7 @@ impl SigningKey {
             Secret::Ed25519(_) => Algorithm::Ed25519,
             Secret::EcdsaP256(_) => Algorithm::EcdsaP256,
             Secret::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
+            Secret::MlDsa65(_) => Algorithm::MlDsa65,
         }
     }
 
@@ -72,11 +92,20 @@ impl SigningKey {
             Secret::EcdsaSecp256k1(key) => VerifyingKey(Public::EcdsaSecp256k1(Box::new(
                 Point::secp256k1(*key.verifying_key()),
             ))),
+            Secret::MlDsa65(key) => {
+                use ml_dsa::signature::Keypair as _;
+                VerifyingKey(Public::MlDsa65(Arc::new(Lattice65::ml_dsa_65(
+                    key.0.verifying_key(),
+                ))))
+            }
         }
     }
 
     /// Signs `message`; ECDSA signs its SHA-256, deterministically (RFC
-    /// 6979), with the lower `s`.
+    /// 6979), with the lower `s`; ML-DSA signs deterministically, with an
+    /// empty context string. Every algorithm here signs the same message
+    /// with the same key to the same bytes, which a deterministic
+    /// simulation needs.
     #[must_use]
     pub fn sign(&self, message: &[u8]) -> Signature {
         use ed25519_dalek::Signer as _;
@@ -89,6 +118,11 @@ impl SigningKey {
             Secret::EcdsaSecp256k1(key) => {
                 let signature: k256::ecdsa::Signature = key.sign(message);
                 Box::from(signature.normalize_s().to_bytes().as_slice())
+            }
+            Secret::MlDsa65(key) => {
+                let signature: ml_dsa::Signature<ml_dsa::MlDsa65> =
+                    ml_dsa::signature::Signer::sign(&key.0, message);
+                Box::from(signature.encode().as_slice())
             }
         };
         Signature {
@@ -106,6 +140,7 @@ impl SigningKey {
             Secret::Ed25519(key) => key.to_bytes().to_vec(),
             Secret::EcdsaP256(key) => key.to_bytes().to_vec(),
             Secret::EcdsaSecp256k1(key) => key.to_bytes().to_vec(),
+            Secret::MlDsa65(key) => key.0.to_seed().to_vec(),
         };
         der::pkcs8(self.algorithm(), &secret, public.as_bytes())
     }
@@ -131,34 +166,52 @@ enum Public {
     Ed25519(Box<ed25519_dalek::VerifyingKey>),
     EcdsaP256(Box<Point<p256::ecdsa::VerifyingKey>>),
     EcdsaSecp256k1(Box<Point<k256::ecdsa::VerifyingKey>>),
+    /// Shared, since the key holds its expanded matrix (about 30 KiB),
+    /// which makes checking a signature several times faster.
+    MlDsa65(Arc<Lattice65>),
 }
 
-/// An ECDSA public key with its uncompressed SEC1 encoding, which is what
+/// A public key with its encoding, which is what
 /// [`VerifyingKey::as_bytes`] lends and what two keys compare by.
 #[derive(Clone)]
-struct Point<K> {
+struct Encoded<K, const N: usize> {
     key: K,
-    encoded: [u8; 65],
+    encoded: [u8; N],
 }
+
+/// An ECDSA public key, with its uncompressed SEC1 encoding.
+type Point<K> = Encoded<K, 65>;
+
+/// An ML-DSA-65 public key, with its FIPS 204 encoding.
+type Lattice65 = Encoded<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>, ML_DSA_65_PUBLIC_LEN>;
+
+const ML_DSA_65_PUBLIC_LEN: usize = Algorithm::MlDsa65.public_len();
 
 impl Point<p256::ecdsa::VerifyingKey> {
     fn p256(key: p256::ecdsa::VerifyingKey) -> Self {
         let encoded = key.to_sec1_point(false);
-        Self::encoded(key, encoded.as_bytes())
+        Self::holding(key, encoded.as_bytes())
     }
 }
 
 impl Point<k256::ecdsa::VerifyingKey> {
     fn secp256k1(key: k256::ecdsa::VerifyingKey) -> Self {
         let encoded = key.to_sec1_point(false);
-        Self::encoded(key, encoded.as_bytes())
+        Self::holding(key, encoded.as_bytes())
     }
 }
 
-impl<K> Point<K> {
-    /// `key`, encoded as `bytes`: an uncompressed point always fills them.
-    fn encoded(key: K, bytes: &[u8]) -> Self {
-        let mut encoded = [0; 65];
+impl Lattice65 {
+    fn ml_dsa_65(key: ml_dsa::VerifyingKey<ml_dsa::MlDsa65>) -> Self {
+        let encoded = key.encode();
+        Self::holding(key, &encoded)
+    }
+}
+
+impl<K, const N: usize> Encoded<K, N> {
+    /// `key`, encoded as `bytes`, which are `N` long.
+    fn holding(key: K, bytes: &[u8]) -> Self {
+        let mut encoded = [0; N];
         encoded
             .iter_mut()
             .zip(bytes)
@@ -167,15 +220,15 @@ impl<K> Point<K> {
     }
 }
 
-impl<K> PartialEq for Point<K> {
+impl<K, const N: usize> PartialEq for Encoded<K, N> {
     fn eq(&self, other: &Self) -> bool {
         self.encoded == other.encoded
     }
 }
 
-impl<K> Eq for Point<K> {}
+impl<K, const N: usize> Eq for Encoded<K, N> {}
 
-impl<K> Hash for Point<K> {
+impl<K, const N: usize> Hash for Encoded<K, N> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.encoded.hash(state);
     }
@@ -188,7 +241,7 @@ fn uncompressed<K>(bytes: &[u8], key: impl FnOnce(&[u8]) -> Option<K>) -> Option
     if bytes.len() != 65 {
         return None;
     }
-    key(bytes).map(|key| Point::encoded(key, bytes))
+    key(bytes).map(|key| Point::holding(key, bytes))
 }
 
 impl VerifyingKey {
@@ -208,6 +261,15 @@ impl VerifyingKey {
                 k256::ecdsa::VerifyingKey::from_sec1_bytes(bytes).ok()
             })
             .map(|point| Self(Public::EcdsaSecp256k1(Box::new(point)))),
+            // Every string of the right length is a key: `pkDecode` takes
+            // any.
+            Algorithm::MlDsa65 => ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa65>::try_from(bytes)
+                .ok()
+                .map(|encoded| {
+                    Self(Public::MlDsa65(Arc::new(Lattice65::ml_dsa_65(
+                        ml_dsa::VerifyingKey::decode(&encoded),
+                    ))))
+                }),
         }
     }
 
@@ -218,6 +280,7 @@ impl VerifyingKey {
             Public::Ed25519(_) => Algorithm::Ed25519,
             Public::EcdsaP256(_) => Algorithm::EcdsaP256,
             Public::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
+            Public::MlDsa65(_) => Algorithm::MlDsa65,
         }
     }
 
@@ -228,6 +291,7 @@ impl VerifyingKey {
             Public::Ed25519(key) => key.as_bytes(),
             Public::EcdsaP256(point) => &point.encoded,
             Public::EcdsaSecp256k1(point) => &point.encoded,
+            Public::MlDsa65(lattice) => &lattice.encoded,
         }
     }
 
@@ -271,6 +335,13 @@ impl VerifyingKey {
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
             Public::EcdsaSecp256k1(point) => k256::ecdsa::Signature::from_slice(bytes)
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
+            // `sigDecode` refuses a signature whose hint is not in its one
+            // encoding, so a signature cannot be altered and still check.
+            Public::MlDsa65(lattice) => ml_dsa::Signature::<ml_dsa::MlDsa65>::try_from(bytes)
+                .is_ok_and(|lattice_signature| {
+                    ml_dsa::signature::Verifier::verify(&lattice.key, message, &lattice_signature)
+                        .is_ok()
+                }),
         }
     }
 
@@ -554,8 +625,8 @@ mod tests {
     }
 
     #[test]
-    fn ecdsa_keys_hash_as_their_encoding() {
-        for algorithm in [Algorithm::EcdsaP256, Algorithm::EcdsaSecp256k1] {
+    fn keys_hash_as_their_encoding() {
+        for algorithm in Algorithm::ALL {
             let public = |seed| SigningKey::from_seed(algorithm, [seed; 32]).verifying_key();
             assert_eq!(
                 hashed(&public(1)),
@@ -705,6 +776,84 @@ mod tests {
             k256_spki.as_ref(),
             Ok(k256_read.verifying_key()),
             "secp256k1"
+        );
+    }
+
+    #[test]
+    fn ml_dsa_keys_sign_and_check_as_aws_lc_does() {
+        use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65, ML_DSA_65_SIGNING, PqdsaKeyPair};
+        use aws_lc_rs::signature::{UnparsedPublicKey, VerificationAlgorithm as _};
+        let secret = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]);
+        let public = secret.verifying_key();
+        let theirs = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[1; 32]).unwrap();
+        assert_eq!(
+            theirs.public_key().as_ref(),
+            public.as_bytes(),
+            "the same seed gives the same key"
+        );
+        let read = PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, &secret.to_pkcs8()).unwrap();
+        assert_eq!(read.public_key().as_ref(), public.as_bytes(), "PKCS #8");
+        assert_eq!(secret.to_pkcs8().len(), 54, "PKCS #8 holds the seed alone");
+        assert_eq!(
+            secret,
+            SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]),
+            "secrets compare by their seed"
+        );
+        assert_ne!(
+            secret,
+            SigningKey::from_seed(Algorithm::MlDsa65, [2; 32]),
+            "another seed"
+        );
+        assert_eq!(public.to_spki().len(), 1974, "SPKI");
+        let ours = secret.sign(b"message");
+        assert_eq!(ours.as_bytes().len(), 3309, "length");
+        assert_eq!(secret.sign(b"message"), ours, "deterministic");
+        assert!(
+            ML_DSA_65
+                .verify_sig(public.as_bytes(), b"message", ours.as_bytes())
+                .is_ok(),
+            "theirs checks ours"
+        );
+        let mut bytes = vec![0; 3309];
+        assert_eq!(
+            theirs.sign(b"message", &mut bytes),
+            Ok(3309),
+            "theirs signs"
+        );
+        let signature = Signature::from_parts(Algorithm::MlDsa65, &bytes).unwrap();
+        assert!(public.verify(b"message", &signature), "ours checks theirs");
+        assert!(!public.verify(b"other", &signature), "another message");
+        let other = SigningKey::from_seed(Algorithm::MlDsa65, [2; 32]).verifying_key();
+        assert!(!other.verify(b"message", &signature), "another key");
+        assert!(
+            UnparsedPublicKey::new(&ML_DSA_65, other.as_bytes())
+                .verify(b"message", &bytes)
+                .is_err(),
+            "theirs refuses another key"
+        );
+        let mut damaged = bytes;
+        if let Some(byte) = damaged.last_mut() {
+            *byte ^= 1;
+        }
+        let damaged = Signature::from_parts(Algorithm::MlDsa65, &damaged).unwrap();
+        assert!(!public.verify(b"message", &damaged), "damaged hint");
+    }
+
+    #[test]
+    fn ml_dsa_keys_encode_as_other_tools_read_them() {
+        use ml_dsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
+        let secret = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]);
+        let read =
+            ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_pkcs8_der(&secret.to_pkcs8()).unwrap();
+        let spki = ml_dsa::VerifyingKey::<ml_dsa::MlDsa65>::from_public_key_der(
+            &secret.verifying_key().to_spki(),
+        )
+        .unwrap();
+        assert_eq!(read.to_seed().as_slice(), [1; 32].as_slice(), "PKCS #8");
+        assert_eq!(
+            spki.encode().as_slice(),
+            secret.verifying_key().as_bytes(),
+            "SPKI"
         );
     }
 

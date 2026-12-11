@@ -9,8 +9,8 @@ use std::ops::Bound;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use oleaph_crypto::merkle::{Digest, Tree};
 use {
-    blake3 as _, ed25519_dalek as _, k256 as _, oleaph_codec as _, p256 as _, proptest as _,
-    sha2 as _, thiserror as _,
+    aws_lc_rs as _, blake3 as _, ed25519_dalek as _, k256 as _, ml_dsa as _, oleaph_codec as _,
+    p256 as _, proptest as _, sha2 as _, thiserror as _,
 };
 #[cfg(feature = "ic")]
 use {bls12_381 as _, sha2_bls as _};

@@ -9,6 +9,12 @@ const ECDSA_POINT_LEN: usize = 65;
 /// The length of an ECDSA signature on a 256-bit curve: `r`, then `s`.
 const ECDSA_SIGNATURE_LEN: usize = 64;
 
+/// The length of an ML-DSA-65 public key (FIPS 204, table 2).
+const ML_DSA_65_PUBLIC_LEN: usize = 1952;
+
+/// The length of an ML-DSA-65 signature (FIPS 204, table 2).
+const ML_DSA_65_SIGNATURE_LEN: usize = 3309;
+
 /// A signature algorithm.
 ///
 /// Its [`id`](Self::id) names it in every binary encoding of a key or a
@@ -28,15 +34,26 @@ pub enum Algorithm {
     /// wallets' keys sign: keys and signatures as for P-256, and only
     /// signatures with the lower `s` check out.
     EcdsaSecp256k1,
+    /// ML-DSA-65 (FIPS 204), the module-lattice signature that stays
+    /// secure against a quantum computer, at NIST's category 3. Keys come
+    /// from a 32-byte seed (`KeyGen_internal`), signatures are the
+    /// deterministic variant with an empty context string, and both are
+    /// encoded as FIPS 204 encodes them.
+    MlDsa65,
 }
 
 impl Algorithm {
     /// Every algorithm this build knows.
-    pub const ALL: [Self; 3] = [Self::Ed25519, Self::EcdsaP256, Self::EcdsaSecp256k1];
+    pub const ALL: [Self; 4] = [
+        Self::Ed25519,
+        Self::EcdsaP256,
+        Self::EcdsaSecp256k1,
+        Self::MlDsa65,
+    ];
 
     /// The longest signature of any algorithm this build knows. A test
     /// checks it against [`ALL`](Self::ALL).
-    pub const MAX_SIGNATURE_LEN: usize = ed25519_dalek::SIGNATURE_LENGTH;
+    pub const MAX_SIGNATURE_LEN: usize = ML_DSA_65_SIGNATURE_LEN;
 
     /// The byte that names this algorithm in binary encodings.
     #[must_use]
@@ -45,6 +62,7 @@ impl Algorithm {
             Self::Ed25519 => 1,
             Self::EcdsaP256 => 2,
             Self::EcdsaSecp256k1 => 3,
+            Self::MlDsa65 => 4,
         }
     }
 
@@ -55,6 +73,7 @@ impl Algorithm {
             1 => Some(Self::Ed25519),
             2 => Some(Self::EcdsaP256),
             3 => Some(Self::EcdsaSecp256k1),
+            4 => Some(Self::MlDsa65),
             _ => None,
         }
     }
@@ -66,6 +85,7 @@ impl Algorithm {
             Self::Ed25519 => "ed25519",
             Self::EcdsaP256 => "ecdsa-p256",
             Self::EcdsaSecp256k1 => "ecdsa-secp256k1",
+            Self::MlDsa65 => "ml-dsa-65",
         }
     }
 
@@ -75,6 +95,7 @@ impl Algorithm {
         match self {
             Self::Ed25519 => ed25519_dalek::PUBLIC_KEY_LENGTH,
             Self::EcdsaP256 | Self::EcdsaSecp256k1 => ECDSA_POINT_LEN,
+            Self::MlDsa65 => ML_DSA_65_PUBLIC_LEN,
         }
     }
 
@@ -84,18 +105,22 @@ impl Algorithm {
         match self {
             Self::Ed25519 => ed25519_dalek::SIGNATURE_LENGTH,
             Self::EcdsaP256 | Self::EcdsaSecp256k1 => ECDSA_SIGNATURE_LEN,
+            Self::MlDsa65 => ML_DSA_65_SIGNATURE_LEN,
         }
     }
 
     /// The TLS 1.3 `SignatureScheme` code point (RFC 8446, section 4.2.3)
     /// for handshakes signed with this algorithm, or `None` when TLS 1.3
-    /// names none: secp256k1 has none.
+    /// names none: secp256k1 has none. ML-DSA's is the one
+    /// draft-ietf-tls-mldsa assigns, which rustls's aws-lc-rs provider
+    /// signs and checks.
     #[must_use]
     pub const fn tls_scheme(self) -> Option<u16> {
         match self {
             Self::Ed25519 => Some(0x0807),
             Self::EcdsaP256 => Some(0x0403),
             Self::EcdsaSecp256k1 => None,
+            Self::MlDsa65 => Some(0x0905),
         }
     }
 
@@ -124,6 +149,7 @@ mod tests {
             (Algorithm::Ed25519, 1, "ed25519"),
             (Algorithm::EcdsaP256, 2, "ecdsa-p256"),
             (Algorithm::EcdsaSecp256k1, 3, "ecdsa-secp256k1"),
+            (Algorithm::MlDsa65, 4, "ml-dsa-65"),
         ];
         for (algorithm, id, name) in fixed {
             assert_eq!(algorithm.id(), id, "{algorithm:?}'s id");
@@ -147,6 +173,7 @@ mod tests {
             (Algorithm::Ed25519, 32, 64, Some(0x0807)),
             (Algorithm::EcdsaP256, 65, 64, Some(0x0403)),
             (Algorithm::EcdsaSecp256k1, 65, 64, None),
+            (Algorithm::MlDsa65, 1952, 3309, Some(0x0905)),
         ];
         for (algorithm, public, signature, tls) in standard {
             assert_eq!(algorithm.public_len(), public, "{algorithm}'s public key");

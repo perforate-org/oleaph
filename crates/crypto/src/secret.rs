@@ -83,6 +83,16 @@ impl KeyPurpose {
             (Self::Caller, Algorithm::EcdsaSecp256k1) => {
                 "oleaph 2026-11 node caller key ecdsa-secp256k1"
             }
+            (Self::WalSigning, Algorithm::MlDsa65) => {
+                "oleaph 2026-11 replica WAL signing key ml-dsa-65"
+            }
+            (Self::Transport, Algorithm::MlDsa65) => {
+                "oleaph 2026-11 replica transport key ml-dsa-65"
+            }
+            (Self::Consensus, Algorithm::MlDsa65) => {
+                "oleaph 2026-11 replica consensus key ml-dsa-65"
+            }
+            (Self::Caller, Algorithm::MlDsa65) => "oleaph 2026-11 node caller key ml-dsa-65",
         }
     }
 }
