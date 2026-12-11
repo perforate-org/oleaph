@@ -20,7 +20,7 @@ use oleaph_cft::{
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{Abort, AnyMedium, Outcome, Restrata, Spans, Version};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 use crate::codec::Meta;
 use crate::error::{Error, Result, SnapshotDamage};
@@ -124,9 +124,10 @@ impl Meta for Held {
 }
 
 /// One replica's state of one shard. Clones share it: the replica reads
-/// it while its node applies to it.
+/// it while its node applies to it. Reads share the lock, so a long one,
+/// a range, holds up no other read.
 #[derive(Debug, Clone)]
-pub(crate) struct ShardMachine(Arc<Mutex<Inner>>);
+pub(crate) struct ShardMachine(Arc<RwLock<Inner>>);
 
 #[derive(Debug)]
 struct Inner {
@@ -199,7 +200,7 @@ impl ShardMachine {
             dir: snapshots,
             at: held.applied,
         }));
-        Ok(Self(Arc::new(Mutex::new(Inner {
+        Ok(Self(Arc::new(RwLock::new(Inner {
             state,
             held,
             home,
@@ -209,7 +210,7 @@ impl ShardMachine {
 
     /// Runs `read` against the state as this replica has applied it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
-        read(&self.0.lock().state)
+        read(&self.0.read().state)
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -218,7 +219,7 @@ impl ShardMachine {
         &self,
         read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R,
     ) -> (Index, R) {
-        let inner = self.0.lock();
+        let inner = self.0.read();
         (inner.held.applied, read(&inner.state))
     }
 
@@ -230,7 +231,7 @@ impl ShardMachine {
     ///
     /// When the pages cannot be made, or the keys cannot be read or kept.
     pub(crate) fn restrata(&self, paged: &Spans) -> Result<Restrata> {
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         let Inner { state, home, .. } = &mut *inner;
         let restrata = restrata(state, home, paged);
         drop(inner);
@@ -239,13 +240,13 @@ impl ShardMachine {
 
     /// Where the shard's members are reached, as far as it applied.
     pub(crate) fn peers(&self) -> BTreeMap<NodeId, Peer> {
-        self.0.lock().held.peers.clone()
+        self.0.read().held.peers.clone()
     }
 
     /// Where the log of a shard whose first state it holds starts, until
     /// it applies an entry.
     pub(crate) fn founding(&self) -> Option<Base> {
-        self.0.lock().held.founding.clone()
+        self.0.read().held.founding.clone()
     }
 }
 
@@ -369,7 +370,7 @@ impl Machine for ShardMachine {
     type Imaging = ShardImaging;
 
     fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         let applied = inner.apply(index, command);
         // An order that failed failed alike on every replica: it is
         // applied as far as the log goes, which a journal holds now.
@@ -386,7 +387,7 @@ impl Machine for ShardMachine {
     /// leader dropped, aborts as withheld.
     fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
         let (id, command) = (fast.id(), fast.command());
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         inner.held.gates.give_up(id.gate(), fast.given_up().clone());
         let applied = if inner.held.gates.withholds(id) {
             Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
@@ -407,18 +408,18 @@ impl Machine for ShardMachine {
     }
 
     fn withhold(&mut self, index: Index, id: FastId) {
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         inner.held.gates.drop_write(id);
         inner.held.applied = index;
         inner.held.founding = None;
     }
 
     fn holds(&self, id: FastId) -> bool {
-        self.0.lock().held.gates.holds(id)
+        self.0.read().held.gates.holds(id)
     }
 
     fn applied(&self) -> Index {
-        self.0.lock().held.applied
+        self.0.read().held.applied
     }
 
     fn image(&mut self, at: Index) -> io::Result<ShardImage> {
@@ -432,7 +433,7 @@ impl Machine for ShardMachine {
         // Entries that are no commands, blanks and changes of members,
         // apply to the core alone: the state holds the log up to `at` as
         // long as it applied no command past it.
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         if inner.held.applied > at {
             return Err(io::Error::other(format!(
                 "the state holds the log up to {}, past {at}",
@@ -454,7 +455,7 @@ impl Machine for ShardMachine {
     }
 
     fn stage(&mut self) -> io::Result<ShardStage> {
-        let inner = self.0.lock();
+        let inner = self.0.read();
         let taking = if inner.home.pages().is_dir() {
             Taking::IntoPages(inner.home.incoming())
         } else {
@@ -468,7 +469,7 @@ impl Machine for ShardMachine {
             .held
             .filter(|held| held.applied == at)
             .ok_or_else(|| io::Error::other(DecodeError::Invalid))?;
-        let mut inner = self.0.lock();
+        let mut inner = self.0.write();
         match stage.taking {
             Taking::InMemory(chunks) => {
                 let assembled = ShardState::assemble(chunks.iter().map(Vec::as_slice))
@@ -530,10 +531,10 @@ impl Imaging for ShardImaging {
 
     fn take(self) -> io::Result<Imaged<ShardImage>> {
         let Self { machine, shared } = self;
-        let snapshots = Arc::clone(&machine.0.lock().snapshots);
+        let snapshots = Arc::clone(&machine.0.read().snapshots);
         let cut = shared.map_or_else(
             // A split while it cuts starts it again, after the split.
-            || ShardStateOn::cut(|| machine.0.lock(), |inner: &Inner| meta_of(&inner.held)),
+            || ShardStateOn::cut(|| machine.0.write(), |inner: &Inner| meta_of(&inner.held)),
             |frozen| {
                 let frozen = Mutex::new(frozen);
                 ShardStateOn::cut(|| frozen.lock(), |frozen: &Frozen| meta_of(&frozen.held))
