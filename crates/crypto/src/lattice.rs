@@ -324,7 +324,9 @@ fn representative(message: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Context, HybridSecret, LABEL, LatticeSecret, representative};
+    use super::{
+        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, representative,
+    };
 
     #[test]
     fn contexts_know_their_length() {
@@ -348,6 +350,24 @@ mod tests {
         );
         assert_eq!(represented.get(32..62), Some(LABEL), "label");
         assert_eq!(represented.get(62), Some(&0), "empty context");
+    }
+
+    #[test]
+    fn public_keys_are_equal_when_their_encodings_are() {
+        let (_, one) = LatticeSecret::from_seed([1; 32]);
+        let (_, two) = LatticeSecret::from_seed([2; 32]);
+        assert!(
+            LatticePublic::from_bytes(one.as_bytes()) == Some(one.clone()),
+            "an ML-DSA key and its encoding"
+        );
+        assert!(one != two, "two ML-DSA keys");
+        let first = HybridSecret::from_seed([1; 32]);
+        let second = HybridSecret::from_seed([2; 32]);
+        assert!(
+            HybridPublic::from_bytes(first.public().as_bytes()).as_ref() == Some(&**first.public()),
+            "a composite key and its encoding"
+        );
+        assert!(first.public() != second.public(), "two composite keys");
     }
 
     #[test]
