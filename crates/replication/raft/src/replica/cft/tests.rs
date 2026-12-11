@@ -41,8 +41,18 @@ const SHARD: ShardId = ShardId::FIRST;
 /// The replicas the transport reaches, by node and shard.
 type Reached = BTreeMap<(NodeId, ShardId), Arc<Replica<Test>>>;
 
+/// The replicas the transport reaches, and the nodes cut off from the
+/// others: what they send and what is sent to them is lost.
 #[derive(Debug, Clone, Default)]
-struct Wires(Arc<Mutex<Reached>>);
+struct Wires(Arc<Mutex<Reached>>, Arc<Mutex<BTreeSet<NodeId>>>);
+
+impl Wires {
+    /// Whether the link from `from` to `to` is cut.
+    fn cut(&self, from: NodeId, to: NodeId) -> bool {
+        let isolated = self.1.lock();
+        isolated.contains(&from) || isolated.contains(&to)
+    }
+}
 
 impl Transport for Wires {
     type Connection = Wire;
@@ -75,6 +85,9 @@ impl Connection for Wire {
             return Err(Failure::Unreachable(io::Error::other("down")));
         };
         Ok(match message.into_request() {
+            Request::Mail { from, .. } if self.wires.cut(from, self.to) => {
+                return Err(Failure::Unreachable(io::Error::other("cut off")));
+            }
             Request::Mail { from, peer, mails } => {
                 replica.deliver(from, &peer, mails);
                 Response::Received
@@ -161,6 +174,16 @@ impl Cluster {
 
     fn replica(&self, node: u64) -> Arc<Replica<Test>> {
         Arc::clone(&self.wires.0.lock()[&(id(node), SHARD)])
+    }
+
+    /// Cuts node `node` off from the others until [`Cluster::heal`].
+    fn isolate(&self, node: u64) {
+        let _new = self.wires.1.lock().insert(id(node));
+    }
+
+    /// Joins every node that was cut off again.
+    fn heal(&self) {
+        self.wires.1.lock().clear();
     }
 
     /// The replica that leads, once one does.
@@ -293,6 +316,43 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         assert!(
             matches!(unwritten, Error::NotLeader { .. }),
             "{unwritten:?}"
+        );
+    });
+}
+
+#[test]
+fn a_write_a_new_leader_never_saw_is_lost_and_may_be_sent_again() {
+    SimRuntime::with_seed(3).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let old = cluster.leader().await;
+        let (index, _) = old.replicate(put("first")).await.unwrap();
+        for node in 1..=3 {
+            cluster.applied(node, index).await;
+        }
+        let cut = old.id().get();
+        cluster.isolate(cut);
+        let stranded = Arc::clone(&old);
+        let lost = SimRuntime::spawn(async move { stranded.replicate(put("lost")).await });
+        let mut new = cluster.leader().await;
+        while new.id() == old.id() {
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+            new = cluster.leader().await;
+        }
+        let (won, _) = new.replicate(put("won")).await.unwrap();
+        cluster.heal();
+        let error = lost.await.unwrap().unwrap_err();
+        assert!(matches!(error, Error::Lost { .. }), "{error:?}");
+        let error = oleaph_consensus::Error::from(error);
+        assert!(error.may_run_again(), "it never took effect");
+        assert!(error.redirect().is_some(), "it names where to send it");
+        cluster.applied(cut, won).await;
+        let held = keys(&old);
+        assert!(
+            held.iter().all(|(key, _)| key != b"lost"),
+            "nobody holds it: {held:?}"
         );
     });
 }

@@ -66,6 +66,14 @@ pub enum Error {
         /// The leader, if this replica knows it.
         leader: Option<NodeId>,
     },
+    /// This replica logged the write, but a leader whose log does not hold
+    /// it took over: the write never takes effect. `leader` is the leader
+    /// this replica knows of now, if it knows one.
+    #[error("the write was lost on a leader change; it never takes effect")]
+    Lost {
+        /// The leader, if this replica knows it.
+        leader: Option<NodeId>,
+    },
     /// The node cannot become a voter: it is not a learner that holds
     /// everything the leader committed.
     #[error("{node} cannot vote yet: {progress:?}")]
@@ -144,6 +152,7 @@ impl From<Error> for oleaph_consensus::Error {
         match error {
             Error::NotLeader { leader } => Self::NotLeader { leader },
             Error::Discarded { leader } => Self::Discarded { leader },
+            Error::Lost { leader } => Self::Lost { leader },
             Error::Storage(error) => Self::Storage(error),
             Error::Misrouted { shard } => Self::Misrouted { shard },
             other @ (Error::Io(_)

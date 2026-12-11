@@ -34,15 +34,15 @@ pub async fn allocate(meta: &impl Replicated) -> Result<ShardId> {
 }
 
 /// Runs `attempt` until it does not abort, [`ATTEMPTS`] times at most:
-/// an abort means another transaction overtook it, and running it again
-/// may succeed.
+/// an abort means another transaction overtook it, and a write a leader
+/// change lost never took effect, so running it again may succeed.
 pub(crate) async fn retried<T, F>(mut attempt: impl FnMut() -> F) -> Result<T>
 where
     F: Future<Output = Result<T>>,
 {
     for _ in 0..ATTEMPTS {
         match attempt().await {
-            Err(MetaError::Consensus(error)) if error.is_aborted() => {}
+            Err(MetaError::Consensus(error)) if error.may_run_again() => {}
             outcome => return outcome,
         }
     }
@@ -421,6 +421,21 @@ mod tests {
         let (outcome, made) = run(|made| if made < 2 { Err(aborted()) } else { Ok(7) });
         assert!(matches!(outcome, Ok(7)), "{outcome:?}");
         assert_eq!(made, 3, "two aborts, then the commit");
+    }
+
+    #[test]
+    fn a_write_a_leader_change_lost_runs_again() {
+        let (outcome, made) = run(|made| {
+            if made < 1 {
+                Err(MetaError::Consensus(oleaph_consensus::Error::Lost {
+                    leader: None,
+                }))
+            } else {
+                Ok(7)
+            }
+        });
+        assert!(matches!(outcome, Ok(7)), "{outcome:?}");
+        assert_eq!(made, 2, "lost once, then the commit");
     }
 
     #[test]

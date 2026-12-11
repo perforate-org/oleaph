@@ -1349,9 +1349,15 @@ impl Cluster {
                 Ok(Outcome::Rejected)
             }
             Err(Error::Misrouted { .. }) => Err(Retry::Reroute),
-            Err(Error::NotLeader {
-                leader: Some(leader),
-            }) => Err(Retry::To(Some(leader))),
+            // A lost write never took effect: it goes to the leader again.
+            Err(
+                Error::NotLeader {
+                    leader: Some(leader),
+                }
+                | Error::Lost {
+                    leader: Some(leader),
+                },
+            ) => Err(Retry::To(Some(leader))),
             Err(_) => Err(Retry::To(self.next_up(id))),
         }
     }
