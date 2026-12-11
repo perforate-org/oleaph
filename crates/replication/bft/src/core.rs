@@ -902,7 +902,15 @@ impl Core {
                 if !self.wanted.remove(&block.id()) {
                     return Err(Rejection::Unwanted);
                 }
+                let (parent, extends) = (block.parent(), block.justify().view());
+                let older = extends < block.view();
                 self.store(block);
+                // Its parent too, while the chain is newer than what it
+                // decided: a block another's key it does not know signed
+                // led it here, and the key's introduction is further back.
+                if older && extends > self.committed.1 {
+                    self.trace(parent);
+                }
                 Ok(())
             }
         }
@@ -1226,6 +1234,13 @@ impl Core {
         }
     }
 
+    /// Asks for block `id` unless it holds it.
+    fn trace(&mut self, id: BlockId) {
+        if !self.blocks.contains_key(&id) {
+            self.want(id);
+        }
+    }
+
     fn want(&mut self, id: BlockId) {
         if id != BlockId::GENESIS && self.wanted.insert(id) {
             self.effects.send(To::Others, Message::Fetch(id));
@@ -1394,12 +1409,24 @@ impl Core {
     }
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
-        let (block, timeout) = proposal.open(
+        let parent = proposal.extends();
+        let opened = proposal.open(
             &self.config.committee,
             &self.known,
             self.config.domain,
             |view| self.leader_of(view),
-        )?;
+        );
+        let (block, timeout) = match opened {
+            Ok(opened) => opened,
+            Err(rejection @ Rejection::Unintroduced(..)) => {
+                // Signed with a key a block it does not hold introduced:
+                // it fetches the blocks the proposal extends, back to the
+                // last it decided, and hears the keys they introduce.
+                self.trace(parent);
+                return Err(rejection);
+            }
+            Err(rejection) => return Err(rejection),
+        };
         self.observe(block.justify().clone());
         if let Some(certificate) = timeout {
             self.timed_out(certificate);

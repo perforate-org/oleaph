@@ -642,6 +642,13 @@ impl Proposal {
         }
     }
 
+    /// The id of the block the proposed block extends, as the proposal
+    /// says, verified or not.
+    #[must_use]
+    pub const fn extends(&self) -> BlockId {
+        self.block.parent()
+    }
+
     /// The block proposed.
     #[must_use]
     pub const fn block(&self) -> &Block {

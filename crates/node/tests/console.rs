@@ -861,7 +861,10 @@ fn principal_of(dir: &Path) -> String {
 fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (transport, consensus) = (key_of(dir.path()), consensus_key_of(dir.path()));
-    assert!(consensus.starts_with("ed25519:"), "a key: {consensus}");
+    assert!(
+        consensus.starts_with("ml-dsa-65-ed25519:"),
+        "a key: {consensus}"
+    );
     assert_ne!(consensus, transport, "of its own");
     let charter = dir.path().join("charter");
     let seat = |node| format!("member {node} 127.0.0.1:1 {transport} {consensus} alice\n");
@@ -923,7 +926,7 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     );
     let endorsement = console.ask(&format!("endorse {file}"), 1);
     assert!(
-        endorsement.starts_with("endorsement 1 ed25519:"),
+        endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
         "{endorsement}"
     );
     std::fs::write(file, format!("{proposal}{endorsement}\n")).unwrap();
@@ -961,7 +964,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     std::fs::write(file, &foreign).unwrap();
     let countersigned = console.ask(&format!("vouch {file}"), 1);
     assert!(
-        countersigned.starts_with("vouch 1 ed25519:"),
+        countersigned.starts_with("vouch 1 ml-dsa-65-ed25519:"),
         "{countersigned}"
     );
     let stranger_node = format!(
@@ -986,7 +989,7 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     let lines: Vec<&str> = signed.lines().collect();
     assert!(
         matches!(lines.as_slice(), [vouch, signature]
-            if vouch.starts_with("vouch 1 ed25519:") && signature.starts_with("signature ed25519:")),
+            if vouch.starts_with("vouch 1 ml-dsa-65-ed25519:") && signature.starts_with("signature ml-dsa-65-ed25519:")),
         "as a member of the registry and as the operator: {signed}"
     );
     std::fs::write(file, format!("{operator}{signed}\n")).unwrap();
@@ -999,7 +1002,10 @@ fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
     let node = format!("registry 90\nnode 1 {consensus} {caller} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    assert!(
+        signature.starts_with("signature ml-dsa-65-ed25519:"),
+        "{signature}"
+    );
     std::fs::write(file, format!("{node}{signature}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
@@ -1016,7 +1022,7 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     let requirements = "registry 90\nrequirements 1 16 32 1000 any faults 50 8 3\n";
     std::fs::write(file, requirements).unwrap();
     let vouch = console.ask(&format!("vouch {file}"), 1);
-    assert!(vouch.starts_with("vouch 1 ed25519:"), "{vouch}");
+    assert!(vouch.starts_with("vouch 1 ml-dsa-65-ed25519:"), "{vouch}");
     std::fs::write(file, format!("{requirements}{vouch}\n")).unwrap();
     let set = console.ask(&format!("register {file}"), 1);
     assert!(set.starts_with("ok: the registry is at version "), "{set}");
@@ -1065,7 +1071,10 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     let listen = format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {caller}\n");
     std::fs::write(file, &listen).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    assert!(
+        signature.starts_with("signature ml-dsa-65-ed25519:"),
+        "{signature}"
+    );
     std::fs::write(file, format!("{listen}{signature}\n")).unwrap();
     let said = console.ask(&format!("register {file}"), 1);
     assert!(
@@ -1088,7 +1097,10 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     );
     std::fs::write(file, format!("registry 90\nshard 40\nleave 6 {stranger}\n")).unwrap();
     let endorsed = console.ask(&format!("vouch {file}"), 1);
-    assert!(endorsed.starts_with("endorsement 1 ed25519:"), "{endorsed}");
+    assert!(
+        endorsed.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
+        "{endorsed}"
+    );
 
     let caller = caller_of(dir, "--caller");
     let claim = format!("registry 90\nnamespace 5 logs {caller}\n");
@@ -1106,8 +1118,8 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
     let lines: Vec<&str> = consents.lines().collect();
     assert!(
         matches!(lines.as_slice(), [endorsement, operator]
-            if endorsement.starts_with("endorsement 1 ed25519:")
-                && operator.starts_with("signature ed25519:")),
+            if endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:")
+                && operator.starts_with("signature ml-dsa-65-ed25519:")),
         "as a member of the ledger and as the namespace's operator: {consents}"
     );
     std::fs::write(file, format!("{leave}{consents}\n")).unwrap();
@@ -1134,7 +1146,10 @@ fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
     let region = format!("registry 90\nregion {caller} 1\nentry 1 127.0.0.1:1 {transport}\n");
     std::fs::write(file, &region).unwrap();
     let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(signature.starts_with("signature ed25519:"), "{signature}");
+    assert!(
+        signature.starts_with("signature ml-dsa-65-ed25519:"),
+        "{signature}"
+    );
     std::fs::write(file, format!("{region}{signature}\n")).unwrap();
     let register = format!("register {file}");
     let located = console.ask(&register, 1);
@@ -1289,7 +1304,8 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     let vouched = console.ask(&format!("vouch {file}"), 2);
     let lines: Vec<&str> = vouched.lines().collect();
     assert!(
-        lines[0].starts_with("endorsement 1 ed25519:") && lines[1].starts_with("vouch 1 ed25519:"),
+        lines[0].starts_with("endorsement 1 ml-dsa-65-ed25519:")
+            && lines[1].starts_with("vouch 1 ml-dsa-65-ed25519:"),
         "as a member of both committees: {vouched}"
     );
     std::fs::write(file, format!("{charter}{vouched}\n")).unwrap();
@@ -1683,7 +1699,7 @@ fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer:
     );
     let endorsement = console.ask(&format!("consent {file}"), 1);
     assert!(
-        endorsement.starts_with("endorsement 1 ed25519:"),
+        endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
         "{endorsement}"
     );
     std::fs::write(file, format!("{amendment}{endorsement}\n")).unwrap();
