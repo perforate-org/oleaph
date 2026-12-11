@@ -4,6 +4,9 @@ exclude_re = [
     # same view finalizes the same block, as safety holds, so taking it
     # instead changes nothing.
     "replace < with <= in Core::observe",
+    # The ranking of a view draws on the turns of views before `before`
+    # alone, so recording the block of view `before` too changes nothing.
+    "replace < with <= in Core::ranking_on",
     # Deciding a finalization of the view decided last walks no blocks.
     "replace > with >= in Core::decide_finalized",
     # Without them a stopped CFT replica's disk thread never ends, so a test

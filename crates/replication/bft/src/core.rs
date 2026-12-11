@@ -221,6 +221,15 @@ enum Forging {
     Asked,
 }
 
+/// Why a replica cannot rank a view on a chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unranked {
+    /// It lacks this block of the chain, after the last it decided.
+    Lacking(BlockId),
+    /// The chain leaves the blocks it decided: nothing on it is decided.
+    Astray,
+}
+
 /// The state a replica that follows a handoff must take before it moves
 /// on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -563,15 +572,42 @@ impl Core {
         self.config.vouchers()
     }
 
-    /// The proposers of the view it is in, by rank.
+    /// The proposers of the view it is in, by rank, on the chain it
+    /// entered the view on; while it lacks a block of that chain, as the
+    /// blocks it decided draw them.
     #[must_use]
     pub fn ranking(&self) -> Ranking {
-        self.ranking_of(self.view)
+        self.ranking_on(self.view, self.entered.block())
+            .unwrap_or_else(|_| self.annals.ranking(&self.config.committee, self.view))
     }
 
-    /// The proposers of `view` by rank, as its annals draw them.
-    fn ranking_of(&self, view: View) -> Ranking {
-        self.annals.ranking(&self.config.committee, view)
+    /// The proposers of `view` by rank on the chain that `parent` ends:
+    /// as the turns of its blocks draw them, the decided ones and those
+    /// after. A view's ranking looks only at views [`LAG`] views or more
+    /// before it, so every replica that holds the chain ranks a proposal
+    /// alike, however far it decided, and a decision never ranks the view
+    /// it is in anew.
+    fn ranking_on(&self, view: View, parent: BlockId) -> Result<Ranking, Unranked> {
+        let committee = &self.config.committee;
+        let before = view.get().saturating_sub(LAG);
+        if before <= self.committed.1.get().saturating_add(1) {
+            return Ok(self.annals.ranking(committee, view));
+        }
+        let mut undecided = Vec::new();
+        let mut id = parent;
+        while id != self.committed.0 {
+            let block = self.blocks.get(&id).ok_or(Unranked::Lacking(id))?;
+            if block.view() <= self.committed.1 {
+                return Err(Unranked::Astray);
+            }
+            if block.view().get() < before {
+                undecided.push(block);
+            }
+            id = block.parent();
+        }
+        Ok(self
+            .annals
+            .ranking_after(committee, view, undecided.into_iter().rev()))
     }
 
     /// The last block it decided.
@@ -1354,7 +1390,6 @@ impl Core {
         };
         self.committed = (last.id(), last.view());
         self.forget_before(last.view());
-        let ranking = self.ranking();
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
@@ -1365,42 +1400,6 @@ impl Core {
             self.effects.end(self.committed.0, self.annals.clone());
         }
         self.take_up();
-        if self.ranking() != ranking {
-            self.rerank();
-        }
-    }
-
-    /// The turns it decided ranked its view's proposers anew, as a
-    /// replica that decided them before it entered the view does: it lets
-    /// go of the blocks of its view their proposers no longer hold the rank
-    /// of, which would hold back the blocks of the ranks above, and takes
-    /// the turns again from the top. The shares it cast stand.
-    fn rerank(&mut self) {
-        let view = self.view;
-        let stale: Vec<(View, BlockId)> = self
-            .heard
-            .range((view, BlockId::GENESIS)..)
-            .take_while(|((heard, _), _)| *heard == view)
-            .filter(|(_, proposal)| {
-                proposal
-                    .verify(
-                        &self.config.committee,
-                        &self.known,
-                        self.config.domain,
-                        |of| self.ranking_of(of),
-                    )
-                    .is_err()
-            })
-            .map(|(key, _)| *key)
-            .collect();
-        for key in stale {
-            let _proposal = self.heard.remove(&key);
-            let _block = self.blocks.remove(&key.1);
-        }
-        self.turn = Rank::TOP;
-        self.wait(Wait::Rank);
-        self.propose();
-        self.notarize_any();
     }
 
     /// Holds the change a quorum of the committee endorsed in the decided
@@ -1549,7 +1548,15 @@ impl Core {
         {
             return;
         }
-        let Some(rank) = self.ranking().of(self.node()) else {
+        let ranking = match self.ranking_on(view, self.entered.block()) {
+            Ok(ranking) => ranking,
+            Err(Unranked::Lacking(id)) => {
+                self.want(id);
+                return;
+            }
+            Err(Unranked::Astray) => return,
+        };
+        let Some(rank) = ranking.of(self.node()) else {
             return;
         };
         if rank > self.turn || self.outranked(rank) {
@@ -1596,10 +1603,25 @@ impl Core {
             &self.config.committee,
             &self.known,
             self.config.domain,
-            |view| self.ranking_of(view),
+            |view| {
+                self.ranking_on(view, parent)
+                    .map_err(|unranked| match unranked {
+                        Unranked::Lacking(_) => Rejection::Unranked(view),
+                        Unranked::Astray => Rejection::Unjustified(view),
+                    })
+            },
         );
         let block = match opened {
             Ok(block) => block,
+            Err(rejection @ Rejection::Unranked(view)) => {
+                // It ranks the view by the turns of the chain the proposal
+                // extends: it fetches the blocks it lacks, back to the
+                // last it decided.
+                if let Err(Unranked::Lacking(id)) = self.ranking_on(view, parent) {
+                    self.want(id);
+                }
+                return Err(rejection);
+            }
             Err(rejection @ Rejection::Unintroduced(..)) => {
                 // Signed with a key a block it does not hold introduced:
                 // it fetches the blocks the proposal extends, back to the

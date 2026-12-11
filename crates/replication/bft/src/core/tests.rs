@@ -26,6 +26,7 @@ use crate::view::{Epoch, Rank, Time, View};
 use crate::vote::{Ballot, Introductions};
 use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
+mod ranking;
 /// The second rank.
 fn second() -> Rank {
     Rank::TOP.next().unwrap()
@@ -203,7 +204,9 @@ fn the_top_proposer_proposes_on_start() {
     assert_eq!(proposal.proposer(), top(1), "signed by its proposer");
     assert!(
         proposal
-            .verify(&committee(), &Introductions::default(), DOMAIN, ranking)
+            .verify(&committee(), &Introductions::default(), DOMAIN, |view| Ok(
+                ranking(view)
+            ))
             .is_ok(),
         "valid"
     );
@@ -1325,8 +1328,11 @@ fn a_restarted_replica_draws_the_proposers_it_drew() {
     assert_eq!(restarted.annals, expected, "the turns it decided");
     let silent = top(2);
     assert!(
-        (11..=2 + crate::LAG + crate::SPAN)
-            .all(|view| restarted.ranking_of(View::new(view)).of(silent).is_none()),
+        (11..=2 + crate::LAG + crate::SPAN).all(|view| restarted
+            .annals
+            .ranking(&committee(), View::new(view))
+            .of(silent)
+            .is_none()),
         "the proposer that missed is drawn no more"
     );
 
@@ -1659,13 +1665,17 @@ fn a_replica_that_missed_the_introductions_fetches_them_and_follows() {
         last.justify().view() > View::GENESIS,
         "the run decided blocks"
     );
-    // A replica that took part in none of it: the newest certificate
-    // holds leaves of keys only the blocks it lacks introduce.
+    // A replica that took part in none of it: it ranks the view by the
+    // turns of blocks it lacks, and the newest certificate holds leaves
+    // of keys only those blocks introduce.
     let mut behind = started(NodeId::new(4));
     let next = proposal(last.view().get(), last.justify().clone());
     let mut answer = receive(&mut behind, Message::Proposal(next.clone()));
     assert!(
-        matches!(answer.rejected(), Some(Rejection::Unintroduced(..))),
+        matches!(
+            answer.rejected(),
+            Some(Rejection::Unranked(..) | Rejection::Unintroduced(..))
+        ),
         "{:?}",
         answer.rejected()
     );
@@ -1685,8 +1695,11 @@ fn a_replica_that_missed_the_introductions_fetches_them_and_follows() {
     assert!(fetched > 1, "back through the chain: {fetched}");
     let again = receive(&mut behind, Message::Proposal(next));
     assert!(
-        !matches!(again.rejected(), Some(Rejection::Unintroduced(..))),
-        "knows the keys now: {:?}",
+        !matches!(
+            again.rejected(),
+            Some(Rejection::Unranked(..) | Rejection::Unintroduced(..))
+        ),
+        "knows the turns and keys now: {:?}",
         again.rejected()
     );
 }
@@ -1909,91 +1922,4 @@ fn a_replica_whose_epoch_ended_finalizes_nothing() {
     };
     let left = receive(&mut replica, Message::Certificate(certificate));
     assert!(votes_in(&left).is_empty(), "{left:?}");
-}
-
-#[test]
-fn a_decision_that_ranks_the_view_anew_lets_go_of_the_proposals_it_outdates() {
-    // Views 1 to 10 are notarized, none finalized yet; the second rank
-    // made view 2's block, so its top missed its turn.
-    let silent = top(2);
-    let node = (1..=4)
-        .map(NodeId::new)
-        .find(|node| *node != silent)
-        .unwrap();
-    // Holding no command, it proposes none of the blocks.
-    let mut replica = core(node);
-    let _start = replica.handle(Event::Start).persisted();
-    let notarized = |view: u64, rank: Rank, block: BlockId| {
-        let stage = Stage::Notarize(rank);
-        let signatures = (1..=3)
-            .map(NodeId::new)
-            .map(|signer| (signer, vote(signer, (view, stage), block).into_ballot()))
-            .collect();
-        Certificate::new((View::new(view), stage), block, signatures)
-    };
-    let mut justify = Justify::Genesis;
-    let mut last = None;
-    for view in 1..=10 {
-        let rank = if view == 2 { second() } else { Rank::TOP };
-        let made = ranked(view, rank, justify, b"command");
-        let id = made.block().id();
-        assert_eq!(
-            receive(&mut replica, Message::Proposal(made)).rejected(),
-            None,
-            "view {view}"
-        );
-        justify = Justify::Certified(notarized(view, rank, id));
-        last = Some(id);
-    }
-    let last = last.unwrap();
-    let Justify::Certified(entered) = justify.clone() else {
-        panic!("a notarization");
-    };
-    let _entered = receive(&mut replica, Message::Certificate(entered));
-    assert_eq!(replica.view(), View::new(11), "moved on");
-    let rank = committee().ranking(View::new(11)).of(silent).unwrap();
-    let outdated = ranked(11, rank, justify, b"late");
-    let key = (View::new(11), outdated.block().id());
-    assert_eq!(
-        receive(&mut replica, Message::Proposal(outdated)).rejected(),
-        None,
-        "its rank until the turns are decided"
-    );
-    assert!(replica.heard.contains_key(&key), "held");
-
-    // Finalizing view 10 decides view 2's missed turn, which the
-    // ranking of view 11 looks at.
-    let finalized = |view: u64, block: BlockId| {
-        let signatures = (1..=3)
-            .map(NodeId::new)
-            .map(|signer| {
-                let share = vote(signer, (view, Stage::Finalize), block);
-                (signer, share.into_ballot())
-            })
-            .collect();
-        Message::Certificate(Certificate::new(
-            (View::new(view), Stage::Finalize),
-            block,
-            signatures,
-        ))
-    };
-    let effects = receive(&mut replica, finalized(10, last));
-    assert_eq!(replica.committed(), last, "decided");
-    assert_eq!(
-        replica.ranking_of(View::new(11)).of(silent),
-        None,
-        "the view ranked anew"
-    );
-    assert!(!replica.heard.contains_key(&key), "let go");
-    assert!(!replica.blocks.contains_key(&key.1), "block too");
-    assert_eq!(
-        waits(&effects),
-        Some((View::new(11), Wait::Rank)),
-        "the turns again from the top"
-    );
-    // A finalization of a view decided before is old news, even of a
-    // block it never saw.
-    let late = receive(&mut replica, finalized(9, BlockId::new([9; 32])));
-    assert_eq!(late.rejected(), None, "no fault");
-    assert!(late.messages().is_empty(), "{late:?}");
 }

@@ -5,25 +5,28 @@
 //! Every run checks safety, that the honest replicas decide the same
 //! blocks in the same order, and liveness, that every command submitted
 //! to `f + 1` replicas is decided by every honest one once the network
-//! settles.
+//! settles. A run whose clients also submit a committee change checks
+//! instead that every honest replica ends the epoch at the block that
+//! holds it, and decides nothing after that block.
 //!
 //! `OLEAPH_SIM_SEEDS` sets how many seeds each test runs, and
 //! `OLEAPH_SIM_SEED` runs one seed alone.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::net::SocketAddr;
 
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, SigningKey};
 
 use super::step::Outgoing;
-use crate::block::{Block, Proposal};
-use crate::committee::{Committee, Domain};
+use crate::block::{Block, Order, Proposal};
+use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
 use crate::core::Recovered;
 use crate::core::{Config, Core, Event};
 use crate::core::{Effects, To, Wait};
 use crate::message::Message;
-use crate::view::{Rank, Time, View};
+use crate::view::{Epoch, Rank, Time, View};
 use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
 /// When the network settles: no more drops, delays of a few ticks.
@@ -128,6 +131,15 @@ struct Replica {
     config: (NodeId, Committee, Domain),
 }
 
+/// Whether the clients hand the shard on to a next committee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// They submit commands only.
+    Never,
+    /// They also submit a change, at a time the seed picks.
+    Midway,
+}
+
 /// What an honest replica signs at most once in a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Signed {
@@ -150,6 +162,10 @@ struct Sim {
     log: Vec<BlockId>,
     /// Where two honest replicas decided differently.
     fork: Option<String>,
+    /// The change the clients submit, if they do, as a command.
+    change: Option<Vec<u8>>,
+    /// Where in `log` the block that holds the change is, once one is.
+    ended: Option<usize>,
 }
 
 fn id(index: usize) -> NodeId {
@@ -161,7 +177,7 @@ fn index(node: NodeId) -> usize {
 }
 
 impl Sim {
-    fn new(seed: u64, behaviors: &[Behavior]) -> Self {
+    fn new(seed: u64, behaviors: &[Behavior], ends: Ends) -> Self {
         let keys: Vec<SigningKey> = (0..behaviors.len())
             .map(|i| {
                 let mut seed_bytes = [0; 32];
@@ -177,6 +193,10 @@ impl Sim {
             .collect();
         let committee = Committee::new(members).unwrap();
         let domain = Domain::new([7; 32]);
+        let change = match ends {
+            Ends::Never => None,
+            Ends::Midway => Some(Order::Change(handover(&keys, &committee, domain)).encode()),
+        };
         let replicas = keys
             .into_iter()
             .zip(behaviors)
@@ -205,6 +225,8 @@ impl Sim {
             domain,
             log: Vec::new(),
             fork: None,
+            change,
+            ended: None,
         }
     }
 
@@ -478,15 +500,25 @@ impl Sim {
         for node in 0..self.replicas.len() {
             self.apply(node, Event::Start);
         }
+        let commands: Vec<Vec<u8>> = (0..COMMANDS)
+            .map(|c| format!("command {c}").into_bytes())
+            .chain(self.change.clone())
+            .collect();
+        for command in commands {
+            self.submit(&command);
+        }
+    }
+
+    /// Has the clients submit `command` to `f + 1` replicas in a row, at
+    /// a time the seed picks before the network settles.
+    fn submit(&mut self, command: &[u8]) {
         let n = self.replicas.len();
         let spread = self.committee.tolerance().one_honest();
-        for c in 0..COMMANDS {
-            let at = self.rng.below(SETTLED);
-            let first = usize::try_from(self.rng.below(u64::try_from(n).unwrap())).unwrap();
-            for node in (first..first.saturating_add(spread)).map(|k| k.checked_rem(n).unwrap()) {
-                let command = format!("command {c}").into_bytes();
-                self.schedule(at, Pending::Submit { node, command });
-            }
+        let at = self.rng.below(SETTLED);
+        let first = usize::try_from(self.rng.below(u64::try_from(n).unwrap())).unwrap();
+        for node in (first..first.saturating_add(spread)).map(|k| k.checked_rem(n).unwrap()) {
+            let command = command.to_vec();
+            self.schedule(at, Pending::Submit { node, command });
         }
     }
 
@@ -515,16 +547,27 @@ impl Sim {
             .iter()
             .map(|replica| {
                 format!(
-                    "{} in {}, decided to {}, {} commands",
+                    "{} in {}, decided {} blocks to {}, {} commands, {}",
                     replica.core.node(),
                     replica.core.view(),
+                    replica.decided,
                     replica.core.committed.1,
-                    replica.commands.len()
+                    replica.commands.len(),
+                    if replica.core.ending().is_some() {
+                        "ended"
+                    } else {
+                        "under way"
+                    }
                 )
             })
             .collect();
+        let goal = if self.change.is_some() {
+            "not every replica ended the epoch"
+        } else {
+            "not every command decided"
+        };
         Err(format!(
-            "not every command decided by {}, in {STEPS} events at most: {states:?}",
+            "{goal} by {}, in {STEPS} events at most: {states:?}",
             self.now
         ))
     }
@@ -550,6 +593,21 @@ impl Sim {
     fn record(&mut self, node: usize, blocks: &[Block]) {
         let replica = &mut self.replicas[node];
         for block in blocks {
+            if self.ended.is_some_and(|ended| replica.decided > ended) {
+                let past = format!(
+                    "{} decided {} past the block that ends the epoch",
+                    replica.core.node(),
+                    block.id()
+                );
+                self.fork = self.fork.take().or(Some(past));
+            }
+            if self
+                .change
+                .as_ref()
+                .is_some_and(|change| block.commands().contains(change))
+            {
+                self.ended = self.ended.or(Some(replica.decided));
+            }
             match self.log.get(replica.decided) {
                 None => self.log.push(block.id()),
                 Some(expected) if *expected == block.id() => {}
@@ -571,10 +629,46 @@ impl Sim {
         }
     }
 
+    /// Whether every honest replica decided every command, or, if the
+    /// clients submitted a change, ended the epoch at the block that
+    /// holds it.
     fn all_decided(&self) -> bool {
-        let count = usize::try_from(COMMANDS).unwrap();
-        self.honest().all(|replica| replica.commands.len() == count)
+        match (&self.change, self.ended) {
+            (None, _) => {
+                let count = usize::try_from(COMMANDS).unwrap();
+                self.honest().all(|replica| replica.commands.len() == count)
+            }
+            (Some(_), None) => false,
+            (Some(change), Some(ended)) => self.honest().all(|replica| {
+                replica.decided == ended.saturating_add(1)
+                    && replica
+                        .core
+                        .ending()
+                        .is_some_and(|ending| Order::Change(ending.clone()).encode() == *change)
+            }),
+        }
     }
+}
+
+/// The change to a committee of the same members in the next epoch, which
+/// all of them endorse in `domain`.
+fn handover(keys: &[SigningKey], committee: &Committee, domain: Domain) -> ChangeCertificate {
+    let peers = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let port = u16::try_from(i).unwrap().saturating_add(7000);
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            (id(i), Peer::new(addr, key.verifying_key()))
+        })
+        .collect();
+    let change = Change::new(Epoch::new(1), committee.clone(), peers).unwrap();
+    let endorsements: Vec<Endorsement> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| Endorsement::sign(key, domain, id(i), &change))
+        .collect();
+    ChangeCertificate::new(change, endorsements)
 }
 
 fn seeds() -> Vec<u64> {
@@ -589,8 +683,12 @@ fn seeds() -> Vec<u64> {
 }
 
 fn check(behaviors: &[Behavior]) {
+    check_ending(behaviors, Ends::Never);
+}
+
+fn check_ending(behaviors: &[Behavior], ends: Ends) {
     for seed in seeds() {
-        let mut sim = Sim::new(seed, behaviors);
+        let mut sim = Sim::new(seed, behaviors, ends);
         if let Err(failure) = sim.run() {
             panic!("seed {seed}, {behaviors:?}: {failure}");
         }
@@ -599,7 +697,8 @@ fn check(behaviors: &[Behavior]) {
 
 mod tests {
     use super::Behavior::{Crash, Equivocate, Forge, Honest, Silent};
-    use super::check;
+    use super::Ends::Midway;
+    use super::{check, check_ending};
 
     #[test]
     fn honest_replicas_decide_every_command() {
@@ -625,6 +724,15 @@ mod tests {
     fn crashed_replicas_never_sign_twice_in_a_view() {
         check(&[Crash, Crash, Crash, Crash]);
         check(&[Crash, Honest, Equivocate, Crash]);
+    }
+
+    #[test]
+    fn every_honest_replica_ends_the_epoch_at_the_change() {
+        check_ending(&[Honest, Honest, Honest, Honest], Midway);
+        check_ending(&[Honest, Silent, Honest, Honest], Midway);
+        check_ending(&[Honest, Honest, Equivocate, Honest], Midway);
+        check_ending(&[Forge, Honest, Honest, Honest], Midway);
+        check_ending(&[Crash, Honest, Equivocate, Crash], Midway);
     }
 
     #[test]

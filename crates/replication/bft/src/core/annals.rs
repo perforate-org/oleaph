@@ -61,6 +61,23 @@ impl Annals {
         self.schedule.ranking(committee, view)
     }
 
+    /// The proposers of `view` in `committee` by rank, once the turns of
+    /// `undecided`, the blocks after the decided ones in order, are on
+    /// record too.
+    #[must_use]
+    pub fn ranking_after<'a>(
+        &self,
+        committee: &Committee,
+        view: View,
+        undecided: impl IntoIterator<Item = &'a Block>,
+    ) -> Ranking {
+        let mut schedule = self.schedule.clone();
+        for block in undecided {
+            schedule.record(committee, block);
+        }
+        schedule.ranking(committee, view)
+    }
+
     /// Each member's own last turns on record, by member.
     #[must_use]
     pub const fn tracks(&self) -> &BTreeMap<NodeId, Track> {

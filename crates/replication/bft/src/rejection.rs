@@ -42,6 +42,11 @@ pub enum Rejection {
     /// before it, or a finalization where a notarization belongs.
     #[error("a proposal in {0} that does not follow from the view before")]
     Unjustified(View),
+    /// A proposal in this view on a chain the replica lacks a block of,
+    /// after the last it decided, whose turns rank the view: it fetches
+    /// the block.
+    #[error("a proposal in {0} on a chain this replica lacks a block of")]
+    Unranked(View),
     /// A block of a rank this replica shared notarization for already in
     /// its view, or whose proposer proposed twice there.
     #[error("already voted for rank {1:?} in {0}")]
