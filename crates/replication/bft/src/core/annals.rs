@@ -287,9 +287,9 @@ mod tests {
     use oleaph_storage::{End, NamespaceId, Span};
 
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
-    use crate::fixture::{DOMAIN, change_to, committee, key};
+    use crate::fixture::{DOMAIN, change_to, committee, key, mint};
     use crate::view::{Epoch, View};
-    use crate::vote::Justify;
+    use crate::vote::{Introduction, Justify};
 
     /// The change to a committee of `members` in `epoch`.
     fn change(epoch: u64, members: &[u64]) -> Change {
@@ -438,6 +438,39 @@ mod tests {
         assert!(annals.divides(NodeId::new(3), &at_m), "its latest");
         assert!(!annals.divides(NodeId::new(3), &at_n), "not its first");
         assert!(!annals.divides(NodeId::new(4), &at_m), "none of its own");
+    }
+
+    #[test]
+    fn a_decided_introduction_is_kept_only_if_its_member_signed_it() {
+        let root = mint(2)
+            .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
+            .public();
+        let introduce = |signer: u64, domain: Domain| {
+            let introduction = Introduction::sign(
+                &key(signer),
+                domain,
+                NodeId::new(2),
+                View::new(4),
+                root.clone(),
+            );
+            Order::Introduce(introduction).encode()
+        };
+        let mut annals = Annals::default();
+        let other = Domain::new([9; 32]);
+        recorded(
+            &mut annals,
+            1,
+            vec![introduce(3, DOMAIN), introduce(2, other)],
+        );
+        assert!(
+            !annals.introduces(NodeId::new(2), View::new(4), &root),
+            "signed by another, or in another domain"
+        );
+        recorded(&mut annals, 2, vec![introduce(2, DOMAIN)]);
+        assert!(
+            annals.introduces(NodeId::new(2), View::new(4), &root),
+            "its own"
+        );
     }
 
     #[test]

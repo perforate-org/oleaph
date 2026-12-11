@@ -584,6 +584,12 @@ impl Core {
             .collect()
     }
 
+    /// The LMS keys decided blocks introduced in the epoch it decides in.
+    #[must_use]
+    pub const fn introductions(&self) -> &Introductions {
+        self.annals.introduced()
+    }
+
     /// The epoch it decides in.
     #[must_use]
     pub fn epoch(&self) -> Epoch {

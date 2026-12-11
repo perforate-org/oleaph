@@ -44,7 +44,7 @@ use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
-use crate::vote::BlockId;
+use crate::vote::{BlockId, Introductions};
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
@@ -827,6 +827,13 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         self.inner.lock().core.epoch()
+    }
+
+    /// The LMS keys decided blocks introduced in the epoch it decides
+    /// in, which its members sign votes and proposals with.
+    #[must_use]
+    pub fn introductions(&self) -> Introductions {
+        self.inner.lock().core.introductions().clone()
     }
 
     /// The newest checkpoint the committee certified, if any.

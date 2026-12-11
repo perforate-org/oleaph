@@ -69,8 +69,9 @@ impl Leaves {
         self.0.last_key_value().map(|(since, _)| *since)
     }
 
-    /// The newest key it holds that `ready` says the others know, and
-    /// that has a leaf for `step` of `view`, with that leaf.
+    /// The newest key it holds that `ready` says the others know, from
+    /// before `view`, with its leaf for `step` of `view`: one past the
+    /// key's last leaf if the key ran out, which signs nothing.
     fn usable(
         &self,
         view: View,
@@ -82,12 +83,7 @@ impl Leaves {
             .rev()
             .filter(|(since, (_, secret))| ready(**since, &secret.public()))
             .find_map(|(since, (_, secret))| {
-                let leaf = step.leaf(*since, view)?;
-                (leaf.index() < secret.public().height().leaves()).then_some((
-                    *since,
-                    leaf,
-                    secret.as_ref(),
-                ))
+                Some((*since, step.leaf(*since, view)?, secret.as_ref()))
             })
     }
 
@@ -362,7 +358,38 @@ mod tests {
         );
         assert_eq!(plain.len(), 64, "plain length");
         assert_eq!(ballot.len(), Height::H5.signature_len(), "leaf length");
-        assert!(!ballot.is_empty(), "never empty");
+        assert!(!ballot.is_empty(), "a signature");
+        let empty = Ballot::Leaf {
+            since: View::new(4),
+            signature: Box::new([]),
+        };
+        assert!(empty.is_empty(), "no signature");
+        assert_eq!(
+            format!("{empty:?}"),
+            "Leaf { since: View(4), len: 0 }",
+            "debug"
+        );
+    }
+
+    #[test]
+    fn a_forge_makes_the_key_its_recipe_says() {
+        let recipe = Recipe::new([1; 16], Height::H5);
+        let fresh = Forge::Fresh.make(&mint(2), || Some(recipe));
+        assert_eq!(fresh, Some(forged(2, Forge::Fresh, 1)), "a new key");
+        assert_eq!(Forge::Fresh.make(&mint(2), || None), None, "no nonce");
+        let again = Forge::Again(View::new(4), recipe);
+        let made = again.make(&mint(2), || None);
+        assert_eq!(made, Some(forged(2, again, 1)), "made again");
+        assert_ne!(made, fresh, "from another view");
+        assert_ne!(fresh, Some(forged(2, Forge::Fresh, 2)), "another recipe");
+        let (since, made_with, secret) = made.clone().unwrap().into_parts();
+        assert_eq!((since, made_with), (Some(View::new(4)), recipe), "parts");
+        assert_eq!(secret.public(), recipe.make(&mint(2)).public(), "its key");
+        assert_eq!(
+            format!("{:?}", made.unwrap()),
+            format!("Forged {{ since: Some(View(4)), recipe: {recipe:?}, .. }}"),
+            "debug hides the key"
+        );
     }
 
     #[test]

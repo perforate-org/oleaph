@@ -1686,6 +1686,32 @@ fn members_vote_with_leaves_once_their_keys_are_decided_and_renew_them() {
 }
 
 #[test]
+fn a_restarted_replica_knows_the_keys_its_blocks_introduce() {
+    let root = crate::fixture::mint(3)
+        .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
+        .public();
+    let introduction = crate::vote::Introduction::sign(
+        &key(3),
+        DOMAIN,
+        NodeId::new(3),
+        View::new(4),
+        root.clone(),
+    );
+    let block = Block::untimed(
+        View::new(1),
+        Justify::Genesis,
+        vec![Order::Introduce(introduction).encode()],
+    );
+    let mut recovered = Recovered::default();
+    recovered.note(Record::Block(block));
+    let core = Core::recover(config(NodeId::new(2)), recovered);
+    assert!(
+        core.known.introduces(NodeId::new(3), View::new(4), &root),
+        "heard in a block it holds"
+    );
+}
+
+#[test]
 fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
     let node = NodeId::new(2);
     let mut recovered = Recovered::default();
@@ -1729,4 +1755,24 @@ fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
             .any(|record| matches!(record, Record::Leaf(since, _) if *since > View::new(3))),
         "a new key is written down, after the old: {records:?}"
     );
+    let checkpoint = Checkpoint::new(
+        Height::new(5),
+        BlockId::new([5; 32]),
+        View::new(5),
+        StateRoot::new([1; 32]),
+    );
+    let kept: Vec<View> = core
+        .compact(&certified(checkpoint))
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Leaf(since, _) => Some(since),
+            Record::Block(_)
+            | Record::Safety(_)
+            | Record::Committed(..)
+            | Record::Checkpoint(_)
+            | Record::Epoch(_) => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 2, "both keys outlive a compaction: {kept:?}");
+    assert_eq!(kept.first(), Some(&View::new(3)), "the old first");
 }

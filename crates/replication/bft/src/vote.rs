@@ -564,7 +564,8 @@ impl Introductions {
 
     /// The view the newest key `node` introduced starts in, if it
     /// introduced any.
-    pub(crate) fn last(&self, node: NodeId) -> Option<View> {
+    #[must_use]
+    pub fn last(&self, node: NodeId) -> Option<View> {
         self.member(node).next_back().map(|(since, _)| since)
     }
 
