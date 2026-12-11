@@ -26,7 +26,7 @@ use super::{
 use crate::block::Order;
 use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::{Division, Vouchers};
-use crate::core::{Config, Core};
+use crate::core::{Config, Core, Forge};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
 use crate::message::Message;
 use crate::rejection::Rejection;
@@ -46,6 +46,8 @@ struct Loopback {
     met: Arc<Mutex<BTreeMap<NodeId, Peer>>>,
     /// The shards its splits made.
     parted: Arc<Mutex<Vec<Parted>>>,
+    /// The keys it was asked to make.
+    forges: Arc<Mutex<Vec<Forge>>>,
     caller: SigningKey,
 }
 
@@ -68,6 +70,10 @@ impl Host for Loopback {
 
     fn part(&self, parted: &Parted) {
         self.parted.lock().push(parted.clone());
+    }
+
+    fn forge(&self, forge: Forge) {
+        self.forges.lock().push(forge);
     }
 }
 
@@ -123,6 +129,7 @@ fn open_keeping(
         wakes: Arc::default(),
         met: Arc::default(),
         parted: Arc::default(),
+        forges: Arc::default(),
         caller: fixture::caller(),
     };
     Replica::start(core, journal, ledger, BTreeMap::new(), host)
@@ -223,6 +230,7 @@ fn a_host_tells_the_time_by_the_system_clock() {
         wakes: Arc::default(),
         met: Arc::default(),
         parted: Arc::default(),
+        forges: Arc::default(),
         caller: fixture::caller(),
     };
     let before = Time::of(SystemTime::now());
@@ -305,6 +313,27 @@ fn every_replica_takes_writes_and_reads_what_it_decided() {
         Reads::Decided,
         "reads"
     );
+}
+
+#[test]
+fn members_sign_with_the_keys_their_hosts_make() {
+    let cluster = Cluster::new();
+    let _outcome = cluster
+        .run(cluster.replica(2).propose(put("a", "1")))
+        .unwrap();
+    for (node, replica) in &cluster.replicas {
+        let asked: Vec<Forge> = replica.host.forges.lock().drain(..).collect();
+        assert!(!asked.is_empty(), "{node} asked for a key");
+        for forge in asked {
+            replica.forged(fixture::forged(node.get(), forge, 1));
+        }
+    }
+    cluster.until(|cluster| {
+        cluster
+            .replicas
+            .iter()
+            .all(|(node, replica)| replica.introductions().last(*node).is_some())
+    });
 }
 
 #[test]

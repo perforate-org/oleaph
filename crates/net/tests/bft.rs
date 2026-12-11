@@ -149,8 +149,10 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
     let core = Core::recover(config, recovered);
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
+    // Short LMS keys, so that members introduce new ones as they run.
     let replica = Wiring::new(endpoint.transport(), SHARD, caller, births)
         .unwrap()
+        .forging(secret(id).mint(), oleaph_crypto::lms::Height::H5)
         .start(core, journal, ledger, charter);
     let replicas = Replicas::default();
     let taken = replicas.insert(SHARD, Arc::clone(&replica));
@@ -244,6 +246,23 @@ async fn everywhere(nodes: &BTreeMap<u64, Node>, key: &str) {
     panic!("{key} never reached every replica");
 }
 
+/// Polls until every replica of `nodes` decided an LMS key of its own,
+/// which its node made.
+async fn introduced(nodes: &BTreeMap<u64, Node>) {
+    for _ in 0..500 {
+        if nodes.iter().all(|(id, node)| {
+            node.replica
+                .introductions()
+                .last(NodeId::new(*id))
+                .is_some()
+        }) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("a member never introduced a key");
+}
+
 /// How long the test may take: a broken replica hangs instead of
 /// failing. A view whose leader is down costs a timeout of a second or
 /// two.
@@ -326,6 +345,7 @@ async fn decides() {
     let client = client();
     put(&client, &nodes, 2, "a").await;
     everywhere(&nodes, "a").await;
+    introduced(&nodes).await;
 
     // One of four may fail: the other three go on deciding.
     drop(nodes.remove(&4));

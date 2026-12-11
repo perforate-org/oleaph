@@ -72,8 +72,8 @@ pub use committee::{
     Unfit, Vouchers,
 };
 pub use core::{
-    Act, Annals, Config, Core, DRIFT, Effects, Event, LAG, OWN_TURNS, Recovered, Safety, Schedule,
-    Step, TURNS, Timer, To, Track,
+    Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Recipe,
+    Recovered, Safety, Schedule, Step, TURNS, Timer, To, Track,
 };
 pub use message::Message;
 pub use rejection::Rejection;
@@ -91,7 +91,9 @@ pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use timeout::{Timeout, TimeoutCertificate};
 pub use view::{Epoch, Time, View};
-pub use vote::{BlockId, Certificate, Justify, Vote};
+pub use vote::{
+    Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Sign, Vote,
+};
 
 /// What the tests share: four members with keys from their ids, in one
 /// domain.
@@ -119,6 +121,17 @@ mod fixture {
     /// The key of `node`, seeded by its id.
     pub(crate) fn key(node: u64) -> SigningKey {
         SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+    }
+
+    /// The mint of `node`'s LMS keys, seeded by its id.
+    pub(crate) fn mint(node: u64) -> oleaph_crypto::lms::Mint {
+        oleaph_crypto::lms::Mint::new([u8::try_from(node).unwrap(); 32])
+    }
+
+    /// A short LMS key of `node` for `forge`, from `nonce`.
+    pub(crate) fn forged(node: u64, forge: crate::core::Forge, nonce: u8) -> crate::core::Forged {
+        let recipe = crate::core::Recipe::new([nonce; 16], oleaph_crypto::lms::Height::H5);
+        crate::core::Forged::new(forge, recipe, recipe.make(&mint(node)))
     }
 
     /// The key the tests' client signs with.

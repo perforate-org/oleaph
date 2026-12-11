@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::annals::Annals;
+use super::leaves::{Forge, Recipe};
 use crate::attest::StateCertificate;
 use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
@@ -147,6 +148,11 @@ pub trait Act {
 
     /// Arms `timer`, replacing any armed before.
     fn wait(&mut self, timer: Timer);
+
+    /// Makes the LMS key `forge` asks for, away from the replica, and
+    /// hands it back as an [`Event::Forged`](crate::Event::Forged). A
+    /// driver that never does signs with the identity key alone.
+    fn forge(&mut self, forge: Forge);
 }
 
 /// What a replica asks of its driver after an event, once its
@@ -160,6 +166,7 @@ pub struct Effects {
     certified: Option<CheckpointCertificate>,
     attested: Option<StateCertificate>,
     timer: Option<Timer>,
+    forges: Vec<Forge>,
     rejected: Option<Rejection>,
 }
 
@@ -209,6 +216,10 @@ impl Effects {
         self.timer = self.timer.max(Some(timer));
     }
 
+    pub(crate) fn forge(&mut self, forge: Forge) {
+        self.forges.push(forge);
+    }
+
     pub(crate) fn reject(&mut self, rejection: Rejection) {
         let _first: &mut Rejection = self.rejected.get_or_insert(rejection);
     }
@@ -216,7 +227,7 @@ impl Effects {
     /// Has `act` carry the effects out: apply the decided blocks, in
     /// order, then take the state at the end of the epoch, then take in
     /// the certified checkpoint and the attested state, then send the messages, in order, then
-    /// arm the timer.
+    /// arm the timer, then make the keys asked for.
     pub fn carry_out(&self, act: &mut impl Act) {
         for (block, annals) in &self.decided {
             act.decide(block, annals);
@@ -236,6 +247,15 @@ impl Effects {
         if let Some(timer) = self.timer {
             act.wait(timer);
         }
+        for forge in &self.forges {
+            act.forge(*forge);
+        }
+    }
+
+    /// The keys to make.
+    #[cfg(test)]
+    pub(crate) fn forges(&self) -> &[Forge] {
+        &self.forges
     }
 
     /// The messages to send, in order.
@@ -299,6 +319,8 @@ pub(crate) enum Record {
     /// How an epoch succeeded the one before. Once a new one is written,
     /// all the replica knew of the epoch before but its end is forgotten.
     Epoch(Succession),
+    /// How it made its LMS key that signs from the view, in this epoch.
+    Leaf(View, Recipe),
 }
 
 /// Blocks by their ids.
@@ -321,6 +343,9 @@ pub struct Recovered {
     eras: Vec<Succession>,
     /// The turns on record at that checkpoint.
     annals: Annals,
+    /// How it made its LMS keys of the epoch, by the view each signs
+    /// from.
+    leaves: BTreeMap<View, Recipe>,
 }
 
 impl Default for Recovered {
@@ -333,6 +358,7 @@ impl Default for Recovered {
             base: None,
             eras: Vec::new(),
             annals: Annals::default(),
+            leaves: BTreeMap::new(),
         }
     }
 }
@@ -354,6 +380,9 @@ impl Recovered {
             // Written again with every compaction, so only a new one starts
             // afresh. It follows the checkpoint that ended the epoch
             // before, whose state it starts from.
+            Record::Leaf(since, recipe) => {
+                let _replaced: Option<Recipe> = self.leaves.insert(since, recipe);
+            }
             Record::Epoch(succession) => {
                 if !self.eras.contains(&succession) {
                     let mut eras = std::mem::take(&mut self.eras);
@@ -394,6 +423,12 @@ impl Recovered {
             *base = Some(state);
             self.annals = annals;
         }
+    }
+
+    /// How it made its LMS keys of the epoch, by the view each signs
+    /// from.
+    pub(crate) fn leaves(&self) -> impl Iterator<Item = (View, Recipe)> + '_ {
+        self.leaves.iter().map(|(since, recipe)| (*since, *recipe))
     }
 
     /// The turns on record at its checkpoint: none before any.
@@ -482,7 +517,8 @@ impl Step {
             Record::Block(_)
             | Record::Committed(..)
             | Record::Checkpoint(_)
-            | Record::Epoch(..) => None,
+            | Record::Epoch(..)
+            | Record::Leaf(..) => None,
         })
     }
 

@@ -261,7 +261,7 @@ mod tests {
                         .map(|node| {
                             let vote =
                                 Vote::sign(&key(node), DOMAIN, NodeId::new(node), view, block);
-                            (NodeId::new(node), vote.into_signature())
+                            (NodeId::new(node), vote.into_ballot())
                         })
                         .collect();
                     Justify::Certified(Certificate::new(view, block, signatures))
@@ -495,14 +495,7 @@ mod tests {
             "trailing"
         );
         // A timeout certificate whose signers are not in order.
-        let signature = Vote::sign(
-            &key(1),
-            DOMAIN,
-            NodeId::new(1),
-            View::GENESIS,
-            BlockId::GENESIS,
-        )
-        .into_signature();
+        let signature = key(1).sign(b"a timeout");
         let mut skip = vec![super::SKIP];
         skip.extend_from_slice(&3_u64.to_le_bytes());
         skip.extend_from_slice(&2_u32.to_le_bytes());

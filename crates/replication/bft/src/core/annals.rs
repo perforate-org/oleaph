@@ -12,6 +12,10 @@
 //! checkpoint, gathered the same endorsements, so each offers the same
 //! bytes.
 //!
+//! The decided blocks also introduce the members' LMS keys
+//! ([`Order::Introduce`]), which the annals keep, so that a checkpoint
+//! carries them.
+//!
 //! A split, an [`Order::Divide`], the committee does not make itself: the
 //! registry does, once a member registers the split with the signatures
 //! of a quorum, which the annals gather as they gather a change's.
@@ -21,6 +25,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::lms;
 
 use super::schedule::{Schedule, Track};
 use crate::block::{Block, Order};
@@ -28,6 +33,7 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures,
 };
 use crate::view::{Epoch, View};
+use crate::vote::Introductions;
 use crate::wire::{put_count, read_count};
 
 /// What the decided blocks of an epoch record: the turns on record, and
@@ -40,6 +46,8 @@ pub struct Annals {
     endorsed: Latest<Change>,
     /// Each member's latest endorsement, of the split it endorses.
     divided: Latest<Division>,
+    /// The LMS keys the decided blocks introduce.
+    introduced: Introductions,
 }
 
 /// Each member's latest endorsement, of what it endorses.
@@ -83,6 +91,11 @@ impl Annals {
                     let _last = self
                         .divided
                         .insert(endorsement.signer(), (division, endorsement));
+                }
+                Ok(Order::Introduce(introduction))
+                    if introduction.verify(committee, domain).is_ok() =>
+                {
+                    self.introduced.decide(&introduction);
                 }
                 Ok(_) | Err(_) => {}
             }
@@ -150,6 +163,19 @@ impl Annals {
             .is_some_and(|(divided, _)| divided == division)
     }
 
+    /// The LMS keys the decided blocks introduce.
+    #[must_use]
+    pub const fn introduced(&self) -> &Introductions {
+        &self.introduced
+    }
+
+    /// Whether a decided block introduces `node`'s key of `root` from
+    /// `since`.
+    #[must_use]
+    pub fn introduces(&self, node: NodeId, since: View, root: &lms::Public) -> bool {
+        self.introduced.introduces(node, since, root)
+    }
+
     /// Whether `member`'s latest endorsement on record is of `change`.
     #[must_use]
     pub fn endorses(&self, member: NodeId, change: &Change) -> bool {
@@ -160,7 +186,7 @@ impl Annals {
 
     /// Writes the turns on record, then the count of endorsements of a
     /// change, `u32`, and each change and its endorsement, in signer
-    /// order; then the splits' likewise.
+    /// order; then the splits' likewise; then the keys introduced.
     ///
     /// # Errors
     ///
@@ -168,7 +194,8 @@ impl Annals {
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.schedule.encode(out)?;
         put_latest(out, &self.endorsed, Change::encode)?;
-        put_latest(out, &self.divided, Division::encode)
+        put_latest(out, &self.divided, Division::encode)?;
+        self.introduced.encode(out)
     }
 
     /// Reads what [`Annals::encode`] wrote.
@@ -182,6 +209,7 @@ impl Annals {
             schedule: Schedule::decode(reader)?,
             endorsed: read_latest(reader, Change::decode)?,
             divided: read_latest(reader, Division::decode)?,
+            introduced: Introductions::decode(reader)?,
         })
     }
 }
@@ -259,9 +287,9 @@ mod tests {
     use oleaph_storage::{End, NamespaceId, Span};
 
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
-    use crate::fixture::{DOMAIN, change_to, committee, key};
+    use crate::fixture::{DOMAIN, change_to, committee, key, mint};
     use crate::view::{Epoch, View};
-    use crate::vote::Justify;
+    use crate::vote::{Introduction, Justify};
 
     /// The change to a committee of `members` in `epoch`.
     fn change(epoch: u64, members: &[u64]) -> Change {
@@ -410,6 +438,39 @@ mod tests {
         assert!(annals.divides(NodeId::new(3), &at_m), "its latest");
         assert!(!annals.divides(NodeId::new(3), &at_n), "not its first");
         assert!(!annals.divides(NodeId::new(4), &at_m), "none of its own");
+    }
+
+    #[test]
+    fn a_decided_introduction_is_kept_only_if_its_member_signed_it() {
+        let root = mint(2)
+            .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
+            .public();
+        let introduce = |signer: u64, domain: Domain| {
+            let introduction = Introduction::sign(
+                &key(signer),
+                domain,
+                NodeId::new(2),
+                View::new(4),
+                root.clone(),
+            );
+            Order::Introduce(introduction).encode()
+        };
+        let mut annals = Annals::default();
+        let other = Domain::new([9; 32]);
+        recorded(
+            &mut annals,
+            1,
+            vec![introduce(3, DOMAIN), introduce(2, other)],
+        );
+        assert!(
+            !annals.introduces(NodeId::new(2), View::new(4), &root),
+            "signed by another, or in another domain"
+        );
+        recorded(&mut annals, 2, vec![introduce(2, DOMAIN)]);
+        assert!(
+            annals.introduces(NodeId::new(2), View::new(4), &root),
+            "its own"
+        );
     }
 
     #[test]

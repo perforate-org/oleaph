@@ -215,7 +215,7 @@ impl Replay {
                 let voter = member(&vote.voter);
                 let signed =
                     RealVote::sign(&key(voter.get()), DOMAIN, voter, View::new(qc.view), id);
-                (voter, signed.into_signature())
+                (voter, signed.into_ballot())
             })
             .collect();
         Justify::Certified(Certificate::new(View::new(qc.view), id, signatures))

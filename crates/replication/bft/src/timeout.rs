@@ -11,7 +11,7 @@ use oleaph_crypto::{Signature, SigningKey};
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::View;
-use crate::vote::Justify;
+use crate::vote::{Introductions, Justify};
 use crate::wire::{
     put_count, put_node, put_signature, put_view, read_count, read_node, read_signature, read_view,
 };
@@ -86,10 +86,15 @@ impl Timeout {
     ///
     /// As [`Justify::verify`], or when the signer is not a member or the
     /// signature not theirs.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+    pub fn verify(
+        &self,
+        committee: &Committee,
+        introductions: &Introductions,
+        domain: Domain,
+    ) -> Result<(), Rejection> {
         let message = statement(domain, self.view, self.high.view());
         committee.check(self.voter, &message, &self.signature)?;
-        self.high.verify(committee, domain)
+        self.high.verify(committee, introductions, domain)
     }
 
     /// What it adds to a timeout certificate: its signer's entry, and the
@@ -186,7 +191,12 @@ impl TimeoutCertificate {
     /// When a signer is not a member, a signature is not its signer's,
     /// the signers are fewer than a quorum, or the certificate it shows
     /// is older than a signer's or not certified.
-    pub fn verify(&self, committee: &Committee, domain: Domain) -> Result<(), Rejection> {
+    pub fn verify(
+        &self,
+        committee: &Committee,
+        introductions: &Introductions,
+        domain: Domain,
+    ) -> Result<(), Rejection> {
         let need = committee.quorum();
         let have = self.entries.len();
         if have < need {
@@ -206,7 +216,7 @@ impl TimeoutCertificate {
         if self.high.view() < known {
             return Err(Rejection::Outdated(self.high.view(), known));
         }
-        self.high.verify(committee, domain)
+        self.high.verify(committee, introductions, domain)
     }
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -257,7 +267,7 @@ mod tests {
     use crate::committee::Domain;
     use crate::rejection::Rejection;
     use crate::view::View;
-    use crate::vote::{BlockId, Certificate, Justify, Vote};
+    use crate::vote::{BlockId, Certificate, Introductions, Justify, Vote};
 
     /// A certificate of the genesis block in `view`, by nodes 1 to 3.
     fn certified(view: u64) -> Justify {
@@ -271,7 +281,7 @@ mod tests {
                     view,
                     BlockId::GENESIS,
                 );
-                (NodeId::new(node), vote.into_signature())
+                (NodeId::new(node), vote.into_ballot())
             })
             .collect();
         Justify::Certified(Certificate::new(view, BlockId::GENESIS, signatures))
@@ -289,23 +299,31 @@ mod tests {
     #[test]
     fn a_certificate_shows_the_newest_lock_of_a_quorum() {
         let full = certificate(&[(1, 3), (2, 7), (4, 5)]);
-        assert_eq!(full.verify(&committee(), DOMAIN), Ok(()), "a quorum");
+        assert_eq!(
+            full.verify(&committee(), &Introductions::default(), DOMAIN),
+            Ok(()),
+            "a quorum"
+        );
         assert_eq!(full.high().view(), View::new(7), "the newest");
         assert_eq!(full.view(), View::new(9), "view");
         let short = certificate(&[(1, 3), (2, 7)]);
         assert_eq!(
-            short.verify(&committee(), DOMAIN),
+            short.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Short { have: 2, need: 3 }),
             "two"
         );
         assert_eq!(certificate(&[]).high().view(), View::GENESIS, "none");
         let stranger = certificate(&[(1, 3), (2, 7), (5, 1)]);
         assert_eq!(
-            stranger.verify(&committee(), DOMAIN),
+            stranger.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Stranger(NodeId::new(5))),
             "stranger"
         );
-        let other_domain = full.verify(&committee(), Domain::new([5; 32]));
+        let other_domain = full.verify(
+            &committee(),
+            &Introductions::default(),
+            Domain::new([5; 32]),
+        );
         assert_eq!(
             other_domain,
             Err(Rejection::Forged(NodeId::new(1))),
@@ -321,7 +339,7 @@ mod tests {
         let _replaced = entries.insert(NodeId::new(1), (View::new(8), signature));
         let lying = TimeoutCertificate::new(View::new(9), entries, honest.high);
         assert_eq!(
-            lying.verify(&committee(), DOMAIN),
+            lying.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Forged(NodeId::new(1))),
             "forged"
         );
@@ -332,12 +350,16 @@ mod tests {
         let honest = certificate(&[(1, 3), (2, 7), (4, 5)]);
         let older = TimeoutCertificate::new(View::new(9), honest.entries.clone(), certified(5));
         assert_eq!(
-            older.verify(&committee(), DOMAIN),
+            older.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Outdated(View::new(5), View::new(7))),
             "older than a signer's"
         );
         let newer = TimeoutCertificate::new(View::new(9), honest.entries.clone(), certified(8));
-        assert_eq!(newer.verify(&committee(), DOMAIN), Ok(()), "newer is fine");
+        assert_eq!(
+            newer.verify(&committee(), &Introductions::default(), DOMAIN),
+            Ok(()),
+            "newer is fine"
+        );
         let uncertified = Justify::Certified(Certificate::new(
             View::new(7),
             BlockId::GENESIS,
@@ -345,7 +367,7 @@ mod tests {
         ));
         let bare = TimeoutCertificate::new(View::new(9), honest.entries, uncertified);
         assert_eq!(
-            bare.verify(&committee(), DOMAIN),
+            bare.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Short { have: 0, need: 3 }),
             "certified"
         );
@@ -360,7 +382,7 @@ mod tests {
         ));
         let timeout = Timeout::sign(&key(1), DOMAIN, NodeId::new(1), View::new(3), short);
         assert_eq!(
-            timeout.verify(&committee(), DOMAIN),
+            timeout.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Short { have: 0, need: 3 }),
             "short"
         );
@@ -372,7 +394,7 @@ mod tests {
             Justify::Genesis,
         );
         assert_eq!(
-            second.verify(&committee(), DOMAIN),
+            second.verify(&committee(), &Introductions::default(), DOMAIN),
             Err(Rejection::Forged(NodeId::new(2))),
             "forged"
         );

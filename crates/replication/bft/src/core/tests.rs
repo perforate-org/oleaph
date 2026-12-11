@@ -7,6 +7,7 @@ use oleaph_crypto::merkle::Digest;
 use oleaph_wal::Options;
 
 use super::{Annals, Config, Core, DRIFT, Event, Following};
+use super::{Forge, Forged, Recipe};
 use crate::attest::Attestation;
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
@@ -24,6 +25,7 @@ use crate::replica::Journal;
 use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
 use crate::view::{Time, View};
+use crate::vote::{Ballot, Introductions};
 use crate::vote::{BlockId, Certificate, Justify, Vote};
 
 fn leader(view: u64) -> NodeId {
@@ -74,7 +76,7 @@ fn certify(view: u64, block: BlockId) -> Justify {
     let signatures = (1..=3)
         .map(|node| {
             let vote = Vote::sign(&key(node), DOMAIN, NodeId::new(node), view, block);
-            (NodeId::new(node), vote.into_signature())
+            (NodeId::new(node), vote.into_ballot())
         })
         .collect();
     Justify::Certified(Certificate::new(view, block, signatures))
@@ -133,7 +135,9 @@ fn the_first_leader_proposes_on_start() {
     assert_eq!(proposal.block().justify(), &Justify::Genesis, "on genesis");
     assert_eq!(proposal.proposer(), leader(1), "signed by the leader");
     assert!(
-        proposal.verify(&committee(), DOMAIN, leaders).is_ok(),
+        proposal
+            .verify(&committee(), &Introductions::default(), DOMAIN, leaders)
+            .is_ok(),
         "valid"
     );
     assert_eq!(first.node(), leader(1), "node");
@@ -180,7 +184,11 @@ fn a_replica_votes_once_in_a_view_for_its_leader() {
         (View::new(1), proposal.block().id(), node),
         "its vote"
     );
-    assert!(vote.verify(&committee(), DOMAIN).is_ok(), "signed");
+    assert!(
+        vote.verify(&committee(), &Introductions::default(), DOMAIN)
+            .is_ok(),
+        "signed"
+    );
     let again = receive(&mut replica, Message::Proposal(proposal));
     assert_eq!(
         again.rejected(),
@@ -375,7 +383,8 @@ fn a_leader_skipped_in_proposes_on_the_newest_certificate_a_quorum_knew() {
     let ours = proposal_in(&effects).unwrap();
     assert_eq!(ours.block().justify(), &certified, "on that certificate");
     assert!(
-        ours.verify(&committee(), DOMAIN, leaders).is_ok(),
+        ours.verify(&committee(), &Introductions::default(), DOMAIN, leaders)
+            .is_ok(),
         "justified"
     );
     assert_eq!(effects.rejected(), None, "it votes for it too");
@@ -1556,4 +1565,214 @@ fn a_restarted_replica_offers_the_change_its_blocks_endorse() {
     recovered.note(Record::Committed(second.id(), second.view()));
     let restarted = Core::recover(config(NodeId::new(4)), recovered);
     assert_eq!(restarted.pending, vec![offered], "three do");
+}
+
+/// A key of height 5, which lasts 8 views, for `node`, from `nonce`.
+fn forged_for(node: NodeId, forge: Forge, nonce: u8) -> Forged {
+    let recipe = Recipe::new([nonce; 16], oleaph_crypto::lms::Height::H5);
+    Forged::new(
+        forge,
+        recipe,
+        recipe.make(&crate::fixture::mint(node.get())),
+    )
+}
+
+/// A lossless network, and the keys the replicas asked for.
+#[derive(Default)]
+struct Forging {
+    network: Lossless,
+    asked: Vec<(NodeId, Forge)>,
+}
+
+impl Forging {
+    fn take(&mut self, node: NodeId, effects: &Effects, nodes: &[NodeId]) {
+        self.network.take(node, effects, nodes);
+        self.asked
+            .extend(effects.forges().iter().map(|forge| (node, *forge)));
+    }
+}
+
+/// Runs `cores` over a lossless network for `rounds` messages, making
+/// every key a replica asks for, a command from each first and whenever
+/// the network runs dry.
+fn run_forging(cores: &mut BTreeMap<NodeId, Core>, rounds: usize, nonce: &mut u8) -> Lossless {
+    let nodes: Vec<NodeId> = cores.keys().copied().collect();
+    let mut net = Forging::default();
+    for (node, core) in cores.iter_mut() {
+        let submitted = core
+            .handle(Event::Submitted(format!("from {node}").into_bytes()))
+            .persisted();
+        net.take(*node, &submitted, &nodes);
+        let started = core.handle(Event::Start).persisted();
+        net.take(*node, &started, &nodes);
+    }
+    for _ in 0..rounds {
+        if let Some((node, forge)) = net.asked.pop() {
+            *nonce = nonce.wrapping_add(1);
+            let core = cores.get_mut(&node).unwrap();
+            let made = core
+                .handle(Event::Forged(forged_for(node, forge, *nonce)))
+                .persisted();
+            net.take(node, &made, &nodes);
+            continue;
+        }
+        let Some((from, to, message)) = net.network.queue.pop_front() else {
+            for (node, core) in cores.iter_mut() {
+                let command = format!("from {node} in {}", core.view()).into_bytes();
+                let submitted = core.handle(Event::Submitted(command)).persisted();
+                net.take(*node, &submitted, &nodes);
+            }
+            continue;
+        };
+        let received = cores
+            .get_mut(&to)
+            .unwrap()
+            .handle(Event::Received { from, message })
+            .persisted();
+        assert_eq!(received.rejected(), None, "honest messages");
+        net.take(to, &received, &nodes);
+    }
+    net.network
+}
+
+/// Whether `node` signed the certificate `block` shows with a leaf.
+fn leaf_signed(block: &Block, node: NodeId) -> bool {
+    match block.justify() {
+        Justify::Certified(certificate) => {
+            matches!(certificate.ballots().get(&node), Some(Ballot::Leaf { .. }))
+        }
+        Justify::Genesis => false,
+    }
+}
+
+#[test]
+fn members_vote_with_leaves_once_their_keys_are_decided_and_renew_them() {
+    let mut cores: BTreeMap<NodeId, Core> = (1..=4)
+        .map(|node| (NodeId::new(node), core(NodeId::new(node))))
+        .collect();
+    let mut nonce = 0;
+    let network = run_forging(&mut cores, 6_000, &mut nonce);
+    let decided = &network.decided[&NodeId::new(1)];
+    for blocks in network.decided.values() {
+        let common = blocks.len().min(decided.len());
+        assert_eq!(blocks[..common], decided[..common], "the same blocks");
+    }
+    let introduced: Vec<(NodeId, View)> = decided
+        .iter()
+        .flat_map(Block::commands)
+        .filter_map(|command| Order::introduction(command))
+        .map(|introduction| (introduction.node(), introduction.since()))
+        .collect();
+    for node in (1..=4).map(NodeId::new) {
+        let keys = introduced.iter().filter(|(by, _)| *by == node).count();
+        assert!(
+            keys >= 2,
+            "{node} introduced a key and the next: {introduced:?}"
+        );
+        assert!(
+            decided
+                .iter()
+                .rev()
+                .take(4)
+                .any(|block| leaf_signed(block, node)),
+            "{node} votes with a leaf at the end"
+        );
+    }
+    assert!(
+        !leaf_signed(decided.first().unwrap(), NodeId::new(1)),
+        "the first certificates are signed with identity keys"
+    );
+    assert!(nonce >= 8, "every replica renewed its key: {nonce}");
+}
+
+#[test]
+fn a_restarted_replica_knows_the_keys_its_blocks_introduce() {
+    let root = crate::fixture::mint(3)
+        .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
+        .public();
+    let introduction = crate::vote::Introduction::sign(
+        &key(3),
+        DOMAIN,
+        NodeId::new(3),
+        View::new(4),
+        root.clone(),
+    );
+    let block = Block::untimed(
+        View::new(1),
+        Justify::Genesis,
+        vec![Order::Introduce(introduction).encode()],
+    );
+    let mut recovered = Recovered::default();
+    recovered.note(Record::Block(block));
+    let core = Core::recover(config(NodeId::new(2)), recovered);
+    assert!(
+        core.known.introduces(NodeId::new(3), View::new(4), &root),
+        "heard in a block it holds"
+    );
+}
+
+#[test]
+fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
+    let node = NodeId::new(2);
+    let mut recovered = Recovered::default();
+    let recipe = Recipe::new([5; 16], oleaph_crypto::lms::Height::H5);
+    recovered.note(Record::Leaf(View::new(3), recipe));
+    let mut core = Core::recover(config(node), recovered);
+    let started = core.handle(Event::Start).persisted();
+    assert!(
+        started
+            .forges()
+            .contains(&Forge::Again(View::new(3), recipe)),
+        "{:?}",
+        started.forges()
+    );
+    let stray = core
+        .handle(Event::Forged(forged_for(
+            node,
+            Forge::Again(View::new(4), recipe),
+            5,
+        )))
+        .persisted();
+    assert_eq!(stray.rejected(), None, "ignored");
+    assert!(core.leaves.last().is_none(), "a key it did not ask for");
+    let _again = core
+        .handle(Event::Forged(forged_for(
+            node,
+            Forge::Again(View::new(3), recipe),
+            5,
+        )))
+        .persisted();
+    assert_eq!(
+        core.leaves.last(),
+        Some(View::new(3)),
+        "the key it asked for"
+    );
+    let step = core.handle(Event::Forged(forged_for(node, Forge::Fresh, 6)));
+    let (records, _) = step.into_parts();
+    assert!(
+        records
+            .iter()
+            .any(|record| matches!(record, Record::Leaf(since, _) if *since > View::new(3))),
+        "a new key is written down, after the old: {records:?}"
+    );
+    let checkpoint = Checkpoint::new(
+        Height::new(5),
+        BlockId::new([5; 32]),
+        View::new(5),
+        StateRoot::new([1; 32]),
+    );
+    let kept: Vec<View> = core
+        .compact(&certified(checkpoint))
+        .into_iter()
+        .filter_map(|record| match record {
+            Record::Leaf(since, _) => Some(since),
+            Record::Block(_)
+            | Record::Safety(_)
+            | Record::Committed(..)
+            | Record::Checkpoint(_)
+            | Record::Epoch(_) => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 2, "both keys outlive a compaction: {kept:?}");
+    assert_eq!(kept.first(), Some(&View::new(3)), "the old first");
 }

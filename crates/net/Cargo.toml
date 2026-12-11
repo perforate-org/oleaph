@@ -13,9 +13,10 @@ categories.workspace = true
 [features]
 # BFT replicas on the same transport. Off by default: a Raft-only build
 # does not depend on the BFT crate.
-bft = ["dep:oleaph-bft", "oleaph-client/bft"]
+bft = ["dep:oleaph-bft", "dep:getrandom", "oleaph-client/bft"]
 
 [dependencies]
+getrandom = { version = "0.4.3", optional = true }
 oleaph-bft = { workspace = true, optional = true }
 oleaph-client.workspace = true
 oleaph-meta.workspace = true

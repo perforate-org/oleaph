@@ -39,11 +39,12 @@ use crate::committee::{
 };
 use crate::core::{Act, Record, Timer, To};
 use crate::core::{Annals, Core, Event, Following, Track};
+use crate::core::{Forge, Forged};
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
-use crate::vote::BlockId;
+use crate::vote::{BlockId, Introductions};
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
@@ -112,6 +113,11 @@ pub trait Host: Send + Sync {
     fn now(&self) -> Time {
         Time::of(SystemTime::now())
     }
+
+    /// Makes the LMS key `forge` asks for, away from the replica, which
+    /// can take seconds, and hands it to [`Replica::forged`]. A host that
+    /// never does leaves the replica to sign with its identity key alone.
+    fn forge(&self, _forge: Forge) {}
 }
 
 /// Whether a replica still runs.
@@ -597,6 +603,10 @@ impl<H: Host> Act for Acting<'_, H> {
         self.host
             .wake(timer.view(), BASE_TIMEOUT.saturating_mul(doubling));
     }
+
+    fn forge(&mut self, forge: Forge) {
+        self.host.forge(forge);
+    }
 }
 
 /// A replica of one shard, replicated by Byzantine fault tolerant
@@ -667,6 +677,12 @@ impl<H: Host> Replica<H> {
     /// Takes in `message`, which the transport authenticated as `from`'s.
     pub fn receive(&self, from: NodeId, message: Message) {
         self.take_in(&mut self.inner.lock(), from, message);
+    }
+
+    /// Takes `forged`, the LMS key [`Host::forge`] made.
+    pub fn forged(&self, forged: Forged) {
+        let inner = &mut self.inner.lock();
+        self.handle(inner, Event::Forged(forged));
     }
 
     /// Gives up on `view` when the replica is still in it, and asks again
@@ -811,6 +827,13 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn epoch(&self) -> Epoch {
         self.inner.lock().core.epoch()
+    }
+
+    /// The LMS keys decided blocks introduced in the epoch it decides
+    /// in, which its members sign votes and proposals with.
+    #[must_use]
+    pub fn introductions(&self) -> Introductions {
+        self.inner.lock().core.introductions().clone()
     }
 
     /// The newest checkpoint the committee certified, if any.
@@ -997,7 +1020,7 @@ impl<H: Host> Replica<H> {
     /// decided block holds it.
     async fn endorsed(&self, endorsement: Order) -> Result<()> {
         match self.submit(endorsement).await? {
-            Settled::Endorsed => Ok(()),
+            Settled::Endorsed | Settled::Introduced => Ok(()),
             other @ (Settled::Applied(_)
             | Settled::Garbled
             | Settled::Exhausted
@@ -1039,6 +1062,7 @@ impl<H: Host> Replica<H> {
             other @ (Settled::Applied(_)
             | Settled::Garbled
             | Settled::Endorsed
+            | Settled::Introduced
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Repeated(_)
@@ -1124,6 +1148,7 @@ impl<H: Host> Replica<H> {
             other @ (Settled::Applied(_)
             | Settled::Garbled
             | Settled::Endorsed
+            | Settled::Introduced
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Untimely
@@ -1161,6 +1186,7 @@ impl<H: Host> Replica<H> {
             other @ (Settled::Applied(_)
             | Settled::Garbled
             | Settled::Endorsed
+            | Settled::Introduced
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Refused(_)
@@ -1334,6 +1360,7 @@ impl<H: Host> Replicated for Replica<H> {
             )
             | Settled::Garbled
             | Settled::Endorsed
+            | Settled::Introduced
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Change(_)

@@ -22,9 +22,10 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::{Core, Host, Journal, Ledger, Message, Parted, View};
+use oleaph_bft::{Core, Forge, Host, Journal, Ledger, Message, Parted, Recipe, View};
 use oleaph_client::{Call, Reply};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::ShardId;
@@ -85,6 +86,27 @@ pub struct Wiring {
     caller: SigningKey,
     births: Births,
     runtime: Handle,
+    forger: Option<Forger>,
+}
+
+/// What makes a replica's LMS keys: its node's mint, and how tall a tree
+/// each new key grows.
+#[derive(Debug, Clone)]
+struct Forger {
+    mint: Mint,
+    height: Height,
+}
+
+impl Forger {
+    /// Makes the key `forge` asks for: a new one from a random nonce,
+    /// unless the system has no randomness to give.
+    fn make(&self, forge: Forge) -> Option<oleaph_bft::Forged> {
+        forge.make(&self.mint, || {
+            let mut nonce = [0; 16];
+            getrandom::fill(&mut nonce).ok()?;
+            Some(Recipe::new(nonce, self.height))
+        })
+    }
 }
 
 impl Wiring {
@@ -103,7 +125,19 @@ impl Wiring {
             caller,
             births,
             runtime,
+            forger: None,
         })
+    }
+
+    /// Has the replica sign its votes and proposals with LMS keys that
+    /// `mint` makes, each a tree of `height`, once a decided block
+    /// introduces them; without, it signs with its identity key alone.
+    #[must_use]
+    pub fn forging(self, mint: Mint, height: Height) -> Self {
+        Self {
+            forger: Some(Forger { mint, height }),
+            ..self
+        }
     }
 
     /// Starts `core`, with the `journal` that recovered it and the
@@ -128,6 +162,7 @@ impl Wiring {
                 caller: self.caller,
                 births: self.births,
                 runtime: self.runtime,
+                forger: self.forger,
             };
             for (node, peer) in &peers {
                 wire.meet(*node, peer);
@@ -163,6 +198,7 @@ pub struct Wire {
     caller: SigningKey,
     births: Births,
     runtime: Handle,
+    forger: Option<Forger>,
 }
 
 impl Host for Wire {
@@ -205,6 +241,20 @@ impl Host for Wire {
 
     fn caller(&self) -> &SigningKey {
         &self.caller
+    }
+
+    /// Makes the key on a blocking thread: a tall tree takes seconds of
+    /// every core.
+    fn forge(&self, forge: Forge) {
+        let Some(forger) = self.forger.clone() else {
+            return;
+        };
+        let replica = Weak::clone(&self.replica);
+        drop(self.runtime.spawn_blocking(move || {
+            if let (Some(forged), Some(replica)) = (forger.make(forge), replica.upgrade()) {
+                replica.forged(forged);
+            }
+        }));
     }
 
     fn part(&self, parted: &Parted) {
