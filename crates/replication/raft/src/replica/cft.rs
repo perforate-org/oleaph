@@ -340,7 +340,7 @@ impl<C: Config> Replica<C> {
         let Some(status) = self.handle.status() else {
             return false;
         };
-        if status.commit() > Index::ZERO {
+        if status.commit() != Index::ZERO {
             let _set = self.committed.set(Committed);
         }
         status.last().index() > Index::ZERO
