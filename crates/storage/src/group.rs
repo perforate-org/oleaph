@@ -125,7 +125,11 @@ mod tests {
         assert_eq!(start(&[MARK, b'k']), None, "no end");
         assert_eq!(start(&[MARK, b'k', 0]), None, "half an end");
         assert_eq!(start(&[MARK, b'k', 0, 0xFF]), None, "an escape is no end");
-        assert_eq!(start(&[MARK, b'k', 0, 2]), None, "nor another byte");
+        assert_eq!(
+            start(&[MARK, b'k', 0, 2, 0, 1]),
+            None,
+            "nor another byte, whatever follows"
+        );
         assert_eq!(split(&[MARK]), None, "the mark alone");
     }
 
