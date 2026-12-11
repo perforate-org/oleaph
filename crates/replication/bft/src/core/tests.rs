@@ -1790,6 +1790,39 @@ fn a_restarted_replica_knows_the_keys_its_blocks_introduce() {
 }
 
 #[test]
+fn a_replica_asks_again_for_the_keys_that_never_came() {
+    let node = NodeId::new(2);
+    let mut recovered = Recovered::default();
+    let recipe = Recipe::new([5; 16], oleaph_crypto::lms::Height::H5);
+    recovered.note(Record::Leaf(View::new(3), recipe));
+    let mut core = Core::recover(config(node), recovered);
+    let started = core.handle(Event::Start).persisted();
+    let asked = [Forge::Again(View::new(3), recipe), Forge::Fresh];
+    assert!(
+        asked.iter().all(|forge| started.forges().contains(forge)),
+        "{:?}",
+        started.forges()
+    );
+    // Neither key comes, and the view runs out.
+    let view = core.view;
+    let expired = core.handle(Event::Expired(view)).persisted();
+    assert!(
+        asked.iter().all(|forge| expired.forges().contains(forge)),
+        "asked again: {:?}",
+        expired.forges()
+    );
+    let _first = core
+        .handle(Event::Forged(forged_for(node, Forge::Fresh, 6)))
+        .persisted();
+    let newest = core.leaves.last();
+    assert!(newest.is_some(), "the first new key is taken");
+    let second = core.handle(Event::Forged(forged_for(node, Forge::Fresh, 7)));
+    let (records, _) = second.into_parts();
+    assert!(records.is_empty(), "the second is dropped: {records:?}");
+    assert_eq!(core.leaves.last(), newest);
+}
+
+#[test]
 fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
     let node = NodeId::new(2);
     let mut recovered = Recovered::default();
