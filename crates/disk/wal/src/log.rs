@@ -14,7 +14,7 @@ use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
 use crate::seal::{Digest, Head, Integrity, Opened, Protection, Seal, SealDamage};
-use crate::segment::{self, Format, Header, Purged, Segment, Shrunk};
+use crate::segment::{self, Format, Header, Purged, Segment, Shrunk, Spare};
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,11 @@ pub struct Options {
     /// How records are protected. A log is always opened with the
     /// protection it was created with.
     pub integrity: Integrity,
+    /// How many purged segments are kept, as spares, for new segments to
+    /// be written over rather than made anew: a sync that writes over
+    /// blocks a file has is cheaper than one that grows the file. Each
+    /// spare takes the disk space of a segment.
+    pub spares: usize,
 }
 
 impl Default for Options {
@@ -33,6 +38,7 @@ impl Default for Options {
         Self {
             segment_size: 64 * 1024 * 1024,
             integrity: Integrity::Checksum,
+            spares: 1,
         }
     }
 }
@@ -375,6 +381,31 @@ pub enum Tidy {
     Untidy,
 }
 
+/// Segments purged and kept to be written over by new ones.
+#[derive(Debug)]
+struct Spares {
+    /// Oldest first.
+    kept: Vec<Spare>,
+    /// How many it keeps.
+    most: usize,
+}
+
+impl Spares {
+    /// Starts the segment for `first` in `dir`: written over the newest
+    /// spare, or made anew when there is none.
+    fn start(
+        &mut self,
+        dir: &Path,
+        first: Lsn,
+        format: Format,
+    ) -> std::io::Result<(Segment, Appender)> {
+        self.kept.pop().map_or_else(
+            || Segment::create(dir, first, format),
+            |spare| Segment::recycle(dir, spare, first, format),
+        )
+    }
+}
+
 /// An open log, holding its active segment for appending.
 #[derive(Debug)]
 pub struct Wal {
@@ -385,6 +416,8 @@ pub struct Wal {
     /// The segments purged and not gone yet, oldest first: see
     /// [`Wal::tidy`].
     purged: VecDeque<Purged>,
+    /// Segments purged to be written over by new ones, at most `most`.
+    spares: Spares,
     active: Appender,
     active_len: u64,
     next: Lsn,
@@ -499,7 +532,16 @@ impl Wal {
     {
         let dir = dir.into();
         disk::create_dir_all(&dir)?;
-        let (mut segments, purged) = Segment::list(&dir)?;
+        let (mut segments, purged, spares) = Segment::list(&dir)?;
+        let mut purged = VecDeque::from(purged);
+        let mut spares = Spares {
+            kept: spares,
+            most: options.spares,
+        };
+        let extra = spares.kept.len().saturating_sub(spares.most);
+        for spare in spares.kept.drain(..extra) {
+            purged.push_back(spare.purge()?);
+        }
         let after = match start {
             Start::After(after) => after,
             Start::Oldest => segments.first().map_or(Lsn::ZERO, |oldest| {
@@ -539,7 +581,7 @@ impl Wal {
             // Fresh segments start at `next`, which follows the last valid
             // record (or `after`), so the torn segment's name is reused.
             let format = chain.format();
-            let (segment, file) = Segment::create(&dir, next, format)?;
+            let (segment, file) = spares.start(&dir, next, format)?;
             segments.push(segment);
             active_len = len_u64(format.header_len());
             file
@@ -548,7 +590,8 @@ impl Wal {
             dir,
             segment_size: options.segment_size,
             segments,
-            purged: purged.into(),
+            purged,
+            spares,
             active,
             active_len,
             next,
@@ -633,9 +676,11 @@ impl Wal {
     /// Checkpoints are rare, so the directory is synced even when it took
     /// none.
     ///
-    /// The segments it takes go a step at a time, as [`Wal::tidy`] cuts
-    /// them down: removing a whole one at once holds up every sync behind
-    /// it for as long as the file system takes to free its blocks.
+    /// It keeps up to [`Options::spares`] of the segments it takes for new
+    /// ones to be written over. The others go a step at a time, as
+    /// [`Wal::tidy`] cuts them down: removing a whole one at once holds up
+    /// every sync behind it for as long as the file system takes to free
+    /// its blocks.
     ///
     /// # Errors
     ///
@@ -648,7 +693,11 @@ impl Wal {
             .take_while(|segment| segment.first() <= lsn.next())
             .count();
         for segment in self.segments.drain(..purgeable) {
-            self.purged.push_back(segment.purge()?);
+            if self.spares.kept.len() < self.spares.most {
+                self.spares.kept.extend(segment.spare()?);
+            } else {
+                self.purged.push_back(segment.purge()?);
+            }
         }
         sync_dir(&self.dir)?;
         Ok(purgeable)
@@ -755,28 +804,29 @@ impl Wal {
         if self.active_len >= self.segment_size {
             self.roll()?;
         }
-        self.active.write_all(&self.buffer)
+        self.active.write_marked(&mut self.buffer, &frame::END)
     }
 
-    /// Goes on in a new segment, in the chain's format. One that holds no
-    /// record yet is made anew instead, since the new one takes its name.
+    /// Goes on in a new segment, in the chain's format, written over a
+    /// spare when there is one. One that holds no record yet is written
+    /// over instead, since the new one takes its name.
     fn roll(&mut self) -> std::io::Result<()> {
-        if self
-            .segments
-            .last()
-            .is_some_and(|active| active.first() == self.next)
-        {
-            if let Some(empty) = self.segments.pop() {
-                empty.remove()?;
+        let empty = match self.segments.pop() {
+            Some(active) if active.first() == self.next => active.spare()?,
+            kept => {
+                self.segments.extend(kept);
+                // Only the newest segment may lose its end in a crash: what
+                // was written to this one but not synced yet is synced now.
+                self.active.sync_data()?;
+                None
             }
-        } else {
-            // Only the newest segment may lose its end in a crash: what was
-            // written to this one but not synced yet is synced now.
-            self.active.sync_data()?;
-        }
+        };
         // The new segment's anchor is the head before the next batch.
         let format = self.chain.format();
-        let (segment, file) = Segment::create(&self.dir, self.next, format)?;
+        let (segment, file) = match empty {
+            Some(spare) => Segment::recycle(&self.dir, spare, self.next, format)?,
+            None => self.spares.start(&self.dir, self.next, format)?,
+        };
         self.segments.push(segment);
         self.active = file;
         self.active_len = len_u64(format.header_len());
@@ -947,6 +997,10 @@ impl Reading<'_> {
                     Decoded::End if batch.records.is_empty() => return Ok(Step::End),
                     Decoded::End => return Ok(Step::Unsigned),
                     Decoded::Invalid(invalid) => return Ok(Step::Invalid(invalid)),
+                    Decoded::Record { lsn, .. } if self.stale(lsn) && batch.records.is_empty() => {
+                        return Ok(Step::End);
+                    }
+                    Decoded::Record { lsn, .. } if self.stale(lsn) => return Ok(Step::Unsigned),
                     Decoded::Record { lsn, payload, len } => (lsn, payload, len),
                 };
             let opened = self.open_record(check, batch, lsn, record)?;
@@ -957,6 +1011,13 @@ impl Reading<'_> {
                 return Ok(Step::Closed(closed));
             }
         }
+    }
+
+    /// Whether a frame for record `lsn` is one the segment held before it
+    /// was written over, past where its records end: the end mark after
+    /// them was lost with the crash. Only the newest segment may lose it.
+    fn stale(&self, lsn: Lsn) -> bool {
+        self.place == Place::Newest && lsn < self.segment.first()
     }
 
     /// The segment header, checked against the chain; `None` when a crash

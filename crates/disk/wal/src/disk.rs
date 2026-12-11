@@ -18,7 +18,8 @@
 //! on the disk.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write as _};
+use std::io;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "power-loss")]
@@ -220,35 +221,61 @@ where
     Ok(())
 }
 
-/// A file a store appends to, such as a log segment.
+/// A file a store appends to, such as a log segment. It writes at its
+/// own position rather than at the end of the file, so that it can write
+/// over a file used before (see `Segment::recycle`): overwriting blocks a
+/// file has makes a sync of its data cheaper than growing it, which also
+/// has to record where its new blocks are.
 #[derive(Debug)]
 pub(crate) struct Appender {
     file: File,
     path: PathBuf,
+    /// Where the next write goes: the end of what it wrote.
+    at: u64,
+    /// Up to where the file holds what it held before it was opened to be
+    /// written over; nothing past where it was opened otherwise.
+    stale: u64,
 }
 
 impl Appender {
     /// Creates the file at `path`, which must not exist. It is durable in
     /// its directory once that is synced.
     pub(crate) fn create_new(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .create_new(true)
-            .append(true)
-            .open(path)?;
+        let file = OpenOptions::new().create_new(true).write(true).open(path)?;
         note(Event::CreatedFile(path))?;
         Ok(Self {
             file,
             path: path.to_path_buf(),
+            at: 0,
+            stale: 0,
         })
     }
 
     /// Opens the file at `path` to append to it.
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new().append(true).open(path)?;
+        let file = OpenOptions::new().write(true).open(path)?;
         note(Event::Opened(path))?;
+        let at = file.metadata()?.len();
         Ok(Self {
             file,
             path: path.to_path_buf(),
+            at,
+            stale: at,
+        })
+    }
+
+    /// Opens the file at `path` to write over it from the start: what it
+    /// holds past what it writes stays, behind the mark of
+    /// [`Appender::write_marked`].
+    pub(crate) fn overwrite(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().write(true).open(path)?;
+        note(Event::Opened(path))?;
+        let stale = file.metadata()?.len();
+        Ok(Self {
+            file,
+            path: path.to_path_buf(),
+            at: 0,
+            stale,
         })
     }
 
@@ -257,14 +284,56 @@ impl Appender {
         Ok(self.file.metadata()?.len())
     }
 
-    /// Writes all of `bytes` at the end. They are durable once synced.
+    /// Writes all of `bytes` after what it wrote. They are durable once
+    /// synced.
     pub(crate) fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)
+        let end = self.after(bytes)?;
+        self.file.write_all_at(bytes, self.at)?;
+        self.at = end;
+        Ok(())
+    }
+
+    /// Writes all of `bytes` after what it wrote, and where the file held
+    /// something past them before, `mark` right after them in the same
+    /// write, so that a reader knows where they end. The next write goes
+    /// over the mark. They are durable once synced; `bytes` is left as it
+    /// was.
+    pub(crate) fn write_marked(&mut self, bytes: &mut Vec<u8>, mark: &[u8]) -> io::Result<()> {
+        let end = self.after(bytes)?;
+        let kept = bytes.len();
+        if end < self.stale {
+            bytes.extend_from_slice(mark);
+        }
+        let written = self.file.write_all_at(bytes, self.at);
+        bytes.truncate(kept);
+        written?;
+        self.at = end;
+        Ok(())
+    }
+
+    /// Where writing `bytes` would end.
+    fn after(&self, bytes: &[u8]) -> io::Result<u64> {
+        u64::try_from(bytes.len())
+            .ok()
+            .and_then(|len| self.at.checked_add(len))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "a file past u64::MAX bytes")
+            })
+    }
+
+    /// Renames the file to `to`, in the same directory, as [`rename`]
+    /// does.
+    pub(crate) fn rename(&mut self, to: &Path) -> io::Result<()> {
+        rename(&self.path, to)?;
+        to.clone_into(&mut self.path);
+        Ok(())
     }
 
     /// Cuts the file to `len` bytes, durably.
-    pub(crate) fn truncate(&self, len: u64) -> io::Result<()> {
+    pub(crate) fn truncate(&mut self, len: u64) -> io::Result<()> {
         self.file.set_len(len)?;
+        self.at = len;
+        self.stale = len;
         self.sync_all()
     }
 
@@ -283,7 +352,9 @@ impl Appender {
 
     fn synced(&self) -> io::Result<()> {
         if cfg!(feature = "power-loss") {
-            note(Event::Synced(&self.path, self.len()?))
+            // What it wrote over and did not sync may hold what was there
+            // or what it wrote: the record keeps neither, nor the mark.
+            note(Event::Synced(&self.path, self.at))
         } else {
             Ok(())
         }
@@ -295,4 +366,33 @@ fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Appender;
+
+    #[test]
+    fn a_file_written_over_gets_the_mark_only_where_old_bytes_follow() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, [7; 8]).unwrap();
+        let mut file = Appender::overwrite(&path).unwrap();
+        let mut bytes = vec![1, 2];
+        file.write_marked(&mut bytes, &[0, 0]).unwrap();
+        assert_eq!(bytes, [1, 2], "left as it was");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [1, 2, 0, 0, 7, 7, 7, 7],
+            "marked"
+        );
+        file.write_marked(&mut vec![3; 6], &[0, 0]).unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [1, 2, 3, 3, 3, 3, 3, 3],
+            "nothing old past them, no mark"
+        );
+        file.write_marked(&mut vec![4], &[0]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap().len(), 9, "grown, unmarked");
+    }
 }

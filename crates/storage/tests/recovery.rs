@@ -127,8 +127,23 @@ fn checkpoints_bound_the_log_and_recover() {
         }
         assert_eq!(db.checkpoint().unwrap(), Lsn::new(100), "snapshot position");
         let _: Version = db.delete(0_u32.to_le_bytes()).unwrap();
-        let segments = fs::read_dir(dir.path().join("wal")).unwrap().count();
+        let files = |extension: &str| {
+            fs::read_dir(dir.path().join("wal"))
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == extension)
+                })
+                .count()
+        };
+        let segments = files("wal");
         assert!(segments <= 2, "old segments purged, {segments} left");
+        assert!(files("spare") <= options.wal.spares, "and some kept");
+        assert_eq!(files("purged"), 0, "the rest removed");
     }
     let db = Db::open(dir.path(), options).unwrap();
     assert_eq!(db.read(|state| state.len().sure()), 99, "snapshot plus log");
