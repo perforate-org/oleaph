@@ -3,7 +3,7 @@
 //! paces, a queue its pace syncs.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oleaph_wal::{Protection, Tidy};
 
@@ -352,6 +352,55 @@ pub(super) fn sync(
     served
 }
 
+/// How long the disk's thread keeps looking for a job before it sleeps,
+/// while jobs come one at a time.
+///
+/// A client that waits for each write sends the next one about a round
+/// trip after the last answer; a thread that sleeps meanwhile costs that
+/// write a wake-up of its own (about 40 µs on one node).
+const LOOK: Duration = Duration::from_micros(60);
+
+/// How many jobs the disk's thread took at once last time.
+#[derive(Clone, Copy)]
+enum Load {
+    /// One, or none yet: its writers wait for each answer, so the next job
+    /// is worth looking for.
+    Alone,
+    /// More: jobs queue up while it syncs, and the time it would spend
+    /// looking is better left to the threads that make them.
+    Crowded,
+}
+
+impl Load {
+    const fn of(batch: &[Job]) -> Self {
+        if batch.len() > 1 {
+            Self::Crowded
+        } else {
+            Self::Alone
+        }
+    }
+}
+
+/// The next job; while they come one at a time, looked for a while before
+/// it sleeps for it.
+fn next_job(queue: &Receiver<Job>, load: Load) -> Result<Job, RecvTimeoutError> {
+    let look = match load {
+        Load::Alone => LOOK,
+        Load::Crowded => Duration::ZERO,
+    };
+    let since = Instant::now();
+    loop {
+        match queue.try_recv() {
+            Ok(job) => return Ok(job),
+            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+            Err(TryRecvError::Empty) if since.elapsed() < look => std::hint::spin_loop(),
+            Err(TryRecvError::Empty) => {
+                return queue.recv().map_err(|_| RecvTimeoutError::Disconnected);
+            }
+        }
+    }
+}
+
 /// Syncs every write that queued up while it synced the last ones, at
 /// once; or, while it syncs every so often, once that is up or a new term
 /// or vote, or a restart, waits for it. Syncs what it owes once the
@@ -365,6 +414,7 @@ fn serve(
     // The last write it wrote and did not sync, and since when it owes
     // one.
     let mut owed: Option<(WriteId, Instant)> = None;
+    let mut load = Load::Alone;
     loop {
         let next = match (syncs, owed, journal.tidiness()) {
             // With nothing queued or owed, it removes a little of what it
@@ -380,9 +430,7 @@ fn serve(
             (Syncs::Every(period), Some((_, since)), _) => {
                 queue.recv_timeout(period.saturating_sub(since.elapsed()))
             }
-            (Syncs::EachWrite | Syncs::Every(_), _, _) => {
-                queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            }
+            (Syncs::EachWrite | Syncs::Every(_), _, _) => next_job(queue, load),
         };
         let first = match next {
             Ok(first) => first,
@@ -396,6 +444,7 @@ fn serve(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         let batch: Vec<Job> = std::iter::once(first).chain(queue.try_iter()).collect();
+        load = Load::of(&batch);
         if let Some(changed) = batch.iter().filter_map(|job| job.syncs).next_back() {
             syncs = changed;
         }

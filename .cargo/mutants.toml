@@ -12,6 +12,11 @@ exclude_re = [
     "replace Disk::close( -> Result<\\(\\), Stopped>)? with (\\(\\)|Ok\\(\\(\\)\\))",
     # The same for its imager's thread, which waits for images to take.
     "replace Imager<T>::close with \\(\\)",
+    # How long the disk's thread looks for a job before it sleeps, or whether
+    # it sleeps at all, changes only when it wakes, never what it takes: the
+    # same jobs come either way.
+    "with .* in next_job",
+    "replace > with (==|<|>=) in Load::of",
     # A pile that hands out nothing at once never lets its taker wait: the
     # courier, or the task that starts couriers, spins without yielding and
     # starves its runtime, so every test on it runs out the clock. The
