@@ -5,6 +5,8 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::time::Instant;
 
+use oleaph_wal::Protection;
+
 use crate::core::{Hard, Time, Witnessed, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
 use crate::log::{Base, Entry, Testimony};
@@ -85,6 +87,8 @@ pub(super) struct Job {
     durable: Option<SyncSender<()>>,
     /// How often to sync from now on, if that changes.
     syncs: Option<Syncs>,
+    /// How to protect its records from now on, if that changes.
+    protection: Option<Protection>,
     /// Records of writes on the fast path, each with the writer's answer,
     /// which goes once the record is durable.
     witnessed: Vec<(Testimony, Witnessed, Answer<Witnessed>)>,
@@ -143,6 +147,7 @@ impl Disk {
                     writes,
                     durable,
                     syncs: None,
+                    protection: None,
                     witnessed: Vec::new(),
                 })
                 .map_err(|_| Stopped::DiskLost)?;
@@ -162,6 +167,7 @@ impl Disk {
                     writes,
                     durable: None,
                     syncs: None,
+                    protection: None,
                     witnessed: Vec::new(),
                 });
                 if waits {
@@ -186,12 +192,38 @@ impl Disk {
                     writes: Vec::new(),
                     durable: None,
                     syncs: Some(syncs),
+                    protection: None,
                     witnessed: Vec::new(),
                 })
                 .map_err(|_| Stopped::DiskLost),
             Self::Paced(paced) => {
                 paced.syncs = syncs;
                 Ok(())
+            }
+        }
+    }
+
+    /// Protects the records written from now on as `protection` says.
+    pub(super) fn protect(&mut self, protection: Protection) -> Result<(), Stopped> {
+        match self {
+            Self::Thread(jobs) => jobs
+                .as_ref()
+                .ok_or(Stopped::DiskLost)?
+                .send(Job {
+                    hard: None,
+                    restart: None,
+                    accepted: Vec::new(),
+                    writes: Vec::new(),
+                    durable: None,
+                    syncs: None,
+                    protection: Some(protection),
+                    witnessed: Vec::new(),
+                })
+                .map_err(|_| Stopped::DiskLost),
+            Self::Paced(paced) => {
+                // What it queued is written at its next sync, after this.
+                let journal = paced.journal.as_mut().ok_or(Stopped::DiskLost)?;
+                Ok(journal.protect(protection)?)
             }
         }
     }
@@ -212,6 +244,7 @@ impl Disk {
             writes: Vec::new(),
             durable: None,
             syncs: None,
+            protection: None,
             witnessed: vec![(testimony, witnessed, answer)],
         };
         match self {
@@ -352,6 +385,9 @@ fn serve(
         let batch: Vec<Job> = std::iter::once(first).chain(queue.try_iter()).collect();
         if let Some(changed) = batch.iter().filter_map(|job| job.syncs).next_back() {
             syncs = changed;
+        }
+        if let Some(protection) = batch.iter().filter_map(|job| job.protection).next_back() {
+            journal.protect(protection)?;
         }
         journal.write(batch.iter().flat_map(Job::records))?;
         let last = batch

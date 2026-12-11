@@ -369,3 +369,131 @@ fn an_older_segment_that_ends_unsigned_is_corrupt() {
         "unsigned in the middle"
     );
 }
+
+fn keyed(seed: u8) -> Options {
+    let mut options = Options::default();
+    options.integrity = Integrity::Keyed(key(seed));
+    options.segment_size = 128;
+    options
+}
+
+fn append(wal: &mut Wal, payloads: &[Vec<u8>]) {
+    for payload in payloads {
+        let _: Option<_> = wal.append_batch([payload]).unwrap();
+    }
+}
+
+/// A keyed log of nine records: three checksummed, three signed, three
+/// checksummed.
+fn mixed() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let all = payloads(9);
+    let (mut wal, _) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    assert_eq!(wal.protection(), Protection::Checksum, "a new keyed log");
+    append(&mut wal, &all[..3]);
+    wal.protect(Protection::Signature).unwrap();
+    append(&mut wal, &all[3..6]);
+    wal.protect(Protection::Checksum).unwrap();
+    append(&mut wal, &all[6..]);
+    dir
+}
+
+#[test]
+fn a_keyed_log_changes_its_protection_segment_by_segment() {
+    let dir = mixed();
+    let (mut wal, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    assert_eq!(records, payloads(9), "every record, without seals");
+    assert_eq!(wal.protection(), Protection::Checksum, "as the newest");
+    assert_eq!(wal.chain_head(), None, "checksummed records name none");
+    wal.protect(Protection::Signature).unwrap();
+    let head = wal.chain_head();
+    assert!(
+        head.is_some_and(|head| head != Digest::GENESIS),
+        "signing again continues the chain"
+    );
+    let _: Option<_> = wal.append_batch([b"signed again"]).unwrap();
+    drop(wal);
+    let (wal, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    assert_eq!(records.len(), 10, "every record checks out");
+    assert_eq!(wal.protection(), Protection::Signature, "goes on signed");
+}
+
+#[test]
+fn a_keyed_log_checks_its_signed_segments() {
+    let dir = mixed();
+    let signed_segment = segments(dir.path())
+        .into_iter()
+        .find(|path| fs::read(path).unwrap()[6] == 1)
+        .unwrap();
+    let mut bytes = fs::read(&signed_segment).unwrap();
+    let first = Lsn::new(u64::from_le_bytes(bytes[8..16].try_into().unwrap()));
+    bytes[HEADER_LEN + FRAME_HEADER_LEN] ^= 1;
+    fix_first_checksum(&mut bytes);
+    fs::write(&signed_segment, &bytes).unwrap();
+    assert_eq!(
+        corruption(open(dir.path(), keyed(1), Start::Oldest)),
+        Corruption::Seal {
+            lsn: first,
+            damage: SealDamage::Signature
+        },
+        "tampered payload"
+    );
+}
+
+#[test]
+fn a_mixed_log_opens_only_keyed() {
+    let dir = mixed();
+    assert_eq!(
+        corruption(open(dir.path(), Options::default(), Start::Oldest)),
+        Corruption::Protection {
+            expected: Protection::Checksum,
+            found: Protection::Signature
+        },
+        "without a key"
+    );
+    assert_eq!(
+        corruption(open(dir.path(), signed(1), Start::Oldest)),
+        Corruption::Protection {
+            expected: Protection::Signature,
+            found: Protection::Checksum
+        },
+        "signed throughout"
+    );
+}
+
+#[test]
+fn only_a_keyed_log_changes_its_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wal, _) = open(dir.path(), signed(1), Start::Oldest).unwrap();
+    wal.protect(Protection::Signature).unwrap();
+    assert!(
+        matches!(
+            wal.protect(Protection::Checksum),
+            Err(Error::Fixed(Protection::Signature))
+        ),
+        "signed for good"
+    );
+    let plain = tempfile::tempdir().unwrap();
+    let (mut wal, _) = open(plain.path(), Options::default(), Start::Oldest).unwrap();
+    assert!(
+        matches!(
+            wal.protect(Protection::Signature),
+            Err(Error::Fixed(Protection::Checksum))
+        ),
+        "checksummed for good"
+    );
+    assert_eq!(wal.protection(), Protection::Checksum, "unchanged");
+}
+
+#[test]
+fn a_change_before_any_record_remakes_the_empty_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wal, _) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    wal.protect(Protection::Signature).unwrap();
+    assert_eq!(segments(dir.path()).len(), 1, "one segment");
+    let _: Option<_> = wal.append_batch([b"first"]).unwrap();
+    drop(wal);
+    let (wal, records) = open(dir.path(), keyed(1), Start::Oldest).unwrap();
+    assert_eq!(records, [b"first".to_vec()], "signed from the start");
+    assert_eq!(wal.protection(), Protection::Signature, "signed");
+}

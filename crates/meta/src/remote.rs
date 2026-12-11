@@ -16,11 +16,12 @@
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
+//!        | 13 protect bytes(name) protection
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
 //!        | 9 operating operating | 10 ordered ordered | 11 moves moves
-//!        | 12 advanced advanced | 13 noted noted
+//!        | 12 advanced advanced | 13 noted noted | 14 protecting protecting
 //! nodes    = count u32 u64*, strictly ascending
 //! reported = 1 recorded | 2 stale
 //! created  = 1 founded shard | 2 taken bytes(namespace) | 3 spent
@@ -28,6 +29,9 @@
 //! keeping  = 1 kept bytes(namespace) durability | 2 unkept bytes(namespace)
 //!          | 3 unknown bytes(name)
 //! durability = 0 sync | 1 interval millis u64
+//! protecting = 1 protected bytes(namespace) protection
+//!            | 2 unprotected bytes(namespace) | 3 unknown bytes(name)
+//! protection = 0 checksum | 1 signature
 //! operating  = 1 handed | 2 forged | 3 stale serial u64
 //! ordered    = 1 recorded serial u64 | 2 forged | 3 stale next u64
 //!            | 4 unoperated | 5 unknown bytes(name)
@@ -52,9 +56,11 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Peer, Replicated};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_wal::Protection;
 
 use crate::client::{
-    Created, Keeping, Mixing, allocate, charter, create, keep, mix, registry, report,
+    Created, Keeping, Mixing, Protecting, allocate, charter, create, keep, mix, protect, registry,
+    report,
 };
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
@@ -68,6 +74,7 @@ use crate::namespace::{Namespace, NamespaceName};
 use crate::operator::{Handover, Operating};
 use crate::placement::{Placement, Reported};
 use crate::registry::Registry;
+use crate::signing;
 
 const ALLOCATE: u8 = 1;
 const REPORT: u8 = 2;
@@ -81,6 +88,7 @@ const ORDER: u8 = 9;
 const MOVES: u8 = 10;
 const ADVANCE: u8 = 11;
 const NOTE: u8 = 12;
+const PROTECT: u8 = 13;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -95,6 +103,7 @@ const ORDERED: u8 = 10;
 const MOVED: u8 = 11;
 const ADVANCED: u8 = 12;
 const NOTED: u8 = 13;
+const PROTECTING: u8 = 14;
 
 const RECORDED: u8 = 1;
 const STALE: u8 = 2;
@@ -109,6 +118,9 @@ const UNKNOWN: u8 = 3;
 
 const KEPT: u8 = 1;
 const UNKEPT: u8 = 2;
+
+const PROTECTED: u8 = 1;
+const UNPROTECTED: u8 = 2;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -145,6 +157,8 @@ pub enum Call {
     Advance(Advance),
     /// Record a round of a flush: [`note`].
     Note(Note),
+    /// [`protect`] the logs of the namespace so called as this says.
+    Protect(NamespaceName, Protection),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -297,6 +311,8 @@ pub enum Answer {
     Advanced(Advanced),
     /// What [`Call::Note`] did.
     Noted(Noted),
+    /// What [`Call::Protect`] did.
+    Protecting(Protecting),
 }
 
 impl Call {
@@ -333,6 +349,11 @@ impl Call {
                 out.push(KEEP);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
                 durability.encode(&mut out);
+            }
+            Self::Protect(name, protection) => {
+                out.push(PROTECT);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+                signing::encode(*protection, &mut out);
             }
             Self::Operate(handover) => {
                 out.push(OPERATE);
@@ -375,6 +396,10 @@ impl Call {
             KEEP => Self::Keep(
                 NamespaceName::from_bytes(reader.bytes()?)?,
                 Durability::decode(&mut reader)?,
+            ),
+            PROTECT => Self::Protect(
+                NamespaceName::from_bytes(reader.bytes()?)?,
+                signing::decode(&mut reader)?,
             ),
             OPERATE => Self::Operate(Handover::decode(&mut reader)?),
             ORDER => Self::Order(Order::decode(&mut reader)?),
@@ -457,6 +482,19 @@ impl Answer {
                 out.extend_from_slice(&[KEEPING, UNKNOWN]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
+            Self::Protecting(Protecting::Protected(namespace, protection)) => {
+                out.extend_from_slice(&[PROTECTING, PROTECTED]);
+                put_namespace(&mut out, *namespace)?;
+                signing::encode(*protection, &mut out);
+            }
+            Self::Protecting(Protecting::Unprotected(namespace)) => {
+                out.extend_from_slice(&[PROTECTING, UNPROTECTED]);
+                put_namespace(&mut out, *namespace)?;
+            }
+            Self::Protecting(Protecting::Unknown(name)) => {
+                out.extend_from_slice(&[PROTECTING, UNKNOWN]);
+                put_bytes(&mut out, name.as_str().as_bytes())?;
+            }
             Self::Operating(operating) => {
                 out.push(OPERATING);
                 operating.encode(&mut out);
@@ -525,6 +563,15 @@ impl Answer {
                 UNKNOWN => Keeping::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
+            PROTECTING => Self::Protecting(match reader.read::<u8>()? {
+                PROTECTED => Protecting::Protected(
+                    Namespace::decode(reader.bytes()?)?,
+                    signing::decode(&mut reader)?,
+                ),
+                UNPROTECTED => Protecting::Unprotected(Namespace::decode(reader.bytes()?)?),
+                UNKNOWN => Protecting::Unknown(NamespaceName::from_bytes(reader.bytes()?)?),
+                other => return Err(DecodeError::Tag(other)),
+            }),
             OPERATING => Self::Operating(Operating::decode(&mut reader)?),
             ORDERED => Self::Ordered(Ordered::decode(&mut reader)?),
             MOVED => Self::Moves(Moves::decode(&mut reader)?),
@@ -568,6 +615,9 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Moves => moves(meta).await.map(Answer::Moves),
         Call::Advance(given) => advance(meta, *given).await.map(Answer::Advanced),
         Call::Note(given) => note(meta, given).await.map(Answer::Noted),
+        Call::Protect(name, protection) => protect(meta, name, *protection)
+            .await
+            .map(Answer::Protecting),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -687,6 +737,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
             return Err(unanswered(answer));
         };
         Ok(keeping)
+    }
+
+    /// [`protect`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`protect`], and as [`Meta::call`].
+    pub async fn protect(&self, name: NamespaceName, protection: Protection) -> Result<Protecting> {
+        let answer = self.call(Call::Protect(name, protection)).await?;
+        let Answer::Protecting(protecting) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(protecting)
     }
 
     /// [`operate`] on the meta shard's leader.
@@ -831,7 +894,8 @@ fn unanswered(answer: Answer) -> MetaError {
         | Answer::Ordered(_)
         | Answer::Moves(_)
         | Answer::Advanced(_)
-        | Answer::Noted(_) => MetaError::Mismatch,
+        | Answer::Noted(_)
+        | Answer::Protecting(_) => MetaError::Mismatch,
     }
 }
 
@@ -850,7 +914,7 @@ mod tests {
     use super::{Answer, Call, Chartered, Creation, HOPS, follow};
     use oleaph_storage::{ParcelDigest, Span};
 
-    use crate::client::{Created, Keeping, Mixing};
+    use crate::client::{Created, Keeping, Mixing, Protecting};
     use crate::durability::tests::durabilities;
     use crate::mix::tests::mixes;
     use crate::moving::tests::stages;
@@ -864,6 +928,7 @@ mod tests {
     use crate::placement::Reported;
     use crate::placement::tests::{placements, shards};
     use crate::registry::Registry;
+    use crate::signing::tests::protections;
 
     /// A registry of `placements`, one per shard but the meta shard, and
     /// `next`.
@@ -882,6 +947,7 @@ mod tests {
         }
         out.extend_from_slice(
             &[
+                0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),
@@ -930,6 +996,7 @@ mod tests {
             charters().prop_map(Call::Charter),
             (names(), names()).prop_map(|(one, other)| Call::Mix(one, other)),
             (names(), durabilities()).prop_map(|(name, durability)| Call::Keep(name, durability)),
+            (names(), protections()).prop_map(|(name, protection)| Call::Protect(name, protection)),
             (any::<u8>(), any::<u64>()).prop_map(|(seed, serial)| {
                 Call::Operate(Handover::sign(operator(seed, serial), &signer(seed)))
             }),
@@ -972,6 +1039,12 @@ mod tests {
             }),
             namespaces().prop_map(|namespace| Answer::Keeping(Keeping::Unkept(namespace))),
             names().prop_map(|name| Answer::Keeping(Keeping::Unknown(name))),
+            (namespaces(), protections()).prop_map(|(namespace, protection)| {
+                Answer::Protecting(Protecting::Protected(namespace, protection))
+            }),
+            namespaces()
+                .prop_map(|namespace| Answer::Protecting(Protecting::Unprotected(namespace))),
+            names().prop_map(|name| Answer::Protecting(Protecting::Unknown(name))),
             Just(Answer::Operating(Operating::Handed)),
             Just(Answer::Operating(Operating::Unhanded(Unhanded::Forged))),
             any::<u64>()
@@ -1058,13 +1131,13 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[13]), Err(DecodeError::Tag(13)), "call");
+        assert_eq!(Call::decode(&[14]), Err(DecodeError::Tag(14)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
             "durability"
         );
-        assert_eq!(Answer::decode(&[14]), Err(DecodeError::Tag(14)), "answer");
+        assert_eq!(Answer::decode(&[15]), Err(DecodeError::Tag(15)), "answer");
         assert_eq!(Answer::decode(&[13, 4]), Err(DecodeError::Tag(4)), "noted");
         assert_eq!(
             Call::decode(&[11, 0, 0, 0, 0, 0, 0, 0, 0, 4]),

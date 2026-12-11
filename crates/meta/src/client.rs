@@ -5,6 +5,7 @@ use std::future::Future;
 
 use oleaph_consensus::{NodeId, Replicated, Transaction as _};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_wal::Protection;
 
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
@@ -14,6 +15,7 @@ use crate::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_NAMESPACE, Registry, namespace_key, next_id, next_namespace, shard_key,
 };
+use crate::signing;
 
 /// How many times a transaction that another one overtook is run again.
 const ATTEMPTS: usize = 8;
@@ -280,6 +282,56 @@ async fn try_keep(
     }
     let _version = txn.commit().await?;
     Ok(Keeping::Kept(namespace, durability))
+}
+
+/// What [`protect`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Protecting {
+    /// The namespace's replicas protect their logs so from now on, as
+    /// each node learns of it.
+    Protected(Namespace, Protection),
+    /// A Byzantine fault tolerant namespace's members always sign what
+    /// they vote for. Nothing changed.
+    Unprotected(Namespace),
+    /// There is no namespace of this name. Nothing changed.
+    Unknown(NamespaceName),
+}
+
+/// Has the replicas of the namespace called `name` protect the entries
+/// their logs hold as `protection` says, through `meta`, the meta shard's
+/// leader. Protecting them so twice changes nothing.
+///
+/// # Errors
+///
+/// As [`create`].
+pub async fn protect(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    protection: Protection,
+) -> Result<Protecting> {
+    retried(|| try_protect(meta, name, protection)).await
+}
+
+async fn try_protect(
+    meta: &impl Replicated,
+    name: &NamespaceName,
+    protection: Protection,
+) -> Result<Protecting> {
+    let mut txn = meta.begin().await?;
+    let Some(namespace) = recorded(&mut txn, name)? else {
+        return Ok(Protecting::Unknown(name.clone()));
+    };
+    if namespace.assurance() != Assurance::Cft {
+        return Ok(Protecting::Unprotected(namespace));
+    }
+    let key = signing::key(namespace.id());
+    match protection {
+        Protection::Signature => txn.put(key, Vec::new()),
+        Protection::Checksum | _ => txn.delete(key),
+    }
+    let _version = txn.commit().await?;
+    Ok(Protecting::Protected(namespace, protection))
 }
 
 /// The namespace called `name`, as `txn` reads its record.

@@ -28,7 +28,7 @@ use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
 use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
-use oleaph_wal::Integrity;
+use oleaph_wal::{Integrity, Protection};
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
@@ -118,7 +118,9 @@ impl<C: Config> Replica<C> {
         let id = member.id();
         // The journal first: opening it makes the home.
         let mut options = oleaph_wal::Options::default();
-        options.integrity = Integrity::Signed(member.secret().signing_key(KeyPurpose::WalSigning));
+        // Checksummed until its namespace asks for signatures (see
+        // `Replica::protect`); a log signed before goes on signed till then.
+        options.integrity = Integrity::Keyed(member.secret().signing_key(KeyPurpose::WalSigning));
         let journal = Journal::open(home.log(), options);
         let machine = ShardMachine::open(home.clone(), shard)?;
         for (peer_id, peer) in machine.peers() {
@@ -357,6 +359,14 @@ impl<C: Config> Replica<C> {
         let syncs = flush.period().map_or(Syncs::EachWrite, Syncs::Every);
         *self.flush.lock() = flush;
         self.handle.keep(syncs);
+    }
+
+    /// Makes this replica protect the entries its log writes from now on
+    /// as `protection` says: with a checksum each, or also signed with
+    /// this node's key, batch by batch, so that a change to the log on
+    /// disk is found when it is opened.
+    pub fn protect(&self, protection: Protection) {
+        self.handle.protect(protection);
     }
 
     /// Whether this replica's log holds every entry it acknowledged.

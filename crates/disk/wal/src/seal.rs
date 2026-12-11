@@ -73,14 +73,21 @@ pub enum Integrity {
     /// signature by this key per synced batch: also detects records that
     /// were changed, removed or reordered, and shows which node wrote them.
     Signed(SigningKey),
+    /// Either, segment by segment, as [`Wal::protect`](crate::Wal::protect)
+    /// last chose: this key checks the signed segments, and the log goes on
+    /// as its newest segment is written, checksummed when it is new.
+    /// Signed stretches chain across the checksummed ones between them,
+    /// and the oldest signed segment's anchor is taken on trust, so only
+    /// the records of signed segments are proof against changes.
+    Keyed(SigningKey),
 }
 
 impl Integrity {
-    /// The protection this asks for, without the key.
+    /// The protection a new log is written with, without the key.
     #[must_use]
     pub const fn protection(&self) -> Protection {
         match self {
-            Self::Checksum => Protection::Checksum,
+            Self::Checksum | Self::Keyed(_) => Protection::Checksum,
             Self::Signed(_) => Protection::Signature,
         }
     }
@@ -96,6 +103,25 @@ pub enum Protection {
     /// See [`Integrity::Signed`].
     #[error("signed")]
     Signature,
+}
+
+/// A protection that is neither `checksummed` nor `signed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error("the protection is `checksummed` or `signed`")]
+pub struct BadProtection;
+
+/// `checksummed` or `signed`, as [`Protection`]'s `Display` writes it.
+impl std::str::FromStr for Protection {
+    type Err = BadProtection;
+
+    fn from_str(text: &str) -> Result<Self, BadProtection> {
+        match text.trim() {
+            "checksummed" => Ok(Self::Checksum),
+            "signed" => Ok(Self::Signature),
+            _ => Err(BadProtection),
+        }
+    }
 }
 
 /// Why a signed record does not check out.
@@ -464,6 +490,28 @@ mod tests {
             Integrity::Signed(key()).protection(),
             Protection::Signature,
             "signed"
+        );
+        assert_eq!(
+            Integrity::Keyed(key()).protection(),
+            Protection::Checksum,
+            "keyed"
+        );
+    }
+
+    #[test]
+    fn a_protection_reads_back_as_it_is_written() {
+        for protection in [Protection::Checksum, Protection::Signature] {
+            assert_eq!(
+                protection.to_string().parse(),
+                Ok(protection),
+                "{protection}"
+            );
+        }
+        assert_eq!(" signed ".parse(), Ok(Protection::Signature), "trimmed");
+        assert_eq!(
+            "sign".parse::<Protection>(),
+            Err(super::BadProtection),
+            "other"
         );
     }
 

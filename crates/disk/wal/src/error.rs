@@ -51,6 +51,12 @@ pub enum Error {
     /// batch; the log takes no more writes until it is opened again.
     #[error("an earlier WAL write failed; reopen the WAL to recover")]
     Poisoned,
+    /// [`Wal::protect`](crate::Wal::protect) asked a log opened with
+    /// [`Integrity::Checksum`](crate::Integrity::Checksum) or
+    /// [`Integrity::Signed`](crate::Integrity::Signed) to protect its
+    /// records otherwise.
+    #[error("the WAL is {0} for good; open it keyed to change that")]
+    Fixed(Protection),
     /// The replay callback rejected a record.
     #[error("replaying WAL record {lsn} failed: {source}")]
     Replay {
@@ -88,7 +94,7 @@ pub enum Corruption {
     #[error("{0}")]
     Frame(InvalidFrame),
     /// The segment protects its records differently from what the log was
-    /// opened with.
+    /// opened with, or is signed and the log was opened without a key.
     #[error("segment is {found}, but the log was opened as {expected}")]
     Protection {
         /// What the log was opened with.

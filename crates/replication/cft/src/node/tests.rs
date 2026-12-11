@@ -529,8 +529,18 @@ fn lone<M: Machine<Output = ()>>(heartbeat: u64, machine: M) -> (Node, tempfile:
 
 /// A lone replica whose journal is in `dir`.
 fn lone_in<M: Machine<Output = ()>>(dir: &std::path::Path, heartbeat: u64, machine: M) -> Node {
+    lone_opened(dir, Options::default(), heartbeat, machine)
+}
+
+/// A lone replica whose journal is in `dir`, opened with `options`.
+fn lone_opened<M: Machine<Output = ()>>(
+    dir: &std::path::Path,
+    options: Options,
+    heartbeat: u64,
+    machine: M,
+) -> Node {
     let config = Config::new(node(1), Patience::new(1, 2), heartbeat, 1);
-    let opened = Journal::open(dir, Options::default()).unwrap();
+    let opened = Journal::open(dir, options).unwrap();
     let wire = Wire {
         me: node(1),
         post: mpsc::channel().0,
@@ -1447,6 +1457,45 @@ fn a_loose_replica_syncs_only_once_its_period_is_up() {
         std::thread::sleep(Duration::from_millis(1));
     }
     started.stop().unwrap();
+}
+
+#[test]
+fn a_keyed_replica_signs_its_journal_once_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [7; 32]);
+    let mut options = Options::default();
+    options.integrity = oleaph_wal::Integrity::Keyed(key);
+    let started = lone_opened(dir.path(), options.clone(), 10, Record::default());
+    first_commit(&started.handle(), b"a");
+    started.handle().protect(oleaph_wal::Protection::Signature);
+    assert!(
+        matches!(
+            started.handle().propose(b"b".to_vec()).settle(),
+            Some(Outcome::Applied(..))
+        ),
+        "b commits"
+    );
+    started.stop().unwrap();
+    assert!(
+        matches!(
+            Journal::open(dir.path(), Options::default()),
+            Err(crate::JournalError::Wal(oleaph_wal::Error::Corrupt { .. }))
+        ),
+        "a signed segment needs the key"
+    );
+    let (_, recovered) = Journal::open(dir.path(), options).unwrap();
+    let commands: Vec<_> = recovered
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            if let Payload::Command(command) = entry.payload() {
+                Some(command.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(commands, [b"a".to_vec(), b"b".to_vec()], "both, checked");
 }
 
 #[test]

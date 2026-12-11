@@ -17,6 +17,9 @@
 //! durability/<namespace u32 BE>
 //!                   how durably the namespace's replicas keep writes, when
 //!                   not Sync: 1 millis u64 for Interval
+//! signed/<namespace u32 BE>
+//!                   that the namespace's replicas sign their logs, with no
+//!                   value; the others checksum them
 //! operator          a Handover: the region's operator, and the signature
 //!                   that handed it the region
 //! next-move         the serial the next move must have at least, u64
@@ -62,9 +65,11 @@ mod operator;
 mod placement;
 mod registry;
 mod remote;
+mod signing;
 
 pub use client::{
-    Created, Keeping, Mixing, allocate, charter, create, keep, mix, registry, report,
+    Created, Keeping, Mixing, Protecting, allocate, charter, create, keep, mix, protect, registry,
+    report,
 };
 pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result, Unread};
@@ -75,6 +80,7 @@ pub use moving::{
     operate, order,
 };
 pub use namespace::{Assurance, BadAssurance, BadName, Namespace, NamespaceName};
+pub use oleaph_wal::Protection;
 pub use operator::{Handover, Operating, Unhanded};
 pub use placement::{Placement, Reported};
 pub use registry::Registry;

@@ -74,7 +74,7 @@ use oleaph_meta::{
     Registry, Stage, Unhanded, Unordered,
 };
 use oleaph_net::{Quic, Replica, Store, Wall};
-use oleaph_raft::{Flush, NodeId, Peer};
+use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::{Footprint, Restrata, Span, Spans};
 
@@ -243,11 +243,12 @@ pub enum Unkept {
     Log(#[from] oleaph_raft::Error),
 }
 
-/// Has each replica `store` holds sync its log as its namespace's
-/// durability says.
+/// Has each replica `store` holds sync and protect its log as its
+/// namespace's durability and protection say.
 ///
-/// The durabilities are those this node's replica of the meta shard last
-/// applied; the meta shard's own replica always syncs each write. A replica that holds no state yet does not
+/// The records are those this node's replica of the meta shard last
+/// applied; the meta shard's own replica always syncs each write and
+/// checksums its log. A replica that holds no state yet does not
 /// know its namespace, and is kept on a later call.
 ///
 /// # Errors
@@ -256,9 +257,11 @@ pub enum Unkept {
 pub fn keep(store: &Store) -> Result<(), Unkept> {
     let meta = store.inbox().replica(ShardId::META).ok_or(Unkept::NoMeta)?;
     let registry = meta.read_local(|state| Registry::read(state.kv()))?;
+    meta.protect(Protection::Checksum);
     for replica in held(store) {
         let namespace = replica.read_local(|state| state.shard().namespace());
         replica.set_flush(flush(registry.durability(namespace)));
+        replica.protect(registry.protection(namespace));
     }
     Ok(())
 }

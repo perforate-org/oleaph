@@ -22,7 +22,8 @@ pub struct NodeSecret([u8; 32]);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeyPurpose {
-    /// Signs the node's own Raft logs (`oleaph_wal::Integrity::Signed`).
+    /// Signs the node's own Raft logs, of the namespaces that ask for it
+    /// (`oleaph_wal::Integrity::Keyed`).
     WalSigning,
     /// Authenticates the node to other nodes in the transport's handshake.
     /// Its public half is the key in the node's `Peer`.
