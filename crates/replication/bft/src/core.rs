@@ -191,8 +191,8 @@ pub struct Core {
     /// Whether it asked for a new key that has not come yet.
     forging: Forging,
     /// The keys it asked to have made again, by the view each signs
-    /// from, that have not come yet.
-    awaiting: BTreeSet<View>,
+    /// from, that have not come yet, with how to make each.
+    awaiting: BTreeMap<View, Recipe>,
     /// How it made the new keys the event in hand brought, to write down.
     made: Vec<(View, Recipe)>,
     /// The latest time its node's clock told it.
@@ -267,7 +267,7 @@ impl Core {
             known: Introductions::default(),
             leaves: Leaves::default(),
             forging: Forging::Idle,
-            awaiting: BTreeSet::new(),
+            awaiting: BTreeMap::new(),
             made: Vec::new(),
             now: Time::ZERO,
             learned: Vec::new(),
@@ -292,7 +292,7 @@ impl Core {
         core.reknow();
         // Its keys of the epoch, made again away from the replica.
         for (since, recipe) in leaves {
-            let _asked = core.awaiting.insert(since);
+            let _asked = core.awaiting.insert(since, recipe);
             core.effects.forge(Forge::Again(since, recipe));
         }
         core
@@ -1047,6 +1047,15 @@ impl Core {
         // A handoff may have been lost, and a committee that needs the
         // replica it went to stays in its view.
         self.handed.clear();
+        // So may a key it asked for: its driver may have had no
+        // randomness, or no replica yet to hand the key to. It asks
+        // again, here for the keys it lost, and for a new one as it
+        // restocks after the event; whichever comes second of a new key
+        // asked twice is dropped.
+        self.forging = Forging::Idle;
+        for (since, recipe) in &self.awaiting {
+            self.effects.forge(Forge::Again(*since, *recipe));
+        }
         self.voted = self.voted.max(view);
         let timeout = Timeout::sign(
             &self.config.key,
@@ -1297,15 +1306,20 @@ impl Core {
     /// view after any it signed in and any key of its own known, or one
     /// it made before and lost as it stopped. It introduces the key
     /// unless the decided blocks already do; a key it asked to have made
-    /// again in an epoch that has since ended it drops.
+    /// again in an epoch that has since ended it drops, and so a new key
+    /// that answers an ask another key answered.
     fn equip(&mut self, forged: Forged) {
         let (again, recipe, secret) = forged.into_parts();
         let since = if let Some(since) = again {
-            if !self.awaiting.remove(&since) {
+            if self.awaiting.remove(&since).is_none() {
                 return;
             }
             since
         } else {
+            if self.forging == Forging::Idle {
+                // Made for an ask that a key answered already.
+                return;
+            }
             self.forging = Forging::Idle;
             let Some(since) = self.unsigned().next() else {
                 return;
