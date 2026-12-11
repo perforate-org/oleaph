@@ -42,6 +42,8 @@ zeroize.workspace = true
 # signatures and encodings.
 aws-lc-rs.workspace = true
 criterion.workspace = true
+# A second implementation of LMS, which checks this crate's signatures.
+hbs-lms.workspace = true
 # Their PKCS #8 and SPKI parsers check the encodings this crate writes.
 k256 = { workspace = true, features = ["pkcs8"] }
 ml-dsa = { workspace = true, features = ["pkcs8"] }
