@@ -501,6 +501,13 @@ impl<O> Handle<O> {
     pub fn status(&self) -> Option<Status> {
         self.0.status()
     }
+
+    /// Whether it still runs: unlike [`Handle::status`], this never waits
+    /// for the core.
+    #[must_use]
+    pub fn runs(&self) -> bool {
+        self.0.runs()
+    }
 }
 
 /// The way an outcome goes back to whoever waits for it.
@@ -543,6 +550,7 @@ trait Inbox<O>: Send + Sync {
     fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn status(&self) -> Option<Status>;
+    fn runs(&self) -> bool;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
     /// The first failure that stopped it, if one did.
@@ -1062,6 +1070,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         }
         let driver = lock(&self.driver)?;
         Some(Status::of(&driver.core, driver.applied))
+    }
+
+    fn runs(&self) -> bool {
+        !self.stopped()
     }
 
     fn close(&self) {

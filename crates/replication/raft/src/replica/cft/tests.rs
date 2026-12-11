@@ -251,6 +251,7 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
         let cluster = Cluster::founded(&[1, 2, 3]);
         let unseeded = cluster.start(2);
         assert!(!unseeded.is_initialized(), "n2 holds nothing yet");
+        assert!(!unseeded.is_initialized(), "nor when asked again");
         let status = unseeded.status();
         assert_eq!(status.snapshot(), None, "nor a snapshot");
         assert_eq!(status.role(), Role::Learner, "a member of nothing");
@@ -278,6 +279,9 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
             );
         }
         assert_eq!(keys(&leader).len(), 3);
+        assert!(leader.is_initialized(), "it committed entries");
+        cluster.stop(1, Stop::Cleanly);
+        assert!(!leader.is_initialized(), "a stopped replica holds none");
     });
 }
 
