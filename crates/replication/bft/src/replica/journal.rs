@@ -42,13 +42,13 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::states::{Snapshot, States, Writing, annals};
-use crate::block::Block;
+use crate::block::{Block, Seal};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
 };
 use crate::core::Recipe;
 use crate::core::{Effects, Record, Recovered, Safety, Step};
-use crate::vote::BlockId;
+use crate::vote::{BlockId, Vote};
 use crate::wire::{put_view, read_view};
 
 const FORMAT: Format = Format::new(*b"OBJL", 1);
@@ -59,6 +59,8 @@ const COMMITTED: u8 = 3;
 const CHECKPOINT: u8 = 4;
 const EPOCH: u8 = 5;
 const LEAF: u8 = 6;
+const SEAL: u8 = 7;
+const VOTE: u8 = 8;
 
 impl Record {
     fn encode(&self) -> io::Result<Vec<u8>> {
@@ -66,6 +68,16 @@ impl Record {
             Self::Block(block) => {
                 out.write_all(&[BLOCK])?;
                 block.encode(out)
+            }
+            Self::Seal(view, block, seal) => {
+                out.write_all(&[SEAL])?;
+                put_view(out, *view)?;
+                block.encode(out)?;
+                seal.encode(out)
+            }
+            Self::Vote(vote) => {
+                out.write_all(&[VOTE])?;
+                vote.encode(out)
             }
             Self::Safety(safety) => {
                 out.write_all(&[SAFETY])?;
@@ -96,6 +108,12 @@ impl Record {
         let mut reader = FORMAT.read(bytes)?;
         let record = match reader.read::<u8>()? {
             BLOCK => Self::Block(Block::decode(&mut reader)?),
+            SEAL => {
+                let view = read_view(&mut reader)?;
+                let block = BlockId::decode(&mut reader)?;
+                Self::Seal(view, block, Seal::decode(&mut reader)?)
+            }
+            VOTE => Self::Vote(Vote::decode(&mut reader)?),
             SAFETY => Self::Safety(Safety::decode(&mut reader)?),
             COMMITTED => {
                 let block = BlockId::decode(&mut reader)?;
@@ -350,13 +368,13 @@ mod tests {
     use super::super::states::decode;
     use super::super::states::{Snapshot, Writing};
     use super::{Journal, Keeping};
-    use crate::block::Block;
+    use crate::block::{Block, Proposal};
     use crate::checkpoint::Height;
     use crate::core::{Annals, Record, Recovered, Safety};
-    use crate::fixture::{DOMAIN, certify, committee, succession_to};
+    use crate::fixture::{DOMAIN, certify, committee, key, ranking, succession_to};
     use crate::replica::terms::Terms;
     use crate::view::{Epoch, Rank, View};
-    use crate::vote::{BlockId, Justify};
+    use crate::vote::{BlockId, Introductions, Justify};
     use oleaph_codec::{DecodeError, Reader};
     use std::collections::BTreeMap;
 
@@ -449,8 +467,15 @@ mod tests {
     #[test]
     fn records_round_trip_and_damage_is_refused() {
         let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
+        let first = Block::untimed(View::new(1), Justify::Genesis, vec![b"y".to_vec()]);
+        let proposer = ranking(first.view()).top().unwrap();
+        let proposal = Proposal::sign(&key(proposer.get()), DOMAIN, proposer, first.clone());
+        let introductions = Introductions::default();
+        let opened = proposal.open(&committee(), &introductions, DOMAIN, |at| Ok(ranking(at)));
+        let (_, seal) = opened.unwrap();
         let records = [
             Record::Block(block.clone()),
+            Record::Seal(first.view(), first.id(), seal),
             Record::Safety(Safety::new(
                 View::new(4),
                 BTreeMap::from([
@@ -525,7 +550,7 @@ mod tests {
         recovered.note(Record::Committed(first.id(), View::new(1)));
         assert_eq!(recovered.decided(), vec![&first], "the chain only");
         assert_ne!(recovered, Recovered::default(), "remembers");
-        let (safety, blocks, committed, certified, _) = recovered.into_parts();
+        let (safety, (blocks, _), committed, certified, _) = recovered.into_parts();
         assert_eq!(certified, None, "no checkpoint");
         assert_eq!(safety.view(), View::GENESIS, "never started");
         assert_eq!(blocks.len(), 2, "both blocks");
@@ -664,7 +689,7 @@ mod tests {
             (Height::new(2), (second.id(), second.view())),
             "where it stands"
         );
-        let (safety, blocks, _, _, _) = recovered.into_parts();
+        let (safety, (blocks, _), _, _, _) = recovered.into_parts();
         assert_eq!(safety.view(), View::new(3), "its safety state");
         assert!(
             !blocks.contains_key(&first.id()),

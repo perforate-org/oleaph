@@ -641,8 +641,30 @@ fn statement(domain: Domain, block: BlockId) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     block: Block,
+    seal: Seal,
+}
+
+/// What makes a block its proposer's proposal: who proposed it, and
+/// their signature. A replica that holds the block keeps the seal of a
+/// proposal it may have to pass on again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seal {
     proposer: NodeId,
     ballot: Ballot,
+}
+
+impl Seal {
+    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_node(out, self.proposer)?;
+        self.ballot.encode(out)
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            proposer: read_node(reader)?,
+            ballot: Ballot::decode(reader)?,
+        })
+    }
 }
 
 impl Proposal {
@@ -652,9 +674,15 @@ impl Proposal {
         let ballot = key.ballot(block.view, Deed::Propose, &statement(domain, block.id()));
         Self {
             block,
-            proposer,
-            ballot,
+            seal: Seal { proposer, ballot },
         }
+    }
+
+    /// The proposal that `block` and its `seal`, taken apart by
+    /// [`Proposal::open`], make again.
+    #[must_use]
+    pub const fn sealed(block: Block, seal: Seal) -> Self {
+        Self { block, seal }
     }
 
     /// The id of the block the proposed block extends, as the proposal
@@ -673,7 +701,7 @@ impl Proposal {
     /// Who proposed it.
     #[must_use]
     pub const fn proposer(&self) -> NodeId {
-        self.proposer
+        self.seal.proposer
     }
 
     /// Checks that the proposer of the block's rank in its view, as
@@ -693,14 +721,15 @@ impl Proposal {
         ranking: impl Fn(View) -> Result<Ranking, Rejection>,
     ) -> Result<(), Rejection> {
         let view = self.block.view;
-        if ranking(view)?.at(self.block.rank) != Some(self.proposer) {
-            return Err(Rejection::NotLeader(self.proposer, view));
+        let Seal { proposer, ballot } = &self.seal;
+        if ranking(view)?.at(self.block.rank) != Some(*proposer) {
+            return Err(Rejection::NotLeader(*proposer, view));
         }
         let message = statement(domain, self.block.id);
-        self.ballot.check(
+        ballot.check(
             committee,
             introductions,
-            (self.proposer, view, Deed::Propose),
+            (*proposer, view, Deed::Propose),
             &message,
         )?;
         if !view.follows(self.block.justify.view()) {
@@ -709,7 +738,7 @@ impl Proposal {
         self.block.justify.verify(committee, introductions, domain)
     }
 
-    /// The block, once [`Proposal::verify`] finds it valid.
+    /// The block and its seal, once [`Proposal::verify`] finds it valid.
     ///
     /// # Errors
     ///
@@ -720,22 +749,20 @@ impl Proposal {
         introductions: &Introductions,
         domain: Domain,
         ranking: impl Fn(View) -> Result<Ranking, Rejection>,
-    ) -> Result<Block, Rejection> {
+    ) -> Result<(Block, Seal), Rejection> {
         self.verify(committee, introductions, domain, ranking)?;
-        Ok(self.block)
+        Ok((self.block, self.seal))
     }
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.block.encode(out)?;
-        put_node(out, self.proposer)?;
-        self.ballot.encode(out)
+        self.seal.encode(out)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             block: Block::decode(reader)?,
-            proposer: read_node(reader)?,
-            ballot: Ballot::decode(reader)?,
+            seal: Seal::decode(reader)?,
         })
     }
 }
@@ -1164,11 +1191,12 @@ mod tests {
             Err(Rejection::Forged(first)),
             "another shard's"
         );
-        assert_eq!(
-            fourth.open(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
-            Ok(valid),
-            "opened"
-        );
+        let (opened, seal) = fourth
+            .clone()
+            .open(&committee(), &none, DOMAIN, |view| Ok(ranking(view)))
+            .unwrap();
+        assert_eq!(opened, valid, "opened");
+        assert_eq!(Proposal::sealed(opened, seal), fourth, "and sealed again");
     }
 
     #[test]

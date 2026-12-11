@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, VecDeque};
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
-use oleaph_wal::Options;
 
 use super::{Annals, Config, Core, DRIFT, Event, Following, Wait};
 use super::{Forge, Forged, Recipe};
@@ -21,12 +20,12 @@ use crate::fixture::{
 };
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::replica::Journal;
 use crate::view::{Epoch, Rank, Time, View};
 use crate::vote::{Ballot, Introductions};
 use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
 mod ranking;
+mod restart;
 /// The second rank.
 fn second() -> Rank {
     Rank::TOP.next().unwrap()
@@ -734,6 +733,14 @@ fn a_stalled_view_proposes_an_empty_block_to_finalize_those_before() {
         votes_in(&stalled).contains(&(View::new(1), Stage::Finalize, first.block().id())),
         "and its finalization share again: {stalled:?}"
     );
+    assert!(
+        votes_in(&stalled).contains(&(
+            View::new(1),
+            Stage::Notarize(Rank::TOP),
+            first.block().id()
+        )),
+        "and its notarization share, should no replica hold the certificate"
+    );
 }
 
 #[test]
@@ -906,34 +913,6 @@ fn a_chain_of_views_is_decided_once_a_quorum_finalizes_its_last_block() {
         assert_eq!(core.committed(), last.id(), "the last decided");
         assert_eq!(core.view().get(), last.view().get() + 1, "idle after it");
     }
-}
-
-#[test]
-fn a_replica_remembers_its_shares_across_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = top(1);
-    let (mut journal, fresh) = Journal::open(dir.path(), Options::default()).unwrap();
-    assert_eq!(fresh, Recovered::default(), "nothing yet");
-    let mut replica = Core::recover(config(node), fresh);
-    let _held = replica.handle(Event::Submitted(b"command".to_vec()));
-    let first = journal.persist(replica.handle(Event::Start)).unwrap();
-    let proposed = proposal_in(&first).unwrap();
-    drop(journal);
-
-    let (_journal, recovered) = Journal::open(dir.path(), Options::default()).unwrap();
-    let mut restarted = Core::recover(config(node), recovered);
-    let _held_again = restarted.handle(Event::Submitted(b"command".to_vec()));
-    let again = restarted.handle(Event::Start).persisted();
-    assert_eq!(restarted.view(), View::new(1), "back in its view");
-    assert!(proposal_in(&again).is_none(), "proposes once a view");
-    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
-    assert_ne!(twin.block().id(), proposed.block().id(), "another block");
-    let effects = receive(&mut restarted, Message::Proposal(twin));
-    assert_eq!(
-        effects.rejected(),
-        Some(Rejection::Voted(View::new(1), Rank::TOP)),
-        "notarizes once a rank"
-    );
 }
 
 #[test]
@@ -1911,6 +1890,8 @@ fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
         .filter_map(|record| match record {
             Record::Leaf(since, _) => Some(since),
             Record::Block(_)
+            | Record::Seal(..)
+            | Record::Vote(_)
             | Record::Safety(_)
             | Record::Committed(..)
             | Record::Checkpoint(_)

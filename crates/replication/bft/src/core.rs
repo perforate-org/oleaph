@@ -17,8 +17,8 @@ pub use self::annals::Annals;
 pub use self::leaves::{Forge, Forged, Recipe};
 use self::leaves::{Leaves, Signer};
 pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
-pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
+pub(crate) use self::step::{Heard, Record};
 use crate::attest::{Attestation, Attestations};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
@@ -192,9 +192,11 @@ pub struct Core {
     turn: Rank,
     /// How many times in a row its view made no progress for a while.
     stalls: u32,
-    /// The shares it cast in its view, and the finalization shares it
-    /// cast for views it did not decide yet, to send again when its view
-    /// stalls.
+    /// The shares it cast in its view and the view before, and the
+    /// finalization shares it cast for views it did not decide yet, to
+    /// send again when its view stalls: those of the view before form
+    /// again the notarization it entered on, should every replica that
+    /// held it have restarted.
     cast: Vec<Vote>,
     /// The last block it decided, and its view.
     committed: (BlockId, View),
@@ -203,10 +205,11 @@ pub struct Core {
     finalized: Option<Certificate>,
     /// Every block it has the body of.
     blocks: BTreeMap<BlockId, Block>,
-    /// The proposals of its view and later ones it heard, to pass on
-    /// those it notarized when its view stalls: a proposer's may not have
-    /// reached everyone.
-    heard: BTreeMap<(View, BlockId), Proposal>,
+    /// The seals of the proposals of its view and later ones it heard, to
+    /// pass on those it notarized when its view stalls: a proposer's may
+    /// not have reached everyone, and every replica it did reach may
+    /// have restarted since.
+    heard: Heard,
     /// Blocks it asked for.
     wanted: BTreeSet<BlockId>,
     /// The votes it collects, by view, stage and block.
@@ -250,6 +253,11 @@ pub struct Core {
     now: Time,
     /// Blocks the event in hand taught it, to write down.
     learned: Vec<Block>,
+    /// Shares the event in hand cast, to write down.
+    signed: Vec<Vote>,
+    /// The proposals, by view and block, whose seals the event in hand
+    /// taught it, to write down.
+    sealed: Vec<(View, BlockId)>,
     /// What the event in hand asks of the driver.
     effects: Effects,
 }
@@ -298,7 +306,15 @@ impl Core {
         let decided: Vec<Block> = recovered.decided().into_iter().cloned().collect();
         let leaves: Vec<(View, Recipe)> = recovered.leaves().collect();
         let annals = recovered.annals().clone();
-        let (safety, blocks, committed, certified, eras) = recovered.into_parts();
+        let (safety, (blocks, (mut heard, mut cast)), committed, certified, eras) =
+            recovered.into_parts();
+        // It passes on again the proposals of its view and later ones, and
+        // the shares it would have kept: those of views it did not decide
+        // go below.
+        heard.retain(|(view, _), _| *view >= safety.view());
+        cast.retain(|vote| {
+            vote.stage() == Stage::Finalize || vote.view().next() >= Some(safety.view())
+        });
         let mut core = Self {
             config,
             eras: Vec::new(),
@@ -308,11 +324,11 @@ impl Core {
             entered: Justify::Genesis,
             turn: Rank::TOP,
             stalls: 0,
-            cast: Vec::new(),
+            cast,
             committed,
             finalized: None,
             blocks,
-            heard: BTreeMap::new(),
+            heard,
             wanted: BTreeSet::new(),
             votes: BTreeMap::new(),
             pending: Vec::new(),
@@ -331,6 +347,8 @@ impl Core {
             made: Vec::new(),
             now: Time::ZERO,
             learned: Vec::new(),
+            signed: Vec::new(),
+            sealed: Vec::new(),
             effects: Effects::default(),
         };
         for succession in eras {
@@ -348,6 +366,7 @@ impl Core {
             .blocks
             .get(&core.committed.0)
             .and_then(|block| core.change_in(block));
+        core.forget_before(committed.1);
         core.take_up();
         core.reknow();
         // Its keys of the epoch, made again away from the replica.
@@ -438,7 +457,13 @@ impl Core {
         // the records that started them.
         let mut records: Vec<Record> = self.eras.iter().cloned().map(Record::Epoch).collect();
         records.extend(self.blocks.values().cloned().map(Record::Block));
+        records.extend(
+            self.heard
+                .iter()
+                .map(|(&(view, block), seal)| Record::Seal(view, block, seal.clone())),
+        );
         records.push(Record::Safety(self.safety()));
+        records.extend(self.cast.iter().cloned().map(Record::Vote));
         records.push(Record::Committed(self.committed.0, self.committed.1));
         records.push(Record::Checkpoint(certificate.clone()));
         records.extend(
@@ -887,10 +912,16 @@ impl Core {
             .into_iter()
             .map(Record::Block)
             .collect();
+        for (view, block) in mem::take(&mut self.sealed) {
+            if let Some(seal) = self.heard.get(&(view, block)) {
+                records.push(Record::Seal(view, block, seal.clone()));
+            }
+        }
         let safety = self.safety();
         if before != safety {
             records.push(Record::Safety(safety));
         }
+        records.extend(mem::take(&mut self.signed).into_iter().map(Record::Vote));
         if committed != self.committed {
             records.push(Record::Committed(self.committed.0, self.committed.1));
         }
@@ -921,7 +952,11 @@ impl Core {
             }
         } else {
             // Back in the view it was in, with the shares it cast there:
-            // it waits for the blocks of the view, which it asks again for.
+            // it counts them again, and waits for the blocks of the view,
+            // which it asks again for.
+            for vote in self.cast.clone() {
+                self.count_vote(vote);
+            }
             self.turn = Rank::TOP;
             self.wait(Wait::Rank);
             self.ask_again();
@@ -1073,7 +1108,8 @@ impl Core {
         self.entered = entered;
         self.noted.clear();
         self.heard = self.heard.split_off(&(view, BlockId::GENESIS));
-        self.cast.retain(|vote| vote.stage() == Stage::Finalize);
+        self.cast
+            .retain(|vote| vote.stage() == Stage::Finalize || vote.view().next() == Some(view));
         self.turn = Rank::TOP;
         self.stalls = 0;
         self.handed.clear();
@@ -1200,9 +1236,11 @@ impl Core {
             self.effects.send(To::Others, Message::Vote(vote.clone()));
         }
         for id in self.noted.values() {
-            if let Some(proposal) = self.heard.get(&(self.view, *id)) {
-                self.effects
-                    .send(To::Others, Message::Proposal(proposal.clone()));
+            if let (Some(seal), Some(block)) =
+                (self.heard.get(&(self.view, *id)), self.blocks.get(id))
+            {
+                let proposal = Proposal::sealed(block.clone(), seal.clone());
+                self.effects.send(To::Others, Message::Proposal(proposal));
             }
         }
         // Those left in the view before catch up on the notarization it
@@ -1298,6 +1336,7 @@ impl Core {
     fn cast_vote(&mut self, vote: Vote) {
         self.effects.send(To::Others, Message::Vote(vote.clone()));
         self.cast.push(vote.clone());
+        self.signed.push(vote.clone());
         self.count_vote(vote);
     }
 
@@ -1673,7 +1712,7 @@ impl Core {
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
         let parent = proposal.extends();
-        let opened = proposal.clone().open(
+        let opened = proposal.open(
             &self.config.committee,
             &self.known,
             self.config.domain,
@@ -1685,8 +1724,8 @@ impl Core {
                     })
             },
         );
-        let block = match opened {
-            Ok(block) => block,
+        let (block, seal) = match opened {
+            Ok(opened) => opened,
             Err(rejection @ Rejection::Unranked(view)) => {
                 // It ranks the view by the turns of the chain the proposal
                 // extends: it fetches the blocks it lacks, back to the
@@ -1709,8 +1748,8 @@ impl Core {
             self.observe(certificate);
         }
         let id = block.id();
-        if block.view() >= self.view {
-            let _again = self.heard.insert((block.view(), id), proposal);
+        if block.view() >= self.view && self.heard.insert((block.view(), id), seal).is_none() {
+            self.sealed.push((block.view(), id));
         }
         self.store(block);
         let notarized = match self.notarize(id) {
