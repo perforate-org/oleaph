@@ -35,12 +35,13 @@
 //! records in the file and [`Journal::sync`] makes everything written so
 //! far durable with one `fdatasync`. On a signed log that is one
 //! signature per sync, whatever the number of writes it covers.
+//! [`Journal::protect`] turns signing on or off, from the next record on.
 
 use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, Options, Start, Wal};
+use oleaph_wal::{Lsn, Options, Protection, Start, Wal};
 
 use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry, Testimony};
@@ -214,6 +215,19 @@ impl Journal {
             self.restart = Some(Lsn::new(first.get().saturating_add(offset)));
         }
         Ok(())
+    }
+
+    /// Protects the records written from now on as `protection` says;
+    /// what was written before is synced first.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Wal`] when the journal was not opened
+    /// [`Integrity::Keyed`](oleaph_wal::Integrity::Keyed) or a new segment
+    /// cannot be made, after which every call fails until the journal is
+    /// opened again.
+    pub fn protect(&mut self, protection: Protection) -> Result<(), JournalError> {
+        Ok(self.wal.protect(protection)?)
     }
 
     /// Makes everything written so far durable, and then deletes what it

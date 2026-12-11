@@ -202,6 +202,15 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "error: there is no namespace ledger",
         "no such namespace"
     );
+    payments_settings(&mut console, dir.path());
+    operator_moves_keys(&mut console, dir.path());
+    assert!(console.quit().is_empty(), "says nothing after quit");
+}
+
+/// The operator sets how the namespace payments, in the cluster in
+/// `dir`, keeps its writes and protects its logs.
+fn payments_settings(console: &mut Console, dir: &Path) {
+    let mut ask = |line: &str, lines: usize| console.ask(line, lines);
     assert_eq!(
         ask("durability payments interval 50", 1),
         "ok: ns1 cft keeps writes interval 50ms, on each node within 5s",
@@ -217,12 +226,63 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "no such durability"
     );
     assert_eq!(
+        ask("protection payments signed", 1),
+        "ok: ns1 cft keeps its logs signed, on each node within 5s",
+        "signed logs"
+    );
+    assert_eq!(signed_segments(dir), 0, "every log checksummed");
+    let signing = Instant::now();
+    while signed_segments(dir) == 0 {
+        assert!(
+            signing.elapsed() < Duration::from_secs(20),
+            "the namespace's replica never signed its log"
+        );
+        assert!(
+            ask("put melon red in payments", 1).starts_with("ok at"),
+            "a write"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(
+        ask("protection ledger signed", 1),
+        "error: there is no namespace ledger",
+        "no such namespace"
+    );
+    assert!(
+        ask("protection payments sealed", 1).starts_with("commands:"),
+        "no such protection"
+    );
+    assert_eq!(
         ask("namespaces", 2),
-        "default ns0 cft sync\npayments ns1 cft interval 50ms",
+        "default ns0 cft sync checksummed\npayments ns1 cft interval 50ms signed",
         "both namespaces"
     );
-    operator_moves_keys(&mut console, dir.path());
-    assert!(console.quit().is_empty(), "says nothing after quit");
+}
+
+/// How many segments of the logs under `dir` are signed, as flag bit 0
+/// of their header says.
+fn signed_segments(dir: &Path) -> usize {
+    let mut segments = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(next) = dirs.pop() {
+        for entry in std::fs::read_dir(next).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "wal") {
+                segments.push(path);
+            }
+        }
+    }
+    segments
+        .iter()
+        .filter(|path| {
+            std::fs::read(path)
+                .unwrap_or_default()
+                .get(6)
+                .is_some_and(|flags| flags & 1 == 1)
+        })
+        .count()
 }
 
 /// Only the region's operator moves keys: the node in `dir` claims the
@@ -1595,7 +1655,7 @@ fn a_charter_makes_a_bft_namespace_clients_are_routed_to() {
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
     assert_eq!(
         console.ask("namespaces", 2),
-        "default ns0 cft sync\nledger ns7 bft sync",
+        "default ns0 cft sync checksummed\nledger ns7 bft sync signed",
         "listed"
     );
     assert!(console.ask("operator", 1).starts_with("ok: "), "claimed");
@@ -1725,7 +1785,7 @@ fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer:
     );
     assert_eq!(
         console.ask("namespaces", 3),
-        "default ns0 cft sync\nledger ns7 bft sync\nmix ns0+ns7",
+        "default ns0 cft sync checksummed\nledger ns7 bft sync signed\nmix ns0+ns7",
         "and the pair"
     );
 }

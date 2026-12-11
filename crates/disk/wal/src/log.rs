@@ -12,7 +12,7 @@ use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
-use crate::seal::{Digest, Head, Integrity, Opened, Seal, SealDamage};
+use crate::seal::{Digest, Head, Integrity, Opened, Protection, Seal, SealDamage};
 use crate::segment::{self, Format, Header, Segment};
 
 /// How a log is laid out.
@@ -98,39 +98,128 @@ enum Health {
     Poisoned,
 }
 
-/// How appended records are sealed: the key and the digest of the last
-/// record.
+/// Whether a log's protection may change, segment by segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Every segment is protected alike: [`Integrity::Checksum`] or
+    /// [`Integrity::Signed`].
+    Fixed,
+    /// [`Integrity::Keyed`].
+    Free,
+}
+
+impl Mode {
+    const fn of(integrity: &Integrity) -> Self {
+        match integrity {
+            Integrity::Checksum | Integrity::Signed(_) => Self::Fixed,
+            Integrity::Keyed(_) => Self::Free,
+        }
+    }
+}
+
+/// How appended records are sealed: the key, how the active segment
+/// protects them, and the digest of the last signed record.
 #[derive(Debug, Clone)]
 enum Chain {
     Checksummed,
-    Signed { key: SigningKey, head: Head },
+    Keyed {
+        key: SigningKey,
+        /// How the active segment protects its records.
+        writes: Protection,
+        mode: Mode,
+        /// The digest of the last signed record, which the next signed
+        /// segment starts from.
+        head: Head,
+    },
 }
 
 impl Chain {
-    fn new(integrity: Integrity, head: Head) -> Self {
+    /// The chain of a log opened with `integrity` whose records end at
+    /// `head`, and whose newest segment is protected as `newest` says.
+    fn new(integrity: Integrity, head: Head, newest: Option<Protection>) -> Self {
+        let mode = Mode::of(&integrity);
+        let writes = integrity.protection();
         match integrity {
             Integrity::Checksum => Self::Checksummed,
-            Integrity::Signed(key) => Self::Signed { key, head },
+            Integrity::Signed(key) => Self::Keyed {
+                key,
+                writes,
+                mode,
+                head,
+            },
+            Integrity::Keyed(key) => Self::Keyed {
+                key,
+                writes: newest.unwrap_or(writes),
+                mode,
+                head,
+            },
+        }
+    }
+
+    /// How the active segment protects its records.
+    const fn writes(&self) -> Protection {
+        match self {
+            Self::Checksummed => Protection::Checksum,
+            Self::Keyed { writes, .. } => *writes,
         }
     }
 
     /// The format of a segment that starts after the chain's head.
     const fn format(&self) -> Format {
         match self {
-            Self::Checksummed => Format::Checksummed,
-            Self::Signed { head, .. } => Format::Signed {
+            Self::Keyed {
+                writes: Protection::Signature,
+                head,
+                ..
+            } => Format::Signed {
                 anchor: head.digest(),
             },
+            Self::Checksummed
+            | Self::Keyed {
+                writes: Protection::Checksum,
+                ..
+            } => Format::Checksummed,
+        }
+    }
+
+    /// Has the segments from now on protect their records as `protection`
+    /// says. Returns whether that changes how they are protected.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Fixed`] for a change the log was not opened to take.
+    fn protect(&mut self, protection: Protection) -> Result<Change> {
+        let current = self.writes();
+        if current == protection {
+            return Ok(Change::Same);
+        }
+        match self {
+            Self::Keyed {
+                writes,
+                mode: Mode::Free,
+                ..
+            } => {
+                *writes = protection;
+                Ok(Change::Changed)
+            }
+            Self::Checksummed
+            | Self::Keyed {
+                mode: Mode::Fixed, ..
+            } => Err(Error::Fixed(current)),
         }
     }
 
     /// Seals `payload` as record `lsn` and moves the head past it: links
     /// it, or signs it when it closes its batch. `None` for a checksummed
-    /// log.
+    /// segment.
     fn seal(&mut self, lsn: Lsn, payload: &[u8], place: InBatch) -> Option<Seal> {
         match self {
-            Self::Checksummed => None,
-            Self::Signed { key, head } => {
+            Self::Keyed {
+                key,
+                writes: Protection::Signature,
+                head,
+                ..
+            } => {
                 let (seal, next) = match place {
                     InBatch::Inside => head.link(lsn.get(), payload),
                     InBatch::Last => head.sign(key, lsn.get(), payload),
@@ -138,8 +227,20 @@ impl Chain {
                 *head = next;
                 Some(seal)
             }
+            Self::Checksummed
+            | Self::Keyed {
+                writes: Protection::Checksum,
+                ..
+            } => None,
         }
     }
+}
+
+/// Whether [`Chain::protect`] changed how records are protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Same,
+    Changed,
 }
 
 /// Where a record sits in the batch it is appended with.
@@ -147,102 +248,119 @@ impl Chain {
 enum InBatch {
     /// Another record follows it.
     Inside,
-    /// It is the last one, so a signed log signs it.
+    /// It is the last one, so a signed segment signs it.
     Last,
 }
 
-/// How scanned records are checked: the expected format, and for a signed
-/// log the key and the digest of the last record read.
+/// How scanned records are checked: what the segments may be, the key,
+/// the digest of the last signed record read, and how the segment being
+/// read protects its records.
 #[derive(Debug, Clone)]
-enum Check {
-    Checksummed,
-    Signed { key: VerifyingKey, head: Head },
+struct Check {
+    /// How every segment must be protected, unless the log is keyed.
+    fixed: Option<Protection>,
+    key: Option<VerifyingKey>,
+    /// `None` until the first signed segment, whose anchor is taken on
+    /// trust: the records before it are gone, or not signed.
+    head: Option<Head>,
+    /// The head after the last batch a signed record closed, or the
+    /// segment's anchor: where reading goes back to when the batch after
+    /// it is cut off.
+    settled: Option<Head>,
+    /// How the segment being read protects its records.
+    reading: Protection,
 }
 
 impl Check {
     fn new(integrity: &Integrity) -> Self {
-        match integrity {
-            Integrity::Checksum => Self::Checksummed,
-            Integrity::Signed(key) => Self::Signed {
-                key: key.verifying_key(),
-                head: Head::new(Digest::GENESIS),
-            },
+        let (fixed, key) = match integrity {
+            Integrity::Checksum => (Some(Protection::Checksum), None),
+            Integrity::Signed(key) => (Some(Protection::Signature), Some(key.verifying_key())),
+            Integrity::Keyed(key) => (None, Some(key.verifying_key())),
+        };
+        Self {
+            fixed,
+            key,
+            head: None,
+            settled: None,
+            reading: integrity.protection(),
         }
     }
 
-    /// The format a new segment would have here.
-    const fn format(&self) -> Format {
-        match self {
-            Self::Checksummed => Format::Checksummed,
-            Self::Signed { head, .. } => Format::Signed {
-                anchor: head.digest(),
-            },
+    /// The most bytes a segment header here may take: a newest segment
+    /// with less was cut short by a crash.
+    const fn header_len(&self) -> usize {
+        let signed = Format::Signed {
+            anchor: Digest::GENESIS,
+        };
+        match self.fixed {
+            Some(Protection::Checksum) => Format::Checksummed.header_len(),
+            Some(Protection::Signature) | None => signed.header_len(),
         }
     }
 
     /// Checks that a segment in `format` whose first record is `first`
-    /// continues the chain. The oldest segment's anchor starts it: the
-    /// records before it are gone.
-    fn enter(&mut self, format: Format, first: Lsn, place: Chained) -> Result<(), Corruption> {
-        let expected = self.format();
-        match (self, format) {
-            (Self::Checksummed, Format::Checksummed) => Ok(()),
-            (Self::Signed { head, .. }, Format::Signed { anchor }) => {
-                if place == Chained::Oldest {
-                    *head = Head::new(anchor);
-                }
-                if head.digest() == anchor {
-                    Ok(())
-                } else {
-                    Err(Corruption::Seal {
+    /// may be read here and continues the chain.
+    fn enter(&mut self, format: Format, first: Lsn) -> Result<(), Corruption> {
+        let found = format.protection();
+        let expected = self.fixed.unwrap_or(found);
+        if expected != found || (found == Protection::Signature && self.key.is_none()) {
+            return Err(Corruption::Protection {
+                expected: self.fixed.unwrap_or(Protection::Checksum),
+                found,
+            });
+        }
+        self.reading = found;
+        if let Format::Signed { anchor } = format {
+            match self.head {
+                None => self.head = Some(Head::new(anchor)),
+                Some(head) if head.digest() == anchor => {}
+                Some(_) => {
+                    return Err(Corruption::Seal {
                         lsn: first,
                         damage: SealDamage::Chain,
-                    })
+                    });
                 }
             }
-            (_, found) => Err(Corruption::Protection {
-                expected: expected.protection(),
-                found: found.protection(),
-            }),
         }
+        self.settled = self.head;
+        Ok(())
     }
 
     /// Checks record `lsn` and returns its payload without the seal. Every
-    /// record of a checksummed log stands alone, as if signed.
+    /// record of a checksummed segment stands alone, as if signed.
     fn open<'a>(&mut self, lsn: Lsn, record: &'a [u8]) -> Result<Opened<'a>, Corruption> {
-        match self {
-            Self::Checksummed => Ok(Opened::Signed(record)),
-            Self::Signed { key, head } => {
+        match (self.reading, &self.key, &mut self.head) {
+            (Protection::Checksum, _, _) => Ok(Opened::Signed(record)),
+            (Protection::Signature, Some(key), Some(head)) => {
                 let (opened, next) = head
                     .open(key, lsn.get(), record)
                     .map_err(|damage| Corruption::Seal { lsn, damage })?;
                 *head = next;
+                if matches!(opened, Opened::Signed(_)) {
+                    self.settled = Some(next);
+                }
                 Ok(opened)
             }
+            // `enter` lets in no signed segment without a key, and takes
+            // the anchor of the first one.
+            (Protection::Signature, _, _) => Err(Corruption::Protection {
+                expected: Protection::Checksum,
+                found: Protection::Signature,
+            }),
         }
     }
 
-    const fn head(&self) -> Head {
-        match self {
-            Self::Checksummed => Head::new(Digest::GENESIS),
-            Self::Signed { head, .. } => *head,
-        }
+    /// The head new records chain from: past the last signed record read,
+    /// or the start of a chain.
+    fn chain(&self) -> Head {
+        self.head.unwrap_or(Head::new(Digest::GENESIS))
     }
 
-    /// Moves the head back to `head`, past records that were cut off.
-    const fn rewind(&mut self, to: Head) {
-        if let Self::Signed { head, .. } = self {
-            *head = to;
-        }
+    /// Goes back past the records of a batch that was cut off.
+    const fn rewind(&mut self) {
+        self.head = self.settled;
     }
-}
-
-/// Whether a segment is the first one read, whose anchor is taken on
-/// trust.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chained {
-    Oldest,
-    Later,
 }
 
 /// An open log, holding its active segment for appending.
@@ -289,8 +407,6 @@ struct Batch<'a> {
     next: Lsn,
     /// Bytes up to the end of the last record read.
     len: usize,
-    /// The chain before the batch, to go back to when it is cut off.
-    head: Head,
 }
 
 /// What reading on from a batch found.
@@ -384,11 +500,14 @@ impl Wal {
         if next <= after {
             return Err(Error::Behind { after, end: next });
         }
-        let chain = Chain::new(options.integrity, check.head());
         let torn_header = report
             .truncated_tail
             .as_ref()
             .is_some_and(|tail| tail.damage == TailDamage::Header);
+        // The newest segment read goes on as it is protected, unless a
+        // crash tore its header, when the one before it does.
+        let newest = (!segments.is_empty()).then_some(check.reading);
+        let chain = Chain::new(options.integrity, check.chain(), newest);
         let reopened = match segments.last() {
             Some(segment) if torn_header => {
                 segment.remove()?;
@@ -521,14 +640,55 @@ impl Wal {
         self.next
     }
 
-    /// The digest of the last record of a signed log, which the next record
-    /// will name as its predecessor; `None` for a checksummed log.
+    /// The digest of the last signed record, which the next record will
+    /// name as its predecessor; `None` while records are checksummed.
     #[must_use]
     pub const fn chain_head(&self) -> Option<Digest> {
         match &self.chain {
-            Chain::Checksummed => None,
-            Chain::Signed { head, .. } => Some(head.digest()),
+            Chain::Keyed {
+                writes: Protection::Signature,
+                head,
+                ..
+            } => Some(head.digest()),
+            Chain::Checksummed
+            | Chain::Keyed {
+                writes: Protection::Checksum,
+                ..
+            } => None,
         }
+    }
+
+    /// How the records appended from now on are protected.
+    #[must_use]
+    pub const fn protection(&self) -> Protection {
+        self.chain.writes()
+    }
+
+    /// Protects the records appended from now on as `protection` says, in
+    /// a new segment when that is a change. Records written but not synced
+    /// yet are synced first, as when a segment fills.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Fixed`] unless the log was opened with
+    /// [`Integrity::Keyed`], or with the same protection;
+    /// [`Error::Poisoned`] after a failed write; and [`Error::Io`] when the
+    /// new segment cannot be made, after which every call returns
+    /// [`Error::Poisoned`].
+    pub fn protect(&mut self, protection: Protection) -> Result<()> {
+        if matches!(self.health, Health::Poisoned) {
+            return Err(Error::Poisoned);
+        }
+        let mut chain = self.chain.clone();
+        if chain.protect(protection)? == Change::Same {
+            return Ok(());
+        }
+        self.chain = chain;
+        let rolled = self.roll();
+        if rolled.is_err() {
+            self.health = Health::Poisoned;
+        }
+        Ok(rolled?)
     }
 
     /// The directory of the log.
@@ -545,17 +705,34 @@ impl Wal {
 
     fn write_buffer(&mut self) -> std::io::Result<()> {
         if self.active_len >= self.segment_size {
+            self.roll()?;
+        }
+        self.active.write_all(&self.buffer)
+    }
+
+    /// Goes on in a new segment, in the chain's format. One that holds no
+    /// record yet is made anew instead, since the new one takes its name.
+    fn roll(&mut self) -> std::io::Result<()> {
+        if self
+            .segments
+            .last()
+            .is_some_and(|active| active.first() == self.next)
+        {
+            if let Some(empty) = self.segments.pop() {
+                empty.remove()?;
+            }
+        } else {
             // Only the newest segment may lose its end in a crash: what was
             // written to this one but not synced yet is synced now.
             self.active.sync_data()?;
-            // The new segment's anchor is the head before this batch.
-            let format = self.chain.format();
-            let (segment, file) = Segment::create(&self.dir, self.next, format)?;
-            self.segments.push(segment);
-            self.active = file;
-            self.active_len = len_u64(format.header_len());
         }
-        self.active.write_all(&self.buffer)
+        // The new segment's anchor is the head before the next batch.
+        let format = self.chain.format();
+        let (segment, file) = Segment::create(&self.dir, self.next, format)?;
+        self.segments.push(segment);
+        self.active = file;
+        self.active_len = len_u64(format.header_len());
+        Ok(())
     }
 
     /// Makes every record written so far durable with one `fdatasync`.
@@ -631,11 +808,6 @@ where
         } else {
             Place::Older
         };
-        let chained = if index == 0 {
-            Chained::Oldest
-        } else {
-            Chained::Later
-        };
         let data = fs::read(segment.path())?;
         let reading = Reading {
             segment,
@@ -643,7 +815,7 @@ where
             place,
             after,
         };
-        let scan = reading.scan(check, chained, replay)?;
+        let scan = reading.scan(check, replay)?;
         let report = &mut recovered.report;
         report.replayed = report.replayed.saturating_add(scan.replayed);
         report.truncated_tail = scan.damage.map(|damage| TruncatedTail {
@@ -661,12 +833,12 @@ where
 impl Reading<'_> {
     /// Reads the frames of the segment, checking each one and replaying
     /// those after `after`.
-    fn scan<F, E>(self, check: &mut Check, chained: Chained, replay: &mut F) -> Result<Scan>
+    fn scan<F, E>(self, check: &mut Check, replay: &mut F) -> Result<Scan>
     where
         F: FnMut(Lsn, &[u8]) -> Result<(), E>,
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let Some(header) = self.header(check, chained)? else {
+        let Some(header) = self.header(check)? else {
             return Ok(Scan {
                 next: self.segment.first(),
                 valid_len: 0,
@@ -697,7 +869,6 @@ impl Reading<'_> {
             records: Vec::new(),
             next: scan.next,
             len: scan.valid_len,
-            head: check.head(),
         };
         loop {
             match self.next_batch(check, &mut batch)? {
@@ -706,12 +877,11 @@ impl Reading<'_> {
                     scan.replayed = scan.replayed.saturating_add(replayed);
                     scan.next = batch.next;
                     scan.valid_len = batch.len;
-                    batch.head = check.head();
                 }
                 Step::End => return Ok(scan),
-                Step::Unsigned => return self.unsigned(scan, &batch, check),
+                Step::Unsigned => return self.unsigned(scan, check),
                 Step::Invalid(invalid) => {
-                    check.rewind(batch.head);
+                    check.rewind();
                     return self.cut(scan, invalid);
                 }
             }
@@ -743,9 +913,9 @@ impl Reading<'_> {
 
     /// The segment header, checked against the chain; `None` when a crash
     /// cut it short.
-    fn header(&self, check: &mut Check, chained: Chained) -> Result<Option<Header>> {
+    fn header(&self, check: &mut Check) -> Result<Option<Header>> {
         let Some(header) = segment::parse_header(self.data) else {
-            if self.place == Place::Newest && self.data.len() < check.format().header_len() {
+            if self.place == Place::Newest && self.data.len() < check.header_len() {
                 return Ok(None);
             }
             return Err(self.corrupt(0, Corruption::BadHeader));
@@ -760,7 +930,7 @@ impl Reading<'_> {
             ));
         }
         check
-            .enter(header.format(), header.first(), chained)
+            .enter(header.format(), header.first())
             .map_err(|reason| self.corrupt(0, reason))?;
         Ok(Some(header))
     }
@@ -791,7 +961,7 @@ impl Reading<'_> {
     /// Ends the scan at the end of a segment whose last batch is not
     /// signed: a batch the crash kept from being synced in the newest
     /// segment, corruption anywhere else.
-    fn unsigned(&self, mut scan: Scan, batch: &Batch<'_>, check: &mut Check) -> Result<Scan> {
+    fn unsigned(&self, mut scan: Scan, check: &mut Check) -> Result<Scan> {
         if self.place == Place::Older {
             return Err(self.corrupt(
                 scan.valid_len,
@@ -801,7 +971,7 @@ impl Reading<'_> {
                 },
             ));
         }
-        check.rewind(batch.head);
+        check.rewind();
         scan.damage = Some(TailDamage::Unsigned);
         Ok(scan)
     }

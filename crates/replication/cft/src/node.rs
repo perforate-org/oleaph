@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 
 use oleaph_codec::DecodeError;
+use oleaph_wal::Protection;
 
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError, Request,
@@ -466,6 +467,14 @@ impl<O> Handle<O> {
         self.0.keep(syncs);
     }
 
+    /// Protects the records its journal writes from now on as
+    /// `protection` says. A journal not opened
+    /// [`Integrity::Keyed`](oleaph_wal::Integrity::Keyed) that is asked to
+    /// change fails, and stops the replica.
+    pub fn protect(&self, protection: Protection) {
+        self.0.protect(protection);
+    }
+
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
     /// before the ask, and every write it answered as appended in its
@@ -531,6 +540,7 @@ trait Inbox<O>: Send + Sync {
     fn edit(&self, edit: Edit, answer: Reply<O>);
     fn read(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
+    fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn status(&self) -> Option<Status>;
     /// Stops taking work and lets the disk's thread go.
@@ -1029,6 +1039,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn keep(&self, syncs: Syncs) {
         self.work(|driver| driver.keep(syncs));
+    }
+
+    fn protect(&self, protection: Protection) {
+        self.work(|driver| driver.disk.protect(protection));
     }
 
     fn deliver(&self, from: NodeId, mail: Mail) {

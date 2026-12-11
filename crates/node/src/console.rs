@@ -16,7 +16,7 @@
 //! shards                   every shard the meta shard records, with its span, epoch, namespace and replicas
 //! namespace <name> cft     make a namespace whose shards are crash fault tolerant, on the meta shard's voters;
 //!                          a bft one is made by its committee's charter
-//! namespaces               every namespace by name, with its id, assurance and durability, then each pair that may mix
+//! namespaces               every namespace by name, with its id, assurance, durability and protection, then each pair that may mix
 //! mix <name> <name>        let one transaction span a cft and a bft namespace: only as safe as the cft side
 //! durability <name> sync   have the namespace's replicas sync each write before they acknowledge it (the default)
 //! durability <name> interval <ms>
@@ -26,6 +26,10 @@
 //!                          as interval, and the leader answers a write once its own log holds it
 //! durability <name> fast   as sync, and a write that only sets or removes keys, none for a while,
 //!                          takes one round trip: a superquorum of voters records it as the leader appends it
+//! protection <name> checksummed
+//!                          have a cft namespace's replicas checksum each entry of their logs (the default)
+//! protection <name> signed have them also chain the entries and sign each synced batch with the node's key,
+//!                          so that a change to a log on disk is found when it is opened
 //! operator [<key>]         hand the region to <key>, or claim it for this node's caller key
 //! move <name> <start>..[<end>] to memory|pages
 //!                          keep a cft namespace's span of keys in that medium; the operator's node signs it
@@ -77,7 +81,10 @@ use oleaph_client::Collected;
 use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_meta::global::{Found, Refusal, Registry};
-use oleaph_meta::{Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName};
+use oleaph_meta::{
+    Assurance, Durability, Keeping, Meta, Mix, Mixing, Namespace, NamespaceName, Protecting,
+    Protection,
+};
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_raft::Backup;
 use oleaph_shard::Applied;
@@ -148,6 +155,8 @@ pub enum Command {
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
     Durability(NamespaceName, Durability),
+    /// Has a namespace's replicas protect their logs as this says.
+    Protection(NamespaceName, Protection),
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
@@ -227,6 +236,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
                     | shards | namespace <name> cft | namespaces | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
+                    | protection <name> checksummed|signed \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | status | members | add <id> <addr> <key> | promote <id> \
@@ -257,6 +267,9 @@ impl Command {
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
+            }
+            ["protection", name, protection] => {
+                Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
@@ -328,6 +341,7 @@ pub async fn execute(
         Command::Namespaces => namespaces(store, ask).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
+        Command::Protection(name, protection) => protect(store, ask, name, protection).await,
         Command::Region(region) => match meta(store) {
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
@@ -864,7 +878,8 @@ async fn namespaces(store: &Store, ask: &Quic) -> String {
         Ok(registry) => {
             let named = registry.namespaces().map(|(name, namespace)| {
                 let durability = registry.durability(namespace.id());
-                format!("{name} {namespace} {durability}")
+                let protection = registry.protection(namespace.id());
+                format!("{name} {namespace} {durability} {protection}")
             });
             let mixed = registry.mixed().map(|mix| format!("mix {mix}"));
             named.chain(mixed).collect::<Vec<String>>().join("\n")
@@ -890,6 +905,26 @@ async fn keep(store: &Store, ask: &Quic, name: NamespaceName, durability: Durabi
             )
         }
         Ok(Keeping::Unknown(name)) => format!("error: there is no namespace {name}"),
+        Ok(other) => format!("error: unexpected {other:?}"),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Has the replicas of the namespace `name` protect their logs as
+/// `protection` says.
+async fn protect(store: &Store, ask: &Quic, name: NamespaceName, protection: Protection) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    match Box::pin(Meta::new(&meta, ask).protect(name, protection)).await {
+        Ok(Protecting::Protected(namespace, protection)) => format!(
+            "ok: {namespace} keeps its logs {protection}, on each node within {}s",
+            namespace::KEPT_EVERY.as_secs()
+        ),
+        Ok(Protecting::Unprotected(namespace)) => {
+            format!("error: {namespace} is signed: its members sign what they vote for")
+        }
+        Ok(Protecting::Unknown(name)) => format!("error: there is no namespace {name}"),
         Ok(other) => format!("error: unexpected {other:?}"),
         Err(error) => format!("error: {error}"),
     }

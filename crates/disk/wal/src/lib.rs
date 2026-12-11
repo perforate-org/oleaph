@@ -64,4 +64,4 @@ pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::MAX_PAYLOAD_LEN;
 pub use log::{Options, RecoveryReport, Start, TailDamage, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
-pub use seal::{Digest, Integrity, Protection, SealDamage};
+pub use seal::{BadProtection, Digest, Integrity, Protection, SealDamage};

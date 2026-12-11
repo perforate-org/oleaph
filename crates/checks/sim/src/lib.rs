@@ -7,7 +7,7 @@
 //! network's losses, delays, duplicates and partitions, comes from one
 //! seed. A failing seed therefore fails the same way every time it runs.
 //!
-//! Replicas are real: each node's store writes its replicas' signed logs and
+//! Replicas are real: each node's store writes its replicas' logs and
 //! snapshots to a temporary directory, and a crash throws away everything
 //! but those files. Shards split while the faults go on, and the client
 //! follows them as a real one would, by the refusals of replicas that no

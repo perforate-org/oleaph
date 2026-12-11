@@ -4,7 +4,7 @@
 //! Each replica keeps:
 //!
 //! ```text
-//! <dir>/log/        the Raft log: a signed WAL (oleaph_wal::Integrity::Signed)
+//! <dir>/log/        the Raft log: a WAL (oleaph_wal::Integrity::Keyed)
 //! <dir>/snapshot/   the latest snapshot of the state machine
 //! ```
 //!
@@ -14,9 +14,12 @@
 //!   [`Flush::Every`] a quorum holds it in memory until the next sync,
 //!   and under [`Flush::Leader`] the leader answers once its own log
 //!   holds it.
-//! - **Signed log.** Every record of the log carries the digest of the
-//!   record before it and the replica's signature, so a changed,
-//!   removed or reordered record is found when the log is opened.
+//! - **Protection, set by the namespace.** Every record of the log
+//!   carries a checksum, which finds torn and damaged writes. Under
+//!   [`Protection::Signature`] it also carries the digest of the record
+//!   before it, and each synced batch the replica's signature, so a
+//!   changed, removed or reordered record is found when the log is
+//!   opened.
 //! - **Memory-first state.** A replica holds the whole
 //!   [`KvState`](oleaph_storage::KvState) in memory, or its keys in
 //!   pages on disk. A restart loads the snapshot and replays the log
@@ -67,6 +70,7 @@ pub use oleaph_cft::Compaction;
 pub use oleaph_consensus::Role;
 pub use oleaph_shard::Applied;
 pub use oleaph_storage::Deadline;
+pub use oleaph_wal::Protection;
 /// The async runtime abstraction a [`Config`] names.
 pub use openraft_rt as rt;
 pub use proposal::Proposal;

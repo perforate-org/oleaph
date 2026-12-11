@@ -1037,6 +1037,8 @@ mod tests {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.push(3);
         }
+        // No namespace signs its logs.
+        out.extend_from_slice(&0_u32.to_le_bytes());
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 

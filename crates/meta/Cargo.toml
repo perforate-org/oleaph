@@ -22,6 +22,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-wal.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
