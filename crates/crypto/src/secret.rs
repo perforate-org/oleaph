@@ -201,6 +201,18 @@ mod tests {
     }
 
     #[test]
+    fn each_node_has_its_own_mint() {
+        let key = |seed: u8| {
+            NodeSecret::from_seed([seed; 32])
+                .mint()
+                .secret(&[0; 16], crate::lms::Height::H5)
+                .public()
+        };
+        assert_eq!(key(1), key(1), "the same node");
+        assert_ne!(key(1), key(2), "another node");
+    }
+
+    #[test]
     fn contexts_name_the_purpose_then_the_algorithm() {
         let fixed = [
             (

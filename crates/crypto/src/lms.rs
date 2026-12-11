@@ -682,7 +682,7 @@ impl fmt::Debug for Secret {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{BOTTOM, Height, Leaf, N, OTS_LEN, PUBLIC_LEN, Public, Secret};
+    use super::{BOTTOM, Height, Leaf, Mint, N, OTS_LEN, PUBLIC_LEN, Public, Secret};
 
     fn key(height: Height) -> Secret {
         Secret::from_seed(&[7; 32], height)
@@ -804,6 +804,20 @@ mod tests {
         let key = key(Height::H5);
         assert!(key.sign(Leaf::new(31), b"vote").is_some(), "the last leaf");
         assert!(key.sign(Leaf::new(32), b"vote").is_none(), "past it");
+    }
+
+    #[test]
+    fn a_mint_makes_one_key_per_nonce() {
+        let mint = Mint::new([7; 32]);
+        let key = |nonce: u8| mint.secret(&[nonce; 16], Height::H5).public();
+        assert_eq!(key(1), key(1), "the same nonce");
+        assert_ne!(key(1), key(2), "another nonce");
+        assert_ne!(
+            Mint::new([8; 32]).secret(&[1; 16], Height::H5).public(),
+            key(1),
+            "another mint"
+        );
+        assert_eq!(format!("{mint:?}"), "Mint(..)", "no secret in Debug");
     }
 
     #[test]
