@@ -3,7 +3,9 @@
 
 use oleaph_storage::Deadline;
 
-use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Multi, Renew, Told, When};
+use crate::command::{
+    Answer, Bounds, Catalog, Command, Control, Ends, Lives, Multi, Renew, Told, When,
+};
 use crate::frame::Request;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -197,19 +199,15 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("exists", |words| Ok(Command::Exists(words.rest()?))),
     ("mget", |words| Ok(Command::MGet(words.rest()?))),
     ("mset", mset),
-    ("incr", |words| Ok(Command::IncrBy(words.last()?, 1))),
-    ("decr", |words| Ok(Command::IncrBy(words.last()?, -1))),
-    ("incrby", |mut words| {
-        let key = words.next()?;
-        Ok(Command::IncrBy(key, integer(&words.last()?)?))
-    }),
-    ("decrby", |mut words| {
-        let key = words.next()?;
-        let by = integer(&words.last()?)?;
-        Ok(Command::IncrBy(
-            key,
-            by.checked_neg().ok_or(Refusal::Overflow)?,
-        ))
+    ("incr", |words| incr_by(words, Some(1))),
+    ("decr", |words| incr_by(words, Some(-1))),
+    ("incrby", |words| incr_by(words, None)),
+    ("decrby", |words| {
+        let Command::IncrBy { key, by, within } = incr_by(words, None)? else {
+            return Err(Refusal::Syntax);
+        };
+        let by = by.checked_neg().ok_or(Refusal::Overflow)?;
+        Ok(Command::IncrBy { key, by, within })
     }),
     ("append", |mut words| {
         let key = words.next()?;
@@ -369,6 +367,33 @@ fn set_for(mut words: Words, unit: Unit) -> Result<Command, Refusal> {
     })
 }
 
+/// `INCRBY key by [MIN n] [MAX n]`, or `INCR key [MIN n] [MAX n]` when
+/// `by` is given: the bounds are OleaphDB's own.
+fn incr_by(mut words: Words, by: Option<i64>) -> Result<Command, Refusal> {
+    let key = words.next()?;
+    let by = match by {
+        Some(by) => by,
+        None => integer(&words.next()?)?,
+    };
+    let (mut least, mut most) = (None, None);
+    while let Some(option) = words.words.next() {
+        let end = if is(&option, "min") {
+            &mut least
+        } else if is(&option, "max") {
+            &mut most
+        } else {
+            return Err(Refusal::Syntax);
+        };
+        let word = words.words.next().ok_or(Refusal::Syntax)?;
+        if end.replace(integer(&word)?).is_some() {
+            return Err(Refusal::Syntax);
+        }
+    }
+    let within =
+        Bounds::new(least.unwrap_or(i64::MIN), most.unwrap_or(i64::MAX)).ok_or(Refusal::Syntax)?;
+    Ok(Command::IncrBy { key, by, within })
+}
+
 /// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`.
 fn get_ex(mut words: Words) -> Result<Command, Refusal> {
     let key = words.next()?;
@@ -512,7 +537,9 @@ fn scan(mut words: Words) -> Result<Command, Refusal> {
 mod tests {
     use oleaph_storage::Deadline;
 
-    use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
+    use crate::command::{
+        Answer, Bounds, Catalog, Command, Control, Ends, Lives, Renew, Told, When,
+    };
     use crate::frame::Request;
     use crate::pattern::Pattern;
     use crate::refusal::Refusal;
@@ -731,21 +758,24 @@ mod tests {
 
     #[test]
     fn numbers_are_read() {
-        assert_eq!(
-            read("INCRBY k -5"),
-            Ok(Command::IncrBy(bytes("k"), -5)),
-            "by"
-        );
-        assert_eq!(
-            read("DECRBY k 5"),
-            Ok(Command::IncrBy(bytes("k"), -5)),
-            "down"
-        );
-        assert_eq!(
-            read("DECR k"),
-            Ok(Command::IncrBy(bytes("k"), -1)),
-            "one down"
-        );
+        let added = |by, least, most| {
+            Ok(Command::IncrBy {
+                key: bytes("k"),
+                by,
+                within: Bounds::new(least, most).unwrap(),
+            })
+        };
+        let (any, all) = (i64::MIN, i64::MAX);
+        assert_eq!(read("INCRBY k -5"), added(-5, any, all), "by");
+        assert_eq!(read("DECRBY k 5"), added(-5, any, all), "down");
+        assert_eq!(read("DECR k"), added(-1, any, all), "one down");
+        assert_eq!(read("DECRBY k 10 MIN 0"), added(-10, 0, all), "spends");
+        assert_eq!(read("INCR k max 9 min -1"), added(1, -1, 9), "both");
+        assert_eq!(read("INCR k MIN 2 MIN 3"), Err(Refusal::Syntax), "twice");
+        assert_eq!(read("INCR k MIN 2 MAX 1"), Err(Refusal::Syntax), "empty");
+        assert_eq!(read("INCR k MIN"), Err(Refusal::Syntax), "no end");
+        assert_eq!(read("INCR k LOW 0"), Err(Refusal::Syntax), "unknown");
+        assert_eq!(read("INCR k MIN x"), Err(Refusal::NotInteger), "not one");
         assert_eq!(read("INCRBY k x"), Err(Refusal::NotInteger), "not one");
         assert_eq!(read("INCRBY k +1"), Err(Refusal::NotInteger), "plus");
         assert_eq!(

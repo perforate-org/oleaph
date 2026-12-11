@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{Ends, Lives, Op, Renew, Script, Watch, When, integer};
+use super::{Bounds, Ends, Lives, Op, Renew, Script, Watch, When, integer};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
@@ -136,6 +136,67 @@ fn adds_fail_on_what_is_not_an_integer_or_would_overflow() {
 }
 
 #[test]
+fn an_add_spends_only_what_its_bounds_leave() {
+    let before = held(&[("stamina", "15")]);
+    let spendable = Bounds::new(0, 100).unwrap();
+    assert_eq!(
+        run(
+            &Script::new().add_within("stamina", -10, spendable),
+            &before
+        )
+        .map(|(_, answers)| answers),
+        Ok(vec![Answer::Integer(5)]),
+        "enough"
+    );
+    assert_eq!(
+        run(
+            &Script::new().add_within("stamina", -15, spendable),
+            &before
+        )
+        .map(|(_, answers)| answers),
+        Ok(vec![Answer::Integer(0)]),
+        "all of it, the least end included"
+    );
+    assert_eq!(
+        run(
+            &Script::new()
+                .add("items", 1)
+                .add_within("stamina", -20, spendable),
+            &before
+        ),
+        Err(Failure::OutOfBounds(b"stamina".to_vec())),
+        "not enough: nothing is written, the other add neither"
+    );
+    assert_eq!(
+        run(&Script::new().add_within("stamina", 90, spendable), &before),
+        Err(Failure::OutOfBounds(b"stamina".to_vec())),
+        "past the most"
+    );
+    assert_eq!(
+        run(&Script::new().add_within("none", -1, spendable), &before),
+        Err(Failure::OutOfBounds(b"none".to_vec())),
+        "a key that holds nothing holds 0"
+    );
+}
+
+#[test]
+fn bounds_that_end_before_they_begin_do_not_decode() {
+    let mut encoded = Vec::new();
+    Script::new()
+        .add_within("k", 1, Bounds::new(-1, 1).unwrap())
+        .encode(&mut encoded)
+        .unwrap();
+    // The least, then the most, end the add before the watch byte.
+    let most = encoded.len() - 1 - 8;
+    let least = most - 8;
+    encoded[least..most].copy_from_slice(&5_i64.to_le_bytes());
+    assert_eq!(
+        Script::decode(&mut Reader::new(&encoded)),
+        Err(DecodeError::Invalid)
+    );
+}
+
+#[test]
 fn appends_answer_the_new_length() {
     let before = held(&[("a", "ab")]);
     let (batch, answers) = run(&Script::new().append("a", "cd").append("b", "x"), &before).unwrap();
@@ -253,6 +314,8 @@ fn a_script_has_a_fixed_encoding() {
             &[3, 1, 0, 0, 0, b't'],
             &[4, 1, 0, 0, 0, b'a'],
             &(-2_i64).to_le_bytes(),
+            &i64::MIN.to_le_bytes(),
+            &i64::MAX.to_le_bytes(),
             &[5, 1, 0, 0, 0, b'x', 1, 0, 0, 0, b'y'],
             &[2, 1, 0, 0, 0, b'k', 1, 0, 1, 0, 0, 0, b'w'],
             &[6, 1, 0, 0, 0, b'e', 5, 2],
@@ -343,7 +406,13 @@ fn op() -> impl Strategy<Value = Op> {
                 lives
             }),
         key().prop_map(|key| Op::Take { key }),
-        (key(), any::<i64>()).prop_map(|(key, by)| Op::Add { key, by }),
+        (key(), any::<i64>(), any::<i64>(), any::<i64>()).prop_map(|(key, by, one, other)| {
+            Op::Add {
+                key,
+                by,
+                within: Bounds::new(one.min(other), one.max(other)).unwrap(),
+            }
+        }),
         (key(), key()).prop_map(|(key, value)| Op::Append { key, value }),
         (key(), ends(), renew()).prop_map(|(key, ends, renew)| Op::Expire {
             key,
@@ -587,4 +656,15 @@ fn reaping_removes_only_what_is_gone() {
     );
     assert_eq!(answers.get(2), Some(&Answer::Integer(1)));
     assert_eq!(ops(batch), [KvOp::Delete { key: b"c".to_vec() }]);
+}
+
+#[test]
+fn bounds_hold_both_their_ends() {
+    let one = Bounds::new(1, 1).unwrap();
+    assert!(one.admits(1) && !one.admits(0) && !one.admits(2), "one");
+    assert_eq!(Bounds::new(2, 1), None, "none");
+    assert!(
+        Bounds::ANY.admits(i64::MIN) && Bounds::ANY.admits(i64::MAX),
+        "any"
+    );
 }

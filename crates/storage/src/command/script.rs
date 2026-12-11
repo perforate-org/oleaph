@@ -65,6 +65,45 @@ const RENEW_EXPIRING_SOONER: u8 = 6;
 /// The longest integer an [`Op::Add`] reads: `-9223372036854775808`.
 const MOST_DIGITS: usize = 20;
 
+/// The range an [`Op::Add`] keeps its sum in, both ends included.
+///
+/// ```
+/// use oleaph_storage::Bounds;
+///
+/// let spendable = Bounds::new(0, i64::MAX).unwrap();
+/// assert!(spendable.admits(0) && !spendable.admits(-1));
+/// assert!(Bounds::new(1, 0).is_none() && Bounds::new(1, 1).is_some());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    least: i64,
+    most: i64,
+}
+
+impl Bounds {
+    /// Every `i64`: the bounds of an add that only must not overflow.
+    pub const ANY: Self = Self {
+        least: i64::MIN,
+        most: i64::MAX,
+    };
+
+    /// From `least` to `most`, unless `least` is the greater.
+    #[must_use]
+    pub const fn new(least: i64, most: i64) -> Option<Self> {
+        if least <= most {
+            Some(Self { least, most })
+        } else {
+            None
+        }
+    }
+
+    /// Whether `sum` lies within.
+    #[must_use]
+    pub const fn admits(self, sum: i64) -> bool {
+        self.least <= sum && sum <= self.most
+    }
+}
+
 /// When an [`Op::Put`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -244,12 +283,16 @@ pub enum Op {
     },
     /// Adds `by` to the integer `key` holds in decimal, none being zero:
     /// answers the sum, which it writes in decimal, living as the value
-    /// it replaces would have.
+    /// it replaces would have. A sum outside `within` fails the script
+    /// ([`Failure::OutOfBounds`](crate::Failure::OutOfBounds)): it spends
+    /// only what the key holds.
     Add {
         /// The key.
         key: Vec<u8>,
         /// How much to add.
         by: i64,
+        /// The range the sum must stay in.
+        within: Bounds,
     },
     /// Appends `value` to what `key` holds: answers the new length. The
     /// value lives as the one it replaces would have.
@@ -425,9 +468,16 @@ impl Script {
     /// Adds `by` to the integer at `key`.
     #[must_use]
     pub fn add(self, key: impl Into<Vec<u8>>, by: i64) -> Self {
+        self.add_within(key, by, Bounds::ANY)
+    }
+
+    /// Adds `by` to the integer at `key`, if the sum stays `within`.
+    #[must_use]
+    pub fn add_within(self, key: impl Into<Vec<u8>>, by: i64, within: Bounds) -> Self {
         self.then(Op::Add {
             key: key.into(),
             by,
+            within,
         })
     }
 
@@ -543,9 +593,11 @@ impl Script {
                     put_bytes(out, value).map_err(Error::too_large)?;
                 }
                 Op::Take { key } => put_key(out, OP_TAKE, key)?,
-                Op::Add { key, by } => {
+                Op::Add { key, by, within } => {
                     put_key(out, OP_ADD, key)?;
                     out.extend_from_slice(&by.to_le_bytes());
+                    out.extend_from_slice(&within.least.to_le_bytes());
+                    out.extend_from_slice(&within.most.to_le_bytes());
                 }
                 Op::Append { key, value } => {
                     put_key(out, OP_APPEND, key)?;
@@ -606,10 +658,16 @@ impl Script {
                     }
                 }
                 OP_TAKE => Op::Take { key },
-                OP_ADD => Op::Add {
-                    key,
-                    by: reader.read::<u64>()?.cast_signed(),
-                },
+                OP_ADD => {
+                    let by = reader.read::<u64>()?.cast_signed();
+                    let least = reader.read::<u64>()?.cast_signed();
+                    let most = reader.read::<u64>()?.cast_signed();
+                    Op::Add {
+                        key,
+                        by,
+                        within: Bounds::new(least, most).ok_or(DecodeError::Invalid)?,
+                    }
+                }
                 OP_APPEND => Op::Append {
                     key,
                     value: reader.bytes()?.to_vec(),
@@ -701,7 +759,7 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
             let new = old.map_or(Left::Untouched, |_| Left::Removed);
             (Answer::Value(old.cloned()), new)
         }
-        Op::Add { by, .. } => {
+        Op::Add { by, within, .. } => {
             let was = match old {
                 Some(bytes) => integer(bytes).ok_or_else(|| Failure::NotInteger(key.to_vec()))?,
                 None => 0,
@@ -709,6 +767,9 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
             let sum = was
                 .checked_add(*by)
                 .ok_or_else(|| Failure::Overflow(key.to_vec()))?;
+            if !within.admits(sum) {
+                return Err(Failure::OutOfBounds(key.to_vec()));
+            }
             (
                 Answer::Integer(sum),
                 Left::Set(sum.to_string().into_bytes(), before),

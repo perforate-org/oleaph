@@ -39,7 +39,7 @@ mod refusal;
 mod reply;
 mod serve;
 
-pub use command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
+pub use command::{Answer, Bounds, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
 pub use connection::{After, Connection, Cursors};
 pub use grammar::read;
 pub use keyspace::{Keyspace, Namespaced};

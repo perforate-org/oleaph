@@ -819,3 +819,53 @@ fn reset_ends_a_transaction() {
         ("GET k", "$-1\r\n"),
     ]);
 }
+
+#[test]
+fn an_add_within_bounds_spends_only_what_is_there() {
+    check(&[
+        ("SET stamina 15", "+OK\r\n"),
+        ("DECRBY stamina 10 MIN 0", ":5\r\n"),
+        ("DECRBY stamina 10 MIN 0", "$-1\r\n"),
+        ("GET stamina", "$1\r\n5\r\n"),
+        ("DECRBY stamina 5 MIN 0", ":0\r\n"),
+        ("INCRBY stamina 120 MAX 100", "$-1\r\n"),
+        ("INCR stamina MIN 0 MAX 100", ":1\r\n"),
+        ("DECR none MIN 0", "$-1\r\n"),
+        ("EXISTS none", ":0\r\n"),
+        ("DECRBY stamina 1 MIN 5 MAX 4", "-ERR syntax error\r\n"),
+    ]);
+}
+
+#[test]
+fn an_add_out_of_bounds_in_a_row_leaves_the_others() {
+    let memory = Memory::default();
+    let answered = row(
+        &memory,
+        &[
+            "SET gems 100",
+            "DECRBY gems 300 MIN 0",
+            "INCR pulls",
+            "GET gems",
+        ],
+    );
+    assert_eq!(answered, ["+OK\r\n", "$-1\r\n", ":1\r\n", "$3\r\n100\r\n"]);
+}
+
+#[test]
+fn an_add_out_of_bounds_fails_the_whole_transaction() {
+    check(&[
+        ("SET gems 100", "+OK\r\n"),
+        ("MULTI", "+OK\r\n"),
+        ("DECRBY gems 300 MIN 0", "+QUEUED\r\n"),
+        ("INCR items", "+QUEUED\r\n"),
+        (
+            "EXEC",
+            "-ERR increment or decrement would leave its bounds\r\n",
+        ),
+        ("GET items", "$-1\r\n"),
+        ("MULTI", "+OK\r\n"),
+        ("DECRBY gems 30 MIN 0", "+QUEUED\r\n"),
+        ("INCR items", "+QUEUED\r\n"),
+        ("EXEC", "*2\r\n:70\r\n:1\r\n"),
+    ]);
+}

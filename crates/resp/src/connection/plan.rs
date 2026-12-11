@@ -141,7 +141,9 @@ impl Plan {
                     Shape::Removed,
                 )
             }
-            Command::IncrBy(key, by) => (How::Run(vec![Op::Add { key, by }]), Shape::Integer),
+            Command::IncrBy { key, by, within } => {
+                (How::Run(vec![Op::Add { key, by, within }]), Shape::Integer)
+            }
             Command::Append(key, value) => {
                 (How::Run(vec![Op::Append { key, value }]), Shape::Integer)
             }
