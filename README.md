@@ -235,7 +235,8 @@ redis-cli get apple
 (`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
-シャードが適用するときに読んで書く 1 つのスクリプトになる。OleaphDB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後に `MIN n`・`MAX n` を
+シャードが適用するときに読んで書く 1 つのスクリプトになる。
+OleaphDB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後に `MIN n`・`MAX n` を
 付けると、和がその範囲を外れるときは何も書かず nil を返す(`DECRBY stamina 10 MIN 0` は足りる
 ときだけ減らす。1 往復で `WATCH` も Lua も要らない)。`MULTI` の中で範囲を外れると `EXEC` 全体が
 何も書かずエラーになる。複数キーの `DEL` はキーごとに消す。
