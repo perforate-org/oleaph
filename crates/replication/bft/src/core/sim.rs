@@ -41,6 +41,9 @@ const STEPS: usize = 100_000;
 const RANK_DELAY: u64 = 10;
 /// How long a view waits after its last rank before it stalls, in ticks.
 const BASE_TIMEOUT: u64 = 40;
+/// How long after the network settles the views have to catch up on
+/// what it lost, in ticks: a stall past it is a fault.
+const CATCH_UP: u64 = 400;
 /// How many commands the clients submit.
 const COMMANDS: u64 = 12;
 
@@ -80,6 +83,13 @@ enum Behavior {
     /// proposals in the next top proposer's name and certificates of its
     /// own making.
     Forge,
+    /// Follows the protocol, but never proposes: a top rank that keeps
+    /// silent and lets the ranks after it propose.
+    Mute,
+    /// Follows the protocol, but sends each proposal it makes to half the
+    /// others at once and to the other half a rank's delay later, to
+    /// split their shares between its block and the next rank's.
+    Late,
     /// Follows the protocol, but now and then crashes before the step in
     /// hand is durable and restarts from what it wrote down. It counts as
     /// honest: it must never share twice for a rank, finalize twice or
@@ -245,12 +255,22 @@ impl Sim {
     }
 
     fn send(&mut self, from: usize, to: usize, message: &Message) {
+        self.send_after(from, to, message, 0);
+    }
+
+    /// Sends `message` as the network would, held back `extra` ticks
+    /// first.
+    fn send_after(&mut self, from: usize, to: usize, message: &Message, extra: u64) {
         let settled = self.now >= SETTLED;
         if !settled && self.rng.chance(100) {
             return;
         }
         let spread = if settled { 4 } else { 30 };
-        let delay = self.rng.below(spread).saturating_add(1);
+        let delay = self
+            .rng
+            .below(spread)
+            .saturating_add(1)
+            .saturating_add(extra);
         let bytes = message.encode().unwrap();
         self.schedule(
             self.now.saturating_add(delay),
@@ -290,6 +310,7 @@ impl Sim {
         if self.replicas[node].behavior.is_honest() {
             self.check_signed(node, &effects);
             self.record(node, &effects.decided());
+            self.check_stalls(node);
         }
         let replica = &mut self.replicas[node];
         if let Some(timer) = effects.timer() {
@@ -312,6 +333,8 @@ impl Sim {
             Behavior::Silent => {}
             Behavior::Honest | Behavior::Forge | Behavior::Crash => self.send_all(node, &effects),
             Behavior::Equivocate => self.equivocate(node, &effects),
+            Behavior::Mute => self.withhold(node, &effects),
+            Behavior::Late => self.stagger(node, &effects),
         }
     }
 
@@ -386,6 +409,57 @@ impl Sim {
         }
     }
 
+    /// Checks that honest `node`, while it holds commands it has not
+    /// decided, never stalls once the network settled and its views had
+    /// time to catch up: a faulty proposer costs a rank's delay, not a
+    /// timeout.
+    fn check_stalls(&mut self, node: usize) {
+        let core = &self.replicas[node].core;
+        let calm = SETTLED.saturating_add(CATCH_UP);
+        if self.now > calm && core.stalls > 0 && !core.pending.is_empty() {
+            let stalled = format!(
+                "{} stalled in {} at {} holding {} commands",
+                core.node(),
+                core.view(),
+                self.now,
+                core.pending.len()
+            );
+            self.fork = self.fork.take().or(Some(stalled));
+        }
+    }
+
+    /// Sends what it would, but its own proposals.
+    fn withhold(&mut self, node: usize, effects: &Effects) {
+        for outgoing in effects.messages() {
+            if !matches!(outgoing.message(), Message::Proposal(proposal) if proposal.proposer() == id(node))
+            {
+                self.route(node, outgoing);
+            }
+        }
+    }
+
+    /// Sends what it would, its own proposals to the others with odd
+    /// indices a rank's delay late.
+    fn stagger(&mut self, node: usize, effects: &Effects) {
+        for outgoing in effects.messages() {
+            if matches!(outgoing.message(), Message::Proposal(proposal) if proposal.proposer() == id(node))
+            {
+                self.late(node, outgoing.message());
+            } else {
+                self.route(node, outgoing);
+            }
+        }
+    }
+
+    /// Sends `message` to the others with even indices at once, and to
+    /// the rest a rank's delay late.
+    fn late(&mut self, node: usize, message: &Message) {
+        for to in (0..self.replicas.len()).filter(|to| *to != node) {
+            let extra = if to.is_multiple_of(2) { 0 } else { RANK_DELAY };
+            self.send_after(node, to, message, extra);
+        }
+    }
+
     /// Sends each proposal it makes to half the others, and a second one,
     /// of other commands, to the other half.
     fn equivocate(&mut self, node: usize, effects: &Effects) {
@@ -443,7 +517,11 @@ impl Sim {
                 }
             }
             Behavior::Forge => self.forge(node, &key, proposal),
-            Behavior::Honest | Behavior::Silent | Behavior::Crash => {}
+            Behavior::Honest
+            | Behavior::Silent
+            | Behavior::Mute
+            | Behavior::Late
+            | Behavior::Crash => {}
         }
     }
 
@@ -696,7 +774,7 @@ fn check_ending(behaviors: &[Behavior], ends: Ends) {
 }
 
 mod tests {
-    use super::Behavior::{Crash, Equivocate, Forge, Honest, Silent};
+    use super::Behavior::{Crash, Equivocate, Forge, Honest, Late, Mute, Silent};
     use super::Ends::Midway;
     use super::{check, check_ending};
 
@@ -716,6 +794,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mute_top_rank_costs_a_rank_s_delay() {
+        check(&[Honest, Mute, Honest, Honest]);
+        check(&[Honest, Mute, Honest, Mute, Honest, Honest, Honest]);
+    }
+
+    #[test]
+    fn a_late_top_rank_splits_shares_but_stalls_no_view() {
+        check(&[Late, Honest, Honest, Honest]);
+        check(&[Late, Honest, Late, Honest, Honest, Honest, Honest]);
+    }
+
+    #[test]
     fn forgeries_count_for_nothing() {
         check(&[Forge, Honest, Honest, Honest]);
     }
@@ -732,6 +822,7 @@ mod tests {
         check_ending(&[Honest, Silent, Honest, Honest], Midway);
         check_ending(&[Honest, Honest, Equivocate, Honest], Midway);
         check_ending(&[Forge, Honest, Honest, Honest], Midway);
+        check_ending(&[Honest, Mute, Honest, Honest], Midway);
         check_ending(&[Crash, Honest, Equivocate, Crash], Midway);
     }
 

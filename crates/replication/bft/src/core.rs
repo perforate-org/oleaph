@@ -43,6 +43,39 @@ use crate::vote::{
 /// never runs back, shrugs off one dated early.
 pub const DRIFT: Duration = Duration::from_secs(2);
 
+/// How long each rank's turn comes after the one before, Δ.
+///
+/// It should be long enough for a proposal and its shares to cross the
+/// network, so that a live proposer of a lower rank is seldom passed
+/// over. A proposer that keeps silent, or sends late, costs this much; a
+/// shorter one suits a committee whose members are close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace(Duration);
+
+impl Pace {
+    /// Two hundred milliseconds: a round trip across a continent, and
+    /// some.
+    pub const DEFAULT: Self = Self(Duration::from_millis(200));
+
+    /// Each rank's turn `rank` after the one before.
+    #[must_use]
+    pub const fn new(rank: Duration) -> Self {
+        Self(rank)
+    }
+
+    /// How long after a rank's turn the next rank's comes.
+    #[must_use]
+    pub const fn rank(self) -> Duration {
+        self.0
+    }
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Who a replica is and whom it decides with.
 #[derive(Debug)]
 pub struct Config {
@@ -50,6 +83,7 @@ pub struct Config {
     key: SigningKey,
     committee: Committee,
     domain: Domain,
+    pace: Pace,
 }
 
 impl Config {
@@ -64,7 +98,15 @@ impl Config {
             key,
             committee,
             domain,
+            pace: Pace::DEFAULT,
         }
+    }
+
+    /// The same replica, whose ranks take turns at `pace`, not
+    /// [`Pace::DEFAULT`].
+    #[must_use]
+    pub fn paced(self, pace: Pace) -> Self {
+        Self { pace, ..self }
     }
 
     /// Who vouches for what it decides: its committee, in its domain.
@@ -570,6 +612,12 @@ impl Core {
     #[must_use]
     pub fn vouchers(&self) -> Vouchers {
         self.config.vouchers()
+    }
+
+    /// How its ranks take turns.
+    #[must_use]
+    pub const fn pace(&self) -> Pace {
+        self.config.pace
     }
 
     /// The proposers of the view it is in, by rank, on the chain it

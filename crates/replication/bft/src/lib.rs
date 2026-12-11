@@ -76,7 +76,7 @@ pub use committee::{
     Signatures, Unfit, Vouchers,
 };
 pub use core::{
-    Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Recipe,
+    Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Pace, Recipe,
     Recovered, SPAN, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
 };
 pub use message::Message;

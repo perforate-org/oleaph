@@ -8,6 +8,7 @@
 //! member <id> <addr> <transport key> <consensus key> <operator>
 //! writer <principal>
 //! ic-root-key <mainnet or DER in hex>
+//! pace <milliseconds>
 //! ```
 //!
 //! A charter with a `registry` line charters the global meta shard: the
@@ -35,6 +36,11 @@
 //! that root key vouches for. Without one, only callers' own keys count.
 //! Every member must read the same line, as it reads the same writers.
 //!
+//! A charter with a `pace` line has the committee's ranks take turns
+//! that many milliseconds apart, instead of [`Pace::DEFAULT`]: what a
+//! silent or late proposer costs. Members close to each other take a
+//! shorter one. The shards its splits make keep it.
+//!
 //! Keys are as `oleaph key` prints them. An operator is one word, and no
 //! operator runs two members: a committee tolerates a third of its
 //! members failing only when they fail apart.
@@ -55,10 +61,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_bft::{
-    Change, Committee, Config, Core, Domain, Epoch, Journal, Keeping, Ledger, Recovered, Setting,
-    Terms, Unfit, Vouchers, Writers,
+    Change, Committee, Config, Core, Domain, Epoch, Journal, Keeping, Ledger, Pace, Recovered,
+    Setting, Terms, Unfit, Vouchers, Writers,
 };
 use oleaph_client::{Client, Reach, Time};
 use oleaph_crypto::ic::RootKey;
@@ -88,6 +95,7 @@ pub struct Charter {
     first: Change,
     writers: Writers,
     trust: Trust,
+    pace: Pace,
 }
 
 /// What is wrong with a charter.
@@ -155,6 +163,9 @@ pub enum Problem {
     /// A second `ic-root-key` line.
     #[error("a charter names one Internet Computer")]
     SecondRootKey,
+    /// A second `pace` line.
+    #[error("a charter names one pace")]
+    SecondPace,
     /// A second line naming what a registration records, or its
     /// operator's signature.
     #[error("a registration records one thing, with one signature of its operator")]
@@ -322,6 +333,7 @@ struct Draft {
     seats: Seats,
     writers: BTreeSet<Principal>,
     root_key: Option<RootKey>,
+    pace: Option<Pace>,
 }
 
 impl Draft {
@@ -357,6 +369,14 @@ impl Draft {
                     None => Ok(()),
                 }
             }
+            ["pace", millis] => {
+                let millis = millis.parse().map_err(|_| Problem::Unreadable)?;
+                let pace = Pace::new(Duration::from_millis(millis));
+                match self.pace.replace(pace) {
+                    Some(_) => Err(Problem::SecondPace),
+                    None => Ok(()),
+                }
+            }
             _ => Err(Problem::Unknown(Form::Charter)),
         }
     }
@@ -383,6 +403,7 @@ impl Draft {
             first,
             writers,
             trust,
+            pace: self.pace.unwrap_or_default(),
         })
     }
 }
@@ -522,6 +543,7 @@ impl Seat<'_> {
             first,
             writers,
             trust,
+            pace,
         } = self.charter;
         let (committee, peers) = (first.committee().clone(), first.peers().clone());
         let (journal, recovered) = open_journal(dir)?;
@@ -538,8 +560,9 @@ impl Seat<'_> {
             trust: trust.clone(),
             quic: quic.clone(),
             births: births.clone(),
+            pace,
         };
-        let config = Config::new(self.node, key, committee, domain);
+        let config = Config::new(self.node, key, committee, domain).paced(pace);
         let ledger = Ledger::new(state)
             .on(Terms::first().with(Setting::Prove))
             .writers(writers)
@@ -582,6 +605,7 @@ pub struct Kin {
     trust: Trust,
     quic: Quic,
     births: Births,
+    pace: Pace,
 }
 
 impl Kin {
@@ -647,7 +671,8 @@ impl Kin {
             self.consensus.clone(),
             committee,
             vouchers.domain(),
-        );
+        )
+        .paced(self.pace);
         let (journal, recovered) = open_journal(dir)?;
         let ledger = ledger
             .writers(self.writers.clone())
@@ -675,6 +700,7 @@ fn open_journal(dir: &Path) -> oleaph_wal::Result<(Journal, Recovered)> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::time::Duration;
 
     use oleaph_bft::Writers;
     use oleaph_crypto::ic::RootKey;
@@ -683,7 +709,7 @@ mod tests {
     use oleaph_raft::NodeId;
     use oleaph_shard::{NamespaceId, ShardId};
 
-    use super::{Charter, CharterError, Form, Keeps, Problem, Unfit};
+    use super::{Charter, CharterError, Form, Keeps, Pace, Problem, Unfit};
 
     fn secret(id: u8) -> NodeSecret {
         NodeSecret::from_seed([id; 32])
@@ -781,6 +807,32 @@ mod tests {
                 problem: Problem::SecondRegistry,
             }),
             "once"
+        );
+    }
+
+    #[test]
+    fn a_charter_may_set_the_pace_of_its_ranks() {
+        let data = format!("shard 1\n{}", member(1, "a"));
+        assert_eq!(Charter::parse(&data).unwrap().pace, Pace::DEFAULT);
+        let paced = format!("{data}\npace 40");
+        assert_eq!(
+            Charter::parse(&paced).unwrap().pace,
+            Pace::new(Duration::from_millis(40))
+        );
+        assert_eq!(
+            Charter::parse(&format!("{paced}\npace 50")),
+            Err(CharterError::Line {
+                line: 4,
+                problem: Problem::SecondPace,
+            }),
+            "once"
+        );
+        assert_eq!(
+            Charter::parse(&format!("{data}\npace fast")),
+            Err(CharterError::Line {
+                line: 3,
+                problem: Problem::Unreadable,
+            }),
         );
     }
 
