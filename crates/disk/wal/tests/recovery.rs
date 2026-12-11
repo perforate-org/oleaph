@@ -260,6 +260,7 @@ fn purged(dir: &Path) -> Vec<(PathBuf, u64)> {
 fn one_purged(dir: &Path, len: usize) -> Wal {
     let mut options = Options::default();
     options.segment_size = 1;
+    options.spares = 0;
     let (mut wal, _, _) = open_with(dir, options, 0).unwrap();
     let _ = wal.append_batch([vec![1_u8; len]]).unwrap();
     let _ = wal.append_batch([b"next"]).unwrap();

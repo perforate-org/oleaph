@@ -1,6 +1,8 @@
 //! Segment files: `<first lsn as 20 digits>.wal`, a header, then frames.
 //! A purged segment is renamed `<first lsn as 20 digits>.purged`, and cut
-//! down a step at a time until it goes: see [`Purged`].
+//! down a step at a time until it goes: see [`Purged`]. Or it is kept as
+//! a spare, `<first lsn as 20 digits>.spare`, for a new segment to be
+//! written over: see [`Segment::recycle`].
 //!
 //! ```text
 //! header: magic "OLWL" | version u16 | flags u16 | first lsn u64 | anchor?
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bytes;
 use crate::disk::{self, Appender, sync_dir};
+use crate::frame;
 use crate::lsn::{Lsn, LsnFiles};
 use crate::seal::{Digest, Protection};
 
@@ -28,6 +31,7 @@ const VERSION: u16 = 1;
 const FLAG_SIGNED: u16 = 1;
 const FILES: LsnFiles = LsnFiles::new(".wal");
 const PURGED: LsnFiles = LsnFiles::new(".purged");
+const SPARE: LsnFiles = LsnFiles::new(".spare");
 
 /// How much of a purged segment one [`Purged::shrink`] cuts off. Freeing
 /// a file's blocks takes time in proportion to how many there are (13 to
@@ -104,11 +108,12 @@ impl Segment {
         &self.path
     }
 
-    /// The segments in `dir`, oldest first, and the purged ones not gone
-    /// yet. Other files are ignored.
-    pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Self>, Vec<Purged>)> {
+    /// The segments in `dir`, the purged ones not gone yet, and the
+    /// spares, each oldest first. Other files are ignored.
+    pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Self>, Vec<Purged>, Vec<Spare>)> {
         let mut segments = Vec::new();
         let mut purged = Vec::new();
+        let mut spares = Vec::new();
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -121,13 +126,20 @@ impl Segment {
                 });
             } else if let Some(first) = PURGED.parse(&name) {
                 purged.push((first, Purged::open(entry.path())?));
+            } else if let Some(first) = SPARE.parse(&name) {
+                spares.push(Spare {
+                    first,
+                    path: entry.path(),
+                });
             }
         }
         segments.sort_unstable_by_key(Self::first);
         purged.sort_unstable_by_key(|(first, _)| *first);
+        spares.sort_unstable_by_key(|spare| spare.first);
         Ok((
             segments,
             purged.into_iter().map(|(_, purged)| purged).collect(),
+            spares,
         ))
     }
 
@@ -144,6 +156,19 @@ impl Segment {
         Purged::open(to)
     }
 
+    /// Keeps the segment as a spare, for [`Segment::recycle`]: renamed, so
+    /// that no one reads it again. The rename is durable once the directory
+    /// is synced; until then a crash may leave the segment whole, which the
+    /// log purges again. `None` when the file is gone.
+    pub(crate) fn spare(self) -> io::Result<Option<Spare>> {
+        let Self { first, path } = self;
+        let to = path.with_file_name(SPARE.name(first));
+        match disk::rename(&path, &to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            renamed => renamed.map(|()| Some(Spare { first, path: to })),
+        }
+    }
+
     /// Creates the segment for `first` in `dir`, writes and syncs its header,
     /// and syncs `dir` so that the file survives a crash.
     pub(crate) fn create(dir: &Path, first: Lsn, format: Format) -> io::Result<(Self, Appender)> {
@@ -155,10 +180,36 @@ impl Segment {
         Ok((segment, file))
     }
 
+    /// Makes the segment for `first` in `dir` out of `spare`: writes its
+    /// header over the spare's start, and the end mark after it, syncs
+    /// them, and only then renames the spare, so that the log never finds
+    /// a segment of its own with an old header. Syncs `dir` so that the
+    /// segment survives a crash.
+    ///
+    /// The old frames past the mark stay: the log reads up to the mark,
+    /// and the records written from then on go over them. Writing over
+    /// blocks a file has makes each sync cheaper than growing a new file,
+    /// which also has to record where its new blocks are.
+    pub(crate) fn recycle(
+        dir: &Path,
+        spare: Spare,
+        first: Lsn,
+        format: Format,
+    ) -> io::Result<(Self, Appender)> {
+        let segment = Self::in_dir(dir, first);
+        let Spare { path, .. } = spare;
+        let mut file = Appender::overwrite(&path)?;
+        file.write_marked(&mut header(first, format), &frame::END)?;
+        file.sync_data()?;
+        file.rename(&segment.path)?;
+        sync_dir(dir)?;
+        Ok((segment, file))
+    }
+
     /// Reopens the segment to append after its last valid frame at `len`,
     /// cutting off anything beyond it.
     pub(crate) fn reopen(&self, len: u64) -> io::Result<Appender> {
-        let file = Appender::open(&self.path)?;
+        let mut file = Appender::open(&self.path)?;
         if file.len()? != len {
             file.truncate(len)?;
         }
@@ -171,6 +222,28 @@ impl Segment {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
+    }
+}
+
+/// A segment out of the log, kept to be written over by a new one: see
+/// [`Segment::recycle`].
+#[derive(Debug)]
+pub(crate) struct Spare {
+    /// The first record of the segment it was, which names it.
+    first: Lsn,
+    path: PathBuf,
+}
+
+impl Spare {
+    /// Gives the spare up, to be cut down and removed as purged segments
+    /// are: see [`Purged::shrink`].
+    pub(crate) fn purge(self) -> io::Result<Purged> {
+        let to = self.path.with_file_name(PURGED.name(self.first));
+        match disk::rename(&self.path, &to) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            renamed => renamed?,
+        }
+        Purged::open(to)
     }
 }
 

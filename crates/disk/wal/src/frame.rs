@@ -1,4 +1,8 @@
 //! Record frames: `payload len u32 | crc32c u32 | lsn u64 | payload`.
+//!
+//! [`END`] is no frame's header: read as one, its length is too large.
+//! It marks where the records end in a segment written over an old one,
+//! whose old frames lie past it.
 
 use crate::bytes;
 use crate::checksum::crc32c;
@@ -15,10 +19,13 @@ pub const MAX_PAYLOAD_LEN: usize = 64 * 1024 * 1024;
 /// Largest payload a frame can hold: a record's payload and its seal.
 const MAX_FRAME_PAYLOAD_LEN: usize = MAX_PAYLOAD_LEN + MAX_SEAL_LEN;
 
+/// Marks the end of the records, where more bytes follow.
+pub(crate) const END: [u8; HEADER_LEN] = *b"OLWL end mark\0\0\0";
+
 /// What the start of a buffer holds.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Decoded<'a> {
-    /// Nothing: the buffer is empty.
+    /// Nothing: the buffer is empty, or starts with [`END`].
     End,
     /// A valid frame of `len` bytes.
     Record {
@@ -50,7 +57,7 @@ pub(crate) fn encode(lsn: Lsn, payload: &[u8], seal: &[u8], out: &mut Vec<u8>) -
 
 /// Reads the frame at the start of `buf`.
 pub(crate) fn decode(buf: &[u8]) -> Decoded<'_> {
-    if buf.is_empty() {
+    if buf.is_empty() || buf.starts_with(&END) {
         return Decoded::End;
     }
     let (Some(len), Some(crc), Some(lsn)) = (
@@ -136,6 +143,23 @@ mod tests {
     #[test]
     fn empty_buffer_is_the_end() {
         assert_eq!(decode(&[]), Decoded::End, "empty");
+    }
+
+    #[test]
+    fn the_end_mark_ends_the_records_and_no_frame_starts_with_it() {
+        let mut marked = super::END.to_vec();
+        marked.extend_from_slice(&framed(1, b"stale"));
+        assert_eq!(decode(&marked), Decoded::End, "marked");
+        assert_eq!(
+            decode(&super::END[..HEADER_LEN - 1]),
+            Decoded::Invalid(InvalidFrame::TruncatedHeader),
+            "short of a mark"
+        );
+        let mark: [u8; 4] = super::END[..4].try_into().unwrap();
+        assert!(
+            usize::try_from(u32::from_le_bytes(mark)).unwrap() > super::MAX_FRAME_PAYLOAD_LEN,
+            "no frame is that long"
+        );
     }
 
     #[test]
