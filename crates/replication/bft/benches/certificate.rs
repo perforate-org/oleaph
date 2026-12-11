@@ -23,8 +23,9 @@ use oleaph_crypto::lms::{self, Height};
 use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_shard::ShardId;
 use {
-    blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_storage as _,
-    oleaph_wal as _, parking_lot as _, proptest as _, tempfile as _, thiserror as _,
+    blake3 as _, futures_channel as _, futures_util as _, oleaph_codec as _, oleaph_itf as _,
+    oleaph_storage as _, oleaph_wal as _, parking_lot as _, proptest as _, tempfile as _,
+    thiserror as _,
 };
 
 /// The algorithms a consensus key may move to, and Ed25519, which it
