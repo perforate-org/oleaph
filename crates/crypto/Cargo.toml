@@ -29,6 +29,7 @@ ml-dsa.workspace = true
 p256.workspace = true
 sha2.workspace = true
 shake.workspace = true
+slh-dsa.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }
 thiserror.workspace = true
@@ -45,6 +46,7 @@ criterion.workspace = true
 k256 = { workspace = true, features = ["pkcs8"] }
 ml-dsa = { workspace = true, features = ["pkcs8"] }
 p256 = { workspace = true, features = ["pkcs8"] }
+pkcs8 = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 
 [[bench]]

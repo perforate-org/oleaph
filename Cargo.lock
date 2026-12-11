@@ -1040,10 +1040,12 @@ dependencies = [
  "ml-dsa",
  "oleaph-codec",
  "p256",
+ "pkcs8",
  "proptest",
  "sha2 0.10.9",
  "sha2 0.11.2",
  "shake",
+ "slh-dsa",
  "thiserror",
  "verus_builtin_macros",
  "vstd",
@@ -1913,6 +1915,25 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "slh-dsa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+dependencies = [
+ "const-oid",
+ "digest 0.11.3",
+ "hmac",
+ "hybrid-array",
+ "pkcs8",
+ "rand_core",
+ "sha2 0.11.2",
+ "shake",
+ "signature",
+ "typenum",
+ "zerocopy",
+]
 
 [[package]]
 name = "smallvec"

@@ -13,6 +13,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::Algorithm;
 use crate::der;
+use crate::hashed::{HashedPublic, HashedSecret};
 use crate::lattice::{HybridPublic, HybridSecret, LatticePublic, LatticeSecret};
 
 /// A secret key that signs.
@@ -29,6 +30,7 @@ enum Secret {
     EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
     MlDsa65(Box<LatticeSecret>),
     MlDsa65Ed25519(Box<HybridSecret>),
+    SlhDsaSha2_128f(Box<HashedSecret>),
 }
 
 impl SigningKey {
@@ -57,6 +59,9 @@ impl SigningKey {
             Algorithm::MlDsa65Ed25519 => Self(Secret::MlDsa65Ed25519(Box::new(
                 HybridSecret::from_seed(seed),
             ))),
+            Algorithm::SlhDsaSha2_128f => Self(Secret::SlhDsaSha2_128f(Box::new(
+                HashedSecret::from_seed(seed),
+            ))),
         }
     }
 
@@ -69,6 +74,7 @@ impl SigningKey {
             Secret::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
             Secret::MlDsa65(_) => Algorithm::MlDsa65,
             Secret::MlDsa65Ed25519(_) => Algorithm::MlDsa65Ed25519,
+            Secret::SlhDsaSha2_128f(_) => Algorithm::SlhDsaSha2_128f,
         }
     }
 
@@ -86,6 +92,9 @@ impl SigningKey {
             Secret::MlDsa65(key) => VerifyingKey(Public::MlDsa65(Arc::clone(key.public()))),
             Secret::MlDsa65Ed25519(key) => {
                 VerifyingKey(Public::MlDsa65Ed25519(Arc::clone(key.public())))
+            }
+            Secret::SlhDsaSha2_128f(key) => {
+                VerifyingKey(Public::SlhDsaSha2_128f(Box::new(key.public())))
             }
         }
     }
@@ -111,6 +120,7 @@ impl SigningKey {
             }
             Secret::MlDsa65(key) => key.sign(message),
             Secret::MlDsa65Ed25519(key) => key.sign(message),
+            Secret::SlhDsaSha2_128f(key) => key.sign(message),
         };
         Signature {
             algorithm: self.algorithm(),
@@ -129,6 +139,7 @@ impl SigningKey {
             Secret::EcdsaSecp256k1(key) => key.to_bytes().to_vec(),
             Secret::MlDsa65(key) => key.seed().to_vec(),
             Secret::MlDsa65Ed25519(key) => key.private_key().to_vec(),
+            Secret::SlhDsaSha2_128f(key) => key.to_bytes().to_vec(),
         };
         der::pkcs8(self.algorithm(), &secret, public.as_bytes())
     }
@@ -157,6 +168,7 @@ enum Public {
     /// Shared, since the key holds its expanded matrix (about 30 KiB).
     MlDsa65(Arc<LatticePublic>),
     MlDsa65Ed25519(Arc<HybridPublic>),
+    SlhDsaSha2_128f(Box<HashedPublic>),
 }
 
 /// An ECDSA public key with its uncompressed SEC1 encoding, which is what
@@ -239,6 +251,8 @@ impl VerifyingKey {
             }
             Algorithm::MlDsa65Ed25519 => HybridPublic::from_bytes(bytes)
                 .map(|key| Self(Public::MlDsa65Ed25519(Arc::new(key)))),
+            Algorithm::SlhDsaSha2_128f => HashedPublic::from_bytes(bytes)
+                .map(|key| Self(Public::SlhDsaSha2_128f(Box::new(key)))),
         }
     }
 
@@ -251,6 +265,7 @@ impl VerifyingKey {
             Public::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
             Public::MlDsa65(_) => Algorithm::MlDsa65,
             Public::MlDsa65Ed25519(_) => Algorithm::MlDsa65Ed25519,
+            Public::SlhDsaSha2_128f(_) => Algorithm::SlhDsaSha2_128f,
         }
     }
 
@@ -263,6 +278,7 @@ impl VerifyingKey {
             Public::EcdsaSecp256k1(point) => &point.encoded,
             Public::MlDsa65(key) => key.as_bytes(),
             Public::MlDsa65Ed25519(key) => key.as_bytes(),
+            Public::SlhDsaSha2_128f(key) => key.as_bytes(),
         }
     }
 
@@ -308,6 +324,7 @@ impl VerifyingKey {
                 .is_ok_and(|ecdsa| point.key.verify(message, &ecdsa).is_ok()),
             Public::MlDsa65(key) => key.verify(message, bytes),
             Public::MlDsa65Ed25519(key) => key.verify(message, bytes),
+            Public::SlhDsaSha2_128f(key) => key.verify(message, bytes),
         }
     }
 

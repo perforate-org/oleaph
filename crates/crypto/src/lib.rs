@@ -12,7 +12,8 @@
 //! Internet Identity's session keys sign with P-256, and many wallets with
 //! secp256k1; ML-DSA-65, which a quantum computer does not break; and
 //! the composite of ML-DSA-65 and Ed25519, which holds while either
-//! does.
+//! does; and SLH-DSA-SHA2-128f, which rests on hashing alone, should
+//! ML-DSA fail.
 //! Adding one means a new
 //! [`Algorithm`] variant, its key types behind [`SigningKey`] and
 //! [`VerifyingKey`], its DER encodings, and a derivation context per
@@ -45,6 +46,7 @@
 mod algorithm;
 mod delegation;
 mod der;
+mod hashed;
 #[cfg(feature = "ic")]
 pub mod ic;
 mod key;

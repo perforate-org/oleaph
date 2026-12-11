@@ -35,6 +35,15 @@
 //! composite SubjectPublicKeyInfo  30 82 07 d1 30 0a 06 08 2b 06 01 05 05 07 06 30 03 82 07 c1 00 | ML-DSA key [1952] | Ed25519 key [32]
 //! composite PKCS #8               30 51 02 01 00 30 0a 06 08 2b 06 01 05 05 07 06 30 04 40 | ML-DSA seed [32] | Ed25519 seed [32]
 //! ```
+//!
+//! An SLH-DSA-SHA2-128f key's (RFC 9909) names `id-slh-dsa-sha2-128f`,
+//! with no parameters; its private key is FIPS 205's, `SK.seed`, `SK.prf`,
+//! `PK.seed` and `PK.root`:
+//!
+//! ```text
+//! SLH-DSA SubjectPublicKeyInfo    30 30 30 0b 06 09 60 86 48 01 65 03 04 03 15 03 21 00 | key [32]
+//! SLH-DSA PKCS #8                 30 52 02 01 00 30 0b 06 09 60 86 48 01 65 03 04 03 15 04 40 | key [64]
+//! ```
 
 use crate::Algorithm;
 
@@ -101,6 +110,19 @@ const ML_DSA_65_ED25519_PKCS8: [u8; 19] = [
     0x30, 0x04, 0x40,
 ];
 
+/// The bytes of an SLH-DSA-SHA2-128f `SubjectPublicKeyInfo` before the
+/// key.
+const SLH_DSA_SHA2_128F_SPKI: [u8; 18] = [
+    0x30, 0x30, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x15, 0x03,
+    0x21, 0x00,
+];
+
+/// The bytes of an SLH-DSA-SHA2-128f PKCS #8 private key before the key.
+const SLH_DSA_SHA2_128F_PKCS8: [u8; 20] = [
+    0x30, 0x52, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+    0x03, 0x15, 0x04, 0x40,
+];
+
 /// The bytes of an ECDSA private key between the scalar and the point:
 /// the point, as an explicitly tagged bit string.
 const ECDSA_PKCS8_POINT: [u8; 5] = [0xa1, 0x44, 0x03, 0x42, 0x00];
@@ -112,6 +134,7 @@ const fn spki_prefix(algorithm: Algorithm) -> &'static [u8] {
         Algorithm::EcdsaSecp256k1 => &SECP256K1_SPKI,
         Algorithm::MlDsa65 => &ML_DSA_65_SPKI,
         Algorithm::MlDsa65Ed25519 => &ML_DSA_65_ED25519_SPKI,
+        Algorithm::SlhDsaSha2_128f => &SLH_DSA_SHA2_128F_SPKI,
     }
 }
 
@@ -131,8 +154,8 @@ pub(crate) fn spki_key(spki: &[u8]) -> Option<(Algorithm, &[u8])> {
 
 /// The PKCS #8 encoding of the `algorithm` key whose secret is `secret`
 /// and whose public key is `public`: an Ed25519 or ML-DSA key holds its
-/// seed alone, a composite its two seeds, an ECDSA key its scalar and its
-/// point.
+/// seed alone, a composite its two seeds, an SLH-DSA key its FIPS 205
+/// encoding, an ECDSA key its scalar and its point.
 pub(crate) fn pkcs8(algorithm: Algorithm, secret: &[u8], public: &[u8]) -> Vec<u8> {
     match algorithm {
         Algorithm::Ed25519 => [ED25519_PKCS8.as_slice(), secret].concat(),
@@ -148,6 +171,7 @@ pub(crate) fn pkcs8(algorithm: Algorithm, secret: &[u8], public: &[u8]) -> Vec<u
         .concat(),
         Algorithm::MlDsa65 => [ML_DSA_65_PKCS8.as_slice(), secret].concat(),
         Algorithm::MlDsa65Ed25519 => [ML_DSA_65_ED25519_PKCS8.as_slice(), secret].concat(),
+        Algorithm::SlhDsaSha2_128f => [SLH_DSA_SHA2_128F_PKCS8.as_slice(), secret].concat(),
     }
 }
 
@@ -199,6 +223,16 @@ mod tests {
             pkcs8(Algorithm::MlDsa65Ed25519, &[7; 64], &[]).len(),
             83,
             "composite PKCS #8"
+        );
+        assert_eq!(
+            spki(Algorithm::SlhDsaSha2_128f, &[7; 32]).len(),
+            50,
+            "SLH-DSA SPKI"
+        );
+        assert_eq!(
+            pkcs8(Algorithm::SlhDsaSha2_128f, &[7; 64], &[]).len(),
+            84,
+            "SLH-DSA PKCS #8"
         );
     }
 

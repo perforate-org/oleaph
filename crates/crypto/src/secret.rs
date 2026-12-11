@@ -68,7 +68,8 @@ impl KeyPurpose {
             Algorithm::EcdsaP256
             | Algorithm::EcdsaSecp256k1
             | Algorithm::MlDsa65
-            | Algorithm::MlDsa65Ed25519 => format!("{purpose} {algorithm}"),
+            | Algorithm::MlDsa65Ed25519
+            | Algorithm::SlhDsaSha2_128f => format!("{purpose} {algorithm}"),
         }
     }
 }
