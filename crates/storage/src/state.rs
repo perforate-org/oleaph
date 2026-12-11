@@ -500,6 +500,13 @@ impl<M: Keys> KvStateOn<M> {
 
     /// Forgets the versions of `key` behind `horizon`, and notes when it
     /// is due next.
+    ///
+    /// The list of keys due keeps an entry each time a key's due version
+    /// moves and drops none of the old ones, so most entries it reaches
+    /// for a key written often are stale: the key is due later, under the
+    /// entry its last move made. Such a key is left as it is and not noted
+    /// again, so that a key has one live entry however often it is
+    /// written, and reaching it costs no copy of its versions.
     fn forget_key(
         &mut self,
         key: Vec<u8>,
@@ -509,6 +516,14 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
+        let reached = self
+            .keys
+            .versions(&key, self.version)?
+            .and_then(|history| history.due())
+            .is_some_and(|due| due <= horizon);
+        if !reached {
+            return Ok(());
+        }
         let mut next = None;
         self.keys.sweep_key(&key, self.version, |key, history| {
             let (swept, due) = sweeping(key, history, horizon, noted);
