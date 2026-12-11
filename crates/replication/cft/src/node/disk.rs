@@ -381,19 +381,34 @@ impl Load {
     }
 }
 
+/// A yield longer than this means another thread wanted the core.
+const SLOW_YIELD: Duration = Duration::from_micros(3);
+
+/// How many slow yields the disk's thread takes before it gives the core
+/// up and sleeps: one alone is common, a low-priority job that ran.
+const SLOW_YIELDS: u8 = 3;
+
 /// The next job; while they come one at a time, looked for a while before
-/// it sleeps for it.
+/// it sleeps for it, yielding the core between looks and giving up once
+/// others want it (as `RocksDB`'s write thread waits for its leader).
 fn next_job(queue: &Receiver<Job>, load: Load) -> Result<Job, RecvTimeoutError> {
     let look = match load {
         Load::Alone => LOOK,
         Load::Crowded => Duration::ZERO,
     };
     let since = Instant::now();
+    let mut slow: u8 = 0;
     loop {
         match queue.try_recv() {
             Ok(job) => return Ok(job),
             Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
-            Err(TryRecvError::Empty) if since.elapsed() < look => std::hint::spin_loop(),
+            Err(TryRecvError::Empty) if since.elapsed() < look && slow < SLOW_YIELDS => {
+                let yielded = Instant::now();
+                std::thread::yield_now();
+                if yielded.elapsed() >= SLOW_YIELD {
+                    slow = slow.saturating_add(1);
+                }
+            }
             Err(TryRecvError::Empty) => {
                 return queue.recv().map_err(|_| RecvTimeoutError::Disconnected);
             }
