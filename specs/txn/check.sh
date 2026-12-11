@@ -45,7 +45,7 @@ if runs mutants; then
     "a one-shard command ignores conflicts|s/val commits = not\(conflict\(s, t\)\)/val commits = true/"
     "prepare ignores changed reads|s/val changed = reads\.exists/val changed = false and reads.exists/"
     "prepare ignores locks|s/val locked = lockedOn/val locked = false and lockedOn/"
-    "a script ignores locks|s/val runs = not\(lockedOn\(s, t\)\)/val runs = true/"
+    "a script ignores locks|s/ else not\(lockedOn\(s, t\)\)/ else true/"
     "a watched script ignores what it read|s/val runs = if \(watches\) not\(conflict\(s, t\)\)/val runs = if (watches) not(lockedOn(s, t))/"
     "a script reads what it read before|s/valueAt\(k, shards\.get\(s\)\.version\)/coords.get(t).seen.get(k)/"
     "resolve ignores the primary|s/val verdict = decides\(shownOf\(atPrimary\.shard, p, t\)/val verdict = Abort; val unused = decides(shownOf(atPrimary.shard, p, t)/"

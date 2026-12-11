@@ -239,6 +239,17 @@ fn redis_commands_reach_keys_on_both_shards() {
             ),
             ("EXISTS counter/0 counter/1 counter/3", ":2\r\n"),
             ("INCR counter/2", ":1\r\n"),
+            // Watched at the version the leader read it at: it was
+            // written before, and the transaction runs.
+            ("WATCH counter/2", "+OK\r\n"),
+            ("MULTI", "+OK\r\n"),
+            ("INCR counter/2", "+QUEUED\r\n"),
+            ("DECR counter/2", "+QUEUED\r\n"),
+            ("EXEC", "*2\r\n:2\r\n:1\r\n"),
+            (
+                "WATCH counter/0 counter/3",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
             ("SET counter/0 c XX GET", "$1\r\na\r\n"),
             (
                 "KEYS *",
