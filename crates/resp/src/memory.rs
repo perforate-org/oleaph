@@ -12,6 +12,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use crate::keyspace::Keyspace;
+use crate::part;
 
 /// A value and how long it lives.
 type Held = (Vec<u8>, Lifetime);
@@ -35,10 +36,10 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    /// Keys on two shards, the second from `at` on.
+    /// Keys on two shards, the second from the Redis key named `at` on.
     pub(crate) fn split(at: &[u8]) -> Self {
         Self {
-            split: Some(at.to_vec()),
+            split: Some(oleaph_storage::group::prefix(at)),
             ..Self::default()
         }
     }
@@ -118,8 +119,17 @@ impl Memory {
         Ok(())
     }
 
-    /// Every key and its value, as they are now.
+    /// Every Redis key that holds a string, and the string, as they are
+    /// now.
     pub(crate) fn keys(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        self.live()
+            .into_iter()
+            .filter_map(|(key, value)| Some((part::named(&key)?.0, value)))
+            .collect()
+    }
+
+    /// Every key of the keyspace that lives now, and its value.
+    fn live(&self) -> BTreeMap<Vec<u8>, Vec<u8>> {
         let now = self.now();
         self.keys
             .lock()
@@ -133,12 +143,12 @@ impl Memory {
 impl Keyspace for Memory {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.round();
-        Ok(self.keys().get(key).cloned())
+        Ok(self.live().get(key).cloned())
     }
 
     async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
         self.round();
-        let held = self.keys();
+        let held = self.live();
         Ok(keys.iter().map(|key| held.get(key).cloned()).collect())
     }
 
@@ -176,7 +186,7 @@ impl Keyspace for Memory {
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {
         let mut entries: Vec<(Vec<u8>, Vec<u8>)> = self
-            .keys()
+            .live()
             .range(start.to_vec()..)
             .take(3)
             .map(|(key, value)| (key.clone(), value.clone()))

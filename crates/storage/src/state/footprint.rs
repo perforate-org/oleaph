@@ -93,6 +93,7 @@ mod tests {
     use super::Footprint;
     use crate::command::Command;
     use crate::command::batch::WriteBatch;
+    use crate::group;
     use crate::state::KvState;
     use crate::version::Version;
 
@@ -154,6 +155,33 @@ mod tests {
             Some([2].as_slice()),
             "the first key"
         );
+    }
+
+    #[test]
+    fn the_middle_keeps_a_group_whole() {
+        let put = |state: &mut KvState, step, key: Vec<u8>, len| {
+            let batch = WriteBatch::new().put(key, vec![0; len]);
+            let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
+        };
+        // The middle falls among the fields of "b": the split moves to
+        // where "b" begins.
+        let mut state = KvState::default();
+        put(&mut state, 1, group::key(b"a", b"s"), 10);
+        put(&mut state, 2, group::key(b"b", b"h"), 1);
+        put(&mut state, 3, group::key(b"b", b"f1"), 10);
+        put(&mut state, 4, group::key(b"b", b"f2"), 10);
+        put(&mut state, 5, group::key(b"b", b"f3"), 10);
+        assert_eq!(
+            state.middle().sure().as_deref(),
+            Some(group::prefix(b"b").as_slice()),
+            "where b begins"
+        );
+        // A group alone does not split.
+        let mut alone = KvState::default();
+        put(&mut alone, 1, group::key(b"b", b"f1"), 10);
+        put(&mut alone, 2, group::key(b"b", b"f2"), 10);
+        put(&mut alone, 3, group::key(b"b", b"f3"), 10);
+        assert_eq!(alone.middle().sure(), None, "nothing before b");
     }
 
     fn writes() -> impl Strategy<Value = Vec<(u8, Option<usize>)>> {

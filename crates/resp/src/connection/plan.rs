@@ -9,6 +9,7 @@ use oleaph_storage::{Answer as Said, Op, WriteBatch};
 
 use super::{telling, unexpected};
 use crate::command::{Answer, Command, Control, Ends, Lives, Multi, Renew, Told, When};
+use crate::part;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -85,13 +86,12 @@ enum Shape {
 impl Plan {
     /// How `command` runs, or what it is when it runs alone.
     pub(super) fn of(command: Command) -> Result<Self, Alone> {
-        let lasting = Lives::Ending(Ends::Never);
         let (how, shape) = match command {
-            Command::Get(key) | Command::GetEx(key, None) => (read([key]), Shape::Value),
-            Command::Exists(keys) => (How::Read(keys), Shape::Count),
-            Command::MGet(keys) => (How::Read(keys), Shape::Values),
-            Command::Strlen(key) => (read([key]), Shape::Length),
-            Command::Type(key) => (read([key]), Shape::Kind),
+            Command::Get(key) | Command::GetEx(key, None) => (read([&key]), Shape::Value),
+            Command::Exists(keys) => (read_all(&keys), Shape::Count),
+            Command::MGet(keys) => (read_all(&keys), Shape::Values),
+            Command::Strlen(key) => (read([&key]), Shape::Length),
+            Command::Type(key) => (read([&key]), Shape::Kind),
             Command::Set {
                 key,
                 value,
@@ -99,62 +99,59 @@ impl Plan {
                 answer,
                 lives,
             } => {
-                let shape = if (when, answer, lives) == (When::Always, Answer::Done, lasting) {
+                let shape = if (when, answer, lives) == (When::Always, Answer::Done, LASTING) {
                     Shape::Written
                 } else {
                     Shape::Set(when, answer)
                 };
-                let put = Op::Put {
-                    key,
-                    value,
-                    when,
-                    lives,
-                };
-                (How::Run(vec![put]), shape)
+                (How::Run(vec![put(&key, value, when, lives)]), shape)
             }
             Command::MSet(pairs) => {
-                let put = |(key, value)| Op::Put {
-                    key,
-                    value,
-                    when: When::Always,
-                    lives: lasting,
-                };
-                (
-                    How::Run(pairs.into_iter().map(put).collect()),
-                    Shape::Written,
-                )
+                let puts = pairs
+                    .into_iter()
+                    .map(|(key, value)| put(&key, value, When::Always, LASTING));
+                (How::Run(puts.collect()), Shape::Written)
             }
             Command::SetNx(key, value) => {
-                let put = Op::Put {
-                    key,
-                    value,
-                    when: When::Absent,
-                    lives: lasting,
-                };
+                let put = put(&key, value, When::Absent, LASTING);
                 (How::Run(vec![put]), Shape::SetNx)
             }
-            Command::GetDel(key) => (How::Run(vec![Op::Take { key }]), Shape::Old),
+            Command::GetDel(key) => (
+                How::Run(vec![Op::Take {
+                    key: part::string(&key),
+                }]),
+                Shape::Old,
+            ),
             Command::Del(keys) => {
-                let take = |key| Op::Take { key };
+                let take = |key: Vec<u8>| Op::Take {
+                    key: part::string(&key),
+                };
                 (
                     How::Run(keys.into_iter().map(take).collect()),
                     Shape::Removed,
                 )
             }
             Command::IncrBy { key, by, within } => {
+                let key = part::string(&key);
                 (How::Run(vec![Op::Add { key, by, within }]), Shape::Integer)
             }
             Command::Append(key, value) => {
+                let key = part::string(&key);
                 (How::Run(vec![Op::Append { key, value }]), Shape::Integer)
             }
-            Command::Expire { key, ends, when } => (
-                How::Run(vec![Op::Expire { key, ends, when }]),
-                Shape::Integer,
-            ),
+            Command::Expire { key, ends, when } => {
+                let key = part::string(&key);
+                (
+                    How::Run(vec![Op::Expire { key, ends, when }]),
+                    Shape::Integer,
+                )
+            }
             Command::Lifetime(key, told) => {
+                let key = part::string(&key);
                 (How::Run(vec![Op::Lifetime { key }]), Shape::Lifetime(told))
             }
             Command::GetEx(key, Some(ends)) => {
+                let key = part::string(&key);
                 let get = Op::Get { key: key.clone() };
                 let expire = Op::Expire {
                     key,
@@ -342,7 +339,25 @@ fn values_of(answers: &[Said]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
         .collect()
 }
 
-/// A read of `keys`.
-fn read<const N: usize>(keys: [Vec<u8>; N]) -> How {
-    How::Read(keys.into())
+/// What a value lives as unless a command says otherwise: for ever.
+const LASTING: Lives = Lives::Ending(Ends::Never);
+
+/// A write of `value` to the string `name` names, if `when` admits it.
+fn put(name: &[u8], value: Vec<u8>, when: When, lives: Lives) -> Op {
+    Op::Put {
+        key: part::string(name),
+        value,
+        when,
+        lives,
+    }
+}
+
+/// A read of the strings `names` name.
+fn read<const N: usize>(names: [&[u8]; N]) -> How {
+    How::Read(names.into_iter().map(part::string).collect())
+}
+
+/// A read of the strings `names` name.
+fn read_all(names: &[Vec<u8>]) -> How {
+    How::Read(names.iter().map(|name| part::string(name)).collect())
 }

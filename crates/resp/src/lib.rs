@@ -34,6 +34,7 @@ mod grammar;
 mod keyspace;
 #[cfg(test)]
 mod memory;
+mod part;
 mod pattern;
 mod refusal;
 mod reply;

@@ -9,7 +9,6 @@ use std::ops::{Bound, RangeInclusive};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_tree::{Checkpoints, TreeError};
-use oleaph_wal::Lsn;
 
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
@@ -1003,11 +1002,29 @@ impl<M: Keys> KvStateOn<M> {
     /// no split leaves both sides with a key. In pages, it goes down the
     /// tree by the tallies of its branches; in memory, it walks every key.
     ///
+    /// A key of a [`group`](crate::group) moves the split to where its
+    /// group begins, so that the group stays whole: `None` when no key lies
+    /// before it.
+    ///
     /// # Errors
     ///
     /// When the medium fails.
     pub fn middle(&self) -> Result<Option<Cow<'_, [u8]>>, M::Error> {
-        self.keys.middle(self.version)
+        let Some(middle) = self.keys.middle(self.version)? else {
+            return Ok(None);
+        };
+        let Some(start) = crate::group::start(&middle) else {
+            return Ok(Some(middle));
+        };
+        let start = start.to_vec();
+        match self
+            .histories(Bound::Unbounded, Bound::Excluded(&start))
+            .next()
+        {
+            Some(Err(error)) => Err(error),
+            Some(Ok(_)) => Ok(Some(Cow::Owned(start))),
+            None => Ok(None),
+        }
     }
 
     /// The keys between `start` and `end` with their histories. An empty or
@@ -1933,36 +1950,6 @@ fn keeps(
         Swept::Changed
     } else {
         Swept::Same
-    }
-}
-
-/// A [`KvState`] and the last log record applied to it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct LoggedState {
-    state: KvState,
-    applied: Lsn,
-}
-
-impl LoggedState {
-    pub(crate) const fn new(state: KvState, applied: Lsn) -> Self {
-        Self { state, applied }
-    }
-
-    /// Applies the command logged at `lsn`, which must come after
-    /// [`LoggedState::applied`], at the version `lsn` names.
-    pub(crate) fn apply(&mut self, lsn: Lsn, command: Command) -> Outcome {
-        debug_assert!(lsn > self.applied, "records apply in log order");
-        self.applied = lsn;
-        self.state.apply(Version::from(lsn), command).sure()
-    }
-
-    pub(crate) const fn state(&self) -> &KvState {
-        &self.state
-    }
-
-    /// The last record applied, or [`Lsn::ZERO`].
-    pub(crate) const fn applied(&self) -> Lsn {
-        self.applied
     }
 }
 
