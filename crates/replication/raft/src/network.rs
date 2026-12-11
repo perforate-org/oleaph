@@ -44,4 +44,13 @@ pub trait Connection: Send + Sync + 'static {
         message: Message,
         deadline: Duration,
     ) -> impl Future<Output = Result<Response, Failure>> + Send;
+
+    /// Sends `message`, which nothing answers, after those posted before
+    /// it, waiting at most `deadline` to hand it over. A message it could
+    /// not hand over is lost, as the network may lose one.
+    fn post(&mut self, message: Message, deadline: Duration) -> impl Future<Output = ()> + Send {
+        async move {
+            let _answer = self.call(message, deadline).await;
+        }
+    }
 }

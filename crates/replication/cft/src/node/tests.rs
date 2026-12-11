@@ -965,8 +965,10 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     // The thread panicked on the network's thread, say: nothing stopped
     // the replica yet, and the next one to find the core broken does.
     let config = Config::new(node(1), Patience::new(1, 2), 5, 1);
+    let driver = bare(founded(config, &[1]));
     let shared = Arc::new(super::Shared {
-        driver: Mutex::new(bare(founded(config, &[1]))),
+        members: super::status::Published::new(driver.core.members().clone()),
+        driver: Mutex::new(driver),
         proposals: Mutex::new(Vec::new()),
         synced: Mutex::new(None),
         stopped: AtomicBool::new(false),

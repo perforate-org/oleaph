@@ -16,7 +16,8 @@ use quinn::crypto::rustls::QuicServerConfig;
 use crate::Inbox;
 #[cfg(feature = "bft")]
 use crate::bft::Replicas;
-use crate::connection::{Channel, MAX_MESSAGE, Quic};
+use crate::connection::{Channel, Quic};
+use crate::frame::{self, MAX_MESSAGE};
 use crate::roster::{Caller, Members, Roster};
 use crate::tls::{Identity, presented_key};
 
@@ -231,7 +232,9 @@ async fn accept(endpoint: quinn::Endpoint, roster: Arc<Roster>, serving: Serving
     }
 }
 
-/// Serves one connection: one request per stream, each in its own task.
+/// Serves one connection: one request per bidirectional stream, each in
+/// its own task, and the messages posted on each unidirectional stream,
+/// in order.
 async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Serving) {
     let Ok(connection) = incoming.await else {
         return;
@@ -240,13 +243,80 @@ async fn connection(incoming: quinn::Incoming, roster: Arc<Roster>, serving: Ser
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
     };
-    while let Ok((send, recv)) = connection.accept_bi().await {
-        // A node that left the membership is cut off on its next request.
-        let Some(caller) = roster.identify(&key) else {
-            connection.close(quinn::VarInt::from_u32(2), b"not a member");
+    loop {
+        let accepted = tokio::select! {
+            asked = connection.accept_bi() => asked.map(Accepted::Asked),
+            posted = connection.accept_uni() => posted.map(Accepted::Posted),
+        };
+        let Ok(accepted) = accepted else {
             return;
         };
-        drop(tokio::spawn(stream(caller, send, recv, serving.clone())));
+        // A node that left the membership is cut off on its next request.
+        let Some(caller) = roster.identify(&key) else {
+            return cut_off(&connection);
+        };
+        match accepted {
+            Accepted::Asked((send, recv)) => {
+                drop(tokio::spawn(stream(caller, send, recv, serving.clone())));
+            }
+            Accepted::Posted(recv) => {
+                let posting = Posting {
+                    connection: connection.clone(),
+                    roster: Arc::clone(&roster),
+                    key: key.clone(),
+                };
+                drop(tokio::spawn(posted(posting, recv, serving.clone())));
+            }
+        }
+    }
+}
+
+/// A stream a peer opened.
+enum Accepted {
+    /// One it asks on, and reads the answer from.
+    Asked((quinn::SendStream, quinn::RecvStream)),
+    /// One it posts on, and expects no answer from.
+    Posted(quinn::RecvStream),
+}
+
+/// Who posts on a stream: the connection, and the key it identifies by.
+struct Posting {
+    connection: quinn::Connection,
+    roster: Arc<Roster>,
+    key: VerifyingKey,
+}
+
+fn cut_off(connection: &quinn::Connection) {
+    connection.close(quinn::VarInt::from_u32(2), b"not a member");
+}
+
+/// Delivers the Raft messages a node posts on `recv`, one after another,
+/// for as long as it stays a member. Nothing answers them: a message its
+/// replica refuses is dropped, as the network may drop one. A message
+/// that does not decode, or claims another sender, ends the stream: the
+/// rest of it cannot be trusted either.
+async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+    let mut tag = [0];
+    let Ok(()) = recv.read_exact(&mut tag).await else {
+        return;
+    };
+    // Only Raft mail is posted.
+    if Channel::split(&tag) != Some((Channel::Raft, &[])) {
+        return;
+    }
+    while let Ok(Some(message)) = frame::next(&mut recv).await {
+        match posting.roster.identify(&posting.key) {
+            Some(Caller::Node(sender)) => {
+                if let Response::Refused(Refusal::Malformed | Refusal::Forged) =
+                    handled(sender, &message, &serving.inbox)
+                {
+                    return;
+                }
+            }
+            // Only nodes take part in replication.
+            Some(Caller::Client | Caller::Member(_)) => return,
+            None => return cut_off(&posting.connection),
+        }
     }
 }
 
@@ -297,12 +367,16 @@ async fn stream(
 /// Delivers the Raft message `bytes` from `sender` to its replica, and
 /// encodes the response.
 fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
-    let response = match Message::decode(bytes) {
+    handled(sender, bytes, inbox).encode()
+}
+
+/// What becomes of the Raft message `bytes` from `sender`.
+fn handled(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Response {
+    match Message::decode(bytes) {
         Ok(message) if message.sender() == sender => inbox.handle(message),
         Ok(_) => Response::Refused(Refusal::Forged),
         Err(_) => Response::Refused(Refusal::Malformed),
-    };
-    response.encode()
+    }
 }
 
 /// Runs the call on the meta shard `bytes` on this node's replica of it,

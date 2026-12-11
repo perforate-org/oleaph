@@ -535,8 +535,9 @@ impl<C: Config> Replica<C> {
     /// Every voter and learner its log names, committed or not: none
     /// once it stopped.
     pub(crate) fn everyone(&self) -> BTreeSet<NodeId> {
-        self.core()
-            .map(|status| status.everyone())
+        self.handle
+            .members()
+            .map(|members| members.everyone())
             .unwrap_or_default()
     }
 
