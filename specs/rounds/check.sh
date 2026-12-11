@@ -78,7 +78,7 @@ fi
 # or is `list`, which lists them.
 if runs inductive; then
   kinds=(
-    proposeStep receiveStep waitStep advanceStep finalizeStep crashStep
+    proposeStep receiveStep waitStep rouseStep advanceStep finalizeStep crashStep
     faultyProposeStep faultyNotarizeStep faultyFinalizeStep
   )
   # The actions a region of the spec calls, but on the lines that define

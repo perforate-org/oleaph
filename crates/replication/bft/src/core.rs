@@ -843,7 +843,7 @@ impl Core {
                 Ok(())
             }
             Event::Submitted(command) => {
-                self.hold(vec![command]);
+                self.take(vec![command]);
                 self.offer();
                 Ok(())
             }
@@ -955,7 +955,7 @@ impl Core {
                 Ok(())
             }
             Message::Forward(commands) => {
-                self.hold(commands);
+                self.take(commands);
                 // Forwarded no further: the sender may be in another view,
                 // and the two could pass commands back and forth for ever.
                 self.propose();
@@ -1086,6 +1086,32 @@ impl Core {
     /// Arms its timer in its view.
     fn wait(&mut self, wait: Wait) {
         self.effects.arm(Timer::new(self.view, wait));
+    }
+
+    /// Holds `commands`, from a client or another replica. When they
+    /// rouse an idle view, one it holds no block of and had nothing to
+    /// propose in, its ranks' turns, which passed with nothing to do,
+    /// start again from the top: the top proposer, whom the commands reach
+    /// too, proposes first, not every rank at once, which would split the
+    /// shares and leave the view unfinalized.
+    fn take(&mut self, commands: Vec<Vec<u8>>) {
+        let idle = self.idle();
+        self.hold(commands);
+        // The top proposer proposes them at once instead.
+        let top = self.ranking().top() == Some(self.node());
+        if idle && !top && !self.unproposed(self.entered.block()).is_empty() {
+            self.turn = Rank::TOP;
+            self.wait(Wait::Rank);
+        }
+    }
+
+    /// Whether its view is idle: under way, with no block of it held and
+    /// nothing to propose.
+    fn idle(&self) -> bool {
+        self.view != View::GENESIS
+            && self.ending.is_none()
+            && self.unproposed(self.entered.block()).is_empty()
+            && !self.blocks.values().any(|block| block.view() == self.view)
     }
 
     /// Keeps `commands` until they are decided.
