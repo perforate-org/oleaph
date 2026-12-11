@@ -353,6 +353,15 @@ mod tests {
     }
 
     #[test]
+    fn secret_keys_are_equal_when_their_seeds_are() {
+        let (one, _) = LatticeSecret::from_seed([1; 32]);
+        let (again, _) = LatticeSecret::from_seed([1; 32]);
+        let (two, _) = LatticeSecret::from_seed([2; 32]);
+        assert!(one == again, "the same seed");
+        assert!(one != two, "two seeds");
+    }
+
+    #[test]
     fn public_keys_are_equal_when_their_encodings_are() {
         let (_, one) = LatticeSecret::from_seed([1; 32]);
         let (_, two) = LatticeSecret::from_seed([2; 32]);
