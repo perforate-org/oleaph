@@ -292,7 +292,9 @@ fn cut_off(connection: &quinn::Connection) {
 
 /// Delivers the Raft messages a node posts on `recv`, one after another,
 /// for as long as it stays a member. Nothing answers them: a message its
-/// replica refuses is dropped, as the network may drop one.
+/// replica refuses is dropped, as the network may drop one. A message
+/// that does not decode, or claims another sender, ends the stream: the
+/// rest of it cannot be trusted either.
 async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     let mut tag = [0];
     if recv.read_exact(&mut tag).await.is_err()
@@ -303,7 +305,11 @@ async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving)
     while let Ok(Some(message)) = frame::next(&mut recv).await {
         match posting.roster.identify(&posting.key) {
             Some(Caller::Node(sender)) => {
-                let _response = raft(sender, &message, &serving.inbox);
+                if let Response::Refused(Refusal::Malformed | Refusal::Forged) =
+                    handled(sender, &message, &serving.inbox)
+                {
+                    return;
+                }
             }
             // Only nodes take part in replication.
             Some(Caller::Client | Caller::Member(_)) => return,
@@ -359,12 +365,16 @@ async fn stream(
 /// Delivers the Raft message `bytes` from `sender` to its replica, and
 /// encodes the response.
 fn raft(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
-    let response = match Message::decode(bytes) {
+    handled(sender, bytes, inbox).encode()
+}
+
+/// What becomes of the Raft message `bytes` from `sender`.
+fn handled(sender: NodeId, bytes: &[u8], inbox: &Inbox) -> Response {
+    match Message::decode(bytes) {
         Ok(message) if message.sender() == sender => inbox.handle(message),
         Ok(_) => Response::Refused(Refusal::Forged),
         Err(_) => Response::Refused(Refusal::Malformed),
-    };
-    response.encode()
+    }
 }
 
 /// Runs the call on the meta shard `bytes` on this node's replica of it,

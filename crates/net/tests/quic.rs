@@ -203,8 +203,11 @@ async fn membership_changes() {
     })
     .await;
 
-    // Node 4 trusts the founders until it learns the membership.
-    let newcomer = start(4, &[1, 2, 3]);
+    // Node 4 trusts the founders, and key 9, until it learns the
+    // membership. A connection key 9 keeps to it, which it posts on too,
+    // is closed once it learns.
+    let newcomer = start(4, &[1, 2, 3, 9]);
+    let (_nine, mut kept) = keep_connection(9, (4, &newcomer)).await;
     let peer = newcomer.peer.clone();
     drop(nodes.insert(4, newcomer));
     let four = NodeId::new(4);
@@ -219,6 +222,10 @@ async fn membership_changes() {
         leader(&nodes).is_some_and(|replica| replica.progress(four) == Progress::CaughtUp)
     })
     .await;
+    assert!(
+        closes(&mut kept, 9).await,
+        "a key no longer trusted is cut off"
+    );
     change_membership(
         &nodes,
         "promote node 4",
@@ -255,23 +262,7 @@ async fn membership_changes() {
     let gone = nodes.remove(&leaving).unwrap();
     gone.store.shutdown().unwrap();
 
-    // Its key no longer opens a connection to the rest.
-    let former =
-        Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(leaving), BTreeMap::new()).unwrap();
-    let mut link = former.transport().connect(four, &nodes[&4].peer);
-    let mut refused = false;
-    for _ in 0..100 {
-        if link
-            .call(mail_from(leaving), Duration::from_secs(2))
-            .await
-            .is_err()
-        {
-            refused = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(refused, "a node that left is cut off");
+    shut_out(leaving, &nodes[&4]).await;
     write(&nodes, "after").await;
     eventually("node 4 applies the write after the change", || {
         nodes[&4]
@@ -285,6 +276,58 @@ async fn membership_changes() {
     for node in nodes.into_values() {
         node.store.shutdown().unwrap();
     }
+}
+
+/// A connection the key of node `from` opens to `to`, on which it posts
+/// as well as calls; and its endpoint, which keeps it.
+async fn keep_connection(from: u64, to: (u64, &Node)) -> (Endpoint, oleaph_net::QuicLink) {
+    let (id, to) = to;
+    let endpoint =
+        Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(from), BTreeMap::new()).unwrap();
+    let mut kept = endpoint.transport().connect(NodeId::new(id), &to.peer);
+    kept.post(mail_from(from), Duration::from_secs(2)).await;
+    let answered = kept.call(mail_from(from), Duration::from_secs(2)).await;
+    assert!(answered.is_ok(), "a trusted key is answered: {answered:?}");
+    (endpoint, kept)
+}
+
+/// Checks that the key of node `leaving`, which left, opens no
+/// connection to node 4.
+async fn shut_out(leaving: u64, four: &Node) {
+    // Its key no longer opens a connection to the rest.
+    let former =
+        Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(leaving), BTreeMap::new()).unwrap();
+    let mut link = former.transport().connect(NodeId::new(4), &four.peer);
+    let mut refused = false;
+    for _ in 0..100 {
+        if link
+            .call(mail_from(leaving), Duration::from_secs(2))
+            .await
+            .is_err()
+        {
+            refused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(refused, "a node that left is cut off");
+}
+
+/// Whether `kept` is closed on one of its next calls: that call fails,
+/// and so does the next, rather than going unanswered on a connection
+/// left open.
+async fn closes(kept: &mut oleaph_net::QuicLink, from: u64) -> bool {
+    for _ in 0..100 {
+        match kept.call(mail_from(from), Duration::from_secs(2)).await {
+            Err(Failure::Unreachable(_)) => {
+                let again = kept.call(mail_from(from), Duration::from_secs(2)).await;
+                return matches!(again, Err(Failure::Unreachable(_)));
+            }
+            Err(Failure::Timeout) => return false,
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    }
+    false
 }
 
 /// Who votes in `replica`'s shard, as it knows.
