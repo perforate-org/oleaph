@@ -1220,9 +1220,14 @@ fn a_state_on_any_medium_reads_what_it_kept() {
         assert_eq!(state.to_memory().unwrap(), copy, "{why}: copied");
         let latest = state.latest();
         assert_eq!(
+            latest.count_stored(Unbounded, Unbounded).unwrap(),
+            2,
+            "{why}"
+        );
+        assert_eq!(
             latest.count_stored(Excluded(b"a"), Unbounded).unwrap(),
             1,
-            "{why}"
+            "{why}: from a key on"
         );
         assert_eq!(
             latest
