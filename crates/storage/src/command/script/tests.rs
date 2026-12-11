@@ -4,12 +4,13 @@ use std::convert::Infallible;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{Ends, Lives, Op, Renew, Script, When, integer};
+use super::{Ends, Lives, Op, Renew, Script, Watch, When, integer};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span};
+use crate::version::Version;
 
 type Held = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -258,9 +259,39 @@ fn a_script_has_a_fixed_encoding() {
             &3_u64.to_le_bytes(),
             &[7, 1, 0, 0, 0, b'l'],
             &[8, 1, 0, 0, 0, b'r'],
+            &[0],
         ]
         .concat(),
         "layout"
+    );
+    let watched = Script::new()
+        .get("g")
+        .watching(Watch::new(Version::new(7), [b"w".to_vec(), b"g".to_vec()]));
+    let mut with_watch = Vec::new();
+    watched.encode(&mut with_watch).unwrap();
+    assert_eq!(
+        with_watch,
+        [
+            &[1, 0, 0, 0, 1, 1, 0, 0, 0, b'g', 1][..],
+            &7_u64.to_le_bytes(),
+            &[2, 0, 0, 0, 1, 0, 0, 0, b'g', 1, 0, 0, 0, b'w'],
+        ]
+        .concat(),
+        "watch layout"
+    );
+    assert_eq!(
+        Script::decode(&mut Reader::new(&with_watch)),
+        Ok(watched),
+        "watch roundtrip"
+    );
+    let mut bad_watch = with_watch;
+    if let Some(byte) = bad_watch.get_mut(10) {
+        *byte = 2;
+    }
+    assert_eq!(
+        Script::decode(&mut Reader::new(&bad_watch)),
+        Err(DecodeError::Tag(2)),
+        "watch tag"
     );
     for (at, tag) in [(4, 0), (4, 9), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();

@@ -17,9 +17,9 @@ use super::{
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::batch::WriteBatch;
-use crate::command::script::{Script, When};
+use crate::command::script::{Script, Watch, When};
 use crate::command::txn::{KeyRange, ReadSet, Transaction};
-use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Abort, Outcome, Stale};
 use crate::outcome::{Answer, Failure};
 use crate::span::NamespaceId;
 use crate::version::{Retention, Unreadable, Version};
@@ -834,6 +834,104 @@ fn a_script_that_fails_writes_nothing() {
     );
     assert_eq!(state.version(), Version::new(2), "not applied");
     assert_eq!(state.get(b"z").sure(), None, "no write");
+}
+
+/// A script that watches keys runs only while a read of them at the
+/// watched version stands: a write to one since, even of the same value,
+/// or a version no longer readable stops it, and it writes nothing.
+#[test]
+fn a_script_runs_only_while_what_it_watched_stands() {
+    let mut state = KvState::new(retention(2));
+    let _seed = state
+        .apply(
+            Version::new(1),
+            Command::Kv(WriteBatch::new().put("gems", "300").put("other", "x")),
+        )
+        .sure();
+    let spend = |at: u64| {
+        Script::new()
+            .add("gems", -300)
+            .add("items", 1)
+            .watching(Watch::new(Version::new(at), [b"gems".to_vec()]))
+    };
+    let _unrelated = state
+        .apply(
+            Version::new(2),
+            Command::Kv(WriteBatch::new().put("other", "y")),
+        )
+        .sure();
+    assert_eq!(
+        state
+            .apply(Version::new(3), Command::Script(spend(1)))
+            .sure(),
+        Outcome::Ran {
+            at: Version::new(3),
+            answers: vec![Answer::Integer(0), Answer::Integer(1)],
+        },
+        "another key was written: the watch stands"
+    );
+    assert_eq!(
+        state
+            .apply(Version::new(4), Command::Script(spend(2)))
+            .sure(),
+        Outcome::Aborted(Abort::Watched(Stale::Written {
+            key: b"gems".to_vec(),
+            version: Version::new(3),
+        })),
+        "written since it was watched"
+    );
+    assert_eq!(
+        state.get(b"items").sure().as_deref(),
+        Some(b"1".as_slice()),
+        "nothing written"
+    );
+    let _same = state
+        .apply(
+            Version::new(5),
+            Command::Kv(WriteBatch::new().put("gems", "0")),
+        )
+        .sure();
+    assert!(
+        matches!(
+            state
+                .apply(Version::new(6), Command::Script(spend(4)))
+                .sure(),
+            Outcome::Aborted(Abort::Watched(Stale::Written { .. }))
+        ),
+        "rewritten with the value it held"
+    );
+    let _later = state
+        .apply(
+            Version::new(7),
+            Command::Kv(WriteBatch::new().put("other", "z")),
+        )
+        .sure();
+    assert!(
+        matches!(
+            state
+                .apply(Version::new(8), Command::Script(spend(4)))
+                .sure(),
+            Outcome::Aborted(Abort::Watched(Stale::Unreadable(_)))
+        ),
+        "the watched version is behind the horizon"
+    );
+}
+
+/// A watched key that another transaction holds keeps the script waiting
+/// rather than aborting it, and a script's own failure comes after a
+/// stale watch.
+#[test]
+fn a_stale_watch_comes_before_a_failure() {
+    let mut state = state();
+    let script = Script::new()
+        .add("c", 1)
+        .append("x", "!")
+        .watching(Watch::new(Version::new(1), [b"a".to_vec()]));
+    let outcome = state.apply(Version::new(3), Command::Script(script)).sure();
+    assert!(
+        matches!(outcome, Outcome::Aborted(Abort::Watched(Stale::Written { ref key, .. })) if key == b"a"),
+        "a was written at 2: {outcome:?}"
+    );
 }
 
 #[test]

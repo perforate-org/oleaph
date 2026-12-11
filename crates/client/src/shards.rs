@@ -175,7 +175,7 @@ impl Error {
             other @ (Reply::Map { .. }
             | Reply::Begun { .. }
             | Reply::Value(_)
-            | Reply::Values(_)
+            | Reply::Values(..)
             | Reply::Entries(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)

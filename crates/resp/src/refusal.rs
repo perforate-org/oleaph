@@ -60,6 +60,25 @@ pub enum Refusal {
     /// The bytes are not a request.
     #[error("ERR Protocol error: {0}")]
     Malformed(#[from] Malformed),
+    /// `MULTI` inside `MULTI`.
+    #[error("ERR MULTI calls can not be nested")]
+    Nested,
+    /// `EXEC` or `DISCARD` with no `MULTI` before.
+    #[error("ERR {0} without MULTI")]
+    WithoutMulti(&'static str),
+    /// `WATCH` inside `MULTI`.
+    #[error("ERR WATCH inside MULTI is not allowed")]
+    WatchInside,
+    /// A command that runs on its own, such as `SCAN`, inside `MULTI`:
+    /// it is not queued, and the transaction is discarded at `EXEC`.
+    #[error("ERR this command cannot run inside MULTI")]
+    Unqueued,
+    /// `EXEC` after a command of the transaction was refused.
+    #[error("EXECABORT Transaction discarded because of previous errors.")]
+    ExecAbort,
+    /// The keys a transaction or `WATCH` touches lie on several shards.
+    #[error("CROSSSLOT Keys in request don't hash to the same slot")]
+    CrossSlot,
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),

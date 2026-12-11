@@ -12,7 +12,8 @@
 //!         | 5 held txn primary deadline
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
 //!         | 9 expiring bytes(key)
-//!         | 10 withheld
+//!         | 10 withheld | 11 watched stale
+//! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
@@ -48,6 +49,10 @@ const UNLISTED: u8 = 7;
 const FAILED: u8 = 8;
 const EXPIRING: u8 = 9;
 const WITHHELD: u8 = 10;
+const WATCHED: u8 = 11;
+
+const WRITTEN: u8 = 1;
+const STALE_UNREADABLE: u8 = 2;
 
 const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
@@ -246,6 +251,41 @@ pub enum Abort {
     /// applies it.
     #[error("the write was given up on or dropped, and never applies")]
     Withheld,
+    /// A [`Script`](crate::Script) watched keys at a version, and what a
+    /// read of them there saw does not stand any more: it wrote nothing.
+    /// Running it again fails the same way; watching the keys again, at
+    /// a newer version, may succeed.
+    #[error("a watched key does not read as it did: {0}")]
+    Watched(Stale),
+}
+
+/// Why what a read at a version saw does not stand at a later one: a
+/// transaction's reads, or the keys a script watched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Stale {
+    /// A command after the read version wrote `key`, or its value expired
+    /// since.
+    #[error("{key:?} changed at {version}")]
+    Written {
+        /// The key.
+        key: Vec<u8>,
+        /// The version that wrote it, or saw it expired.
+        version: Version,
+    },
+    /// The read version is not readable any more, or not yet.
+    #[error(transparent)]
+    Unreadable(#[from] Unreadable),
+}
+
+impl From<Stale> for Abort {
+    /// What a transaction whose reads went stale so aborts with.
+    fn from(stale: Stale) -> Self {
+        match stale {
+            Stale::Written { key, version } => Self::Conflict { key, version },
+            Stale::Unreadable(unreadable) => Self::Unreadable(unreadable),
+        }
+    }
 }
 
 impl Abort {
@@ -311,12 +351,16 @@ impl Abort {
             Self::Withheld => out.push(WITHHELD),
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
-                let (tag, at, other) = match *unreadable {
-                    Unreadable::Forgotten { at, horizon } => (FORGOTTEN, at, horizon),
-                    Unreadable::Ahead { at, newest } => (AHEAD, at, newest),
-                };
-                put_version(out, tag, at);
-                out.extend_from_slice(&other.get().to_le_bytes());
+                put_unreadable(out, *unreadable);
+            }
+            Self::Watched(Stale::Written { key, version }) => {
+                out.extend_from_slice(&[WATCHED, WRITTEN]);
+                put_bytes(out, key)?;
+                out.extend_from_slice(&version.get().to_le_bytes());
+            }
+            Self::Watched(Stale::Unreadable(unreadable)) => {
+                out.extend_from_slice(&[WATCHED, STALE_UNREADABLE]);
+                put_unreadable(out, *unreadable);
             }
         }
         Ok(())
@@ -349,15 +393,13 @@ impl Abort {
                 primary: Primary::decode(reader)?,
                 deadline: Deadline::decode(reader)?,
             },
-            UNREADABLE => Self::Unreadable(match reader.read::<u8>()? {
-                FORGOTTEN => Unreadable::Forgotten {
-                    at: read_version(reader)?,
-                    horizon: read_version(reader)?,
+            UNREADABLE => Self::Unreadable(read_unreadable(reader)?),
+            WATCHED => Self::Watched(match reader.read::<u8>()? {
+                WRITTEN => Stale::Written {
+                    key: reader.bytes()?.to_vec(),
+                    version: read_version(reader)?,
                 },
-                AHEAD => Unreadable::Ahead {
-                    at: read_version(reader)?,
-                    newest: read_version(reader)?,
-                },
+                STALE_UNREADABLE => Stale::Unreadable(read_unreadable(reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             FAILED => Self::Failed(match reader.read::<u8>()? {
@@ -369,6 +411,29 @@ impl Abort {
         };
         Ok(abort)
     }
+}
+
+fn put_unreadable(out: &mut Vec<u8>, unreadable: Unreadable) {
+    let (tag, at, other) = match unreadable {
+        Unreadable::Forgotten { at, horizon } => (FORGOTTEN, at, horizon),
+        Unreadable::Ahead { at, newest } => (AHEAD, at, newest),
+    };
+    put_version(out, tag, at);
+    out.extend_from_slice(&other.get().to_le_bytes());
+}
+
+fn read_unreadable(reader: &mut Reader<'_>) -> Result<Unreadable, DecodeError> {
+    Ok(match reader.read::<u8>()? {
+        FORGOTTEN => Unreadable::Forgotten {
+            at: read_version(reader)?,
+            horizon: read_version(reader)?,
+        },
+        AHEAD => Unreadable::Ahead {
+            at: read_version(reader)?,
+            newest: read_version(reader)?,
+        },
+        other => return Err(DecodeError::Tag(other)),
+    })
 }
 
 fn put_version(out: &mut Vec<u8>, tag: u8, version: Version) {
@@ -440,7 +505,7 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Failure, Outcome};
+    use super::{Abort, Answer, Failure, Outcome, Stale};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::NamespaceId;
@@ -475,8 +540,13 @@ mod tests {
             }),
             (version.clone(), version.clone())
                 .prop_map(|(at, horizon)| Abort::Unreadable(Unreadable::Forgotten { at, horizon })),
-            (version.clone(), version)
+            (version.clone(), version.clone())
                 .prop_map(|(at, newest)| Abort::Unreadable(Unreadable::Ahead { at, newest })),
+            (key.clone(), version.clone())
+                .prop_map(|(key, version)| Abort::Watched(Stale::Written { key, version })),
+            (version.clone(), version).prop_map(|(at, horizon)| Abort::Watched(Stale::Unreadable(
+                Unreadable::Forgotten { at, horizon }
+            ))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::NotInteger(key))),
             key.clone()

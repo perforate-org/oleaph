@@ -166,7 +166,7 @@ fn settled(reply: Reply) -> Sent {
         Reply::Map { .. }
         | Reply::Begun { .. }
         | Reply::Value(_)
-        | Reply::Values(_)
+        | Reply::Values(..)
         | Reply::Entries(_)
         | Reply::NotLeader(_)
         | Reply::Discarded(_)

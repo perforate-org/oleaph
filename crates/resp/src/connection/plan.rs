@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use oleaph_storage::{Answer as Said, Op, WriteBatch};
 
 use super::{telling, unexpected};
-use crate::command::{Answer, Command, Control, Ends, Lives, Renew, Told, When};
+use crate::command::{Answer, Command, Control, Ends, Lives, Multi, Renew, Told, When};
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -26,6 +26,8 @@ pub(super) struct Plan {
 pub(super) enum Alone {
     /// About the connection or the server.
     Control(Control),
+    /// About the connection's transaction.
+    Multi(Multi),
     /// `SCAN`.
     Scan {
         /// Where the scan stands.
@@ -160,6 +162,7 @@ impl Plan {
                 (How::Run(vec![get, expire]), Shape::First)
             }
             Command::Control(control) => return Err(Alone::Control(control)),
+            Command::Multi(multi) => return Err(Alone::Multi(multi)),
             Command::Scan {
                 cursor,
                 pattern,

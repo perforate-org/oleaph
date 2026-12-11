@@ -852,7 +852,7 @@ mod tests {
                     at: Version::new(1),
                 },
                 Call::Get { .. } => Reply::Value(None),
-                Call::Latest(keys) => Reply::Values(vec![None; keys.len()]),
+                Call::Latest(keys) => Reply::Values(Version::ZERO, vec![None; keys.len()]),
                 Call::Propose(Command::Prepare(_)) => {
                     Reply::Applied(Outcome::Prepared(Version::new(2)))
                 }
