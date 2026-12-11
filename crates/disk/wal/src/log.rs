@@ -263,6 +263,10 @@ struct Check {
     /// `None` until the first signed segment, whose anchor is taken on
     /// trust: the records before it are gone, or not signed.
     head: Option<Head>,
+    /// The head after the last batch a signed record closed, or the
+    /// segment's anchor: where reading goes back to when the batch after
+    /// it is cut off.
+    settled: Option<Head>,
     /// How the segment being read protects its records.
     reading: Protection,
 }
@@ -278,6 +282,7 @@ impl Check {
             fixed,
             key,
             head: None,
+            settled: None,
             reading: integrity.protection(),
         }
     }
@@ -306,20 +311,20 @@ impl Check {
             });
         }
         self.reading = found;
-        let Format::Signed { anchor } = format else {
-            return Ok(());
-        };
-        match self.head {
-            None => {
-                self.head = Some(Head::new(anchor));
-                Ok(())
+        if let Format::Signed { anchor } = format {
+            match self.head {
+                None => self.head = Some(Head::new(anchor)),
+                Some(head) if head.digest() == anchor => {}
+                Some(_) => {
+                    return Err(Corruption::Seal {
+                        lsn: first,
+                        damage: SealDamage::Chain,
+                    });
+                }
             }
-            Some(head) if head.digest() == anchor => Ok(()),
-            Some(_) => Err(Corruption::Seal {
-                lsn: first,
-                damage: SealDamage::Chain,
-            }),
         }
+        self.settled = self.head;
+        Ok(())
     }
 
     /// Checks record `lsn` and returns its payload without the seal. Every
@@ -332,6 +337,9 @@ impl Check {
                     .open(key, lsn.get(), record)
                     .map_err(|damage| Corruption::Seal { lsn, damage })?;
                 *head = next;
+                if matches!(opened, Opened::Signed(_)) {
+                    self.settled = Some(next);
+                }
                 Ok(opened)
             }
             // `enter` lets in no signed segment without a key, and takes
@@ -343,14 +351,15 @@ impl Check {
         }
     }
 
-    /// The digest of the last signed record read, if one was.
-    const fn head(&self) -> Option<Head> {
-        self.head
+    /// The head new records chain from: past the last signed record read,
+    /// or the start of a chain.
+    fn chain(&self) -> Head {
+        self.head.unwrap_or(Head::new(Digest::GENESIS))
     }
 
-    /// Moves the head back to `head`, past records that were cut off.
-    const fn rewind(&mut self, to: Option<Head>) {
-        self.head = to;
+    /// Goes back past the records of a batch that was cut off.
+    const fn rewind(&mut self) {
+        self.head = self.settled;
     }
 }
 
@@ -398,8 +407,6 @@ struct Batch<'a> {
     next: Lsn,
     /// Bytes up to the end of the last record read.
     len: usize,
-    /// The chain before the batch, to go back to when it is cut off.
-    head: Option<Head>,
 }
 
 /// What reading on from a batch found.
@@ -500,11 +507,7 @@ impl Wal {
         // The newest segment read goes on as it is protected, unless a
         // crash tore its header, when the one before it does.
         let newest = (!segments.is_empty()).then_some(check.reading);
-        let chain = Chain::new(
-            options.integrity,
-            check.head().unwrap_or(Head::new(Digest::GENESIS)),
-            newest,
-        );
+        let chain = Chain::new(options.integrity, check.chain(), newest);
         let reopened = match segments.last() {
             Some(segment) if torn_header => {
                 segment.remove()?;
@@ -866,7 +869,6 @@ impl Reading<'_> {
             records: Vec::new(),
             next: scan.next,
             len: scan.valid_len,
-            head: check.head(),
         };
         loop {
             match self.next_batch(check, &mut batch)? {
@@ -875,12 +877,11 @@ impl Reading<'_> {
                     scan.replayed = scan.replayed.saturating_add(replayed);
                     scan.next = batch.next;
                     scan.valid_len = batch.len;
-                    batch.head = check.head();
                 }
                 Step::End => return Ok(scan),
-                Step::Unsigned => return self.unsigned(scan, &batch, check),
+                Step::Unsigned => return self.unsigned(scan, check),
                 Step::Invalid(invalid) => {
-                    check.rewind(batch.head);
+                    check.rewind();
                     return self.cut(scan, invalid);
                 }
             }
@@ -960,7 +961,7 @@ impl Reading<'_> {
     /// Ends the scan at the end of a segment whose last batch is not
     /// signed: a batch the crash kept from being synced in the newest
     /// segment, corruption anywhere else.
-    fn unsigned(&self, mut scan: Scan, batch: &Batch<'_>, check: &mut Check) -> Result<Scan> {
+    fn unsigned(&self, mut scan: Scan, check: &mut Check) -> Result<Scan> {
         if self.place == Place::Older {
             return Err(self.corrupt(
                 scan.valid_len,
@@ -970,7 +971,7 @@ impl Reading<'_> {
                 },
             ));
         }
-        check.rewind(batch.head);
+        check.rewind();
         scan.damage = Some(TailDamage::Unsigned);
         Ok(scan)
     }
