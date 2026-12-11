@@ -367,6 +367,31 @@ fn untouched_keys_are_swept_once_the_horizon_passes_them() {
     assert!(swept(&state), "swept once the horizon reached the removal");
 }
 
+/// A key written at every version stays in the list of keys due a bounded
+/// number of times: reaching a stale entry does not add another one, so
+/// the work each write does stays flat however often the key is written.
+#[test]
+fn a_key_written_over_and_over_stays_due_a_bounded_number_of_times() {
+    let mut state = KvState::new(retention(4));
+    for version in 1..=1000 {
+        let _put = state
+            .apply(
+                Version::new(version),
+                Command::Kv(WriteBatch::new().put("hot", "1")),
+            )
+            .sure();
+    }
+    let super::medium::Due::Known(due) = &state.due else {
+        panic!("the list is known once the horizon passed a key");
+    };
+    let entries = due
+        .values()
+        .flatten()
+        .filter(|key| key.as_slice() == b"hot")
+        .count();
+    assert!(entries <= 8, "{entries} entries for one key");
+}
+
 /// A state that sweeps the keys the horizon reached holds what one that
 /// sweeps every key at every write does, through splits and roundtrips.
 #[test]
