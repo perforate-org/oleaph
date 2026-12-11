@@ -65,6 +65,7 @@ pub(crate) fn answer(
         // The proof itself answers where a transaction stands.
         Call::Txn(_)
         | Call::Latest(_)
+        | Call::LatestRange(_)
         | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)

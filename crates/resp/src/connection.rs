@@ -8,12 +8,12 @@ mod plan;
 
 use oleaph_client::Error;
 use oleaph_storage::{
-    Abort, Answer as Said, Deadline, Failure, Lifetime, Op, Script, Version, Watch, WriteBatch,
+    Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, Version, Watch, group,
 };
 use parking_lot::Mutex;
 
 use self::plan::{Alone, Plan};
-use crate::command::{Catalog, Command, Control, Multi, Told};
+use crate::command::{Catalog, Command, Control, Multi, Told, Whole};
 use crate::keyspace::Keyspace;
 use crate::part;
 use crate::pattern::Pattern;
@@ -283,37 +283,23 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 // A command alone that would leave its bounds wrote
                 // nothing, as `SET NX` on a key that holds one.
                 Err(Error::Refused(Abort::Failed(Failure::OutOfBounds(_)))) => Ok(Reply::Nil),
-                Err(Error::Scattered) => self.scattered(plan, &ops).await,
+                Err(Error::Scattered) => self.scattered(plan).await,
                 Err(error) => Err(error.into()),
             }
         };
         replied.unwrap_or_else(Reply::from)
     }
 
-    /// Runs `plan`, whose operations `ops` touch keys on several shards:
-    /// writes as one transaction across them, removals each on its own.
-    async fn scattered(&self, plan: &Plan, ops: &[Op]) -> Result<Reply, Refusal> {
-        let mut batch = WriteBatch::new();
-        let mut answers = Vec::with_capacity(ops.len());
-        for op in ops {
-            match op {
-                Op::Put { key, value, .. } => batch = batch.put(key.clone(), value.clone()),
-                Op::Take { key } => answers.extend(
-                    self.keyspace
-                        .run(Script::new().take(key.as_slice()))
-                        .await?,
-                ),
-                other @ (Op::Get { .. }
-                | Op::Add { .. }
-                | Op::Append { .. }
-                | Op::Expire { .. }
-                | Op::Lifetime { .. }
-                | Op::Reap { .. }
-                | _) => return Err(Refusal::Store(Error::Failed(format!("{other:?} alone")))),
-            }
-        }
-        if !batch.is_empty() {
-            self.keyspace.write(batch).await?;
+    /// Runs `plan`, whose operations touch keys on several shards: the
+    /// part on each Redis key on its own, as `DEL` of several keys does.
+    async fn scattered(&self, plan: &Plan) -> Result<Reply, Refusal> {
+        let Some(parts) = plan.parts() else {
+            return Err(Refusal::CrossSlot);
+        };
+        let mut answers = Vec::with_capacity(plan.width());
+        for part in parts {
+            let script = part.iter().cloned().fold(Script::new(), Script::then);
+            answers.extend(self.keyspace.run(script).await?);
         }
         plan.reply_ran(&answers)
     }
@@ -403,7 +389,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Multi::Exec => Err(Refusal::WithoutMulti("EXEC")),
             Multi::Discard => Err(Refusal::WithoutMulti("DISCARD")),
             Multi::Watch(names) => {
-                let keys: Vec<_> = names.iter().map(|name| part::string(name)).collect();
+                // A write to a hash's field writes its head too.
+                let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
                 let at = match self.keyspace.watch(&keys).await {
                     Ok(at) => at,
                     Err(Error::Scattered) => return Err(Refusal::CrossSlot),
@@ -431,6 +418,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
+            Alone::Whole(name, whole) => self.whole(&name, whole).await,
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -510,6 +498,38 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Reply::text(&next.to_string()),
             Reply::Array(keys),
         ]))
+    }
+
+    /// `HGETALL` and its kin: every key of the Redis key `name`, read as
+    /// one range at one version, so its kinds and fields agree.
+    async fn whole(&self, name: &[u8], whole: Whole) -> Result<Reply, Refusal> {
+        let span = Span::new(group::prefix(name), End::Before(group::end(name)))
+            .ok_or_else(|| unexpected(None))?;
+        let entries = match self.keyspace.range(&span).await {
+            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
+            other => other?,
+        };
+        let members = part::fields(name);
+        let (string, head) = (part::string(name), members.head().to_vec());
+        if entries.iter().any(|(key, _)| *key == string) {
+            return Err(Refusal::WrongType);
+        }
+        if !entries.iter().any(|(key, _)| *key == head) {
+            return Ok(Reply::Array(Vec::new()));
+        }
+        let fields = entries.into_iter().filter_map(|(key, value)| {
+            let field = key.strip_prefix(members.prefix())?.to_vec();
+            Some((field, value))
+        });
+        Ok(match whole {
+            Whole::Pairs => Reply::Map(
+                fields
+                    .map(|(field, value)| (Reply::Bulk(field), Reply::Bulk(value)))
+                    .collect(),
+            ),
+            Whole::Fields => Reply::Array(fields.map(|(field, _)| Reply::Bulk(field)).collect()),
+            Whole::Values => Reply::Array(fields.map(|(_, value)| Reply::Bulk(value)).collect()),
+        })
     }
 
     async fn keys(&self, pattern: &Pattern) -> Result<Reply, Refusal> {

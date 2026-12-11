@@ -53,6 +53,16 @@ pub fn prefix(name: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The first key after every key of `name`.
+#[must_use]
+pub fn end(name: &[u8]) -> Vec<u8> {
+    let mut out = prefix(name);
+    if let Some(last) = out.last_mut() {
+        *last = ENDED.saturating_add(1);
+    }
+    out
+}
+
 /// The key of `name` that holds `rest`.
 #[must_use]
 pub fn key(name: &[u8], rest: &[u8]) -> Vec<u8> {
@@ -109,7 +119,7 @@ fn name_end(key: &[u8]) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, key, prefix, split, start};
+    use super::{MARK, end, key, prefix, split, start};
 
     #[test]
     fn a_name_is_escaped_and_ended() {
@@ -155,6 +165,11 @@ mod tests {
             // prefix, whatever it holds after it.
             prop_assert!(key(&low, &rest) < prefix(&high));
             prop_assert!(!prefix(&high).starts_with(&prefix(&low)));
+            // Every key of a name lies before its end, and the other
+            // name's keys outside.
+            prop_assert!(key(&low, &rest) < end(&low));
+            prop_assert!(key(&high, &rest) >= end(&low) || key(&high, &rest) < prefix(&low));
+            prop_assert!(key(&low, &rest) >= end(&high) || key(&low, &rest) < prefix(&high));
         }
     }
 }

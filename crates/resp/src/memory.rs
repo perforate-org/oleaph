@@ -7,7 +7,8 @@ use std::convert::Infallible;
 
 use oleaph_client::{Error, Page};
 use oleaph_storage::{
-    Abort, Answer, Deadline, KvOp, Lifetime, Script, Stale, Version, Watch, WriteBatch,
+    Abort, Answer, Deadline, KeyValue, KvOp, Lifetime, Script, Span, Stale, Version, Watch,
+    WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -197,5 +198,21 @@ impl Keyspace for Memory {
             None
         };
         Ok(Page::new(entries, next))
+    }
+
+    async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
+        self.round();
+        if self
+            .split
+            .as_deref()
+            .is_some_and(|at| span.contains(at) && span.start() < at)
+        {
+            return Err(Error::Scattered);
+        }
+        Ok(self
+            .live()
+            .into_iter()
+            .filter(|(key, _)| span.contains(key))
+            .collect())
     }
 }

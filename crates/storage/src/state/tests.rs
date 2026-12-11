@@ -1402,25 +1402,25 @@ fn a_clear_removes_what_the_state_holds_of_its_members() {
     let mut state = KvState::default();
     let write = WriteBatch::new()
         .put("f", "before")
-        .put("f:a", "1")
-        .put("f:b", "2")
+        .put("h\0a", "1")
+        .put("h\0b", "2")
         .put("h", "2")
-        .delete("f:b")
+        .delete("h\0b")
         .put("g", "after");
     let _written = state.apply(Version::new(1), Command::Kv(write)).sure();
     let _removed = state
         .apply(
             Version::new(2),
-            Command::Kv(WriteBatch::new().delete("f:a")),
+            Command::Kv(WriteBatch::new().delete("h\0a")),
         )
         .sure();
     let _again = state
         .apply(
             Version::new(3),
-            Command::Kv(WriteBatch::new().put("f:c", "3")),
+            Command::Kv(WriteBatch::new().put("h\0c", "3")),
         )
         .sure();
-    let members = Members::new("h", "f:").unwrap();
+    let members = Members::new("h");
     let outcome = state
         .apply(
             Version::new(4),
@@ -1455,15 +1455,15 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
     let writes = Transaction::new(
         Version::new(0),
         ReadSet::default(),
-        WriteBatch::new().put("f:new", "x"),
+        WriteBatch::new().put("h\0new", "x"),
     );
     let part = Part::new(NamespaceId::DEFAULT, writes);
-    let primary = Primary::new(NamespaceId::DEFAULT, "f:new");
+    let primary = Primary::new(NamespaceId::DEFAULT, "h\0new");
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
     let _prepared = state
         .apply(Version::new(1), Command::Prepare(prepare))
         .sure();
-    let members = Members::new("h", "f:").unwrap();
+    let members = Members::new("h");
     let outcome = state
         .apply(
             Version::new(2),
@@ -1471,7 +1471,7 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
         )
         .sure();
     assert!(
-        matches!(outcome, Outcome::Aborted(Abort::Locked { ref key, .. }) if key == b"f:new"),
+        matches!(outcome, Outcome::Aborted(Abort::Locked { ref key, .. }) if key == b"h\0new"),
         "a member it may clear is held: {outcome:?}"
     );
 }

@@ -99,6 +99,103 @@ pub enum Control {
     Info,
 }
 
+/// What `HSET` and `HMSET` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Added {
+    /// How many fields it added: `HSET`.
+    Count,
+    /// `OK`: `HMSET`.
+    Done,
+}
+
+/// What a command that reads a whole hash answers of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Whole {
+    /// Each field and its value: `HGETALL`.
+    Pairs,
+    /// The fields: `HKEYS`.
+    Fields,
+    /// The values: `HVALS`.
+    Values,
+}
+
+/// A command on a hash: a key that holds fields, each with a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Hash {
+    /// `HSET key field value ...` and `HMSET`.
+    Set {
+        /// The key.
+        key: Vec<u8>,
+        /// Each field and its new value.
+        pairs: Vec<(Vec<u8>, Vec<u8>)>,
+        /// What to answer.
+        added: Added,
+    },
+    /// `HSETNX key field value`.
+    SetNx {
+        /// The key.
+        key: Vec<u8>,
+        /// The field.
+        field: Vec<u8>,
+        /// Its value, if it has none.
+        value: Vec<u8>,
+    },
+    /// `HGET key field`.
+    Get {
+        /// The key.
+        key: Vec<u8>,
+        /// The field.
+        field: Vec<u8>,
+    },
+    /// `HMGET key field ...`.
+    MGet {
+        /// The key.
+        key: Vec<u8>,
+        /// The fields.
+        fields: Vec<Vec<u8>>,
+    },
+    /// `HEXISTS key field`.
+    Exists {
+        /// The key.
+        key: Vec<u8>,
+        /// The field.
+        field: Vec<u8>,
+    },
+    /// `HSTRLEN key field`.
+    Strlen {
+        /// The key.
+        key: Vec<u8>,
+        /// The field.
+        field: Vec<u8>,
+    },
+    /// `HLEN key`.
+    Len(Vec<u8>),
+    /// `HDEL key field ...`.
+    Del {
+        /// The key.
+        key: Vec<u8>,
+        /// The fields.
+        fields: Vec<Vec<u8>>,
+    },
+    /// `HINCRBY key field by [MIN n] [MAX n]`, the bounds OleaphDB's own
+    /// as for [`Command::IncrBy`].
+    IncrBy {
+        /// The key.
+        key: Vec<u8>,
+        /// The field.
+        field: Vec<u8>,
+        /// How much to add.
+        by: i64,
+        /// The range the sum must stay in.
+        within: Bounds,
+    },
+    /// `HGETALL`, `HKEYS` and `HVALS`.
+    All(Vec<u8>, Whole),
+}
+
 /// A command the server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -161,7 +258,7 @@ pub enum Command {
         cursor: u64,
         /// The keys to answer, if not all.
         pattern: Option<Pattern>,
-        /// The type of keys to answer, if not all: only strings are kept.
+        /// The type of keys to answer, if not all.
         kind: Option<Vec<u8>>,
     },
     /// `KEYS pattern`.
@@ -182,4 +279,6 @@ pub enum Command {
     /// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`: the value,
     /// and a new lifetime if one is given.
     GetEx(Vec<u8>, Option<Ends>),
+    /// A command on a hash.
+    Hash(Hash),
 }

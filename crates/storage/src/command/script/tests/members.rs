@@ -8,7 +8,7 @@ use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span};
 
 fn fields() -> Members {
-    Members::new("h", "f:").unwrap()
+    Members::new("h")
 }
 
 fn act(name: &str, act: Act) -> Op {
@@ -68,7 +68,7 @@ fn members_are_counted_in_their_head() {
     );
     assert_eq!(
         ops(batch),
-        [put("f:a", "3"), put("f:b", "2"), put("h", "2")],
+        [put("h", "2"), put("h\0a", "3"), put("h\0b", "2")],
         "two members, counted"
     );
 }
@@ -77,12 +77,12 @@ fn members_are_counted_in_their_head() {
 fn rewriting_a_member_writes_its_head_again() {
     let before = holding(&[
         ("h", "1", Lifetime::Lasting),
-        ("f:a", "1", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
     ]);
     let (batch, _) = run_at(&script([set("a", "2")]), &before, 0).unwrap();
     assert_eq!(
         ops(batch),
-        [put("f:a", "2"), put("h", "1")],
+        [put("h", "1"), put("h\0a", "2")],
         "a watch on the head sees it"
     );
     let (batch_2, answers) = run_at(&script([act("a", Act::Get)]), &before, 0).unwrap();
@@ -93,8 +93,8 @@ fn rewriting_a_member_writes_its_head_again() {
 #[test]
 fn members_read_as_nothing_without_their_head() {
     let orphans = holding(&[
-        ("f:a", "1", Lifetime::Lasting),
-        ("f:b", "2", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
+        ("h\0b", "2", Lifetime::Lasting),
     ]);
     let (_, answers) = run_at(&script([act("a", Act::Get)]), &orphans, 0).unwrap();
     assert_eq!(answers, [Answer::Value(None)], "no head");
@@ -102,7 +102,12 @@ fn members_read_as_nothing_without_their_head() {
     assert_eq!(answers_2, [Answer::Value(None)]);
     assert_eq!(
         ops(batch),
-        [delete("f:a"), delete("f:b"), put("f:c", "3"), put("h", "1")],
+        [
+            put("h", "1"),
+            delete("h\0a"),
+            delete("h\0b"),
+            put("h\0c", "3")
+        ],
         "what was left behind is cleared first"
     );
     let (batch_2, _) = run_at(&script([act("a", Act::Take)]), &orphans, 0).unwrap();
@@ -111,13 +116,13 @@ fn members_read_as_nothing_without_their_head() {
 
 #[test]
 fn an_expired_head_takes_its_members_with_it() {
-    let before = holding(&[("h", "1", until(5)), ("f:a", "1", Lifetime::Lasting)]);
+    let before = holding(&[("h", "1", until(5)), ("h\0a", "1", Lifetime::Lasting)]);
     let (_, answers) = run_at(&script([act("a", Act::Get)]), &before, 4).unwrap();
     assert_eq!(answers, [Answer::Value(Some(b"1".to_vec()))], "alive");
     let (batch, _) = run_at(&script([set("b", "2")]), &before, 4).unwrap();
     assert_eq!(
         ops(batch),
-        [put("f:b", "2"), put_for("h", "2", until(5))],
+        [put_for("h", "2", until(5)), put("h\0b", "2")],
         "the head keeps its lifetime"
     );
     let (_, answers_2) = run_at(&script([act("a", Act::Get)]), &before, 5).unwrap();
@@ -125,7 +130,7 @@ fn an_expired_head_takes_its_members_with_it() {
     let (batch_2, _) = run_at(&script([set("b", "2")]), &before, 5).unwrap();
     assert_eq!(
         ops(batch_2),
-        [delete("f:a"), put("f:b", "2"), put("h", "1")],
+        [put("h", "1"), delete("h\0a"), put("h\0b", "2")],
         "a new head, lasting"
     );
 }
@@ -134,8 +139,8 @@ fn an_expired_head_takes_its_members_with_it() {
 fn taking_the_last_member_removes_the_head() {
     let before = holding(&[
         ("h", "2", Lifetime::Lasting),
-        ("f:a", "1", Lifetime::Lasting),
-        ("f:b", "2", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
+        ("h\0b", "2", Lifetime::Lasting),
     ]);
     let (batch, answers) = run_at(
         &script([
@@ -155,14 +160,14 @@ fn taking_the_last_member_removes_the_head() {
             Answer::Value(Some(b"2".to_vec()))
         ]
     );
-    assert_eq!(ops(batch), [delete("f:a"), delete("f:b"), delete("h")]);
+    assert_eq!(ops(batch), [delete("h"), delete("h\0a"), delete("h\0b")]);
 }
 
 #[test]
 fn members_add_within_their_bounds() {
     let before = holding(&[
         ("h", "1", Lifetime::Lasting),
-        ("f:gold", "5", Lifetime::Lasting),
+        ("h\0gold", "5", Lifetime::Lasting),
     ]);
     let spend = |by| {
         act(
@@ -175,10 +180,10 @@ fn members_add_within_their_bounds() {
     };
     let (batch, answers) = run_at(&script([spend(-5)]), &before, 0).unwrap();
     assert_eq!(answers, [Answer::Integer(0)]);
-    assert_eq!(ops(batch), [put("f:gold", "0"), put("h", "1")]);
+    assert_eq!(ops(batch), [put("h", "1"), put("h\0gold", "0")]);
     assert_eq!(
         run_at(&script([spend(-6)]), &before, 0),
-        Err(Failure::OutOfBounds(b"f:gold".to_vec()))
+        Err(Failure::OutOfBounds(b"h\0gold".to_vec()))
     );
     let (batch_2, answers_2) = run_at(
         &script([act(
@@ -195,7 +200,7 @@ fn members_add_within_their_bounds() {
     assert_eq!(answers_2, [Answer::Integer(3)]);
     assert_eq!(
         ops(batch_2),
-        [put("f:new", "3"), put("h", "2")],
+        [put("h", "2"), put("h\0new", "3")],
         "a new member"
     );
 }
@@ -212,10 +217,10 @@ fn a_head_that_holds_no_count_fails() {
 #[test]
 fn clearing_removes_the_head_and_every_member() {
     let before = holding(&[
-        ("f", "outside", Lifetime::Lasting),
-        ("f:a", "1", Lifetime::Lasting),
-        ("f:b", "2", Lifetime::Lasting),
-        ("f;", "outside", Lifetime::Lasting),
+        ("g", "outside", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
+        ("h\0b", "2", Lifetime::Lasting),
+        ("h\x01", "outside", Lifetime::Lasting),
         ("h", "2", Lifetime::Lasting),
     ]);
     let clear = Op::Clear { members: fields() };
@@ -223,13 +228,13 @@ fn clearing_removes_the_head_and_every_member() {
     assert_eq!(answers, [Answer::Value(None), Answer::Integer(1)]);
     assert_eq!(
         ops(batch),
-        [delete("f:a"), delete("f:b"), delete("f:c"), delete("h")],
+        [delete("h"), delete("h\0a"), delete("h\0b"), delete("h\0c")],
         "members it wrote too, and nothing else"
     );
-    let gone = holding(&[("f:a", "1", Lifetime::Lasting)]);
+    let gone = holding(&[("h\0a", "1", Lifetime::Lasting)]);
     let (batch_2, answers_2) = run_at(&script([clear]), &gone, 0).unwrap();
     assert_eq!(answers_2, [Answer::Integer(0)], "no head");
-    assert_eq!(ops(batch_2), [delete("f:a"), delete("h")]);
+    assert_eq!(ops(batch_2), [delete("h"), delete("h\0a")]);
 }
 
 #[test]
@@ -254,12 +259,12 @@ fn refusing_fails_on_a_key_that_holds_a_value() {
 #[test]
 fn scripts_on_members_fit_spans_by_all_of_them() {
     let all = script([set("a", "1")]);
-    let inside = Span::new("f", End::Before(b"i".to_vec())).unwrap();
+    let inside = Span::new("h", End::Before(b"i".to_vec())).unwrap();
     assert!(all.fits(&inside));
-    let cut = Span::new("f", End::Before(b"f:b".to_vec())).unwrap();
+    let cut = Span::new("h", End::Before(b"h\0b".to_vec())).unwrap();
     assert!(!all.fits(&cut), "the members run past the span");
-    let headless = Span::new("f", End::Before(b"g".to_vec())).unwrap();
-    assert!(!all.fits(&headless), "the head lies past it");
+    let headless = Span::new("h\0", End::Before(b"i".to_vec())).unwrap();
+    assert!(!all.fits(&headless), "the head lies before it");
     let reads = all.reads();
     assert_eq!(reads.ranges().len(), 1, "the members it may clear");
     assert!(reads.keys().contains(b"h".as_slice()));

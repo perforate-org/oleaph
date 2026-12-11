@@ -73,6 +73,7 @@ const DIGESTS: u8 = 15;
 const LATEST: u8 = 16;
 const ACCEPT: u8 = 17;
 const WITNESS: u8 = 18;
+const LATEST_RANGE: u8 = 19;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -176,6 +177,12 @@ pub enum Call {
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>),
+    /// The entries in a span as of the newest version the replica
+    /// applied, in key order: [`Call::Scan`] at the version
+    /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
+    /// keys. A [`Reply::Entries`]. A crash fault tolerant shard's leader
+    /// answers it.
+    LatestRange(Span),
     /// The entries in a span at a version, in key order.
     Scan {
         /// The version to read.
@@ -434,6 +441,10 @@ impl Call {
                 put_count(out, keys.len())?;
                 keys.iter().try_for_each(|key| put_bytes(out, key))?;
             }
+            Self::LatestRange(span) => {
+                out.push(LATEST_RANGE);
+                span.encode(out)?;
+            }
             Self::Scan { at, span } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -537,6 +548,7 @@ impl Call {
                 }
                 Ok(Self::Latest(keys))
             }
+            LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -1086,6 +1098,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             held(replica, |span| span.contains(&key), read, Reply::Value)
         }
         Call::Latest(keys) => latest(replica, &keys).await,
+        Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica
@@ -1181,6 +1194,24 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
     held(replica, holds, read, |(at, values)| {
         Reply::Values(at, values)
     })
+}
+
+/// The answer to [`Call::LatestRange`] of `span`: the entries in it as
+/// of the newest version the replica applied.
+async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
+    let (start, end) = bounds(span);
+    let read = replica
+        .read(|kv| {
+            // The leader's clock, as for `Call::Latest`.
+            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            let entries = latest
+                .range(start, end)
+                .map(|entry| entry.map(|(key, value)| (key.to_vec(), value.to_vec())))
+                .collect::<Result<_, _>>()?;
+            Ok(Ok::<_, Unreadable>(entries))
+        })
+        .await;
+    held(replica, |held| held.holds(start, end), read, Reply::Entries)
 }
 
 /// The reply to a read that came out as `read`, if the shard still

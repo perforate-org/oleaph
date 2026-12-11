@@ -45,6 +45,8 @@ fn check(lines: &[(&str, &str)]) {
     }
 }
 
+mod hash;
+
 #[test]
 fn strings_are_set_and_read() {
     check(&[
@@ -529,7 +531,10 @@ fn a_row_stops_at_what_cannot_run_together() {
 
 #[test]
 fn a_long_row_runs_in_parts() {
-    for (count, rounds) in [(super::MOST_ROW, 1), (super::MOST_ROW + 1, 2)] {
+    // Each SET writes its string and removes a hash of the name: two
+    // operations.
+    let fit = super::MOST_ROW.div_euclid(2);
+    for (count, rounds) in [(fit, 1), (fit + 1, 2)] {
         let memory = Memory::default();
         let lines: Vec<String> = (0..count).map(|at| format!("SET k{at} v")).collect();
         let asked: Vec<&str> = lines.iter().map(String::as_str).collect();

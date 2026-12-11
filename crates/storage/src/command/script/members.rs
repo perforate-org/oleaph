@@ -17,15 +17,15 @@ use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::Failure;
 
-/// The keys counted under a head: those that start with a prefix the
-/// head does not.
+/// The keys counted under a head: those that start with the head and a
+/// zero byte, so they lie just after it, one per name.
 ///
 /// ```
 /// use oleaph_storage::Members;
 ///
-/// let fields = Members::new("h:player", "f:player:").unwrap();
-/// assert_eq!(fields.member(b"gold").key(), b"f:player:gold");
-/// assert!(Members::new("f:player:head", "f:player:").is_none());
+/// let fields = Members::new("player:1");
+/// assert_eq!(fields.member(b"gold").key(), b"player:1\0gold");
+/// assert_eq!(fields.end(), b"player:1\x01");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Members {
@@ -33,13 +33,16 @@ pub struct Members {
     prefix: Vec<u8>,
 }
 
+/// What follows the head in every member's key.
+const BELOW: u8 = 0x00;
+
 impl Members {
-    /// The keys that start with `prefix`, counted in `head`; `None` when
-    /// the prefix is empty or the head starts with it.
+    /// The keys counted in `head`.
     #[must_use]
-    pub fn new(head: impl Into<Vec<u8>>, prefix: impl Into<Vec<u8>>) -> Option<Self> {
-        let (head, prefix) = (head.into(), prefix.into());
-        (!prefix.is_empty() && !head.starts_with(&prefix)).then_some(Self { head, prefix })
+    pub fn new(head: impl Into<Vec<u8>>) -> Self {
+        let head = head.into();
+        let prefix = [head.as_slice(), &[BELOW]].concat();
+        Self { head, prefix }
     }
 
     /// The key that holds the count.
@@ -63,38 +66,28 @@ impl Members {
         }
     }
 
-    /// The first key after every member's, or `None` when none comes
-    /// after them.
+    /// The first key after every member's.
     #[must_use]
-    pub fn end(&self) -> Option<Vec<u8>> {
-        let last = self.prefix.iter().rposition(|&byte| byte != u8::MAX)?;
-        let mut end = self.prefix.get(..=last)?.to_vec();
-        let byte = end.last_mut()?;
-        *byte = byte.checked_add(1)?;
-        Some(end)
+    pub fn end(&self) -> Vec<u8> {
+        [self.head.as_slice(), &[BELOW.saturating_add(1)]].concat()
     }
 
     /// Every member's key, as a range.
     pub(crate) fn range(&self) -> KeyRange {
-        let end = self.end();
         KeyRange::new(
             std::ops::Bound::Included(&self.prefix),
-            end.as_deref()
-                .map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+            std::ops::Bound::Excluded(&self.end()),
         )
     }
 
-    /// Appends the head and the prefix, length prefixed.
+    /// Appends the head, length prefixed.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_bytes(out, &self.head).map_err(Error::too_large)?;
-        put_bytes(out, &self.prefix).map_err(Error::too_large)
+        put_bytes(out, &self.head).map_err(Error::too_large)
     }
 
     /// Reads what [`Members::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let head = reader.bytes()?.to_vec();
-        let prefix = reader.bytes()?.to_vec();
-        Self::new(head, prefix).ok_or(DecodeError::Invalid)
+        Ok(Self::new(reader.bytes()?))
     }
 
     /// Reads what [`Members::encode`] wrote, which must have `head`.
@@ -296,20 +289,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn members_end_after_their_prefix() {
-        let members = |prefix: &[u8]| Members::new(b"h".to_vec(), prefix.to_vec()).unwrap();
-        assert_eq!(members(b"f:").end(), Some(b"f;".to_vec()));
-        assert_eq!(members(&[b'f', 0xFF, 0xFF]).end(), Some(b"g".to_vec()));
-        assert_eq!(members(&[0xFF, 0xFF]).end(), None);
-        assert!(Members::new("h", "").is_none(), "an empty prefix");
-    }
-
-    #[test]
-    fn a_member_knows_its_name() {
-        let member = Members::new("h", "f:").unwrap().member(b"gold");
+    fn members_lie_just_after_their_head() {
+        let members = Members::new("h");
+        let member = members.member(b"gold");
+        assert_eq!(member.key(), b"h\0gold");
         assert_eq!(member.name(), b"gold");
         assert_eq!(member.members().head(), b"h");
-        assert_eq!(member.members().prefix(), b"f:");
+        assert_eq!(members.prefix(), b"h\0");
+        assert_eq!(members.end(), b"h\x01");
+        let range = members.range();
+        assert!(range.contains(b"h\0") && range.contains(b"h\0\xff\xff"));
+        assert!(!range.contains(b"h") && !range.contains(b"h\x01"));
     }
 
     #[test]

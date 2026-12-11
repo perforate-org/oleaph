@@ -694,6 +694,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             Call::Begin
             | Call::Get { .. }
             | Call::Latest(_)
+            | Call::LatestRange(_)
             | Call::Scan { .. }
             | Call::Submit(_)
             | Call::Status { .. }

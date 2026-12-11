@@ -231,7 +231,9 @@ redis-cli get apple
 `SETEX`・`PSETEX`・`GETSET`・`GETDEL`・`GETEX`・`DEL`・`UNLINK`・`EXISTS`・`MGET`・`MSET`・
 `INCR`・`INCRBY`・`DECR`・`DECRBY`・`APPEND`・`STRLEN`・`TYPE`・`SCAN`・`KEYS`)、期限
 (`EXPIRE`・`PEXPIRE`・`EXPIREAT`・`PEXPIREAT`・`TTL`・`PTTL`・`EXPIRETIME`・`PEXPIRETIME`・
-`PERSIST`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・`WATCH`・`UNWATCH`)と接続まわり
+`PERSIST`)、Hash(`HSET`・`HMSET`・`HSETNX`・`HGET`・`HMGET`・`HEXISTS`・`HSTRLEN`・`HLEN`・
+`HDEL`・`HINCRBY`・`HGETALL`・`HKEYS`・`HVALS`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・
+`WATCH`・`UNWATCH`)と接続まわり
 (`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
@@ -249,6 +251,11 @@ OleaphDB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後
 Redis のキーは名前空間のキーそのものではなく、印 `0xFF`・名前・終わり・部分(文字列は `s`)と
 並べた別のキーに入る。シャードはこの名前の切れ目でだけ分かれるので、1 つの Redis キーの部分は
 必ず同じシャードに載る。ゲートウェイの外から書いたキーは `SCAN`・`KEYS` に出ない。
+Hash は見出し(フィールド数と期限)とフィールドごとのキーで持ち、書き込みはシャードが適用時に
+走らせるスクリプトで数を合わせる。`HINCRBY` も `MIN`・`MAX` を取る。`HGETALL` は名前の範囲を
+1 版で 1 回読む。Hash に文字列のコマンドで書く(`INCR` など)と、文字列に Hash のコマンドを使うと
+`WRONGTYPE`。Redis と違う点: Hash に `GET` すると nil、`SET NX` は `WRONGTYPE`、`HGETALL` などは
+`MULTI` の中に入れられない。
 
 ## BFT シャードを動かす(試作)
 

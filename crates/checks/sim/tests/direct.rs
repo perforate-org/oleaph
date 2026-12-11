@@ -219,6 +219,52 @@ async fn redis<S: oleaph_client::Shards>(
 }
 
 #[test]
+fn redis_hashes_stay_whole_on_either_shard() {
+    SimRuntime::with_seed(3).block_on(async {
+        let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let split = cluster.split(&group::prefix(&counter(SPLIT_AT))).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        let cursors = Cursors::default();
+        let mut connection = Connection::new(&keyspace, &cursors, 1);
+        let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+        let lines = [
+            ("HSET counter/0 gold 5 name a", ":2\r\n"),
+            ("HSET counter/3 gold 1", ":1\r\n"),
+            ("HINCRBY counter/0 gold -5 MIN 0", ":0\r\n"),
+            ("HINCRBY counter/0 gold -1 MIN 0", "$-1\r\n"),
+            (
+                "HGETALL counter/0",
+                "*4\r\n$4\r\ngold\r\n$1\r\n0\r\n$4\r\nname\r\n$1\r\na\r\n",
+            ),
+            ("HGETALL counter/3", "*2\r\n$4\r\ngold\r\n$1\r\n1\r\n"),
+            ("HLEN counter/0", ":2\r\n"),
+            ("SET counter/1 v", "+OK\r\n"),
+            ("HSET counter/1 gold 1", wrong),
+            ("HGETALL counter/1", wrong),
+            ("TYPE counter/3", "+hash\r\n"),
+            // A field written while it was watched: the transaction does
+            // not run.
+            ("WATCH counter/3", "+OK\r\n"),
+            ("HSET counter/3 gold 2", ":0\r\n"),
+            ("MULTI", "+OK\r\n"),
+            ("HINCRBY counter/3 gold 1", "+QUEUED\r\n"),
+            ("EXEC", "*-1\r\n"),
+            ("DEL counter/0 counter/1 counter/3", ":3\r\n"),
+            ("HGETALL counter/0", "*0\r\n"),
+            ("EXISTS counter/0 counter/1 counter/3", ":0\r\n"),
+        ];
+        for (line, expected) in lines {
+            assert_eq!(redis(&mut connection, line).await, expected, "{line}");
+        }
+        drop(connection);
+        keyspace.into_shards().shutdown().unwrap();
+    });
+}
+
+#[test]
 fn redis_commands_reach_keys_on_both_shards() {
     SimRuntime::with_seed(2).block_on(async {
         let mut cluster = Cluster::start(2, 3, Faults::default()).unwrap();

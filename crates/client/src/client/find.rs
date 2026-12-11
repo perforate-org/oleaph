@@ -275,6 +275,7 @@ mod tests {
                     .map_or(Reply::Uncertified, |told| Reply::Divided(told.clone())),
                 Call::Scan { .. }
                 | Call::Latest(_)
+                | Call::LatestRange(_)
                 | Call::Propose(_)
                 | Call::Submit(_)
                 | Call::Status { .. }

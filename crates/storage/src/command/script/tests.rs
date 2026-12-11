@@ -423,14 +423,12 @@ fn op() -> impl Strategy<Value = Op> {
         }),
         key().prop_map(|key| Op::Lifetime { key }),
         key().prop_map(|key| Op::Reap { key }),
-        (key(), key(), key(), act()).prop_filter_map("members", |(head, prefix, name, act)| {
-            let member = Members::new(head, prefix)?.member(&name);
-            Some(Op::Member { member, act })
+        (key(), key(), act()).prop_map(|(head, name, act)| Op::Member {
+            member: Members::new(head).member(&name),
+            act,
         }),
-        (key(), key()).prop_filter_map("members", |(head, prefix)| {
-            Some(Op::Clear {
-                members: Members::new(head, prefix)?,
-            })
+        key().prop_map(|head| Op::Clear {
+            members: Members::new(head),
         }),
         key().prop_map(|key| Op::Refuse { key }),
     ]
