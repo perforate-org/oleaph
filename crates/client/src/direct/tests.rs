@@ -16,7 +16,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
-use crate::remote::{Call, Reply};
+use crate::remote::{Ask, Call, Order, Place, Ranked, Ranking, Reply};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
@@ -701,6 +701,88 @@ fn a_range_on_a_byzantine_shard_is_read_at_the_version_begun() {
             }
         ]
     );
+}
+
+fn board() -> Ranking {
+    Ranking::new(
+        oleaph_storage::Scores::new("z"),
+        Ask::Window {
+            low: std::ops::Bound::Unbounded,
+            high: std::ops::Bound::Unbounded,
+            first: Place::Ahead(0),
+            last: Place::Behind(0),
+            order: Order::Falling,
+        },
+    )
+}
+
+fn rank(shards: &Scripted) -> Result<Ranked, Error> {
+    Direct::new(shards)
+        .rank(NamespaceId::DEFAULT, &board())
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_ranking_on_a_cft_shard_is_one_call() {
+    let shards = Scripted::new([Reply::Ranked(Ranked::Count(2))]);
+    assert_eq!(rank(&shards), Ok(Ranked::Count(2)));
+    assert_eq!(*shards.calls.lock(), [Call::LatestRanking(board())]);
+    let again = Scripted::new([misrouted(), Reply::Ranked(Ranked::Window(Vec::new()))]);
+    assert_eq!(
+        rank(&again),
+        Ok(Ranked::Window(Vec::new())),
+        "after a split"
+    );
+    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
+    assert!(rank(&failing).is_err());
+}
+
+#[test]
+fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
+    let set = oleaph_storage::Scores::new("z");
+    let score = |value| oleaph_storage::Score::new(value).unwrap();
+    let keys = [
+        (b"z".to_vec(), b"2".to_vec()),
+        (
+            set.scored(b"a").key().to_vec(),
+            score(1.0).encode().to_vec(),
+        ),
+        (
+            set.scored(b"b").key().to_vec(),
+            score(2.0).encode().to_vec(),
+        ),
+        (set.ranked(score(1.0), b"a"), Vec::new()),
+        (set.ranked(score(2.0), b"b"), Vec::new()),
+    ];
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Entries(keys.into_iter().collect())])
+    };
+    assert_eq!(
+        rank(&shards),
+        Ok(Ranked::Window(vec![
+            (b"b".to_vec(), score(2.0)),
+            (b"a".to_vec(), score(1.0))
+        ])),
+        "the highest first"
+    );
+    let (start, end) = board().span();
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            Call::Begin,
+            Call::Scan {
+                at: Version::new(4),
+                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+            }
+        ]
+    );
+    let refused = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Failed("no".to_owned())])
+    };
+    assert!(rank(&refused).is_err(), "a failed scan fails it");
 }
 
 #[test]

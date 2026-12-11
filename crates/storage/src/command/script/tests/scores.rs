@@ -334,3 +334,34 @@ fn ranked_keys_read_back() {
         "not ranked"
     );
 }
+
+#[test]
+fn score_bounds_hold_the_members_within() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let set = board();
+    let two = score(2.0);
+    let keys = |value: f64| {
+        [
+            set.ranked(score(value), b""),
+            set.ranked(score(value), b"\xff\xff"),
+        ]
+    };
+    let within =
+        |low, high, key: &[u8]| set.start(low).as_slice() <= key && key < set.end(high).as_slice();
+    for key in keys(2.0) {
+        assert!(within(Included(two), Included(two), &key));
+        assert!(!within(Excluded(two), Unbounded, &key));
+        assert!(!within(Unbounded, Excluded(two), &key));
+        assert!(within(Unbounded, Unbounded, &key));
+    }
+    let next = f64::from_bits(2.0_f64.to_bits() + 1);
+    for key in keys(next) {
+        assert!(within(Excluded(two), Unbounded, &key), "the next score up");
+        assert!(!within(Unbounded, Included(two), &key));
+    }
+    let top = score(f64::INFINITY);
+    assert!(within(Included(top), Included(top), &set.ranked(top, b"a")));
+    assert!(set.end(Included(top)) <= set.ranks_end());
+    assert_eq!(set.start(Unbounded), set.ranks());
+    assert_eq!(set.end(Unbounded), set.ranks_end());
+}

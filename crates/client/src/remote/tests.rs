@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 #[cfg(feature = "bft")]
 use super::STATUSED;
-use super::{Call, Reply, Request, Status, answer};
+use super::{Ask, Call, Ranked, Ranking, Reply, Request, Status, answer};
 use super::{DIGESTED, MAX_DIGESTS};
 
 /// A replica of the keys before `m`, led by node 1 or not.
@@ -223,6 +223,23 @@ fn a_leader_writes_and_reads_at_the_version_asked() {
         Reply::Entries(vec![(b"a".to_vec(), b"2".to_vec())]),
         "the newest"
     );
+    let ranked = |ask| Call::LatestRanking(Ranking::new(oleaph_storage::Scores::new("a"), ask));
+    assert_eq!(
+        ask(&replica, ranked(Ask::Rank(b"m".to_vec()))),
+        Reply::Ranked(Ranked::Rank(None)),
+        "a set of two that does not hold the member"
+    );
+    assert_eq!(
+        ask(
+            &replica,
+            ranked(Ask::Count {
+                low: Bound::Unbounded,
+                high: Bound::Unbounded
+            })
+        ),
+        Reply::Ranked(Ranked::Count(0)),
+        "nothing in score order"
+    );
     let parcel = |start: &str| Call::Parcel {
         at: Version::new(1),
         span: Span::new(start, End::Before(b"b".to_vec())).unwrap(),
@@ -277,6 +294,11 @@ fn what_the_shard_does_not_hold_is_misrouted() {
     assert_eq!(ask(&replica, scan), Reply::Misrouted(left()), "scan");
     let newest = Call::LatestRange(Span::FULL);
     assert_eq!(ask(&replica, newest), Reply::Misrouted(left()), "newest");
+    let ranking = Call::LatestRanking(Ranking::new(
+        oleaph_storage::Scores::new("x"),
+        Ask::Rank(Vec::new()),
+    ));
+    assert_eq!(ask(&replica, ranking), Reply::Misrouted(left()), "ranking");
     let parcel = Call::Parcel {
         at: Version::ZERO,
         span: Span::FULL,
@@ -391,6 +413,10 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
         Just(Call::LatestRange(left().span().clone())),
+        (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
+            oleaph_storage::Scores::new(head),
+            Ask::Rank(name)
+        ))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
             span: left().span().clone()
@@ -456,6 +482,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         }),
         proptest::option::of(bytes()).prop_map(Reply::Value),
         proptest::collection::vec((bytes(), bytes()), 0..3).prop_map(Reply::Entries),
+        any::<u64>().prop_map(|count| Reply::Ranked(Ranked::Count(count))),
         any::<u64>().prop_map(|at| Reply::Applied(Outcome::Prepared(Version::new(at)))),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),

@@ -10,6 +10,8 @@
 
 mod score;
 
+use std::ops::Bound;
+
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 pub use self::score::Score;
@@ -80,6 +82,36 @@ impl Scores {
     #[must_use]
     pub fn ranked(&self, score: Score, name: &[u8]) -> Vec<u8> {
         [self.ranks().as_slice(), &score.encode(), name].concat()
+    }
+
+    /// The first key in score order of a member whose score is past
+    /// `low`: [`Scores::ranks`] when it is unbounded.
+    #[must_use]
+    pub fn start(&self, low: Bound<Score>) -> Vec<u8> {
+        match low {
+            Bound::Unbounded => self.ranks(),
+            Bound::Included(score) => self.ranked(score, &[]),
+            Bound::Excluded(score) => self.past(score),
+        }
+    }
+
+    /// The first key in score order after every member's whose score is
+    /// within `high`: [`Scores::ranks_end`] when it is unbounded.
+    #[must_use]
+    pub fn end(&self, high: Bound<Score>) -> Vec<u8> {
+        match high {
+            Bound::Unbounded => self.ranks_end(),
+            Bound::Included(score) => self.past(score),
+            Bound::Excluded(score) => self.ranked(score, &[]),
+        }
+    }
+
+    /// The first key in score order after every member's that scores
+    /// `score`: the encodings of scores are consecutive numbers, and the
+    /// one after the highest score's, that of infinity, encodes no score.
+    fn past(&self, score: Score) -> Vec<u8> {
+        let next = u64::from_be_bytes(score.encode()).saturating_add(1);
+        [self.ranks().as_slice(), &next.to_be_bytes()].concat()
     }
 
     /// The score and the name [`Scores::ranked`] made `key` of, or `None`

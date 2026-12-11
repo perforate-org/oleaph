@@ -27,7 +27,7 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
-use crate::remote::{Call, MOST_LATEST, Reply};
+use crate::remote::{Call, MOST_LATEST, Ranked, Ranking, Reply};
 use crate::resolve::resolve_expired;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -326,6 +326,54 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// What `ranking` finds in its sorted set of `namespace`, as of one
+    /// version of the shard that holds it: the newest its leader applied,
+    /// in one round on a crash fault tolerant shard, where the leader
+    /// counts down its tree. A Byzantine fault tolerant shard's members
+    /// agree on a version first, and the set is read whole and counted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::range`].
+    pub async fn rank(self, namespace: NamespaceId, ranking: &Ranking) -> Result<Ranked, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, ranking.key())?;
+            let reply = match self.shards.assurance(namespace) {
+                Some(Assurance::Cft) => {
+                    self.call(shard, Call::LatestRanking(ranking.clone()))
+                        .await?
+                }
+                Some(Assurance::Bft | _) => self.rank_agreed(shard, ranking).await?,
+                None => return Err(Error::Unmapped(namespace)),
+            };
+            let error = if let Reply::Ranked(ranked) = reply {
+                return Ok(ranked);
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// What `ranking` finds on the Byzantine fault tolerant `shard`: the
+    /// set read whole at a version its members agree on, and counted.
+    async fn rank_agreed(self, shard: ShardId, ranking: &Ranking) -> Result<Reply, Error> {
+        let (start, end) = ranking.span();
+        let span = Span::new(start, End::Before(end)).ok_or(Error::Scattered)?;
+        let (held, at) = self.begin(shard).await?;
+        let reply = self.call(held.id(), Call::Scan { at, span }).await?;
+        let Reply::Entries(entries) = reply else {
+            return Ok(reply);
+        };
+        let entries: BTreeMap<_, _> = entries.into_iter().collect();
+        let Ok(ranked) = ranking.read(&entries);
+        Ok(Reply::Ranked(ranked))
     }
 
     /// Applies `batch` to `namespace`: as one command when one shard
