@@ -79,6 +79,10 @@ pub enum Refusal {
     /// The keys a transaction or `WATCH` touches lie on several shards.
     #[error("CROSSSLOT Keys in request don't hash to the same slot")]
     CrossSlot,
+    /// An add inside `MULTI` would leave its bounds (`MIN`, `MAX`):
+    /// nothing of the transaction was written.
+    #[error("ERR increment or decrement would leave its bounds")]
+    OutOfBounds,
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),
@@ -93,6 +97,7 @@ impl From<oleaph_client::Error> for Refusal {
         };
         match failure {
             Failure::NotInteger(_) => Self::NotInteger,
+            Failure::OutOfBounds(_) => Self::OutOfBounds,
             Failure::Overflow(_) | _ => Self::Overflow,
         }
     }
@@ -132,6 +137,11 @@ mod tests {
             failed(Failure::Overflow(b"k".to_vec())),
             Refusal::Overflow,
             "overflow"
+        );
+        assert_eq!(
+            failed(Failure::OutOfBounds(b"k".to_vec())),
+            Refusal::OutOfBounds,
+            "bounds"
         );
         assert_eq!(
             Refusal::from(Error::Contended),

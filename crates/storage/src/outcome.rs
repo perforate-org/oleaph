@@ -56,6 +56,7 @@ const STALE_UNREADABLE: u8 = 2;
 
 const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
+const OUT_OF_BOUNDS: u8 = 3;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -175,6 +176,11 @@ pub enum Failure {
     /// [`Op::Append`](crate::Op::Append) those of a length.
     #[error("{0:?} would overflow")]
     Overflow(Vec<u8>),
+    /// [`Op::Add`](crate::Op::Add) would leave the sum outside the
+    /// [`Bounds`](crate::Bounds) it keeps it in: a balance that is not
+    /// enough to spend from.
+    #[error("{0:?} would leave its bounds")]
+    OutOfBounds(Vec<u8>),
 }
 
 /// Why a transaction aborted.
@@ -340,6 +346,7 @@ impl Abort {
                 let (tag, key) = match failure {
                     Failure::NotInteger(key) => (NOT_INTEGER, key),
                     Failure::Overflow(key) => (OVERFLOW, key),
+                    Failure::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
                 };
                 out.push(tag);
                 put_bytes(out, key)?;
@@ -405,6 +412,7 @@ impl Abort {
             FAILED => Self::Failed(match reader.read::<u8>()? {
                 NOT_INTEGER => Failure::NotInteger(reader.bytes()?.to_vec()),
                 OVERFLOW => Failure::Overflow(reader.bytes()?.to_vec()),
+                OUT_OF_BOUNDS => Failure::OutOfBounds(reader.bytes()?.to_vec()),
                 other => return Err(DecodeError::Tag(other)),
             }),
             other => return Err(DecodeError::Tag(other)),
@@ -551,6 +559,8 @@ mod tests {
                 .prop_map(|key| Abort::Failed(Failure::NotInteger(key))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::Overflow(key))),
+            key.clone()
+                .prop_map(|key| Abort::Failed(Failure::OutOfBounds(key))),
             key.prop_map(Abort::Expiring),
             Just(Abort::Withheld),
         ]

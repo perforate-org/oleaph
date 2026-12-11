@@ -51,7 +51,7 @@ mod version;
 
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
-pub use command::script::{Ends, Lives, Op, Renew, Script, Watch, When, integer};
+pub use command::script::{Bounds, Ends, Lives, Op, Renew, Script, Watch, When, integer};
 pub use command::two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,
     Prepare,

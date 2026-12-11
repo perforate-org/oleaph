@@ -1,7 +1,7 @@
 //! Commands: what each request asks, typed. [`crate::grammar`] reads
 //! them from a request's words.
 
-pub use oleaph_storage::{Ends, Lives, Renew, When};
+pub use oleaph_storage::{Bounds, Ends, Lives, Renew, When};
 
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
@@ -137,8 +137,18 @@ pub enum Command {
     MGet(Vec<Vec<u8>>),
     /// `MSET key value ...`.
     MSet(Vec<(Vec<u8>, Vec<u8>)>),
-    /// `INCR`, `DECR`, `INCRBY` and `DECRBY`: add this much.
-    IncrBy(Vec<u8>, i64),
+    /// `INCR`, `DECR`, `INCRBY` and `DECRBY`: add `by`, if the sum stays
+    /// `within`. The bounds, `MIN n` and `MAX n` after the arguments, are
+    /// OleaphDB's own: a sum outside them writes nothing and answers nil,
+    /// so `DECRBY stamina 10 MIN 0` spends only what is there.
+    IncrBy {
+        /// The key.
+        key: Vec<u8>,
+        /// How much to add.
+        by: i64,
+        /// The range the sum must stay in.
+        within: Bounds,
+    },
     /// `APPEND key value`.
     Append(Vec<u8>, Vec<u8>),
     /// `STRLEN key`.

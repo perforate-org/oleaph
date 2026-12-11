@@ -8,7 +8,7 @@ mod plan;
 
 use oleaph_client::Error;
 use oleaph_storage::{
-    Abort, Answer as Said, Deadline, Lifetime, Op, Script, Version, Watch, WriteBatch,
+    Abort, Answer as Said, Deadline, Failure, Lifetime, Op, Script, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -279,6 +279,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             let script = ops.iter().cloned().fold(Script::new(), Script::then);
             match self.keyspace.run(script).await {
                 Ok(answers) => plan.reply_ran(&answers),
+                // A command alone that would leave its bounds wrote
+                // nothing, as `SET NX` on a key that holds one.
+                Err(Error::Refused(Abort::Failed(Failure::OutOfBounds(_)))) => Ok(Reply::Nil),
                 Err(Error::Scattered) => self.scattered(plan, &ops).await,
                 Err(error) => Err(error.into()),
             }
