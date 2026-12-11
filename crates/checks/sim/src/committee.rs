@@ -677,6 +677,23 @@ mod tests {
             let client = committee.client(1);
             assert!(client.learn().await, "learned");
             assert!(write(&client, b"a").await, "one silent");
+            // The members that speak vote with LMS keys their hosts made,
+            // once blocks decide them.
+            let introduced = |member: NodeId| {
+                committee.members[&member]
+                    .introductions()
+                    .last(member)
+                    .is_some()
+            };
+            let mut writes = 0;
+            while writes < 20 && ![one, two, three].into_iter().all(introduced) {
+                assert!(write(&client, b"a").await, "again");
+                writes += 1;
+            }
+            assert!(
+                [one, two, three].into_iter().all(introduced),
+                "keys decided"
+            );
             committee.isolate(three);
             assert!(!write(&client, b"b").await, "one silent, one cut off");
             committee.heal();
