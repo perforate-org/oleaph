@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// waits on the second.
 pub(super) fn channel<T>() -> (Answer<T>, Ticket<T>) {
     let slot = Arc::new(Slot {
-        state: Mutex::new(State::Waiting(None)),
+        state: Mutex::new(State::Waiting(Waiter::Nobody)),
         filled: Condvar::new(),
     });
     (Answer(Some(Arc::clone(&slot))), Ticket(slot))
@@ -23,12 +23,23 @@ struct Slot<T> {
 }
 
 enum State<T> {
-    /// Nothing yet, and the task to wake once there is.
-    Waiting(Option<Waker>),
+    /// Nothing yet, and who to wake once there is.
+    Waiting(Waiter),
     /// The answer, not taken yet.
     Answered(T),
     /// The answer was taken, or the replica dropped its end unanswered.
     Over,
+}
+
+/// Who waits for the answer.
+enum Waiter {
+    /// No one yet.
+    Nobody,
+    /// A thread blocked on the slot's condition variable.
+    Thread,
+    /// A task, woken through its waker. Notifying the condition variable
+    /// would cost a system call for no one.
+    Task(Waker),
 }
 
 /// What a look at the slot finds.
@@ -74,11 +85,12 @@ impl<T> Drop for Answer<T> {
 impl<T> Slot<T> {
     fn end(&self, end: State<T>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let State::Waiting(waker) = std::mem::replace(&mut *state, end) {
+        if let State::Waiting(waiter) = std::mem::replace(&mut *state, end) {
             drop(state);
-            self.filled.notify_all();
-            if let Some(waker) = waker {
-                waker.wake();
+            match waiter {
+                Waiter::Nobody => {}
+                Waiter::Thread => self.filled.notify_all(),
+                Waiter::Task(waker) => waker.wake(),
             }
         }
     }
@@ -125,6 +137,7 @@ impl<T> Ticket<T> {
             if let Ok(answer) = Slot::take(&mut state).over() {
                 return answer;
             }
+            *state = State::Waiting(Waiter::Thread);
             state = self
                 .0
                 .filled
@@ -143,6 +156,7 @@ impl<T> Ticket<T> {
             if let Ok(answer) = Slot::take(&mut state).over() {
                 return answer;
             }
+            *state = State::Waiting(Waiter::Thread);
             let left = deadline.map_or(patience, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             });
@@ -167,7 +181,7 @@ impl<T> Future for Ticket<T> {
         if let Ok(answer) = Slot::take(&mut state).over() {
             return Poll::Ready(answer);
         }
-        *state = State::Waiting(Some(cx.waker().clone()));
+        *state = State::Waiting(Waiter::Task(cx.waker().clone()));
         Poll::Pending
     }
 }

@@ -15,6 +15,7 @@
 //! leader's snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
@@ -92,8 +93,16 @@ pub struct Replica<C: Config> {
     /// How long each proposal took from this replica, as the leader, to
     /// being committed and applied. Proposals that failed are not counted.
     commits: Histogram,
+    /// Set once it holds a state it cannot lose, a committed entry, so
+    /// that [`Replica::is_initialized`], which every call from another
+    /// node asks, need not wait for its core from then on.
+    committed: OnceLock<Committed>,
     config: std::marker::PhantomData<fn() -> C>,
 }
+
+/// That a replica's log holds a committed entry: it does from then on.
+#[derive(Debug, Clone, Copy)]
+struct Committed;
 
 impl<C: Config> Replica<C> {
     /// Opens `member`'s replica of `shard` at `home`, as `settings` time
@@ -170,6 +179,7 @@ impl<C: Config> Replica<C> {
             machine,
             directory,
             commits: Histogram::default(),
+            committed: OnceLock::new(),
             config: std::marker::PhantomData,
         })
     }
@@ -324,9 +334,16 @@ impl<C: Config> Replica<C> {
     /// received, or entries it applied. A replica that mail opened holds
     /// none until the leader sends it a snapshot.
     pub fn is_initialized(&self) -> bool {
-        self.handle
-            .status()
-            .is_some_and(|status| status.last().index() > Index::ZERO)
+        if self.committed.get().is_some() {
+            return self.handle.runs();
+        }
+        let Some(status) = self.handle.status() else {
+            return false;
+        };
+        if status.commit() > Index::ZERO {
+            let _set = self.committed.set(Committed);
+        }
+        status.last().index() > Index::ZERO
     }
 
     /// A copy in memory of the shard's state as this replica applied it.
