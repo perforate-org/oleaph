@@ -34,5 +34,9 @@ proptest.workspace = true
 name = "checkpoint"
 harness = false
 
+[[bench]]
+name = "certificate"
+harness = false
+
 [lints]
 workspace = true

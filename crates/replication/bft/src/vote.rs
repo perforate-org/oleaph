@@ -125,6 +125,12 @@ impl Vote {
         committee.check(self.voter, &message, &self.signature)
     }
 
+    /// The voter's signature.
+    #[must_use]
+    pub const fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
     pub(crate) fn into_signature(self) -> Signature {
         self.signature
     }
