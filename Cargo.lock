@@ -1122,6 +1122,7 @@ name = "oleaph-net"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "getrandom 0.4.3",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-consensus",
