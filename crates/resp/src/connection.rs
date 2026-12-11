@@ -192,6 +192,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 .get_all(&keys)
                 .await
                 .map(|values| plan::replies_read(plans, values))
+        } else if let Some(batch) = plan::writes(plans) {
+            self.keyspace
+                .write(batch)
+                .await
+                .map(|()| plan::replies_ran(plans, &[]))
         } else {
             let script = plans
                 .iter()
@@ -224,9 +229,15 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 
     /// Runs `plan` on its own.
     async fn run_one(&self, plan: &Plan) -> Reply {
-        let replied = if let Some(keys) = plan::reads(std::slice::from_ref(plan)) {
+        let alone = std::slice::from_ref(plan);
+        let replied = if let Some(keys) = plan::reads(alone) {
             match self.keyspace.get_all(&keys).await {
                 Ok(values) => plan.reply_read(values),
+                Err(error) => Err(error.into()),
+            }
+        } else if let Some(batch) = plan::writes(alone) {
+            match self.keyspace.write(batch).await {
+                Ok(()) => plan.reply_ran(&[]),
                 Err(error) => Err(error.into()),
             }
         } else {

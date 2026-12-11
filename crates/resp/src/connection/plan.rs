@@ -5,7 +5,7 @@
 
 use std::borrow::Cow;
 
-use oleaph_storage::{Answer as Said, Op};
+use oleaph_storage::{Answer as Said, Op, WriteBatch};
 
 use super::{telling, unexpected};
 use crate::command::{Answer, Command, Control, Ends, Lives, Renew, Told, When};
@@ -269,6 +269,35 @@ pub(super) fn reads(plans: &[Plan]) -> Option<Vec<Vec<u8>>> {
         })
         .collect::<Option<Vec<_>>>()
         .map(|keys| keys.into_iter().flatten().collect())
+}
+
+/// The writes `plans` make in turn, if all they do is set keys, whatever
+/// they held, to values that last, and answer `OK`: they need no script,
+/// which reads the keys first, so a namespace that takes writes on the
+/// fast path takes them in one round trip.
+pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
+    plans.iter().try_fold(WriteBatch::new(), |batch, plan| {
+        match (&plan.how, plan.shape) {
+            (How::Run(ops), Shape::Written) => ops.iter().try_fold(batch, |batch, op| match op {
+                Op::Put {
+                    key,
+                    value,
+                    when: When::Always,
+                    lives: Lives::Ending(Ends::Never),
+                } => Some(batch.put(key.clone(), value.clone())),
+                Op::Get { .. }
+                | Op::Put { .. }
+                | Op::Take { .. }
+                | Op::Add { .. }
+                | Op::Append { .. }
+                | Op::Expire { .. }
+                | Op::Lifetime { .. }
+                | Op::Reap { .. }
+                | _ => None,
+            }),
+            _ => None,
+        }
+    })
 }
 
 /// What each of `plans` replies, having read `values` in turn.
