@@ -198,9 +198,10 @@ impl<C: Config> Replica<C> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotLeader`] when this replica cannot take it, or lost its
-    /// lead to one whose log does not hold it, and [`Error::Discarded`]
-    /// when it lost its lead before it learned whether it commits.
+    /// [`Error::NotLeader`] when this replica cannot take it,
+    /// [`Error::Lost`] when it lost its lead to one whose log does not
+    /// hold it, and [`Error::Discarded`] when it lost its lead before it
+    /// learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
         let order = Order::Command(Proposal::new(command, C::now())?);
@@ -214,9 +215,10 @@ impl<C: Config> Replica<C> {
     ///
     /// # Errors
     ///
-    /// [`Error::NotLeader`] when this replica cannot take it, or lost its
-    /// lead to one whose log does not hold it, and [`Error::Discarded`]
-    /// when it lost its lead before it learned whether it commits.
+    /// [`Error::NotLeader`] when this replica cannot take it,
+    /// [`Error::Lost`] when it lost its lead to one whose log does not
+    /// hold it, and [`Error::Discarded`] when it lost its lead before it
+    /// learned whether it commits.
     /// [`Error::Misrouted`] when a key is not in the shard: it split
     /// meanwhile. Nothing is written.
     pub async fn write(&self, batch: WriteBatch) -> Result<u64> {
@@ -575,8 +577,11 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Refused(NotLeader::Follows(leader))) => Error::NotLeader {
                 leader: Some(*leader),
             },
+            Some(Outcome::Refused(NotLeader::Unknown)) => self.not_leader(),
             // Lost to a leader whose log does not hold it: it never commits.
-            Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost) => self.not_leader(),
+            Some(Outcome::Lost) => Error::Lost {
+                leader: self.handle.status().and_then(|status| status.leader()),
+            },
             Some(Outcome::Unknown) => Error::Discarded {
                 leader: self.handle.status().and_then(|status| status.leader()),
             },

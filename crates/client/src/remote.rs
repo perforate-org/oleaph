@@ -1237,7 +1237,10 @@ pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
 /// The reply for a call that failed with `error`.
 fn failed(error: oleaph_consensus::Error) -> Reply {
     match error {
-        oleaph_consensus::Error::NotLeader { leader } => Reply::NotLeader(leader),
+        // A lost write never took effect: the caller sends it again to the
+        // leader, as to any that did not take it.
+        oleaph_consensus::Error::NotLeader { leader }
+        | oleaph_consensus::Error::Lost { leader } => Reply::NotLeader(leader),
         oleaph_consensus::Error::Discarded { leader } => Reply::Discarded(leader),
         oleaph_consensus::Error::Misrouted { shard } => Reply::Misrouted(*shard),
         other @ (oleaph_consensus::Error::Storage(_) | oleaph_consensus::Error::Failed(_) | _) => {

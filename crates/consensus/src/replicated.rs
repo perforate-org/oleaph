@@ -529,5 +529,17 @@ mod tests {
         let aborted = Error::Storage(oleaph_storage::Error::Aborted(abort));
         assert!(aborted.is_aborted(), "an abort");
         assert_eq!(aborted.redirect(), None, "no redirect either");
+        let lost = Error::Lost { leader };
+        assert_eq!(lost.redirect(), Some(leader), "lost");
+        assert!(!lost.is_aborted(), "not an abort");
+        for (error, again, why) in [
+            (&aborted, true, "an abort"),
+            (&lost, true, "a lost write"),
+            (&discarded, false, "a discarded write may commit"),
+            (&not_leader, false, "not the leader"),
+            (&failed, false, "failed"),
+        ] {
+            assert_eq!(error.may_run_again(), again, "{why}");
+        }
     }
 }

@@ -27,6 +27,15 @@ pub enum Error {
         /// The leader, if this replica knows it.
         leader: Option<NodeId>,
     },
+    /// The write was proposed but a leader whose log does not hold it
+    /// took over: it never takes effect, so it may be sent again.
+    /// `leader` is the leader this replica knows of now, if it knows one;
+    /// it may be this replica again, in a later term.
+    #[error("the write was lost on a leader change; it never takes effect")]
+    Lost {
+        /// The leader, if this replica knows it.
+        leader: Option<NodeId>,
+    },
     /// The command could not be encoded, or a transaction could not read
     /// or commit: [`oleaph_storage::Error::Aborted`] when it aborted.
     #[error(transparent)]
@@ -53,7 +62,9 @@ impl Error {
     #[must_use]
     pub const fn redirect(&self) -> Option<Option<NodeId>> {
         match self {
-            Self::NotLeader { leader } | Self::Discarded { leader } => Some(*leader),
+            Self::NotLeader { leader } | Self::Discarded { leader } | Self::Lost { leader } => {
+                Some(*leader)
+            }
             Self::Storage(_) | Self::Misrouted { .. } | Self::Failed(_) => None,
         }
     }
@@ -63,5 +74,12 @@ impl Error {
     #[must_use]
     pub const fn is_aborted(&self) -> bool {
         matches!(self, Self::Storage(oleaph_storage::Error::Aborted(_)))
+    }
+
+    /// Whether the write surely did not take effect and running it again
+    /// may succeed: it aborted, or a leader change lost it.
+    #[must_use]
+    pub const fn may_run_again(&self) -> bool {
+        self.is_aborted() || matches!(self, Self::Lost { .. })
     }
 }
