@@ -3,7 +3,7 @@
 
 use oleaph_storage::Deadline;
 
-use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Renew, Told, When};
+use crate::command::{Answer, Catalog, Command, Control, Ends, Lives, Multi, Renew, Told, When};
 use crate::frame::Request;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -157,6 +157,21 @@ const COMMANDS: &[(&str, Reader)] = &[
         }
     }),
     ("info", |_| Ok(Command::Control(Control::Info))),
+    ("multi", |words| {
+        words.end().map(|()| Command::Multi(Multi::Begin))
+    }),
+    ("exec", |words| {
+        words.end().map(|()| Command::Multi(Multi::Exec))
+    }),
+    ("discard", |words| {
+        words.end().map(|()| Command::Multi(Multi::Discard))
+    }),
+    ("watch", |words| {
+        Ok(Command::Multi(Multi::Watch(words.rest()?)))
+    }),
+    ("unwatch", |words| {
+        words.end().map(|()| Command::Multi(Multi::Unwatch))
+    }),
     ("get", |words| Ok(Command::Get(words.last()?))),
     ("set", set),
     ("setnx", |mut words| {

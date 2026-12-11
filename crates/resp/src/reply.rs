@@ -59,6 +59,9 @@ pub enum Reply {
     Nil,
     /// Replies in order.
     Array(Vec<Self>),
+    /// Nothing in place of an array: an `EXEC` whose watched keys did
+    /// not stand.
+    NilArray,
     /// Pairs of a key and its value.
     Map(Vec<(Self, Self)>),
 }
@@ -98,6 +101,10 @@ impl Reply {
             }
             Self::Nil => match protocol {
                 Protocol::Resp2 => out.extend_from_slice(b"$-1\r\n"),
+                Protocol::Resp3 => out.extend_from_slice(b"_\r\n"),
+            },
+            Self::NilArray => match protocol {
+                Protocol::Resp2 => out.extend_from_slice(b"*-1\r\n"),
                 Protocol::Resp3 => out.extend_from_slice(b"_\r\n"),
             },
             Self::Array(items) => {

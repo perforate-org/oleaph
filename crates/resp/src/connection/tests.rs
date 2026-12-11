@@ -12,6 +12,14 @@ use crate::memory::Memory;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
 
+/// Runs `line` on `connection`, as it came alone: its reply.
+fn one(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
+    let command = crate::read(Request::new(words(line.as_bytes()).unwrap()));
+    let mut replies = connection.run_all(vec![command]).now_or_never().unwrap();
+    assert_eq!(replies.len(), 1, "{line}");
+    replies.pop().unwrap().0
+}
+
 /// Runs each line on one connection, and shows each reply as RESP.
 fn session(memory: &Memory, lines: &[&str]) -> Vec<String> {
     let cursors = Cursors::default();
@@ -19,11 +27,7 @@ fn session(memory: &Memory, lines: &[&str]) -> Vec<String> {
     lines
         .iter()
         .map(|line| {
-            let request = Request::new(words(line.as_bytes()).unwrap());
-            let reply = match crate::read(request) {
-                Ok(command) => connection.run(command).now_or_never().unwrap().0,
-                Err(refusal) => Reply::from(refusal),
-            };
+            let reply = one(&mut connection, line);
             let mut out = Vec::new();
             reply.encode(connection.protocol(), &mut out);
             String::from_utf8(out).unwrap()
@@ -630,4 +634,188 @@ proptest! {
         }
         prop_assert_eq!(&memory.keys(), &held);
     }
+}
+
+/// Runs each `(client, line)` on the connection of that client, two of
+/// them on `memory`, and checks each reply.
+fn check_two(memory: &Memory, lines: &[(usize, &str, &str)]) {
+    let cursors = Cursors::default();
+    let mut connections = [
+        Connection::new(memory, &cursors, 1),
+        Connection::new(memory, &cursors, 2),
+    ];
+    for (client, line, expected) in lines {
+        let connection = &mut connections[*client];
+        let reply = one(connection, line);
+        let mut out = Vec::new();
+        reply.encode(connection.protocol(), &mut out);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            *expected,
+            "{client}: {line}"
+        );
+    }
+}
+
+#[test]
+fn a_transaction_queues_its_commands_and_runs_them_as_one_script() {
+    let memory = Memory::default();
+    check(&[
+        ("SET n 1", "+OK\r\n"),
+        ("MULTI", "+OK\r\n"),
+        ("INCR n", "+QUEUED\r\n"),
+        ("GET n", "+QUEUED\r\n"),
+        ("SET k v", "+QUEUED\r\n"),
+        ("EXEC", "*3\r\n:2\r\n$1\r\n2\r\n+OK\r\n"),
+        ("GET k", "$1\r\nv\r\n"),
+        ("MULTI", "+OK\r\n"),
+        ("EXEC", "*0\r\n"),
+    ]);
+    let before = memory.scripts();
+    let answered = session(&memory, &["MULTI", "INCR a", "INCR b", "EXEC"]);
+    assert_eq!(answered[3], "*2\r\n:1\r\n:1\r\n");
+    assert_eq!(memory.scripts() - before, 1, "one script");
+}
+
+#[test]
+fn a_transaction_is_discarded_or_refused_as_in_redis() {
+    check(&[
+        ("EXEC", "-ERR EXEC without MULTI\r\n"),
+        ("DISCARD", "-ERR DISCARD without MULTI\r\n"),
+        ("MULTI", "+OK\r\n"),
+        ("MULTI", "-ERR MULTI calls can not be nested\r\n"),
+        ("WATCH k", "-ERR WATCH inside MULTI is not allowed\r\n"),
+        ("SET k v", "+QUEUED\r\n"),
+        ("DISCARD", "+OK\r\n"),
+        ("GET k", "$-1\r\n"),
+        // A command that cannot be read spoils the transaction.
+        ("MULTI", "+OK\r\n"),
+        ("SET k v", "+QUEUED\r\n"),
+        (
+            "SET k",
+            "-ERR wrong number of arguments for 'set' command\r\n",
+        ),
+        (
+            "EXEC",
+            "-EXECABORT Transaction discarded because of previous errors.\r\n",
+        ),
+        ("GET k", "$-1\r\n"),
+        // So does one that cannot be queued.
+        ("MULTI", "+OK\r\n"),
+        ("KEYS *", "-ERR this command cannot run inside MULTI\r\n"),
+        (
+            "EXEC",
+            "-EXECABORT Transaction discarded because of previous errors.\r\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_failing_command_fails_the_whole_transaction() {
+    let memory = Memory::default();
+    let answered = session(
+        &memory,
+        &["SET s x", "MULTI", "SET k v", "INCR s", "EXEC", "GET k"],
+    );
+    assert!(answered[4].starts_with('-'), "{}", answered[4]);
+    assert_eq!(answered[5], "$-1\r\n", "nothing written");
+}
+
+#[test]
+fn a_transaction_runs_only_while_what_it_watched_stands() {
+    let memory = Memory::default();
+    check_two(
+        &memory,
+        &[
+            (0, "SET gold 10", "+OK\r\n"),
+            (0, "WATCH gold", "+OK\r\n"),
+            (0, "GET gold", "$2\r\n10\r\n"),
+            (1, "SET other 1", "+OK\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "DECRBY gold 3", "+QUEUED\r\n"),
+            (0, "EXEC", "*1\r\n:7\r\n"),
+            // EXEC forgets what was watched.
+            (0, "WATCH gold", "+OK\r\n"),
+            (1, "DECRBY gold 1", ":6\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "DECRBY gold 3", "+QUEUED\r\n"),
+            (0, "EXEC", "*-1\r\n"),
+            (0, "GET gold", "$1\r\n6\r\n"),
+            // As do UNWATCH and DISCARD.
+            (0, "WATCH gold", "+OK\r\n"),
+            (1, "INCR gold", ":7\r\n"),
+            (0, "UNWATCH", "+OK\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "INCR gold", "+QUEUED\r\n"),
+            (0, "EXEC", "*1\r\n:8\r\n"),
+            (0, "WATCH gold", "+OK\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "DISCARD", "+OK\r\n"),
+            (1, "INCR gold", ":9\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "INCR gold", "+QUEUED\r\n"),
+            (0, "EXEC", "*1\r\n:10\r\n"),
+        ],
+    );
+}
+
+#[test]
+fn keys_watched_or_queued_on_several_shards_are_refused() {
+    let memory = Memory::split(b"m");
+    check_two(
+        &memory,
+        &[
+            (
+                0,
+                "WATCH a z",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "SET a 1", "+QUEUED\r\n"),
+            (0, "SET z 1", "+QUEUED\r\n"),
+            (
+                0,
+                "EXEC",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
+            (0, "GET a", "$-1\r\n"),
+            // Each on its own shard, but not together.
+            (0, "WATCH a", "+OK\r\n"),
+            (0, "WATCH z", "+OK\r\n"),
+            (0, "MULTI", "+OK\r\n"),
+            (0, "SET a 1", "+QUEUED\r\n"),
+            (
+                0,
+                "EXEC",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_transaction_in_one_row_runs_after_the_commands_before_it() {
+    let memory = Memory::default();
+    let answered = row(&memory, &["SET n 1", "MULTI", "INCR n", "EXEC", "GET n"]);
+    assert_eq!(
+        answered,
+        [
+            "+OK\r\n",
+            "+OK\r\n",
+            "+QUEUED\r\n",
+            "*1\r\n:2\r\n",
+            "$1\r\n2\r\n"
+        ]
+    );
+}
+
+#[test]
+fn reset_ends_a_transaction() {
+    check(&[
+        ("MULTI", "+OK\r\n"),
+        ("SET k v", "+QUEUED\r\n"),
+        ("RESET", "+RESET\r\n"),
+        ("EXEC", "-ERR EXEC without MULTI\r\n"),
+        ("GET k", "$-1\r\n"),
+    ]);
 }

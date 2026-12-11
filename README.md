@@ -227,14 +227,21 @@ redis-cli set apple red
 redis-cli get apple
 ```
 
-使えるのは文字列のコマンド(`GET`・`SET [NX|XX] [GET]`・`SETNX`・`GETSET`・`GETDEL`・
-`DEL`・`UNLINK`・`EXISTS`・`MGET`・`MSET`・`INCR`・`INCRBY`・`DECR`・`DECRBY`・`APPEND`・
-`STRLEN`・`TYPE`・`SCAN`・`KEYS`)と接続まわり(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・
-`COMMAND`・`INFO`・`QUIT`・`RESET`)。期限(`EXPIRE`・`SET ... EX`)はまだない。
+使えるのは文字列のコマンド(`GET`・`SET [NX|XX] [GET] [EX|PX|EXAT|PXAT|KEEPTTL]`・`SETNX`・
+`SETEX`・`PSETEX`・`GETSET`・`GETDEL`・`GETEX`・`DEL`・`UNLINK`・`EXISTS`・`MGET`・`MSET`・
+`INCR`・`INCRBY`・`DECR`・`DECRBY`・`APPEND`・`STRLEN`・`TYPE`・`SCAN`・`KEYS`)、期限
+(`EXPIRE`・`PEXPIRE`・`EXPIREAT`・`PEXPIREAT`・`TTL`・`PTTL`・`EXPIRETIME`・`PEXPIRETIME`・
+`PERSIST`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・`WATCH`・`UNWATCH`)と接続まわり
+(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
-読んだ後に誰も書いていなければ確定し、書かれていれば読み直してやり直す。複数キーの `DEL` は
-キーごとに消す。BFT の名前空間への書き込みはゲートウェイの caller 鍵で署名する。
+シャードが適用するときに読んで書く 1 つのスクリプトになる。複数キーの `DEL` はキーごとに消す。
+`MULTI` から `EXEC` までのコマンドは 1 つのスクリプトとして 1 シャードで続けて走る。
+`WATCH` したキーが `EXEC` までに書かれていれば何も書かず nil を返す(シャードが保つ版より
+古い監視も nil)。Redis と違う点: キーが複数のシャードにまたがる `EXEC` と `WATCH` は
+`CROSSSLOT` で断る。途中のコマンドが失敗する(数でない値への `INCR` など)と、他も含めて
+何も書かず `EXEC` がエラーになる。`MULTI` の中に入れられるのはキーを触るコマンドだけで、
+それ以外は `EXEC` で全体を捨てる。BFT の名前空間への書き込みはゲートウェイの caller 鍵で署名する。
 
 ## BFT シャードを動かす(試作)
 

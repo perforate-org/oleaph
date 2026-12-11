@@ -108,7 +108,8 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
   `Standing::decides` が outline を見ない、別の outline で準備済みのプライマリが何も決めない、
   決定済みのトランザクションの遅れた `Prepare` がロックする、二度伝えられた決定を新しく
   決める、読みがロックを見ない、`confirm` がロックを見ない、読んだ版より後の書き込みを見ない、
-  スクリプトがロックを見ない(`one-script-locked`)。
+  スクリプトがロックを見ない(`one-script-locked`)、監視つきスクリプトが監視したキーへの後の
+  書き込みを見ない(`one-watched-stale`、Redis の `WATCH`・`EXEC`)。
   ランダムな実行 200 本では「`Standing::decides` が outline を見ない」が見つからず、上の割る
   実行を足して検出した。
 - 照合の外: BFT シャードの根拠(`grounded`)は、モデルでは行動を許すか止めるかだけで、
@@ -135,6 +136,9 @@ outline の `Prepare`、1 シャードのトランザクションの `Command::T
 | `one::aBlindWriteMeetsALockTest` | 読まずに書くだけでも、準備済みのロックがあればアボートし、ロックを持つトランザクションは決まった後にそのまま書ける |
 | `one::aScriptReadsAsItAppliesTest` | スクリプトは適用する時点の最新の値を読むので、先に別のトランザクションが書いても(変更ならアボートする場面で)コミットする |
 | `one::aScriptMeetsALockTest` | 古い値を読む心配のないスクリプトでも、準備済みのロックがあるキーには何も書かない |
+| `one::aWatchedScriptRunsWhileWhatItReadStandsTest` | 監視つきスクリプト(`WATCH` → `GET` → `EXEC`)は読んだ後に誰も書いていなければ書く |
+| `one::aWatchedScriptAbortsOnceWhatItReadChangedTest` | 読んだ後に別のスクリプトが書いていれば何も書かない(監視しないスクリプトなら書く) |
+| `one::aWatchedScriptReadsFirstTest` | 監視つきスクリプトは監視するキーを先に読む |
 | `byzantine::groundedCommitTest` | 正直な実行は根拠をそろえて両方のシャードでコミットする |
 | `byzantine::noCommitBeforeEveryPartTest` | 他の部分の準備が示されるまで、嘘をつく調整役でもプライマリにコミットさせられない |
 | `byzantine::noCommitBeforeThePrimaryTest` | プライマリより先に他のシャードをコミットさせられない |

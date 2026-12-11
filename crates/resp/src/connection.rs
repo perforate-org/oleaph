@@ -7,11 +7,13 @@ use std::collections::BTreeMap;
 mod plan;
 
 use oleaph_client::Error;
-use oleaph_storage::{Abort, Answer as Said, Deadline, Lifetime, Op, Script, WriteBatch};
+use oleaph_storage::{
+    Abort, Answer as Said, Deadline, Lifetime, Op, Script, Version, Watch, WriteBatch,
+};
 use parking_lot::Mutex;
 
 use self::plan::{Alone, Plan};
-use crate::command::{Catalog, Command, Control, Told};
+use crate::command::{Catalog, Command, Control, Multi, Told};
 use crate::keyspace::Keyspace;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -89,6 +91,20 @@ pub struct Connection<'server, K> {
     id: u64,
     protocol: Protocol,
     name: Option<Vec<u8>>,
+    /// The commands queued since `MULTI`, if one is under way.
+    queued: Option<Queue>,
+    /// The keys `WATCH` named since the last `EXEC`, and the version they
+    /// were watched at.
+    watched: Option<Watch>,
+}
+
+/// The commands a transaction queued.
+#[derive(Debug)]
+enum Queue {
+    /// Every one so far, to run at `EXEC`.
+    Sound(Vec<Plan>),
+    /// One was refused: `EXEC` discards the transaction.
+    Spoiled,
 }
 
 impl<'server, K: Keyspace> Connection<'server, K> {
@@ -102,6 +118,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             id,
             protocol: Protocol::Resp2,
             name: None,
+            queued: None,
+            watched: None,
         }
     }
 
@@ -136,30 +154,46 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         let mut replies = Vec::with_capacity(commands.len());
         let mut row: Vec<Plan> = Vec::new();
         for command in commands {
-            let planned = command.map(Plan::of);
-            let after = match planned {
-                Ok(Ok(plan)) => {
-                    self.queue(&mut row, plan, &mut replies).await;
-                    After::Open
-                }
-                Err(refusal) => {
-                    self.run_row(&mut row, &mut replies).await;
-                    replies.push((Reply::from(refusal), After::Open));
-                    After::Open
-                }
-                Ok(Err(alone)) => {
-                    self.run_row(&mut row, &mut replies).await;
-                    let (reply, after) = self.alone(alone).await;
-                    replies.push((reply, after));
-                    after
-                }
-            };
-            if after == After::Close {
+            if self.step(command, &mut row, &mut replies).await == After::Close {
                 return replies;
             }
         }
         self.run_row(&mut row, &mut replies).await;
         replies
+    }
+
+    /// Takes `command`, the next of a row: adds it to `row` when it can
+    /// run with the others, or runs the row and then it. Whether the
+    /// connection goes on.
+    async fn step(
+        &mut self,
+        command: Result<Command, Refusal>,
+        row: &mut Vec<Plan>,
+        replies: &mut Vec<(Reply, After)>,
+    ) -> After {
+        if self.queued.is_some() {
+            self.run_row(row, replies).await;
+            let (reply, after) = self.in_multi(command).await;
+            replies.push((reply, after));
+            return after;
+        }
+        match command.map(Plan::of) {
+            Ok(Ok(plan)) => {
+                self.queue(row, plan, replies).await;
+                After::Open
+            }
+            Err(refusal) => {
+                self.run_row(row, replies).await;
+                replies.push((Reply::from(refusal), After::Open));
+                After::Open
+            }
+            Ok(Err(alone)) => {
+                self.run_row(row, replies).await;
+                let (reply, after) = self.alone(alone).await;
+                replies.push((reply, after));
+                after
+            }
+        }
     }
 
     /// Adds `plan` to `row`, running the row first if it would grow past
@@ -280,11 +314,112 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         plan.reply_ran(&answers)
     }
 
+    /// Takes `command`, which came while a transaction is under way:
+    /// queues a command that touches keys, and runs those that end the
+    /// transaction or are about it.
+    async fn in_multi(&mut self, command: Result<Command, Refusal>) -> (Reply, After) {
+        let queued = || Reply::Status(Cow::Borrowed("QUEUED"));
+        let reply = match command {
+            Ok(Command::Multi(Multi::Begin)) => Refusal::Nested.into(),
+            Ok(Command::Multi(Multi::Watch(_))) => Refusal::WatchInside.into(),
+            Ok(Command::Multi(Multi::Exec)) => self.exec().await,
+            Ok(Command::Multi(Multi::Discard)) => {
+                self.queued = None;
+                self.watched = None;
+                Reply::OK
+            }
+            // As in Redis, it changes nothing once the transaction began.
+            Ok(Command::Multi(Multi::Unwatch)) => queued(),
+            Ok(Command::Control(Control::Quit)) => return (Reply::OK, After::Close),
+            Ok(Command::Control(Control::Reset)) => self.control(Control::Reset),
+            Ok(command) => match Plan::of(command) {
+                Ok(plan) => {
+                    if let Some(Queue::Sound(plans)) = &mut self.queued {
+                        plans.push(plan);
+                    }
+                    queued()
+                }
+                Err(_) => self.spoil(Refusal::Unqueued),
+            },
+            Err(refusal) => self.spoil(refusal),
+        };
+        (reply, After::Open)
+    }
+
+    /// Refuses a command of the transaction under way, which `EXEC` then
+    /// discards.
+    fn spoil(&mut self, refusal: Refusal) -> Reply {
+        self.queued = Some(Queue::Spoiled);
+        refusal.into()
+    }
+
+    /// Runs the transaction under way: its commands as one script on the
+    /// shard that holds their keys, which runs only if the keys watched
+    /// still read as they did. Each command's reply, in order; nil when
+    /// what was watched changed. Where an operation fails, as `INCR` on a
+    /// value that is no number, nothing is written and `EXEC` fails:
+    /// Redis would run the others.
+    async fn exec(&mut self) -> Reply {
+        let watched = self.watched.take();
+        let plans = match self.queued.take() {
+            Some(Queue::Sound(plans)) => plans,
+            Some(Queue::Spoiled) | None => return Refusal::ExecAbort.into(),
+        };
+        if plans.is_empty() {
+            return Reply::Array(Vec::new());
+        }
+        let script = plans
+            .iter()
+            .flat_map(Plan::ops)
+            .fold(Script::new(), Script::then);
+        let script = match watched {
+            Some(watch) => script.watching(watch),
+            None => script,
+        };
+        match self.keyspace.run(script).await {
+            Ok(answers) => Reply::Array(
+                plan::replies_ran(&plans, &answers)
+                    .into_iter()
+                    .map(|reply| reply.unwrap_or_else(Reply::from))
+                    .collect(),
+            ),
+            Err(Error::Refused(Abort::Watched(_))) => Reply::NilArray,
+            Err(Error::Scattered) => Refusal::CrossSlot.into(),
+            Err(error) => Refusal::from(error).into(),
+        }
+    }
+
+    /// Runs a command about transactions outside one.
+    async fn multi(&mut self, multi: Multi) -> Result<Reply, Refusal> {
+        match multi {
+            Multi::Begin => {
+                self.queued = Some(Queue::Sound(Vec::new()));
+                Ok(Reply::OK)
+            }
+            Multi::Exec => Err(Refusal::WithoutMulti("EXEC")),
+            Multi::Discard => Err(Refusal::WithoutMulti("DISCARD")),
+            Multi::Watch(keys) => {
+                let at = match self.keyspace.watch(&keys).await {
+                    Ok(at) => at,
+                    Err(Error::Scattered) => return Err(Refusal::CrossSlot),
+                    Err(error) => return Err(error.into()),
+                };
+                self.watched = Some(watched(self.watched.take(), at, keys));
+                Ok(Reply::OK)
+            }
+            Multi::Unwatch => {
+                self.watched = None;
+                Ok(Reply::OK)
+            }
+        }
+    }
+
     /// Runs a command that touches no key, or reads a page at a time.
     async fn alone(&mut self, alone: Alone) -> (Reply, After) {
         let reply = match alone {
             Alone::Control(Control::Quit) => return (Reply::OK, After::Close),
             Alone::Control(control) => Ok(self.control(control)),
+            Alone::Multi(multi) => self.multi(multi).await,
             Alone::Scan {
                 cursor,
                 pattern,
@@ -316,6 +451,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Reset => {
                 self.protocol = Protocol::Resp2;
                 self.name = None;
+                self.queued = None;
+                self.watched = None;
                 Reply::Status(Cow::Borrowed("RESET"))
             }
             Control::SetName(name) => {
@@ -389,6 +526,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             start = next;
         }
         Err(Refusal::TooManyKeys(MOST_PAGES))
+    }
+}
+
+/// What `before` watched and `keys`, watched at `at`: the older version
+/// of the two, so that a write after either stops the script.
+fn watched(before: Option<Watch>, at: Version, keys: Vec<Vec<u8>>) -> Watch {
+    match before {
+        None => Watch::new(at, keys),
+        Some(before) => {
+            let at = before.at().min(at);
+            Watch::new(at, before.keys().iter().cloned().chain(keys))
+        }
     }
 }
 

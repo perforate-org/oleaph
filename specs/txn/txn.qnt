@@ -11,7 +11,9 @@
 /// by `Direct::change` in `crates/client/src/direct.rs`), scripts that
 /// read and write as their shard applies them (`Command::Script`, run by
 /// `Script::run` in `crates/storage/src/command/script.rs` and sent by
-/// `Direct::run`), the
+/// `Direct::run`), scripts that run only while the keys they watch read
+/// as they did (`Script::watching`, checked by `KvState::run`: Redis
+/// `WATCH` and `EXEC`), the
 /// grounds a BFT shard needs before it decides a part
 /// (`crates/replication/bft/src/replica/grounds.rs`), and values with deadlines
 /// (`crates/storage/src/lifetime.rs`, `crates/storage/src/state/clock.rs`).
@@ -71,6 +73,10 @@ module txn {
   /// Scripts on one shard: one command in its log, which reads as the
   /// shard applies it.
   const Scripts: Set[str]
+  /// The scripts among `Scripts` that watch the keys they read: they read
+  /// them first, at a version they begin at, and write only while those
+  /// keys still read so when the shard applies them.
+  const Watched: Set[str]
   /// The deadline each transaction's writes live until, or `Forever`.
   const Lasts: str -> int
   /// The shards whose committees decide a part only on grounds.
@@ -541,19 +547,26 @@ module txn {
   /// it read can have changed since. It runs unless a prepared
   /// transaction holds a key it touches; then it writes nothing, and its
   /// client tries again later. It needs no `begin` or `read` first.
+  ///
+  /// A watched script read its keys before, at the version it began at,
+  /// and reads nothing as it applies: it runs only if what it read still
+  /// stands, as `KvState::validate` checks for a transaction.
   action runScript(t: str): bool = {
     val c = coords.get(t)
     val s = ShardOf.get(Reads.get(t).union(Writes.get(t)).fold("", (_, k) => k))
     val v = shards.get(s).version + 1
-    val runs = not(lockedOn(s, t))
+    val watches = Watched.contains(t)
+    val runs = if (watches) not(conflict(s, t)) else not(lockedOn(s, t))
     val now = Keys.mapBy(k => if (Reads.get(t).contains(k)) valueAt(k, shards.get(s).version) else Unread)
+    val seen = if (watches) c.seen else now
     all {
       Scripts.contains(t),
       c.phase == Running,
+      not(watches) or (c.readAt.get(s) != NotBegun and readAll(t)),
       shards' = if (runs) shards.setBy(s, held => { ...held, version: v }) else shards,
       kv' = if (runs) kv.keys().mapBy(k => if (Writes.get(t).contains(k)) kv.get(k).append({ at: v, by: t, until: Lasts.get(t) }) else kv.get(k)) else kv,
-      coords' = coords.set(t, if (runs) { ...c, seen: now, phase: Committed } else { ...c, phase: Aborted }),
-      ghost' = if (runs) commitPointSeeing(t, Shards, now) else ghost,
+      coords' = coords.set(t, if (runs) { ...c, seen: seen, phase: Committed } else { ...c, phase: Aborted }),
+      ghost' = if (runs) commitPointSeeing(t, Shards, seen) else ghost,
       proved' = proved, sent' = sent,
     }
   }
@@ -689,6 +702,7 @@ module two {
     Local = Set("R"),
     One = Set(),
     Scripts = Set(),
+    Watched = Set(),
     Bft = Set(),
     Untrusted = Set(),
   ).*
@@ -858,6 +872,7 @@ module byzantine {
     Local = Set("R"),
     One = Set(),
     Scripts = Set(),
+    Watched = Set(),
     Bft = Set("A", "B"),
     Untrusted = Set("T1"),
   ).*
@@ -964,6 +979,7 @@ module mixed {
     Local = Set("R"),
     One = Set(),
     Scripts = Set(),
+    Watched = Set(),
     Bft = Set("B"),
     Untrusted = Set("T1"),
   ).*
@@ -988,18 +1004,21 @@ module mixed {
 /// - D reads `x` and writes it on A, as one command: a change.
 /// - W writes `z` on B, reading nothing, as one command: a `SET`.
 /// - S reads `x` and writes it on A, as a script: an `INCR`.
+/// - SW reads `x`, then writes it on A as a script that watches it:
+///   `WATCH`, `GET`, then `MULTI`, `SET` and `EXEC`.
 module one {
   import lifetimes.*
   import txn(
     ShardOf = Map("x" -> "A", "z" -> "B"),
-    Reads = Map("T1" -> Set(), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set(), "S" -> Set("x")),
-    Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set("z"), "S" -> Set("x")),
-    Primary = Map("T1" -> "A", "T2" -> "A", "D" -> "A", "W" -> "B", "S" -> "A"),
-    Lasts = Map("T1" -> Forever, "T2" -> Forever, "D" -> Forever, "W" -> Forever, "S" -> Forever),
+    Reads = Map("T1" -> Set(), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set(), "S" -> Set("x"), "SW" -> Set("x")),
+    Writes = Map("T1" -> Set("x", "z"), "T2" -> Set("x"), "D" -> Set("x"), "W" -> Set("z"), "S" -> Set("x"), "SW" -> Set("x")),
+    Primary = Map("T1" -> "A", "T2" -> "A", "D" -> "A", "W" -> "B", "S" -> "A", "SW" -> "A"),
+    Lasts = Map("T1" -> Forever, "T2" -> Forever, "D" -> Forever, "W" -> Forever, "S" -> Forever, "SW" -> Forever),
     Across = Set("T1", "T2"),
     Local = Set(),
     One = Set("D", "W"),
-    Scripts = Set("S"),
+    Scripts = Set("S", "SW"),
+    Watched = Set("SW"),
     Bft = Set(),
     Untrusted = Set(),
   ).*
@@ -1072,6 +1091,30 @@ module one {
       .then(prepare("T1", "A"))
       .then(runScript("S"))
       .expect(coords.get("S").phase == Aborted and kv.get("x") == List() and safety)
+
+  /// SW read `x` and nothing wrote it since: its script runs.
+  run aWatchedScriptRunsWhileWhatItReadStandsTest =
+    init
+      .then(begin("SW", "A"))
+      .then(read("SW", "x"))
+      .then(runScript("SW"))
+      .expect(coords.get("SW").phase == Committed and kv.get("x") == List({ at: 1, by: "SW", until: Forever }) and safety)
+
+  /// S wrote `x` after SW read it: SW's script writes nothing, where an
+  /// unwatched one would run.
+  run aWatchedScriptAbortsOnceWhatItReadChangedTest =
+    init
+      .then(begin("SW", "A"))
+      .then(read("SW", "x"))
+      .then(runScript("S"))
+      .then(runScript("SW"))
+      .expect(coords.get("SW").phase == Aborted and kv.get("x") == List({ at: 1, by: "S", until: Forever }) and safety)
+
+  /// A watched script runs only once it read what it watches.
+  run aWatchedScriptReadsFirstTest =
+    init
+      .then(runScript("SW"))
+      .fail()
 }
 
 /// Values with deadlines: `x` on A, `y` on B.
@@ -1093,6 +1136,7 @@ module expiry {
     Local = Set("R"),
     One = Set("V"),
     Scripts = Set("S"),
+    Watched = Set(),
     Bft = Set(),
     Untrusted = Set(),
   ).*

@@ -43,6 +43,23 @@ pub enum Catalog {
     Docs,
 }
 
+/// A command that runs others as one: a transaction of the connection's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Multi {
+    /// `MULTI`: queue the commands that follow, up to `EXEC`.
+    Begin,
+    /// `EXEC`: run the queued commands as one.
+    Exec,
+    /// `DISCARD`: drop the queued commands.
+    Discard,
+    /// `WATCH key ...`: run the next `EXEC` only if none of these keys
+    /// was written meanwhile.
+    Watch(Vec<Vec<u8>>),
+    /// `UNWATCH`: forget the keys watched.
+    Unwatch,
+}
+
 /// A command about the connection or the server, which touches no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -88,6 +105,8 @@ pub enum Control {
 pub enum Command {
     /// About the connection or the server.
     Control(Control),
+    /// `MULTI`, `EXEC`, `DISCARD`, `WATCH` and `UNWATCH`.
+    Multi(Multi),
     /// `GET key`.
     Get(Vec<u8>),
     /// `SET key value [NX | XX] [GET] [EX s | PX ms | EXAT s | PXAT ms |

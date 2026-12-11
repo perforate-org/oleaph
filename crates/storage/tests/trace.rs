@@ -46,7 +46,7 @@ use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
     KvState, Lifetime, Lives, NamespaceId, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
-    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, When, WriteBatch,
+    Prepare, Primary, Script, Stage, Standing, Stored, TxnId, Version, Watch, When, WriteBatch,
 };
 use proptest as _;
 use tempfile as _;
@@ -67,6 +67,8 @@ struct Instance {
     /// The deadline of each transaction's writes, for those whose writes
     /// do not last.
     lasts: BTreeMap<&'static str, u64>,
+    /// The scripts that watch what they read before.
+    watched: Vec<&'static str>,
 }
 
 impl Instance {
@@ -99,6 +101,7 @@ impl Instance {
                     ("R", "B"),
                 ]),
                 lasts: BTreeMap::new(),
+                watched: vec![],
             },
             // `module byzantine` in txn.qnt.
             "byzantine" => Self {
@@ -107,6 +110,7 @@ impl Instance {
                 writes: BTreeMap::from([("T1", vec!["x", "z"]), ("T2", vec!["z"]), ("R", vec![])]),
                 primary: BTreeMap::from([("T1", "A"), ("T2", "B"), ("R", "B")]),
                 lasts: BTreeMap::new(),
+                watched: vec![],
             },
             // `module one` in txn.qnt.
             "one" => Self {
@@ -117,6 +121,7 @@ impl Instance {
                     ("D", vec!["x"]),
                     ("W", vec![]),
                     ("S", vec!["x"]),
+                    ("SW", vec!["x"]),
                 ]),
                 writes: BTreeMap::from([
                     ("T1", vec!["x", "z"]),
@@ -124,6 +129,7 @@ impl Instance {
                     ("D", vec!["x"]),
                     ("W", vec!["z"]),
                     ("S", vec!["x"]),
+                    ("SW", vec!["x"]),
                 ]),
                 primary: BTreeMap::from([
                     ("T1", "A"),
@@ -131,8 +137,10 @@ impl Instance {
                     ("D", "A"),
                     ("W", "B"),
                     ("S", "A"),
+                    ("SW", "A"),
                 ]),
                 lasts: BTreeMap::new(),
+                watched: vec!["SW"],
             },
             // `module expiry` in txn.qnt.
             "expiry" => Self {
@@ -151,6 +159,7 @@ impl Instance {
                 ]),
                 primary: BTreeMap::from([("V", "A"), ("T1", "B"), ("S", "A"), ("R", "A")]),
                 lasts: BTreeMap::from([("V", 2)]),
+                watched: vec![],
             },
             other => panic!("{name}: no instance {other} of txn.qnt"),
         }
@@ -763,7 +772,9 @@ impl Replay {
     }
 
     /// `runScript`: `t`, on one shard, gets each key it reads and puts
-    /// each it writes, as the shard applies it.
+    /// each it writes, as the shard applies it. A watched script read its
+    /// keys before, through its draft, and watches them at its draft's
+    /// version instead.
     fn run_script(&mut self, t: String) {
         let reads = self.instance.reads[t.as_str()].clone();
         let writes = self.instance.writes[t.as_str()].clone();
@@ -772,19 +783,24 @@ impl Replay {
             Lifetime::Until(deadline) => Lives::Ending(Ends::At(deadline)),
             Lifetime::Lasting | _ => Lives::Ending(Ends::Never),
         };
-        let script = writes.iter().fold(
-            reads.iter().fold(Script::new(), |script, k| script.get(*k)),
-            |script, k| {
-                script.then(Op::Put {
-                    key: k.as_bytes().to_vec(),
-                    value: t.as_bytes().to_vec(),
-                    when: When::Always,
-                    lives,
-                })
-            },
-        );
+        let watched = self.instance.watched.contains(&t.as_str());
+        let gets = if watched {
+            let at = self.drafts[&(t.clone(), s.to_owned())].read_at();
+            let keys = reads.iter().map(|k| k.as_bytes().to_vec());
+            Script::new().watching(Watch::new(at, keys))
+        } else {
+            reads.iter().fold(Script::new(), |script, k| script.get(*k))
+        };
+        let script = writes.iter().fold(gets, |script, k| {
+            script.then(Op::Put {
+                key: k.as_bytes().to_vec(),
+                value: t.as_bytes().to_vec(),
+                when: When::Always,
+                lives,
+            })
+        });
         let outcome = self.shard(s).apply(Command::Script(script));
-        if let Outcome::Ran { answers, .. } = &outcome {
+        if !watched && let Outcome::Ran { answers, .. } = &outcome {
             for (k, answer) in reads.iter().zip(answers) {
                 drop(self.seen.insert((t.clone(), (*k).to_owned()), got(answer)));
             }

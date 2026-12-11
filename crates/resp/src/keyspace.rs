@@ -5,7 +5,7 @@ use std::future::Future;
 
 use oleaph_client::{Direct, Error, Page, Shards};
 use oleaph_shard::NamespaceId;
-use oleaph_storage::{Answer, Script, WriteBatch};
+use oleaph_storage::{Answer, Script, Version, WriteBatch};
 
 /// The keys of one namespace, as the commands need them. Each method
 /// touches one shard where it can.
@@ -27,6 +27,13 @@ pub trait Keyspace: Sync {
     ///
     /// [`Error::Scattered`] when its keys are not all on one shard.
     fn run(&self, script: Script) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
+
+    /// The version a script that watches `keys` watches them at: a
+    /// script run with [`Script::watching`] them at it runs only if none
+    /// was written after.
+    ///
+    /// [`Error::Scattered`] when they are not all on one shard.
+    fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Version, Error>> + Send;
 
     /// The entries from `start` on, a page of them, and where the next
     /// page starts.
@@ -73,6 +80,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
         self.direct().run(self.namespace, script).await
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {
+        self.direct().watch(self.namespace, keys).await
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {

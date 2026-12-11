@@ -1,12 +1,14 @@
 //! A keyspace in memory, for tests: no shards, every command at once, on
 //! a clock the test moves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::convert::Infallible;
 
 use oleaph_client::{Error, Page};
-use oleaph_storage::{Abort, Answer, Deadline, KvOp, Lifetime, Script, WriteBatch};
+use oleaph_storage::{
+    Abort, Answer, Deadline, KvOp, Lifetime, Script, Stale, Version, Watch, WriteBatch,
+};
 use parking_lot::Mutex;
 
 use crate::keyspace::Keyspace;
@@ -27,6 +29,9 @@ pub(crate) struct Memory {
     rounds: Mutex<usize>,
     /// How many of those rounds ran a script.
     scripts: Mutex<usize>,
+    /// The version of the last write, and the version each key was last
+    /// written at, for scripts that watch keys.
+    written: Mutex<(u64, BTreeMap<Vec<u8>, u64>)>,
 }
 
 impl Memory {
@@ -64,6 +69,13 @@ impl Memory {
     }
 
     fn apply(&self, batch: &WriteBatch) {
+        let mut written = self.written.lock();
+        let (version, at) = &mut *written;
+        *version = version.saturating_add(1);
+        for op in batch.ops() {
+            let _before = at.insert(op.key().to_vec(), *version);
+        }
+        drop(written);
         let mut held = self.keys.lock();
         for op in batch.ops() {
             match op {
@@ -81,6 +93,29 @@ impl Memory {
             }
         }
         drop(held);
+    }
+
+    /// The first key `watch` watches that was written after it.
+    fn stale(&self, watch: &Watch) -> Option<Stale> {
+        let written = self.written.lock();
+        watch.keys().iter().find_map(|key| {
+            let version = written.1.get(key).copied().unwrap_or(0);
+            (version > watch.at().get()).then(|| Stale::Written {
+                key: key.clone(),
+                version: Version::new(version),
+            })
+        })
+    }
+
+    /// [`Error::Scattered`] unless `keys` all lie on one side of the split.
+    fn one_side<'key>(&self, keys: impl Iterator<Item = &'key [u8]>) -> Result<(), Error> {
+        let sides: BTreeSet<bool> = keys
+            .map(|key| self.split.as_deref().is_some_and(|at| key >= at))
+            .collect();
+        if sides.len() > 1 {
+            return Err(Error::Scattered);
+        }
+        Ok(())
     }
 
     /// Every key and its value, as they are now.
@@ -119,12 +154,11 @@ impl Keyspace for Memory {
             let mut scripts = self.scripts.lock();
             *scripts = scripts.saturating_add(1);
         }
-        let sides = script
-            .ops()
-            .iter()
-            .map(|op| self.split.as_deref().is_some_and(|at| op.key() >= at));
-        if sides.clone().any(|side| side) && sides.clone().any(|side| !side) {
-            return Err(Error::Scattered);
+        self.one_side(script.keys())?;
+        if let Some(watch) = script.watch()
+            && let Some(stale) = self.stale(watch)
+        {
+            return Err(Error::Refused(Abort::Watched(stale)));
         }
         let held = self.keys.lock().clone();
         let ran: Result<_, Infallible> = script.run(self.now(), |key| Ok(held.get(key).cloned()));
@@ -132,6 +166,12 @@ impl Keyspace for Memory {
         let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
         self.apply(&batch);
         Ok(answers)
+    }
+
+    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {
+        self.round();
+        self.one_side(keys.iter().map(Vec::as_slice))?;
+        Ok(Version::new(self.written.lock().0))
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {

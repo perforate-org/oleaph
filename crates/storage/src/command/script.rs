@@ -12,6 +12,14 @@
 //! A script runs its operations in order, each seeing the writes of the
 //! ones before. It writes all its changes or, when an operation fails,
 //! none.
+//!
+//! A script may also watch keys at a version, as Redis `WATCH` does: it
+//! runs only if a read of them there still stands, nothing having written
+//! them since. A client that read the keys at that version and decided
+//! what to do from them so runs the decision as one step, or learns that
+//! it has to read again.
+
+use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -22,6 +30,7 @@ use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::Span;
+use crate::version::Version;
 
 const OP_GET: u8 = 1;
 const OP_PUT: u8 = 2;
@@ -31,6 +40,9 @@ const OP_APPEND: u8 = 5;
 const OP_EXPIRE: u8 = 6;
 const OP_LIFETIME: u8 = 7;
 const OP_REAP: u8 = 8;
+
+const WATCH_NONE: u8 = 0;
+const WATCH_SOME: u8 = 1;
 
 const WHEN_ALWAYS: u8 = 1;
 const WHEN_ABSENT: u8 = 2;
@@ -302,6 +314,44 @@ impl Op {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Script {
     ops: Vec<Op>,
+    watch: Option<Watch>,
+}
+
+/// Keys a [`Script`] watched, and the version a read of them saw: the
+/// script runs only if none was written after it and none of their values
+/// expired since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    at: Version,
+    keys: BTreeSet<Vec<u8>>,
+}
+
+impl Watch {
+    /// `keys`, as read at version `at`.
+    #[must_use]
+    pub fn new(at: Version, keys: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        Self {
+            at,
+            keys: keys.into_iter().collect(),
+        }
+    }
+
+    /// The version the keys were read at.
+    #[must_use]
+    pub const fn at(&self) -> Version {
+        self.at
+    }
+
+    /// The keys.
+    #[must_use]
+    pub const fn keys(&self) -> &BTreeSet<Vec<u8>> {
+        &self.keys
+    }
+
+    /// The keys, as a transaction that read them would hold them.
+    pub(crate) fn reads(&self) -> ReadSet {
+        ReadSet::new(self.keys.clone(), Vec::new())
+    }
 }
 
 /// A value a key holds, with its lifetime.
@@ -311,7 +361,34 @@ impl Script {
     /// A script that does nothing.
     #[must_use]
     pub const fn new() -> Self {
-        Self { ops: Vec::new() }
+        Self {
+            ops: Vec::new(),
+            watch: None,
+        }
+    }
+
+    /// Runs only if a read of `watch`'s keys at its version still stands,
+    /// in place of any keys it watched before.
+    #[must_use]
+    pub fn watching(mut self, watch: Watch) -> Self {
+        self.watch = Some(watch);
+        self
+    }
+
+    /// The keys it watches, if it watches any.
+    #[must_use]
+    pub const fn watch(&self) -> Option<&Watch> {
+        self.watch.as_ref()
+    }
+
+    /// Every key it acts on or watches, in no particular order and maybe
+    /// more than once: the shard that runs it holds them all.
+    pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
+        let watched = self.watch.iter().flat_map(|watch| watch.keys.iter());
+        self.ops
+            .iter()
+            .map(Op::key)
+            .chain(watched.map(Vec::as_slice))
     }
 
     /// Adds `op`.
@@ -375,18 +452,18 @@ impl Script {
         self.ops.is_empty()
     }
 
-    /// Whether every key it acts on is in `span`.
+    /// Whether every key it acts on or watches is in `span`.
     #[must_use]
     pub fn fits(&self, span: &Span) -> bool {
-        self.ops.iter().all(|op| span.contains(op.key()))
+        self.keys().all(|key| span.contains(key))
     }
 
-    /// Every key it acts on, as read: a prepared transaction that writes
-    /// one, or reads one the script writes, holds it back.
+    /// Every key it acts on or watches, as read: a prepared transaction
+    /// that writes one, or reads one the script writes, holds it back.
     pub(crate) fn reads(&self) -> ReadSet {
         let mut reads = ReadSet::default();
-        for op in &self.ops {
-            reads.add_key(op.key());
+        for key in self.keys() {
+            reads.add_key(key);
         }
         reads
     }
@@ -443,6 +520,7 @@ impl Script {
     /// sooner 6); lifetime 7;
     /// reap 8. Keys and values are length prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
+    /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let count = u32::try_from(self.ops.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
@@ -487,6 +565,18 @@ impl Script {
                 }
                 Op::Lifetime { key } => put_key(out, OP_LIFETIME, key)?,
                 Op::Reap { key } => put_key(out, OP_REAP, key)?,
+            }
+        }
+        match &self.watch {
+            None => out.push(WATCH_NONE),
+            Some(watch) => {
+                out.push(WATCH_SOME);
+                out.extend_from_slice(&watch.at.get().to_le_bytes());
+                let watched = u32::try_from(watch.keys.len()).map_err(|_| Error::BatchTooLarge)?;
+                out.extend_from_slice(&watched.to_le_bytes());
+                for key in &watch.keys {
+                    put_bytes(out, key).map_err(Error::too_large)?;
+                }
             }
         }
         Ok(())
@@ -545,7 +635,19 @@ impl Script {
                 other => return Err(DecodeError::Tag(other)),
             });
         }
-        Ok(Self { ops })
+        let watch = match reader.read::<u8>()? {
+            WATCH_NONE => None,
+            WATCH_SOME => {
+                let at = Version::new(reader.read()?);
+                let mut keys = BTreeSet::new();
+                for _ in 0..reader.read::<u32>()? {
+                    let _new: bool = keys.insert(reader.bytes()?.to_vec());
+                }
+                Some(Watch { at, keys })
+            }
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { ops, watch })
     }
 }
 

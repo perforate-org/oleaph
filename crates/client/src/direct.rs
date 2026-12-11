@@ -224,7 +224,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Option<Error>, Error> {
         let asked = places.iter().filter_map(|at| keys.get(*at).cloned());
         let reply = self.call(shard, Call::Latest(asked.collect())).await?;
-        let Reply::Values(values) = reply else {
+        let Reply::Values(_, values) = reply else {
             return misrouted(Error::of(reply)).map(Some);
         };
         if values.len() != places.len() {
@@ -393,6 +393,60 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// The version a script that watches `keys` of `namespace` watches
+    /// them at, as Redis `WATCH` does: the newest version the leader of
+    /// their shard applied, so that a write to one after this call, or
+    /// one this caller saw before it, cannot stand behind it. One round
+    /// trip.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scattered`] when the keys lie on several shards, and as
+    /// [`Direct::get`].
+    pub async fn watch(self, namespace: NamespaceId, keys: &[Vec<u8>]) -> Result<Version, Error> {
+        let Some(assurance) = self.shards.assurance(namespace) else {
+            return Err(Error::Unmapped(namespace));
+        };
+        let mut pauses = pauses();
+        loop {
+            let Some(shard) = self.one_shard(namespace, keys.iter().map(Vec::as_slice))? else {
+                return Err(Error::Scattered);
+            };
+            let error = match self.watch_on(shard, keys, assurance).await? {
+                Ok(at) => return Ok(at),
+                Err(error) => error,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// The version `keys` are watched at on `shard`, or the error to try
+    /// again after: one round trip.
+    async fn watch_on(
+        self,
+        shard: ShardId,
+        keys: &[Vec<u8>],
+        assurance: Assurance,
+    ) -> Result<Result<Version, Error>, Error> {
+        if assurance == Assurance::Cft {
+            // The leader reads the keys, so it says whether it holds them,
+            // as a version alone would not.
+            let reply = self.call(shard, Call::Latest(keys.to_vec())).await?;
+            let Reply::Values(at, _) = reply else {
+                return misrouted(Error::of(reply)).map(Err);
+            };
+            return Ok(Ok(at));
+        }
+        let (held, at) = self.begin(shard).await?;
+        if keys.iter().all(|key| held.span().contains(key)) {
+            return Ok(Ok(at));
+        }
+        Ok(Err(Error::Misrouted(Box::new(held))))
+    }
+
     /// Runs `script` on `namespace`, on the shard that holds all its keys,
     /// as one command: the shard runs its operations as it applies it, on
     /// the values the keys hold then, so it takes one round trip and one
@@ -400,11 +454,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Scattered`] when its keys lie on several shards,
-    /// [`Error::Refused`] with [`Abort::Failed`] when an operation could
-    /// not run on what its key held, and as [`Direct::write`].
+    /// [`Error::Scattered`] when the keys it acts on or watches lie on
+    /// several shards, [`Error::Refused`] with [`Abort::Failed`] when an
+    /// operation could not run on what its key held or with
+    /// [`Abort::Watched`] when what it watched does not stand, and as
+    /// [`Direct::write`].
     pub async fn run(self, namespace: NamespaceId, script: Script) -> Result<Vec<Answer>, Error> {
-        let keys = || script.ops().iter().map(oleaph_storage::Op::key);
+        let keys = || script.keys();
         let mut pauses = pauses();
         loop {
             let Some(shard) = self.one_shard(namespace, keys())? else {

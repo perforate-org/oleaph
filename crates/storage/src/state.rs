@@ -18,7 +18,7 @@ use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored};
-use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Span;
 use crate::version::{Retention, Unreadable, Version};
 #[cfg(not(feature = "verify"))]
@@ -325,9 +325,11 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Runs `script` at `version` on the newest values: its writes apply
-    /// unless a prepared transaction holds one of its keys, or an
-    /// operation fails. A held key comes first: the script waits for the
-    /// transaction even when it would fail on the value before it.
+    /// unless a prepared transaction holds one of its keys, a read of the
+    /// keys it watches at their version does not stand, or an operation
+    /// fails. A held key comes first: the script waits for the
+    /// transaction even when it would fail on the value before it. A
+    /// stale watch comes next: the client decided on what it read then.
     fn run(
         &mut self,
         version: Version,
@@ -342,6 +344,11 @@ impl<M: Keys> KvStateOn<M> {
         let writes = effect.as_ref().map_or(&nothing, |(batch, _)| batch);
         if let Some(abort) = self.locks.conflict(&script.reads(), writes) {
             return Ok(Outcome::Aborted(abort));
+        }
+        if let Some(watch) = script.watch()
+            && let Err(stale) = self.validate(version, watch.at(), &watch.reads())?
+        {
+            return Ok(Outcome::Aborted(Abort::Watched(stale)));
         }
         let (batch, answers) = match effect {
             Ok(effect) => effect,
@@ -727,8 +734,8 @@ impl<M: Keys> KvStateOn<M> {
         version: Version,
         transaction: &Transaction,
     ) -> Result<Result<(), Abort>, M::Error> {
-        if let Err(abort) = self.validate(version, transaction)? {
-            return Ok(Err(abort));
+        if let Err(stale) = self.validate(version, transaction.read_at(), transaction.reads())? {
+            return Ok(Err(stale.into()));
         }
         Ok(self
             .locks
@@ -778,9 +785,9 @@ impl<M: Keys> KvStateOn<M> {
     fn validate(
         &self,
         version: Version,
-        transaction: &Transaction,
-    ) -> Result<Result<(), Abort>, M::Error> {
-        let read_at = transaction.read_at();
+        read_at: Version,
+        reads: &ReadSet,
+    ) -> Result<Result<(), Stale>, M::Error> {
         if let Err(unreadable) = self.readable(read_at) {
             return Ok(Err(unreadable.into()));
         }
@@ -794,22 +801,21 @@ impl<M: Keys> KvStateOn<M> {
             let expired =
                 lifetime.is_some_and(|lifetime| lifetime.lives_at(then) && !lifetime.lives_at(now));
             if newest > read_at {
-                Some(Abort::Conflict {
+                Some(Stale::Written {
                     key: key.to_vec(),
                     version: newest,
                 })
             } else {
-                expired.then(|| Abort::Conflict {
+                expired.then(|| Stale::Written {
                     key: key.to_vec(),
                     version,
                 })
             }
         };
-        let reads = transaction.reads();
         for key in reads.keys() {
             let history = self.keys.versions(key, self.version)?;
-            if let Some(abort) = history.and_then(|history| written_since(key, &history)) {
-                return Ok(Err(abort));
+            if let Some(stale) = history.and_then(|history| written_since(key, &history)) {
+                return Ok(Err(stale));
             }
         }
         let ranged = reads
@@ -818,8 +824,8 @@ impl<M: Keys> KvStateOn<M> {
             .flat_map(|range| self.histories(range.start(), range.end()));
         for record in ranged {
             let (key, history) = record?;
-            if let Some(abort) = written_since(&key, &history) {
-                return Ok(Err(abort));
+            if let Some(stale) = written_since(&key, &history) {
+                return Ok(Err(stale));
             }
         }
         Ok(Ok(()))

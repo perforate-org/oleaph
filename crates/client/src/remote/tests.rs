@@ -1,0 +1,734 @@
+use oleaph_storage::Sure as _;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::ops::Bound;
+
+use futures_util::FutureExt as _;
+use oleaph_consensus::{
+    Accepted, Duty, FastId, GivenUp, Members, NodeId, Peer, Reads, Replicated, Route, Transaction,
+    Wait, Witnessed,
+};
+use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_meta::Registry;
+use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+use oleaph_storage::{
+    Abort, Command, End, KeyValue, KvState, Outcome, ParcelDigest, Span, Unreadable, Version,
+    WriteBatch,
+};
+use proptest::prelude::*;
+use std::sync::Mutex;
+
+#[cfg(feature = "bft")]
+use super::STATUSED;
+use super::{Call, Reply, Request, Status, answer};
+use super::{DIGESTED, MAX_DIGESTS};
+
+/// A replica of the keys before `m`, led by node 1 or not.
+#[derive(Debug)]
+struct Fake {
+    state: Mutex<KvState>,
+    route: Route,
+}
+
+/// No transactions: a client builds its own.
+#[derive(Debug)]
+struct None_;
+
+impl Transaction for None_ {
+    fn get(&mut self, _key: &[u8]) -> oleaph_consensus::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn range(
+        &mut self,
+        _start: Bound<&[u8]>,
+        _end: Bound<&[u8]>,
+    ) -> oleaph_consensus::Result<Vec<KeyValue>> {
+        Ok(Vec::new())
+    }
+
+    fn put(&mut self, _key: impl Into<Vec<u8>>, _value: impl Into<Vec<u8>>) {}
+
+    fn delete(&mut self, _key: impl Into<Vec<u8>>) {}
+
+    async fn commit(self) -> oleaph_consensus::Result<Version> {
+        Ok(Version::ZERO)
+    }
+}
+
+fn left() -> Shard {
+    let span = Span::new("", End::Before(b"m".to_vec())).unwrap();
+    Shard::new(NamespaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1))
+}
+
+impl Fake {
+    fn new(route: Route) -> Self {
+        Self {
+            state: Mutex::new(KvState::default()),
+            route,
+        }
+    }
+
+    fn leads(&self) -> oleaph_consensus::Result<()> {
+        match self.route {
+            Route::Here => Ok(()),
+            Route::Leader(leader) => Err(oleaph_consensus::Error::NotLeader {
+                leader: Some(leader),
+            }),
+            Route::Unknown | _ => Err(oleaph_consensus::Error::NotLeader { leader: None }),
+        }
+    }
+}
+
+impl Replicated for Fake {
+    type Medium = oleaph_storage::Memory;
+    type Txn<'replica> = None_;
+
+    fn node(&self) -> NodeId {
+        NodeId::new(1)
+    }
+
+    fn shard(&self) -> Shard {
+        left()
+    }
+
+    const READS: Reads = Reads::Linearizable;
+
+    fn route(&self) -> Route {
+        self.route
+    }
+
+    fn duty(&self) -> Duty {
+        Duty::Others
+    }
+
+    fn members(&self) -> Members {
+        Members::new(BTreeSet::default(), BTreeMap::new(), 0)
+    }
+
+    async fn begin(&self) -> oleaph_consensus::Result<None_> {
+        Ok(None_)
+    }
+
+    async fn read<R: Send>(
+        &self,
+        read: impl FnOnce(&KvState) -> R + Send,
+    ) -> oleaph_consensus::Result<R> {
+        self.leads()?;
+        Ok(read(&self.state.lock().unwrap()))
+    }
+
+    async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
+        self.leads()?;
+        if !command.fits(left().namespace(), left().span()) {
+            return Err(oleaph_consensus::Error::Misrouted {
+                shard: Box::new(left()),
+            });
+        }
+        let mut state = self.state.lock().unwrap();
+        let next = Version::new(state.version().get().checked_add(1).unwrap());
+        Ok(state.apply(next, command).sure())
+    }
+
+    /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
+    /// answer before it applied; applied otherwise.
+    async fn accept(
+        &self,
+        _id: FastId,
+        _given_up: GivenUp,
+        batch: WriteBatch,
+        wait: Wait,
+    ) -> oleaph_consensus::Result<Accepted> {
+        if wait == Wait::Appended {
+            self.leads()?;
+            return Ok(Accepted::Appended {
+                term: 1,
+                index: 9,
+                voters: (1..=3).map(NodeId::new).collect(),
+                needed: 3,
+            });
+        }
+        Ok(Accepted::Applied(self.propose(Command::Kv(batch)).await?))
+    }
+
+    /// Recorded in the term of the write's gateway, by way of a test.
+    async fn witness(&self, id: FastId, _batch: WriteBatch) -> oleaph_consensus::Result<Witnessed> {
+        Ok(Witnessed::Recorded(id.gate()))
+    }
+}
+
+fn put(key: &str, value: &str) -> Call {
+    Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))
+}
+
+fn ask(replica: &Fake, call: Call) -> Reply {
+    answer(replica, call).now_or_never().unwrap()
+}
+
+#[test]
+fn a_leader_writes_and_reads_at_the_version_asked() {
+    let replica = Fake::new(Route::Here);
+    assert_eq!(
+        ask(&replica, put("a", "1")),
+        Reply::Applied(Outcome::Committed(Version::new(1))),
+        "first write"
+    );
+    assert_eq!(
+        ask(&replica, put("a", "2")),
+        Reply::Applied(Outcome::Committed(Version::new(2))),
+        "second write"
+    );
+    assert_eq!(
+        ask(&replica, Call::Begin),
+        Reply::Begun {
+            shard: left(),
+            at: Version::new(2)
+        },
+        "begin"
+    );
+    let get = |at| Call::Get {
+        at: Version::new(at),
+        key: b"a".to_vec(),
+    };
+    assert_eq!(
+        ask(&replica, get(1)),
+        Reply::Value(Some(b"1".to_vec())),
+        "old"
+    );
+    assert_eq!(
+        ask(&replica, get(2)),
+        Reply::Value(Some(b"2".to_vec())),
+        "new"
+    );
+    assert_eq!(
+        ask(&replica, get(3)),
+        Reply::Refused(Abort::Unreadable(Unreadable::Ahead {
+            at: Version::new(3),
+            newest: Version::new(2)
+        })),
+        "not applied yet"
+    );
+    let scan = Call::Scan {
+        at: Version::new(1),
+        span: Span::new("", End::Before(b"b".to_vec())).unwrap(),
+    };
+    assert_eq!(
+        ask(&replica, scan),
+        Reply::Entries(vec![(b"a".to_vec(), b"1".to_vec())]),
+        "scan"
+    );
+    let parcel = |start: &str| Call::Parcel {
+        at: Version::new(1),
+        span: Span::new(start, End::Before(b"b".to_vec())).unwrap(),
+    };
+    let Reply::Parcel(Some(first)) = ask(&replica, parcel("")) else {
+        panic!("a parcel");
+    };
+    let entries: Vec<_> = first
+        .entries()
+        .map(|(key, stored)| (key, stored.value()))
+        .collect();
+    assert_eq!(entries, vec![(&b"a"[..], &b"1"[..])], "the value then");
+    assert_eq!(
+        ask(&replica, parcel("a\0")),
+        Reply::Parcel(None),
+        "none after"
+    );
+    let digests =
+        |start: &str| Call::Digests(Span::new(start, End::Before(b"b".to_vec())).unwrap());
+    let now = Call::Parcel {
+        at: Version::new(2),
+        span: Span::new("", End::Before(b"b".to_vec())).unwrap(),
+    };
+    let Reply::Parcel(Some(now)) = ask(&replica, now) else {
+        panic!("the parcel now");
+    };
+    assert_ne!(now.digest().unwrap(), first.digest().unwrap(), "it changed");
+    assert_eq!(
+        ask(&replica, digests("")),
+        Reply::Digests(vec![now.digest().unwrap()]),
+        "the parcel's digest as it is now"
+    );
+    assert_eq!(
+        ask(&replica, digests("a\0")),
+        Reply::Digests(Vec::new()),
+        "none after"
+    );
+}
+
+#[test]
+fn what_the_shard_does_not_hold_is_misrouted() {
+    let replica = Fake::new(Route::Here);
+    let get = Call::Get {
+        at: Version::ZERO,
+        key: b"x".to_vec(),
+    };
+    assert_eq!(ask(&replica, get), Reply::Misrouted(left()), "get");
+    let scan = Call::Scan {
+        at: Version::ZERO,
+        span: Span::FULL,
+    };
+    assert_eq!(ask(&replica, scan), Reply::Misrouted(left()), "scan");
+    let parcel = Call::Parcel {
+        at: Version::ZERO,
+        span: Span::FULL,
+    };
+    assert_eq!(ask(&replica, parcel), Reply::Misrouted(left()), "parcel");
+    let digests = Call::Digests(Span::FULL);
+    assert_eq!(ask(&replica, digests), Reply::Misrouted(left()), "digests");
+    assert_eq!(
+        ask(&replica, put("x", "1")),
+        Reply::Misrouted(left()),
+        "write"
+    );
+}
+
+#[test]
+fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
+    let replica = Fake::new(Route::Here);
+    let batch = WriteBatch::new().put("a", "1");
+    let accept = |wait| Call::Accept {
+        id: FastId::new(7, 1),
+        given_up: GivenUp::default(),
+        batch: batch.clone(),
+        wait,
+    };
+    assert_eq!(
+        ask(&replica, accept(Wait::Appended)),
+        Reply::Appended {
+            term: 1,
+            index: 9,
+            voters: (1..=3).map(NodeId::new).collect(),
+            needed: 3,
+        },
+        "appended"
+    );
+    assert_eq!(
+        ask(&replica, accept(Wait::Applied)),
+        Reply::Applied(Outcome::Committed(Version::new(1))),
+        "applied"
+    );
+    let witness = Call::Witness {
+        id: FastId::new(4, 1),
+        batch: batch.clone(),
+    };
+    assert_eq!(
+        ask(&replica, witness),
+        Reply::Witnessed(Witnessed::Recorded(4)),
+        "witnessed"
+    );
+    let follower = Fake::new(Route::Leader(NodeId::new(2)));
+    assert_eq!(
+        ask(&follower, accept(Wait::Appended)),
+        Reply::NotLeader(Some(NodeId::new(2))),
+        "a follower names the leader"
+    );
+    let elsewhere = Call::Accept {
+        id: FastId::new(7, 3),
+        given_up: GivenUp::default(),
+        batch: WriteBatch::new().put("x", "1"),
+        wait: Wait::Applied,
+    };
+    assert_eq!(
+        ask(&replica, elsewhere),
+        Reply::Misrouted(left()),
+        "misrouted"
+    );
+}
+
+#[test]
+fn a_follower_names_the_leader() {
+    let replica = Fake::new(Route::Leader(NodeId::new(2)));
+    for call in [Call::Begin, put("a", "1")] {
+        assert_eq!(
+            ask(&replica, call),
+            Reply::NotLeader(Some(NodeId::new(2))),
+            "not leader"
+        );
+    }
+}
+
+fn peer(seed: u8) -> Peer {
+    let key = SigningKey::from_seed(Algorithm::Ed25519, [seed; 32]).verifying_key();
+    Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
+}
+
+fn bytes() -> impl Strategy<Value = Vec<u8>> {
+    proptest::collection::vec(any::<u8>(), 0..6)
+}
+
+fn call() -> impl Strategy<Value = Call> {
+    let read = prop_oneof![
+        Just(Call::Begin),
+        (any::<u64>(), bytes()).prop_map(|(at, key)| Call::Get {
+            at: Version::new(at),
+            key
+        }),
+        (any::<[u8; 32]>(), any::<u64>())
+            .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
+    ];
+    prop_oneof![
+        any::<u128>().prop_map(|id| Call::Txn(oleaph_storage::TxnId::new(id))),
+        (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(key, proofs)| {
+            let command = Command::Kv(WriteBatch::new().delete(key));
+            Call::Grounded(Box::new(command), proofs)
+        }),
+        read.prop_map(|call| Call::Certified(Box::new(call))),
+        Just(Call::Vouchers),
+        Just(Call::Begin),
+        (any::<u64>(), bytes()).prop_map(|(at, key)| Call::Get {
+            at: Version::new(at),
+            key
+        }),
+        proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
+        any::<u64>().prop_map(|at| Call::Scan {
+            at: Version::new(at),
+            span: left().span().clone()
+        }),
+        (bytes(), bytes()).prop_map(|(key, value)| {
+            Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))
+        }),
+        bytes().prop_map(Call::Submit),
+        (any::<[u8; 32]>(), any::<u64>())
+            .prop_map(|(ingress, expiry)| Call::Status { ingress, expiry }),
+        (0..=super::MAX_SPANS).prop_map(|count| Call::Listed(vec![Span::FULL; count])),
+        any::<u64>().prop_map(Call::Successions),
+        Just(Call::Divided),
+        any::<u64>().prop_map(|at| Call::Parcel {
+            at: Version::new(at),
+            span: left().span().clone()
+        }),
+        Just(Call::Digests(left().span().clone())),
+        (
+            any::<(u64, u64)>(),
+            proptest::collection::vec(any::<u64>(), 0..3),
+            bytes(),
+            bytes(),
+            any::<bool>()
+        )
+            .prop_map(|((gate, seq), given_up, key, value, early)| Call::Accept {
+                id: FastId::new(gate, seq),
+                given_up: given_up.into_iter().collect::<GivenUp>(),
+                batch: WriteBatch::new().put(key, value),
+                wait: if early { Wait::Appended } else { Wait::Applied },
+            }),
+        (any::<(u64, u64)>(), bytes()).prop_map(|((gate, seq), key)| Call::Witness {
+            id: FastId::new(gate, seq),
+            batch: WriteBatch::new().delete(key),
+        }),
+    ]
+}
+
+/// A parcel of `entries`, cut from a state that holds them.
+fn parcel_of(entries: &[(Vec<u8>, Vec<u8>)]) -> Option<oleaph_storage::Parcel> {
+    let mut state = KvState::default();
+    let batch = entries
+        .iter()
+        .fold(WriteBatch::new(), |batch, (key, value)| {
+            batch.put(key.clone(), value.clone())
+        });
+    let _written = state.apply(Version::new(1), Command::Kv(batch)).sure();
+    let mut export =
+        oleaph_storage::Export::new(Span::FULL, Version::new(1), oleaph_storage::Cut::DEFAULT);
+    export.next_parcel(&state).sure().unwrap()
+}
+
+fn reply() -> impl Strategy<Value = Reply> {
+    let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
+    prop_oneof![
+        any::<u8>().prop_map(|seed| Reply::Map {
+            registry: Registry::read(&KvState::default()).unwrap(),
+            peers: BTreeMap::from([(NodeId::new(1), peer(seed))]),
+        }),
+        any::<u64>().prop_map(|at| Reply::Begun {
+            shard: left(),
+            at: Version::new(at)
+        }),
+        proptest::option::of(bytes()).prop_map(Reply::Value),
+        proptest::collection::vec((bytes(), bytes()), 0..3).prop_map(Reply::Entries),
+        any::<u64>().prop_map(|at| Reply::Applied(Outcome::Prepared(Version::new(at)))),
+        node.clone().prop_map(Reply::NotLeader),
+        node.prop_map(Reply::Discarded),
+        Just(Reply::Misrouted(left())),
+        any::<u128>()
+            .prop_map(|id| Reply::Refused(Abort::RolledBack(oleaph_storage::TxnId::new(id)))),
+        Just(Reply::NoReplica),
+        ".{0,8}".prop_map(Reply::Failed),
+        status().prop_map(Reply::Status),
+        bytes().prop_map(Reply::Certified),
+        Just(Reply::Uncertified),
+        bytes().prop_map(Reply::Vouchers),
+        bytes().prop_map(Reply::Listed),
+        bytes().prop_map(Reply::Successions),
+        bytes().prop_map(Reply::Divided),
+        proptest::collection::vec((bytes(), bytes()), 0..3)
+            .prop_map(|entries| Reply::Parcel(parcel_of(&entries))),
+        proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
+            Reply::Digests(digests.into_iter().map(ParcelDigest::new).collect())
+        }),
+        (
+            any::<(u64, u64)>(),
+            proptest::collection::btree_set(any::<u64>(), 1..4),
+            any::<prop::sample::Index>()
+        )
+            .prop_map(|((term, index), voters, needed)| Reply::Appended {
+                term,
+                index,
+                needed: needed.index(voters.len()).checked_add(1).unwrap(),
+                voters: voters.into_iter().map(NodeId::new).collect(),
+            }),
+        proptest::option::of(any::<u64>()).prop_map(|term| {
+            Reply::Witnessed(term.map_or(Witnessed::Declined, Witnessed::Recorded))
+        }),
+    ]
+}
+
+fn status() -> impl Strategy<Value = Status> {
+    prop_oneof![
+        any::<u64>().prop_map(|at| Status::Applied(Outcome::Committed(Version::new(at)))),
+        Just(Status::Misrouted(left())),
+        Just(Status::Unapplied),
+        Just(Status::Forbidden),
+        Just(Status::Pending),
+        Just(Status::Expired),
+        Just(Status::Forgotten),
+        Just(Status::Ungrounded),
+    ]
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn what_became_of_a_step_of_an_import_reads_back() {
+    use oleaph_bft::Unimported;
+    let imported = Reply::Status(Status::Imported);
+    assert_eq!(imported.encode().unwrap(), [STATUSED, 8], "imported");
+    let missing = Reply::Status(Status::Unimported(Unimported::Missing(3)));
+    assert_eq!(
+        missing.encode().unwrap(),
+        [STATUSED, 9, 7, 3, 0, 0, 0, 0, 0, 0, 0],
+        "three parcels missing"
+    );
+    let drafted = Reply::Status(Status::Drafted(oleaph_storage::PartDigest::new([4; 32])));
+    let mut expected = vec![STATUSED, 10];
+    expected.extend([4; 32]);
+    assert_eq!(drafted.encode().unwrap(), expected, "drafted");
+    for reply in [
+        imported,
+        missing,
+        drafted,
+        Reply::Status(Status::Unimported(Unimported::Unfed)),
+    ] {
+        let bytes = reply.encode().unwrap();
+        assert_eq!(Reply::decode(&bytes).unwrap(), reply, "{reply:?}");
+    }
+    assert_eq!(
+        Reply::decode(&[STATUSED, 9, 99]),
+        Err(oleaph_codec::DecodeError::Tag(99)),
+        "an unknown reason"
+    );
+}
+
+#[test]
+fn a_reply_lists_at_most_so_many_digests() {
+    let digest = ParcelDigest::new([7; 32]);
+    let most = Reply::Digests(vec![digest; MAX_DIGESTS]);
+    let mut bytes = most.encode().unwrap();
+    assert_eq!(bytes.get(..5), Some(&[DIGESTED, 0, 4, 0, 0][..]), "a count");
+    assert_eq!(Reply::decode(&bytes), Ok(most), "as many as may be");
+    drop(bytes.splice(1..5, 1025_u32.to_le_bytes()));
+    bytes.extend([7; 32]);
+    assert_eq!(
+        Reply::decode(&bytes),
+        Err(oleaph_codec::DecodeError::Invalid),
+        "one too many"
+    );
+}
+
+#[test]
+fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
+    let appended = |voters: std::ops::Range<u64>| Reply::Appended {
+        term: 1,
+        index: 2,
+        voters: voters.map(NodeId::new).collect(),
+        needed: 1,
+    };
+    let most = appended(0..256);
+    let bytes = most.encode().unwrap();
+    assert_eq!(Reply::decode(&bytes), Ok(most), "as many as may be");
+    let over = appended(0..257).encode().unwrap();
+    assert_eq!(
+        Reply::decode(&over),
+        Err(oleaph_codec::DecodeError::Invalid),
+        "one too many"
+    );
+    let mut twice = appended(0..2).encode().unwrap();
+    let last = twice.len().checked_sub(12).unwrap();
+    drop(twice.splice(last..last.checked_add(8).unwrap(), 0_u64.to_le_bytes()));
+    assert_eq!(
+        Reply::decode(&twice),
+        Err(oleaph_codec::DecodeError::Invalid),
+        "a voter named twice"
+    );
+    let needing = |count: u32| {
+        let mut encoded = appended(0..3).encode().unwrap();
+        let at = encoded.len().checked_sub(4).unwrap();
+        drop(encoded.splice(at.., count.to_le_bytes()));
+        Reply::decode(&encoded)
+    };
+    let every = Reply::Appended {
+        term: 1,
+        index: 2,
+        voters: (0..3).map(NodeId::new).collect(),
+        needed: 3,
+    };
+    assert_eq!(needing(3), Ok(every), "every voter's record");
+    let invalid = Err(oleaph_codec::DecodeError::Invalid);
+    assert_eq!(needing(4), invalid, "more records than voters");
+    assert_eq!(needing(0), invalid, "none");
+}
+
+/// Asserts that a request holding `most` of something decodes, and one
+/// holding one more does not.
+fn holds_at_most(request: impl Fn(usize) -> Request, most: usize) {
+    let at_most = request(most);
+    let decoded = Request::decode(&at_most.encode().unwrap());
+    assert_eq!(decoded, Ok(at_most), "as many as may be");
+    let more = Request::decode(&request(most.checked_add(1).unwrap()).encode().unwrap());
+    assert_eq!(
+        more,
+        Err(oleaph_codec::DecodeError::Invalid),
+        "one too many"
+    );
+}
+
+#[test]
+fn a_write_names_at_most_so_many_given_up_on() {
+    let accept = |count: usize| {
+        let count = u64::try_from(count).unwrap();
+        let call = Call::Accept {
+            id: FastId::new(1, count.checked_add(1).unwrap()),
+            given_up: (1..=count).collect::<GivenUp>(),
+            batch: WriteBatch::new().put("a", "1"),
+            wait: Wait::Appended,
+        };
+        Request::Shard(ShardId::new(1), call)
+    };
+    holds_at_most(accept, usize::try_from(super::MOST_GIVEN_UP).unwrap());
+}
+
+#[test]
+fn a_call_reads_at_most_so_many_latest_keys() {
+    let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
+    holds_at_most(
+        |count| Request::Shard(ShardId::new(1), latest(count)),
+        super::MOST_LATEST,
+    );
+}
+
+#[test]
+fn a_listed_call_names_as_many_spans_as_a_listing_holds_proofs() {
+    let listed = |count| Call::Listed(vec![Span::FULL; count]);
+    holds_at_most(|count| Request::Shard(ShardId::new(3), listed(count)), 16);
+}
+
+#[test]
+fn a_grounded_call_holds_as_many_proofs_as_an_outline_has_parts() {
+    let grounded = |count| {
+        let command = Command::Kv(WriteBatch::new().put("k", "v"));
+        let call = Call::Grounded(Box::new(command), vec![vec![7]; count]);
+        Request::Shard(ShardId::new(3), call)
+    };
+    holds_at_most(grounded, oleaph_storage::MAX_PARTS);
+}
+
+#[test]
+fn requests_have_a_fixed_encoding() {
+    assert_eq!(Request::Map.encode().unwrap(), [1], "map");
+    let begin = Request::Shard(ShardId::new(3), Call::Begin);
+    assert_eq!(
+        begin.encode().unwrap(),
+        [2, 3, 0, 0, 0, 0, 0, 0, 0, 1],
+        "begin on shard 3"
+    );
+    assert_eq!(Reply::NoReplica.encode().unwrap(), [10], "no replica");
+    assert_eq!(
+        Reply::NotLeader(None).encode().unwrap(),
+        [6, 0],
+        "no leader known"
+    );
+}
+
+#[test]
+fn only_a_read_or_a_status_is_certified() {
+    let certified = |call: Call| Request::Shard(ShardId::new(3), Call::Certified(Box::new(call)));
+    let scan = Call::Scan {
+        at: Version::new(1),
+        span: Span::FULL,
+    };
+    for call in [Call::Begin, scan] {
+        assert!(call.is_provable(), "{call:?}");
+        let request = certified(call);
+        assert_eq!(
+            Request::decode(&request.encode().unwrap()),
+            Ok(request),
+            "provable"
+        );
+    }
+    for call in [
+        Call::Submit(vec![1]),
+        Call::Vouchers,
+        Call::Grounded(
+            Box::new(Command::Kv(WriteBatch::new().put("k", "v"))),
+            Vec::new(),
+        ),
+        Call::Certified(Box::new(Call::Begin)),
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
+    ] {
+        assert!(!call.is_provable(), "{call:?}");
+        let bytes = certified(call.clone()).encode().unwrap();
+        assert_eq!(
+            Request::decode(&bytes),
+            Err(oleaph_codec::DecodeError::Invalid),
+            "{call:?}"
+        );
+    }
+}
+
+#[test]
+fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
+    let replica = Fake::new(Route::Here);
+    let command = Command::Kv(WriteBatch::new().put("k", "v"));
+    let grounded = Call::Grounded(Box::new(command.clone()), vec![vec![1]]);
+    assert_eq!(
+        ask(&replica, grounded),
+        ask(&Fake::new(Route::Here), Call::Propose(command)),
+        "as proposed"
+    );
+    assert!(
+        matches!(
+            ask(&replica, Call::Txn(oleaph_storage::TxnId::new(1))),
+            Reply::Failed(_)
+        ),
+        "proves nothing"
+    );
+}
+
+proptest! {
+    #[test]
+    fn requests_roundtrip(shard in any::<u64>(), call in call()) {
+        let request = Request::Shard(ShardId::new(shard), call);
+        prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
+    }
+
+    #[test]
+    fn replies_roundtrip(reply in reply()) {
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+        drop(Request::decode(&bytes));
+        drop(Reply::decode(&bytes));
+    }
+}

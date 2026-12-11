@@ -358,7 +358,10 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
 
 #[test]
 fn keys_on_one_shard_are_read_in_one_call() {
-    let shards = Scripted::new([Reply::Values(vec![Some(b"1".to_vec()), None])]);
+    let shards = Scripted::new([Reply::Values(
+        Version::new(1),
+        vec![Some(b"1".to_vec()), None],
+    )]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
     let read = Direct::new(&shards)
         .get_all(NamespaceId::DEFAULT, &keys)
@@ -373,8 +376,38 @@ fn keys_on_one_shard_are_read_in_one_call() {
 }
 
 #[test]
+fn keys_are_watched_at_the_version_their_leader_read_them_at() {
+    let shards = Scripted::new([Reply::Values(Version::new(7), vec![None, None])]);
+    let keys = [b"a".to_vec(), b"b".to_vec()];
+    let watched = Direct::new(&shards)
+        .watch(NamespaceId::DEFAULT, &keys)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(watched, Ok(Version::new(7)), "the version read");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(keys.to_vec())],
+        "one call"
+    );
+}
+
+#[test]
+fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun()])
+    };
+    let watched = Direct::new(&shards)
+        .watch(NamespaceId::DEFAULT, &[b"a".to_vec()])
+        .now_or_never()
+        .expect("ready");
+    assert!(watched.is_ok(), "{watched:?}");
+    assert_eq!(*shards.calls.lock(), [Call::Begin], "one call");
+}
+
+#[test]
 fn a_reply_without_a_value_for_each_key_is_refused() {
-    let shards = Scripted::new([Reply::Values(vec![None])]);
+    let shards = Scripted::new([Reply::Values(Version::new(1), vec![None])]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
     let read = Direct::new(&shards)
         .get_all(NamespaceId::DEFAULT, &keys)
@@ -430,7 +463,7 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
 
 #[test]
 fn a_cft_read_is_one_call() {
-    let shards = Scripted::new([Reply::Values(vec![Some(b"1".to_vec())])]);
+    let shards = Scripted::new([Reply::Values(Version::new(1), vec![Some(b"1".to_vec())])]);
     let read = Direct::new(&shards)
         .get(NamespaceId::DEFAULT, b"a")
         .now_or_never()

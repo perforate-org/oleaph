@@ -199,7 +199,7 @@ mod tests {
     use super::{Command, Encoded};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::batch::{KvOp, WriteBatch};
-    use crate::command::script::Script;
+    use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare};
     use crate::command::txn::{KeyRange, ReadSet, Transaction};
     use crate::error::Error;
@@ -403,7 +403,12 @@ mod tests {
                 Command::Decide(Decide::new(TxnId::new(id), primary, Deadline::new(deadline), decision)),
                 Command::Collect(Collect::Fence(Deadline::new(deadline))),
                 Command::Collect(Collect::Forget(Deadline::new(deadline))),
-                Command::Script(Script::new().get(key.clone()).add(key, 1)),
+                Command::Script(Script::new().get(key.clone()).add(key.clone(), 1)),
+                Command::Script(
+                    Script::new()
+                        .add(key.clone(), 1)
+                        .watching(Watch::new(Version::new(deadline), [key, b"w".to_vec()])),
+                ),
             ] {
                 let encoded = command.clone().encode().unwrap();
                 prop_assert_eq!(Command::decode(encoded.payload()), Ok(command));
