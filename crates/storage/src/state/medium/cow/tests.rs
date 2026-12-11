@@ -3,7 +3,26 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{CowMap, FEWEST, FILL, MOST};
+use super::{CowMap, FEWEST, FILL, MOST, Weigh};
+
+/// An odd value weighs one, an even one nothing.
+impl Weigh for u32 {
+    fn weight(&self) -> u64 {
+        u64::from(self % 2)
+    }
+}
+
+/// How many odd values `expected` holds between two bounds.
+fn odd(expected: &BTreeMap<Vec<u8>, u32>, start: &Bound<Vec<u8>>, end: &Bound<Vec<u8>>) -> u64 {
+    if !ordered(start, end) {
+        return 0;
+    }
+    let odd = expected
+        .range::<Vec<u8>, _>((start.clone(), end.clone()))
+        .filter(|(_, value)| *value % 2 == 1)
+        .count();
+    u64::try_from(odd).unwrap()
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -114,6 +133,7 @@ proptest! {
                 }
             }
             prop_assert_eq!(map.len(), expected.len());
+            prop_assert_eq!(map.weigh(Unbounded, Unbounded), odd(&expected, &Unbounded, &Unbounded));
         }
         prop_assert_eq!(all(&map), model(&expected));
         for (key, value) in &expected {
@@ -128,6 +148,16 @@ proptest! {
                 Vec::new()
             };
             prop_assert_eq!(read, wanted, "{:?}..{:?}", start, end);
+            prop_assert_eq!(map.weigh(as_ref(start), as_ref(end)), odd(&expected, start, end), "{:?}..{:?}", start, end);
+            let ranked: Vec<&Vec<u8>> = expected
+                .range::<Vec<u8>, _>((start.clone(), Unbounded))
+                .filter(|(_, value)| *value % 2 == 1)
+                .map(|(key, _)| key)
+                .collect();
+            for index in 0..=ranked.len() {
+                let found = map.nth(as_ref(start), u64::try_from(index).unwrap());
+                prop_assert_eq!(found, ranked.get(index).map(|key| key.as_slice()), "{:?} #{}", start, index);
+            }
         }
         let rebuilt = CowMap::build(map.clone().into_entries());
         prop_assert_eq!(&rebuilt, &map);
@@ -143,10 +173,24 @@ fn many_keys_grow_and_shrink_the_tree() {
     }
     let shared = map.clone();
     assert!(depth(&map) >= 3, "{} levels", depth(&map));
+    // The odd values weigh one: half the keys, counted down the tree.
+    assert_eq!(map.weigh(Unbounded, Unbounded), 10_000);
+    assert_eq!(map.weigh(Unbounded, Excluded(&keys[12_345])), 6_172);
+    assert_eq!(map.nth(Unbounded, 4_999), Some(keys[9_999].as_slice()));
+    assert_eq!(map.nth(Included(&keys[100]), 0), Some(keys[101].as_slice()));
     for key in keys.iter().step_by(2) {
         assert!(map.remove(key).is_some());
     }
     assert_eq!(map.len(), 10_000);
+    assert_eq!(
+        map.weigh(Unbounded, Unbounded),
+        10_000,
+        "only keys that weigh nothing went"
+    );
+    assert_eq!(
+        map.weigh(Excluded(&keys[1]), Included(&keys[19_999])),
+        9_999
+    );
     assert_eq!(shared.len(), 20_000, "the clone kept every key");
     assert_eq!(shared.range(Unbounded, Unbounded).count(), 20_000);
     for key in keys.iter().skip(1).step_by(2) {

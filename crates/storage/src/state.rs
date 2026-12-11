@@ -29,11 +29,11 @@ use vstd::view::View as _;
 
 pub use self::any::{AnyMedium, AnyRange};
 use self::chunks::cut_after;
-pub use self::chunks::{Chunk, Chunks, Cut};
+pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
-use self::medium::{Due, Reached};
+use self::medium::{Due, Reached, is_ordered};
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
@@ -1408,28 +1408,6 @@ impl Held {
     }
 }
 
-/// Why a held version was not cut into chunks.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Uncut {
-    /// The state no longer holds the version: it split, was held again or
-    /// was replaced since.
-    #[error("the state moved on since it was held")]
-    Moved,
-    /// A key, value or lock is too long for its prefix.
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
-
-impl From<Uncut> for io::Error {
-    fn from(uncut: Uncut) -> Self {
-        match uncut {
-            Uncut::Io(error) => error,
-            other @ Uncut::Moved => Self::other(other),
-        }
-    }
-}
-
 /// The state as it was at one version.
 #[derive(Debug)]
 pub struct View<'a, M = Memory> {
@@ -1509,6 +1487,46 @@ impl<'a, M: Keys> View<'a, M> {
                 Ok((key, history)) => Some(Ok((key, value_at(history, at)?))),
                 Err(error) => Some(Err(error)),
             })
+    }
+
+    /// How many keys between `start` and `end` hold a value at this
+    /// version, alive or not: as [`View::range`] reads them but for their
+    /// lifetimes. At the newest version from the medium's tally, if it
+    /// keeps one; at older ones by walking them.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn count_stored(self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
+        if self.at == self.state.version {
+            return self.state.keys.holding(start, end, self.at);
+        }
+        self.stored_range(start, end)
+            .try_fold(0_u64, |count, record| {
+                record.map(|_| count.saturating_add(1))
+            })
+    }
+
+    /// The key at `index`, from zero, among those [`View::count_stored`]
+    /// counts between `start` and `end`.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn nth_stored(
+        self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
+        if self.at == self.state.version {
+            let found = self.state.keys.nth_holding(start, index, self.at)?;
+            // Within the end as a range from just past the key would be.
+            return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
+        }
+        let skip = usize::try_from(index).unwrap_or(usize::MAX);
+        let found = self.stored_range(start, end).nth(skip);
+        found.map(|record| record.map(|(key, _)| key)).transpose()
     }
 }
 
@@ -1974,19 +1992,6 @@ fn keeps(
         Swept::Changed
     } else {
         Swept::Same
-    }
-}
-
-/// Whether `BTreeMap::range` accepts the bounds: it panics when start is
-/// after end, or when both exclude the same key.
-fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
-    match (start, end) {
-        (Bound::Excluded(start), Bound::Excluded(end)) => start < end,
-        (
-            Bound::Included(start) | Bound::Excluded(start),
-            Bound::Included(end) | Bound::Excluded(end),
-        ) => start <= end,
-        (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
     }
 }
 

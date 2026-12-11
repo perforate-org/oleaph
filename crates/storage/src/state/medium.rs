@@ -7,9 +7,9 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use self::cow::CowMap;
+use self::cow::{CowMap, Weigh};
 pub(super) use self::due::{Due, Reached};
-use super::{Footprint, Version, Versions, is_ordered};
+use super::{Footprint, Version, Versions};
 
 mod cow;
 mod due;
@@ -62,6 +62,56 @@ pub trait Keys {
 
     /// How many keys it keeps.
     fn count(&self) -> u64;
+
+    /// How many of its keys between `start` and `end` hold a value at
+    /// `newest`, whether that value's lifetime is over or not. It walks
+    /// them unless the medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn holding(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        newest: Version,
+    ) -> Result<u64, Self::Error> {
+        let mut count = 0_u64;
+        for record in self.range(start, end, newest) {
+            let (_, versions) = record?;
+            if holds(&versions, newest) {
+                count = count.saturating_add(1);
+            }
+        }
+        Ok(count)
+    }
+
+    /// The key at `index`, counted from zero, among its keys from `start`
+    /// on that hold a value at `newest`, as [`Keys::holding`] counts
+    /// them. It walks them unless the medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn nth_holding(
+        &self,
+        start: Bound<&[u8]>,
+        index: u64,
+        newest: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, Self::Error> {
+        let mut left = index;
+        for record in self.range(start, Bound::Unbounded, newest) {
+            let (key, versions) = record?;
+            if !holds(&versions, newest) {
+                continue;
+            }
+            match left.checked_sub(1) {
+                Some(fewer) => left = fewer,
+                None => return Ok(Some(key)),
+            }
+        }
+        Ok(None)
+    }
 
     /// Where it keeps its keys.
     fn keeping(&self) -> Keeping {
@@ -125,6 +175,31 @@ pub(super) fn middle_of_all<K: Keys + ?Sized>(
         last = Some(key);
     }
     Ok(last)
+}
+
+/// Whether `BTreeMap::range` accepts the bounds: it panics when start is
+/// after end, or when both exclude the same key.
+pub(super) fn is_ordered(start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+    match (start, end) {
+        (Bound::Excluded(start), Bound::Excluded(end)) => start < end,
+        (
+            Bound::Included(start) | Bound::Excluded(start),
+            Bound::Included(end) | Bound::Excluded(end),
+        ) => start <= end,
+        (Bound::Unbounded, _) | (_, Bound::Unbounded) => true,
+    }
+}
+
+/// Whether `versions` hold a value at `newest`.
+fn holds(versions: &Versions, newest: Version) -> bool {
+    versions.at(newest).is_some()
+}
+
+/// A key weighs one in a count of keys if its newest version is a value.
+impl Weigh for Versions {
+    fn weight(&self) -> u64 {
+        u64::from(holds(self, self.newest()))
+    }
 }
 
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
@@ -269,6 +344,31 @@ impl Keys for Memory {
 
     fn count(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+
+    /// Summed down two paths of its tree: what it holds of a key is no
+    /// newer than `newest`, so the newest version is the one to count.
+    fn holding(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        _: Version,
+    ) -> Result<u64, Infallible> {
+        Ok(if is_ordered(start, end) {
+            self.0.weigh(start, end)
+        } else {
+            0
+        })
+    }
+
+    /// Found down one path of its tree.
+    fn nth_holding(
+        &self,
+        start: Bound<&[u8]>,
+        index: u64,
+        _: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
+        Ok(self.0.nth(start, index).map(Cow::Borrowed))
     }
 }
 
