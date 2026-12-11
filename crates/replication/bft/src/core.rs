@@ -16,7 +16,7 @@ use oleaph_crypto::merkle::Digest;
 pub use self::annals::Annals;
 pub use self::leaves::{Forge, Forged, Recipe};
 use self::leaves::{Leaves, Signer};
-pub use self::schedule::{LAG, OWN_TURNS, Schedule, TURNS, Track};
+pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
 pub(crate) use self::step::Record;
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
 use crate::attest::{Attestation, Attestations};
@@ -167,8 +167,6 @@ pub struct Core {
     heard: BTreeMap<(View, BlockId), Proposal>,
     /// Blocks it asked for.
     wanted: BTreeSet<BlockId>,
-    /// The blocks notarized in each view after the last decided block's.
-    notarized: BTreeMap<View, BTreeMap<BlockId, Certificate>>,
     /// The votes it collects, by view, stage and block.
     votes: BTreeMap<(View, Stage, BlockId), BTreeMap<NodeId, Ballot>>,
     /// Commands submitted and not yet decided.
@@ -265,7 +263,6 @@ impl Core {
             blocks,
             heard: BTreeMap::new(),
             wanted: BTreeSet::new(),
-            notarized: BTreeMap::new(),
             votes: BTreeMap::new(),
             pending: Vec::new(),
             base: certified.clone(),
@@ -441,7 +438,6 @@ impl Core {
         self.blocks.clear();
         self.heard.clear();
         self.wanted.clear();
-        self.notarized.clear();
         self.votes.clear();
         self.shared = None;
         self.ending = None;
@@ -1061,8 +1057,13 @@ impl Core {
         self.turn = next;
         self.propose();
         self.notarize_any();
-        // After the last rank's turn, only a stall is left to wait for.
-        self.wait(if Some(next) < last {
+        self.wait_after(next, last);
+    }
+
+    /// Arms its timer for what follows the turn of `rank`, of ranks up to
+    /// `last`: the next rank's turn, or after the last, a stall.
+    fn wait_after(&mut self, rank: Rank, last: Option<Rank>) {
+        self.wait(if Some(rank) < last {
             Wait::Rank
         } else {
             Wait::Stall(self.stalls)
@@ -1116,11 +1117,7 @@ impl Core {
         self.turn = Rank::TOP;
         self.propose();
         self.notarize_any();
-        self.wait(if Some(Rank::TOP) < last {
-            Wait::Rank
-        } else {
-            Wait::Stall(self.stalls)
-        });
+        self.wait_after(Rank::TOP, last);
         // A committee that decides nothing makes no blocks: attesting
         // again shows the state is still fresh.
         self.attest();
@@ -1132,10 +1129,11 @@ impl Core {
     /// on to the next view, and a finalization decides its block.
     fn observe(&mut self, certificate: Certificate) {
         let (view, block) = (certificate.view(), certificate.block());
-        if view <= self.committed.1 {
-            return;
-        }
+        // Of a view it decided, a notarization may still move it on: it
+        // may have learned the decision first.
+        let decided = view <= self.committed.1;
         match certificate.stage() {
+            Stage::Finalize if decided => {}
             Stage::Finalize => {
                 if self
                     .finalized
@@ -1148,12 +1146,9 @@ impl Core {
                 self.decide_finalized();
             }
             Stage::Notarize(_) => {
-                let _known = self
-                    .notarized
-                    .entry(view)
-                    .or_default()
-                    .insert(block, certificate.clone());
-                self.trace(block);
+                if !decided {
+                    self.trace(block);
+                }
                 if view >= self.view
                     && let Some(next) = view.next()
                 {
@@ -1302,11 +1297,10 @@ impl Core {
     /// on.
     fn forget_before(&mut self, view: View) {
         self.cast.retain(|vote| vote.view() > view);
-        self.notarized = view
-            .next()
-            .map(|next| self.notarized.split_off(&next))
-            .unwrap_or_default();
-        self.votes.retain(|(voted, _, _), _| *voted > view);
+        if let Some(next) = view.next() {
+            let first = (next, Stage::Notarize(Rank::TOP), BlockId::GENESIS);
+            self.votes = self.votes.split_off(&first);
+        }
     }
 
     /// Decides the newest block a quorum finalized, once it holds the
@@ -1360,6 +1354,7 @@ impl Core {
         };
         self.committed = (last.id(), last.view());
         self.forget_before(last.view());
+        let ranking = self.ranking();
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
@@ -1370,6 +1365,42 @@ impl Core {
             self.effects.end(self.committed.0, self.annals.clone());
         }
         self.take_up();
+        if self.ranking() != ranking {
+            self.rerank();
+        }
+    }
+
+    /// The turns it decided ranked its view's proposers anew, as a
+    /// replica that decided them before it entered the view does: it lets
+    /// go of the blocks of its view their proposers no longer hold the rank
+    /// of, which would hold back the blocks of the ranks above, and takes
+    /// the turns again from the top. The shares it cast stand.
+    fn rerank(&mut self) {
+        let view = self.view;
+        let stale: Vec<(View, BlockId)> = self
+            .heard
+            .range((view, BlockId::GENESIS)..)
+            .take_while(|((heard, _), _)| *heard == view)
+            .filter(|(_, proposal)| {
+                proposal
+                    .verify(
+                        &self.config.committee,
+                        &self.known,
+                        self.config.domain,
+                        |of| self.ranking_of(of),
+                    )
+                    .is_err()
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            let _proposal = self.heard.remove(&key);
+            let _block = self.blocks.remove(&key.1);
+        }
+        self.turn = Rank::TOP;
+        self.wait(Wait::Rank);
+        self.propose();
+        self.notarize_any();
     }
 
     /// Holds the change a quorum of the committee endorsed in the decided

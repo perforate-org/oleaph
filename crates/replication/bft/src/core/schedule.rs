@@ -7,12 +7,14 @@
 //! view, the top one missed its turn: it was down, silent or slow, or
 //! proposed twice. A member whose last turn on record was missed is
 //! drawn no more, until that turn drops off the record and it is drawn
-//! again: if it is still silent, it misses once more.
+//! again: if it is still silent, it misses once more. A turn drops off
+//! once [`SPAN`] views came after the window's end.
 //!
 //! The record is part of the decided state: every replica that applied
 //! the same blocks, or took the same checkpoint, draws the same
-//! proposers. It looks only at turns [`LAG`] views or more before the view
-//! drawn, which replicas that keep up decided alike by then. One that
+//! proposers. It looks only at the turns of the [`SPAN`] views that end
+//! [`LAG`] views before the view drawn, which replicas that keep up
+//! decided alike by then, however far past them each decided. One that
 //! lags may draw otherwise for a while; it notarizes no block it does not
 //! take for its rank's, which costs it shares, never safety.
 
@@ -32,9 +34,15 @@ use crate::wire::{put_count, put_node, put_view, read_count, read_node, read_vie
 /// of later views may not yet be decided by every replica that keeps up.
 pub const LAG: u64 = 8;
 
-/// How many turns the record keeps: a member that missed is drawn again
-/// once this many turns of others came after.
-pub const TURNS: usize = 32;
+/// How many views the turns a ranking looks at span: a member that missed
+/// is drawn again once this many views came after its turn, unless it
+/// missed again.
+pub const SPAN: u64 = 16;
+
+/// How many turns the record keeps: every turn of the views a ranking
+/// looks at, two to a view at most, for a replica that decided up to the
+/// view before the one drawn: `2 (SPAN + LAG)`.
+pub const TURNS: usize = 48;
 
 /// How many of its own last turns the record keeps for each member, to
 /// tell how often it fails: those it kept and those it missed.
@@ -135,15 +143,20 @@ pub struct Schedule {
 
 impl Schedule {
     /// The proposers of `view` in `committee` by rank: drawn from the
-    /// members less those whose last turn on record, of the turns
-    /// [`LAG`] views or more before `view`, they missed. It leaves out `f`
+    /// members less those whose last turn on record, of the turns of the
+    /// [`SPAN`] views that end [`LAG`] views before `view`, they missed. It leaves out `f`
     /// at most, those that missed last first, so that the members drawn
     /// from are a quorum.
     #[must_use]
     pub fn ranking(&self, committee: &Committee, view: View) -> Ranking {
         let before = view.get().saturating_sub(LAG);
+        let since = before.saturating_sub(SPAN);
         let mut last: BTreeMap<NodeId, Turn> = BTreeMap::new();
-        for turn in self.turns.iter().filter(|turn| turn.view.get() < before) {
+        let window = self
+            .turns
+            .iter()
+            .filter(|turn| (since..before).contains(&turn.view.get()));
+        for turn in window {
             let _older = last.insert(turn.leader, *turn);
         }
         let mut missed: Vec<Turn> = last
@@ -260,7 +273,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
 
-    use super::{Kept, LAG, OWN_TURNS, Schedule, TURNS, Track};
+    use super::{Kept, LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
     use crate::block::Block;
     use crate::fixture::committee;
     use crate::view::{Rank, Time, View};
@@ -289,11 +302,17 @@ mod tests {
         committee().ranking(View::new(view)).top().unwrap()
     }
 
-    /// The members `schedule` draws first for the views from `from` on,
-    /// over a stretch long enough to draw each of them.
+    /// The members `schedule` draws at any rank for the views from `from`
+    /// on, over a stretch shorter than [`SPAN`].
     fn drawn(schedule: &Schedule, from: u64) -> BTreeSet<NodeId> {
-        (from..from.saturating_add(400))
-            .filter_map(|view| schedule.ranking(&committee(), View::new(view)).top())
+        (from..from.saturating_add(SPAN >> 1))
+            .flat_map(|view| {
+                let ranking = schedule.ranking(&committee(), View::new(view));
+                ranking
+                    .proposers()
+                    .map(|(_, member)| member)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -345,8 +364,9 @@ mod tests {
         let mut others = everyone();
         let _silent = others.remove(&silent);
         assert_eq!(drawn(&schedule, missed), others, "all but the silent one");
+        let back = 2 + LAG + SPAN + 1;
         assert!(
-            (missed..missed + 400).all(|view| {
+            (missed..back).all(|view| {
                 schedule
                     .ranking(&committee(), View::new(view))
                     .of(silent)
@@ -354,6 +374,7 @@ mod tests {
             }),
             "at no rank"
         );
+        assert_eq!(drawn(&schedule, back), everyone(), "until its turn is old");
         // Turns of others push the miss off the record.
         let mut view = 4;
         while schedule.turns.iter().any(|turn| turn.kept == Kept::Missed) {
@@ -431,6 +452,11 @@ mod tests {
         assert!(!drawn.contains(&top(start + 1)), "the last to miss");
         assert!(drawn.remove(&top(start)), "the one before is drawn");
         assert_eq!(drawn.len(), 2, "the rest");
+    }
+
+    #[test]
+    fn the_record_keeps_every_turn_a_ranking_looks_at() {
+        assert_eq!(u64::try_from(TURNS), Ok(2 * (SPAN + LAG)));
     }
 
     #[test]

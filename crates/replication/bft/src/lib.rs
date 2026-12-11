@@ -77,7 +77,7 @@ pub use committee::{
 };
 pub use core::{
     Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Recipe,
-    Recovered, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
+    Recovered, SPAN, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
 };
 pub use message::Message;
 pub use rejection::Rejection;

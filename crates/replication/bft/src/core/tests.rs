@@ -384,6 +384,8 @@ fn a_quorum_of_shares_notarizes_and_then_finalizes() {
         "finalizes the block it left on: {effects:?}"
     );
     assert!(effects.decided().is_empty(), "not yet decided");
+    let second = proposal(2, certify(1, id));
+    let _second = receive(&mut replica, Message::Proposal(second.clone()));
     let mut decided = Vec::new();
     for share in two_votes(node, (1, Stage::Finalize), id) {
         let finalizing = receive(&mut replica, share);
@@ -391,6 +393,22 @@ fn a_quorum_of_shares_notarizes_and_then_finalizes() {
     }
     assert_eq!(decided, [id], "decided");
     assert_eq!(replica.committed(), id, "committed");
+    // Its view stalls: it sends again its share of the view it is in,
+    // and no more the finalization of the view it decided.
+    let stalled = stall(&mut replica);
+    let again = votes_in(&stalled);
+    assert!(
+        again.contains(&(
+            View::new(2),
+            Stage::Notarize(Rank::TOP),
+            second.block().id()
+        )),
+        "{again:?}"
+    );
+    assert!(
+        again.iter().all(|(view, _, _)| *view == View::new(2)),
+        "{again:?}"
+    );
     let late = receive(
         &mut replica,
         Message::Vote(vote(NodeId::new(1), notarize, id)),
@@ -903,6 +921,7 @@ fn a_proposer_that_proposed_hands_later_commands_on() {
     let mut first = started(node);
     let late = b"late".to_vec();
     let effects = first.handle(Event::Submitted(late.clone())).persisted();
+    assert!(proposal_in(&effects).is_none(), "proposes once a view");
     let forwarded = forwards(&effects);
     assert_eq!(forwarded.len(), 3, "to the other proposers: {forwarded:?}");
     for (to, commands) in forwarded {
@@ -1301,7 +1320,8 @@ fn a_restarted_replica_draws_the_proposers_it_drew() {
     assert_eq!(restarted.annals, expected, "the turns it decided");
     let silent = top(2);
     assert!(
-        (11..200).all(|view| restarted.ranking_of(View::new(view)).of(silent).is_none()),
+        (11..=2 + crate::LAG + crate::SPAN)
+            .all(|view| restarted.ranking_of(View::new(view)).of(silent).is_none()),
         "the proposer that missed is drawn no more"
     );
 
@@ -1817,4 +1837,71 @@ fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
         .collect();
     assert_eq!(kept.len(), 2, "both keys outlive a compaction: {kept:?}");
     assert_eq!(kept.first(), Some(&View::new(3)), "the old first");
+}
+
+#[test]
+fn a_later_rank_proposes_on_its_turn_unless_a_lower_one_did() {
+    let node = at(1, second());
+    let mut replica = holding(node);
+    let start = replica.handle(Event::Start).persisted();
+    assert!(proposal_in(&start).is_none(), "not its turn yet");
+    let turn = replica.handle(Event::Expired(View::new(1))).persisted();
+    let proposed = proposal_in(&turn).expect("its turn");
+    assert_eq!(proposed.block().rank(), second(), "of its rank");
+
+    let mut outranked = holding(node);
+    let _start = outranked.handle(Event::Start).persisted();
+    let _held = receive(
+        &mut outranked,
+        Message::Proposal(proposal(1, Justify::Genesis)),
+    );
+    let late = outranked.handle(Event::Expired(View::new(1))).persisted();
+    assert!(proposal_in(&late).is_none(), "a lower rank proposed");
+}
+
+#[test]
+fn a_restarted_replica_learns_again_what_it_entered_its_view_on() {
+    let node = top(2);
+    let first = proposal(1, Justify::Genesis);
+    let mut recovered = Recovered::default();
+    recovered.note(Record::Safety(Safety::new(
+        View::new(2),
+        BTreeMap::new(),
+        View::GENESIS,
+    )));
+    let mut replica = Core::recover(config(node), recovered);
+    let _held = replica.handle(Event::Submitted(b"command".to_vec()));
+    let start = replica.handle(Event::Start).persisted();
+    assert_eq!(replica.view(), View::new(2), "back in its view");
+    assert!(proposal_in(&start).is_none(), "nothing to propose on");
+    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
+        panic!("a notarization");
+    };
+    let learned = receive(&mut replica, Message::Certificate(certificate));
+    let proposed = proposal_in(&learned).expect("proposes on it");
+    assert_eq!(
+        proposed.block().parent(),
+        first.block().id(),
+        "{proposed:?}"
+    );
+    assert!(
+        votes_in(&learned)
+            .iter()
+            .all(|(_, stage, _)| *stage != Stage::Finalize),
+        "left no view"
+    );
+}
+
+#[test]
+fn a_replica_whose_epoch_ended_finalizes_nothing() {
+    let node = follower(&[1]);
+    let mut replica = started(node);
+    let first = proposal(1, Justify::Genesis);
+    let _noted = receive(&mut replica, Message::Proposal(first.clone()));
+    replica.ending = Some(change_to(1, &[1, 2, 3]));
+    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
+        panic!("a notarization");
+    };
+    let left = receive(&mut replica, Message::Certificate(certificate));
+    assert!(votes_in(&left).is_empty(), "{left:?}");
 }
