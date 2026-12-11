@@ -165,6 +165,21 @@ impl Medium for AnyMedium {
         }
     }
 
+    fn sweep_key(
+        &mut self,
+        key: &[u8],
+        newest: Version,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), PagedError> {
+        match self {
+            Self::Memory(memory) => {
+                memory.sweep_key(key, newest, sweep).sure();
+                Ok(())
+            }
+            Self::Strata(paged) => paged.sweep_key(key, newest, sweep),
+        }
+    }
+
     fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, PagedError> {
         match (self, into) {
             (Self::Memory(memory), Self::Memory(into)) => {

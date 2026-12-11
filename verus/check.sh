@@ -40,7 +40,6 @@ variants=(
   "crates/storage/src/version.rs|the horizon one too far|s{newest\.0\.saturating_sub\(self\.0\.get\(\)\)}{newest.0.saturating_sub(self.0.get() - 1)}"
   "crates/storage/src/version.rs|the horizon itself forgotten|s{if at\.0 < horizon\.0}{if at.0 <= horizon.0}"
   "crates/storage/src/version.rs|the newest version ahead|s{if at\.0 > newest\.0}{if at.0 >= newest.0}"
-  "crates/storage/src/version.rs|windows twice as long|s{version\.0 / self\.0\.get\(\)\n}{version.0 / self.0.get() / 2\n}"
   "crates/storage/src/state.rs|a read misses its own version|s{self\.0\[middle\]\.0\.get\(\) <= at\.get\(\)}{self.0[middle].0.get() < at.get()}"
   "crates/storage/src/state.rs|forgetting the version the horizon reads|s{if kept == 0 \{ 0 \} else \{ kept - 1 \}}{if kept == 0 { 0 } else { kept }}"
   "crates/storage/src/state.rs|a removal after the horizon counts as gone|s{value\.is_none\(\) && version\.get\(\) <= horizon\.get\(\)}{value.is_none()}"

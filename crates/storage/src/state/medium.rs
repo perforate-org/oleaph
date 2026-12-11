@@ -8,9 +8,11 @@ use std::ops::Bound;
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
 use self::cow::CowMap;
+pub(super) use self::due::{Due, Reached};
 use super::{Footprint, Version, Versions, is_ordered};
 
 mod cow;
+mod due;
 
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, Cow<'a, Versions>);
@@ -161,6 +163,20 @@ pub trait Medium: Keys {
         sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Self::Error>;
 
+    /// Passes `key` and its versions, if it keeps the key, to `sweep`,
+    /// which may change them, and keeps what [`Swept`] says: as
+    /// [`Medium::sweep`] does for every key.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read or keep the key.
+    fn sweep_key(
+        &mut self,
+        key: &[u8],
+        newest: Version,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), Self::Error>;
+
     /// Moves every key at or after `at` into `into`, which keeps no keys,
     /// and hands it back.
     ///
@@ -286,6 +302,25 @@ impl Medium for Memory {
     ) -> Result<(), Infallible> {
         self.0
             .retain(|key, versions| sweep(key, versions) != Swept::Gone);
+        Ok(())
+    }
+
+    fn sweep_key(
+        &mut self,
+        key: &[u8],
+        _: Version,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), Infallible> {
+        let Some(mut versions) = self.0.get(key).cloned() else {
+            return Ok(());
+        };
+        match sweep(key, &mut versions) {
+            Swept::Same => {}
+            Swept::Changed => self.keep(key.to_vec(), versions),
+            Swept::Gone => {
+                let _gone = self.take(key);
+            }
+        }
         Ok(())
     }
 
