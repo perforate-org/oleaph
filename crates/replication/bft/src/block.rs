@@ -682,18 +682,18 @@ impl Proposal {
     ///
     /// # Errors
     ///
-    /// When the proposer does not hold the block's rank, the signature is
-    /// not theirs, the parent is not of the view before, or its
-    /// certificate does not check out.
+    /// When `ranking` cannot draw the view's proposers, the proposer does
+    /// not hold the block's rank, the signature is not theirs, the parent
+    /// is not of the view before, or its certificate does not check out.
     pub fn verify(
         &self,
         committee: &Committee,
         introductions: &Introductions,
         domain: Domain,
-        ranking: impl Fn(View) -> Ranking,
+        ranking: impl Fn(View) -> Result<Ranking, Rejection>,
     ) -> Result<(), Rejection> {
         let view = self.block.view;
-        if ranking(view).at(self.block.rank) != Some(self.proposer) {
+        if ranking(view)?.at(self.block.rank) != Some(self.proposer) {
             return Err(Rejection::NotLeader(self.proposer, view));
         }
         let message = statement(domain, self.block.id);
@@ -719,7 +719,7 @@ impl Proposal {
         committee: &Committee,
         introductions: &Introductions,
         domain: Domain,
-        ranking: impl Fn(View) -> Ranking,
+        ranking: impl Fn(View) -> Result<Ranking, Rejection>,
     ) -> Result<Block, Rejection> {
         self.verify(committee, introductions, domain, ranking)?;
         Ok(self.block)
@@ -1118,7 +1118,7 @@ mod tests {
         let bad_justify = Block::untimed(View::new(5), certified(4, 1), Vec::new());
         let second = Proposal::sign(&key(top.get()), DOMAIN, top, bad_justify);
         assert_eq!(
-            second.verify(&committee(), &none, DOMAIN, ranking),
+            second.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Err(Rejection::Short { have: 0, need: 3 }),
             "justify"
         );
@@ -1130,14 +1130,14 @@ mod tests {
         let on_finalized = Block::untimed(View::new(5), finalized, Vec::new());
         let finalization = Proposal::sign(&key(top.get()), DOMAIN, top, on_finalized);
         assert_eq!(
-            finalization.verify(&committee(), &none, DOMAIN, ranking),
+            finalization.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Err(Rejection::Unjustified(View::new(4))),
             "a finalization is no notarization"
         );
         let block = Block::untimed(View::new(5), Justify::Genesis, Vec::new());
         let third = Proposal::sign(&key(top.get()), DOMAIN, top, block);
         assert_eq!(
-            third.verify(&committee(), &none, DOMAIN, ranking),
+            third.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Err(Rejection::Unjustified(View::new(5))),
             "skips views"
         );
@@ -1145,7 +1145,7 @@ mod tests {
         let valid = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
         let fourth = Proposal::sign(&key(first.get()), DOMAIN, first, valid.clone());
         assert_eq!(
-            fourth.verify(&committee(), &none, DOMAIN, ranking),
+            fourth.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Ok(()),
             "valid"
         );
@@ -1153,17 +1153,19 @@ mod tests {
         let second_rank = ranking(View::new(1)).at(Rank::new(1).unwrap()).unwrap();
         let ranked = Proposal::sign(&key(second_rank.get()), DOMAIN, second_rank, valid.clone());
         assert_eq!(
-            ranked.verify(&committee(), &none, DOMAIN, ranking),
+            ranked.verify(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Err(Rejection::NotLeader(second_rank, View::new(1))),
             "of another rank"
         );
         assert_eq!(
-            fourth.verify(&committee(), &none, Domain::new([9; 32]), ranking),
+            fourth.verify(&committee(), &none, Domain::new([9; 32]), |view| Ok(
+                ranking(view)
+            )),
             Err(Rejection::Forged(first)),
             "another shard's"
         );
         assert_eq!(
-            fourth.open(&committee(), &none, DOMAIN, ranking),
+            fourth.open(&committee(), &none, DOMAIN, |view| Ok(ranking(view))),
             Ok(valid),
             "opened"
         );
