@@ -54,8 +54,9 @@ impl Score {
     #[must_use]
     pub const fn encode(self) -> [u8; 8] {
         let bits = self.0.to_bits();
-        let ordered = if bits & SIGN == 0 { bits | SIGN } else { !bits };
-        ordered.to_be_bytes()
+        // Flip the sign bit of a positive score, every bit of a negative.
+        let flipped = if bits & SIGN == 0 { SIGN } else { u64::MAX };
+        (bits ^ flipped).to_be_bytes()
     }
 
     /// The score [`Score::encode`] wrote as `bytes`, or `None` when they
