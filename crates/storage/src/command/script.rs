@@ -21,6 +21,7 @@
 
 mod holding;
 mod members;
+mod scores;
 
 use std::collections::BTreeSet;
 
@@ -31,6 +32,7 @@ pub use self::holding::Holding;
 use self::holding::Overlay;
 pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
+pub use self::scores::{Beat, Mark, Score, Scored, Scores};
 
 use crate::across::Deadline;
 use crate::command::batch::WriteBatch;
@@ -53,6 +55,7 @@ const OP_MEMBER: u8 = 9;
 const OP_CLEAR: u8 = 10;
 const OP_REFUSE: u8 = 11;
 const OP_EXPIRE_MEMBERS: u8 = 12;
+const OP_SCORE: u8 = 13;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -372,6 +375,16 @@ pub enum Op {
         /// When it gives it, by the head's lifetime.
         when: Renew,
     },
+    /// Acts on the score of a member of a sorted set as `mark` says,
+    /// keeping the key that sorts it by its score and the count its head
+    /// holds, as [`Op::Member`] does: answers as `mark` does. See
+    /// [`Scores`].
+    Score {
+        /// The member.
+        scored: Scored,
+        /// What it does to its score.
+        mark: Mark,
+    },
 }
 
 impl Op {
@@ -389,6 +402,7 @@ impl Op {
             | Self::Reap { key }
             | Self::Refuse { key } => key,
             Self::Member { member, .. } => member.key(),
+            Self::Score { scored, .. } => scored.key(),
             Self::Clear { members } | Self::ExpireMembers { members, .. } => members.head(),
         }
     }
@@ -398,6 +412,7 @@ impl Op {
     fn others(&self) -> impl Iterator<Item = &[u8]> {
         let members = match self {
             Self::Member { member, .. } => Some(member.members()),
+            Self::Score { scored, .. } => Some(scored.members()),
             Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
@@ -418,6 +433,7 @@ impl Op {
     const fn clears(&self) -> Option<&Members> {
         match self {
             Self::Member { member, .. } => Some(member.members()),
+            Self::Score { scored, .. } => Some(scored.members()),
             Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
@@ -689,6 +705,11 @@ impl Script {
                     members.encode(out)?;
                 }
                 Op::Refuse { key } => put_key(out, OP_REFUSE, key)?,
+                Op::Score { scored, mark } => {
+                    put_key(out, OP_SCORE, scored.key())?;
+                    scored.encode(out)?;
+                    mark.encode(out)?;
+                }
                 Op::ExpireMembers {
                     members,
                     ends,
@@ -768,6 +789,10 @@ impl Script {
                     members: Members::decode_headed(reader, &key)?,
                 },
                 OP_REFUSE => Op::Refuse { key },
+                OP_SCORE => Op::Score {
+                    scored: Scored::decode(reader, &key)?,
+                    mark: Mark::decode(reader)?,
+                },
                 other => return Err(DecodeError::Tag(other)),
             });
         }
@@ -958,6 +983,7 @@ fn ran<H: Holding>(
 ) -> Result<Result<Answer, Failure>, H::Error> {
     let answer = match op {
         Op::Member { member, act } => return member_ran(member, act, keys, now),
+        Op::Score { scored, mark } => return scores::ran(scored, *mark, keys, now),
         Op::Clear { members } => {
             let head = keys.held(members.head())?;
             let alive = head.is_some_and(|(_, lifetime)| lifetime.lives_at(now));

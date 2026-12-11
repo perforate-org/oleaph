@@ -5,10 +5,14 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 mod members;
+mod scores;
 
-use super::{Act, Bounds, Ends, Lives, Members, Op, Renew, Script, Watch, When, integer};
+use super::{
+    Act, Beat, Bounds, Ends, Lives, Mark, Members, Op, Renew, Scores, Script, Watch, When, integer,
+};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
+use crate::command::script::Score;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span};
@@ -358,7 +362,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 13), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 14), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -436,6 +440,22 @@ fn op() -> impl Strategy<Value = Op> {
             ends,
             when: renew,
         }),
+        (key(), key(), mark()).prop_map(|(head, name, mark)| Op::Score {
+            scored: Scores::new(head).scored(&name),
+            mark,
+        }),
+    ]
+}
+
+fn mark() -> impl Strategy<Value = Mark> {
+    let score = || any::<f64>().prop_filter_map("not NaN", Score::new);
+    let when = || prop_oneof![Just(When::Always), Just(When::Absent), Just(When::Present)];
+    let beat = || prop_oneof![Just(Beat::Any), Just(Beat::Higher), Just(Beat::Lower)];
+    prop_oneof![
+        Just(Mark::Get),
+        (score(), when(), beat()).prop_map(|(score, when, beat)| Mark::Put { score, when, beat }),
+        (score(), when(), beat()).prop_map(|(by, when, beat)| Mark::Add { by, when, beat }),
+        Just(Mark::Take),
     ]
 }
 
