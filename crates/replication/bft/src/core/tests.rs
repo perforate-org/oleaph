@@ -1686,6 +1686,84 @@ fn members_vote_with_leaves_once_their_keys_are_decided_and_renew_them() {
 }
 
 #[test]
+fn a_replica_that_missed_the_introductions_fetches_them_and_follows() {
+    let mut cores: BTreeMap<NodeId, Core> = (1..=4)
+        .map(|node| (NodeId::new(node), core(NodeId::new(node))))
+        .collect();
+    let network = run_forging(&mut cores, 3_000, &mut 0);
+    let decided = &network.decided[&NodeId::new(1)];
+    let last = decided.last().unwrap();
+    assert!(
+        last.justify().view() > View::GENESIS,
+        "the run decided blocks"
+    );
+    // A replica that took part in none of it: the newest certificate
+    // holds leaves of keys only the blocks it lacks introduce.
+    let mut behind = started(NodeId::new(4));
+    let next = proposal(
+        last.justify().view().get() + 1,
+        last.justify().clone(),
+        None,
+    );
+    let mut answer = receive(&mut behind, Message::Proposal(next.clone()));
+    assert!(
+        matches!(answer.rejected(), Some(Rejection::Unintroduced(..))),
+        "{:?}",
+        answer.rejected()
+    );
+    let mut fetched = 0;
+    while let Some(id) = answer.messages().iter().find_map(|out| {
+        if let Message::Fetch(id) = out.message() {
+            Some(*id)
+        } else {
+            None
+        }
+    }) {
+        let block = decided.iter().find(|block| block.id() == id).unwrap();
+        answer = receive(&mut behind, Message::Deliver(block.clone()));
+        assert_eq!(answer.rejected(), None, "wanted");
+        fetched += 1;
+    }
+    assert!(fetched > 1, "back through the chain: {fetched}");
+    let again = receive(&mut behind, Message::Proposal(next));
+    assert!(
+        !matches!(again.rejected(), Some(Rejection::Unintroduced(..))),
+        "knows the keys now: {:?}",
+        again.rejected()
+    );
+}
+
+#[test]
+fn a_fetched_block_leads_back_only_to_older_views() {
+    let fetches = |effects: &Effects| {
+        effects
+            .messages()
+            .iter()
+            .filter(
+                |out| matches!(out.message(), Message::Fetch(id) if *id == BlockId::new([7; 32])),
+            )
+            .count()
+    };
+    let mut core = started(NodeId::new(4));
+    for (view, extends) in [(5, 4), (6, 6)] {
+        let block = Block::untimed(
+            View::new(view),
+            certify(extends, BlockId::new([7; 32])),
+            Vec::new(),
+        );
+        core.trace(block.id());
+        let delivered = receive(&mut core, Message::Deliver(block));
+        assert_eq!(delivered.rejected(), None, "wanted");
+        assert_eq!(
+            fetches(&delivered),
+            usize::from(extends < view),
+            "{view} extends {extends}"
+        );
+        core.wanted.clear();
+    }
+}
+
+#[test]
 fn a_restarted_replica_knows_the_keys_its_blocks_introduce() {
     let root = crate::fixture::mint(3)
         .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
