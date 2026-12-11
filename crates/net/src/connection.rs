@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -152,9 +151,8 @@ impl Transport for Quic {
     fn connect(&self, target: NodeId, peer: &Peer) -> QuicLink {
         QuicLink {
             target,
-            endpoint: self.endpoint.clone(),
-            addr: peer.addr(),
-            config: self.client_config(peer).map_err(Arc::new),
+            quic: self.clone(),
+            peer: peer.clone(),
             connection: None,
         }
     }
@@ -164,11 +162,12 @@ impl Transport for Quic {
 #[derive(Debug)]
 pub struct QuicLink {
     target: NodeId,
-    endpoint: quinn::Endpoint,
-    addr: SocketAddr,
-    /// The TLS configuration that expects the peer's key, or why there is
-    /// none.
-    config: Result<quinn::ClientConfig, Arc<io::Error>>,
+    /// Where it connects from, and how it shakes hands.
+    quic: Quic,
+    /// Who it connects to: the handshake expects the peer's key. A link
+    /// over a kept connection never shakes hands, so it makes the
+    /// configuration for one only when it opens a connection.
+    peer: Peer,
     connection: Option<quinn::Connection>,
 }
 
@@ -180,14 +179,11 @@ impl QuicLink {
         {
             return Ok(open.clone());
         }
-        let config = self
-            .config
-            .as_ref()
-            .map_err(|error| io::Error::other(error.to_string()))?
-            .clone();
+        let config = self.quic.client_config(&self.peer)?;
         let connecting = self
+            .quic
             .endpoint
-            .connect_with(config, self.addr, SERVER_NAME)
+            .connect_with(config, self.peer.addr(), SERVER_NAME)
             .map_err(io::Error::other)?;
         let connection = connecting.await.map_err(io::Error::other)?;
         self.connection = Some(connection.clone());
@@ -223,7 +219,8 @@ impl QuicLink {
                 self.connection = None;
                 Err(Failure::Unreachable(io::Error::other(format!(
                     "{} at {}: {error}",
-                    self.target, self.addr
+                    self.target,
+                    self.peer.addr()
                 ))))
             }
             Err(_) => Err(Failure::Timeout),
