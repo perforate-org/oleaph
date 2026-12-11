@@ -70,6 +70,27 @@ enum Added {
 /// lowest key.
 type Split<V> = (Vec<u8>, Arc<Node<V>>);
 
+/// What the key a write changed weighed before it and after.
+#[derive(Debug, Clone, Copy)]
+struct Shift {
+    was: u64,
+    now: u64,
+}
+
+/// What a write did below a node.
+struct Wrote<V> {
+    added: Added,
+    shift: Shift,
+    split: Option<Split<V>>,
+}
+
+impl Shift {
+    /// `weight` with the key's weight changed.
+    const fn applied(self, weight: u64) -> u64 {
+        weight.saturating_sub(self.was).saturating_add(self.now)
+    }
+}
+
 impl<V> Default for CowMap<V> {
     fn default() -> Self {
         Self {
@@ -105,7 +126,7 @@ impl<V: Clone + Weigh> CowMap<V> {
     where
         V: Default,
     {
-        let (added, split) = Arc::make_mut(&mut self.root).update(key, change);
+        let Wrote { added, split, .. } = Arc::make_mut(&mut self.root).update(key, change);
         if added == Added::Key {
             self.len = self.len.saturating_add(1);
         }
@@ -275,7 +296,7 @@ impl<V: Clone + Weigh> Node<V> {
         }
     }
 
-    fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V)) -> (Added, Option<Split<V>>)
+    fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V)) -> Wrote<V>
     where
         V: Default,
     {
@@ -284,18 +305,28 @@ impl<V: Clone + Weigh> Node<V> {
             Self::Branch(branch) => {
                 let at = branch.child_for(&key);
                 let Some(child) = branch.children.get_mut(at) else {
-                    return (Added::Nothing, None);
+                    return Wrote {
+                        added: Added::Nothing,
+                        shift: Shift { was: 0, now: 0 },
+                        split: None,
+                    };
                 };
-                let was = child.weight();
-                let (added, split) = Arc::make_mut(child).update(key, change);
-                let mut now = child.weight();
+                let Wrote {
+                    added,
+                    shift,
+                    split,
+                } = Arc::make_mut(child).update(key, change);
+                // A split moves keys between children, not out of this one.
                 if let Some((low, right)) = split {
-                    now = now.saturating_add(right.weight());
                     branch.lows.insert(at, low);
                     branch.children.insert(at.saturating_add(1), right);
                 }
-                branch.weight = branch.weight.saturating_sub(was).saturating_add(now);
-                (added, branch.split())
+                branch.weight = shift.applied(branch.weight);
+                Wrote {
+                    added,
+                    shift,
+                    split: branch.split(),
+                }
             }
         }
     }
@@ -309,8 +340,9 @@ impl<V: Clone + Weigh> Node<V> {
             Self::Branch(branch) => {
                 let at = branch.child_for(key);
                 let removed = Arc::make_mut(branch.children.get_mut(at)?).remove(key)?;
+                // Merging children moves keys, but keeps what they weigh.
                 branch.mend(at);
-                branch.reweigh();
+                branch.weight = branch.weight.saturating_sub(removed.weight());
                 Some(removed)
             }
         }
@@ -371,30 +403,45 @@ fn update_leaf<V: Clone + Default + Weigh>(
     entries: &mut Vec<(Vec<u8>, V)>,
     key: Vec<u8>,
     change: impl FnOnce(&mut V),
-) -> (Added, Option<Split<V>>) {
-    match find(entries, &key) {
+) -> Wrote<V> {
+    let now = match find(entries, &key) {
         Ok(at) => {
+            let mut shift = Shift { was: 0, now: 0 };
             if let Some((_, value)) = entries.get_mut(at) {
+                shift.was = value.weight();
                 change(value);
+                shift.now = value.weight();
             }
-            return (Added::Nothing, None);
+            return Wrote {
+                added: Added::Nothing,
+                shift,
+                split: None,
+            };
         }
         Err(at) => {
             let mut value = V::default();
             change(&mut value);
+            let now = value.weight();
             entries.insert(at, (key, value));
+            now
         }
-    }
+    };
+    let shift = Shift { was: 0, now };
     if entries.len() <= MOST {
-        return (Added::Key, None);
+        return Wrote {
+            added: Added::Key,
+            shift,
+            split: None,
+        };
     }
     // The right half.
     let right = entries.split_off(entries.len() >> 1);
     let low = right.first().map(|(low, _)| low.clone());
-    (
-        Added::Key,
-        low.map(|low| (low, Arc::new(Node::Leaf(right)))),
-    )
+    Wrote {
+        added: Added::Key,
+        shift,
+        split: low.map(|low| (low, Arc::new(Node::Leaf(right)))),
+    }
 }
 
 impl<V> Branch<V> {
@@ -453,7 +500,7 @@ impl<V: Clone + Weigh> Branch<V> {
         let mut lows = self.lows.split_off(half.checked_sub(1)?).into_iter();
         let low = lows.next()?;
         let right = Self::new(lows.collect(), children);
-        self.reweigh();
+        self.weight = self.weight.saturating_sub(right.weight);
         Some((low, Arc::new(Node::Branch(right))))
     }
 
