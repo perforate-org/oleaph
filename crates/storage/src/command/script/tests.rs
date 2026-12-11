@@ -4,7 +4,9 @@ use std::convert::Infallible;
 use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
-use super::{Bounds, Ends, Lives, Op, Renew, Script, Watch, When, integer};
+mod members;
+
+use super::{Act, Bounds, Ends, Lives, Members, Op, Renew, Script, Watch, When, integer};
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
@@ -23,11 +25,11 @@ fn held(pairs: &[(&str, &str)]) -> Held {
 
 /// Runs `script` on `held`: its writes and answers, or its failure.
 fn run(script: &Script, held: &Held) -> Result<(WriteBatch, Vec<Answer>), Failure> {
-    let ran: Result<_, Infallible> = script.run(Deadline::new(0), |key| {
-        Ok(held
-            .get(key)
-            .map(|value| (value.clone(), Lifetime::Lasting)))
-    });
+    let mut living: Living = held
+        .iter()
+        .map(|(key, value)| (key.clone(), (value.clone(), Lifetime::Lasting)))
+        .collect();
+    let ran: Result<_, Infallible> = script.run(Deadline::new(0), &mut living);
     let Ok(ran) = ran;
     ran
 }
@@ -110,8 +112,8 @@ fn adds_write_sums_in_decimal() {
     );
     assert_eq!(
         ops(batch),
-        [put("n", "42"), put("m", "-10"), put("z", "5")],
-        "writes"
+        [put("m", "-10"), put("n", "42"), put("z", "5")],
+        "writes, the last to each key, in key order"
     );
 }
 
@@ -356,7 +358,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 9), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 12), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -421,6 +423,30 @@ fn op() -> impl Strategy<Value = Op> {
         }),
         key().prop_map(|key| Op::Lifetime { key }),
         key().prop_map(|key| Op::Reap { key }),
+        (key(), key(), key(), act()).prop_filter_map("members", |(head, prefix, name, act)| {
+            let member = Members::new(head, prefix)?.member(&name);
+            Some(Op::Member { member, act })
+        }),
+        (key(), key()).prop_filter_map("members", |(head, prefix)| {
+            Some(Op::Clear {
+                members: Members::new(head, prefix)?,
+            })
+        }),
+        key().prop_map(|key| Op::Refuse { key }),
+    ]
+}
+
+fn act() -> impl Strategy<Value = Act> {
+    let when = prop_oneof![Just(When::Always), Just(When::Absent), Just(When::Present)];
+    prop_oneof![
+        Just(Act::Get),
+        (proptest::collection::vec(any::<u8>(), 0..6), when)
+            .prop_map(|(value, when)| Act::Put { value, when }),
+        Just(Act::Take),
+        (any::<i64>(), any::<i64>(), any::<i64>()).prop_map(|(by, one, other)| Act::Add {
+            by,
+            within: Bounds::new(one.min(other), one.max(other)).unwrap(),
+        }),
     ]
 }
 
@@ -470,8 +496,7 @@ fn living() -> Living {
 
 /// Runs `script` at `now` on `held`.
 fn run_at(script: &Script, held: &Living, now: u64) -> Result<(WriteBatch, Vec<Answer>), Failure> {
-    let ran: Result<_, Infallible> =
-        script.run(Deadline::new(now), |key| Ok(held.get(key).cloned()));
+    let ran: Result<_, Infallible> = script.run(Deadline::new(now), &mut held.clone());
     let Ok(ran) = ran;
     ran
 }
@@ -534,7 +559,6 @@ fn sums_and_appends_keep_the_lifetime() {
     assert_eq!(
         ops(batch),
         [
-            put_for("b", "2", until(10)),
             put_for("b", "2x", until(10)),
             put_for("c", "1", Lifetime::Lasting)
         ]

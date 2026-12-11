@@ -170,8 +170,8 @@ impl Keyspace for Memory {
         {
             return Err(Error::Refused(Abort::Watched(stale)));
         }
-        let held = self.keys.lock().clone();
-        let ran: Result<_, Infallible> = script.run(self.now(), |key| Ok(held.get(key).cloned()));
+        let mut held = self.keys.lock().clone();
+        let ran: Result<_, Infallible> = script.run(self.now(), &mut held);
         let Ok(ran) = ran;
         let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
         self.apply(&batch);

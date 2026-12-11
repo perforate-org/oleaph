@@ -1394,3 +1394,84 @@ fn a_checkpoint_cuts_the_chunks_the_state_cut_then() {
 }
 
 mod expiry;
+
+#[test]
+fn a_clear_removes_what_the_state_holds_of_its_members() {
+    use crate::command::script::{Members, Op};
+
+    let mut state = KvState::default();
+    let write = WriteBatch::new()
+        .put("f", "before")
+        .put("f:a", "1")
+        .put("f:b", "2")
+        .put("h", "2")
+        .delete("f:b")
+        .put("g", "after");
+    let _written = state.apply(Version::new(1), Command::Kv(write)).sure();
+    let _removed = state
+        .apply(
+            Version::new(2),
+            Command::Kv(WriteBatch::new().delete("f:a")),
+        )
+        .sure();
+    let _again = state
+        .apply(
+            Version::new(3),
+            Command::Kv(WriteBatch::new().put("f:c", "3")),
+        )
+        .sure();
+    let members = Members::new("h", "f:").unwrap();
+    let outcome = state
+        .apply(
+            Version::new(4),
+            Command::Script(Script::new().then(Op::Clear { members })),
+        )
+        .sure();
+    assert_eq!(
+        outcome,
+        Outcome::Ran {
+            at: Version::new(4),
+            answers: vec![Answer::Integer(1)],
+        }
+    );
+    let left: Vec<Vec<u8>> = state
+        .iter()
+        .map(|entry| entry.sure().0.into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        [b"f".to_vec(), b"g".to_vec()],
+        "only what lies outside"
+    );
+}
+
+#[test]
+fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
+    use crate::across::{Deadline, Primary, TxnId};
+    use crate::command::script::{Members, Op};
+    use crate::command::two_phase::{Part, Prepare};
+
+    let mut state = KvState::default();
+    let writes = Transaction::new(
+        Version::new(0),
+        ReadSet::default(),
+        WriteBatch::new().put("f:new", "x"),
+    );
+    let part = Part::new(NamespaceId::DEFAULT, writes);
+    let primary = Primary::new(NamespaceId::DEFAULT, "f:new");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(100), part).unwrap();
+    let _prepared = state
+        .apply(Version::new(1), Command::Prepare(prepare))
+        .sure();
+    let members = Members::new("h", "f:").unwrap();
+    let outcome = state
+        .apply(
+            Version::new(2),
+            Command::Script(Script::new().then(Op::Clear { members })),
+        )
+        .sure();
+    assert!(
+        matches!(outcome, Outcome::Aborted(Abort::Locked { ref key, .. }) if key == b"f:new"),
+        "a member it may clear is held: {outcome:?}"
+    );
+}

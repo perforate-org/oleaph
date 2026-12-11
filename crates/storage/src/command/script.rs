@@ -19,9 +19,18 @@
 //! what to do from them so runs the decision as one step, or learns that
 //! it has to read again.
 
+mod holding;
+mod members;
+
 use std::collections::BTreeSet;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+pub(crate) use self::holding::Held;
+pub use self::holding::Holding;
+use self::holding::Overlay;
+pub use self::members::{Act, Member, Members};
+use self::members::{Head, Presence};
 
 use crate::across::Deadline;
 use crate::command::batch::WriteBatch;
@@ -40,6 +49,9 @@ const OP_APPEND: u8 = 5;
 const OP_EXPIRE: u8 = 6;
 const OP_LIFETIME: u8 = 7;
 const OP_REAP: u8 = 8;
+const OP_MEMBER: u8 = 9;
+const OP_CLEAR: u8 = 10;
+const OP_REFUSE: u8 = 11;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -326,6 +338,28 @@ pub enum Op {
         /// The key.
         key: Vec<u8>,
     },
+    /// Acts on `member` as `act` says, keeping the count its head holds:
+    /// answers as `act` does. A member reads as nothing while its head
+    /// is not there; a write that brings the head back first clears what
+    /// the members left. See [`Members`].
+    Member {
+        /// The member.
+        member: Member,
+        /// What it does to it.
+        act: Act,
+    },
+    /// Removes the head of `members` and every member: answers 1 if the
+    /// head was there, 0 if not.
+    Clear {
+        /// The members.
+        members: Members,
+    },
+    /// Fails the script ([`Failure::Taken`]) if `key` holds a value:
+    /// answers 0 otherwise.
+    Refuse {
+        /// The key.
+        key: Vec<u8>,
+    },
 }
 
 impl Op {
@@ -340,7 +374,48 @@ impl Op {
             | Self::Append { key, .. }
             | Self::Expire { key, .. }
             | Self::Lifetime { key }
-            | Self::Reap { key } => key,
+            | Self::Reap { key }
+            | Self::Refuse { key } => key,
+            Self::Member { member, .. } => member.key(),
+            Self::Clear { members } => members.head(),
+        }
+    }
+
+    /// The keys it acts on beside [`Op::key`]: the head of a member's
+    /// members, and where the members begin.
+    fn others(&self) -> impl Iterator<Item = &[u8]> {
+        let members = match self {
+            Self::Member { member, .. } => Some(member.members()),
+            Self::Clear { members } => Some(members),
+            Self::Get { .. }
+            | Self::Put { .. }
+            | Self::Take { .. }
+            | Self::Add { .. }
+            | Self::Append { .. }
+            | Self::Expire { .. }
+            | Self::Lifetime { .. }
+            | Self::Reap { .. }
+            | Self::Refuse { .. } => None,
+        };
+        members
+            .into_iter()
+            .flat_map(|members| [members.head(), members.prefix()])
+    }
+
+    /// The members whose keys it may remove all of.
+    const fn clears(&self) -> Option<&Members> {
+        match self {
+            Self::Member { member, .. } => Some(member.members()),
+            Self::Clear { members } => Some(members),
+            Self::Get { .. }
+            | Self::Put { .. }
+            | Self::Take { .. }
+            | Self::Add { .. }
+            | Self::Append { .. }
+            | Self::Expire { .. }
+            | Self::Lifetime { .. }
+            | Self::Reap { .. }
+            | Self::Refuse { .. } => None,
         }
     }
 }
@@ -397,9 +472,6 @@ impl Watch {
     }
 }
 
-/// A value a key holds, with its lifetime.
-type Held = (Vec<u8>, Lifetime);
-
 impl Script {
     /// A script that does nothing.
     #[must_use]
@@ -425,12 +497,13 @@ impl Script {
     }
 
     /// Every key it acts on or watches, in no particular order and maybe
-    /// more than once: the shard that runs it holds them all.
+    /// more than once: the shard that runs it holds them all. Of members
+    /// it may clear, the head and where they begin.
     pub fn keys(&self) -> impl Iterator<Item = &[u8]> {
         let watched = self.watch.iter().flat_map(|watch| watch.keys.iter());
         self.ops
             .iter()
-            .map(Op::key)
+            .flat_map(|op| std::iter::once(op.key()).chain(op.others()))
             .chain(watched.map(Vec::as_slice))
     }
 
@@ -502,64 +575,50 @@ impl Script {
         self.ops.is_empty()
     }
 
-    /// Whether every key it acts on or watches is in `span`.
+    /// Whether every key it acts on or watches is in `span`, and every
+    /// member of members it may clear.
     #[must_use]
     pub fn fits(&self, span: &Span) -> bool {
         self.keys().all(|key| span.contains(key))
+            && self.ops.iter().filter_map(Op::clears).all(|members| {
+                let range = members.range();
+                span.holds(range.start(), range.end())
+            })
     }
 
-    /// Every key it acts on or watches, as read: a prepared transaction
-    /// that writes one, or reads one the script writes, holds it back.
+    /// Every key it acts on or watches, as read, and every member of
+    /// members it may clear: a prepared transaction that writes one, or
+    /// reads one the script writes, holds it back.
     pub(crate) fn reads(&self) -> ReadSet {
         let mut reads = ReadSet::default();
         for key in self.keys() {
             reads.add_key(key);
         }
+        for members in self.ops.iter().filter_map(Op::clears) {
+            reads.add_range(members.range());
+        }
         reads
     }
 
-    /// Runs the operations at `now` on the values `held` gives for the
-    /// keys, as of the version before the script, with their lifetimes,
-    /// whether or not they are still there at `now`: the writes they make
-    /// and each operation's answer, or why they cannot run. A shard runs
-    /// it so as it applies the script; anything else that holds keys may
-    /// too.
+    /// Runs the operations at `now` on the keys `holding` holds, as of
+    /// the version before the script, with their lifetimes, whether or
+    /// not they are still there at `now`: the writes they make and each
+    /// operation's answer, or why they cannot run. A shard runs it so as
+    /// it applies the script; anything else that holds keys may too.
     ///
     /// # Errors
     ///
-    /// When `held` fails.
-    pub fn run<E>(
-        &self,
-        now: Deadline,
-        mut holding: impl FnMut(&[u8]) -> Result<Option<Held>, E>,
-    ) -> Result<Result<(WriteBatch, Vec<Answer>), Failure>, E> {
-        // The values the script wrote so far, which later operations see.
-        let mut written: Vec<(Vec<u8>, Option<Held>)> = Vec::new();
+    /// When `holding` fails.
+    pub fn run<H: Holding>(&self, now: Deadline, holding: &mut H) -> Result<Ran, H::Error> {
+        let mut keys = Overlay::new(holding);
         let mut answers = Vec::with_capacity(self.ops.len());
         for op in &self.ops {
-            let key = op.key();
-            let old = match written.iter().rev().find(|(at, _)| at == key) {
-                Some((_, written)) => written.clone(),
-                None => holding(key)?,
-            };
-            let (answer, new) = match step(op, old.as_ref(), now) {
-                Ok(stepped) => stepped,
+            match ran(op, &mut keys, now)? {
+                Ok(answer) => answers.push(answer),
                 Err(failure) => return Ok(Err(failure)),
-            };
-            match new {
-                Left::Untouched => {}
-                Left::Set(value, lifetime) => written.push((key.to_vec(), Some((value, lifetime)))),
-                Left::Removed => written.push((key.to_vec(), None)),
             }
-            answers.push(answer);
         }
-        let batch = written
-            .into_iter()
-            .fold(WriteBatch::new(), |batch, (key, left)| match left {
-                Some((value, lifetime)) => batch.put_for(key, value, lifetime),
-                None => batch.delete(key),
-            });
-        Ok(Ok((batch, answers)))
+        Ok(Ok((keys.into_batch(), answers)))
     }
 
     /// Appends `count u32 | (op u8 | key | rest)*`: get 1; put 2 with
@@ -568,7 +627,11 @@ impl Script {
     /// `by i64`; append 5 with `value`; expire 6 with `renew u8 | end`
     /// (always 1, lasting 2, expiring 3, later 4, sooner 5, expiring and
     /// sooner 6); lifetime 7;
-    /// reap 8. Keys and values are length prefixed, and an end is `0` for
+    /// reap 8; member 9 with `head | prefix | name | act u8 | rest`
+    /// (get 1, put 2 with `when u8 | value`, take 3, add 4 as add's
+    /// rest), keyed by the member's key; clear 10 with `head | prefix`,
+    /// keyed by the head; refuse 11. Keys and values are length
+    /// prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -584,20 +647,14 @@ impl Script {
                     lives,
                 } => {
                     put_key(out, OP_PUT, key)?;
-                    out.push(match when {
-                        When::Always => WHEN_ALWAYS,
-                        When::Absent => WHEN_ABSENT,
-                        When::Present => WHEN_PRESENT,
-                    });
+                    out.push(when_tag(*when));
                     lives.encode(out);
                     put_bytes(out, value).map_err(Error::too_large)?;
                 }
                 Op::Take { key } => put_key(out, OP_TAKE, key)?,
                 Op::Add { key, by, within } => {
                     put_key(out, OP_ADD, key)?;
-                    out.extend_from_slice(&by.to_le_bytes());
-                    out.extend_from_slice(&within.least.to_le_bytes());
-                    out.extend_from_slice(&within.most.to_le_bytes());
+                    put_add(out, *by, *within);
                 }
                 Op::Append { key, value } => {
                     put_key(out, OP_APPEND, key)?;
@@ -617,6 +674,16 @@ impl Script {
                 }
                 Op::Lifetime { key } => put_key(out, OP_LIFETIME, key)?,
                 Op::Reap { key } => put_key(out, OP_REAP, key)?,
+                Op::Member { member, act } => {
+                    put_key(out, OP_MEMBER, member.key())?;
+                    member.encode(out)?;
+                    act.encode(out)?;
+                }
+                Op::Clear { members } => {
+                    put_key(out, OP_CLEAR, members.head())?;
+                    members.encode(out)?;
+                }
+                Op::Refuse { key } => put_key(out, OP_REFUSE, key)?,
             }
         }
         match &self.watch {
@@ -643,12 +710,7 @@ impl Script {
             ops.push(match tag {
                 OP_GET => Op::Get { key },
                 OP_PUT => {
-                    let when = match reader.read::<u8>()? {
-                        WHEN_ALWAYS => When::Always,
-                        WHEN_ABSENT => When::Absent,
-                        WHEN_PRESENT => When::Present,
-                        other => return Err(DecodeError::Tag(other)),
-                    };
+                    let when = read_when(reader)?;
                     let lives = Lives::decode(reader)?;
                     Op::Put {
                         key,
@@ -659,14 +721,8 @@ impl Script {
                 }
                 OP_TAKE => Op::Take { key },
                 OP_ADD => {
-                    let by = reader.read::<u64>()?.cast_signed();
-                    let least = reader.read::<u64>()?.cast_signed();
-                    let most = reader.read::<u64>()?.cast_signed();
-                    Op::Add {
-                        key,
-                        by,
-                        within: Bounds::new(least, most).ok_or(DecodeError::Invalid)?,
-                    }
+                    let (by, within) = read_add(reader)?;
+                    Op::Add { key, by, within }
                 }
                 OP_APPEND => Op::Append {
                     key,
@@ -690,6 +746,14 @@ impl Script {
                 }
                 OP_LIFETIME => Op::Lifetime { key },
                 OP_REAP => Op::Reap { key },
+                OP_MEMBER => Op::Member {
+                    member: Member::decode(reader, &key)?,
+                    act: Act::decode(reader)?,
+                },
+                OP_CLEAR => Op::Clear {
+                    members: Members::decode_headed(reader, &key)?,
+                },
+                OP_REFUSE => Op::Refuse { key },
                 other => return Err(DecodeError::Tag(other)),
             });
         }
@@ -708,6 +772,10 @@ impl Script {
         Ok(Self { ops, watch })
     }
 }
+
+/// What a script came to: the writes it makes and each operation's
+/// answer, or why it cannot run.
+pub type Ran = Result<(WriteBatch, Vec<Answer>), Failure>;
 
 /// What an [`Op`] leaves its key holding.
 enum Left {
@@ -731,41 +799,87 @@ impl Left {
     }
 }
 
-/// Runs `op` at `now` on `held`, the value its key holds and its
+/// An operation on one key, as [`step`] runs it.
+#[derive(Clone, Copy)]
+enum Plain<'op> {
+    Get,
+    Put {
+        value: &'op [u8],
+        when: When,
+        lives: Lives,
+    },
+    Take,
+    Add {
+        by: i64,
+        within: Bounds,
+    },
+    Append {
+        value: &'op [u8],
+    },
+    Expire {
+        ends: Ends,
+        when: Renew,
+    },
+    Lifetime,
+    Reap,
+}
+
+impl<'op> Plain<'op> {
+    /// What `act` does to a member's key.
+    const fn of_act(act: &'op Act) -> Self {
+        match act {
+            Act::Get => Self::Get,
+            Act::Put { value, when } => Self::Put {
+                value: value.as_slice(),
+                when: *when,
+                lives: Lives::Ending(Ends::Never),
+            },
+            Act::Take => Self::Take,
+            Act::Add { by, within } => Self::Add {
+                by: *by,
+                within: *within,
+            },
+        }
+    }
+}
+
+/// Runs `op` on `key` at `now` on `held`, the value the key holds and its
 /// lifetime: its answer, and what it leaves the key holding.
-fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), Failure> {
-    let key = op.key();
+fn step(
+    op: Plain<'_>,
+    key: &[u8],
+    held: Option<&Held>,
+    now: Deadline,
+) -> Result<(Answer, Left), Failure> {
     let alive = held.filter(|(_, lifetime)| lifetime.lives_at(now));
     let old = alive.map(|(value, _)| value);
     // What a new value lives for when it replaces the old one's.
     let before = alive.map_or(Lifetime::Lasting, |&(_, lifetime)| lifetime);
     Ok(match op {
-        Op::Get { .. } => (Answer::Value(old.cloned()), Left::Untouched),
-        Op::Put {
-            value, when, lives, ..
-        } => {
+        Plain::Get => (Answer::Value(old.cloned()), Left::Untouched),
+        Plain::Put { value, when, lives } => {
             let new = if when.admits(old.map(Vec::as_slice)) {
                 let lifetime = match lives {
                     Lives::AsBefore => before,
                     Lives::Ending(ends) => ends.from(now),
                 };
-                Left::set(value.clone(), lifetime, now)
+                Left::set(value.to_vec(), lifetime, now)
             } else {
                 Left::Untouched
             };
             (Answer::Value(old.cloned()), new)
         }
-        Op::Take { .. } => {
+        Plain::Take => {
             let new = old.map_or(Left::Untouched, |_| Left::Removed);
             (Answer::Value(old.cloned()), new)
         }
-        Op::Add { by, within, .. } => {
+        Plain::Add { by, within } => {
             let was = match old {
                 Some(bytes) => integer(bytes).ok_or_else(|| Failure::NotInteger(key.to_vec()))?,
                 None => 0,
             };
             let sum = was
-                .checked_add(*by)
+                .checked_add(by)
                 .ok_or_else(|| Failure::Overflow(key.to_vec()))?;
             if !within.admits(sum) {
                 return Err(Failure::OutOfBounds(key.to_vec()));
@@ -775,13 +889,13 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
                 Left::Set(sum.to_string().into_bytes(), before),
             )
         }
-        Op::Append { value, .. } => {
+        Plain::Append { value } => {
             let joined = [old.map_or(&[][..], Vec::as_slice), value].concat();
             let length =
                 i64::try_from(joined.len()).map_err(|_| Failure::Overflow(key.to_vec()))?;
             (Answer::Integer(length), Left::Set(joined, before))
         }
-        Op::Expire { ends, when, .. } => {
+        Plain::Expire { ends, when } => {
             let lifetime = ends.from(now);
             match alive {
                 Some((value, had)) if when.admits(*had, lifetime) => {
@@ -790,14 +904,14 @@ fn step(op: &Op, held: Option<&Held>, now: Deadline) -> Result<(Answer, Left), F
                 Some(_) | None => (Answer::Integer(0), Left::Untouched),
             }
         }
-        Op::Lifetime { .. } => (
+        Plain::Lifetime => (
             Answer::Lifetime {
                 lifetime: alive.map(|&(_, lifetime)| lifetime),
                 now,
             },
             Left::Untouched,
         ),
-        Op::Reap { .. } => match (held, alive) {
+        Plain::Reap => match (held, alive) {
             (Some(_), None) => (Answer::Integer(1), Left::Removed),
             (Some(_) | None, _) => (Answer::Integer(0), Left::Untouched),
         },
@@ -819,6 +933,143 @@ pub fn integer(bytes: &[u8]) -> Option<i64> {
         return None;
     }
     std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Runs `op` at `now` on `keys`, leaving what it writes there: its
+/// answer, or why it cannot run.
+fn ran<H: Holding>(
+    op: &Op,
+    keys: &mut Overlay<'_, H>,
+    now: Deadline,
+) -> Result<Result<Answer, Failure>, H::Error> {
+    let answer = match op {
+        Op::Member { member, act } => return member_ran(member, act, keys, now),
+        Op::Clear { members } => {
+            let head = keys.held(members.head())?;
+            let alive = head.is_some_and(|(_, lifetime)| lifetime.lives_at(now));
+            keys.clear(&members.range())?;
+            keys.leave(members.head(), Left::Removed);
+            Answer::Integer(i64::from(alive))
+        }
+        Op::Refuse { key } => {
+            let held = keys.held(key)?;
+            if held.is_some_and(|(_, lifetime)| lifetime.lives_at(now)) {
+                return Ok(Err(Failure::Taken(key.clone())));
+            }
+            Answer::Integer(0)
+        }
+        Op::Get { .. } => return stepped(Plain::Get, op.key(), keys, now),
+        Op::Put {
+            key,
+            value,
+            when,
+            lives,
+        } => {
+            let (when, lives) = (*when, *lives);
+            return stepped(Plain::Put { value, when, lives }, key, keys, now);
+        }
+        Op::Take { key } => return stepped(Plain::Take, key, keys, now),
+        Op::Add { key, by, within } => {
+            let (by, within) = (*by, *within);
+            return stepped(Plain::Add { by, within }, key, keys, now);
+        }
+        Op::Append { key, value } => return stepped(Plain::Append { value }, key, keys, now),
+        Op::Expire { key, ends, when } => {
+            let (ends, when) = (*ends, *when);
+            return stepped(Plain::Expire { ends, when }, key, keys, now);
+        }
+        Op::Lifetime { key } => return stepped(Plain::Lifetime, key, keys, now),
+        Op::Reap { key } => return stepped(Plain::Reap, key, keys, now),
+    };
+    Ok(Ok(answer))
+}
+
+/// Runs `op` on `key` at `now`, leaving what it writes in `keys`.
+fn stepped<H: Holding>(
+    op: Plain<'_>,
+    key: &[u8],
+    keys: &mut Overlay<'_, H>,
+    now: Deadline,
+) -> Result<Result<Answer, Failure>, H::Error> {
+    let old = keys.held(key)?;
+    Ok(step(op, key, old.as_ref(), now).map(|(answer, left)| {
+        keys.leave(key, left);
+        answer
+    }))
+}
+
+/// Runs `act` on `member` at `now`, as [`Op::Member`] does.
+fn member_ran<H: Holding>(
+    member: &Member,
+    act: &Act,
+    keys: &mut Overlay<'_, H>,
+    now: Deadline,
+) -> Result<Result<Answer, Failure>, H::Error> {
+    let members = member.members();
+    let head = match Head::of(members.head(), keys.held(members.head())?.as_ref(), now) {
+        Ok(head) => head,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let old = match head {
+        Head::Alive(..) => keys.held(member.key())?,
+        Head::Gone => None,
+    };
+    let (answer, left) = match step(Plain::of_act(act), member.key(), old.as_ref(), now) {
+        Ok(stepped) => stepped,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let was = if old.is_some() {
+        Presence::Here
+    } else {
+        Presence::Missing
+    };
+    let after = match head.after(was, &left, members.head()) {
+        Ok(after) => after,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if let Some(after) = after {
+        if head == Head::Gone {
+            // What members of a head that is not there left behind.
+            keys.clear(&members.range())?;
+        }
+        keys.leave(member.key(), left);
+        keys.leave(members.head(), after);
+    }
+    Ok(Ok(answer))
+}
+
+/// The tag of `when`.
+const fn when_tag(when: When) -> u8 {
+    match when {
+        When::Always => WHEN_ALWAYS,
+        When::Absent => WHEN_ABSENT,
+        When::Present => WHEN_PRESENT,
+    }
+}
+
+/// Reads a tag [`when_tag`] wrote.
+fn read_when(reader: &mut Reader<'_>) -> Result<When, DecodeError> {
+    match reader.read::<u8>()? {
+        WHEN_ALWAYS => Ok(When::Always),
+        WHEN_ABSENT => Ok(When::Absent),
+        WHEN_PRESENT => Ok(When::Present),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+/// Appends `by i64 | least i64 | most i64`.
+fn put_add(out: &mut Vec<u8>, by: i64, within: Bounds) {
+    out.extend_from_slice(&by.to_le_bytes());
+    out.extend_from_slice(&within.least.to_le_bytes());
+    out.extend_from_slice(&within.most.to_le_bytes());
+}
+
+/// Reads what [`put_add`] wrote.
+fn read_add(reader: &mut Reader<'_>) -> Result<(i64, Bounds), DecodeError> {
+    let by = reader.read::<u64>()?.cast_signed();
+    let least = reader.read::<u64>()?.cast_signed();
+    let most = reader.read::<u64>()?.cast_signed();
+    Ok((by, Bounds::new(least, most).ok_or(DecodeError::Invalid)?))
 }
 
 /// Appends `tag` and `key`, length prefixed.
