@@ -358,7 +358,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 12), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 13), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -431,6 +431,11 @@ fn op() -> impl Strategy<Value = Op> {
             members: Members::new(head),
         }),
         key().prop_map(|key| Op::Refuse { key }),
+        (key(), ends(), renew()).prop_map(|(head, ends, renew)| Op::ExpireMembers {
+            members: Members::new(head),
+            ends,
+            when: renew,
+        }),
     ]
 }
 

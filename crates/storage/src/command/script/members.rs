@@ -226,6 +226,15 @@ pub(super) enum Head {
 }
 
 impl Head {
+    /// How long it lives, and so its members: lasting when it is not
+    /// there, as a head a write brings back.
+    pub(super) const fn lifetime(self) -> Lifetime {
+        match self {
+            Self::Alive(_, lifetime) => lifetime,
+            Self::Gone => Lifetime::Lasting,
+        }
+    }
+
     /// The head `held` at `now`: [`Failure::NotInteger`] when what it
     /// holds is not a count.
     pub(super) fn of(

@@ -93,6 +93,23 @@ impl<'held, H: Holding> Overlay<'held, H> {
         let _before = self.written.insert(key.to_vec(), now);
     }
 
+    /// The keys in `range` that hold a value now, in order.
+    pub(super) fn keys_between(&mut self, range: &KeyRange) -> Result<Vec<Vec<u8>>, H::Error> {
+        let mut keys: std::collections::BTreeSet<Vec<u8>> = self
+            .holding
+            .keys_between(range.start(), range.end())?
+            .into_iter()
+            .collect();
+        for (key, left) in self.written.iter().filter(|(key, _)| range.contains(key)) {
+            if left.is_some() {
+                let _new = keys.insert(key.clone());
+            } else {
+                let _was = keys.remove(key);
+            }
+        }
+        Ok(keys.into_iter().collect())
+    }
+
     /// Removes every key in `range` that holds a value now.
     pub(super) fn clear(&mut self, range: &KeyRange) -> Result<(), H::Error> {
         let held = self.holding.keys_between(range.start(), range.end())?;

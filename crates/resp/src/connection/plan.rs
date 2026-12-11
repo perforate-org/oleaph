@@ -158,8 +158,18 @@ impl Plan {
                 Shape::Integer,
             ),
             Command::Expire { key, ends, when } => {
-                let renew = part::kinds(&key).map(|key| Op::Expire { key, ends, when });
-                (How::Run(renew.into()), Shape::Renewed)
+                let string = Op::Expire {
+                    key: part::string(&key),
+                    ends,
+                    when,
+                };
+                // A hash's fields live as long as its head.
+                let hash = Op::ExpireMembers {
+                    members: part::fields(&key),
+                    ends,
+                    when,
+                };
+                (How::Run(vec![string, hash]), Shape::Renewed)
             }
             Command::Lifetime(key, told) => {
                 let lifetimes = part::kinds(&key).map(|key| Op::Lifetime { key });
@@ -369,6 +379,7 @@ pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
                 | Op::Member { .. }
                 | Op::Clear { .. }
                 | Op::Refuse { .. }
+                | Op::ExpireMembers { .. }
                 | _ => None,
             }),
             _ => None,

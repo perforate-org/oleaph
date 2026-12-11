@@ -1,8 +1,9 @@
 //! Members counted under a head, as scripts run on them.
 
 use super::{Living, ops, put, put_for, run_at, until};
+use crate::across::Deadline;
 use crate::command::batch::KvOp;
-use crate::command::script::{Act, Bounds, Members, Op, Script, When};
+use crate::command::script::{Act, Bounds, Ends, Members, Op, Renew, Script, When};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
 use crate::span::{End, Span};
@@ -116,14 +117,14 @@ fn members_read_as_nothing_without_their_head() {
 
 #[test]
 fn an_expired_head_takes_its_members_with_it() {
-    let before = holding(&[("h", "1", until(5)), ("h\0a", "1", Lifetime::Lasting)]);
+    let before = holding(&[("h", "1", until(5)), ("h\0a", "1", until(5))]);
     let (_, answers) = run_at(&script([act("a", Act::Get)]), &before, 4).unwrap();
     assert_eq!(answers, [Answer::Value(Some(b"1".to_vec()))], "alive");
     let (batch, _) = run_at(&script([set("b", "2")]), &before, 4).unwrap();
     assert_eq!(
         ops(batch),
-        [put_for("h", "2", until(5)), put("h\0b", "2")],
-        "the head keeps its lifetime"
+        [put_for("h", "2", until(5)), put_for("h\0b", "2", until(5))],
+        "the head keeps its lifetime, and a new member lives as long"
     );
     let (_, answers_2) = run_at(&script([act("a", Act::Get)]), &before, 5).unwrap();
     assert_eq!(answers_2, [Answer::Value(None)], "expired");
@@ -268,4 +269,100 @@ fn scripts_on_members_fit_spans_by_all_of_them() {
     let reads = all.reads();
     assert_eq!(reads.ranges().len(), 1, "the members it may clear");
     assert!(reads.keys().contains(b"h".as_slice()));
+}
+
+fn expire(ends: Ends, when: Renew) -> Op {
+    Op::ExpireMembers {
+        members: fields(),
+        ends,
+        when,
+    }
+}
+
+#[test]
+fn members_expire_with_their_head() {
+    let before = holding(&[
+        ("h", "2", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
+        ("h\0b", "2", Lifetime::Lasting),
+        ("h\x01", "outside", Lifetime::Lasting),
+    ]);
+    let (batch, answers) = run_at(
+        &script([expire(Ends::At(Deadline::new(9)), Renew::Always)]),
+        &before,
+        0,
+    )
+    .unwrap();
+    assert_eq!(answers, [Answer::Integer(1)]);
+    assert_eq!(
+        ops(batch),
+        [
+            put_for("h", "2", until(9)),
+            put_for("h\0a", "1", until(9)),
+            put_for("h\0b", "2", until(9))
+        ],
+        "every member lives as long as the head"
+    );
+    let (batch_2, answers_2) = run_at(
+        &script([expire(Ends::At(Deadline::new(9)), Renew::Expiring)]),
+        &before,
+        0,
+    )
+    .unwrap();
+    assert_eq!(answers_2, [Answer::Integer(0)], "the head lasts");
+    assert!(batch_2.is_empty());
+    let (batch_3, answers_3) = run_at(
+        &script([
+            set("c", "3"),
+            expire(Ends::At(Deadline::new(0)), Renew::Always),
+        ]),
+        &before,
+        0,
+    )
+    .unwrap();
+    assert_eq!(answers_3, [Answer::Value(None), Answer::Integer(1)]);
+    assert_eq!(
+        ops(batch_3),
+        [delete("h"), delete("h\0a"), delete("h\0b"), delete("h\0c")],
+        "a lifetime already over removes them all"
+    );
+    let (batch_4, answers_4) = run_at(
+        &script([
+            act("a", Act::Take),
+            act("b", Act::Take),
+            expire(Ends::Never, Renew::Always),
+        ]),
+        &before,
+        0,
+    )
+    .unwrap();
+    assert_eq!(answers_4.last(), Some(&Answer::Integer(0)), "no head left");
+    assert_eq!(ops(batch_4), [delete("h"), delete("h\0a"), delete("h\0b")]);
+}
+
+#[test]
+fn renewing_members_sees_what_the_script_wrote() {
+    let before = holding(&[
+        ("h", "1", Lifetime::Lasting),
+        ("h\0a", "1", Lifetime::Lasting),
+    ]);
+    let (batch, _) = run_at(
+        &script([
+            set("b", "2"),
+            act("a", Act::Take),
+            expire(Ends::At(Deadline::new(9)), Renew::Always),
+        ]),
+        &before,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        ops(batch),
+        [
+            put_for("h", "1", until(9)),
+            delete("h\0a"),
+            put_for("h\0b", "2", until(9))
+        ],
+        "the member it wrote, not the one it took"
+    );
 }

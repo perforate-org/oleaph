@@ -52,6 +52,7 @@ const OP_REAP: u8 = 8;
 const OP_MEMBER: u8 = 9;
 const OP_CLEAR: u8 = 10;
 const OP_REFUSE: u8 = 11;
+const OP_EXPIRE_MEMBERS: u8 = 12;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -360,6 +361,17 @@ pub enum Op {
         /// The key.
         key: Vec<u8>,
     },
+    /// [`Op::Expire`] on the head of `members`, and on every member with
+    /// it: members live as long as their head, so a leader reaps them as
+    /// it reaps any key.
+    ExpireMembers {
+        /// The members.
+        members: Members,
+        /// When their new lifetime ends.
+        ends: Ends,
+        /// When it gives it, by the head's lifetime.
+        when: Renew,
+    },
 }
 
 impl Op {
@@ -377,7 +389,7 @@ impl Op {
             | Self::Reap { key }
             | Self::Refuse { key } => key,
             Self::Member { member, .. } => member.key(),
-            Self::Clear { members } => members.head(),
+            Self::Clear { members } | Self::ExpireMembers { members, .. } => members.head(),
         }
     }
 
@@ -386,7 +398,7 @@ impl Op {
     fn others(&self) -> impl Iterator<Item = &[u8]> {
         let members = match self {
             Self::Member { member, .. } => Some(member.members()),
-            Self::Clear { members } => Some(members),
+            Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -406,7 +418,7 @@ impl Op {
     const fn clears(&self) -> Option<&Members> {
         match self {
             Self::Member { member, .. } => Some(member.members()),
-            Self::Clear { members } => Some(members),
+            Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -662,14 +674,7 @@ impl Script {
                 }
                 Op::Expire { key, ends, when } => {
                     put_key(out, OP_EXPIRE, key)?;
-                    out.push(match when {
-                        Renew::Always => RENEW_ALWAYS,
-                        Renew::Lasting => RENEW_LASTING,
-                        Renew::Expiring => RENEW_EXPIRING,
-                        Renew::Later => RENEW_LATER,
-                        Renew::Sooner => RENEW_SOONER,
-                        Renew::ExpiringSooner => RENEW_EXPIRING_SOONER,
-                    });
+                    out.push(renew_tag(*when));
                     ends.encode(out);
                 }
                 Op::Lifetime { key } => put_key(out, OP_LIFETIME, key)?,
@@ -684,6 +689,15 @@ impl Script {
                     members.encode(out)?;
                 }
                 Op::Refuse { key } => put_key(out, OP_REFUSE, key)?,
+                Op::ExpireMembers {
+                    members,
+                    ends,
+                    when,
+                } => {
+                    put_key(out, OP_EXPIRE_MEMBERS, members.head())?;
+                    out.push(renew_tag(*when));
+                    ends.encode(out);
+                }
             }
         }
         match &self.watch {
@@ -729,17 +743,17 @@ impl Script {
                     value: reader.bytes()?.to_vec(),
                 },
                 OP_EXPIRE => {
-                    let when = match reader.read::<u8>()? {
-                        RENEW_ALWAYS => Renew::Always,
-                        RENEW_LASTING => Renew::Lasting,
-                        RENEW_EXPIRING => Renew::Expiring,
-                        RENEW_LATER => Renew::Later,
-                        RENEW_SOONER => Renew::Sooner,
-                        RENEW_EXPIRING_SOONER => Renew::ExpiringSooner,
-                        other => return Err(DecodeError::Tag(other)),
-                    };
+                    let when = read_renew(reader)?;
                     Op::Expire {
                         key,
+                        ends: Ends::decode(reader)?,
+                        when,
+                    }
+                }
+                OP_EXPIRE_MEMBERS => {
+                    let when = read_renew(reader)?;
+                    Op::ExpireMembers {
+                        members: Members::new(key),
                         ends: Ends::decode(reader)?,
                         when,
                     }
@@ -951,6 +965,11 @@ fn ran<H: Holding>(
             keys.leave(members.head(), Left::Removed);
             Answer::Integer(i64::from(alive))
         }
+        Op::ExpireMembers {
+            members,
+            ends,
+            when,
+        } => return expire_members(members, *ends, *when, keys, now),
         Op::Refuse { key } => {
             let held = keys.held(key)?;
             if held.is_some_and(|(_, lifetime)| lifetime.lives_at(now)) {
@@ -1015,6 +1034,8 @@ fn member_ran<H: Holding>(
         Head::Gone => None,
     };
     let (answer, left) = match step(Plain::of_act(act), member.key(), old.as_ref(), now) {
+        // A member lives as long as its head.
+        Ok((answer, Left::Set(value, _))) => (answer, Left::Set(value, head.lifetime())),
         Ok(stepped) => stepped,
         Err(failure) => return Ok(Err(failure)),
     };
@@ -1036,6 +1057,68 @@ fn member_ran<H: Holding>(
         keys.leave(members.head(), after);
     }
     Ok(Ok(answer))
+}
+
+/// The tag of `when`.
+const fn renew_tag(when: Renew) -> u8 {
+    match when {
+        Renew::Always => RENEW_ALWAYS,
+        Renew::Lasting => RENEW_LASTING,
+        Renew::Expiring => RENEW_EXPIRING,
+        Renew::Later => RENEW_LATER,
+        Renew::Sooner => RENEW_SOONER,
+        Renew::ExpiringSooner => RENEW_EXPIRING_SOONER,
+    }
+}
+
+/// Reads a tag [`renew_tag`] wrote.
+fn read_renew(reader: &mut Reader<'_>) -> Result<Renew, DecodeError> {
+    match reader.read::<u8>()? {
+        RENEW_ALWAYS => Ok(Renew::Always),
+        RENEW_LASTING => Ok(Renew::Lasting),
+        RENEW_EXPIRING => Ok(Renew::Expiring),
+        RENEW_LATER => Ok(Renew::Later),
+        RENEW_SOONER => Ok(Renew::Sooner),
+        RENEW_EXPIRING_SOONER => Ok(Renew::ExpiringSooner),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+/// Runs [`Op::ExpireMembers`] at `now`.
+fn expire_members<H: Holding>(
+    members: &Members,
+    ends: Ends,
+    when: Renew,
+    keys: &mut Overlay<'_, H>,
+    now: Deadline,
+) -> Result<Result<Answer, Failure>, H::Error> {
+    let head = match Head::of(members.head(), keys.held(members.head())?.as_ref(), now) {
+        Ok(head) => head,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let lifetime = ends.from(now);
+    let Head::Alive(count, before) = head else {
+        return Ok(Ok(Answer::Integer(0)));
+    };
+    if !when.admits(before, lifetime) {
+        return Ok(Ok(Answer::Integer(0)));
+    }
+    if !lifetime.lives_at(now) {
+        keys.clear(&members.range())?;
+        keys.leave(members.head(), Left::Removed);
+        return Ok(Ok(Answer::Integer(1)));
+    }
+    let range = members.range();
+    for key in keys.keys_between(&range)? {
+        if let Some((value, _)) = keys.held(&key)? {
+            keys.leave(&key, Left::Set(value, lifetime));
+        }
+    }
+    keys.leave(
+        members.head(),
+        Left::Set(count.to_string().into_bytes(), lifetime),
+    );
+    Ok(Ok(Answer::Integer(1)))
 }
 
 /// The tag of `when`.

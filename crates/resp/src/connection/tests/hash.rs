@@ -111,6 +111,22 @@ fn a_hash_expires_whole() {
 }
 
 #[test]
+fn persisting_a_hash_keeps_its_fields() {
+    check_timed(&[
+        ("HSET h a 1", ":1\r\n"),
+        ("EXPIRE h 10", ":1\r\n"),
+        ("PERSIST h", ":1\r\n"),
+        ("WAIT 10000", ""),
+        ("HGETALL h", "*2\r\n$1\r\na\r\n$1\r\n1\r\n"),
+        ("TTL h", ":-1\r\n"),
+        ("PEXPIRE h 0", ":1\r\n"),
+        ("HLEN h", ":0\r\n"),
+        ("HSET h b 2", ":1\r\n"),
+        ("HKEYS h", "*1\r\n$1\r\nb\r\n"),
+    ]);
+}
+
+#[test]
 fn a_write_to_a_field_breaks_a_watch_on_its_hash() {
     let memory = Memory::default();
     check_two(
