@@ -2,7 +2,7 @@
 //! and the writes on the fast path (CURP) that entries and witnesses
 //! carry.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -79,6 +79,14 @@ impl Entry {
     #[must_use]
     pub const fn payload(&self) -> &Payload {
         &self.payload
+    }
+
+    /// The write on the fast path it drops, if it is a drop.
+    const fn drops(&self) -> Option<FastId> {
+        match self.payload {
+            Payload::Drop(id) => Some(id),
+            Payload::Blank | Payload::Command(_) | Payload::Change(_) | Payload::Fast(_) => None,
+        }
     }
 
     /// Appends the entry's binary form to `out`.
@@ -210,6 +218,44 @@ pub(crate) struct Log {
     start: Position,
     change: Option<(Index, Members)>,
     entries: Vec<Entry>,
+    /// How many of `entries` drop each write on the fast path: a leader
+    /// asks for each such write it is given, so it must not scan them.
+    dropped: Dropped,
+}
+
+/// The writes on the fast path that entries drop, and how many drop each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Dropped(BTreeMap<FastId, usize>);
+
+impl Dropped {
+    /// The writes `entries` drop.
+    fn of(entries: &[Entry]) -> Self {
+        let mut dropped = Self::default();
+        dropped.add(entries);
+        dropped
+    }
+
+    fn add(&mut self, entries: &[Entry]) {
+        for id in entries.iter().filter_map(Entry::drops) {
+            let count = self.0.entry(id).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+
+    fn remove(&mut self, entries: &[Entry]) {
+        for id in entries.iter().filter_map(Entry::drops) {
+            let left = self.0.get(&id).map_or(0, |count| count.saturating_sub(1));
+            if left == 0 {
+                let _gone = self.0.remove(&id);
+            } else {
+                let _before = self.0.insert(id, left);
+            }
+        }
+    }
+
+    fn holds(&self, id: FastId) -> bool {
+        self.0.contains_key(&id)
+    }
 }
 
 /// What [`Log::merge`] changed.
@@ -231,8 +277,15 @@ impl Log {
         Self {
             start,
             change,
+            dropped: Dropped::of(&entries),
             entries,
         }
+    }
+
+    /// Whether one of its entries after the snapshot drops the write `id`
+    /// on the fast path.
+    pub(crate) fn drops(&self, id: FastId) -> bool {
+        self.dropped.holds(id)
     }
 
     /// Its snapshot's base.
@@ -328,6 +381,7 @@ impl Log {
 
     /// Appends `entry` and returns its index.
     pub(crate) fn push(&mut self, entry: Entry) -> Index {
+        self.dropped.add(std::slice::from_ref(&entry));
         self.entries.push(entry);
         self.last_index()
     }
@@ -358,7 +412,10 @@ impl Log {
             return Merged::Held;
         };
         let keep = start.saturating_add(fresh);
+        self.dropped
+            .remove(self.entries.get(keep..).unwrap_or_default());
         self.entries.truncate(keep);
+        self.dropped.add(new);
         self.entries.extend_from_slice(new);
         Merged::Took {
             keep: base.plus(keep).unwrap_or(base),
@@ -377,7 +434,8 @@ impl Log {
         let change = self
             .last_change(upto)
             .map(|(at, members)| (at, members.clone()));
-        drop(self.entries.drain(..upto.since(start)));
+        let gone: Vec<Entry> = self.entries.drain(..upto.since(start)).collect();
+        self.dropped.remove(&gone);
         self.start = last;
         self.change = change;
         Some((self.snapshot(), self.entries.clone()))
@@ -386,6 +444,7 @@ impl Log {
     /// Puts the snapshot `base` in place of the whole log.
     pub(crate) fn reset(&mut self, base: Base) {
         self.entries.clear();
+        self.dropped = Dropped::default();
         (self.start, self.change) = base.into_parts();
     }
 }
@@ -549,6 +608,8 @@ impl Testimony {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn entry(term: u64, value: u8) -> Entry {
@@ -565,6 +626,61 @@ mod tests {
             Term::new(term),
             Payload::Change(Members::new(voters, BTreeSet::new())),
         )
+    }
+
+    /// One change to a log, as the core makes them.
+    #[derive(Debug, Clone)]
+    enum Change {
+        Push(Entry),
+        Merge(u64, Vec<Entry>),
+        Compact(u64),
+        Reset,
+    }
+
+    fn any_entry() -> impl Strategy<Value = Entry> {
+        (1..4_u64, 0..4_u64, any::<bool>()).prop_map(|(term, id, dropping)| {
+            let payload = if dropping {
+                Payload::Drop(FastId::new(1, id))
+            } else {
+                Payload::Command(vec![u8::try_from(id).unwrap_or(0)])
+            };
+            Entry::new(Term::new(term), payload)
+        })
+    }
+
+    fn any_change() -> impl Strategy<Value = Change> {
+        prop_oneof![
+            4 => any_entry().prop_map(Change::Push),
+            2 => (0..12_u64, proptest::collection::vec(any_entry(), 0..5))
+                .prop_map(|(prev, entries)| Change::Merge(prev, entries)),
+            1 => (0..12_u64).prop_map(Change::Compact),
+            1 => Just(Change::Reset),
+        ]
+    }
+
+    proptest! {
+        /// Whatever changes a log takes, it tells the writes its entries
+        /// drop as a scan of them would.
+        #[test]
+        fn a_log_knows_what_its_entries_drop(
+            changes in proptest::collection::vec(any_change(), 0..40),
+        ) {
+            let mut held = log(&[]);
+            for change in changes {
+                match change {
+                    Change::Push(entry) => drop(held.push(entry)),
+                    Change::Merge(prev, entries) => drop(held.merge(Index::new(prev), &entries)),
+                    Change::Compact(upto) => drop(held.compact(Index::new(upto))),
+                    Change::Reset => held.reset(held.snapshot()),
+                }
+                let entries = held.after(held.start());
+                for id in (0..4).map(|seq| FastId::new(1, seq)) {
+                    let scanned = entries.iter().any(|entry| entry.payload() == &Payload::Drop(id));
+                    prop_assert_eq!(held.drops(id), scanned, "{:?}", id);
+                }
+                prop_assert_eq!(&held.dropped, &Dropped::of(entries));
+            }
+        }
     }
 
     #[test]
