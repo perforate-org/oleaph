@@ -9,6 +9,10 @@ spec=rounds.qnt
 # A round takes some ten steps of the correct replicas, between the faulty
 # ones' and the crashes: forty steps seldom finalize past the first.
 steps="${QUINT_STEPS:-100}"
+# The scenarios name each step, and what they leave to chance, a rank to
+# propose at, has a few values: a few hundred runs of each try them all,
+# where quint's ten thousand take the mutants past CI's half hour.
+scenario_samples="${QUINT_SCENARIO_SAMPLES:-500}"
 
 if runs mutants; then
   step "typecheck"
@@ -21,19 +25,19 @@ if runs mutants; then
   # tolerated, a round that finalizes one block and notarizes another.
   for main in n4f1 n4f2; do
     step "scenarios of $main"
-    quint test "${backend[@]}" --main "$main" "$spec"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$spec"
   done
 
   # A second share for a rank is no mutant here: the journal keeps the
   # blocks, so a replica that holds two of a rank holds a disqualified one.
   mutants=(
     "quorum of 2f|s/Quorum: int = Replicas\.size\(\) - F/Quorum: int = Replicas.size() - F - 1/"
-    "no disqualification|s/      not\(disqualified\(bs, s, block\.rank\)\),\n//"
-    "shares above a lower rank|s/      not\(outranked\(bs, s, block\.rank\)\),\n//"
+    "no disqualification|s/      not\(disqualified\(s, rank\)\),\n//"
+    "shares above a lower rank|s/      not\(outranked\(s, rank\)\),\n//"
     "finalizes after two shares|s/notedIn\(s, s\.round\)\.subseteq\(Set\(b\)\)/notedIn(s, s.round).contains(b)/"
     "crash forgets the shares|s/        turn: 0,\n        entered: if/        turn: 0,\n        noted: Set(),\n        entered: if/"
     "crash forgets the proposal|s/        turn: 0,\n        entered: if/        turn: 0,\n        proposed: Set(),\n        entered: if/"
-    "shares in a round it left|s/      block\.round == s\.round,\n      s\.seen\.contains\(b\)/      block.round <= s.round,\n      s.seen.contains(b)/"
+    "shares in a round it left|s/      roundOf\(b\) == s\.round,\n      s\.seen\.contains\(b\)/      roundOf(b) <= s.round,\n      s.seen.contains(b)/"
     "extends an unnotarized block|s/      block\.justified,\n//"
     "extends an older round|s/      blocks\.get\(block\.parent\)\.round \+ 1 == block\.round,/      blocks.get(block.parent).round < block.round,/"
   )
@@ -66,4 +70,65 @@ fi
 if runs verify; then
   step "model checking of n4f1: safety in every run of $depth steps"
   quint verify --main n4f1 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+fi
+
+# The checks of the inductive invariant of n4f1r2 (see the module): `init`
+# implies it, each kind of step keeps it, and it implies `safety`. Each is
+# a CI job of its own; the second argument picks one, by its name here,
+# or is `list`, which lists them.
+if runs inductive; then
+  kinds=(
+    proposeStep receiveStep waitStep advanceStep finalizeStep crashStep
+    faultyProposeStep faultyNotarizeStep faultyFinalizeStep
+  )
+  # The actions a region of the spec calls, but on the lines that define
+  # them: names followed by `(` that name an action of the spec.
+  called() {
+    sed -n "/$1/,/$2/p" "$spec" | grep -v '^  action ' | grep -oE '[a-zA-Z]+\(' | tr -d '(' \
+      | grep -xFf <(grep -oE '^  action [a-zA-Z]+' "$spec" | awk '{print $2}') | sort -u
+  }
+  taken="$(called '^  action correctStepOf' '^  action recordStep:')"
+  checked="$(called '^  action proposeStep' '^}')"
+  if [ "$taken" != "$checked" ]; then
+    echo "the kinds of step of n4f1r2 call other actions than correctStep and faultyStep:" >&2
+    diff <(echo "$taken") <(echo "$checked") >&2 || true
+    exit 1
+  fi
+
+  # `kept` is `inductive` a part at a time: it names `typed` and each of
+  # `lemmas`, in their order.
+  parts() { sed -n "/^  val $1: bool = and {/,/^  }/p" "$spec" | sed -n 's/^    \(stepped implies \)\?\([a-zA-Z]*\),$/\2/p'; }
+  if [ "$(parts kept)" != "$(echo typed; parts lemmas)" ]; then
+    echo "kept names other parts than typed and lemmas:" >&2
+    diff <(parts kept) <(echo typed; parts lemmas) >&2 || true
+    exit 1
+  fi
+
+  inductive() {
+    case "$1" in
+      init)
+        step "inductive invariant of n4f1r2: init implies it"
+        quint verify --main n4f1r2 --init started --step stepping --invariant inductive --max-steps 0 --verbosity 1 "$spec"
+        ;;
+      safety)
+        step "inductive invariant of n4f1r2: it implies safety"
+        quint verify --main n4f1r2 --init assumed --step stepping --invariant safety --max-steps 0 --verbosity 1 "$spec"
+        ;;
+      *)
+        step "inductive invariant of n4f1r2: $1 keeps it"
+        quint verify --main n4f1r2 --init assumed --step "$1" --invariant kept --max-steps 1 \
+          --verbosity 1 "$spec"
+        ;;
+    esac
+  }
+  if [ "${2:-}" = list ]; then
+    # The checks, as a JSON array, for CI to run one to a job.
+    printf '%s\n' init safety "${kinds[@]}" | jq -R . | jq -sc .
+  elif [ $# -gt 1 ]; then
+    inductive "$2"
+  else
+    for check in init safety "${kinds[@]}"; do
+      inductive "$check"
+    done
+  fi
 fi

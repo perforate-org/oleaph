@@ -3,6 +3,8 @@
 #
 # QUINT_SAMPLES  random runs per simulation          (default 2000)
 # QUINT_STEPS    steps per random run                (default 40)
+# QUINT_SCENARIO_SAMPLES  runs of each scenario (`quint test`)
+#                                                    (default 10000)
 # QUINT_DEPTH    steps the model checker explores    (default 3)
 # QUINT_TRACES   runs of each instance replayed against the code
 #                                                    (default 100)
@@ -44,6 +46,7 @@ steps="${QUINT_STEPS:-40}"
 depth="${QUINT_DEPTH:-3}"
 traces="${QUINT_TRACES:-100}"
 trace_steps="${QUINT_TRACE_STEPS:-$steps}"
+scenario_samples="${QUINT_SCENARIO_SAMPLES:-10000}"
 # The TypeScript evaluator ships with quint; the Rust one is fetched from
 # GitHub's API on first use, which CI runners may be rate-limited on.
 backend=(--backend typescript --verbosity 1)
@@ -122,7 +125,7 @@ check_mutant() {
   # It must still be a valid spec, or the scenarios fail for nothing.
   quint typecheck "$file" > /dev/null
   for main in "${mutant_instances[@]}"; do
-    if ! quint test "${backend[@]}" --main "$main" "$file" > /dev/null 2>&1; then
+    if ! quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$file" > /dev/null 2>&1; then
       caught="$main"
       break
     fi

@@ -441,7 +441,11 @@ impl Replay {
                 model.proposed.last().copied().unwrap_or(0),
                 "{at}: last proposal"
             );
-            assert_eq!(node.decided, self.ids(&model.decided), "{at}: decided");
+            assert_eq!(
+                node.decided,
+                self.ids(&after.decided(&model.decided)),
+                "{at}: decided"
+            );
             let out = sent.get(name);
             let added = |old: &BTreeSet<Share>, new: &BTreeSet<Share>| -> BTreeSet<BlockId> {
                 new.difference(old)
