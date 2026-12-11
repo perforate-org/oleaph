@@ -372,6 +372,24 @@ mod tests {
     }
 
     #[test]
+    fn a_composite_private_key_is_its_halves_seeds() {
+        let hybrid = HybridSecret::from_seed([4; 32]);
+        let private = hybrid.private_key();
+        let (lattice, classic) = private.split_at(32);
+        let lattice = LatticeSecret::from_seed(lattice.try_into().unwrap());
+        let classic = ed25519_dalek::SigningKey::from_bytes(classic.try_into().unwrap());
+        assert_eq!(
+            [
+                lattice.public().as_bytes(),
+                classic.verifying_key().as_bytes()
+            ]
+            .concat(),
+            hybrid.public().as_bytes(),
+            "the seeds give the public key"
+        );
+    }
+
+    #[test]
     fn neither_half_of_a_composite_stands_alone() {
         let hybrid = HybridSecret::from_seed([4; 32]);
         let signature = hybrid.sign(b"message");
