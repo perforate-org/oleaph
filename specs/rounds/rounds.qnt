@@ -66,8 +66,18 @@ module rounds {
   const Faulty: Set[str]
   /// The last round anyone proposes in.
   const MaxRound: int
-  /// Each round's proposers by rank: rank 0 first.
+  /// Each round's proposers by rank: rank 0 first, as many ranks as
+  /// replicas at most.
   const Ranks: int -> (int -> str)
+  /// The blocks the proposers can sign, which `Signable` derives, and the
+  /// sets of replicas whose shares notarize or finalize a block, which
+  /// `QuorumsOf` derives: each instance lists them, and checks with
+  /// `listed` that it lists them right. Apalache unfolds a quantifier over
+  /// a set it is given element by element, but one over a set it has to
+  /// derive into a formula far larger: on the inductive invariant, ten
+  /// times larger.
+  const Ids: Set[BlockId]
+  const Quorums: Set[Set[str]]
 
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
   /// The faults the committee tolerates.
@@ -78,11 +88,17 @@ module rounds {
   /// The blocks a faulty proposer signs in a round at most: two make it
   /// equivocate, more add nothing.
   pure val Forks: int = 2
+  pure val Slots: Set[int] = 0.to(Forks - 1)
+  pure val Width: int = Replicas.size()
+  pure val RankValues: Set[int] = 0.to(Width - 1)
 
   // ------------------------------------------------------------------
   // Types
   // ------------------------------------------------------------------
 
+  /// A block's number names its round, its rank and which of its
+  /// proposer's blocks there it is (`blockId`): the number says where a
+  /// block may be, and the state whether it is.
   type BlockId = int
 
   type Block = {
@@ -90,8 +106,6 @@ module rounds {
     rank: int,
     proposer: str,
     parent: BlockId,
-    // Every block before it, genesis included.
-    ancestors: Set[BlockId],
     // Whether the notarization it carries is one: a quorum's shares for
     // its parent when it was made.
     justified: bool,
@@ -123,13 +137,43 @@ module rounds {
     proposed: Set[int],
     // The valid blocks of its round it holds.
     seen: Set[BlockId],
-    // The blocks it knows are finalized.
+    // The blocks it learned are finalized: it decides them and every
+    // block before them, which the code keeps too, and the trace replay
+    // finds by their parents.
     decided: Set[BlockId],
   }
 
   pure val Genesis: BlockId = 0
+
+  /// The block of `rank` in `round` that its proposer signed `slot`-th
+  /// there: a correct proposer signs one, in slot 0, a faulty one up to
+  /// `Forks`.
+  pure def blockId(round: int, rank: int, slot: int): BlockId =
+    ((round - 1) * Width + rank) * Forks + slot + 1
+
+  /// The round and rank of the block `b`, as `blockId` numbers it.
+  pure def roundOf(b: BlockId): int = if (b == Genesis) 0 else (b - 1) / Forks / Width + 1
+  pure def rankOf(b: BlockId): int = if (b == Genesis) 0 else ((b - 1) / Forks) % Width
+
+  /// The proposer of `rank` in `round`.
+  pure def proposerOf(round: int, rank: int): str = Ranks.get(round).get(rank)
+
+  /// Every block the proposers can sign: a correct one one in its round, a
+  /// faulty one up to `Forks`.
+  pure val Signable: Set[BlockId] =
+    tuples(Rounds, RankValues, Slots)
+      .filter(((x, k, slot)) => Ranks.get(x).keys().contains(k) and (slot == 0 or Faulty.contains(proposerOf(x, k))))
+      .map(((x, k, slot)) => blockId(x, k, slot))
+  pure val AllIds: Set[BlockId] = Ids.union(Set(Genesis))
+
+  /// The sets of replicas whose shares notarize or finalize a block.
+  pure val QuorumsOf: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Quorum)
+
+  /// Whether the instance lists `Ids` and `Quorums` right.
+  pure val listed: bool = Ids == Signable and Quorums == QuorumsOf
+
   pure val GenesisBlock: Block = {
-    round: 0, rank: 0, proposer: "", parent: Genesis, ancestors: Set(), justified: true,
+    round: 0, rank: 0, proposer: "", parent: Genesis, justified: true,
   }
   pure val Fresh: Replica = {
     round: 1,
@@ -141,6 +185,8 @@ module rounds {
     seen: Set(),
     decided: Set(),
   }
+  /// No shares for any block.
+  pure val NoShares: BlockId -> Set[str] = Ids.mapBy(_ => Set())
 
   // ------------------------------------------------------------------
   // State
@@ -148,20 +194,24 @@ module rounds {
 
   var replicas: str -> Replica
   var blocks: BlockId -> Block
-  var notes: Set[Share]
-  var finals: Set[Share]
+  /// The replicas that shared notarization for each block.
+  var notes: BlockId -> Set[str]
+  /// The replicas that shared finalization for each block.
+  var finals: BlockId -> Set[str]
 
   // ------------------------------------------------------------------
   // Notarization, finalization, validity
   // ------------------------------------------------------------------
 
+  def has(b: BlockId): bool = blocks.keys().contains(b)
+
   /// Whether a quorum shared notarization for `b`.
   def notarized(b: BlockId): bool =
-    b == Genesis or notes.filter(n => n.block == b).size() >= Quorum
+    b == Genesis or Quorums.exists(q => q.subseteq(notes.get(b)))
 
   /// Whether a quorum shared finalization for `b`.
   def finalized(b: BlockId): bool =
-    b != Genesis and finals.filter(n => n.block == b).size() >= Quorum
+    b != Genesis and Quorums.exists(q => q.subseteq(finals.get(b)))
 
   /// Whether `r` holds a rank in `round`, and which: its ranks there.
   pure def ranksOf(r: str, round: int): Set[int] =
@@ -174,53 +224,72 @@ module rounds {
   pure def lastRank(round: int): int =
     if (Ranks.keys().contains(round)) Ranks.get(round).keys().size() - 1 else 0
 
-  /// `Proposal::verify`: the block's proposer holds its rank in its round,
-  /// and it carries a notarization of a block of the round right before.
+  /// `Proposal::verify`: the block carries a notarization of a block of
+  /// the round right before. Its number names a proposer of its rank.
   def valid(b: BlockId): bool = {
     val block = blocks.get(b)
     and {
       b != Genesis,
-      ranksOf(block.proposer, block.round).contains(block.rank),
       blocks.get(block.parent).round + 1 == block.round,
       block.justified,
     }
   }
 
-  /// Whether the blocks `s` holds, of `bs`, show `rank` proposing two in
-  /// its round.
-  pure def disqualified(bs: BlockId -> Block, s: Replica, rank: int): bool =
-    s.seen.filter(c => bs.get(c).round == s.round and bs.get(c).rank == rank).size() > 1
+  /// The block before `b`, or `b`, of `round` or the last before it: a
+  /// walk down the parents, each of an earlier round than its child, so
+  /// as many steps as rounds reach any. A chain is its parents: Apalache
+  /// reasons over these walks far faster than over sets of ancestors.
+  def below(b: BlockId, round: int): BlockId =
+    Rounds.fold(b, (c, _) => {
+      // The block's round, not `roundOf`: Apalache solves divisions of a
+      // number it does not know slowly.
+      val block = blocks.get(c)
+      if (block.round > round) block.parent else c
+    })
+
+  /// Whether `b` is `a` or comes after it.
+  def extends(b: BlockId, a: BlockId): bool = below(b, roundOf(a)) == a
+
+  /// Whether `s` holds two blocks of `rank` in its round: their proposer
+  /// equivocated.
+  pure def disqualified(s: Replica, rank: int): bool =
+    tuples(Slots, Slots).exists(((x, y)) => and {
+      x != y,
+      s.seen.contains(blockId(s.round, rank, x)),
+      s.seen.contains(blockId(s.round, rank, y)),
+    })
 
   /// Whether `s` holds a block of its round of a rank below `rank`, of a
   /// proposer it did not see propose twice.
-  pure def outranked(bs: BlockId -> Block, s: Replica, rank: int): bool =
-    s.seen.exists(c => bs.get(c).rank < rank and not(disqualified(bs, s, bs.get(c).rank)))
+  pure def outranked(s: Replica, rank: int): bool =
+    RankValues.exists(k => and {
+      k < rank,
+      Slots.exists(slot => s.seen.contains(blockId(s.round, k, slot))),
+      not(disqualified(s, k)),
+    })
 
-  /// `Core::check_notarize`: whether `s` may share notarization for `b`,
-  /// one of `bs`.
-  pure def mayNotarizeIn(bs: BlockId -> Block, s: Replica, b: BlockId): bool = {
-    val block = bs.get(b)
+  /// `Core::check_notarize`: whether `s` may share notarization for `b`.
+  pure def mayNotarize(s: Replica, b: BlockId): bool = {
+    val rank = rankOf(b)
     and {
-      block.round == s.round,
+      roundOf(b) == s.round,
       s.seen.contains(b),
-      block.rank <= s.turn,
+      rank <= s.turn,
       // One block of each rank at most.
-      s.noted.forall(c => not(bs.get(c).round == block.round and bs.get(c).rank == block.rank)),
-      not(disqualified(bs, s, block.rank)),
+      Slots.forall(slot => not(s.noted.contains(blockId(s.round, rank, slot)))),
+      not(disqualified(s, rank)),
       // None above a lower rank that it saw propose once only.
-      not(outranked(bs, s, block.rank)),
+      not(outranked(s, rank)),
     }
   }
 
-  def mayNotarize(s: Replica, b: BlockId): bool = mayNotarizeIn(blocks, s, b)
-
   /// `s` once it shared notarization for every block it may.
-  pure def settled(bs: BlockId -> Block, s: Replica): Replica =
-    { ...s, noted: s.noted.union(s.seen.filter(b => mayNotarizeIn(bs, s, b))) }
+  pure def settled(s: Replica): Replica =
+    { ...s, noted: s.noted.union(Ids.filter(b => mayNotarize(s, b))) }
 
   /// The blocks `s` shared notarization for in `round`.
-  def notedIn(s: Replica, round: int): Set[BlockId] =
-    s.noted.filter(c => blocks.get(c).round == round)
+  pure def notedIn(s: Replica, round: int): Set[BlockId] =
+    s.noted.filter(c => roundOf(c) == round)
 
   /// Whether `r` may propose in its round: its turn came, it did not
   /// propose there yet, it knows the notarization it entered on, and it
@@ -228,24 +297,27 @@ module rounds {
   def mayPropose(r: str): bool = {
     val s = replicas.get(r)
     and {
-      ranksOf(r, s.round).exists(rank => rank <= s.turn and not(outranked(blocks, s, rank))),
+      ranksOf(r, s.round).exists(rank => rank <= s.turn and not(outranked(s, rank))),
       not(s.proposed.contains(s.round)),
       s.entered != Forgotten,
     }
   }
 
+  /// `pool` with `r`'s shares for `fresh` too.
+  pure def sharing(pool: BlockId -> Set[str], r: str, fresh: Set[BlockId]): BlockId -> Set[str] =
+    Ids.mapBy(b => if (fresh.contains(b)) pool.get(b).union(Set(r)) else pool.get(b))
+
   // ------------------------------------------------------------------
   // Actions of the correct replicas
   // ------------------------------------------------------------------
 
-  /// `r` becomes `s` with the blocks `bs` and shares notarization for all
-  /// it may then, each after its journal holds it.
-  action settle(r: str, s: Replica, bs: BlockId -> Block): bool = {
-    val after = settled(bs, s)
+  /// `r` becomes `s` and shares notarization for all it may then, each
+  /// after its journal holds it.
+  action settle(r: str, s: Replica): bool = {
+    val after = settled(s)
     all {
       replicas' = replicas.set(r, after),
-      notes' = notes.union(after.noted.exclude(s.noted).map(b => { signer: r, block: b })),
-      blocks' = bs,
+      notes' = sharing(notes, r, after.noted.exclude(s.noted)),
     }
   }
 
@@ -257,17 +329,16 @@ module rounds {
     all {
       mayPropose(r),
       nondet rank = ranksOf(r, s.round).oneOf()
-      val id = blocks.keys().size()
-      val bs = blocks.put(id, {
-        round: s.round,
-        rank: rank,
-        proposer: r,
-        parent: parent,
-        ancestors: blocks.get(parent).ancestors.union(Set(parent)),
-        justified: true,
-      })
+      val id = blockId(s.round, rank, 0)
       all {
-        settle(r, { ...s, proposed: s.proposed.union(Set(s.round)), seen: s.seen.union(Set(id)) }, bs),
+        blocks' = blocks.put(id, {
+          round: s.round,
+          rank: rank,
+          proposer: r,
+          parent: parent,
+          justified: true,
+        }),
+        settle(r, { ...s, proposed: s.proposed.union(Set(s.round)), seen: s.seen.union(Set(id)) }),
         finals' = finals,
       },
     }
@@ -278,16 +349,17 @@ module rounds {
   /// carries.
   action receive(r: str, b: BlockId): bool = {
     val s = replicas.get(r)
-    val parent = blocks.get(b).parent
     all {
+      has(b),
       valid(b),
-      blocks.get(b).round == s.round,
+      roundOf(b) == s.round,
       not(s.seen.contains(b)),
       settle(r, {
         ...s,
         seen: s.seen.union(Set(b)),
-        entered: if (s.entered == Forgotten) Known(parent) else s.entered,
-      }, blocks),
+        entered: if (s.entered == Forgotten) Known(blocks.get(b).parent) else s.entered,
+      }),
+      blocks' = blocks,
       finals' = finals,
     }
   }
@@ -297,7 +369,8 @@ module rounds {
     val s = replicas.get(r)
     all {
       s.turn < lastRank(s.round),
-      settle(r, { ...s, turn: s.turn + 1 }, blocks),
+      settle(r, { ...s, turn: s.turn + 1 }),
+      blocks' = blocks,
       finals' = finals,
     }
   }
@@ -309,25 +382,26 @@ module rounds {
   /// is what it entered on, if it forgot that.
   action advance(r: str, b: BlockId): bool = {
     val s = replicas.get(r)
-    val block = blocks.get(b)
-    val finishes = block.round == s.round and notedIn(s, s.round).subseteq(Set(b))
+    val round = roundOf(b)
+    val finishes = round == s.round and notedIn(s, s.round).subseteq(Set(b))
     all {
+      has(b),
       b != Genesis,
       notarized(b),
-      if (block.round >= s.round) all {
+      if (round >= s.round) all {
         replicas' = replicas.set(r, {
           ...s,
-          round: block.round + 1,
+          round: round + 1,
           turn: 0,
           entered: Known(b),
           seen: Set(),
           finished: if (finishes) s.finished.union(Set(s.round)) else s.finished,
         }),
-        finals' = if (finishes) finals.union(Set({ signer: r, block: b })) else finals,
+        finals' = if (finishes) sharing(finals, r, Set(b)) else finals,
         blocks' = blocks,
         notes' = notes,
       } else all {
-        block.round + 1 == s.round,
+        round + 1 == s.round,
         s.entered == Forgotten,
         replicas' = replicas.set(r, { ...s, entered: Known(b) }),
         finals' = finals,
@@ -341,11 +415,12 @@ module rounds {
   action finalize(r: str, b: BlockId): bool = {
     val s = replicas.get(r)
     all {
+      has(b),
       finalized(b),
       not(s.decided.contains(b)),
       replicas' = replicas.set(r, {
         ...s,
-        decided: s.decided.union(blocks.get(b).ancestors.exclude(Set(Genesis))).union(Set(b)),
+        decided: s.decided.union(Set(b)),
       }),
       blocks' = blocks,
       notes' = notes,
@@ -376,24 +451,25 @@ module rounds {
   // Actions of the faulty replicas
   // ------------------------------------------------------------------
 
-  /// Faulty `f` proposes in `round`, where it holds a rank, on any block
-  /// before it, notarized or not, of the round right before or not.
-  action faultyPropose(f: str, round: int, parent: BlockId): bool = {
+  /// Faulty `f` proposes in `round`, where it holds a rank, its `slot`-th
+  /// block there, on any block before it, notarized or not, of the round
+  /// right before or not.
+  action faultyPropose(f: str, round: int, slot: int, parent: BlockId): bool = {
     val ranks = ranksOf(f, round)
     all {
       ranks != Set(),
-      blocks.keys().filter(b => blocks.get(b).round == round and blocks.get(b).proposer == f).size() < Forks,
-      blocks.keys().contains(parent),
+      Slots.contains(slot),
+      has(parent),
       blocks.get(parent).round < round,
       nondet rank = ranks.oneOf()
-      val id = blocks.keys().size()
+      val id = blockId(round, rank, slot)
       all {
+        not(has(id)),
         blocks' = blocks.put(id, {
           round: round,
           rank: rank,
           proposer: f,
           parent: parent,
-          ancestors: blocks.get(parent).ancestors.union(Set(parent)),
           justified: notarized(parent),
         }),
         replicas' = replicas,
@@ -405,8 +481,9 @@ module rounds {
 
   /// Faulty `f` shares notarization for any block.
   action faultyNotarize(f: str, b: BlockId): bool = all {
+    has(b),
     b != Genesis,
-    notes' = notes.union(Set({ signer: f, block: b })),
+    notes' = sharing(notes, f, Set(b)),
     replicas' = replicas,
     blocks' = blocks,
     finals' = finals,
@@ -414,8 +491,9 @@ module rounds {
 
   /// Faulty `f` shares finalization for any block.
   action faultyFinalize(f: str, b: BlockId): bool = all {
+    has(b),
     b != Genesis,
-    finals' = finals.union(Set({ signer: f, block: b })),
+    finals' = sharing(finals, f, Set(b)),
     replicas' = replicas,
     blocks' = blocks,
     notes' = notes,
@@ -428,9 +506,12 @@ module rounds {
   action init: bool = all {
     replicas' = Correct.mapBy(_ => Fresh),
     blocks' = Map(Genesis -> GenesisBlock),
-    notes' = Set(),
-    finals' = Set(),
+    notes' = NoShares,
+    finals' = NoShares,
   }
+
+  /// Which finalized blocks a replica may learn of.
+  type Learns = Any | Earlier
 
   /// A step of a correct replica, which learns finalized blocks of any
   /// round, or with `Earlier` only of rounds before its own. Each action
@@ -442,16 +523,15 @@ module rounds {
     nondet r = Correct.oneOf()
     nondet luck = 0.to(9).oneOf()
     val s = replicas.get(r)
-    val ofRound = blocks.keys().filter(b => blocks.get(b).round == s.round)
-    val arrived = ofRound.filter(b => not(s.seen.contains(b)) and valid(b))
-    val ahead = blocks.keys().filter(b =>
-      b != Genesis and notarized(b) and or {
-        blocks.get(b).round >= s.round,
-        blocks.get(b).round + 1 == s.round and s.entered == Forgotten,
+    val arrived = Ids.filter(b => has(b) and roundOf(b) == s.round and not(s.seen.contains(b)) and valid(b))
+    val ahead = Ids.filter(b =>
+      has(b) and notarized(b) and or {
+        roundOf(b) >= s.round,
+        roundOf(b) + 1 == s.round and s.entered == Forgotten,
       }
     )
-    val learned = finalizedBlocks.exclude(s.decided).filter(b =>
-      learns == Any or blocks.get(b).round < s.round
+    val learned = Ids.filter(b =>
+      has(b) and finalized(b) and not(s.decided.contains(b)) and (learns == Any or roundOf(b) < s.round)
     )
     all {
       s.round <= MaxRound,
@@ -466,9 +546,6 @@ module rounds {
     }
   }
 
-  /// Which finalized blocks a replica may learn of.
-  type Learns = Any | Earlier
-
   action correctStep: bool = correctStepOf(Any)
 
   action faultyStep: bool = all {
@@ -476,7 +553,8 @@ module rounds {
     nondet f = Faulty.oneOf()
     nondet b = blocks.keys().oneOf()
     nondet round = Rounds.oneOf()
-    any { faultyPropose(f, round, b), faultyNotarize(f, b), faultyFinalize(f, b) },
+    nondet slot = Slots.oneOf()
+    any { faultyPropose(f, round, slot, b), faultyNotarize(f, b), faultyFinalize(f, b) },
   }
 
   /// The steps of the runs replayed against the code: a replica that
@@ -488,69 +566,61 @@ module rounds {
 
   // ------------------------------------------------------------------
   // Safety
+  //
+  // Over the constant `Ids`, asking the state which blocks exist: Apalache
+  // unfolds a quantifier over constants into one formula per element, but
+  // one over a set the state holds into a far larger one.
   // ------------------------------------------------------------------
 
   /// Whether one of `a` and `b` is the other or comes before it.
   def onOneChain(a: BlockId, b: BlockId): bool =
-    a == b or blocks.get(a).ancestors.contains(b) or blocks.get(b).ancestors.contains(a)
+    if (roundOf(a) <= roundOf(b)) extends(b, a) else extends(a, b)
 
-  def finalizedBlocks: Set[BlockId] = blocks.keys().filter(b => finalized(b))
-
-  def notarizedBlocks: Set[BlockId] = blocks.keys().filter(b => notarized(b))
-
-  def decidedByCorrect: Set[BlockId] = Correct.map(r => replicas.get(r).decided).flatten()
+  /// Whether some correct replica decided `b`.
+  def decidedSomewhere(b: BlockId): bool = Correct.exists(r => replicas.get(r).decided.contains(b))
 
   /// Agreement: every finalized block, and every block a correct replica
   /// decides, is on one chain.
-  val agreement: bool = {
-    val final = finalizedBlocks.union(decidedByCorrect)
-    final.forall(a => final.forall(b => onOneChain(a, b)))
-  }
+  val agreement: bool =
+    Ids.forall(a => (finalized(a) or decidedSomewhere(a)) implies Ids.forall(b =>
+      (finalized(b) or decidedSomewhere(b)) implies onOneChain(a, b)
+    ))
 
   /// A round with a finalized block notarizes no other.
   val finalizedAlone: bool =
-    finalizedBlocks.forall(a => notarizedBlocks.forall(b =>
-      blocks.get(a).round == blocks.get(b).round implies a == b
+    Ids.forall(a => finalized(a) implies Ids.forall(b =>
+      (notarized(b) and roundOf(a) == roundOf(b)) implies a == b
     ))
 
   /// A notarized block extends a notarized block of the round right
   /// before.
   val notarizedChains: bool =
-    notarizedBlocks.forall(b =>
-      b == Genesis or {
-        val block = blocks.get(b)
-        notarized(block.parent) and blocks.get(block.parent).round + 1 == block.round
-      }
-    )
+    Ids.forall(b => (has(b) and notarized(b)) implies {
+      val block = blocks.get(b)
+      notarized(block.parent) and blocks.get(block.parent).round + 1 == block.round
+    })
 
   /// A correct proposer proposes once in a round at most, crashes or not:
-  /// so it signs with each proposal leaf once at most.
+  /// so it signs with each proposal leaf once at most. Its blocks are in
+  /// the first slot of its rank: none but those is its.
   val proposesOnce: bool =
-    blocks.keys().forall(a => blocks.keys().forall(b => {
-      val x = blocks.get(a)
-      val y = blocks.get(b)
-      (a != Genesis and Correct.contains(x.proposer) and x.proposer == y.proposer and x.round == y.round) implies a == b
-    }))
+    Ids.forall(b => (has(b) and Correct.contains(blocks.get(b).proposer)) implies
+      b == blockId(roundOf(b), rankOf(b), 0)
+    )
 
   /// A correct replica shares notarization for one block of each rank of
   /// a round at most: so it signs with each notarization leaf once.
   val oneSharePerRank: bool =
-    notes.forall(m => notes.forall(n => {
-      val x = blocks.get(m.block)
-      val y = blocks.get(n.block)
-      (Correct.contains(m.signer) and m.signer == n.signer and x.round == y.round and x.rank == y.rank) implies m == n
-    }))
+    Correct.forall(r => Ids.forall(a => notes.get(a).contains(r) implies Ids.forall(b =>
+      (notes.get(b).contains(r) and roundOf(a) == roundOf(b) and rankOf(a) == rankOf(b)) implies a == b
+    )))
 
   /// A correct replica shares finalization once in a round at most, for a
   /// block it shared notarization for no other block of the round beside.
   val finalizesOnce: bool =
-    finals.forall(m => Correct.contains(m.signer) implies {
-      val round = blocks.get(m.block).round
-      and {
-        finals.forall(n => (n.signer == m.signer and blocks.get(n.block).round == round) implies n == m),
-        notes.forall(n => (n.signer == m.signer and blocks.get(n.block).round == round) implies n.block == m.block),
-      }
-    })
+    Correct.forall(r => Ids.forall(a => finals.get(a).contains(r) implies Ids.forall(b =>
+      (roundOf(b) == roundOf(a) and (finals.get(b).contains(r) or notes.get(b).contains(r))) implies a == b
+    )))
 
   val safety: bool = and {
     agreement,
@@ -565,19 +635,23 @@ module rounds {
   // States worth reaching
   // ------------------------------------------------------------------
 
+  /// Every share in `pool`, signer by block.
+  pure def shares(pool: BlockId -> Set[str]): Set[Share] =
+    pool.keys().map(b => pool.get(b).map(r => { signer: r, block: b })).flatten()
+
   /// A block of a round after the first is finalized.
-  val finalizedLater: bool = finalizedBlocks.exists(b => blocks.get(b).round > 1)
+  val finalizedLater: bool = Ids.exists(b => finalized(b) and roundOf(b) > 1)
 
   /// A round notarized two blocks.
   val notarizedFork: bool =
-    notarizedBlocks.exists(a => notarizedBlocks.exists(b => a != b and blocks.get(a).round == blocks.get(b).round))
+    Ids.exists(a => Ids.exists(b => a != b and notarized(a) and notarized(b) and roundOf(a) == roundOf(b)))
 
   /// Broken by a run that notarizes two blocks of a round and finalizes a
   /// block of a later round: the run `traces/` keeps.
   val noFinalizedFork: bool = not(notarizedFork and finalizedLater)
 
   /// A block not of rank 0 is finalized.
-  val finalizedBelowTheTop: bool = finalizedBlocks.exists(b => blocks.get(b).rank > 0)
+  val finalizedBelowTheTop: bool = Ids.exists(b => finalized(b) and rankOf(b) > 0)
 }
 
 /// The proposers' order of each round: the order the code's test
@@ -590,6 +664,10 @@ module schedule {
     3 -> Map(0 -> "n2", 1 -> "n1", 2 -> "n4", 3 -> "n3"),
     4 -> Map(0 -> "n1", 1 -> "n2", 2 -> "n4", 3 -> "n3"),
   )
+  /// Any three of the four replicas.
+  pure val Threes: Set[Set[str]] = Set(
+    Set("n1", "n2", "n3"), Set("n1", "n2", "n4"), Set("n1", "n3", "n4"), Set("n2", "n3", "n4"),
+  )
 }
 
 module n4f1 {
@@ -599,7 +677,11 @@ module n4f1 {
     Faulty = Set("n1"),
     MaxRound = 4,
     Ranks = Order,
+    Ids = Set(1, 2, 3, 5, 7, 9, 11, 13, 15, 16, 17, 19, 20, 21, 23, 25, 26, 27, 29, 31),
+    Quorums = Threes,
   ).*
+
+  run listedTest = assert(listed)
 
   /// n1 heads round 1 and says nothing; n4, second, proposes once its
   /// turn comes, and all three correct replicas notarize and finalize its
@@ -610,16 +692,16 @@ module n4f1 {
       .then(wait("n4"))
       .then(propose("n4"))
       .then(wait("n2"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .then(wait("n3"))
-      .then(receive("n3", 1))
-      .expect(notarized(1))
-      .then(advance("n4", 1))
-      .then(advance("n2", 1))
-      .then(advance("n3", 1))
-      .expect(finalized(1) and finalizedBelowTheTop)
-      .then(finalize("n2", 1))
-      .expect(replicas.get("n2").decided == Set(1) and safety)
+      .then(receive("n3", 3))
+      .expect(notarized(3))
+      .then(advance("n4", 3))
+      .then(advance("n2", 3))
+      .then(advance("n3", 3))
+      .expect(finalized(3) and finalizedBelowTheTop)
+      .then(finalize("n2", 3))
+      .expect(replicas.get("n2").decided == Set(3) and safety)
 
   /// A replica shares for a block of a rank whose turn has not come once
   /// it comes.
@@ -627,18 +709,18 @@ module n4f1 {
     init
       .then(wait("n4"))
       .then(propose("n4"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .expect(replicas.get("n2").noted == Set())
       .then(wait("n2"))
-      .expect(replicas.get("n2").noted == Set(1))
+      .expect(replicas.get("n2").noted == Set(3))
 
   /// Two faulty shares and one correct one are not a quorum.
   run twoSharesNotarizeNothingTest =
     init
       .then(wait("n4"))
       .then(propose("n4"))
-      .then(faultyNotarize("n1", 1))
-      .expect(not(notarized(1)))
+      .then(faultyNotarize("n1", 3))
+      .expect(not(notarized(3)))
 
   /// n1 proposes late in round 1, after n4's block: n2 and n3 share for
   /// n4's block, then for n1's, which is below it, and with the faulty
@@ -649,36 +731,36 @@ module n4f1 {
     init
       .then(wait("n4"))
       .then(propose("n4"))
-      .then(faultyPropose("n1", 1, Genesis))
+      .then(faultyPropose("n1", 1, 0, Genesis))
       .then(wait("n2"))
-      .then(receive("n2", 1))
-      .then(wait("n3"))
-      .then(receive("n3", 1))
-      .then(receive("n2", 2))
-      .then(faultyNotarize("n1", 2))
-      .then(receive("n3", 2))
-      .expect(notarizedFork)
-      .then(advance("n4", 1))
-      .then(advance("n2", 2))
-      .then(advance("n3", 2))
-      .expect(finals == Set({ signer: "n4", block: 1 }))
-      .then(propose("n3"))
       .then(receive("n2", 3))
-      .then(receive("n4", 3))
-      .then(advance("n2", 3))
-      .then(advance("n3", 3))
+      .then(wait("n3"))
+      .then(receive("n3", 3))
+      .then(receive("n2", 1))
+      .then(faultyNotarize("n1", 1))
+      .then(receive("n3", 1))
+      .expect(notarizedFork)
       .then(advance("n4", 3))
+      .then(advance("n2", 1))
+      .then(advance("n3", 1))
+      .expect(shares(finals) == Set({ signer: "n4", block: 3 }))
+      .then(propose("n3"))
+      .then(receive("n2", 9))
+      .then(receive("n4", 9))
+      .then(advance("n2", 9))
+      .then(advance("n3", 9))
+      .then(advance("n4", 9))
       .expect(finalizedLater)
-      .then(finalize("n4", 3))
-      .expect(replicas.get("n4").decided == Set(2, 3) and safety)
+      .then(finalize("n4", 9))
+      .expect(replicas.get("n4").decided == Set(9) and blocks.get(9).parent == 1 and safety)
 
   /// n1 heads round 1 and proposes twice: n2 shares for the first, then
   /// sees the second, and shares for no other block of the rank; n3,
   /// seeing both, shares for n4's block above them.
   run anEquivocatingRankIsDisqualifiedTest =
     init
-      .then(faultyPropose("n1", 1, Genesis))
-      .then(faultyPropose("n1", 1, Genesis))
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(faultyPropose("n1", 1, 1, Genesis))
       .then(wait("n4"))
       .then(propose("n4"))
       .then(receive("n2", 1))
@@ -698,14 +780,14 @@ module n4f1 {
       .then(wait("n4"))
       .then(propose("n4"))
       .then(wait("n2"))
-      .then(receive("n2", 1))
-      .then(wait("n3"))
-      .then(receive("n3", 1))
-      .then(advance("n2", 1))
-      .then(faultyPropose("n1", 2, 1))
-      .then(faultyPropose("n1", 2, 1))
-      .then(receive("n2", 2))
       .then(receive("n2", 3))
+      .then(wait("n3"))
+      .then(receive("n3", 3))
+      .then(advance("n2", 3))
+      .then(faultyPropose("n1", 2, 0, 3))
+      .then(faultyPropose("n1", 2, 1, 3))
+      .then(receive("n2", 15))
+      .then(receive("n2", 16))
       .then(wait("n2"))
       .then(wait("n2"))
       .then(wait("n2"))
@@ -716,17 +798,17 @@ module n4f1 {
   /// lower one too.
   run notAboveALowerRankTest =
     init
-      .then(faultyPropose("n1", 1, Genesis))
+      .then(faultyPropose("n1", 1, 0, Genesis))
       .then(wait("n4"))
       .then(propose("n4"))
       .then(wait("n2"))
       .then(receive("n2", 1))
-      .then(receive("n2", 2))
-      .expect(not(mayNotarize(replicas.get("n2"), 2)) and replicas.get("n2").noted == Set(1))
+      .then(receive("n2", 3))
+      .expect(not(mayNotarize(replicas.get("n2"), 3)) and replicas.get("n2").noted == Set(1))
       .then(wait("n3"))
-      .then(receive("n3", 2))
+      .then(receive("n3", 3))
       .then(receive("n3", 1))
-      .expect(replicas.get("n3").noted == Set(1, 2))
+      .expect(replicas.get("n3").noted == Set(1, 3))
 
   /// A replica that shared for a block of rank 1, then, after a crash, for
   /// one of rank 0, shares finalization for neither.
@@ -734,22 +816,22 @@ module n4f1 {
     init
       .then(wait("n4"))
       .then(propose("n4"))
-      .then(faultyPropose("n1", 1, Genesis))
+      .then(faultyPropose("n1", 1, 0, Genesis))
       .then(wait("n2"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .then(crash("n2"))
-      .then(receive("n2", 2))
-      .expect(replicas.get("n2").noted == Set(1, 2))
-      .then(faultyNotarize("n1", 2))
-      .then(receive("n3", 2))
-      .then(advance("n2", 2))
-      .expect(finals == Set())
+      .then(receive("n2", 1))
+      .expect(replicas.get("n2").noted == Set(1, 3))
+      .then(faultyNotarize("n1", 1))
+      .then(receive("n3", 1))
+      .then(advance("n2", 1))
+      .expect(shares(finals) == Set())
 
   /// A replica that crashed shares for no second block of a rank.
   run aCrashKeepsTheSharesTest =
     init
-      .then(faultyPropose("n1", 1, Genesis))
-      .then(faultyPropose("n1", 1, Genesis))
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(faultyPropose("n1", 1, 1, Genesis))
       .then(receive("n2", 1))
       .then(crash("n2"))
       .then(receive("n2", 2))
@@ -761,12 +843,12 @@ module n4f1 {
       .then(wait("n4"))
       .then(propose("n4"))
       .then(wait("n2"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .then(wait("n3"))
-      .then(receive("n3", 1))
-      .then(advance("n3", 1))
-      .then(faultyPropose("n1", 1, Genesis))
-      .expect(not(mayNotarize({ ...replicas.get("n3"), seen: Set(2) }, 2)))
+      .then(receive("n3", 3))
+      .then(advance("n3", 3))
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .expect(not(mayNotarize({ ...replicas.get("n3"), seen: Set(1) }, 1)))
 
   /// A block whose parent was not notarized when it was made is not
   /// valid, even once it is.
@@ -774,19 +856,19 @@ module n4f1 {
     init
       .then(wait("n4"))
       .then(propose("n4"))
-      .then(faultyPropose("n1", 2, 1))
+      .then(faultyPropose("n1", 2, 0, 3))
       .then(wait("n2"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .then(wait("n3"))
-      .then(receive("n3", 1))
-      .expect(notarized(1) and not(valid(2)))
+      .then(receive("n3", 3))
+      .expect(notarized(3) and not(valid(15)))
 
   /// A block whose parent is of an earlier round than the one right
   /// before is not valid.
   run noShareOnASkippedRoundTest =
     init
-      .then(faultyPropose("n1", 2, Genesis))
-      .expect(not(valid(1)))
+      .then(faultyPropose("n1", 2, 0, Genesis))
+      .expect(not(valid(15)))
 
   /// A proposer that crashed proposes no second block in its round.
   run aCrashKeepsTheProposalTest =
@@ -805,21 +887,21 @@ module n4f1 {
       .then(wait("n4"))
       .then(propose("n4"))
       .then(wait("n2"))
-      .then(receive("n2", 1))
+      .then(receive("n2", 3))
       .then(wait("n3"))
-      .then(receive("n3", 1))
-      .then(advance("n2", 1))
-      .then(advance("n3", 1))
-      .then(advance("n4", 1))
+      .then(receive("n3", 3))
+      .then(advance("n2", 3))
+      .then(advance("n3", 3))
+      .then(advance("n4", 3))
       .then(crash("n2"))
       .then(wait("n2"))
       .expect(not(mayPropose("n2")))
-      .then(advance("n2", 1))
+      .then(advance("n2", 3))
       .expect(mayPropose("n2"))
       .then(crash("n4"))
       .then(propose("n3"))
-      .then(receive("n4", 2))
-      .expect(replicas.get("n4").entered == Known(1))
+      .then(receive("n4", 9))
+      .expect(replicas.get("n4").entered == Known(3))
 }
 
 /// n4f1 without faults: every run is of correct replicas.
@@ -830,7 +912,11 @@ module n4f0 {
     Faulty = Set(),
     MaxRound = 4,
     Ranks = Order,
+    Ids = Set(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31),
+    Quorums = Threes,
   ).*
+
+  run listedTest = assert(listed)
 }
 
 /// Two faulty replicas, more than four tolerate: they finalize a block
@@ -842,21 +928,330 @@ module n4f2 {
     Faulty = Set("n1", "n4"),
     MaxRound = 4,
     Ranks = Order,
+    Ids = Set(1, 2, 3, 4, 5, 7, 9, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 25, 26, 27, 29, 30, 31),
+    Quorums = Threes,
   ).*
+
+  run listedTest = assert(listed)
 
   run twoFaultsBreakSafetyTest =
     init
       .then(wait("n2"))
       .then(wait("n2"))
       .then(propose("n2"))
-      .then(faultyPropose("n1", 1, Genesis))
-      .then(receive("n3", 2))
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(receive("n3", 1))
+      .then(faultyNotarize("n1", 5))
+      .then(faultyNotarize("n4", 5))
       .then(faultyNotarize("n1", 1))
       .then(faultyNotarize("n4", 1))
-      .then(faultyNotarize("n1", 2))
-      .then(faultyNotarize("n4", 2))
-      .then(advance("n3", 2))
-      .then(faultyFinalize("n1", 2))
-      .then(faultyFinalize("n4", 2))
-      .expect(finalized(2) and notarized(1) and not(safety))
+      .then(advance("n3", 1))
+      .then(faultyFinalize("n1", 1))
+      .then(faultyFinalize("n4", 1))
+      .expect(finalized(1) and notarized(5) and not(safety))
+}
+
+/// n4f1 in rounds 1 and 2, so that every run stays in them. `inductive` is
+/// an inductive invariant of it: it holds in every reachable state, at any
+/// depth, and with it `safety`. `quint verify` shows it in three parts
+/// (`check.sh inductive`):
+///
+/// 1. `init` implies `inductive`;
+/// 2. each kind of step (`proposeStep` to `faultyFinalizeStep`) from any
+///    state in `inductive`, which `assumed` picks, keeps it;
+/// 3. `inductive` implies `safety`.
+///
+/// The lemmas hold for any committee and order of proposers: none names
+/// a replica or a round, but the proof is of two rounds only: with
+/// three, Apalache took over a quarter of an hour to make the state
+/// `assumed` alone.
+module n4f1r2 {
+  import schedule.*
+  import rounds(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1"),
+    MaxRound = 2,
+    Ranks = Order,
+    Ids = Set(1, 2, 3, 5, 7, 9, 11, 13, 15, 16),
+    Quorums = Threes,
+  ).*
+
+  run listedTest = assert(listed)
+
+  // ------------------------------------------------------------------
+  // The values the state can hold
+  // ------------------------------------------------------------------
+
+  pure val Entries: Set[Entered] = AllIds.map(b => Known(b)).union(Set(Forgotten))
+  /// The rounds a correct replica can be in: one past the last, once it
+  /// leaves the last.
+  pure val ReplicaRounds: Set[int] = 1.to(MaxRound + 1)
+
+  /// Every variable holds one of the values above.
+  val typed: bool = and {
+    replicas.keys() == Correct,
+    Correct.forall(r => {
+      val s = replicas.get(r)
+      and {
+        ReplicaRounds.contains(s.round),
+        RankValues.contains(s.turn),
+        Entries.contains(s.entered),
+        s.noted.subseteq(Ids),
+        s.finished.subseteq(Rounds),
+        s.proposed.subseteq(Rounds),
+        s.seen.subseteq(Ids),
+        s.decided.subseteq(Ids),
+      }
+    }),
+    blocks.keys().subseteq(AllIds),
+    has(Genesis),
+    blocks.get(Genesis) == GenesisBlock,
+    Ids.forall(b => has(b) implies {
+      val block = blocks.get(b)
+      and {
+        block.round == roundOf(b),
+        block.rank == rankOf(b),
+        block.proposer == proposerOf(roundOf(b), rankOf(b)),
+        AllIds.contains(block.parent),
+      }
+    }),
+    notes.keys() == Ids,
+    finals.keys() == Ids,
+    Ids.forall(b => notes.get(b).subseteq(Replicas) and finals.get(b).subseteq(Replicas)),
+  }
+
+  /// Any state that `inductive` holds in, for the second check: each
+  /// variable takes any value `typed` allows, and `inductive` keeps those
+  /// it holds in.
+  action assumed: bool = all {
+    nondet round = Correct.setOfMaps(ReplicaRounds).oneOf()
+    nondet turn = Correct.setOfMaps(RankValues).oneOf()
+    nondet entered = Correct.setOfMaps(Entries).oneOf()
+    nondet noted = Correct.setOfMaps(Ids.powerset()).oneOf()
+    nondet finished = Correct.setOfMaps(Rounds.powerset()).oneOf()
+    nondet proposed = Correct.setOfMaps(Rounds.powerset()).oneOf()
+    nondet seen = Correct.setOfMaps(Ids.powerset()).oneOf()
+    nondet decided = Correct.setOfMaps(Ids.powerset()).oneOf()
+    nondet made = Ids.powerset().oneOf()
+    nondet parent = Ids.setOfMaps(AllIds).oneOf()
+    nondet justified = Ids.setOfMaps(Set(false, true)).oneOf()
+    nondet notes0 = Ids.setOfMaps(Replicas.powerset()).oneOf()
+    nondet finals0 = Ids.setOfMaps(Replicas.powerset()).oneOf()
+    all {
+      replicas' = Correct.mapBy(r => {
+        round: round.get(r),
+        turn: turn.get(r),
+        entered: entered.get(r),
+        noted: noted.get(r),
+        finished: finished.get(r),
+        proposed: proposed.get(r),
+        seen: seen.get(r),
+        decided: decided.get(r),
+      }),
+      blocks' = made.union(Set(Genesis)).mapBy(b =>
+        if (b == Genesis) GenesisBlock
+        else {
+          round: roundOf(b),
+          rank: rankOf(b),
+          proposer: proposerOf(roundOf(b), rankOf(b)),
+          parent: parent.get(b),
+          justified: justified.get(b),
+        }
+      ),
+      notes' = notes0,
+      finals' = finals0,
+      stepped' = false,
+    },
+    // Apalache reads the state variables here as the ones just assigned.
+    // They are `typed` by construction, which is slow for it to translate.
+    lemmas,
+  }
+
+  // ------------------------------------------------------------------
+  // The inductive invariant, over the constant `Ids`
+  // ------------------------------------------------------------------
+
+  /// Every block extends a block of an earlier round. A block that carries
+  /// a notarization carries a genuine one, and a correct proposer's does.
+  val blocksChain: bool = Ids.forall(b => has(b) implies {
+    val block = blocks.get(b)
+    val parent = blocks.get(block.parent)
+    and {
+      has(block.parent),
+      parent.round < block.round,
+      block.justified implies notarized(block.parent),
+      Correct.contains(block.proposer) implies block.justified,
+    }
+  })
+
+  /// Every share names a block that exists.
+  val sharesKnown: bool = Ids.forall(b => (notes.get(b) != Set() or finals.get(b) != Set()) implies has(b))
+
+  /// A correct replica entered its round on a notarization of the round
+  /// before.
+  val replicasEnter: bool = Correct.forall(r => match replicas.get(r).entered {
+    | Known(b) => has(b) and notarized(b) and roundOf(b) + 1 == replicas.get(r).round
+    | Forgotten => true
+  })
+
+  /// A correct replica holds valid blocks of its round.
+  val replicasHold: bool = Correct.forall(r => {
+    val s = replicas.get(r)
+    Ids.forall(b => s.seen.contains(b) implies (has(b) and valid(b) and roundOf(b) == s.round))
+  })
+
+  /// A correct replica's shares are the ones it keeps, for valid blocks of
+  /// its round or earlier ones, and those of its round it holds.
+  val replicasNote: bool = Correct.forall(r => {
+    val s = replicas.get(r)
+    Ids.forall(b => and {
+      notes.get(b).contains(r) iff s.noted.contains(b),
+      s.noted.contains(b) implies and {
+        has(b),
+        valid(b),
+        roundOf(b) <= s.round,
+        roundOf(b) == s.round implies s.seen.contains(b),
+      },
+    })
+  })
+
+  /// A correct replica proposed in the rounds it says it did, none after
+  /// its own.
+  val replicasPropose: bool = Correct.forall(r => {
+    val s = replicas.get(r)
+    and {
+      Ids.forall(b => (has(b) and blocks.get(b).proposer == r) implies s.proposed.contains(roundOf(b))),
+      Rounds.forall(x => s.proposed.contains(x) implies x <= s.round),
+    }
+  })
+
+  /// A correct replica shared finalization for a notarized block of a
+  /// round it left, and in that round for no other block.
+  val replicasFinalize: bool = Correct.forall(r => {
+    val s = replicas.get(r)
+    Ids.forall(b => finals.get(b).contains(r) implies and {
+      notarized(b),
+      roundOf(b) < s.round,
+      Ids.forall(c => (s.noted.contains(c) and roundOf(c) == roundOf(b)) implies c == b),
+    })
+  })
+
+  /// A correct replica learned of finalized blocks only.
+  val replicasDecide: bool =
+    Correct.forall(r => Ids.forall(d => replicas.get(r).decided.contains(d) implies (has(d) and finalized(d))))
+
+  /// A finalized block is notarized, and every notarized block of its
+  /// round or a later one extends it.
+  val finalizedPrefix: bool = Ids.forall(b => finalized(b) implies and {
+    notarized(b),
+    Ids.forall(c => (has(c) and notarized(c) and roundOf(c) >= roundOf(b)) implies extends(c, b)),
+  })
+
+  /// `inductive` but `typed`. Of `safety` it holds the parts that no
+  /// other part implies: `check.sh` checks that it implies the rest, which
+  /// as part of it would make each check some ten times larger.
+  val lemmas: bool = and {
+    blocksChain,
+    sharesKnown,
+    replicasEnter,
+    replicasHold,
+    replicasNote,
+    replicasPropose,
+    replicasFinalize,
+    replicasDecide,
+    notarizedChains,
+    finalizedPrefix,
+    proposesOnce,
+    oneSharePerRank,
+    finalizesOnce,
+  }
+
+  /// What makes `safety` hold after every step.
+  val inductive: bool = typed and lemmas
+
+  /// Whether a step came after `init` or `assumed`. The checks of the
+  /// steps check `kept`, not `inductive`: Apalache checks an invariant in
+  /// every state of a run, the first too, and in the state `assumed` makes
+  /// it can take far longer to show that `inductive` holds than in the
+  /// state after the step, though `assumed` makes it hold there.
+  var stepped: bool
+
+  /// `inductive`, after a step: a part at a time, which Apalache checks
+  /// one by one.
+  val kept: bool = and {
+    stepped implies typed,
+    stepped implies blocksChain,
+    stepped implies sharesKnown,
+    stepped implies replicasEnter,
+    stepped implies replicasHold,
+    stepped implies replicasNote,
+    stepped implies replicasPropose,
+    stepped implies replicasFinalize,
+    stepped implies replicasDecide,
+    stepped implies notarizedChains,
+    stepped implies finalizedPrefix,
+    stepped implies proposesOnce,
+    stepped implies oneSharePerRank,
+    stepped implies finalizesOnce,
+  }
+
+  /// `init`, with no step yet.
+  action started: bool = all { init, stepped' = false }
+
+  /// Any step: the checks of `init` and of `safety` take none, but name
+  /// one, which assigns `stepped` too.
+  action stepping: bool = all { step, stepped' = true }
+
+  // ------------------------------------------------------------------
+  // The kinds of step, as `correctStep` and `faultyStep` take them, one
+  // action each, so that each is checked on its own. `check.sh` checks
+  // that they call every action those two do. Blocks are picked from the
+  // constant `Ids`, which Apalache solves faster than a pick from the
+  // state.
+  // ------------------------------------------------------------------
+
+  action proposeStep: bool = {
+    nondet r = Correct.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, propose(r) }
+  }
+  action receiveStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, receive(r, b) }
+  }
+  action waitStep: bool = {
+    nondet r = Correct.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, wait(r) }
+  }
+  action advanceStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, advance(r, b) }
+  }
+  action finalizeStep: bool = {
+    nondet r = Correct.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, finalize(r, b) }
+  }
+  action crashStep: bool = {
+    nondet r = Correct.oneOf()
+    all { stepped' = true, replicas.get(r).round <= MaxRound, crash(r) }
+  }
+  action faultyProposeStep: bool = {
+    nondet f = Faulty.oneOf()
+    nondet round = Rounds.oneOf()
+    nondet slot = Slots.oneOf()
+    nondet parent = AllIds.oneOf()
+    all { stepped' = true, faultyPropose(f, round, slot, parent) }
+  }
+  action faultyNotarizeStep: bool = {
+    nondet f = Faulty.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, faultyNotarize(f, b) }
+  }
+  action faultyFinalizeStep: bool = {
+    nondet f = Faulty.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, faultyFinalize(f, b) }
+  }
 }

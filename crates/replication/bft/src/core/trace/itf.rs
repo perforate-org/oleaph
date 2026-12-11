@@ -1,6 +1,8 @@
 //! The states of `specs/rounds/rounds.qnt`, read from a trace in the
 //! Informal Trace Format (ITF) with `oleaph_itf`.
 
+use std::collections::BTreeSet;
+
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
 use super::{Block, Name, Picks, Replica, Share, State};
@@ -15,11 +17,24 @@ impl State {
         Ok(Self {
             replicas: pairs(step.var("replicas")?, text, Replica::read)?,
             blocks: pairs(step.var("blocks")?, nat, Block::read)?,
-            notes: each(step.var("notes")?, Share::read)?,
-            finals: each(step.var("finals")?, Share::read)?,
+            notes: Share::pool(step.var("notes")?)?,
+            finals: Share::pool(step.var("finals")?)?,
             action: step.action()?.to_owned(),
             picks: Picks::read(step)?,
         })
+    }
+
+    /// The blocks a replica that learned `learned` are finalized decides:
+    /// those and every block before them but the genesis block.
+    pub(super) fn decided(&self, learned: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let mut decided = BTreeSet::new();
+        for &finalized in learned {
+            let mut id = finalized;
+            while id != 0 && decided.insert(id) {
+                id = self.blocks.get(&id).map_or(0, |block| block.parent);
+            }
+        }
+        decided
     }
 
     /// The replica the action stood for.
@@ -79,11 +94,17 @@ impl Block {
 }
 
 impl Share {
-    fn read(share: Term<'_>) -> Result<Self> {
-        Ok(Self {
-            signer: text(share.field("signer")?)?,
-            block: share.field("block")?.nat()?,
-        })
+    /// The shares of a pool, which maps each block to its signers.
+    fn pool(pool: Term<'_>) -> Result<BTreeSet<Self>> {
+        let signers: Vec<(u64, Vec<String>)> = pairs(pool, nat, |signers| each(signers, text))?;
+        Ok(signers
+            .into_iter()
+            .flat_map(|(block, signers)| {
+                signers
+                    .into_iter()
+                    .map(move |signer| Self { signer, block })
+            })
+            .collect())
     }
 }
 
