@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use oleaph_bft::{
     Block, ChangeCertificate, Division, Domain, Endorsement, Epoch, Feed, Feeds, Justify, Ledger,
-    Setting, Settled, Terms, Time, View, Vouchers,
+    Rank, Setting, Settled, Terms, Time, View, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, SigningKey};
@@ -965,7 +965,7 @@ impl Replay {
         );
         self.view += 1;
         let block = Block::new(
-            View::new(self.view),
+            (View::new(self.view), Rank::TOP),
             Justify::Genesis,
             Time::ZERO,
             vec![listed.order().unwrap().encode()],

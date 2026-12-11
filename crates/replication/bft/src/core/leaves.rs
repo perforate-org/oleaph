@@ -51,8 +51,9 @@ pub(crate) struct Leaves(BTreeMap<View, (Recipe, Arc<lms::Secret>)>);
 
 impl Leaves {
     /// How many of a key's views it keeps in hand before it asks for the
-    /// next key: a quarter of them.
-    const SPARE: u64 = 4;
+    /// next key: half of them, so that the next is decided in time.
+    /// Eight leaves a view leave a key of height 5 four views.
+    const SPARE: u64 = 2;
 
     /// Holds `secret`, made by `recipe`, which signs from view `since`.
     pub(crate) fn hold(&mut self, since: View, recipe: Recipe, secret: Arc<lms::Secret>) {
@@ -251,7 +252,7 @@ mod tests {
     use super::{Forge, Leaves, Recipe, Signer};
     use crate::fixture::{DOMAIN, committee, forged, key, mint};
     use crate::rejection::Rejection;
-    use crate::view::View;
+    use crate::view::{Rank, View};
     use crate::vote::{Ballot, Deed, Introduction, Introductions, Sign as _};
 
     fn root(node: u64, nonce: u8) -> lms::Public {
@@ -288,12 +289,12 @@ mod tests {
         let signer = Signer::new(&identity, &leaves, |since, public: &lms::Public| {
             known.introduces(node, since, public)
         });
-        let ballot = signer.ballot(View::new(6), Deed::Vote, b"vote");
+        let ballot = signer.ballot(View::new(6), Deed::Notarize(Rank::TOP), b"vote");
         assert!(matches!(ballot, Ballot::Leaf { .. }), "{ballot:?}");
         let check = |signed: &Ballot, keys: &Introductions, at, message: &[u8]| {
             signed.check(&committee, keys, at, message)
         };
-        let at = (node, View::new(6), Deed::Vote);
+        let at = (node, View::new(6), Deed::Notarize(Rank::TOP));
         assert_eq!(check(&ballot, &known, at, b"vote"), Ok(()), "valid");
         let forged = Err(Rejection::Forged(node));
         assert_eq!(
@@ -302,7 +303,12 @@ mod tests {
             "another message"
         );
         assert_eq!(
-            check(&ballot, &known, (node, View::new(7), Deed::Vote), b"vote"),
+            check(
+                &ballot,
+                &known,
+                (node, View::new(7), Deed::Notarize(Rank::TOP)),
+                b"vote"
+            ),
             forged,
             "another view"
         );
@@ -325,7 +331,7 @@ mod tests {
             check(
                 &ballot,
                 &known,
-                (NodeId::new(9), View::new(6), Deed::Vote),
+                (NodeId::new(9), View::new(6), Deed::Notarize(Rank::TOP)),
                 b"vote"
             ),
             Err(Rejection::Stranger(NodeId::new(9))),
@@ -335,7 +341,7 @@ mod tests {
             check(
                 &ballot,
                 &known,
-                (NodeId::new(3), View::new(6), Deed::Vote),
+                (NodeId::new(3), View::new(6), Deed::Notarize(Rank::TOP)),
                 b"vote"
             ),
             Err(Rejection::Unintroduced(NodeId::new(3), View::new(4))),
@@ -349,7 +355,7 @@ mod tests {
             Ok(()),
             "beside another"
         );
-        let plain = key(2).ballot(View::new(6), Deed::Vote, b"vote");
+        let plain = key(2).ballot(View::new(6), Deed::Notarize(Rank::TOP), b"vote");
         assert_eq!(plain, Ballot::Identity(key(2).sign(b"vote")), "identity");
         assert_eq!(
             check(&plain, &Introductions::default(), at, b"vote"),
@@ -401,7 +407,7 @@ mod tests {
                 Signer::new(&key(2), &leaves, |since, public: &lms::Public| {
                     known.introduces(node, since, public)
                 })
-                .ballot(View::new(view), Deed::Vote, b"vote"),
+                .ballot(View::new(view), Deed::Notarize(Rank::TOP), b"vote"),
                 Ballot::Identity(_)
             )
         };
@@ -413,18 +419,18 @@ mod tests {
         known.decide(&introduce(2, 4, 1));
         assert!(identity(&known, 3), "before the key");
         assert!(!identity(&known, 4), "from its first view");
-        assert!(!identity(&known, 11), "its last view");
-        assert!(identity(&known, 12), "past its leaves");
+        assert!(!identity(&known, 7), "its last view");
+        assert!(identity(&known, 8), "past its leaves");
     }
 
     #[test]
-    fn a_member_needs_a_key_when_a_quarter_of_its_views_are_left() {
+    fn a_member_needs_a_key_when_half_its_views_are_left() {
         assert!(Leaves::default().short(View::new(1)), "none");
-        // Eight views a key of height 5: two of them a quarter.
+        // Four views a key of height 5: two of them half.
         let leaves = leaves(2, 4, 1);
-        assert!(!leaves.short(View::new(9)), "three left");
-        assert!(!leaves.short(View::new(10)), "two left");
-        assert!(leaves.short(View::new(11)), "one left");
+        assert!(!leaves.short(View::new(5)), "three left");
+        assert!(!leaves.short(View::new(6)), "two left");
+        assert!(leaves.short(View::new(7)), "one left");
         assert_eq!(leaves.last(), Some(View::new(4)), "the newest");
         let mut cleared = leaves;
         cleared.clear();

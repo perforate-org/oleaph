@@ -878,7 +878,7 @@ mod tests {
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
-    use crate::view::{Time, View};
+    use crate::view::{Rank, Time, View};
     use crate::vote::Justify;
 
     /// `batch` as a block's command, from the tests' client, with nonce
@@ -889,7 +889,12 @@ mod tests {
     }
 
     fn block(view: u64, commands: Vec<Vec<u8>>) -> Block {
-        Block::new(View::new(view), Justify::Genesis, Time::new(view), commands)
+        Block::new(
+            (View::new(view), Rank::TOP),
+            Justify::Genesis,
+            Time::new(view),
+            commands,
+        )
     }
 
     /// The key `key` alone.
@@ -964,7 +969,7 @@ mod tests {
             })
             .collect();
         Block::new(
-            View::new(view),
+            (View::new(view), Rank::TOP),
             Justify::Genesis,
             Time::new(nanos(seconds)),
             commands,

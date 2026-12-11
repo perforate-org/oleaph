@@ -1,23 +1,22 @@
-//! Who leads each view: a member drawn by a hash of the view, from the
-//! committee less those that missed their turn lately.
+//! Who proposes in each view, by rank: members drawn by a hash of the
+//! view, from the committee less those that missed their turn lately.
 //!
-//! A member that is down, or silent, misses each view it leads, and a
-//! block commits only after the leaders of two views in a row certify it
-//! and its child: with one silent member in four, under half the runs of
-//! three views carry a commit. So the decided blocks keep a record of the
-//! last turns: for each view a decided block was proposed in, that its
-//! leader kept its turn; for each view between a block and the next one
-//! decided, while there was something to decide, that its leader missed
-//! it. A member whose last turn on record was missed is drawn no more,
-//! until that turn drops off the record and it is drawn again: if it is
-//! still silent, it misses once more.
+//! Every view has one block on the decided chain, since a replica moves
+//! on to a view only on a notarized block of the view before. Its
+//! proposer kept its turn; when it is not the top-ranked proposer of the
+//! view, the top one missed its turn: it was down, silent or slow, or
+//! proposed twice. A member whose last turn on record was missed is
+//! drawn no more, until that turn drops off the record and it is drawn
+//! again: if it is still silent, it misses once more. A turn drops off
+//! once [`SPAN`] views came after the window's end.
 //!
 //! The record is part of the decided state: every replica that applied
-//! the same blocks, or took the same checkpoint, draws the same leaders.
-//! It looks only at turns [`LAG`] views or more before the view drawn,
-//! which replicas that keep up decided alike by then. One that lags may
-//! draw otherwise for a while; it votes for no block it does not take
-//! for its leader's, which costs it votes, never safety.
+//! the same blocks, or took the same checkpoint, draws the same
+//! proposers. It looks only at the turns of the [`SPAN`] views that end
+//! [`LAG`] views before the view drawn, which replicas that keep up
+//! decided alike by then, however far past them each decided. One that
+//! lags may draw otherwise for a while; it notarizes no block it does not
+//! take for its rank's, which costs it shares, never safety.
 
 use std::cmp;
 use std::collections::{BTreeMap, VecDeque};
@@ -27,7 +26,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
 use crate::block::Block;
-use crate::committee::{Committee, draw};
+use crate::committee::{Committee, Ranking, rank};
 use crate::view::View;
 use crate::wire::{put_count, put_node, put_view, read_count, read_node, read_view};
 
@@ -35,9 +34,15 @@ use crate::wire::{put_count, put_node, put_view, read_count, read_node, read_vie
 /// of later views may not yet be decided by every replica that keeps up.
 pub const LAG: u64 = 8;
 
-/// How many turns the record keeps: a member that missed is drawn again
-/// once this many turns of others came after.
-pub const TURNS: usize = 32;
+/// How many views the turns a ranking looks at span: a member that missed
+/// is drawn again once this many views came after its turn, unless it
+/// missed again.
+pub const SPAN: u64 = 16;
+
+/// How many turns the record keeps: every turn of the views a ranking
+/// looks at, two to a view at most, for a replica that decided up to the
+/// view before the one drawn: `2 (SPAN + LAG)`.
+pub const TURNS: usize = 48;
 
 /// How many of its own last turns the record keeps for each member, to
 /// tell how often it fails: those it kept and those it missed.
@@ -111,9 +116,10 @@ impl Track {
 /// Whether a leader kept its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kept {
-    /// A block it proposed in its view was decided.
+    /// A block it proposed was decided.
     Kept,
-    /// Its view passed with something to decide, and no block of it was.
+    /// It held the top rank of its view, and the block decided there is
+    /// another's.
     Missed,
 }
 
@@ -125,41 +131,10 @@ struct Turn {
     kept: Kept,
 }
 
-/// Whether the leaders after a decided block had something to decide:
-/// commands, or blocks of commands not yet shown decided. A correct
-/// leader then proposes; otherwise it may let its view pass idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum After {
-    /// They had.
-    Busy,
-    /// They had not.
-    Idle,
-}
-
-/// Whether a decided block holds no commands and certifies the block it
-/// extends in the very next view: a block whose certificate decides that
-/// one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shows {
-    /// It does.
-    Decision,
-    /// It holds commands, or does not follow its parent.
-    Nothing,
-}
-
-/// The last decided block, as the next one needs it to know whose turns
-/// it missed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Tip {
-    view: View,
-    after: After,
-    shows: Shows,
-}
-
-/// The last turns the decided blocks record, and the leaders they draw.
+/// The last turns the decided blocks record, and the proposers they
+/// draw.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Schedule {
-    tip: Option<Tip>,
     /// Oldest first, [`TURNS`] at most.
     turns: VecDeque<Turn>,
     /// Each member's own last turns, since the committee began.
@@ -167,16 +142,21 @@ pub struct Schedule {
 }
 
 impl Schedule {
-    /// The leader of `view` in `committee`: drawn from the members less
-    /// those whose last turn on record, of the turns [`LAG`] views or
-    /// more before `view`, they missed. It leaves out `f` at most, those
-    /// that missed last first, so that the members drawn from are a
-    /// quorum.
+    /// The proposers of `view` in `committee` by rank: drawn from the
+    /// members less those whose last turn on record, of the turns of the
+    /// [`SPAN`] views that end [`LAG`] views before `view`, they missed. It leaves out `f`
+    /// at most, those that missed last first, so that the members drawn
+    /// from are a quorum.
     #[must_use]
-    pub fn leader(&self, committee: &Committee, view: View) -> Option<NodeId> {
+    pub fn ranking(&self, committee: &Committee, view: View) -> Ranking {
         let before = view.get().saturating_sub(LAG);
+        let since = before.saturating_sub(SPAN);
         let mut last: BTreeMap<NodeId, Turn> = BTreeMap::new();
-        for turn in self.turns.iter().filter(|turn| turn.view.get() < before) {
+        let window = self
+            .turns
+            .iter()
+            .filter(|turn| (since..before).contains(&turn.view.get()));
+        for turn in window {
             let _older = last.insert(turn.leader, *turn);
         }
         let mut missed: Vec<Turn> = last
@@ -188,7 +168,7 @@ impl Schedule {
         let candidates = committee
             .members()
             .filter(|member| missed.iter().all(|turn| turn.leader != *member));
-        draw(view, candidates)
+        rank(view, candidates)
     }
 
     /// Each member's own last turns on record, by member: the members that
@@ -198,47 +178,23 @@ impl Schedule {
         &self.tracks
     }
 
-    /// Records the turns that `block`, decided right after the last block
-    /// recorded, shows: its leader kept its turn, and, when the block
-    /// before left something to decide, the leaders of the views between
-    /// the two missed theirs.
+    /// Records the turns that `block`, the next decided block, shows:
+    /// its proposer kept its turn, and the top-ranked proposer of its
+    /// view, when that is another, missed its.
     pub fn record(&mut self, committee: &Committee, block: &Block) {
         let view = block.view();
-        if let Some(tip) = self.tip.filter(|tip| tip.after == After::Busy) {
-            // Only the last turns stay on record.
-            let window = u64::try_from(TURNS).unwrap_or(u64::MAX);
-            let first = tip
-                .view
-                .get()
-                .saturating_add(1)
-                .max(view.get().saturating_sub(window));
-            for missed in first..view.get() {
-                self.take(committee, View::new(missed), Kept::Missed);
-            }
+        let ranking = self.ranking(committee, view);
+        let proposer = ranking.at(block.rank());
+        if let Some(top) = ranking.top().filter(|top| Some(*top) != proposer) {
+            self.take(view, top, Kept::Missed);
         }
-        self.take(committee, view, Kept::Kept);
-        let empty = block.commands().is_empty();
-        let shows = if empty && view.follows(block.justify().view()) {
-            Shows::Decision
-        } else {
-            Shows::Nothing
-        };
-        // The leader of the next view may idle once the block it extends
-        // holds no commands and shows the decision of the last that did.
-        let parent_shows = self.tip.map(|tip| tip.shows);
-        let after = if empty && parent_shows == Some(Shows::Decision) {
-            After::Idle
-        } else {
-            After::Busy
-        };
-        self.tip = Some(Tip { view, after, shows });
+        if let Some(proposer) = proposer {
+            self.take(view, proposer, Kept::Kept);
+        }
     }
 
-    /// Records the turn of `view`'s leader, as drawn now.
-    fn take(&mut self, committee: &Committee, view: View, kept: Kept) {
-        let Some(leader) = self.leader(committee, view) else {
-            return;
-        };
+    /// Records a turn of `view`: `leader`'s, kept or missed.
+    fn take(&mut self, view: View, leader: NodeId, kept: Kept) {
         self.turns.push_back(Turn { view, leader, kept });
         let track = self.tracks.entry(leader).or_default();
         *track = track.after(kept);
@@ -246,28 +202,12 @@ impl Schedule {
         let _oldest = self.turns.drain(..excess);
     }
 
-    /// Writes the record: the tip, if any, then the turns.
+    /// Writes the record: the turns, then each member's track.
     ///
     /// # Errors
     ///
     /// When `out` fails.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        match self.tip {
-            None => out.write_all(&[0])?,
-            Some(tip) => {
-                let after = match tip.after {
-                    After::Busy => 0,
-                    After::Idle => 1,
-                };
-                let shows = match tip.shows {
-                    Shows::Nothing => 0,
-                    Shows::Decision => 1,
-                };
-                out.write_all(&[1])?;
-                put_view(out, tip.view)?;
-                out.write_all(&[after, shows])?;
-            }
-        }
         put_count(out, self.turns.len())?;
         for turn in &self.turns {
             put_view(out, turn.view)?;
@@ -293,24 +233,6 @@ impl Schedule {
     /// When the bytes end early, a tag is unknown, or it holds more than
     /// [`TURNS`] turns.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tip = match reader.read::<u8>()? {
-            0 => None,
-            1 => {
-                let view = read_view(reader)?;
-                let after = match reader.read::<u8>()? {
-                    0 => After::Busy,
-                    1 => After::Idle,
-                    other => return Err(DecodeError::Tag(other)),
-                };
-                let shows = match reader.read::<u8>()? {
-                    0 => Shows::Nothing,
-                    1 => Shows::Decision,
-                    other => return Err(DecodeError::Tag(other)),
-                };
-                Some(Tip { view, after, shows })
-            }
-            other => return Err(DecodeError::Tag(other)),
-        };
         let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
         if count > TURNS {
             return Err(DecodeError::Invalid);
@@ -340,7 +262,7 @@ impl Schedule {
             }
             let _first = tracks.insert(member, track);
         }
-        Ok(Self { tip, turns, tracks })
+        Ok(Self { turns, tracks })
     }
 }
 
@@ -351,28 +273,46 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
 
-    use super::{Kept, LAG, OWN_TURNS, Schedule, TURNS, Track};
+    use super::{Kept, LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
     use crate::block::Block;
     use crate::fixture::committee;
-    use crate::view::View;
-    use crate::vote::{BlockId, Certificate, Justify};
+    use crate::view::{Rank, Time, View};
+    use crate::vote::{BlockId, Certificate, Justify, Stage};
 
-    /// A decided block in `view`, holding `commands` commands, that
-    /// certifies a block of view `justify`.
-    fn block(view: u64, justify: u64, commands: usize) -> Block {
+    /// A decided block of `rank` in `view`, on a block of the view before.
+    fn block(view: u64, rank: Rank) -> Block {
         let justify = Justify::Certified(Certificate::new(
-            View::new(justify),
+            (
+                View::new(view.saturating_sub(1)),
+                Stage::Notarize(Rank::TOP),
+            ),
             BlockId::GENESIS,
             BTreeMap::new(),
         ));
-        Block::untimed(View::new(view), justify, vec![b"c".to_vec(); commands])
+        Block::new((View::new(view), rank), justify, Time::ZERO, Vec::new())
     }
 
-    /// The members `schedule` draws for the views from `from` on, over a
-    /// stretch long enough to draw each of them.
+    /// The second rank.
+    fn second() -> Rank {
+        Rank::TOP.next().unwrap()
+    }
+
+    /// The top-ranked proposer of `view` in the committee.
+    fn top(view: u64) -> NodeId {
+        committee().ranking(View::new(view)).top().unwrap()
+    }
+
+    /// The members `schedule` draws at any rank for the views from `from`
+    /// on, over a stretch shorter than [`SPAN`].
     fn drawn(schedule: &Schedule, from: u64) -> BTreeSet<NodeId> {
-        (from..from.saturating_add(400))
-            .filter_map(|view| schedule.leader(&committee(), View::new(view)))
+        (from..from.saturating_add(SPAN >> 1))
+            .flat_map(|view| {
+                let ranking = schedule.ranking(&committee(), View::new(view));
+                ranking
+                    .proposers()
+                    .map(|(_, member)| member)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -381,61 +321,64 @@ mod tests {
         committee().members().collect()
     }
 
-    /// A schedule that recorded blocks in `views`, each with a command.
-    fn recorded(views: &[u64]) -> Schedule {
+    /// A schedule that recorded a block in each view of `views`, of the
+    /// rank given.
+    fn recorded(views: &[(u64, Rank)]) -> Schedule {
         let mut schedule = Schedule::default();
-        let mut justify = 0;
-        for view in views {
-            schedule.record(&committee(), &block(*view, justify, 1));
-            justify = *view;
+        for (view, rank) in views {
+            schedule.record(&committee(), &block(*view, *rank));
         }
         schedule
     }
 
     #[test]
-    fn without_misses_the_leaders_are_the_committees() {
-        let schedule = recorded(&[1, 2, 3, 4, 5]);
+    fn without_misses_the_rankings_are_the_committees() {
+        let schedule = recorded(&[1, 2, 3, 4, 5].map(|view| (view, Rank::TOP)));
+        assert!(
+            schedule.turns.iter().all(|turn| turn.kept == Kept::Kept),
+            "every top kept its turn"
+        );
         for view in 0..200 {
             let view = View::new(view);
             assert_eq!(
-                schedule.leader(&committee(), view),
-                committee().leader(view),
+                schedule.ranking(&committee(), view),
+                committee().ranking(view),
                 "{view}"
             );
         }
     }
 
-    /// The first view whose next two views have leaders of their own.
-    fn two_leaders() -> u64 {
-        let leader = |view: u64| committee().leader(View::new(view));
-        (1..64)
-            .find(|view: &u64| leader(view.saturating_add(1)) != leader(view.saturating_add(2)))
-            .unwrap()
-    }
-
     #[test]
-    fn a_leader_that_missed_is_drawn_no_more_until_its_turn_drops_off() {
-        let start = two_leaders();
-        let silent = committee().leader(View::new(start + 1)).unwrap();
-        let mut schedule = recorded(&[start, start + 2]);
-        let missed = start + 1 + LAG + 1;
+    fn a_top_that_missed_is_drawn_no_more_until_its_turn_drops_off() {
+        let silent = top(2);
+        let mut schedule = recorded(&[(1, Rank::TOP), (2, second()), (3, Rank::TOP)]);
+        let missed = 2 + LAG + 1;
         for view in 0..missed {
             let view = View::new(view);
             assert_eq!(
-                schedule.leader(&committee(), view),
-                committee().leader(view),
+                schedule.ranking(&committee(), view),
+                committee().ranking(view),
                 "{view}: too soon to tell"
             );
         }
         let mut others = everyone();
         let _silent = others.remove(&silent);
         assert_eq!(drawn(&schedule, missed), others, "all but the silent one");
+        let back = 2 + LAG + SPAN + 1;
+        assert!(
+            (missed..back).all(|view| {
+                schedule
+                    .ranking(&committee(), View::new(view))
+                    .of(silent)
+                    .is_none()
+            }),
+            "at no rank"
+        );
+        assert_eq!(drawn(&schedule, back), everyone(), "until its turn is old");
         // Turns of others push the miss off the record.
-        let mut justify = start + 2;
-        let mut view = start + 3;
+        let mut view = 4;
         while schedule.turns.iter().any(|turn| turn.kept == Kept::Missed) {
-            schedule.record(&committee(), &block(view, justify, 1));
-            justify = view;
+            schedule.record(&committee(), &block(view, Rank::TOP));
             view += 1;
         }
         assert_eq!(schedule.turns.len(), TURNS, "the last turns only");
@@ -444,13 +387,13 @@ mod tests {
 
     #[test]
     fn each_member_s_own_turns_are_on_its_track() {
-        let start = two_leaders();
-        let silent = committee().leader(View::new(start + 1)).unwrap();
-        let schedule = recorded(&[start, start + 2]);
+        let silent = top(2);
+        let schedule = recorded(&[(1, Rank::TOP), (2, second())]);
         let missing = schedule.tracks()[&silent];
+        let own = u32::from(top(1) == silent);
         assert_eq!(
             (missing.turns(), missing.missed()),
-            (1, 1),
+            (1 + own, 1),
             "the turn it missed"
         );
         assert!(missing.missed_last(1), "its last");
@@ -465,7 +408,7 @@ mod tests {
                 track.turns()
             })
             .sum();
-        assert_eq!(kept, 2, "the others kept theirs");
+        assert_eq!(kept, 2 - own, "the others kept theirs");
     }
 
     #[test]
@@ -495,61 +438,34 @@ mod tests {
 
     #[test]
     fn no_more_than_f_are_left_out_the_last_to_miss_first() {
-        let leader = |view| committee().leader(View::new(view)).unwrap();
-        let start = two_leaders();
-        let schedule = recorded(&[start, start + 3]);
-        let mut drawn = drawn(&schedule, start + 3 + LAG);
-        assert!(!drawn.contains(&leader(start + 2)), "the last to miss");
-        assert!(drawn.remove(&leader(start + 1)), "the one before is drawn");
+        // Two views in a row whose tops differ, and whose second view's
+        // second rank is not the first view's top, which would keep a turn.
+        let start = (1..64)
+            .find(|view: &u64| {
+                let next = view + 1;
+                top(*view) != top(next)
+                    && committee().ranking(View::new(next)).at(second()) != Some(top(*view))
+            })
+            .unwrap();
+        let schedule = recorded(&[(start, second()), (start + 1, second())]);
+        let mut drawn = drawn(&schedule, start + 1 + LAG + 1);
+        assert!(!drawn.contains(&top(start + 1)), "the last to miss");
+        assert!(drawn.remove(&top(start)), "the one before is drawn");
         assert_eq!(drawn.len(), 2, "the rest");
     }
 
     #[test]
-    fn views_left_idle_after_a_decision_shown_are_not_missed() {
-        let quiet = |last: usize| {
-            let mut schedule = Schedule::default();
-            schedule.record(&committee(), &block(1, 0, 1));
-            schedule.record(&committee(), &block(2, 1, 0));
-            schedule.record(&committee(), &block(3, 2, last));
-            schedule.record(&committee(), &block(20, 3, 1));
-            schedule
-        };
-        let idle = quiet(0);
-        assert!(
-            idle.turns.iter().all(|turn| turn.kept == Kept::Kept),
-            "nothing was left to decide"
-        );
-        let busy = quiet(1);
-        assert_eq!(
-            busy.turns
-                .iter()
-                .filter(|turn| turn.kept == Kept::Missed)
-                .count(),
-            16,
-            "views 4 to 19 had a command to decide"
-        );
-        // A block that does not follow the one it certifies shows no
-        // decision, and leaves its successors busy.
-        let mut gapped = Schedule::default();
-        gapped.record(&committee(), &block(1, 0, 1));
-        gapped.record(&committee(), &block(3, 1, 0));
-        gapped.record(&committee(), &block(4, 3, 0));
-        gapped.record(&committee(), &block(6, 4, 1));
-        let missed: Vec<u64> = gapped
-            .turns
-            .iter()
-            .filter(|turn| turn.kept == Kept::Missed)
-            .map(|turn| turn.view.get())
-            .collect();
-        assert_eq!(missed, vec![2, 5], "the views it waited for");
+    fn the_record_keeps_every_turn_a_ranking_looks_at() {
+        assert_eq!(u64::try_from(TURNS), Ok(2 * (SPAN + LAG)));
     }
 
     #[test]
-    fn a_long_gap_records_only_the_last_turns() {
-        let schedule = recorded(&[1, 1000]);
+    fn the_record_keeps_only_the_last_turns() {
+        let views: Vec<_> = (1..100).map(|view| (view, second())).collect();
+        let schedule = recorded(&views);
         assert_eq!(schedule.turns.len(), TURNS, "capped");
-        let first = schedule.turns.front().map(|turn| turn.view.get());
-        assert_eq!(first, Some(1000 - 31), "the last of the gap");
+        let last = schedule.turns.back().map(|turn| turn.view.get());
+        assert_eq!(last, Some(99), "the last");
     }
 
     #[test]
@@ -562,8 +478,8 @@ mod tests {
         };
         for schedule in [
             Schedule::default(),
-            recorded(&[1, 3, 4]),
-            recorded(&[1, 1000]),
+            recorded(&[(1, Rank::TOP), (2, second()), (3, Rank::TOP)]),
+            recorded(&(1..100).map(|view| (view, second())).collect::<Vec<_>>()),
         ] {
             let mut bytes = Vec::new();
             schedule.encode(&mut bytes).unwrap();
@@ -572,26 +488,18 @@ mod tests {
             let _last = cut.pop();
             assert!(decode(&cut).is_err(), "cut {schedule:?}");
         }
-        let mut idle = Schedule::default();
-        idle.record(&committee(), &block(1, 0, 0));
-        idle.record(&committee(), &block(2, 1, 0));
+        let schedule = recorded(&[(1, Rank::TOP), (2, second())]);
         let mut bytes = Vec::new();
-        idle.encode(&mut bytes).unwrap();
-        assert_eq!(decode(&bytes), Ok(idle.clone()), "an idle tip");
-        // The tip's tag, its after and shows, and a turn's kept.
-        let tip_at = 0;
-        let after_at = 1 + 8;
+        schedule.encode(&mut bytes).unwrap();
         // The last turn's kept, before the tracks: a count, then each
         // member, its turns and its misses.
-        let kept_at = bytes.len() - 1 - (4 + 20 * idle.tracks().len());
-        for at in [tip_at, after_at, after_at + 1, kept_at] {
-            let mut damaged = bytes.clone();
-            if let Some(byte) = damaged.get_mut(at) {
-                *byte = 7;
-            }
-            assert_eq!(decode(&damaged), Err(DecodeError::Tag(7)), "at {at}");
+        let kept_at = bytes.len() - 1 - (4 + 20 * schedule.tracks().len());
+        let mut damaged = bytes.clone();
+        if let Some(byte) = damaged.get_mut(kept_at) {
+            *byte = 7;
         }
-        let mut many = vec![0];
+        assert_eq!(decode(&damaged), Err(DecodeError::Tag(7)), "a turn's kept");
+        let mut many = Vec::new();
         crate::wire::put_count(&mut many, TURNS + 1).unwrap();
         assert_eq!(decode(&many), Err(DecodeError::Invalid), "too many turns");
         // A track: more turns than kept, a miss beyond its turns, and
@@ -604,7 +512,7 @@ mod tests {
             entry
         };
         let tracks = |entries: &[Vec<u8>]| {
-            let mut encoded = vec![0];
+            let mut encoded = Vec::new();
             crate::wire::put_count(&mut encoded, 0).unwrap();
             crate::wire::put_count(&mut encoded, entries.len()).unwrap();
             for entry in entries {

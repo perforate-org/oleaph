@@ -16,22 +16,24 @@ use oleaph_crypto::merkle::Digest;
 pub use self::annals::Annals;
 pub use self::leaves::{Forge, Forged, Recipe};
 use self::leaves::{Leaves, Signer};
-pub use self::schedule::{LAG, OWN_TURNS, Schedule, TURNS, Track};
+pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
 pub(crate) use self::step::Record;
-pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To};
+pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
 use crate::attest::{Attestation, Attestations};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
 };
 use crate::committee::{
-    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
+    Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
+    Vouchers,
 };
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::timeout::{Timeout, TimeoutCertificate};
 use crate::view::Epoch;
-use crate::view::{Time, View};
-use crate::vote::{Ballot, BlockId, Certificate, Introduction, Introductions, Justify, Vote};
+use crate::view::{Rank, Time, View};
+use crate::vote::{
+    Ballot, BlockId, Certificate, Introduction, Introductions, Justify, Stage, Vote,
+};
 
 /// How far past its own clock a replica lets the time of a block it votes
 /// for run.
@@ -100,27 +102,29 @@ pub enum Event {
     Stated(Height, Digest),
 }
 
-/// One replica of a shard: `HotStuff` with a two-chain commit and a leader
-/// for each view in turn.
+/// One replica of a shard: rounds of ranked proposers, as the Internet
+/// Computer's consensus runs them, a round to a view.
 ///
-/// - **Views.** The leader of a view proposes a block that extends the
-///   newest certified block it knows. Replicas vote for it, sending their
-///   votes to the next leader, whose quorum of them certifies the block
-///   and starts the next view. A replica that waits too long gives up on
-///   the view; a quorum of give-ups certifies a timeout and starts the
-///   next view instead.
-/// - **Voting.** A replica votes once in a view at most, and only for a
-///   block that extends a certificate at least as new as the newest it
-///   knows, its *lock*.
+/// - **Proposals.** Each view has up to [`Rank::COUNT`] proposers in an
+///   order its hash draws. The proposer of rank `r` proposes once its
+///   turn comes, `r` delays after the view began, unless it holds a block
+///   of a lower rank already: a block of commands on top of a block of
+///   the view before that a quorum notarized.
+/// - **Notarization.** A replica shares notarization, with every replica,
+///   for valid blocks of its view whose rank's turn came: one block of
+///   each rank at most, none of a rank that proposed twice, and none
+///   above a lower rank it holds a block of. A quorum's shares notarize a
+///   block, and a replica moves on to the next view on any notarized
+///   block of its view, or of a later one.
+/// - **Finalization.** Leaving its view on a block it alone shared
+///   notarization for there, or none, a replica shares finalization for
+///   that block. A quorum's shares finalize it and its ancestors: any two
+///   quorums share an honest replica, so a view that finalizes a block
+///   notarizes no other, and every block after it extends it.
 /// - **Commands.** A replica hands the commands submitted to it to the
-///   leader who proposes next. A leader proposes only while there is
-///   something to decide: commands, or blocks of commands the others have
-///   not yet seen decided. An idle committee proposes nothing, and its
-///   views time out, ever more slowly.
-/// - **Commit.** A block commits when its child, proposed in the very
-///   next view, is certified: a quorum then holds a lock on it, and no
-///   later certificate can extend anything else. Committing a block
-///   commits its ancestors with it.
+///   proposers of its view. A proposer proposes only while it holds
+///   commands no block it extends holds: an idle committee stays in its
+///   view, and its timer only has it send again what it sent.
 /// - **Epochs.** A committee hands the shard on to the next by deciding
 ///   a block holding a [`ChangeCertificate`] it admits. It decides
 ///   nothing after that block, and votes no more: once it certifies the
@@ -136,30 +140,35 @@ pub struct Core {
     eras: Vec<Succession>,
     /// The view this replica is in.
     view: View,
-    /// The last view it voted or gave up in.
-    voted: View,
-    /// The newest certificate it knows.
-    lock: Justify,
+    /// The block of each rank it shared notarization for in its view.
+    noted: BTreeMap<Rank, BlockId>,
     /// The last view it proposed in.
     proposed: View,
-    /// The certificate of the view before, when that view timed out.
-    entered: Option<TimeoutCertificate>,
-    /// How many views in a row timed out.
-    failures: u32,
+    /// The notarization of the view before that it entered its view on.
+    entered: Justify,
+    /// The last rank whose turn came in its view.
+    turn: Rank,
+    /// How many times in a row its view made no progress for a while.
+    stalls: u32,
+    /// The shares it cast in its view, and the finalization shares it
+    /// cast for views it did not decide yet, to send again when its view
+    /// stalls.
+    cast: Vec<Vote>,
     /// The last block it decided, and its view.
     committed: (BlockId, View),
+    /// The newest block a quorum finalized, which it decides once it
+    /// holds the blocks up to it.
+    finalized: Option<Certificate>,
     /// Every block it has the body of.
     blocks: BTreeMap<BlockId, Block>,
+    /// The proposals of its view and later ones it heard, to pass on
+    /// those it notarized when its view stalls: a proposer's may not have
+    /// reached everyone.
+    heard: BTreeMap<(View, BlockId), Proposal>,
     /// Blocks it asked for.
     wanted: BTreeSet<BlockId>,
-    /// The blocks certified in each view after the last decided block's.
-    /// A view certifies one block at most, unless more than a third of
-    /// the committee is faulty.
-    certified: BTreeMap<View, BlockId>,
-    /// Votes it collects as the next view's leader.
-    votes: BTreeMap<View, BTreeMap<BlockId, BTreeMap<NodeId, Ballot>>>,
-    /// Timeouts of the current view.
-    timeouts: BTreeMap<NodeId, Timeout>,
+    /// The votes it collects, by view, stage and block.
+    votes: BTreeMap<(View, Stage, BlockId), BTreeMap<NodeId, Ballot>>,
     /// Commands submitted and not yet decided.
     pending: Vec<Vec<u8>>,
     /// The certified checkpoint its blocks start after: those before it
@@ -179,8 +188,8 @@ pub struct Core {
     /// Those it showed how its epochs succeeded, since its view began or
     /// its timer last fired: once in that time each.
     handed: BTreeSet<NodeId>,
-    /// What the decided blocks record: who leads each view, and the
-    /// endorsements of a change.
+    /// What the decided blocks record: who proposes in each view, and
+    /// the endorsements of a change.
     annals: Annals,
     /// The LMS keys it checks votes and proposals against: those the
     /// decided blocks introduce, and those of every block it holds of
@@ -230,10 +239,9 @@ impl Core {
         Self::recover(config, Recovered::default())
     }
 
-    /// A replica that ran before and remembers `recovered`. It starts in
-    /// the view after its lock's, or in the last view it voted or gave up
-    /// in, whichever is later, and does not propose again in a view it
-    /// proposed in.
+    /// A replica that ran before and remembers `recovered`. It goes on in
+    /// the view it was in, with the shares it cast there, and does not
+    /// propose again in a view it proposed in.
     #[must_use]
     pub fn recover(config: Config, recovered: Recovered) -> Self {
         let decided: Vec<Block> = recovered.decided().into_iter().cloned().collect();
@@ -243,18 +251,19 @@ impl Core {
         let mut core = Self {
             config,
             eras: Vec::new(),
-            view: View::GENESIS,
-            voted: safety.voted(),
-            lock: safety.lock().clone(),
+            view: safety.view(),
+            noted: safety.noted().clone(),
             proposed: safety.proposed(),
-            entered: None,
-            failures: 0,
+            entered: Justify::Genesis,
+            turn: Rank::TOP,
+            stalls: 0,
+            cast: Vec::new(),
             committed,
+            finalized: None,
             blocks,
+            heard: BTreeMap::new(),
             wanted: BTreeSet::new(),
-            certified: BTreeMap::new(),
             votes: BTreeMap::new(),
-            timeouts: BTreeMap::new(),
             pending: Vec::new(),
             base: certified.clone(),
             tally: Tally::since(certified),
@@ -362,12 +371,7 @@ impl Core {
             (certificate.block(), certificate.view()),
             |(_, view)| *view,
         );
-        self.certified = self
-            .committed
-            .1
-            .next()
-            .map(|next| self.certified.split_off(&next))
-            .unwrap_or_default();
+        self.forget_before(self.committed.1);
         let _newer = self.tally.adopt(certificate);
         self.compact(certificate)
     }
@@ -423,17 +427,18 @@ impl Core {
         self.tally = Tally::since(Some(succession.end().clone()));
         self.adopt(succession);
         self.view = View::GENESIS;
-        self.voted = View::GENESIS;
-        self.lock = Justify::Genesis;
+        self.noted.clear();
         self.proposed = View::GENESIS;
-        self.entered = None;
-        self.failures = 0;
+        self.entered = Justify::Genesis;
+        self.turn = Rank::TOP;
+        self.stalls = 0;
+        self.cast.clear();
         self.committed = (BlockId::GENESIS, View::GENESIS);
+        self.finalized = None;
         self.blocks.clear();
+        self.heard.clear();
         self.wanted.clear();
-        self.certified.clear();
         self.votes.clear();
-        self.timeouts.clear();
         self.shared = None;
         self.ending = None;
         self.handed.clear();
@@ -505,7 +510,7 @@ impl Core {
 
     /// Shows `to`, who sent what this epoch's committee cannot have
     /// signed, how its epochs succeeded and the newest checkpoint it
-    /// knows, once a timeout at most: `to` may have missed the end of an
+    /// knows, once a view or stall at most: `to` may have missed the end of an
     /// epoch, or this replica may have, and `to` answers.
     fn hand_off(&mut self, to: NodeId) {
         if self.handed.insert(to) {
@@ -518,7 +523,7 @@ impl Core {
 
     /// What it must not forget across a crash.
     fn safety(&self) -> Safety {
-        Safety::new(self.voted, self.proposed, self.lock.clone())
+        Safety::new(self.view, self.noted.clone(), self.proposed)
     }
 
     /// Where the members of every committee since the charter's are, as
@@ -558,15 +563,15 @@ impl Core {
         self.config.vouchers()
     }
 
-    /// The leader of the view it is in.
+    /// The proposers of the view it is in, by rank.
     #[must_use]
-    pub fn leader(&self) -> Option<NodeId> {
-        self.leader_of(self.view)
+    pub fn ranking(&self) -> Ranking {
+        self.ranking_of(self.view)
     }
 
-    /// The leader of `view`, as its annals draw it.
-    fn leader_of(&self, view: View) -> Option<NodeId> {
-        self.annals.leader(&self.config.committee, view)
+    /// The proposers of `view` by rank, as its annals draw them.
+    fn ranking_of(&self, view: View) -> Ranking {
+        self.annals.ranking(&self.config.committee, view)
     }
 
     /// The last block it decided.
@@ -732,7 +737,7 @@ impl Core {
 
     /// Handles `event`.
     pub fn handle(&mut self, event: Event) -> Step {
-        let before = (self.voted, self.proposed, self.lock.view());
+        let before = self.safety();
         let committed = self.committed;
         let sender = match &event {
             Event::Received { from, .. } => Some(*from),
@@ -755,7 +760,7 @@ impl Core {
             }
             Event::Submitted(command) => {
                 self.hold(vec![command]);
-                self.offer(self.lock.block());
+                self.offer();
                 Ok(())
             }
             Event::Reached(checkpoint) => {
@@ -798,8 +803,9 @@ impl Core {
             .into_iter()
             .map(Record::Block)
             .collect();
-        if before != (self.voted, self.proposed, self.lock.view()) {
-            records.push(Record::Safety(self.safety()));
+        let safety = self.safety();
+        if before != safety {
+            records.push(Record::Safety(safety));
         }
         if committed != self.committed {
             records.push(Record::Committed(self.committed.0, self.committed.1));
@@ -825,10 +831,16 @@ impl Core {
                 self.effects.certify(base);
             }
         }
-        if self.view == View::GENESIS
-            && let Some(first) = self.lock.view().next()
-        {
-            self.enter(cmp::max(first, self.voted));
+        if self.view == View::GENESIS {
+            if let Some(first) = View::GENESIS.next() {
+                self.enter(first, Justify::Genesis);
+            }
+        } else {
+            // Back in the view it was in, with the shares it cast there:
+            // it waits for the blocks of the view, which it asks again for.
+            self.turn = Rank::TOP;
+            self.wait(Wait::Rank);
+            self.ask_again();
         }
     }
 
@@ -836,7 +848,11 @@ impl Core {
         match message {
             Message::Proposal(proposal) => self.on_proposal(proposal),
             Message::Vote(vote) => self.on_vote(vote),
-            Message::Timeout(timeout) => self.on_timeout(timeout),
+            Message::Certificate(certificate) => {
+                certificate.verify(&self.config.committee, &self.known, self.config.domain)?;
+                self.observe(certificate);
+                Ok(())
+            }
             Message::Fetch(id) => {
                 if from == self.node() {
                     return Ok(());
@@ -854,18 +870,11 @@ impl Core {
                 }
                 Ok(())
             }
-            Message::Skip(certificate) => {
-                certificate.verify(&self.config.committee, &self.known, self.config.domain)?;
-                self.timed_out(certificate);
-                Ok(())
-            }
             Message::Forward(commands) => {
                 self.hold(commands);
                 // Forwarded no further: the sender may be in another view,
                 // and the two could pass commands back and forth for ever.
-                if self.leads() {
-                    self.propose(self.view);
-                }
+                self.propose();
                 Ok(())
             }
             Message::Checkpoint(share) => {
@@ -902,13 +911,14 @@ impl Core {
                 if !self.wanted.remove(&block.id()) {
                     return Err(Rejection::Unwanted);
                 }
-                let (parent, extends) = (block.parent(), block.justify().view());
-                let older = extends < block.view();
+                let parent = block.parent();
+                let extends = block.justify().view();
                 self.store(block);
                 // Its parent too, while the chain is newer than what it
-                // decided: a block another's key it does not know signed
-                // led it here, and the key's introduction is further back.
-                if older && extends > self.committed.1 {
+                // decided: the chain up to a finalized block, or a block
+                // another's key it does not know signed led it here, and
+                // the key's introduction is further back.
+                if extends > self.committed.1 {
                     self.trace(parent);
                 }
                 Ok(())
@@ -971,23 +981,27 @@ impl Core {
 
     // --- Views ---
 
-    /// Moves to `view` and, when this replica leads it, proposes.
-    fn enter(&mut self, view: View) {
+    /// Moves to `view`, which `entered`, a notarization of the view
+    /// before, lets it enter: its proposers' turns start over, and it
+    /// proposes if its own comes at once.
+    fn enter(&mut self, view: View, entered: Justify) {
         self.view = view;
-        self.timeouts.clear();
+        self.entered = entered;
+        self.noted.clear();
+        self.heard = self.heard.split_off(&(view, BlockId::GENESIS));
+        self.cast.retain(|vote| vote.stage() == Stage::Finalize);
+        self.turn = Rank::TOP;
+        self.stalls = 0;
         self.handed.clear();
-        // Votes of the view before can still certify it; older ones
-        // cannot move anything on.
-        let before = View::new(view.get().saturating_sub(1));
-        self.votes = self.votes.split_off(&before);
-        self.wait(self.failures);
+        self.wait(Wait::Rank);
         self.ask_again();
-        self.offer(self.lock.block());
+        self.offer();
+        self.notarize_any();
     }
 
-    /// Whether this replica leads the view it is in.
-    fn leads(&self) -> bool {
-        self.leader_of(self.view) == Some(self.node())
+    /// Arms its timer in its view.
+    fn wait(&mut self, wait: Wait) {
+        self.effects.arm(Timer::new(self.view, wait));
     }
 
     /// Keeps `commands` until they are decided.
@@ -999,51 +1013,67 @@ impl Core {
         }
     }
 
-    /// Proposes in the current view when this replica leads it and has
-    /// not yet, or hands the commands it holds that no block proposes yet
-    /// to the leader who can propose them next: the current view's, or
-    /// once this replica voted in the view, the next view's, who may wait
-    /// idle for them. It offers on entering a view, on voting and on each
-    /// command submitted.
-    fn offer(&mut self, tip: BlockId) {
+    /// Proposes in its view when its turn came, or hands the commands it
+    /// holds that no block proposes yet to the view's proposers. It
+    /// offers on entering a view, as turns come and on each command
+    /// submitted.
+    fn offer(&mut self) {
         if self.view == View::GENESIS || self.ending.is_some() {
             // Not started: it enters its first view, and offers, then. Or
             // ended: the next committee decides the commands.
             return;
         }
-        if self.leads() && self.proposed < self.view {
-            self.propose(self.view);
+        self.propose();
+        let commands = self.unproposed(self.entered.block());
+        if commands.is_empty() {
             return;
         }
-        let commands = self.unproposed(tip);
-        let view = if self.voted >= self.view {
-            self.view.next()
-        } else {
-            Some(self.view)
-        };
-        let leader = view
-            .and_then(|view| self.leader_of(view))
-            .filter(|leader| *leader != self.node());
-        if let (false, Some(leader)) = (commands.is_empty(), leader) {
-            self.effects
-                .send(To::One(leader), Message::Forward(commands));
+        let me = self.node();
+        for (_, proposer) in self.ranking().proposers() {
+            if proposer != me {
+                self.effects
+                    .send(To::One(proposer), Message::Forward(commands.clone()));
+            }
         }
     }
 
-    /// Waits in the current view, `attempt` timeouts long.
-    fn wait(&mut self, attempt: u32) {
-        self.effects.arm(Timer::new(self.view, attempt));
-    }
-
-    /// Gives up on `view`, if this replica is still in it, and tells the
-    /// others. Each time the timer expires it gives up again, asks again
-    /// for the blocks it lacks and shows the timeout certificate it entered
-    /// the view with, in case the messages were lost: replicas left behind
-    /// in the view before then catch up.
+    /// Its timer in `view` expired, if it is still in it: the next rank's
+    /// turn comes, or, after the last, the view stalled, and it sends
+    /// again what it sent, in case it was lost, and asks again for the
+    /// blocks it lacks.
     fn expire(&mut self, view: View) {
         if view != self.view {
             return;
         }
+        let last = self.ranking().proposers().map(|(rank, _)| rank).last();
+        match Rank::new(self.turn.get().saturating_add(1)).filter(|next| Some(*next) <= last) {
+            Some(next) => self.take_turn(next, last),
+            None => self.stall(last),
+        }
+    }
+
+    /// The turn of `next` comes, of ranks up to `last`.
+    fn take_turn(&mut self, next: Rank, last: Option<Rank>) {
+        self.turn = next;
+        self.propose();
+        self.notarize_any();
+        self.wait_after(next, last);
+    }
+
+    /// Arms its timer for what follows the turn of `rank`, of ranks up to
+    /// `last`: the next rank's turn, or after the last, a stall.
+    fn wait_after(&mut self, rank: Rank, last: Option<Rank>) {
+        self.wait(if Some(rank) < last {
+            Wait::Rank
+        } else {
+            Wait::Stall(self.stalls)
+        });
+    }
+
+    /// Its view stalled: it sends again what it sent, in case it was lost,
+    /// asks again for the blocks it lacks, and the ranks take their turns
+    /// again, now to propose even an empty block, to finalize those before.
+    fn stall(&mut self, last: Option<Rank>) {
         // A handoff may have been lost, and a committee that needs the
         // replica it went to stays in its view.
         self.handed.clear();
@@ -1056,100 +1086,232 @@ impl Core {
         for (since, recipe) in &self.awaiting {
             self.effects.forge(Forge::Again(*since, *recipe));
         }
-        self.voted = self.voted.max(view);
-        let timeout = Timeout::sign(
-            &self.config.key,
-            self.config.domain,
-            self.node(),
-            view,
-            self.lock.clone(),
-        );
-        self.effects
-            .send(To::Others, Message::Timeout(timeout.clone()));
-        self.ask_again();
-        if let Some(certificate) = &self.entered {
-            self.effects
-                .send(To::Others, Message::Skip(certificate.clone()));
+        for vote in &self.cast {
+            self.effects.send(To::Others, Message::Vote(vote.clone()));
         }
+        for id in self.noted.values() {
+            if let Some(proposal) = self.heard.get(&(self.view, *id)) {
+                self.effects
+                    .send(To::Others, Message::Proposal(proposal.clone()));
+            }
+        }
+        // Those left in the view before catch up on the notarization it
+        // left on, and those that lag on the newest finalization: what
+        // they decide sets who proposes.
+        if let Justify::Certified(certificate) = &self.entered {
+            self.effects
+                .send(To::Others, Message::Certificate(certificate.clone()));
+        }
+        if let Some(certificate) = &self.finalized {
+            self.effects
+                .send(To::Others, Message::Certificate(certificate.clone()));
+        }
+        self.ask_again();
         // No later checkpoint makes up for a lost share of the one that
-        // ends the epoch. Its timeout shows the others its lock, which
-        // decides the change for those that missed it.
+        // ends the epoch.
         if let (Some(_), Some(share)) = (&self.ending, &self.shared) {
             self.effects
                 .send(To::Others, Message::Checkpoint(share.clone()));
         }
-        self.wait(self.failures.saturating_add(1));
+        self.stalls = self.stalls.saturating_add(1);
+        self.turn = Rank::TOP;
+        self.propose();
+        self.notarize_any();
+        self.wait_after(Rank::TOP, last);
         // A committee that decides nothing makes no blocks: attesting
         // again shows the state is still fresh.
         self.attest();
-        // Its own timeout is valid: it signed it.
-        self.count_timeout(timeout);
     }
 
-    fn on_timeout(&mut self, timeout: Timeout) -> Result<(), Rejection> {
-        timeout.verify(&self.config.committee, &self.known, self.config.domain)?;
-        self.observe(timeout.high().clone());
-        if timeout.view() != self.view {
-            return Err(Rejection::OtherView(timeout.view(), self.view));
+    // --- Notarization and finalization ---
+
+    /// Learns of `certificate`, a valid one: a notarization may move it
+    /// on to the next view, and a finalization decides its block.
+    fn observe(&mut self, certificate: Certificate) {
+        let (view, block) = (certificate.view(), certificate.block());
+        // Of a view it decided, a notarization may still move it on: it
+        // may have learned the decision first.
+        let decided = view <= self.committed.1;
+        match certificate.stage() {
+            Stage::Finalize if decided => {}
+            Stage::Finalize => {
+                if self
+                    .finalized
+                    .as_ref()
+                    .is_none_or(|newest| newest.view() < view)
+                {
+                    self.finalized = Some(certificate);
+                }
+                self.trace(block);
+                self.decide_finalized();
+            }
+            Stage::Notarize(_) => {
+                if !decided {
+                    self.trace(block);
+                }
+                if view >= self.view
+                    && let Some(next) = view.next()
+                {
+                    self.leave((view, block));
+                    self.enter(next, Justify::Certified(certificate));
+                } else if view.next() == Some(self.view) && self.entered.view() < view {
+                    // Restarted in its view, it learns again what it
+                    // entered on, and may propose on it.
+                    self.entered = Justify::Certified(certificate);
+                    self.offer();
+                }
+            }
         }
-        self.count_timeout(timeout);
+    }
+
+    /// Leaves its view on `block` of `view`, notarized: when that is its
+    /// view and it shared notarization for no other block there, it
+    /// shares finalization for it.
+    fn leave(&mut self, (view, block): (View, BlockId)) {
+        let alone = self.noted.values().all(|noted| *noted == block);
+        if !alone || view != self.view || self.ending.is_some() {
+            return;
+        }
+        let vote = Vote::sign(
+            &self.signer(),
+            self.config.domain,
+            self.node(),
+            (self.view, Stage::Finalize),
+            block,
+        );
+        self.cast_vote(vote);
+    }
+
+    /// Sends `vote`, its own, to every replica, and counts it. The view
+    /// it is in, and the shares it cast there, are durable before the
+    /// vote leaves.
+    fn cast_vote(&mut self, vote: Vote) {
+        self.effects.send(To::Others, Message::Vote(vote.clone()));
+        self.cast.push(vote.clone());
+        self.count_vote(vote);
+    }
+
+    /// Shares notarization for the blocks of its view it may: as many
+    /// ranks as it may, the lowest first.
+    fn notarize_any(&mut self) {
+        let candidates: Vec<BlockId> = self
+            .blocks
+            .values()
+            .filter(|block| block.view() == self.view)
+            .map(Block::id)
+            .collect();
+        for id in candidates {
+            // Most blocks are not fit yet, or not fit at all: one that
+            // never will be was rejected as it came.
+            let _unfit: Result<(), Rejection> = self.notarize(id);
+        }
+    }
+
+    /// Shares notarization for block `id`, which it holds, if it may.
+    fn notarize(&mut self, id: BlockId) -> Result<(), Rejection> {
+        let block = self.blocks.get(&id).ok_or(Rejection::Unwanted)?;
+        self.check_notarize(block)?;
+        let (view, rank) = (block.view(), block.rank());
+        let _noted = self.noted.insert(rank, id);
+        let vote = Vote::sign(
+            &self.signer(),
+            self.config.domain,
+            self.node(),
+            (view, Stage::Notarize(rank)),
+            id,
+        );
+        self.cast_vote(vote);
         Ok(())
     }
 
-    fn count_timeout(&mut self, timeout: Timeout) {
-        let view = timeout.view();
-        drop(self.timeouts.insert(timeout.voter(), timeout));
-        if self.timeouts.len() >= self.config.committee.quorum() {
-            let timeouts = mem::take(&mut self.timeouts).into_values();
-            self.timed_out(TimeoutCertificate::gather(view, timeouts));
+    /// Whether this replica may share notarization for `block`, a valid
+    /// one it holds: in its own view, once its rank's turn came, once for
+    /// its rank, for no rank that proposed twice, above no lower rank it
+    /// holds a block of that did not, and not dated more than [`DRIFT`]
+    /// past its clock.
+    fn check_notarize(&self, block: &Block) -> Result<(), Rejection> {
+        if self.ending.is_some() {
+            return Err(Rejection::Ended(self.epoch()));
+        }
+        let (view, rank) = (block.view(), block.rank());
+        if view != self.view {
+            return Err(Rejection::OtherView(view, self.view));
+        }
+        if rank > self.turn {
+            return Err(Rejection::Untimely(view, rank));
+        }
+        if self.noted.contains_key(&rank) || self.disqualified(rank) {
+            return Err(Rejection::Voted(view, rank));
+        }
+        if self.outranked(rank) {
+            return Err(Rejection::Outranked(view, rank));
+        }
+        if block.time() > self.now.after(DRIFT) {
+            return Err(Rejection::Early(block.time(), self.now));
+        }
+        Ok(())
+    }
+
+    /// Whether it holds a block of its view of a rank below `rank`, of a
+    /// proposer that did not equivocate.
+    fn outranked(&self, rank: Rank) -> bool {
+        self.blocks.values().any(|block| {
+            block.view() == self.view && block.rank() < rank && !self.disqualified(block.rank())
+        })
+    }
+
+    /// Whether it holds two blocks of `rank` in its view: their proposer
+    /// equivocated.
+    fn disqualified(&self, rank: Rank) -> bool {
+        self.blocks
+            .values()
+            .filter(|block| block.view() == self.view && block.rank() == rank)
+            .nth(1)
+            .is_some()
+    }
+
+    /// Counts a vote of a view it did not decide yet. Shares go to every
+    /// replica, so those of a decided view still come, and are of no use.
+    fn on_vote(&mut self, vote: Vote) -> Result<(), Rejection> {
+        if vote.view() <= self.committed.1 {
+            return Ok(());
+        }
+        vote.verify(&self.config.committee, &self.known, self.config.domain)?;
+        self.count_vote(vote);
+        Ok(())
+    }
+
+    /// Counts a valid vote, and takes in the certificate it completes.
+    fn count_vote(&mut self, vote: Vote) {
+        let (view, stage, block) = (vote.view(), vote.stage(), vote.block());
+        let voter = vote.voter();
+        let ballots = self.votes.entry((view, stage, block)).or_default();
+        drop(ballots.insert(voter, vote.into_ballot()));
+        if ballots.len() >= self.config.committee.quorum() {
+            let certificate = Certificate::new((view, stage), block, ballots.clone());
+            self.observe(certificate);
         }
     }
 
-    /// Leaves the view a timeout certificate ends.
-    fn timed_out(&mut self, certificate: TimeoutCertificate) {
-        // The newest certificate a quorum knew, so that it proposes on a
-        // block every honest signer can vote for if it leads next.
-        self.observe(certificate.high().clone());
-        let Some(next) = certificate.view().next().filter(|next| *next > self.view) else {
-            return;
-        };
-        self.failures = self.failures.saturating_add(1);
-        self.entered = Some(certificate);
-        self.enter(next);
-    }
-
-    // --- Certificates and commits ---
-
-    /// Learns of a certificate: it may be newer than the lock, end the
-    /// current view, or commit a block.
-    fn observe(&mut self, justify: Justify) {
-        let view = justify.view();
-        let block = justify.block();
-        let lock = mem::replace(&mut self.lock, Justify::Genesis);
-        self.lock = cmp::max_by_key(lock, justify, Justify::view);
-        let _replaced: Option<BlockId> = self.certified.insert(view, block);
-        if !self.blocks.contains_key(&block) {
-            self.want(block);
-        }
-        // Decided first, so that the next view's leader knows what is left
-        // to decide.
-        self.find_commit();
-        if let Some(next) = view.next().filter(|next| *next > self.view) {
-            self.failures = 0;
-            self.entered = None;
-            self.enter(next);
+    /// Forgets what the views up to `view`, decided, can no longer move
+    /// on.
+    fn forget_before(&mut self, view: View) {
+        self.cast.retain(|vote| vote.view() > view);
+        if let Some(next) = view.next() {
+            let first = (next, Stage::Notarize(Rank::TOP), BlockId::GENESIS);
+            self.votes = self.votes.split_off(&first);
         }
     }
 
-    /// Finds the newest block a two-chain commits: the parent of a
-    /// certified block proposed in the view right after the parent's.
-    fn find_commit(&mut self) {
-        let found = self.certified.iter().rev().find_map(|(view, id)| {
-            let child = self.blocks.get(id).filter(|child| child.view() == *view)?;
-            let parent = child.justify().view();
-            child.view().follows(parent).then(|| child.parent())
-        });
-        if let Some(target) = found {
+    /// Decides the newest block a quorum finalized, once it holds the
+    /// blocks up to it.
+    fn decide_finalized(&mut self) {
+        if let Some(target) = self
+            .finalized
+            .as_ref()
+            .filter(|finalized| finalized.view() > self.committed.1)
+            .map(Certificate::block)
+        {
             self.decide(target);
         }
     }
@@ -1191,11 +1353,8 @@ impl Core {
             return;
         };
         self.committed = (last.id(), last.view());
-        self.certified = last
-            .view()
-            .next()
-            .map(|next| self.certified.split_off(&next))
-            .unwrap_or_default();
+        self.forget_before(last.view());
+        let ranking = self.ranking();
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
@@ -1206,6 +1365,42 @@ impl Core {
             self.effects.end(self.committed.0, self.annals.clone());
         }
         self.take_up();
+        if self.ranking() != ranking {
+            self.rerank();
+        }
+    }
+
+    /// The turns it decided ranked its view's proposers anew, as a
+    /// replica that decided them before it entered the view does: it lets
+    /// go of the blocks of its view their proposers no longer hold the rank
+    /// of, which would hold back the blocks of the ranks above, and takes
+    /// the turns again from the top. The shares it cast stand.
+    fn rerank(&mut self) {
+        let view = self.view;
+        let stale: Vec<(View, BlockId)> = self
+            .heard
+            .range((view, BlockId::GENESIS)..)
+            .take_while(|((heard, _), _)| *heard == view)
+            .filter(|(_, proposal)| {
+                proposal
+                    .verify(
+                        &self.config.committee,
+                        &self.known,
+                        self.config.domain,
+                        |of| self.ranking_of(of),
+                    )
+                    .is_err()
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            let _proposal = self.heard.remove(&key);
+            let _block = self.blocks.remove(&key.1);
+        }
+        self.turn = Rank::TOP;
+        self.wait(Wait::Rank);
+        self.propose();
+        self.notarize_any();
     }
 
     /// Holds the change a quorum of the committee endorsed in the decided
@@ -1236,7 +1431,7 @@ impl Core {
     }
 
     /// Asks again for every block it lacks, in case the answers were
-    /// lost: once in each view, since views move on without it.
+    /// lost: once in each view, and as its view stalls.
     fn ask_again(&mut self) {
         for id in &self.wanted {
             self.effects.send(To::Others, Message::Fetch(*id));
@@ -1264,10 +1459,10 @@ impl Core {
             let _stored: &mut Block = entry.insert(block);
             self.hear(id);
         }
-        self.find_commit();
+        self.decide_finalized();
     }
 
-    // --- Proposing and voting ---
+    // --- Proposing ---
 
     /// What signs its proposals and votes.
     fn signer(&self) -> Signer<'_, impl Fn(View, &lms::Public) -> bool + '_> {
@@ -1291,7 +1486,6 @@ impl Core {
     fn unsigned(&self) -> View {
         [
             Some(self.view),
-            Some(self.voted),
             Some(self.proposed),
             self.leaves.last(),
             self.known.last(self.node()),
@@ -1338,72 +1532,46 @@ impl Core {
                 public,
             );
             self.hold(vec![Order::Introduce(introduction).encode()]);
-            self.offer(self.lock.block());
+            self.offer();
         }
     }
 
-    /// Proposes a block in `view`, once, when there is something to
-    /// decide: commands no block proposes yet, or blocks of commands the
-    /// others have not decided, which only blocks after them show them
-    /// decided. A leader with neither leaves its view idle, and the view
-    /// times out.
-    fn propose(&mut self, view: View) {
-        if self.proposed >= view || self.ending.is_some() {
+    /// Proposes a block in its view, once, when its turn came, it holds
+    /// no block of a lower rank that did not equivocate, and there is
+    /// something to decide: commands that no block it would extend holds,
+    /// or, once its view stalled, the blocks it extends. A proposer with
+    /// nothing to decide leaves its view idle.
+    fn propose(&mut self) {
+        let view = self.view;
+        if self.proposed >= view
+            || self.ending.is_some()
+            || self.entered.view().next() != Some(view)
+        {
             return;
         }
-        let commands = self.unproposed(self.lock.block());
-        if commands.is_empty() && self.settled() {
+        let Some(rank) = self.ranking().of(self.node()) else {
+            return;
+        };
+        if rank > self.turn || self.outranked(rank) {
             return;
         }
-        // It entered the view by a timeout certificate, which then
-        // justifies the proposal, or by a certificate of the view before,
-        // which its lock now is.
-        let timeout = self.entered.clone();
+        let commands = self.unproposed(self.entered.block());
+        // Once its view stalled, it proposes even nothing: the blocks
+        // before may have been notarized and not finalized, and a block
+        // after them finalizes them.
+        let stalled = self.stalls > 0 && self.entered.block() != self.committed.0;
+        if commands.is_empty() && !stalled {
+            return;
+        }
         self.proposed = view;
-        let block = Block::new(view, self.lock.clone(), self.now, commands);
-        let proposal = Proposal::sign(
-            &self.signer(),
-            self.config.domain,
-            self.node(),
-            block,
-            timeout,
-        );
+        let block = Block::new((view, rank), self.entered.clone(), self.now, commands);
+        let proposal = Proposal::sign(&self.signer(), self.config.domain, self.node(), block);
         self.effects
             .send(To::Others, Message::Proposal(proposal.clone()));
-        // It votes for its own block like any replica.
+        // It notarizes its own block like any replica.
         if let Err(rejection) = self.on_proposal(proposal) {
             self.effects.reject(rejection);
         }
-    }
-
-    /// Whether the others decided every block of commands the next block
-    /// would extend: whether the newest block it extends shows them the
-    /// certificate that decides the last of those blocks.
-    fn settled(&self) -> bool {
-        let Some(shown) = self.shown() else {
-            return self.lock.block() == BlockId::GENESIS;
-        };
-        let mut id = self.lock.block();
-        while id != shown {
-            match self.blocks.get(&id) {
-                Some(block) if block.commands().is_empty() => id = block.parent(),
-                // A block it lacks might hold commands.
-                Some(_) | None => return false,
-            }
-        }
-        true
-    }
-
-    /// The block that the certificate in the newest certified block
-    /// decides, for whoever sees that block: the parent of the block it
-    /// certifies, when that one follows its own certificate's view.
-    fn shown(&self) -> Option<BlockId> {
-        let tip = self.blocks.get(&self.lock.block())?;
-        let certified = self.blocks.get(&tip.justify().block())?;
-        certified
-            .view()
-            .follows(certified.justify().view())
-            .then(|| certified.parent())
     }
 
     /// The pending commands that neither `tip` nor its undecided ancestors
@@ -1424,14 +1592,14 @@ impl Core {
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
         let parent = proposal.extends();
-        let opened = proposal.open(
+        let opened = proposal.clone().open(
             &self.config.committee,
             &self.known,
             self.config.domain,
-            |view| self.leader_of(view),
+            |view| self.ranking_of(view),
         );
-        let (block, timeout) = match opened {
-            Ok(opened) => opened,
+        let block = match opened {
+            Ok(block) => block,
             Err(rejection @ Rejection::Unintroduced(..)) => {
                 // Signed with a key a block it does not hold introduced:
                 // it fetches the blocks the proposal extends, back to the
@@ -1441,76 +1609,28 @@ impl Core {
             }
             Err(rejection) => return Err(rejection),
         };
-        self.observe(block.justify().clone());
-        if let Some(certificate) = timeout {
-            self.timed_out(certificate);
+        if let Justify::Certified(certificate) = block.justify().clone() {
+            self.observe(certificate);
         }
-        let (view, id, extends) = (block.view(), block.id(), block.justify().view());
-        let time = block.time();
+        let id = block.id();
+        if block.view() >= self.view {
+            let _again = self.heard.insert((block.view(), id), proposal);
+        }
         self.store(block);
-        self.check_vote(view, extends, time)?;
-        self.voted = view;
-        let vote = Vote::sign(&self.signer(), self.config.domain, self.node(), view, id);
-        let counted = match view.next().and_then(|next| self.leader_of(next)) {
-            Some(leader) if leader == self.node() => self.on_vote(vote),
-            Some(leader) => {
-                self.effects.send(To::One(leader), Message::Vote(vote));
-                Ok(())
-            }
-            None => Ok(()),
+        let notarized = match self.notarize(id) {
+            // It shares for the block once its rank's turn comes, if no
+            // lower rank's block came first.
+            Err(Rejection::Untimely(..)) => Ok(()),
+            other => other,
         };
-        // The commands this block leaves out go with the vote.
-        self.offer(id);
-        counted
-    }
-
-    /// Whether this replica may vote for a valid proposal in `view` that
-    /// extends a certificate from `extends` and is dated `time`: in its
-    /// own view, once, not against its lock, and not dated more than
-    /// [`DRIFT`] past its clock.
-    fn check_vote(&self, view: View, extends: View, time: Time) -> Result<(), Rejection> {
-        if self.ending.is_some() {
-            return Err(Rejection::Ended(self.epoch()));
+        // A second block of a rank shows its proposer equivocated: the
+        // blocks of the ranks after it it held back may be fit now.
+        if matches!(notarized, Err(Rejection::Voted(..))) {
+            self.notarize_any();
         }
-        if view != self.view {
-            return Err(Rejection::OtherView(view, self.view));
-        }
-        if self.voted >= view {
-            return Err(Rejection::Voted(view));
-        }
-        if extends < self.lock.view() {
-            return Err(Rejection::Unsafe(extends, self.lock.view()));
-        }
-        if time > self.now.after(DRIFT) {
-            return Err(Rejection::Early(time, self.now));
-        }
-        Ok(())
-    }
-
-    fn on_vote(&mut self, vote: Vote) -> Result<(), Rejection> {
-        let view = vote.view();
-        let next = view.next();
-        if next.and_then(|next| self.leader_of(next)) != Some(self.node()) {
-            return Err(Rejection::Misdirected(view));
-        }
-        if next.is_none_or(|next| next < self.view) {
-            return Err(Rejection::OtherView(view, self.view));
-        }
-        vote.verify(&self.config.committee, &self.known, self.config.domain)?;
-        let block = vote.block();
-        let voter = vote.voter();
-        let ballot = self
-            .votes
-            .entry(view)
-            .or_default()
-            .entry(block)
-            .or_default();
-        drop(ballot.insert(voter, vote.into_ballot()));
-        if ballot.len() >= self.config.committee.quorum() {
-            let certificate = Certificate::new(view, block, ballot.clone());
-            self.observe(Justify::Certified(certificate));
-        }
-        Ok(())
+        // A lower rank's block may keep it from proposing now.
+        self.propose();
+        notarized
     }
 }
 
@@ -1522,5 +1642,3 @@ mod sim;
 mod step;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod trace;

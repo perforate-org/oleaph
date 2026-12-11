@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use oleaph_bft::{
     Block, Change, ChangeCertificate, Committee, Disallowed, Division, Domain, Endorsement, Epoch,
-    Feed, Feeds, Justify, Ledger, Listed, Rejection, Setting, Settled, Signatures, Terms, Time,
-    Track, View, Vouchers,
+    Feed, Feeds, Justify, Ledger, Listed, Rank, Rejection, Setting, Settled, Signatures, Terms,
+    Time, Track, View, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
@@ -1634,7 +1634,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         .listed(Arc::new(Listings::new()));
     let version = Registry::version(meta.ledger.kv()).unwrap();
     let block = Block::new(
-        View::new(1),
+        (View::new(1), Rank::TOP),
         Justify::Genesis,
         Time::ZERO,
         vec![listed(&meta, 7).order().unwrap().encode()],
@@ -1650,7 +1650,7 @@ fn a_shard_that_follows_the_registry_believes_and_takes_the_word_of_whom_it_list
         "the meta shard, the shard itself, the namespace it takes the word of, and who feeds it"
     );
     let other = Block::new(
-        View::new(2),
+        (View::new(2), Rank::TOP),
         Justify::Genesis,
         Time::ZERO,
         vec![listed(&meta, 8).order().unwrap().encode()],
@@ -1687,7 +1687,7 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         .on(terms)
         .listed(Arc::new(Listings::new()));
     let block = Block::new(
-        View::new(1),
+        (View::new(1), Rank::TOP),
         Justify::Genesis,
         Time::ZERO,
         vec![listed(&meta, 7).order().unwrap().encode()],

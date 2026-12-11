@@ -21,7 +21,7 @@ use crate::replica::feeds::Feed;
 use crate::replica::receipts::{Lookup, Receipt};
 use crate::replica::terms::{Setting, Terms};
 use crate::replica::{Ledger, Settled, Writers};
-use crate::view::{Time, View};
+use crate::view::{Rank, Time, View};
 use crate::vote::Justify;
 
 /// The deadline of the tests' imports.
@@ -99,7 +99,12 @@ fn steps(ledger: &mut Ledger, view: u64, time: u64, steps: &[ImportStep]) -> Vec
         .zip(u8::try_from(view.checked_mul(16).unwrap()).unwrap()..)
         .map(|(step, nonce)| signed(&shard, 0, nonce, step))
         .collect();
-    let block = Block::new(View::new(view), Justify::Genesis, Time::new(time), orders);
+    let block = Block::new(
+        (View::new(view), Rank::TOP),
+        Justify::Genesis,
+        Time::new(time),
+        orders,
+    );
     ledger.apply(&block, &vouchers())
 }
 
@@ -587,7 +592,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
     let block = Block::new(
-        View::new(6),
+        (View::new(6), Rank::TOP),
         Justify::Genesis,
         Time::new(DEADLINE.get() + 1),
         vec![foreign],
@@ -756,7 +761,12 @@ fn decision(txn: u128, decision: oleaph_storage::Decision) -> Command {
 }
 
 fn block(view: u64, time: u64, orders: Vec<Vec<u8>>) -> Block {
-    Block::new(View::new(view), Justify::Genesis, Time::new(time), orders)
+    Block::new(
+        (View::new(view), Rank::TOP),
+        Justify::Genesis,
+        Time::new(time),
+        orders,
+    )
 }
 
 #[test]

@@ -48,7 +48,7 @@ use crate::checkpoint::{
 };
 use crate::core::Recipe;
 use crate::core::{Effects, Record, Recovered, Safety, Step};
-use crate::vote::{BlockId, Justify};
+use crate::vote::BlockId;
 use crate::wire::{put_view, read_view};
 
 const FORMAT: Format = Format::new(*b"OBJL", 1);
@@ -69,9 +69,7 @@ impl Record {
             }
             Self::Safety(safety) => {
                 out.write_all(&[SAFETY])?;
-                put_view(out, safety.voted())?;
-                put_view(out, safety.proposed())?;
-                safety.lock().encode(out)
+                safety.encode(out)
             }
             Self::Committed(block, view) => {
                 out.write_all(&[COMMITTED])?;
@@ -98,11 +96,7 @@ impl Record {
         let mut reader = FORMAT.read(bytes)?;
         let record = match reader.read::<u8>()? {
             BLOCK => Self::Block(Block::decode(&mut reader)?),
-            SAFETY => {
-                let voted = read_view(&mut reader)?;
-                let proposed = read_view(&mut reader)?;
-                Self::Safety(Safety::new(voted, proposed, Justify::decode(&mut reader)?))
-            }
+            SAFETY => Self::Safety(Safety::decode(&mut reader)?),
             COMMITTED => {
                 let block = BlockId::decode(&mut reader)?;
                 Self::Committed(block, read_view(&mut reader)?)
@@ -359,8 +353,10 @@ mod tests {
     use crate::core::{Annals, Record, Recovered, Safety};
     use crate::fixture::{DOMAIN, certify, committee, succession_to};
     use crate::replica::terms::Terms;
-    use crate::view::{Epoch, View};
+    use crate::view::{Epoch, Rank, View};
     use crate::vote::{BlockId, Justify};
+    use oleaph_codec::{DecodeError, Reader};
+    use std::collections::BTreeMap;
 
     /// `state`, with no receipts or imports, on the first terms, with
     /// `annals`, as `last` left it at `height`.
@@ -453,7 +449,14 @@ mod tests {
         let block = Block::untimed(View::new(3), Justify::Genesis, vec![b"x".to_vec()]);
         let records = [
             Record::Block(block.clone()),
-            Record::Safety(Safety::new(View::new(4), View::new(2), Justify::Genesis)),
+            Record::Safety(Safety::new(
+                View::new(4),
+                BTreeMap::from([
+                    (Rank::TOP, block.id()),
+                    (Rank::new(2).unwrap(), BlockId::GENESIS),
+                ]),
+                View::new(2),
+            )),
             Record::Committed(block.id(), View::new(3)),
             Record::Checkpoint(certify(
                 snapshot(
@@ -477,6 +480,39 @@ mod tests {
     }
 
     #[test]
+    fn a_safety_record_with_ranks_out_of_order_is_refused() {
+        let mut bytes = Vec::new();
+        Safety::new(
+            View::new(2),
+            BTreeMap::from([(Rank::TOP, BlockId::GENESIS)]),
+            View::GENESIS,
+        )
+        .encode(&mut bytes)
+        .unwrap();
+        // A second entry of the same rank.
+        bytes[16..20].copy_from_slice(&2_u32.to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(BlockId::GENESIS.as_bytes());
+        assert_eq!(
+            Safety::decode(&mut Reader::new(&bytes)),
+            Err(DecodeError::Invalid),
+            "twice"
+        );
+        let mut beyond = Vec::new();
+        Safety::new(View::new(2), BTreeMap::new(), View::GENESIS)
+            .encode(&mut beyond)
+            .unwrap();
+        beyond[16..20].copy_from_slice(&1_u32.to_le_bytes());
+        beyond.push(Rank::COUNT);
+        beyond.extend_from_slice(BlockId::GENESIS.as_bytes());
+        assert_eq!(
+            Safety::decode(&mut Reader::new(&beyond)),
+            Err(DecodeError::Invalid),
+            "no such rank"
+        );
+    }
+
+    #[test]
     fn the_decided_chain_runs_from_genesis() {
         let first = Block::untimed(View::new(1), Justify::Genesis, Vec::new());
         let orphan = Block::untimed(View::new(2), Justify::Genesis, vec![b"o".to_vec()]);
@@ -489,7 +525,7 @@ mod tests {
         assert_ne!(recovered, Recovered::default(), "remembers");
         let (safety, blocks, committed, certified, _) = recovered.into_parts();
         assert_eq!(certified, None, "no checkpoint");
-        assert_eq!(safety.voted(), View::GENESIS, "never voted");
+        assert_eq!(safety.view(), View::GENESIS, "never started");
         assert_eq!(blocks.len(), 2, "both blocks");
         assert_eq!(committed, (first.id(), View::new(1)), "committed");
         assert_ne!(first.id(), BlockId::GENESIS, "not genesis");
@@ -579,7 +615,7 @@ mod tests {
         let live = [
             Record::Block(second.clone()),
             Record::Block(later.clone()),
-            Record::Safety(Safety::new(View::new(3), View::new(3), Justify::Genesis)),
+            Record::Safety(Safety::new(View::new(3), BTreeMap::new(), View::new(3))),
             Record::Committed(second.id(), View::new(2)),
             Record::Checkpoint(certificate.clone()),
         ];
@@ -618,7 +654,7 @@ mod tests {
             "where it stands"
         );
         let (safety, blocks, _, _, _) = recovered.into_parts();
-        assert_eq!(safety.voted(), View::new(3), "its safety state");
+        assert_eq!(safety.view(), View::new(3), "its safety state");
         assert!(
             !blocks.contains_key(&first.id()),
             "forgot the decided block"

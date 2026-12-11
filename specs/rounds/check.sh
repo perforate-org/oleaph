@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The checks of rounds.qnt, the BFT consensus in rounds of ranked
-# proposers that replaces bft.qnt's. Run through specs/check.sh, which runs
-# every spec's checks.
+# proposers. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh

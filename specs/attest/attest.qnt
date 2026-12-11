@@ -7,7 +7,7 @@
 ///
 /// The model is at the level of the protocol, not of the bytes:
 ///
-/// - The decided blocks are the consensus's (`specs/bft`): every correct
+/// - The decided blocks are the consensus's (`specs/rounds`): every correct
 ///   replica applies the same ones, so the state at height `h` has one
 ///   attested root, here `h` itself. A correct replica's ledger moves up
 ///   one height at a time, each at its own pace.

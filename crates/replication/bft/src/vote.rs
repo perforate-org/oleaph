@@ -6,10 +6,10 @@
 //!
 //! An LMS key rests on hashing alone and signs in tens of microseconds,
 //! but each of its leaves may sign one message, ever. A member signs at
-//! most one proposal and one vote in a view, and it makes that durable
-//! before it sends either: [`Safety`](crate::Safety) records the last view
-//! it proposed and voted in. So the leaf is fixed by the view and the
-//! [`Deed`]: leaf `4 (view - since) + step` of the key the member started
+//! most one proposal in a view, one notarization share for each rank and
+//! one finalization share, and it makes each durable before it sends it:
+//! [`Safety`](crate::Safety) records them. So the leaf is fixed by the
+//! view and the [`Deed`]: leaf `8 (view - since) + step` of the key the member started
 //! using in view `since`. A member that signed twice in a view under one
 //! leaf, which lets anyone forge more under that leaf, said two things in
 //! that view, which a committee tolerates of `f` members; and the forger
@@ -17,7 +17,7 @@
 //!
 //! A member makes its key known with an [`Introduction`]: the key's root
 //! and the view it starts in, signed with its identity key, which it hands
-//! to the leaders as it hands them commands, so that a block holds it.
+//! to the proposers as it hands them commands, so that a block holds it.
 //! Introductions speak for themselves, so a replica learns them from any
 //! block it holds, and the decided ones stay in the
 //! [`Annals`](crate::Annals), which checkpoints carry. A member signs
@@ -28,9 +28,8 @@
 //! state and with it its key, it signs with its identity key, as every
 //! member did before LMS.
 //!
-//! Timeouts, checkpoint shares and endorsements are signed with the
-//! identity key alone: a member may time out of a view more than once,
-//! with a newer certificate each time, which one leaf does not allow.
+//! Checkpoint shares, attestations and endorsements are signed with the
+//! identity key alone: they are bound to no view.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -43,7 +42,7 @@ use oleaph_crypto::{Signature, SigningKey};
 
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
-use crate::view::View;
+use crate::view::{Rank, View};
 use crate::wire::{
     put_count, put_node, put_signature, put_view, read_count, read_node, read_signature, read_view,
 };
@@ -92,41 +91,98 @@ impl fmt::Display for BlockId {
 }
 
 /// The bytes a vote for `block` in `view` signs.
-fn statement(domain: Domain, view: View, block: BlockId) -> Vec<u8> {
+fn statement(domain: Domain, view: View, stage: Stage, block: BlockId) -> Vec<u8> {
     [
         domain.as_bytes().as_slice(),
         VOTE,
         &view.get().to_le_bytes(),
+        &stage.bytes(),
         block.as_bytes(),
     ]
     .concat()
 }
 
-/// A replica's vote for a block in a view. An honest replica votes once
-/// in a view at most.
+/// What a vote is for: that a block of its rank is fit to be finalized
+/// (notarization), or that it is the only block of its view its voter
+/// notarized (finalization).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Stage {
+    /// A notarization share for a block of this rank. An honest member
+    /// casts one for each rank of a view at most.
+    Notarize(Rank),
+    /// A finalization share. An honest member casts one in a view at
+    /// most, and only when it notarized no other block of the view.
+    Finalize,
+}
+
+/// Tags of [`Stage`]'s encoding.
+const NOTARIZE: u8 = 0;
+const FINALIZE: u8 = 1;
+
+impl Stage {
+    /// The deed a member signs with when it casts a vote of this stage.
+    #[must_use]
+    pub const fn deed(self) -> Deed {
+        match self {
+            Self::Notarize(rank) => Deed::Notarize(rank),
+            Self::Finalize => Deed::Finalize,
+        }
+    }
+
+    /// Its encoding: a tag, then the rank or zero.
+    const fn bytes(self) -> [u8; 2] {
+        match self {
+            Self::Notarize(rank) => [NOTARIZE, rank.get()],
+            Self::Finalize => [FINALIZE, 0],
+        }
+    }
+
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.bytes())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag = reader.read::<u8>()?;
+        let rank = reader.read::<u8>()?;
+        match (tag, rank) {
+            (NOTARIZE, rank) => Rank::new(rank)
+                .map(Self::Notarize)
+                .ok_or(DecodeError::Invalid),
+            (FINALIZE, 0) => Ok(Self::Finalize),
+            (FINALIZE, _) => Err(DecodeError::Invalid),
+            (other, _) => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// A member's vote for a block in a view, of a [`Stage`]. An honest
+/// member casts each stage of a view once at most.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vote {
     view: View,
+    stage: Stage,
     block: BlockId,
     voter: NodeId,
     ballot: Ballot,
 }
 
 impl Vote {
-    /// `voter`'s vote for `block` in `view`, signed by `key`.
+    /// `voter`'s vote of `stage` for `block` in `view`, signed by `key`.
     #[must_use]
     pub fn sign(
         key: &impl Sign,
         domain: Domain,
         voter: NodeId,
-        view: View,
+        (view, stage): (View, Stage),
         block: BlockId,
     ) -> Self {
         Self {
             view,
+            stage,
             block,
             voter,
-            ballot: key.ballot(view, Deed::Vote, &statement(domain, view, block)),
+            ballot: key.ballot(view, stage.deed(), &statement(domain, view, stage, block)),
         }
     }
 
@@ -134,6 +190,12 @@ impl Vote {
     #[must_use]
     pub const fn view(&self) -> View {
         self.view
+    }
+
+    /// What it is for.
+    #[must_use]
+    pub const fn stage(&self) -> Stage {
+        self.stage
     }
 
     /// The block it is for.
@@ -160,11 +222,11 @@ impl Vote {
         introductions: &Introductions,
         domain: Domain,
     ) -> Result<(), Rejection> {
-        let message = statement(domain, self.view, self.block);
+        let message = statement(domain, self.view, self.stage, self.block);
         self.ballot.check(
             committee,
             introductions,
-            (self.voter, self.view, Deed::Vote),
+            (self.voter, self.view, self.stage.deed()),
             &message,
         )
     }
@@ -181,6 +243,7 @@ impl Vote {
 
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_view(out, self.view)?;
+        self.stage.encode(out)?;
         self.block.encode(out)?;
         put_node(out, self.voter)?;
         self.ballot.encode(out)
@@ -189,6 +252,7 @@ impl Vote {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             view: read_view(reader)?,
+            stage: Stage::decode(reader)?,
             block: BlockId::decode(reader)?,
             voter: read_node(reader)?,
             ballot: Ballot::decode(reader)?,
@@ -196,27 +260,73 @@ impl Vote {
     }
 }
 
-/// Proof that a quorum voted for a block in a view: a quorum certificate.
+/// Proof that a quorum cast votes of one stage for a block in a view: a
+/// notarization, or a finalization.
 ///
-/// Since any two quorums share an honest replica, and an honest replica
-/// votes once in a view, a view certifies at most one block.
+/// A view may notarize more than one block, of different ranks. But any
+/// two quorums share an honest member, and an honest member that casts a
+/// finalization share notarized no other block of the view: so a view
+/// that finalizes a block notarizes no other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certificate {
     view: View,
+    stage: Stage,
     block: BlockId,
     signatures: BTreeMap<NodeId, Ballot>,
 }
 
 impl Certificate {
-    /// The certificate for `block` in `view` that `signatures`, each a
-    /// vote's, make.
+    /// The certificate for `block` in `view` of `stage` that
+    /// `signatures`, each a vote's, make.
     #[must_use]
-    pub const fn new(view: View, block: BlockId, signatures: BTreeMap<NodeId, Ballot>) -> Self {
+    pub const fn new(
+        (view, stage): (View, Stage),
+        block: BlockId,
+        signatures: BTreeMap<NodeId, Ballot>,
+    ) -> Self {
         Self {
             view,
+            stage,
             block,
             signatures,
         }
+    }
+
+    /// The view of its votes.
+    #[must_use]
+    pub const fn view(&self) -> View {
+        self.view
+    }
+
+    /// The stage of its votes.
+    #[must_use]
+    pub const fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// The block its votes are for.
+    #[must_use]
+    pub const fn block(&self) -> BlockId {
+        self.block
+    }
+
+    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_view(out, self.view)?;
+        self.stage.encode(out)?;
+        self.block.encode(out)?;
+        put_count(out, self.signatures.len())?;
+        self.signatures.iter().try_for_each(|(signer, ballot)| {
+            put_node(out, *signer)?;
+            ballot.encode(out)
+        })
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view = read_view(reader)?;
+        let stage = Stage::decode(reader)?;
+        let block = BlockId::decode(reader)?;
+        let signatures = read_signatures(reader)?;
+        Ok(Self::new((view, stage), block, signatures))
     }
 
     /// Each signer's ballot.
@@ -242,25 +352,25 @@ impl Certificate {
         if have < need {
             return Err(Rejection::Short { have, need });
         }
-        let message = statement(domain, self.view, self.block);
+        let message = statement(domain, self.view, self.stage, self.block);
         self.signatures.iter().try_for_each(|(signer, ballot)| {
             ballot.check(
                 committee,
                 introductions,
-                (*signer, self.view, Deed::Vote),
+                (*signer, self.view, self.stage.deed()),
                 &message,
             )
         })
     }
 }
 
-/// What a block extends: the certificate of its parent.
+/// What a block extends: the notarization of its parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Justify {
-    /// The genesis block, certified by definition.
+    /// The genesis block, notarized by definition.
     Genesis,
-    /// A block a quorum voted for.
+    /// A block a quorum notarized.
     Certified(Certificate),
 }
 
@@ -283,12 +393,12 @@ impl Justify {
         }
     }
 
-    /// Checks the certificate, as [`Certificate::verify`] does. Genesis
-    /// needs no signatures.
+    /// Checks the certificate, as [`Certificate::verify`] does, and that
+    /// it is a notarization. Genesis needs no signatures.
     ///
     /// # Errors
     ///
-    /// As [`Certificate::verify`].
+    /// As [`Certificate::verify`], and when it is a finalization.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -297,7 +407,12 @@ impl Justify {
     ) -> Result<(), Rejection> {
         match self {
             Self::Genesis => Ok(()),
-            Self::Certified(certificate) => certificate.verify(committee, introductions, domain),
+            Self::Certified(certificate) => {
+                if certificate.stage == Stage::Finalize {
+                    return Err(Rejection::Unjustified(certificate.view));
+                }
+                certificate.verify(committee, introductions, domain)
+            }
         }
     }
 
@@ -306,16 +421,7 @@ impl Justify {
             Self::Genesis => out.write_all(&[GENESIS]),
             Self::Certified(certificate) => {
                 out.write_all(&[CERTIFIED])?;
-                put_view(out, certificate.view)?;
-                certificate.block.encode(out)?;
-                put_count(out, certificate.signatures.len())?;
-                certificate
-                    .signatures
-                    .iter()
-                    .try_for_each(|(signer, ballot)| {
-                        put_node(out, *signer)?;
-                        ballot.encode(out)
-                    })
+                certificate.encode(out)
             }
         }
     }
@@ -323,12 +429,7 @@ impl Justify {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             GENESIS => Ok(Self::Genesis),
-            CERTIFIED => {
-                let view = read_view(reader)?;
-                let block = BlockId::decode(reader)?;
-                let signatures = read_signatures(reader)?;
-                Ok(Self::Certified(Certificate::new(view, block, signatures)))
-            }
+            CERTIFIED => Ok(Self::Certified(Certificate::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -362,15 +463,17 @@ const INTRODUCTION: &[u8] = b"oleaph-bft introduction";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Deed {
-    /// The leader's proposal.
+    /// Its proposal, as one of the view's ranked proposers.
     Propose,
-    /// A vote.
-    Vote,
+    /// Its notarization share for a block of this rank.
+    Notarize(Rank),
+    /// Its finalization share.
+    Finalize,
 }
 
 impl Deed {
     /// The leaf a member signs this deed of `view` with, under the key it
-    /// started using in view `since`: `4 (view - since) + step`, if the
+    /// started using in view `since`: `8 (view - since) + step`, if the
     /// view is not before `since` and the leaf fits in a `u32`.
     #[must_use]
     pub fn leaf(self, since: View, view: View) -> Option<Leaf> {
@@ -382,21 +485,17 @@ impl Deed {
         u32::try_from(index).ok().map(Leaf::new)
     }
 
-    /// How many leaves each view takes: one proposal, and room for
-    /// [`Deed::VOTES`] votes, so that a member may later vote for the
-    /// blocks of more than one ranked proposer in a view without another
-    /// key format.
-    pub(crate) const PER_VIEW: u64 = 1 + Self::VOTES;
-
-    /// How many votes in a view the leaves leave room for. A member votes
-    /// once in a view for now.
-    const VOTES: u64 = 3;
+    /// How many leaves each view takes: its proposal, a notarization
+    /// share for each of the [`Rank::COUNT`] ranks, and its finalization
+    /// share.
+    pub(crate) const PER_VIEW: u64 = 8;
 
     /// Its place among a view's leaves.
-    const fn offset(self) -> u64 {
+    fn offset(self) -> u64 {
         match self {
             Self::Propose => 0,
-            Self::Vote => 1,
+            Self::Notarize(rank) => u64::from(rank.get()).saturating_add(1),
+            Self::Finalize => Self::PER_VIEW.saturating_sub(1),
         }
     }
 }
@@ -761,17 +860,18 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_crypto::lms::{self, Height};
 
-    use super::{Deed, Introduction, Introductions};
+    use super::{Deed, Introduction, Introductions, Stage};
     use crate::block::Order;
     use crate::core::Recipe;
     use crate::fixture::mint;
+    use crate::view::Rank;
 
     fn vote(node: u64, view: u64, block: u8) -> Vote {
         Vote::sign(
             &key(node),
             DOMAIN,
             NodeId::new(node),
-            View::new(view),
+            (View::new(view), Stage::Notarize(Rank::TOP)),
             BlockId::new([block; 32]),
         )
     }
@@ -802,7 +902,7 @@ mod tests {
             &key(9),
             DOMAIN,
             NodeId::new(9),
-            View::new(3),
+            (View::new(3), Stage::Finalize),
             BlockId::GENESIS,
         );
         assert_eq!(
@@ -821,7 +921,11 @@ mod tests {
                 .collect()
         };
         let certificate = |view, block, signed: BTreeMap<_, _>| {
-            Certificate::new(View::new(view), BlockId::new([block; 32]), signed)
+            Certificate::new(
+                (View::new(view), Stage::Notarize(Rank::TOP)),
+                BlockId::new([block; 32]),
+                signed,
+            )
         };
         assert_eq!(
             certificate(3, 7, signatures(3, 7)).verify(
@@ -851,6 +955,62 @@ mod tests {
             forged,
             "other block"
         );
+        let finalization = Certificate::new(
+            (View::new(3), Stage::Finalize),
+            BlockId::new([7; 32]),
+            signatures(3, 7),
+        );
+        assert_eq!(
+            finalization.verify(&committee, &Introductions::default(), DOMAIN),
+            forged,
+            "other stage"
+        );
+        let other_rank = Certificate::new(
+            (View::new(3), Stage::Notarize(Rank::new(1).unwrap())),
+            BlockId::new([7; 32]),
+            signatures(3, 7),
+        );
+        assert_eq!(
+            other_rank.verify(&committee, &Introductions::default(), DOMAIN),
+            forged,
+            "other rank"
+        );
+    }
+
+    #[test]
+    fn a_stage_round_trips_and_rejects_what_is_not_one() {
+        let stages = [
+            Stage::Notarize(Rank::TOP),
+            Stage::Notarize(Rank::new(5).unwrap()),
+            Stage::Finalize,
+        ];
+        for stage in stages {
+            let mut bytes = Vec::new();
+            stage.encode(&mut bytes).unwrap();
+            assert_eq!(
+                Stage::decode(&mut Reader::new(&bytes)),
+                Ok(stage),
+                "{stage:?}"
+            );
+        }
+        for (bytes, error) in [
+            ([0_u8, 6], DecodeError::Invalid),
+            ([1, 1], DecodeError::Invalid),
+            ([2, 0], DecodeError::Tag(2)),
+        ] {
+            assert_eq!(
+                Stage::decode(&mut Reader::new(&bytes)),
+                Err(error),
+                "{bytes:?}"
+            );
+        }
+        assert_eq!(Stage::Finalize.deed(), Deed::Finalize, "its deed");
+        let rank = Rank::new(3).unwrap();
+        assert_eq!(
+            Stage::Notarize(rank).deed(),
+            Deed::Notarize(rank),
+            "its deed"
+        );
     }
 
     fn root(node: u64, nonce: u8) -> lms::Public {
@@ -870,21 +1030,30 @@ mod tests {
     }
 
     #[test]
-    fn a_view_takes_a_proposal_and_three_votes() {
+    fn a_view_takes_a_proposal_a_share_for_each_rank_and_a_finalization() {
         let at = |since, view, step: Deed| {
             step.leaf(View::new(since), View::new(view))
                 .map(lms::Leaf::index)
         };
+        let top = Deed::Notarize(Rank::TOP);
+        let last = Deed::Notarize(Rank::new(Rank::COUNT - 1).unwrap());
         assert_eq!(at(3, 3, Deed::Propose), Some(0), "the first view");
-        assert_eq!(at(3, 3, Deed::Vote), Some(1), "its vote");
-        assert_eq!(at(3, 5, Deed::Propose), Some(8), "two views on");
-        assert_eq!(at(3, 5, Deed::Vote), Some(9), "its vote");
-        assert_eq!(at(3, 2, Deed::Vote), None, "before the key");
-        assert_eq!(at(0, 1 << 30, Deed::Vote), None, "past a u32");
+        assert_eq!(at(3, 3, top), Some(1), "its top rank's share");
+        assert_eq!(at(3, 3, last), Some(6), "its last rank's share");
+        assert_eq!(at(3, 3, Deed::Finalize), Some(7), "its finalization");
+        assert_eq!(at(3, 5, Deed::Propose), Some(16), "two views on");
+        assert_eq!(at(3, 5, top), Some(17), "its share");
+        assert_eq!(at(3, 2, top), None, "before the key");
+        assert_eq!(at(0, 1 << 29, top), None, "past a u32");
         assert_eq!(
-            at(0, (1 << 30) - 1, Deed::Vote),
-            Some(u32::MAX - 2),
+            at(0, (1 << 29) - 1, Deed::Finalize),
+            Some(u32::MAX),
             "the last view"
+        );
+        assert_eq!(
+            Deed::PER_VIEW,
+            2 + u64::from(Rank::COUNT),
+            "every deed a leaf"
         );
     }
 

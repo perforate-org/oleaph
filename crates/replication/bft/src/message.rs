@@ -7,8 +7,7 @@ use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use crate::attest::Attestation;
 use crate::block::{Block, Proposal};
 use crate::checkpoint::{CheckpointCertificate, Height, Manifest, Part, Share, Succession};
-use crate::timeout::{Timeout, TimeoutCertificate};
-use crate::vote::{BlockId, Vote};
+use crate::vote::{BlockId, Certificate, Vote};
 use crate::wire::{put_commands, put_count, read_commands, read_count};
 
 /// Every message: magic `OBFT`, version 1, a tag, the body, a CRC-32C.
@@ -16,10 +15,9 @@ const FORMAT: Format = Format::new(*b"OBFT", 1);
 
 const PROPOSAL: u8 = 1;
 const VOTE: u8 = 2;
-const TIMEOUT: u8 = 3;
 const FETCH: u8 = 4;
 const DELIVER: u8 = 5;
-const SKIP: u8 = 6;
+const CERTIFICATE: u8 = 6;
 const FORWARD: u8 = 7;
 const CHECKPOINT: u8 = 8;
 const CERTIFIED: u8 = 9;
@@ -41,20 +39,18 @@ const CHECKPOINT_FOLLOWS: u8 = 1;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Message {
-    /// A leader proposes a block, to every replica.
+    /// A ranked proposer proposes a block, to every replica.
     Proposal(Proposal),
-    /// A vote for a block, to the leader of the next view.
+    /// A notarization or finalization share, to every replica.
     Vote(Vote),
-    /// A replica gives up on a view, to every replica.
-    Timeout(Timeout),
     /// Asks for a block this replica lacks.
     Fetch(BlockId),
     /// A block someone asked for.
     Deliver(Block),
-    /// The certificate that ended a view in a timeout, for replicas that
-    /// missed the timeouts it is made of.
-    Skip(TimeoutCertificate),
-    /// Commands submitted to a replica, for the leader of its view to
+    /// A notarization or finalization, for replicas that missed the
+    /// shares it is made of.
+    Certificate(Certificate),
+    /// Commands submitted to a replica, for the proposers of its view to
     /// propose.
     Forward(Vec<Vec<u8>>),
     /// A member's share of a checkpoint, to every replica.
@@ -95,10 +91,6 @@ impl Message {
                 out.write_all(&[VOTE])?;
                 vote.encode(out)
             }
-            Self::Timeout(timeout) => {
-                out.write_all(&[TIMEOUT])?;
-                timeout.encode(out)
-            }
             Self::Fetch(block) => {
                 out.write_all(&[FETCH])?;
                 block.encode(out)
@@ -107,8 +99,8 @@ impl Message {
                 out.write_all(&[DELIVER])?;
                 block.encode(out)
             }
-            Self::Skip(certificate) => {
-                out.write_all(&[SKIP])?;
+            Self::Certificate(certificate) => {
+                out.write_all(&[CERTIFICATE])?;
                 certificate.encode(out)
             }
             Self::Forward(commands) => {
@@ -183,10 +175,9 @@ impl Message {
         match reader.read::<u8>()? {
             PROPOSAL => Ok(Self::Proposal(Proposal::decode(reader)?)),
             VOTE => Ok(Self::Vote(Vote::decode(reader)?)),
-            TIMEOUT => Ok(Self::Timeout(Timeout::decode(reader)?)),
             FETCH => Ok(Self::Fetch(BlockId::decode(reader)?)),
             DELIVER => Ok(Self::Deliver(Block::decode(reader)?)),
-            SKIP => Ok(Self::Skip(TimeoutCertificate::decode(reader)?)),
+            CERTIFICATE => Ok(Self::Certificate(Certificate::decode(reader)?)),
             FORWARD => Ok(Self::Forward(read_commands(reader)?)),
             CHECKPOINT => Ok(Self::Checkpoint(Share::decode(reader)?)),
             CERTIFIED => Ok(Self::Certified(CheckpointCertificate::decode(reader)?)),
@@ -229,7 +220,6 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use crate::fixture::{DOMAIN, certify, key, succession_to};
-    use std::collections::BTreeMap;
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
@@ -241,10 +231,26 @@ mod tests {
     use crate::attest::Attestation;
     use crate::block::{Block, Proposal};
     use crate::checkpoint::{Checkpoint, Height, Manifest, Part, Share, StateRoot};
-    use crate::timeout::{Timeout, TimeoutCertificate};
-    use crate::view::Time;
-    use crate::view::View;
-    use crate::vote::{BlockId, Certificate, Justify, Vote};
+    use crate::view::{Rank, Time, View};
+    use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
+
+    fn stage() -> impl Strategy<Value = Stage> {
+        prop_oneof![
+            (0..Rank::COUNT).prop_filter_map("a rank", |rank| Rank::new(rank).map(Stage::Notarize)),
+            Just(Stage::Finalize),
+        ]
+    }
+
+    fn signed(view: View, stage: Stage, block: BlockId, signers: Vec<u64>) -> Certificate {
+        let signatures = signers
+            .into_iter()
+            .map(|node| {
+                let vote = Vote::sign(&key(node), DOMAIN, NodeId::new(node), (view, stage), block);
+                (NodeId::new(node), vote.into_ballot())
+            })
+            .collect();
+        Certificate::new((view, stage), block, signatures)
+    }
 
     fn justify() -> impl Strategy<Value = Justify> {
         prop_oneof![
@@ -255,50 +261,44 @@ mod tests {
                 proptest::collection::btree_set(1..6_u64, 0..4)
             )
                 .prop_map(|(view, block, signers)| {
-                    let (view, block) = (View::new(view), BlockId::new(block));
-                    let signatures = signers
-                        .into_iter()
-                        .map(|node| {
-                            let vote =
-                                Vote::sign(&key(node), DOMAIN, NodeId::new(node), view, block);
-                            (NodeId::new(node), vote.into_ballot())
-                        })
-                        .collect();
-                    Justify::Certified(Certificate::new(view, block, signatures))
+                    Justify::Certified(signed(
+                        View::new(view),
+                        Stage::Notarize(Rank::TOP),
+                        BlockId::new(block),
+                        signers.into_iter().collect(),
+                    ))
                 }),
         ]
     }
 
-    fn certificate() -> impl Strategy<Value = TimeoutCertificate> {
+    fn certificate() -> impl Strategy<Value = Certificate> {
         (
             any::<u64>(),
-            proptest::collection::btree_map(1..6_u64, any::<u64>(), 0..4),
+            stage(),
+            any::<[u8; 32]>(),
+            proptest::collection::btree_set(1..6_u64, 0..4),
         )
-            .prop_map(|(view, highs)| {
-                let entries: Vec<_> = highs
-                    .into_iter()
-                    .map(|(node, high)| {
-                        let high = Justify::Certified(Certificate::new(
-                            View::new(high),
-                            BlockId::GENESIS,
-                            BTreeMap::new(),
-                        ));
-                        Timeout::sign(&key(node), DOMAIN, NodeId::new(node), View::new(view), high)
-                    })
-                    .collect();
-                TimeoutCertificate::gather(View::new(view), entries)
+            .prop_map(|(view, stage, block, signers)| {
+                signed(
+                    View::new(view),
+                    stage,
+                    BlockId::new(block),
+                    signers.into_iter().collect(),
+                )
             })
     }
 
     fn block() -> impl Strategy<Value = Block> {
         (
             any::<u64>(),
+            0..Rank::COUNT,
             justify(),
             any::<u64>(),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..12), 0..4),
         )
-            .prop_map(|(view, justify, time, commands)| {
-                Block::new(View::new(view), justify, Time::new(time), commands)
+            .prop_map(|(view, rank, justify, time, commands)| {
+                let rank = Rank::new(rank).unwrap_or(Rank::TOP);
+                Block::new((View::new(view), rank), justify, Time::new(time), commands)
             })
     }
 
@@ -328,38 +328,23 @@ mod tests {
 
     fn message() -> impl Strategy<Value = Message> {
         prop_oneof![
-            (block(), proptest::option::of(certificate()), 1..6_u64).prop_map(
-                |(block, timeout, node)| {
-                    Message::Proposal(Proposal::sign(
+            (block(), 1..6_u64).prop_map(|(block, node)| {
+                Message::Proposal(Proposal::sign(&key(node), DOMAIN, NodeId::new(node), block))
+            }),
+            (any::<u64>(), stage(), any::<[u8; 32]>(), 1..6_u64).prop_map(
+                |(view, stage, block, node)| {
+                    Message::Vote(Vote::sign(
                         &key(node),
                         DOMAIN,
                         NodeId::new(node),
-                        block,
-                        timeout,
+                        (View::new(view), stage),
+                        BlockId::new(block),
                     ))
                 }
             ),
-            (any::<u64>(), any::<[u8; 32]>(), 1..6_u64).prop_map(|(view, block, node)| {
-                Message::Vote(Vote::sign(
-                    &key(node),
-                    DOMAIN,
-                    NodeId::new(node),
-                    View::new(view),
-                    BlockId::new(block),
-                ))
-            }),
-            (any::<u64>(), justify(), 1..6_u64).prop_map(|(view, high, node)| {
-                Message::Timeout(Timeout::sign(
-                    &key(node),
-                    DOMAIN,
-                    NodeId::new(node),
-                    View::new(view),
-                    high,
-                ))
-            }),
             any::<[u8; 32]>().prop_map(|id| Message::Fetch(BlockId::new(id))),
             block().prop_map(Message::Deliver),
-            certificate().prop_map(Message::Skip),
+            certificate().prop_map(Message::Certificate),
             proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..12), 0..4)
                 .prop_map(Message::Forward),
             (any::<u64>(), any::<[u8; 32]>(), any::<[u8; 32]>(), 1..6_u64).prop_map(
@@ -480,7 +465,7 @@ mod tests {
             "no head"
         );
         let mut vote = vec![super::VOTE];
-        vote.extend_from_slice(&[0; 8 + 32 + 8]);
+        vote.extend_from_slice(&[0; 8 + 2 + 32 + 8]);
         vote.push(77);
         assert_eq!(
             Message::decode(&framed(&vote)),
@@ -494,25 +479,32 @@ mod tests {
             Err(DecodeError::Trailing),
             "trailing"
         );
-        // A timeout certificate whose signers are not in order.
-        let signature = key(1).sign(b"a timeout");
-        let mut skip = vec![super::SKIP];
-        skip.extend_from_slice(&3_u64.to_le_bytes());
-        skip.extend_from_slice(&2_u32.to_le_bytes());
-        for node in [2_u64, 1] {
-            skip.extend_from_slice(&node.to_le_bytes());
-            skip.extend_from_slice(&0_u64.to_le_bytes());
-            skip.push(signature.algorithm().id());
-            skip.extend_from_slice(&64_u32.to_le_bytes());
-            skip.extend_from_slice(signature.as_bytes());
-        }
+        // A certificate whose signers are not in order.
+        let (view, stage, block) = (View::new(3), Stage::Finalize, BlockId::new([4; 32]));
+        let entry = |node| {
+            let mut bytes = Vec::new();
+            signed(view, stage, block, vec![node])
+                .encode(&mut bytes)
+                .unwrap();
+            // The view, the stage, the block and the count come first.
+            bytes.split_off(8 + 2 + 32 + 4)
+        };
+        let mut unordered = vec![super::CERTIFICATE];
+        signed(view, stage, block, Vec::new())
+            .encode(&mut unordered)
+            .unwrap();
+        unordered.truncate(unordered.len() - 4);
+        unordered.extend_from_slice(&2_u32.to_le_bytes());
+        unordered.extend(entry(2));
+        unordered.extend(entry(1));
         assert_eq!(
-            Message::decode(&framed(&skip)),
+            Message::decode(&framed(&unordered)),
             Err(DecodeError::Invalid),
             "unordered"
         );
         let mut proposal = vec![super::PROPOSAL];
-        proposal.extend_from_slice(&[0; 8]);
+        // The view and the rank, then the justify's tag.
+        proposal.extend_from_slice(&[0; 8 + 1]);
         proposal.push(5);
         assert_eq!(
             Message::decode(&framed(&proposal)),

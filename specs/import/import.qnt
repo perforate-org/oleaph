@@ -23,7 +23,7 @@
 /// The model is at the level of one ledger, not of the committee or the
 /// bytes:
 ///
-/// - The decided blocks are the consensus's (`specs/bft`): every correct
+/// - The decided blocks are the consensus's (`specs/rounds`): every correct
 ///   replica applies the same steps in the same order, so one ledger
 ///   stands for all. Any sender may submit any step, at any time, in any
 ///   order, a faulty leader may order them as it likes, and the ledger

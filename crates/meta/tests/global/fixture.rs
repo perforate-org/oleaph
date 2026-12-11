@@ -7,8 +7,8 @@ use std::net::SocketAddr;
 
 use oleaph_bft::{
     Attestation, Block, Certified, Change, Committee, Directory as _, Domain, Epoch, Ingress,
-    Justify, Ledger, Listed, Nonce, Order, Settled, Signatures, SignedIngress, StateCertificate,
-    Time, View, Vouchers,
+    Justify, Ledger, Listed, Nonce, Order, Rank, Settled, Signatures, SignedIngress,
+    StateCertificate, Time, View, Vouchers,
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
@@ -69,7 +69,12 @@ pub(crate) fn settle(
     let ingress = Ingress::new(Time::new(5), nonce, sender, command);
     let shard = Shard::whole(NamespaceId::DEFAULT, ShardId::META);
     let order = Order::Command(SignedIngress::sign(&client, &shard, ingress)).encode();
-    let block = Block::new(View::new(view), Justify::Genesis, Time::ZERO, vec![order]);
+    let block = Block::new(
+        (View::new(view), Rank::TOP),
+        Justify::Genesis,
+        Time::ZERO,
+        vec![order],
+    );
     let mut settled = ledger.apply(&block, vouchers);
     assert_eq!(settled.len(), 1, "one command");
     settled.pop().unwrap()

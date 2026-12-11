@@ -410,24 +410,36 @@ fn a_restarted_replica_keeps_what_it_decided() {
 }
 
 #[test]
-fn a_view_without_progress_times_out_ever_more_slowly() {
+fn a_view_without_progress_waits_for_each_rank_then_ever_more_slowly() {
     let cluster = Cluster::new();
     let replica = cluster.replica(1);
-    let first = (View::new(1), Duration::from_secs(1));
-    assert_eq!(replica.host.wakes.lock().last(), Some(&first), "on start");
-    // Nobody hears it: it gives up alone, and waits twice as long.
-    cluster.wire.lock().clear();
+    let rank = (View::new(1), Duration::from_millis(200));
+    assert_eq!(replica.host.wakes.lock().last(), Some(&rank), "on start");
+    // Each later rank of the four takes its turn in turn.
+    for _ in 0..2 {
+        replica.expire(View::new(1));
+        assert_eq!(
+            replica.host.wakes.lock().last(),
+            Some(&rank),
+            "the next rank"
+        );
+    }
+    replica.expire(View::new(1));
+    let stall = (View::new(1), Duration::from_secs(1));
+    assert_eq!(
+        replica.host.wakes.lock().last(),
+        Some(&stall),
+        "the last rank"
+    );
+    // Nobody hears it: the ranks take their turns again, then it waits
+    // twice as long.
+    for _ in 0..3 {
+        replica.expire(View::new(1));
+        assert_eq!(replica.host.wakes.lock().last(), Some(&rank), "again");
+    }
     replica.expire(View::new(1));
     let again = (View::new(1), Duration::from_secs(2));
     assert_eq!(replica.host.wakes.lock().last(), Some(&again), "backs off");
-    assert!(
-        cluster
-            .wire
-            .lock()
-            .iter()
-            .any(|(_, _, message)| matches!(message, Message::Timeout(_))),
-        "tells the others"
-    );
 }
 
 /// A checkpoint at every decided block.

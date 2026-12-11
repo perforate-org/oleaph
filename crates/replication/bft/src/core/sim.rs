@@ -21,10 +21,10 @@ use crate::block::{Block, Proposal};
 use crate::committee::{Committee, Domain};
 use crate::core::Recovered;
 use crate::core::{Config, Core, Event};
-use crate::core::{Effects, To};
+use crate::core::{Effects, To, Wait};
 use crate::message::Message;
-use crate::view::View;
-use crate::vote::{BlockId, Certificate, Justify, Vote};
+use crate::view::{Rank, Time, View};
+use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
 /// When the network settles: no more drops, delays of a few ticks.
 const SETTLED: u64 = 800;
@@ -34,7 +34,9 @@ const DEADLINE: u64 = 10_000;
 /// 1,600; a broken replica that answers its own messages at once can
 /// flood the network without the clock moving, and this ends that run.
 const STEPS: usize = 100_000;
-/// A view's timer before any timeout, in ticks.
+/// How long each rank waits after the one before, in ticks.
+const RANK_DELAY: u64 = 10;
+/// How long a view waits after its last rank before it stalls, in ticks.
 const BASE_TIMEOUT: u64 = 40;
 /// How many commands the clients submit.
 const COMMANDS: u64 = 12;
@@ -67,15 +69,18 @@ enum Behavior {
     Honest,
     /// Sends nothing at all.
     Silent,
-    /// Proposes two blocks in each view it leads, one to each half of the
-    /// others, and votes for every proposal it sees.
+    /// Proposes two blocks in each view it proposes in, one to each half
+    /// of the others, and shares notarization and finalization for every
+    /// proposal it sees.
     Equivocate,
     /// Follows the protocol, and also sends votes in others' names,
-    /// proposals in the leader's name and certificates of its own making.
+    /// proposals in the next top proposer's name and certificates of its
+    /// own making.
     Forge,
     /// Follows the protocol, but now and then crashes before the step in
     /// hand is durable and restarts from what it wrote down. It counts as
-    /// honest: it must never vote or propose twice in a view.
+    /// honest: it must never share twice for a rank, finalize twice or
+    /// propose twice in a view.
     Crash,
 }
 
@@ -117,7 +122,8 @@ struct Replica {
     durable: Recovered,
     /// The commands clients gave it, which they give again after a crash.
     submitted: BTreeSet<Vec<u8>>,
-    /// The block it voted for, and the block it proposed, in each view.
+    /// The block of each share it cast, and the block it proposed, in
+    /// each view.
     signed: BTreeMap<(View, Signed), BlockId>,
     config: (NodeId, Committee, Domain),
 }
@@ -125,7 +131,7 @@ struct Replica {
 /// What an honest replica signs at most once in a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Signed {
-    Vote,
+    Vote(Stage),
     Proposal,
 }
 
@@ -265,7 +271,10 @@ impl Sim {
         }
         let replica = &mut self.replicas[node];
         if let Some(timer) = effects.timer() {
-            let length = BASE_TIMEOUT.saturating_mul(1 << timer.attempt().min(3));
+            let length = match timer.wait() {
+                Wait::Rank => RANK_DELAY,
+                Wait::Stall(attempt) => BASE_TIMEOUT.saturating_mul(1 << attempt.min(3)),
+            };
             let at = self.now.saturating_add(length);
             replica.timer = Some((timer.view(), at));
             self.schedule(
@@ -304,22 +313,27 @@ impl Sim {
         }
     }
 
-    /// Checks that honest `node` signs one vote and one proposal in a view
-    /// at most, across its restarts.
+    /// Checks that honest `node` signs one share of each stage and one
+    /// proposal in a view at most, across its restarts: those of others
+    /// it passes on are theirs.
     fn check_signed(&mut self, node: usize, effects: &Effects) {
         let replica = &mut self.replicas[node];
+        let me = replica.core.node();
         for outgoing in effects.messages() {
             let (view, kind, block) = match outgoing.message() {
-                Message::Vote(vote) => (vote.view(), Signed::Vote, vote.block()),
-                Message::Proposal(proposal) => (
+                Message::Vote(vote) if vote.voter() == me => {
+                    (vote.view(), Signed::Vote(vote.stage()), vote.block())
+                }
+                Message::Proposal(proposal) if proposal.proposer() == me => (
                     proposal.block().view(),
                     Signed::Proposal,
                     proposal.block().id(),
                 ),
-                Message::Timeout(_)
+                Message::Vote(_)
+                | Message::Proposal(_)
                 | Message::Fetch(_)
                 | Message::Deliver(_)
-                | Message::Skip(_)
+                | Message::Certificate(_)
                 | Message::Forward(_)
                 | Message::Checkpoint(_)
                 | Message::Certified(_)
@@ -363,13 +377,14 @@ impl Sim {
         }
     }
 
-    /// A proposal in the same view, on the same certificate, of other
-    /// commands.
+    /// A proposal of the same rank in the same view, on the same
+    /// notarization, of other commands.
     fn twin(&self, node: usize, proposal: &Proposal) -> Message {
         let block = proposal.block();
-        let evil = Block::untimed(
-            block.view(),
+        let evil = Block::new(
+            (block.view(), block.rank()),
             block.justify().clone(),
+            block.time(),
             vec![format!("evil {}", block.view()).into_bytes()],
         );
         Message::Proposal(Proposal::sign(
@@ -377,7 +392,6 @@ impl Sim {
             self.domain,
             id(node),
             evil,
-            proposal.timeout().cloned(),
         ))
     }
 
@@ -395,17 +409,16 @@ impl Sim {
         let Message::Proposal(proposal) = message else {
             return;
         };
-        let view = proposal.block().view();
+        let (view, rank) = (proposal.block().view(), proposal.block().rank());
         let block = proposal.block().id();
-        let Some(next) = view.next().and_then(|next| self.committee.leader(next)) else {
-            return;
-        };
         let key = self.replicas[node].key.clone();
         match self.replicas[node].behavior {
             Behavior::Equivocate => {
-                // A vote for every proposal, whatever it voted before.
-                let vote = Vote::sign(&key, self.domain, id(node), view, block);
-                self.send(node, index(next), &Message::Vote(vote));
+                // Shares for every proposal, whatever it shared before.
+                for stage in [Stage::Notarize(rank), Stage::Finalize] {
+                    let vote = Vote::sign(&key, self.domain, id(node), (view, stage), block);
+                    self.broadcast(node, &Message::Vote(vote));
+                }
             }
             Behavior::Forge => self.forge(node, &key, proposal),
             Behavior::Honest | Behavior::Silent | Behavior::Crash => {}
@@ -417,27 +430,45 @@ impl Sim {
         let n = self.replicas.len();
         let victim = id(node.saturating_add(1).checked_rem(n).unwrap_or(0));
         let Some(next) = view.next() else { return };
-        let Some(next_leader) = self.committee.leader(next) else {
+        let Some(next_top) = self.committee.ranking(next).top() else {
             return;
         };
-        // A vote in someone else's name.
-        let forged = Vote::sign(key, self.domain, victim, view, BlockId::new([9; 32]));
-        self.send(node, index(next_leader), &Message::Vote(forged));
-        // A proposal in the next leader's name, on a certificate of its
-        // own making: its signature under every member's name.
+        // Shares in someone else's name.
+        let notarize = Stage::Notarize(proposal.block().rank());
+        for stage in [notarize, Stage::Finalize] {
+            let forged = Vote::sign(
+                key,
+                self.domain,
+                victim,
+                (view, stage),
+                BlockId::new([9; 32]),
+            );
+            self.broadcast(node, &Message::Vote(forged));
+        }
+        // A notarization of its own making: its signature under every
+        // member's name, alone and in a proposal in the next top
+        // proposer's name.
         let signatures = (0..n)
             .map(|i| {
-                let vote = Vote::sign(key, self.domain, id(i), view, proposal.block().id());
+                let vote = Vote::sign(
+                    key,
+                    self.domain,
+                    id(i),
+                    (view, notarize),
+                    proposal.block().id(),
+                );
                 (id(i), vote.into_ballot())
             })
             .collect();
-        let certificate = Certificate::new(view, proposal.block().id(), signatures);
-        let block = Block::untimed(
-            next,
+        let certificate = Certificate::new((view, notarize), proposal.block().id(), signatures);
+        self.broadcast(node, &Message::Certificate(certificate.clone()));
+        let block = Block::new(
+            (next, Rank::TOP),
             Justify::Certified(certificate),
+            Time::ZERO,
             vec![b"forged".to_vec()],
         );
-        let fake = Proposal::sign(key, self.domain, next_leader, block, None);
+        let fake = Proposal::sign(key, self.domain, next_top, block);
         self.broadcast(node, &Message::Proposal(fake));
     }
 
@@ -479,8 +510,21 @@ impl Sim {
                 return Ok(());
             }
         }
+        let states: Vec<String> = self
+            .replicas
+            .iter()
+            .map(|replica| {
+                format!(
+                    "{} in {}, decided to {}, {} commands",
+                    replica.core.node(),
+                    replica.core.view(),
+                    replica.core.committed.1,
+                    replica.commands.len()
+                )
+            })
+            .collect();
         Err(format!(
-            "not every command decided by {}, in {STEPS} events at most",
+            "not every command decided by {}, in {STEPS} events at most: {states:?}",
             self.now
         ))
     }

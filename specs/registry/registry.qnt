@@ -9,7 +9,7 @@
 ///
 /// The model is at the level of the protocol, not of the bytes:
 ///
-/// - s0's consensus is `specs/bft`'s: its replicas apply the same
+/// - s0's consensus is `specs/rounds`'s: its replicas apply the same
 ///   mutations in the same order, so the registry is one sequence here.
 ///   Its state certificates are `specs/attest`'s: a follower sees the
 ///   registry as it stood at some version s0 reached, never one it did
