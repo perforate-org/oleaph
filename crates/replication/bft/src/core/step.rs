@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::annals::Annals;
 use super::leaves::{Forge, Recipe};
 use crate::attest::StateCertificate;
-use crate::block::{Block, prune};
+use crate::block::{Block, Seal, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::committee::Vouchers;
 use crate::message::Message;
@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::view::{Rank, View};
-use crate::vote::BlockId;
+use crate::vote::{BlockId, Vote};
 use crate::wire::{put_count, put_view, read_count, read_view};
 
 /// What a replica must not forget across a crash, so that it signs with
@@ -359,6 +359,14 @@ impl Effects {
 pub(crate) enum Record {
     /// A block whose body it holds.
     Block(Block),
+    /// The seal of the proposal of a block of its view or a later one,
+    /// which it holds: it may have to pass the proposal on again, to
+    /// replicas it did not reach, after a restart too.
+    Seal(View, BlockId, Seal),
+    /// A share it cast, which it may have to send again, after a restart
+    /// too: a certificate it helped to form may be one no replica holds
+    /// any longer.
+    Vote(Vote),
     /// Its safety state.
     Safety(Safety),
     /// The last block it decided, and its view.
@@ -376,6 +384,25 @@ pub(crate) enum Record {
 /// Blocks by their ids.
 pub(crate) type Blocks = BTreeMap<BlockId, Block>;
 
+/// The seals of the proposals of blocks, by their views and ids.
+pub(crate) type Heard = BTreeMap<(View, BlockId), Seal>;
+
+/// What a replica sent that it may have to send again: the proposals it
+/// heard, and the shares it cast.
+pub(crate) type Sent = (Heard, Vec<Vote>);
+
+/// What a replica recovers, taken apart: its safety state, the blocks it
+/// holds and what it sent, the last block it decided and its view, the
+/// newest checkpoint certified, and how each epoch succeeded the one
+/// before.
+pub(crate) type Parts = (
+    Safety,
+    (Blocks, Sent),
+    (BlockId, View),
+    Option<CheckpointCertificate>,
+    Vec<Succession>,
+);
+
 /// What a replica remembers from before it stopped: enough to rejoin
 /// without voting twice in a view, voting against its lock or deciding a
 /// block again.
@@ -383,6 +410,10 @@ pub(crate) type Blocks = BTreeMap<BlockId, Block>;
 pub struct Recovered {
     safety: Safety,
     blocks: BTreeMap<BlockId, Block>,
+    /// The seals of the proposals of blocks it holds.
+    heard: Heard,
+    /// The shares it cast of views it did not decide.
+    cast: Vec<Vote>,
     committed: (BlockId, View),
     /// The newest certified checkpoint it keeps the state of, and that
     /// state's bytes, which the certificate names, once the journal loaded
@@ -404,6 +435,8 @@ impl Default for Recovered {
         Self {
             safety: Safety::default(),
             blocks: BTreeMap::new(),
+            heard: BTreeMap::new(),
+            cast: Vec::new(),
             committed: (BlockId::GENESIS, View::GENESIS),
             base: None,
             eras: Vec::new(),
@@ -420,6 +453,10 @@ impl Recovered {
             Record::Block(block) => {
                 let _stored: &mut Block = self.blocks.entry(block.id()).or_insert(block);
             }
+            Record::Seal(view, block, seal) => {
+                let _heard: Option<Seal> = self.heard.insert((view, block), seal);
+            }
+            Record::Vote(vote) => self.cast.push(vote),
             Record::Safety(safety) => self.safety = safety,
             Record::Committed(block, view) => self.committed = (block, view),
             Record::Checkpoint(certificate) => {
@@ -520,19 +557,11 @@ impl Recovered {
         chain
     }
 
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        Safety,
-        Blocks,
-        (BlockId, View),
-        Option<CheckpointCertificate>,
-        Vec<Succession>,
-    ) {
+    pub(crate) fn into_parts(self) -> Parts {
         let certified = self.base.map(|(certificate, _)| certificate);
         (
             self.safety,
-            self.blocks,
+            (self.blocks, (self.heard, self.cast)),
             self.committed,
             certified,
             self.eras,
@@ -565,6 +594,8 @@ impl Step {
         self.records.iter().find_map(|record| match record {
             Record::Safety(safety) => Some(safety),
             Record::Block(_)
+            | Record::Seal(..)
+            | Record::Vote(_)
             | Record::Committed(..)
             | Record::Checkpoint(_)
             | Record::Epoch(..)
