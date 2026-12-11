@@ -18,11 +18,13 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Config, Core, Division, Domain, Feed, Host, Ingress, Journal,
-    LIFETIME, Ledger, Message, Nonce, Parted, Setting, Settled, SignedIngress, Time, View,
+    Amendment, AmendmentCertificate, Config, Core, Division, Domain, Feed, Forge, Host, Ingress,
+    Journal, LIFETIME, Ledger, Message, Nonce, Parted, Recipe, Setting, Settled, SignedIngress,
+    Time, View,
 };
 use oleaph_client::{Call, Client, Reach, Reply, Request, Shards as _, Signer, Status, answer_bft};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_crypto::lms::{Height, Mint};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
 use oleaph_meta::{Created, NamespaceName, Registry};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -157,6 +159,7 @@ impl Committee {
                     replica: Weak::new(),
                     timer: Arc::default(),
                     caller: secret(*id).signing_key(KeyPurpose::Caller),
+                    mint: secret(*id).mint(),
                     speech,
                 },
             )?;
@@ -546,8 +549,14 @@ struct Wire {
     /// armed.
     timer: Arc<AtomicU64>,
     caller: SigningKey,
+    /// What makes its LMS keys.
+    mint: Mint,
     speech: Speech,
 }
+
+/// How tall a tree each simulated member's LMS keys grow: one lasts
+/// eight views, so a run renews keys many times over.
+const LEAF_HEIGHT: Height = Height::H10;
 
 impl Host for Wire {
     /// Encodes `message`, and delivers it decoded once the network carried
@@ -601,6 +610,23 @@ impl Host for Wire {
 
     fn now(&self) -> Time {
         replica_now()
+    }
+
+    /// Makes the key as a task of its own. A new key's nonce is the
+    /// member and the simulated time: unique to the key, as no member
+    /// asks for two keys at once, and the same in every run of a seed.
+    fn forge(&self, forge: Forge) {
+        let (mint, replica) = (self.mint.clone(), Weak::clone(&self.replica));
+        let mut nonce = [0; 16];
+        let (time, node) = nonce.split_at_mut(8);
+        time.copy_from_slice(&replica_now().get().to_le_bytes());
+        node.copy_from_slice(&self.node.get().to_le_bytes());
+        drop(SimRuntime::spawn(async move {
+            let fresh = || Some(Recipe::new(nonce, LEAF_HEIGHT));
+            if let (Some(forged), Some(replica)) = (forge.make(&mint, fresh), replica.upgrade()) {
+                replica.forged(forged);
+            }
+        }));
     }
 }
 

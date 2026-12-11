@@ -47,9 +47,8 @@ impl KeyPurpose {
     #[must_use]
     pub const fn algorithm(self) -> Algorithm {
         match self {
-            Self::WalSigning | Self::Transport | Self::Consensus | Self::Caller => {
-                Algorithm::Ed25519
-            }
+            Self::WalSigning | Self::Transport => Algorithm::Ed25519,
+            Self::Consensus | Self::Caller => Algorithm::MlDsa65Ed25519,
         }
     }
 
@@ -193,8 +192,14 @@ mod tests {
             WAL_KEY_OF_ZERO_SEED,
             "WAL"
         );
+        // Consensus keys are composites now; the Ed25519 key derived for
+        // the purpose stays what it was.
+        let ed25519 = SigningKey::from_seed(
+            Algorithm::Ed25519,
+            secret.derive(KeyPurpose::Consensus, Algorithm::Ed25519),
+        );
         assert_eq!(
-            secret.public_key(KeyPurpose::Consensus).to_string(),
+            ed25519.verifying_key().to_string(),
             CONSENSUS_KEY_OF_ZERO_SEED,
             "consensus"
         );

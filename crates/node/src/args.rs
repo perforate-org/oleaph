@@ -526,8 +526,8 @@ pub(crate) fn span(text: &str) -> Option<Span> {
     Span::new(start, end)
 }
 
-/// A key as `oleaph key` prints it: `ed25519:` and 64 hex
-/// digits.
+/// A key as `oleaph key` prints it: its algorithm's name, a colon and
+/// the key in hex.
 pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
     text.parse().ok()
 }
