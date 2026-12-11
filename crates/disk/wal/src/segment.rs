@@ -256,7 +256,7 @@ pub(crate) fn parse_header(buf: &[u8]) -> Option<Header> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, Format, Header, Segment, header, parse_header};
+    use super::{FILES, Format, Header, Purged, STEP, Segment, Shrunk, header, parse_header};
     use crate::lsn::Lsn;
     use crate::seal::{Digest, Protection};
 
@@ -311,5 +311,34 @@ mod tests {
         let name = segment.path().file_name().unwrap().to_str().unwrap();
         assert_eq!(name, "00000000000000000042.wal", "name");
         assert_eq!(FILES.parse(name), Some(Lsn::new(42)), "parse");
+    }
+
+    fn purged(len: u64) -> (tempfile::TempDir, std::path::PathBuf, Purged) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("00000000000000000001.purged");
+        std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+        let purged = Purged::open(path.clone()).unwrap();
+        (dir, path, purged)
+    }
+
+    #[test]
+    fn a_purged_file_goes_a_step_at_a_time() {
+        let (_dir, path, mut purged) = purged(2 * STEP);
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Some, "one step");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), STEP, "cut");
+        assert_eq!(
+            purged.shrink().unwrap(),
+            Shrunk::Gone,
+            "a step's worth left goes whole"
+        );
+        assert!(!path.exists(), "removed");
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "and stays gone");
+    }
+
+    #[test]
+    fn a_purged_file_someone_removed_counts_as_gone() {
+        let (_dir, path, mut purged) = purged(STEP);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(purged.shrink().unwrap(), Shrunk::Gone, "gone");
     }
 }

@@ -367,19 +367,12 @@ fn serve(
     let mut owed: Option<(WriteId, Instant)> = None;
     loop {
         let next = match (syncs, owed, journal.tidiness()) {
-            // With nothing queued, it removes a little of what it deleted.
-            (_, _, Tidy::Untidy) => match queue.try_recv() {
+            // With nothing queued or owed, it removes a little of what it
+            // deleted.
+            (_, None, Tidy::Untidy) => match queue.try_recv() {
                 Ok(first) => Ok(first),
                 Err(TryRecvError::Empty) => {
-                    if let (Syncs::Every(period), Some((id, since))) = (syncs, owed)
-                        && since.elapsed() >= period
-                    {
-                        journal.sync()?;
-                        told.synced(id);
-                        owed = None;
-                    } else {
-                        let _left = journal.tidy()?;
-                    }
+                    let _left = journal.tidy()?;
                     continue;
                 }
                 Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
