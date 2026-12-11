@@ -1,0 +1,423 @@
+//! ML-DSA-65 keys (FIPS 204), alone and as the post-quantum half of the
+//! composite with Ed25519 (RFC 10073, `id-MLDSA65-Ed25519-SHA512`).
+//!
+//! A composite signature is two signatures over one message
+//! representative, and checks out only when both do: it stays
+//! unforgeable while either ML-DSA or Ed25519 does, which is what a
+//! cluster wants while ML-DSA is young. The representative binds the
+//! composite's label, which ML-DSA also signs as its context string, so
+//! neither half can be cut out and passed off as a signature of its own
+//! algorithm:
+//!
+//! ```text
+//! M' = "CompositeAlgorithmSignatures2025" | "COMPSIG-MLDSA65-Ed25519-SHA512" | 0 | SHA-512(M)
+//! signature = ML-DSA.Sign(M', ctx = label) [3309] | Ed25519.Sign(M') [64]
+//! public key = ML-DSA key [1952] | Ed25519 key [32]
+//! ```
+//!
+//! Both halves sign deterministically, as every algorithm here does.
+//! ML-DSA signs through its `μ`, computed here as FIPS 204's `ML-DSA.Sign`
+//! computes it, so that a context string costs no fallible call; checking
+//! goes through the crate's own `ML-DSA.Verify`, so a mistake in that `μ`
+//! would fail every check.
+
+use std::sync::Arc;
+
+use ml_dsa::MlDsa65;
+use sha2::Digest as _;
+use shake::{ExtendableOutput as _, Shake256, Update as _, XofReader as _};
+use zeroize::Zeroizing;
+
+use crate::Algorithm;
+
+/// The length of an ML-DSA-65 public key.
+const LATTICE_PUBLIC_LEN: usize = Algorithm::MlDsa65.public_len();
+
+/// The length of an ML-DSA-65 signature.
+const LATTICE_SIGNATURE_LEN: usize = Algorithm::MlDsa65.signature_len();
+
+/// The length of a composite public key.
+const HYBRID_PUBLIC_LEN: usize = Algorithm::MlDsa65Ed25519.public_len();
+
+/// Every composite signature's representative starts with this.
+const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
+
+/// The label of `id-MLDSA65-Ed25519-SHA512`.
+const LABEL: &[u8] = b"COMPSIG-MLDSA65-Ed25519-SHA512";
+
+/// The length of [`LABEL`], as `μ` encodes it. A test checks it.
+const LABEL_LEN: u8 = 30;
+
+/// The context string an ML-DSA signature is made under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// A plain ML-DSA signature: the empty string.
+    Bare,
+    /// The ML-DSA half of a composite: its label.
+    Composite,
+}
+
+impl Context {
+    const fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Bare => &[],
+            Self::Composite => LABEL,
+        }
+    }
+
+    /// The length of [`bytes`](Self::bytes), which FIPS 204 encodes in
+    /// one byte.
+    const fn len(self) -> u8 {
+        match self {
+            Self::Bare => 0,
+            Self::Composite => LABEL_LEN,
+        }
+    }
+}
+
+/// An ML-DSA-65 secret key.
+#[derive(Clone)]
+pub(crate) struct LatticeSecret {
+    seed: Zeroizing<[u8; 32]>,
+    expanded: ml_dsa::ExpandedSigningKey<MlDsa65>,
+    /// FIPS 204's `tr`: the hash of the public key that every `μ` starts
+    /// with.
+    tr: [u8; 64],
+    public: Arc<LatticePublic>,
+}
+
+impl LatticeSecret {
+    /// The key whose seed, FIPS 204's `ξ`, is `seed`.
+    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
+        let expanded = ml_dsa::ExpandedSigningKey::<MlDsa65>::from_seed(&seed.into());
+        let public = LatticePublic::new(expanded.verifying_key());
+        let mut tr = [0; 64];
+        Shake256::default()
+            .chain(public.encoded)
+            .finalize_xof()
+            .read(&mut tr);
+        Self {
+            seed: Zeroizing::new(seed),
+            expanded,
+            tr,
+            public: Arc::new(public),
+        }
+    }
+
+    pub(crate) const fn public(&self) -> &Arc<LatticePublic> {
+        &self.public
+    }
+
+    /// The seed, as PKCS #8 stores the key.
+    pub(crate) fn seed(&self) -> &[u8; 32] {
+        &self.seed
+    }
+
+    /// A plain ML-DSA signature over `message`.
+    pub(crate) fn sign(&self, message: &[u8]) -> Box<[u8]> {
+        self.sign_in(Context::Bare, message)
+    }
+
+    /// The deterministic `ML-DSA.Sign` of `message` under `context`.
+    fn sign_in(&self, context: Context, message: &[u8]) -> Box<[u8]> {
+        let mut mu = [0; 64];
+        Shake256::default()
+            .chain(self.tr)
+            .chain([0, context.len()])
+            .chain(context.bytes())
+            .chain(message)
+            .finalize_xof()
+            .read(&mut mu);
+        let signature = self.expanded.sign_mu_deterministic(&mu.into());
+        Box::from(signature.encode().as_slice())
+    }
+}
+
+impl PartialEq for LatticeSecret {
+    /// `ml_dsa` compares expanded keys in constant time.
+    fn eq(&self, other: &Self) -> bool {
+        self.expanded == other.expanded
+    }
+}
+
+impl Eq for LatticeSecret {}
+
+/// An ML-DSA-65 public key, with its FIPS 204 encoding. The key holds its
+/// expanded matrix (about 30 KiB), which makes checking several times
+/// faster than parsing the key.
+#[derive(Clone)]
+pub(crate) struct LatticePublic {
+    key: ml_dsa::VerifyingKey<MlDsa65>,
+    encoded: [u8; LATTICE_PUBLIC_LEN],
+}
+
+impl LatticePublic {
+    fn new(key: ml_dsa::VerifyingKey<MlDsa65>) -> Self {
+        let mut encoded = [0; LATTICE_PUBLIC_LEN];
+        encoded.copy_from_slice(&key.encode());
+        Self { key, encoded }
+    }
+
+    /// The key encoded as `bytes`: any string of the right length is one,
+    /// since `pkDecode` takes any.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let encoded = ml_dsa::EncodedVerifyingKey::<MlDsa65>::try_from(bytes).ok()?;
+        Some(Self::new(ml_dsa::VerifyingKey::decode(&encoded)))
+    }
+
+    pub(crate) const fn as_bytes(&self) -> &[u8] {
+        &self.encoded
+    }
+
+    /// Whether `signature` is a plain ML-DSA signature over `message`.
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        self.verify_in(Context::Bare, message, signature)
+    }
+
+    /// `ML-DSA.Verify` of `signature` over `message` under `context`.
+    /// `sigDecode` refuses a hint not in its one encoding, so a signature
+    /// cannot be altered and still check.
+    fn verify_in(&self, context: Context, message: &[u8], signature: &[u8]) -> bool {
+        ml_dsa::Signature::<MlDsa65>::try_from(signature).is_ok_and(|decoded| {
+            self.key
+                .verify_with_context(message, context.bytes(), &decoded)
+        })
+    }
+}
+
+impl PartialEq for LatticePublic {
+    fn eq(&self, other: &Self) -> bool {
+        self.encoded == other.encoded
+    }
+}
+
+impl Eq for LatticePublic {}
+
+impl std::hash::Hash for LatticePublic {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.encoded.hash(state);
+    }
+}
+
+/// A composite ML-DSA-65 and Ed25519 secret key.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct HybridSecret {
+    lattice: LatticeSecret,
+    classic: ed25519_dalek::SigningKey,
+    public: Arc<HybridPublic>,
+}
+
+impl HybridSecret {
+    /// The key whose secret is `seed`: each half's seed is derived from
+    /// it, so that the halves are unrelated.
+    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
+        let lattice = LatticeSecret::from_seed(blake3::derive_key(
+            "oleaph 2026-12 composite ml-dsa-65 seed",
+            &seed,
+        ));
+        let classic = ed25519_dalek::SigningKey::from_bytes(&blake3::derive_key(
+            "oleaph 2026-12 composite ed25519 seed",
+            &seed,
+        ));
+        let public = HybridPublic::new(
+            LatticePublic::clone(lattice.public()),
+            classic.verifying_key(),
+        );
+        Self {
+            lattice,
+            classic,
+            public: Arc::new(public),
+        }
+    }
+
+    pub(crate) const fn public(&self) -> &Arc<HybridPublic> {
+        &self.public
+    }
+
+    /// The private key as RFC 10073 serializes it: the ML-DSA seed, then
+    /// the Ed25519 seed. The bytes are as secret as the key.
+    pub(crate) fn private_key(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new([self.lattice.seed().as_slice(), self.classic.as_bytes()].concat())
+    }
+
+    /// Both halves' signatures over `message`'s representative.
+    pub(crate) fn sign(&self, message: &[u8]) -> Box<[u8]> {
+        use ed25519_dalek::Signer as _;
+        let represented = representative(message);
+        let lattice = self.lattice.sign_in(Context::Composite, &represented);
+        let classic = self.classic.sign(&represented).to_bytes();
+        [&*lattice, classic.as_slice()].concat().into_boxed_slice()
+    }
+}
+
+/// A composite ML-DSA-65 and Ed25519 public key, with its encoding.
+#[derive(Clone)]
+pub(crate) struct HybridPublic {
+    lattice: LatticePublic,
+    classic: ed25519_dalek::VerifyingKey,
+    encoded: [u8; HYBRID_PUBLIC_LEN],
+}
+
+impl HybridPublic {
+    fn new(lattice: LatticePublic, classic: ed25519_dalek::VerifyingKey) -> Self {
+        let mut encoded = [0; HYBRID_PUBLIC_LEN];
+        encoded
+            .iter_mut()
+            .zip(lattice.as_bytes().iter().chain(classic.as_bytes()))
+            .for_each(|(to, from)| *to = *from);
+        Self {
+            lattice,
+            classic,
+            encoded,
+        }
+    }
+
+    /// The key encoded as `bytes`, if they are the right length and their
+    /// Ed25519 half is a valid key.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (lattice, classic) = bytes.split_at_checked(LATTICE_PUBLIC_LEN)?;
+        let classic = ed25519_dalek::VerifyingKey::from_bytes(classic.try_into().ok()?).ok()?;
+        Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
+    }
+
+    pub(crate) const fn as_bytes(&self) -> &[u8] {
+        &self.encoded
+    }
+
+    /// Whether both halves of `signature` are this key's over `message`'s
+    /// representative.
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        let Some((lattice, classic)) = signature.split_at_checked(LATTICE_SIGNATURE_LEN) else {
+            return false;
+        };
+        let Ok(classic) = <&[u8; ed25519_dalek::SIGNATURE_LENGTH]>::try_from(classic) else {
+            return false;
+        };
+        let represented = representative(message);
+        self.lattice
+            .verify_in(Context::Composite, &represented, lattice)
+            && self
+                .classic
+                .verify_strict(&represented, &ed25519_dalek::Signature::from_bytes(classic))
+                .is_ok()
+    }
+}
+
+impl PartialEq for HybridPublic {
+    fn eq(&self, other: &Self) -> bool {
+        self.encoded == other.encoded
+    }
+}
+
+impl Eq for HybridPublic {}
+
+impl std::hash::Hash for HybridPublic {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.encoded.hash(state);
+    }
+}
+
+/// The message both halves of a composite sign for `message`: `M'`.
+fn representative(message: &[u8]) -> Vec<u8> {
+    [
+        PREFIX,
+        LABEL,
+        &[0],
+        sha2::Sha512::digest(message).as_slice(),
+    ]
+    .concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Context, HybridSecret, LABEL, LatticeSecret, representative};
+
+    #[test]
+    fn contexts_know_their_length() {
+        for context in [Context::Bare, Context::Composite] {
+            assert_eq!(
+                usize::from(context.len()),
+                context.bytes().len(),
+                "{context:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_representative_is_rfc_10073_s() {
+        let represented = representative(b"message");
+        assert_eq!(represented.len(), 32 + 30 + 1 + 64, "length");
+        assert_eq!(
+            represented.get(..32),
+            Some(b"CompositeAlgorithmSignatures2025".as_slice()),
+            "prefix"
+        );
+        assert_eq!(represented.get(32..62), Some(LABEL), "label");
+        assert_eq!(represented.get(62), Some(&0), "empty context");
+    }
+
+    #[test]
+    fn a_bare_signature_is_the_crate_s_own() {
+        // The `μ` computed here matches the one `ml_dsa` computes when it
+        // signs with an empty context itself.
+        let secret = LatticeSecret::from_seed([3; 32]);
+        let theirs = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[3; 32].into());
+        let signature: ml_dsa::Signature<ml_dsa::MlDsa65> =
+            ml_dsa::signature::Signer::sign(&theirs, b"message");
+        assert_eq!(
+            &*secret.sign(b"message"),
+            signature.encode().as_slice(),
+            "the same bytes"
+        );
+    }
+
+    #[test]
+    fn neither_half_of_a_composite_stands_alone() {
+        let hybrid = HybridSecret::from_seed([4; 32]);
+        let signature = hybrid.sign(b"message");
+        assert_eq!(signature.len(), 3309 + 64, "length");
+        assert!(hybrid.public().verify(b"message", &signature), "both");
+        assert!(
+            !hybrid.public().verify(b"other", &signature),
+            "another message"
+        );
+        let (lattice, classic) = signature.split_at(3309);
+        let represented = representative(b"message");
+        assert!(
+            hybrid
+                .public()
+                .lattice
+                .verify_in(Context::Composite, &represented, lattice),
+            "the ML-DSA half, under the label"
+        );
+        assert!(
+            !hybrid.public().lattice.verify(&represented, lattice),
+            "not as a plain ML-DSA signature"
+        );
+        assert!(
+            !hybrid.public().lattice.verify(b"message", lattice),
+            "nor over the message itself"
+        );
+        for half in [0, 3309] {
+            let mut damaged = signature.to_vec();
+            if let Some(byte) = damaged.get_mut(half) {
+                *byte ^= 1;
+            }
+            assert!(
+                !hybrid.public().verify(b"message", &damaged),
+                "a damaged half at {half}"
+            );
+        }
+        let theirs = HybridSecret::from_seed([5; 32]).sign(b"message");
+        let (_, their_classic) = theirs.split_at(3309);
+        let swapped = [lattice, their_classic].concat();
+        assert!(
+            !hybrid.public().verify(b"message", &swapped),
+            "another key's Ed25519 half"
+        );
+        assert!(
+            !hybrid.public().verify(b"message", classic),
+            "the Ed25519 half alone"
+        );
+    }
+}

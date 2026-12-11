@@ -28,11 +28,13 @@ k256.workspace = true
 ml-dsa.workspace = true
 p256.workspace = true
 sha2.workspace = true
+shake.workspace = true
 # The hash `bls12_381` expands messages with, through `digest` 0.10.
 sha2-bls = { workspace = true, optional = true }
 thiserror.workspace = true
 verus_builtin_macros.workspace = true
 vstd = { workspace = true, optional = true }
+zeroize.workspace = true
 
 [dev-dependencies]
 # A second implementation of ML-DSA, which checks this crate's keys,

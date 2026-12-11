@@ -10,7 +10,9 @@
 //! The algorithms are Ed25519, which every node key uses, ECDSA on P-256
 //! and on secp256k1, which callers' keys may use: browsers' Web Crypto and
 //! Internet Identity's session keys sign with P-256, and many wallets with
-//! secp256k1; and ML-DSA-65, which a quantum computer does not break.
+//! secp256k1; ML-DSA-65, which a quantum computer does not break; and
+//! the composite of ML-DSA-65 and Ed25519, which holds while either
+//! does.
 //! Adding one means a new
 //! [`Algorithm`] variant, its key types behind [`SigningKey`] and
 //! [`VerifyingKey`], its DER encodings, and a derivation context per
@@ -46,6 +48,7 @@ mod der;
 #[cfg(feature = "ic")]
 pub mod ic;
 mod key;
+mod lattice;
 pub mod merkle;
 mod principal;
 mod secret;

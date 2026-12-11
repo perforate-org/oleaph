@@ -1043,9 +1043,11 @@ dependencies = [
  "proptest",
  "sha2 0.10.9",
  "sha2 0.11.2",
+ "shake",
  "thiserror",
  "verus_builtin_macros",
  "vstd",
+ "zeroize",
 ]
 
 [[package]]
