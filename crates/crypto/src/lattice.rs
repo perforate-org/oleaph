@@ -75,7 +75,9 @@ impl Context {
     }
 }
 
-/// An ML-DSA-65 secret key.
+/// An ML-DSA-65 secret key, alone or as a composite's half. It does not
+/// hold its public key: whoever holds the secret keeps that, so that a
+/// composite does not hold the 30 KiB expanded key twice.
 #[derive(Clone)]
 pub(crate) struct LatticeSecret {
     seed: Zeroizing<[u8; 32]>,
@@ -83,12 +85,11 @@ pub(crate) struct LatticeSecret {
     /// FIPS 204's `tr`: the hash of the public key that every `μ` starts
     /// with.
     tr: [u8; 64],
-    public: Arc<LatticePublic>,
 }
 
 impl LatticeSecret {
-    /// The key whose seed, FIPS 204's `ξ`, is `seed`.
-    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
+    /// The key whose seed, FIPS 204's `ξ`, is `seed`, and its public key.
+    pub(crate) fn from_seed(seed: [u8; 32]) -> (Self, LatticePublic) {
         let expanded = ml_dsa::ExpandedSigningKey::<MlDsa65>::from_seed(&seed.into());
         let public = LatticePublic::new(expanded.verifying_key());
         let mut tr = [0; 64];
@@ -96,16 +97,12 @@ impl LatticeSecret {
             .chain(public.encoded)
             .finalize_xof()
             .read(&mut tr);
-        Self {
+        let lattice = Self {
             seed: Zeroizing::new(seed),
             expanded,
             tr,
-            public: Arc::new(public),
-        }
-    }
-
-    pub(crate) const fn public(&self) -> &Arc<LatticePublic> {
-        &self.public
+        };
+        (lattice, public)
     }
 
     /// The seed, as PKCS #8 stores the key.
@@ -211,7 +208,7 @@ impl HybridSecret {
     /// The key whose secret is `seed`: each half's seed is derived from
     /// it, so that the halves are unrelated.
     pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
-        let lattice = LatticeSecret::from_seed(blake3::derive_key(
+        let (lattice, lattice_public) = LatticeSecret::from_seed(blake3::derive_key(
             "oleaph 2026-12 composite ml-dsa-65 seed",
             &seed,
         ));
@@ -219,10 +216,7 @@ impl HybridSecret {
             "oleaph 2026-12 composite ed25519 seed",
             &seed,
         ));
-        let public = HybridPublic::new(
-            LatticePublic::clone(lattice.public()),
-            classic.verifying_key(),
-        );
+        let public = HybridPublic::new(lattice_public, classic.verifying_key());
         Self {
             lattice,
             classic,
@@ -360,7 +354,7 @@ mod tests {
     fn a_bare_signature_is_the_crate_s_own() {
         // The `μ` computed here matches the one `ml_dsa` computes when it
         // signs with an empty context itself.
-        let secret = LatticeSecret::from_seed([3; 32]);
+        let (secret, _) = LatticeSecret::from_seed([3; 32]);
         let theirs = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[3; 32].into());
         let signature: ml_dsa::Signature<ml_dsa::MlDsa65> =
             ml_dsa::signature::Signer::sign(&theirs, b"message");
@@ -376,14 +370,10 @@ mod tests {
         let hybrid = HybridSecret::from_seed([4; 32]);
         let private = hybrid.private_key();
         let (lattice, classic) = private.split_at(32);
-        let lattice = LatticeSecret::from_seed(lattice.try_into().unwrap());
+        let (_, lattice) = LatticeSecret::from_seed(lattice.try_into().unwrap());
         let classic = ed25519_dalek::SigningKey::from_bytes(classic.try_into().unwrap());
         assert_eq!(
-            [
-                lattice.public().as_bytes(),
-                classic.verifying_key().as_bytes()
-            ]
-            .concat(),
+            [lattice.as_bytes(), classic.verifying_key().as_bytes()].concat(),
             hybrid.public().as_bytes(),
             "the seeds give the public key"
         );

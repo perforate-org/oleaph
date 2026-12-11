@@ -28,7 +28,8 @@ enum Secret {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     EcdsaP256(Box<p256::ecdsa::SigningKey>),
     EcdsaSecp256k1(Box<k256::ecdsa::SigningKey>),
-    MlDsa65(Box<LatticeSecret>),
+    /// The public key beside the secret, which does not hold it.
+    MlDsa65(Box<LatticeSecret>, Arc<LatticePublic>),
     MlDsa65Ed25519(Box<HybridSecret>),
     SlhDsaSha2_128f(Box<HashedSecret>),
 }
@@ -55,7 +56,10 @@ impl SigningKey {
                 )),
             ))),
             // The seed is FIPS 204's `ξ`, as PKCS #8 stores it.
-            Algorithm::MlDsa65 => Self(Secret::MlDsa65(Box::new(LatticeSecret::from_seed(seed)))),
+            Algorithm::MlDsa65 => {
+                let (secret, public) = LatticeSecret::from_seed(seed);
+                Self(Secret::MlDsa65(Box::new(secret), Arc::new(public)))
+            }
             Algorithm::MlDsa65Ed25519 => Self(Secret::MlDsa65Ed25519(Box::new(
                 HybridSecret::from_seed(seed),
             ))),
@@ -72,7 +76,7 @@ impl SigningKey {
             Secret::Ed25519(_) => Algorithm::Ed25519,
             Secret::EcdsaP256(_) => Algorithm::EcdsaP256,
             Secret::EcdsaSecp256k1(_) => Algorithm::EcdsaSecp256k1,
-            Secret::MlDsa65(_) => Algorithm::MlDsa65,
+            Secret::MlDsa65(..) => Algorithm::MlDsa65,
             Secret::MlDsa65Ed25519(_) => Algorithm::MlDsa65Ed25519,
             Secret::SlhDsaSha2_128f(_) => Algorithm::SlhDsaSha2_128f,
         }
@@ -89,7 +93,7 @@ impl SigningKey {
             Secret::EcdsaSecp256k1(key) => VerifyingKey(Public::EcdsaSecp256k1(Box::new(
                 Point::secp256k1(*key.verifying_key()),
             ))),
-            Secret::MlDsa65(key) => VerifyingKey(Public::MlDsa65(Arc::clone(key.public()))),
+            Secret::MlDsa65(_, public) => VerifyingKey(Public::MlDsa65(Arc::clone(public))),
             Secret::MlDsa65Ed25519(key) => {
                 VerifyingKey(Public::MlDsa65Ed25519(Arc::clone(key.public())))
             }
@@ -118,7 +122,7 @@ impl SigningKey {
                 let signature: k256::ecdsa::Signature = key.sign(message);
                 Box::from(signature.normalize_s().to_bytes().as_slice())
             }
-            Secret::MlDsa65(key) => key.sign(message),
+            Secret::MlDsa65(key, _) => key.sign(message),
             Secret::MlDsa65Ed25519(key) => key.sign(message),
             Secret::SlhDsaSha2_128f(key) => key.sign(message),
         };
@@ -137,7 +141,7 @@ impl SigningKey {
             Secret::Ed25519(key) => key.to_bytes().to_vec(),
             Secret::EcdsaP256(key) => key.to_bytes().to_vec(),
             Secret::EcdsaSecp256k1(key) => key.to_bytes().to_vec(),
-            Secret::MlDsa65(key) => key.seed().to_vec(),
+            Secret::MlDsa65(key, _) => key.seed().to_vec(),
             Secret::MlDsa65Ed25519(key) => key.private_key().to_vec(),
             Secret::SlhDsaSha2_128f(key) => key.to_bytes().to_vec(),
         };
