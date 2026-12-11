@@ -413,13 +413,20 @@ struct Subtree {
     levels: Vec<Vec<Node>>,
 }
 
-/// An LMS secret key: its seed, and the upper levels of its tree.
+/// An LMS secret key: its seed, its leaves' nodes and the upper levels of
+/// its tree.
 ///
 /// Each [`Leaf`] signs one message, ever: the caller keeps the state that
 /// says which leaves it used.
+///
+/// It keeps every leaf's node, 24 bytes each, so that signing never hashes
+/// a one-time key again: 768 KiB with [`Height::H15`], 24 MiB with
+/// [`Height::H20`].
 pub struct Secret {
     frame: Frame,
     seed: Zeroizing<Node>,
+    /// Every leaf's node, in leaf order.
+    leaves: Vec<Node>,
     /// The levels from a subtree's root up to the tree's root, at
     /// `top[level - bottom]`, each in node order.
     top: Vec<Vec<Node>>,
@@ -443,19 +450,25 @@ impl Secret {
         let mut key = Self {
             frame: Frame { height, id },
             seed: secret,
+            leaves: Vec::new(),
             top: Vec::new(),
             subtrees: Mutex::new(Vec::new()),
         };
+        key.leaves = key.every_leaf();
         key.top = key.grow();
         key
     }
 
     /// The upper levels of the tree, from each subtree's root.
     fn grow(&self) -> Vec<Vec<Node>> {
-        let subtrees = self.subtree_count();
-        let mut levels = vec![self.roots(subtrees)];
-        let mut base = subtrees;
-        while let Some(below) = levels.last().filter(|level| level.len() > 1) {
+        let mut level = self.leaves.clone();
+        let mut base = self.frame.height.leaves();
+        for _ in 0..self.frame.height.bottom() {
+            base = base.checked_shr(1).unwrap_or(0);
+            level = self.pair(base, &level);
+        }
+        let mut levels = vec![level];
+        while let Some(below) = levels.last().filter(|above| above.len() > 1) {
             base = base.checked_shr(1).unwrap_or(0);
             let above = self.pair(base, below);
             levels.push(above);
@@ -463,23 +476,29 @@ impl Secret {
         levels
     }
 
-    /// The roots of all `subtrees` subtrees, computed on every core.
-    fn roots(&self, subtrees: u32) -> Vec<Node> {
+    /// Every leaf's node, computed on every core, a share of the
+    /// subtrees each.
+    fn every_leaf(&self) -> Vec<Node> {
+        let subtrees = self.subtree_count();
         let threads = std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
             .clamp(1, usize::try_from(subtrees).unwrap_or(1));
         let per = subtrees
             .div_ceil(u32::try_from(threads).unwrap_or(1))
             .max(1);
+        let bottom = self.frame.height.bottom();
         let shares: Vec<Range<u32>> = (0..subtrees)
             .step_by(usize::try_from(per).unwrap_or(1))
-            .map(|first| first..first.saturating_add(per).min(subtrees))
+            .map(|first| {
+                let last = first.saturating_add(per).min(subtrees);
+                first.checked_shl(bottom).unwrap_or(0)..last.checked_shl(bottom).unwrap_or(0)
+            })
             .collect();
         std::thread::scope(|scope| {
             let mut workers = Vec::with_capacity(shares.len());
             for share in &shares {
                 let share = share.clone();
-                workers.push(scope.spawn(move || self.subtree_roots(share)));
+                workers.push(scope.spawn(move || self.leaf_nodes(share)));
             }
             // A worker does not panic; should one, its share is computed
             // again here.
@@ -489,7 +508,7 @@ impl Secret {
                 .flat_map(|(worker, share)| {
                     worker
                         .join()
-                        .unwrap_or_else(|_| self.subtree_roots(share.clone()))
+                        .unwrap_or_else(|_| self.leaf_nodes(share.clone()))
                 })
                 .collect()
         })
@@ -501,15 +520,10 @@ impl Secret {
         height.leaves().checked_shr(height.bottom()).unwrap_or(1)
     }
 
-    /// The roots of subtrees `share`.
-    fn subtree_roots(&self, share: Range<u32>) -> Vec<Node> {
+    /// The nodes of leaves `share`, from their one-time public keys.
+    fn leaf_nodes(&self, share: Range<u32>) -> Vec<Node> {
         share
-            .filter_map(|index| {
-                let subtree = self.subtree(index);
-                let below = subtree.levels.last()?;
-                let base = self.level_base(subtree.levels.len(), index);
-                self.pair(base?, below).into_iter().next()
-            })
+            .filter_map(|q| self.frame.leaf(q, &self.one_time_public(q)))
             .collect()
     }
 
@@ -536,14 +550,16 @@ impl Secret {
             .collect()
     }
 
-    /// Subtree `index`'s levels below its root.
+    /// Subtree `index`'s levels below its root, from its leaves' nodes.
     fn subtree(&self, index: u32) -> Subtree {
         let bottom = self.frame.height.bottom();
-        let first = index.checked_shl(bottom).unwrap_or(0);
-        let count = 1_u32.checked_shl(bottom).unwrap_or(1);
-        let leaves: Vec<Node> = (first..first.saturating_add(count))
-            .filter_map(|q| self.frame.leaf(q, &self.one_time_public(q)))
-            .collect();
+        let first = usize::try_from(index.checked_shl(bottom).unwrap_or(0)).unwrap_or(0);
+        let count = 1_usize.checked_shl(bottom).unwrap_or(1);
+        let leaves = self
+            .leaves
+            .get(first..first.saturating_add(count))
+            .map(<[Node]>::to_vec)
+            .unwrap_or_default();
         let mut levels = vec![leaves];
         while let Some(below) = levels.last().filter(|level| level.len() > 2) {
             let Some(base) = self.level_base(levels.len(), index) else {
