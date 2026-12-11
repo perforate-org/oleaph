@@ -5,7 +5,7 @@
 
 use oleaph_storage::{Act, Op};
 
-use super::{Alone, How, KINDS, Shape, When};
+use super::{Alone, How, KINDS, Shape, When, refusing};
 use crate::command::{Added, Hash};
 use crate::part;
 use crate::refusal::Refusal;
@@ -31,10 +31,11 @@ impl Fielded {
     /// What it replies, having read the key's kinds and then the fields.
     pub(super) fn reply(self, values: Vec<Option<Vec<u8>>>) -> Result<Reply, Refusal> {
         let mut values = values.into_iter();
-        let (string, head) = (values.next().flatten(), values.next().flatten());
-        if string.is_some() {
+        let kinds: Vec<_> = values.by_ref().take(KINDS).collect();
+        if part::Kind::held(&kinds).is_some_and(|kind| kind != part::Kind::Hash) {
             return Err(Refusal::WrongType);
         }
+        let head = part::Kind::Hash.of(kinds);
         // Fields left behind by a hash that is gone read as nothing.
         let fields: Vec<Option<Vec<u8>>> = match head {
             Some(_) => values.collect(),
@@ -116,12 +117,10 @@ fn act(name: &[u8], field: &[u8], act: Act) -> Op {
     }
 }
 
-/// `ops` on the hash `name` names, which refuse a string of that name.
+/// `ops` on the hash `name` names, which refuse the other kinds.
 fn writing(name: &[u8], ops: impl IntoIterator<Item = Op>) -> How {
-    let refuse = Op::Refuse {
-        key: part::string(name),
-    };
-    How::Run(ops.into_iter().chain([refuse]).collect())
+    let refuse = refusing(name, part::Kind::Hash);
+    How::Run(ops.into_iter().chain(refuse).collect())
 }
 
 /// A read of what the key `name` holds, and then of `fields` of its hash.

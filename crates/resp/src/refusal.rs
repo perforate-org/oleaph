@@ -29,6 +29,20 @@ pub enum Refusal {
     /// A number is not one, or out of range.
     #[error("ERR value is not an integer or out of range")]
     NotInteger,
+    /// A score is not a float, or is NaN.
+    #[error("ERR value is not a valid float")]
+    NotFloat,
+    /// A bound on scores, as `ZCOUNT` and `ZRANGEBYSCORE` take, that is
+    /// not a float.
+    #[error("ERR min or max is not a float")]
+    NotFloatBound,
+    /// `ZADD INCR` with more than one score and member.
+    #[error("ERR INCR option supports a single increment-element pair")]
+    IncrPair,
+    /// An add to a score that would make it NaN: infinities of opposite
+    /// signs.
+    #[error("ERR resulting score is not a number (NaN)")]
+    NotANumber,
     /// The key's new number would not fit 64 bits.
     #[error("ERR increment or decrement would overflow")]
     Overflow,
@@ -103,6 +117,7 @@ impl From<oleaph_client::Error> for Refusal {
             Failure::NotInteger(_) => Self::NotInteger,
             Failure::OutOfBounds(_) => Self::OutOfBounds,
             Failure::Taken(_) => Self::WrongType,
+            Failure::NotANumber(_) => Self::NotANumber,
             Failure::Overflow(_) | _ => Self::Overflow,
         }
     }

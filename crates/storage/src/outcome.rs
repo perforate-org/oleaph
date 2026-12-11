@@ -58,6 +58,7 @@ const NOT_INTEGER: u8 = 1;
 const OVERFLOW: u8 = 2;
 const OUT_OF_BOUNDS: u8 = 3;
 const TAKEN: u8 = 4;
+const NOT_A_NUMBER: u8 = 5;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -187,6 +188,11 @@ pub enum Failure {
     /// as a Redis string where a hash was to be.
     #[error("{0:?} holds a value already")]
     Taken(Vec<u8>),
+    /// [`Op::Score`](crate::Op::Score) found a member that holds no
+    /// score, or would leave one that is not a number: infinities of
+    /// opposite signs added.
+    #[error("{0:?} holds no score, or would hold one that is not a number")]
+    NotANumber(Vec<u8>),
 }
 
 /// Why a transaction aborted.
@@ -354,6 +360,7 @@ impl Abort {
                     Failure::Overflow(key) => (OVERFLOW, key),
                     Failure::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
                     Failure::Taken(key) => (TAKEN, key),
+                    Failure::NotANumber(key) => (NOT_A_NUMBER, key),
                 };
                 out.push(tag);
                 put_bytes(out, key)?;
@@ -421,6 +428,7 @@ impl Abort {
                 OVERFLOW => Failure::Overflow(reader.bytes()?.to_vec()),
                 OUT_OF_BOUNDS => Failure::OutOfBounds(reader.bytes()?.to_vec()),
                 TAKEN => Failure::Taken(reader.bytes()?.to_vec()),
+                NOT_A_NUMBER => Failure::NotANumber(reader.bytes()?.to_vec()),
                 other => return Err(DecodeError::Tag(other)),
             }),
             other => return Err(DecodeError::Tag(other)),
@@ -571,6 +579,8 @@ mod tests {
                 .prop_map(|key| Abort::Failed(Failure::OutOfBounds(key))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::Taken(key))),
+            key.clone()
+                .prop_map(|key| Abort::Failed(Failure::NotANumber(key))),
             key.prop_map(Abort::Expiring),
             Just(Abort::Withheld),
         ]

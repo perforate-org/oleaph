@@ -86,7 +86,7 @@ impl Members {
     }
 
     /// Reads what [`Members::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(reader.bytes()?))
     }
 

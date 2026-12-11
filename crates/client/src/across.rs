@@ -616,6 +616,7 @@ mod tests {
                 other @ (Call::Get { .. }
                 | Call::Latest(_)
                 | Call::LatestRange(_)
+                | Call::LatestRanking(_)
                 | Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)
@@ -864,6 +865,7 @@ mod tests {
                 }
                 other @ (Call::Scan { .. }
                 | Call::LatestRange(_)
+                | Call::LatestRanking(_)
                 | Call::Propose(_)
                 | Call::Txn(_)
                 | Call::Grounded(..)

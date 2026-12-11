@@ -71,6 +71,7 @@ impl Tally {
             | Reply::Value(_)
             | Reply::Values(..)
             | Reply::Entries(_)
+            | Reply::Ranked(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

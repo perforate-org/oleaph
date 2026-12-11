@@ -41,7 +41,8 @@ mod reply;
 mod serve;
 
 pub use command::{
-    Added, Answer, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Renew, Told, When, Whole,
+    Added, Answer, Ask, Beat, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Order,
+    Place, Reading, Renew, Score, Shown, Sorted, Tally, Told, When, Whole,
 };
 pub use connection::{After, Connection, Cursors};
 pub use grammar::read;

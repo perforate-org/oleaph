@@ -52,6 +52,10 @@ use oleaph_storage::{
     Outcome, Parcel, ParcelDigest, Span, TxnId, Unreadable, Version, WriteBatch,
 };
 
+mod ranking;
+
+pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
+
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
 
@@ -74,6 +78,7 @@ const LATEST: u8 = 16;
 const ACCEPT: u8 = 17;
 const WITNESS: u8 = 18;
 const LATEST_RANGE: u8 = 19;
+const LATEST_RANKING: u8 = 20;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -98,6 +103,7 @@ const DIGESTED: u8 = 20;
 const VALUES: u8 = 21;
 const APPENDED: u8 = 22;
 const WITNESSED: u8 = 23;
+const RANKED: u8 = 24;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -183,6 +189,10 @@ pub enum Call {
     /// keys. A [`Reply::Entries`]. A crash fault tolerant shard's leader
     /// answers it.
     LatestRange(Span),
+    /// A read of a sorted set as of the newest version the replica
+    /// applied, as [`Call::LatestRange`] reads a span. A
+    /// [`Reply::Ranked`]. A crash fault tolerant shard's leader answers it.
+    LatestRanking(Ranking),
     /// The entries in a span at a version, in key order.
     Scan {
         /// The version to read.
@@ -331,6 +341,8 @@ pub enum Reply {
     Values(Version, Vec<Option<Vec<u8>>>),
     /// The answer to [`Call::Scan`].
     Entries(Vec<KeyValue>),
+    /// What a [`Ranking`] found.
+    Ranked(Ranked),
     /// What [`Call::Propose`] did, an abort among them.
     Applied(Outcome),
     /// This replica does not lead; this one may.
@@ -445,6 +457,10 @@ impl Call {
                 out.push(LATEST_RANGE);
                 span.encode(out)?;
             }
+            Self::LatestRanking(ranking) => {
+                out.push(LATEST_RANKING);
+                ranking.encode(out)?;
+            }
             Self::Scan { at, span } => {
                 out.push(SCAN);
                 out.extend_from_slice(&at.get().to_le_bytes());
@@ -549,6 +565,7 @@ impl Call {
                 Ok(Self::Latest(keys))
             }
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
+            LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             SCAN => Ok(Self::Scan {
                 at: Version::new(reader.read()?),
                 span: Span::decode(reader)?,
@@ -646,6 +663,7 @@ impl Reply {
             | Self::Value(_)
             | Self::Values(..)
             | Self::Entries(_)
+            | Self::Ranked(_)
             | Self::Parcel(_)
             | Self::Digests(_)
             | Self::Applied(_)
@@ -710,6 +728,7 @@ impl Reply {
                 out.push(APPLIED);
                 outcome.encode(&mut out).map_err(io::Error::other)?;
             }
+            Self::Ranked(ranked) => put_ranked(&mut out, ranked)?,
             Self::NotLeader(leader) => put_node(&mut out, NOT_LEADER, *leader),
             Self::Discarded(leader) => put_node(&mut out, DISCARDED, *leader),
             Self::Misrouted(shard) => {
@@ -802,6 +821,7 @@ impl Reply {
                 Self::Entries(entries)
             }
             APPLIED => Self::Applied(Outcome::decode(&mut reader)?),
+            RANKED => Self::Ranked(Ranked::decode(&mut reader)?),
             NOT_LEADER => Self::NotLeader(read_node(&mut reader)?),
             DISCARDED => Self::Discarded(read_node(&mut reader)?),
             MISROUTED => Self::Misrouted(Shard::decode(&mut reader)?),
@@ -1099,6 +1119,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         }
         Call::Latest(keys) => latest(replica, &keys).await,
         Call::LatestRange(span) => latest_range(replica, &span).await,
+        Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::Scan { at, span } => {
             let (start, end) = bounds(&span);
             let read = replica
@@ -1212,6 +1233,26 @@ async fn latest_range(replica: &impl Replicated, span: &Span) -> Reply {
         })
         .await;
     held(replica, |held| held.holds(start, end), read, Reply::Entries)
+}
+
+/// Appends `ranked`, tagged.
+fn put_ranked(out: &mut Vec<u8>, ranked: &Ranked) -> io::Result<()> {
+    out.push(RANKED);
+    ranked.encode(out)
+}
+
+/// The answer to [`Call::LatestRanking`]: what `ranking` finds as of the
+/// newest version the replica applied.
+async fn latest_ranking(replica: &impl Replicated, ranking: &Ranking) -> Reply {
+    let read = replica
+        .read(|kv| {
+            // The leader's clock, as for `Call::Latest`.
+            let latest = kv.latest_by(Deadline::of(SystemTime::now()));
+            Ok(Ok::<_, Unreadable>(ranking.read(&latest)?))
+        })
+        .await;
+    let key = ranking.key();
+    held(replica, |span| span.contains(key), read, Reply::Ranked)
 }
 
 /// The reply to a read that came out as `read`, if the shard still

@@ -232,7 +232,10 @@ redis-cli get apple
 `INCR`・`INCRBY`・`DECR`・`DECRBY`・`APPEND`・`STRLEN`・`TYPE`・`SCAN`・`KEYS`)、期限
 (`EXPIRE`・`PEXPIRE`・`EXPIREAT`・`PEXPIREAT`・`TTL`・`PTTL`・`EXPIRETIME`・`PEXPIRETIME`・
 `PERSIST`)、Hash(`HSET`・`HMSET`・`HSETNX`・`HGET`・`HMGET`・`HEXISTS`・`HSTRLEN`・`HLEN`・
-`HDEL`・`HINCRBY`・`HGETALL`・`HKEYS`・`HVALS`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・
+`HDEL`・`HINCRBY`・`HGETALL`・`HKEYS`・`HVALS`)、Sorted Set(`ZADD [NX|XX] [GT|LT] [CH] [INCR]`・
+`ZINCRBY`・`ZREM`・`ZSCORE`・`ZMSCORE`・`ZCARD`・`ZCOUNT`・`ZRANK`・`ZREVRANK`・
+`ZRANGE [BYSCORE] [REV] [LIMIT] [WITHSCORES]`・`ZREVRANGE`・`ZRANGEBYSCORE`・
+`ZREVRANGEBYSCORE`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・
 `WATCH`・`UNWATCH`)と接続まわり
 (`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
@@ -256,6 +259,12 @@ Hash は見出し(フィールド数と期限)とフィールドごとのキー�
 1 版で 1 回読む。Hash に文字列のコマンドで書く(`INCR` など)と、文字列に Hash のコマンドを使うと
 `WRONGTYPE`。Redis と違う点: Hash に `GET` すると nil、`SET NX` は `WRONGTYPE`、`HGETALL` などは
 `MULTI` の中に入れられない。
+Sorted Set も見出し(メンバー数と期限)の下に、メンバーごとに名前順のキー(スコア)と
+スコア順のキー(スコアと名前を並べた空の値)の 2 つを持つ。スコアは並べると数の順になる
+8 バイトで書く。CFT シャードのリーダーは木の枝に生きたキーの数を持つので、`ZRANK`・`ZRANGE` の
+位置・`ZCOUNT` はメンバー数によらず木を数段たどるだけで 1 往復で答える。BFT の名前空間では集合を
+1 版で丸ごと読んで数える。Redis と違う点: `BYLEX` は使えない、`ZRANGE` などは `MULTI` の中に
+入れられない、スコアは RESP3 でも文字列で返す、1 回の `ZRANGE` が返すのは 65536 件まで。
 
 ## BFT シャードを動かす(試作)
 

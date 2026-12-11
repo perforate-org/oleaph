@@ -1,7 +1,8 @@
 //! Commands: what each request asks, typed. [`crate::grammar`] reads
 //! them from a request's words.
 
-pub use oleaph_storage::{Bounds, Ends, Lives, Renew, When};
+pub use oleaph_client::{Ask, Order, Place};
+pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, When};
 
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
@@ -196,6 +197,111 @@ pub enum Hash {
     All(Vec<u8>, Whole),
 }
 
+/// What `ZADD` counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tally {
+    /// The members it added.
+    Added,
+    /// The members it added or gave a new score: `CH`.
+    Changed,
+}
+
+/// What a read of members answers of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Shown {
+    /// Its name.
+    Names,
+    /// Its name and score: `WITHSCORES`, `WITHSCORE`.
+    Scores,
+}
+
+/// What a read of a sorted set by rank or score answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reading {
+    /// The members of a window: `ZRANGE` and its kin.
+    Window(Shown),
+    /// How many members score within bounds: `ZCOUNT`.
+    Count,
+    /// A member's rank, counted in this order: `ZRANK`, `ZREVRANK`.
+    Rank(Order, Shown),
+}
+
+/// A command on a sorted set: a key that holds members, each with a
+/// score, read in score order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sorted {
+    /// `ZADD key [NX | XX] [GT | LT] [CH] score member ...`.
+    Add {
+        /// The key.
+        key: Vec<u8>,
+        /// Each score and member.
+        pairs: Vec<(Score, Vec<u8>)>,
+        /// When to write, by whether the member is there: `NX` is
+        /// [`When::Absent`], `XX` [`When::Present`].
+        when: When,
+        /// Which scores replace one a member holds: `GT`, `LT`.
+        beat: Beat,
+        /// What to count.
+        tally: Tally,
+    },
+    /// `ZINCRBY key by member`, and `ZADD ... INCR by member` with its
+    /// conditions: the new score, or nil when they held it back.
+    Incr {
+        /// The key.
+        key: Vec<u8>,
+        /// The member.
+        member: Vec<u8>,
+        /// How much to add.
+        by: Score,
+        /// When to write, by whether the member is there.
+        when: When,
+        /// Which scores replace the one it holds.
+        beat: Beat,
+    },
+    /// `ZREM key member ...`.
+    Rem {
+        /// The key.
+        key: Vec<u8>,
+        /// The members.
+        members: Vec<Vec<u8>>,
+    },
+    /// `ZSCORE key member` and `ZMSCORE key member ...`.
+    Scores {
+        /// The key.
+        key: Vec<u8>,
+        /// The members.
+        members: Vec<Vec<u8>>,
+        /// Whether to answer one score or an array: `ZMSCORE`.
+        many: Many,
+    },
+    /// `ZCARD key`.
+    Card(Vec<u8>),
+    /// `ZRANGE`, `ZCOUNT`, `ZRANK` and their kin: a read by rank or
+    /// score.
+    Read {
+        /// The key.
+        key: Vec<u8>,
+        /// What to ask of the set.
+        ask: Ask,
+        /// What to answer.
+        reading: Reading,
+    },
+}
+
+/// Whether a command answers of one or of many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Many {
+    /// One: a value.
+    One,
+    /// Many: an array.
+    Many,
+}
+
 /// A command the server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -281,4 +387,6 @@ pub enum Command {
     GetEx(Vec<u8>, Option<Ends>),
     /// A command on a hash.
     Hash(Hash),
+    /// A command on a sorted set.
+    Sorted(Sorted),
 }
