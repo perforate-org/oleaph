@@ -338,6 +338,8 @@ impl Journal {
             .map(Record::encode)
             .collect::<io::Result<Vec<_>>>()?;
         let _written = self.wal.append_batch(encoded)?;
+        // What a compaction purged goes a step after each write.
+        let _left = self.wal.tidy()?;
         Ok(())
     }
 }
@@ -529,10 +531,19 @@ mod tests {
     }
 
     /// How many segments the journal in `dir` has.
+    /// The log's segments: a purged one is renamed at once, and goes a
+    /// step at a time.
     fn segments(dir: &std::path::Path) -> usize {
         std::fs::read_dir(dir)
             .unwrap()
-            .filter(|entry| entry.as_ref().unwrap().path().is_file())
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "wal")
+            })
             .count()
     }
 

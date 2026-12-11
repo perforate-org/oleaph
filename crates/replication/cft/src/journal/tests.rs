@@ -1,5 +1,5 @@
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Options, Start, Wal};
+use oleaph_wal::{Options, Start, Tidy, Wal};
 
 use std::collections::BTreeSet;
 
@@ -239,7 +239,27 @@ fn a_synced_restart_lets_the_records_before_it_go() {
         }])
         .unwrap();
     assert!(files() >= before, "nothing goes before the sync");
+    let segments = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "wal")
+            })
+            .count()
+    };
+    let logged = segments();
     journal.sync().unwrap();
+    assert!(
+        segments() < logged,
+        "the segments before the restart left the log"
+    );
+    while journal.tidy().unwrap() == Tidy::Untidy {}
+    assert_eq!(journal.tidiness(), Tidy::Clean, "and went");
     assert!(files() < before, "the segments before the restart went");
     drop(journal);
     let recovered = Journal::open(dir.path(), options).unwrap().1;

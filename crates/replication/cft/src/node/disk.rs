@@ -2,10 +2,10 @@
 //! whatever queued up meanwhile, or, for a replica that something else
 //! paces, a queue its pace syncs.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::time::Instant;
 
-use oleaph_wal::Protection;
+use oleaph_wal::{Protection, Tidy};
 
 use crate::core::{Hard, Time, Witnessed, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
@@ -329,6 +329,9 @@ impl Paced {
             self.synced = Some(last.id());
         }
         answer(batch);
+        // A paced disk has no idle time of its own: it removes a little of
+        // what it deleted after each sync.
+        let _left = journal.tidy()?;
         Ok(())
     }
 }
@@ -363,11 +366,28 @@ fn serve(
     // one.
     let mut owed: Option<(WriteId, Instant)> = None;
     loop {
-        let next = match (syncs, owed) {
-            (Syncs::Every(period), Some((_, since))) => {
+        let next = match (syncs, owed, journal.tidiness()) {
+            // With nothing queued, it removes a little of what it deleted.
+            (_, _, Tidy::Untidy) => match queue.try_recv() {
+                Ok(first) => Ok(first),
+                Err(TryRecvError::Empty) => {
+                    if let (Syncs::Every(period), Some((id, since))) = (syncs, owed)
+                        && since.elapsed() >= period
+                    {
+                        journal.sync()?;
+                        told.synced(id);
+                        owed = None;
+                    } else {
+                        let _left = journal.tidy()?;
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+            },
+            (Syncs::Every(period), Some((_, since)), _) => {
                 queue.recv_timeout(period.saturating_sub(since.elapsed()))
             }
-            (Syncs::EachWrite | Syncs::Every(_), _) => {
+            (Syncs::EachWrite | Syncs::Every(_), _, _) => {
                 queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
             }
         };

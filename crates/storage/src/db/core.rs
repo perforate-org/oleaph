@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_wal::{Lsn, LsnRange, RecoveryReport, Start, Wal};
+use oleaph_wal::{Lsn, LsnRange, RecoveryReport, Start, Tidy, Wal};
 use parking_lot::{Mutex, RwLock};
 
 use super::snapshot::Snapshots;
@@ -96,7 +96,10 @@ impl Core {
     pub(crate) fn checkpoint(&self) -> Result<Lsn> {
         let _checkpointing = self.checkpointing.lock();
         let applied = self.snapshots.write(&self.state.read())?;
-        let _purged: usize = self.wal.lock().purge_through(applied)?;
+        let mut wal = self.wal.lock();
+        let _purged: usize = wal.purge_through(applied)?;
+        // Commits wait meanwhile anyway: the segments go at once.
+        while wal.tidy()? == Tidy::Untidy {}
         Ok(applied)
     }
 }

@@ -1,5 +1,6 @@
 //! The log: opening with replay and tail repair, appending, purging.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
 use crate::seal::{Digest, Head, Integrity, Opened, Protection, Seal, SealDamage};
-use crate::segment::{self, Format, Header, Segment};
+use crate::segment::{self, Format, Header, Purged, Segment, Shrunk};
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +364,17 @@ impl Check {
     }
 }
 
+/// Whether a log holds segments purged and not removed yet: see
+/// [`Wal::tidy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tidy {
+    /// None.
+    Clean,
+    /// Some, for later steps.
+    Untidy,
+}
+
 /// An open log, holding its active segment for appending.
 #[derive(Debug)]
 pub struct Wal {
@@ -370,6 +382,9 @@ pub struct Wal {
     segment_size: u64,
     /// Oldest first; the last one is active.
     segments: Vec<Segment>,
+    /// The segments purged and not gone yet, oldest first: see
+    /// [`Wal::tidy`].
+    purged: VecDeque<Purged>,
     active: Appender,
     active_len: u64,
     next: Lsn,
@@ -484,7 +499,7 @@ impl Wal {
     {
         let dir = dir.into();
         disk::create_dir_all(&dir)?;
-        let mut segments = Segment::list(&dir)?;
+        let (mut segments, purged) = Segment::list(&dir)?;
         let after = match start {
             Start::After(after) => after,
             Start::Oldest => segments.first().map_or(Lsn::ZERO, |oldest| {
@@ -533,6 +548,7 @@ impl Wal {
             dir,
             segment_size: options.segment_size,
             segments,
+            purged: purged.into(),
             active,
             active_len,
             next,
@@ -612,14 +628,18 @@ impl Wal {
         Ok(Some(range))
     }
 
-    /// Deletes every segment whose records are all at or before `lsn`. The
-    /// active segment is always kept. Returns how many were deleted.
-    /// Checkpoints are rare, so the directory is synced even when nothing
-    /// was deleted.
+    /// Takes every segment whose records are all at or before `lsn` out of
+    /// the log. The active segment is always kept. Returns how many it took.
+    /// Checkpoints are rare, so the directory is synced even when it took
+    /// none.
+    ///
+    /// The segments it takes go a step at a time, as [`Wal::tidy`] cuts
+    /// them down: removing a whole one at once holds up every sync behind
+    /// it for as long as the file system takes to free its blocks.
     ///
     /// # Errors
     ///
-    /// [`Error::Io`] when a file cannot be deleted.
+    /// [`Error::Io`] when a file cannot be renamed.
     pub fn purge_through(&mut self, lsn: Lsn) -> Result<usize> {
         let purgeable = self
             .segments
@@ -628,10 +648,38 @@ impl Wal {
             .take_while(|segment| segment.first() <= lsn.next())
             .count();
         for segment in self.segments.drain(..purgeable) {
-            segment.remove()?;
+            self.purged.push_back(segment.purge()?);
         }
         sync_dir(&self.dir)?;
         Ok(purgeable)
+    }
+
+    /// Takes one step of removing the segments purged: cuts the oldest one
+    /// down a little, or removes it once little is left. Says whether any
+    /// is left after it. Each step takes about a millisecond, so whoever
+    /// syncs the log takes one between syncs, or while it waits for work.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when a file cannot be cut or removed.
+    pub fn tidy(&mut self) -> Result<Tidy> {
+        let Some(oldest) = self.purged.front_mut() else {
+            return Ok(Tidy::Clean);
+        };
+        if oldest.shrink()? == Shrunk::Gone {
+            drop(self.purged.pop_front());
+        }
+        Ok(self.tidiness())
+    }
+
+    /// Whether segments purged are left for [`Wal::tidy`] to remove.
+    #[must_use]
+    pub fn tidiness(&self) -> Tidy {
+        if self.purged.is_empty() {
+            Tidy::Clean
+        } else {
+            Tidy::Untidy
+        }
     }
 
     /// The position the next record will get.

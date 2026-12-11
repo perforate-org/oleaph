@@ -41,7 +41,7 @@ use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_wal::{Lsn, Options, Protection, Start, Wal};
+use oleaph_wal::{Lsn, Options, Protection, Start, Tidy, Wal};
 
 use crate::core::{Hard, Keeping, Recall, Write};
 use crate::log::{Base, Entry, Testimony};
@@ -245,6 +245,22 @@ impl Journal {
             let _deleted = self.wal.purge_through(Lsn::new(before))?;
         }
         Ok(())
+    }
+
+    /// Takes a step of removing the records it deleted, and says whether
+    /// more are left: see [`Wal::tidy`].
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Wal`] when a file cannot be cut or removed.
+    pub fn tidy(&mut self) -> Result<Tidy, JournalError> {
+        Ok(self.wal.tidy()?)
+    }
+
+    /// Whether records it deleted are left to remove: see [`Wal::tidy`].
+    #[must_use]
+    pub fn tidiness(&self) -> Tidy {
+        self.wal.tidiness()
     }
 }
 
