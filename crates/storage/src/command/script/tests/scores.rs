@@ -219,6 +219,14 @@ fn scores_add_up() {
     );
     let (_, answers_2) = run_at(&script([add("a", -1.0, Beat::Higher)]), &before, 0).unwrap();
     assert_eq!(answers_2, [Answer::Value(None)], "not higher, not written");
+    let (_, answers_same) = run_at(&script([add("a", 0.0, Beat::Higher)]), &before, 0).unwrap();
+    assert_eq!(
+        answers_same,
+        [Answer::Value(None)],
+        "the same score is not higher"
+    );
+    let (_, answers_lower) = run_at(&script([add("a", 0.0, Beat::Lower)]), &before, 0).unwrap();
+    assert_eq!(answers_lower, [Answer::Value(None)], "nor lower");
     let (batch_3, answers_3) = run_at(&script([add("a", 0.0, Beat::Any)]), &before, 0).unwrap();
     assert_eq!(answers_3, [encoded(1.5)]);
     assert!(batch_3.is_empty(), "adding nothing writes nothing");
@@ -364,4 +372,16 @@ fn score_bounds_hold_the_members_within() {
     assert!(set.end(Included(top)) <= set.ranks_end());
     assert_eq!(set.start(Unbounded), set.ranks());
     assert_eq!(set.end(Unbounded), set.ranks_end());
+}
+
+#[test]
+fn only_a_strictly_better_score_beats_one_held() {
+    let (one, two) = (Some(score(1.0)), score(2.0));
+    assert!(Beat::Higher.admits(one, two) && !Beat::Higher.admits(Some(two), two));
+    assert!(Beat::Lower.admits(Some(two), score(1.0)) && !Beat::Lower.admits(Some(two), two));
+    assert!(Beat::Any.admits(Some(two), two));
+    assert!(
+        Beat::Higher.admits(None, score(-1.0)),
+        "a new member takes any"
+    );
 }
