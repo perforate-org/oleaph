@@ -601,6 +601,12 @@ impl Core {
         &self.members
     }
 
+    /// A copy of its members, unless `known` names them already.
+    #[must_use]
+    pub fn members_unlike(&self, known: &Members) -> Option<Members> {
+        (self.members != *known).then(|| self.members.clone())
+    }
+
     /// The index of the change its members come from, 0 for none.
     #[must_use]
     pub const fn changed(&self) -> Index {

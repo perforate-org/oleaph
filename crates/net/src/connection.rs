@@ -8,6 +8,12 @@
 //! snapshot does not hold up heartbeats, and one connection carries every
 //! request to a peer for as long as it stays up. A broken connection is
 //! dropped and the next request opens a new one.
+//!
+//! Raft mail, which nothing answers, goes instead on one unidirectional
+//! stream per link, kept open: its first byte names the channel, then
+//! each message is framed by its length ([`frame`]). A courier posts the
+//! next batch as soon as the last is written, in order, without waiting
+//! for the peer to take it in.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -20,11 +26,8 @@ use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Transpor
 use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 
+use crate::frame::{self, MAX_MESSAGE};
 use crate::tls::Identity;
-
-/// The largest message either side reads. Snapshots go in chunks far
-/// smaller than this, so it bounds a batch of log entries.
-pub(crate) const MAX_MESSAGE: usize = 1 << 30;
 
 /// What a stream carries, as its first byte says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +157,7 @@ impl Transport for Quic {
             quic: self.clone(),
             peer: peer.clone(),
             connection: None,
+            posting: None,
         }
     }
 }
@@ -169,6 +173,8 @@ pub struct QuicLink {
     /// configuration for one only when it opens a connection.
     peer: Peer,
     connection: Option<quinn::Connection>,
+    /// The stream it posts Raft messages on, in order, over `connection`.
+    posting: Option<quinn::SendStream>,
 }
 
 impl QuicLink {
@@ -204,6 +210,25 @@ impl QuicLink {
             .map_err(io::Error::other)
     }
 
+    /// Writes `message` to the stream it posts on, opening one first.
+    async fn write_posted(&mut self, message: &[u8]) -> io::Result<()> {
+        let frame = frame::framed(message)?;
+        if self.posting.is_none() {
+            let connection = self.connection().await?;
+            let mut opened = connection.open_uni().await.map_err(io::Error::other)?;
+            opened
+                .write_all(&[Channel::Raft.tag()])
+                .await
+                .map_err(io::Error::other)?;
+            self.posting = Some(opened);
+        }
+        let posting = self
+            .posting
+            .as_mut()
+            .ok_or_else(|| io::Error::other("no stream to post on"))?;
+        posting.write_all(&frame).await.map_err(io::Error::other)
+    }
+
     /// Sends `request` on `channel` and reads the answer within
     /// `deadline`. A connection that failed is dropped, so the next
     /// request opens a new one.
@@ -233,6 +258,21 @@ impl Connection for QuicLink {
         let bytes = message.encode().map_err(Failure::Unreachable)?;
         let reply = self.call_on(Channel::Raft, &bytes, deadline).await?;
         Response::decode(&reply).map_err(|error| Failure::Unreachable(io::Error::other(error)))
+    }
+
+    /// Writes `message` after those posted before it on a stream kept for
+    /// them, which keeps their order. One it could not write in time
+    /// breaks the stream, and the connection with it: the next opens new
+    /// ones, as a peer may have gone away or come back.
+    async fn post(&mut self, message: Message, deadline: Duration) {
+        let Ok(bytes) = message.encode() else {
+            return;
+        };
+        let written = tokio::time::timeout(deadline, self.write_posted(&bytes)).await;
+        if !matches!(written, Ok(Ok(()))) {
+            self.posting = None;
+            self.connection = None;
+        }
     }
 }
 

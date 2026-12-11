@@ -1,6 +1,7 @@
 //! What a running replica can tell of itself.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use oleaph_consensus::NodeId;
 
@@ -162,5 +163,33 @@ impl Status {
     #[must_use]
     pub fn matched(&self, peer: NodeId) -> Option<Index> {
         self.matched.get(&peer).copied()
+    }
+}
+
+/// The members a core names, as it last let go of them: what a thread
+/// that must not wait for the core reads.
+#[derive(Debug)]
+pub(super) struct Published(Mutex<Arc<Members>>);
+
+impl Published {
+    /// `members`, the core's now.
+    pub(super) fn new(members: Members) -> Self {
+        Self(Mutex::new(Arc::new(members)))
+    }
+
+    /// Publishes what `fresh` makes of the members published last, if it
+    /// makes anything: the core's members, where they changed.
+    pub(super) fn update(&self, fresh: impl FnOnce(&Members) -> Option<Members>) {
+        if let Ok(mut published) = self.0.lock()
+            && let Some(members) = fresh(&published)
+        {
+            *published = Arc::new(members);
+        }
+    }
+
+    /// What it published last, or `None` once a thread panicked
+    /// publishing.
+    pub(super) fn members(&self) -> Option<Arc<Members>> {
+        self.0.lock().ok().map(|members| Arc::clone(&members))
     }
 }

@@ -302,7 +302,7 @@ impl<T: Transport> Courier<T> {
             };
             let message = Message::new(self.sender.shard, request);
             // Mail lost on the way is as if the network lost it.
-            let _answer = connection.call(message, self.deadline).await;
+            connection.post(message, self.deadline).await;
         }
     }
 }

@@ -311,15 +311,16 @@ impl Medium for Memory {
         _: Version,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Infallible> {
-        let Some(mut versions) = self.0.get(key).cloned() else {
+        // Swept where it lies: a copy would cost the versions' and, put
+        // back, a second walk down the map.
+        if self.0.get(key).is_none() {
             return Ok(());
-        };
-        match sweep(key, &mut versions) {
-            Swept::Same => {}
-            Swept::Changed => self.keep(key.to_vec(), versions),
-            Swept::Gone => {
-                let _gone = self.take(key);
-            }
+        }
+        let mut swept = Swept::Same;
+        self.0
+            .update(key.to_vec(), |versions| swept = sweep(key, versions));
+        if swept == Swept::Gone {
+            let _gone = self.take(key);
         }
         Ok(())
     }

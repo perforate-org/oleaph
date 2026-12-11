@@ -59,6 +59,7 @@
 mod bft;
 mod connection;
 mod endpoint;
+mod frame;
 mod roster;
 mod tls;
 mod wall;

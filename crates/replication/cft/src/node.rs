@@ -54,7 +54,7 @@ use crate::core::{
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Fast, FastId, Payload, Testimony};
-use crate::members::Edit;
+use crate::members::{Edit, Members};
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
@@ -62,6 +62,7 @@ use self::answer::Answer;
 pub use self::answer::Ticket;
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
+use self::status::Published;
 pub use self::status::Status;
 
 mod answer;
@@ -502,6 +503,14 @@ impl<O> Handle<O> {
         self.0.status()
     }
 
+    /// The members its log's last change names, or `None` once it
+    /// stopped. Unlike [`Handle::status`], this never waits for the core:
+    /// it is what the core published when it last let go.
+    #[must_use]
+    pub fn members(&self) -> Option<Arc<Members>> {
+        self.0.members()
+    }
+
     /// Whether it still runs: unlike [`Handle::status`], this never waits
     /// for the core.
     #[must_use]
@@ -550,6 +559,7 @@ trait Inbox<O>: Send + Sync {
     fn protect(&self, protection: Protection);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn status(&self) -> Option<Status>;
+    fn members(&self) -> Option<Arc<Members>>;
     fn runs(&self) -> bool;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -838,6 +848,9 @@ struct Shared<L, M: Machine> {
     /// the core of yet. The disk's thread never waits for the core: the
     /// core may be waiting for it, for a new term or vote.
     synced: Mutex<Option<WriteId>>,
+    /// The core's members as it last let go of them, for those that must
+    /// not wait for it.
+    members: Published,
     stopped: AtomicBool,
     failure: Mutex<Option<Stopped>>,
 }
@@ -883,24 +896,26 @@ impl<L: Link, M: Machine> Shared<L, M> {
             journal.sync()?;
         }
         let (disk, journal) = disk(journal);
+        let driver = Driver {
+            core,
+            link,
+            machine,
+            disk,
+            applied,
+            waiting: BTreeMap::new(),
+            holding: BTreeMap::new(),
+            reads: Reads::default(),
+            fence: Fence::default(),
+            clock,
+            held: None,
+            logged: 0,
+            imager,
+            assembly: Assembly::default(),
+            compaction,
+        };
         let shared = Arc::new(Self {
-            driver: Mutex::new(Driver {
-                core,
-                link,
-                machine,
-                disk,
-                applied,
-                waiting: BTreeMap::new(),
-                holding: BTreeMap::new(),
-                reads: Reads::default(),
-                fence: Fence::default(),
-                clock,
-                held: None,
-                logged: 0,
-                imager,
-                assembly: Assembly::default(),
-                compaction,
-            }),
+            members: Published::new(driver.core.members().clone()),
+            driver: Mutex::new(driver),
             proposals: Mutex::new(Vec::new()),
             synced: Mutex::new(None),
             stopped: AtomicBool::new(false),
@@ -944,6 +959,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
         }
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
         driver.link.flush();
+        self.members
+            .update(|published| driver.core.members_unlike(published));
         drop(driver);
         match done {
             Ok(()) => self.combine(),
@@ -970,6 +987,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
             }
             let done = self.hand_over(&mut driver);
             driver.link.flush();
+            self.members
+                .update(|published| driver.core.members_unlike(published));
             drop(driver);
             if let Err(failure) = done {
                 return self.fail(failure);
@@ -1074,6 +1093,13 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn runs(&self) -> bool {
         !self.stopped()
+    }
+
+    fn members(&self) -> Option<Arc<Members>> {
+        if self.stopped() {
+            return None;
+        }
+        self.members.members()
     }
 
     fn close(&self) {
