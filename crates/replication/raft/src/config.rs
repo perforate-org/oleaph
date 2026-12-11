@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
-use oleaph_cft::Compaction;
+use oleaph_cft::{Compaction, Waiting};
 use oleaph_shard::Ceiling;
 use oleaph_storage::Deadline;
 use openraft_rt::AsyncRuntime;
@@ -53,26 +53,31 @@ pub enum Drive {
     Runtime,
 }
 
-/// How a replica times itself: how often a leader sends heartbeats, how
-/// long a follower waits for one before it stands for election, and how
-/// often a replica compacts its log into a snapshot.
+/// How a replica times itself and waits.
+///
+/// How often a leader sends heartbeats, how long a follower waits for one
+/// before it stands for election, how often a replica compacts its log
+/// into a snapshot, and how a task that awaits its answer waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     heartbeat: Duration,
     election: (Duration, Duration),
     compaction: Compaction,
+    waiting: Waiting,
 }
 
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
 /// a snapshot once 5000 entries are applied past the last one and their
 /// commands take as many bytes as its image, or as a memory shard's
-/// largest state ([`Ceiling::DEFAULT`]).
+/// largest state ([`Ceiling::DEFAULT`]); a task that awaits an answer
+/// sleeps until it comes ([`Waiting::Asleep`]).
 impl Default for Settings {
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_millis(50),
             election: (Duration::from_millis(150), Duration::from_millis(300)),
             compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get()),
+            waiting: Waiting::Asleep,
         }
     }
 }
@@ -120,6 +125,19 @@ impl Settings {
     #[must_use]
     pub const fn compaction(&self) -> Compaction {
         self.compaction
+    }
+
+    /// The same, a task that awaits an answer waiting as `waiting` says.
+    #[must_use]
+    pub const fn awaiting(mut self, waiting: Waiting) -> Self {
+        self.waiting = waiting;
+        self
+    }
+
+    /// How a task that awaits an answer waits.
+    #[must_use]
+    pub const fn waiting(&self) -> Waiting {
+        self.waiting
     }
 }
 
@@ -181,7 +199,7 @@ macro_rules! declare_config {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_cft::Compaction;
+    use oleaph_cft::{Compaction, Waiting};
 
     use super::{BadSettings, Settings};
 
@@ -211,5 +229,12 @@ mod tests {
             default.heartbeat() < default.election().start,
             "{default:?}"
         );
+    }
+
+    #[test]
+    fn settings_say_how_tasks_await_answers() {
+        assert_eq!(Settings::default().waiting(), Waiting::Asleep);
+        let awake = Waiting::Awake(Duration::from_micros(100));
+        assert_eq!(Settings::default().awaiting(awake).waiting(), awake);
     }
 }

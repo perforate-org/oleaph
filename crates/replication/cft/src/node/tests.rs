@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::answer::channel;
+use super::answer::{Lookout, channel};
 use super::disk::{Disk, Job, Restart, Until};
 use super::imager::{Busy, Imager};
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
-    Wall,
+    Waiting, Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
@@ -802,7 +802,7 @@ fn bare_driver() -> Driver<Wire, Record> {
 fn a_read_waits_until_the_leader_is_sure() {
     let mut core = founded(Config::new(node(1), Patience::new(1, 2), 1, 1), &[1]);
     let mut reads = Reads::<()>::default();
-    let (early, early_ticket) = channel();
+    let (early, early_ticket) = channel(&asleep());
     reads.ask(&core, early);
     assert_eq!(
         early_ticket.try_take(),
@@ -810,7 +810,7 @@ fn a_read_waits_until_the_leader_is_sure() {
         "no leader yet"
     );
     let _elected = core.handle(Event::Tick(Time::from_millis(10)));
-    let (answer, ticket) = channel();
+    let (answer, ticket) = channel(&asleep());
     reads.ask(&core, answer);
     reads.retry(&core);
     assert!(
@@ -829,9 +829,9 @@ fn a_read_waits_until_the_leader_is_sure() {
 #[test]
 fn a_proposal_commits_only_at_its_own_index_in_its_own_term() {
     let mut driver = bare_driver();
-    let (earlier, earlier_ticket) = channel();
-    let (other, other_ticket) = channel();
-    let (own, own_ticket) = channel();
+    let (earlier, earlier_ticket) = channel(&asleep());
+    let (other, other_ticket) = channel(&asleep());
+    let (own, own_ticket) = channel(&asleep());
     let term = Term::new;
     let _first = driver.waiting.insert(Index::new(1), (term(1), earlier));
     let _second = driver.waiting.insert(Index::new(2), (term(1), other));
@@ -861,7 +861,7 @@ fn proposals_a_write_takes_out_of_the_log_are_lost() {
     let term = Term::new;
     let mut tickets = Vec::new();
     for at in 1..=4 {
-        let (answer, ticket) = channel();
+        let (answer, ticket) = channel(&asleep());
         let _none = driver.waiting.insert(Index::new(at), (term(1), answer));
         tickets.push(ticket);
     }
@@ -949,7 +949,7 @@ fn proposals_of_a_replica_left_out_end_unknown() {
     // n1 is none of the voters: it never led, and no leader sends to it.
     let config = Config::new(node(1), Patience::new(1, 2), 5, 1);
     let mut driver = bare(founded(config, &[2]));
-    let (answer, ticket) = channel();
+    let (answer, ticket) = channel(&asleep());
     let _earlier = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
     assert_eq!(
@@ -971,6 +971,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
         driver: Mutex::new(driver),
         proposals: Mutex::new(Vec::new()),
         synced: Mutex::new(None),
+        lookout: asleep(),
         stopped: AtomicBool::new(false),
         failure: Mutex::new(None),
     });
@@ -986,7 +987,7 @@ fn a_proposal_to_a_core_a_thread_panicked_holding_stops_the_replica() {
     let proposer = {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            let (answer, _ticket) = channel();
+            let (answer, _ticket) = channel(&asleep());
             super::Inbox::propose(
                 &*shared,
                 crate::core::Request::Command(b"a".to_vec()),
@@ -1260,7 +1261,7 @@ fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
 fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
     use crate::image::Transfer;
     let (mut driver, posts) = wired(3);
-    let (answer, ticket) = channel();
+    let (answer, ticket) = channel(&asleep());
     let _waits = driver.waiting.insert(Index::new(1), (Term::new(3), answer));
     let leader = leaders_image();
     let Transfer::Offer { base, manifest, .. } = leader.offer(Term::new(4)) else {
@@ -1379,7 +1380,7 @@ fn a_replica_offers_the_image_its_machine_holds_at_its_snapshot() {
 #[test]
 fn proposals_of_a_member_stay_waiting() {
     let (mut driver, _posts) = wired(1);
-    let (answer, ticket) = channel();
+    let (answer, ticket) = channel(&asleep());
     let _waits = driver.waiting.insert(Index::new(1), (Term::new(1), answer));
     driver.orphan();
     assert!(ticket.try_take().is_none(), "a member learns of commits");
@@ -1589,4 +1590,9 @@ fn an_imager_takes_one_image_at_a_time() {
     assert!(Imager::<Ready<Vec<Vec<u8>>>>::AtOnce.idle());
     assert!(Imager::Thread(Some(hand.clone()), Busy::Idle).idle());
     assert!(!Imager::Thread(Some(hand), Busy::Taking).idle());
+}
+
+/// A lookout for tasks that sleep until their answers wake them.
+fn asleep() -> Lookout {
+    Lookout::new(Waiting::Asleep)
 }

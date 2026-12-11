@@ -66,6 +66,6 @@ pub use crate::members::{Edit, Members, Part, superquorum};
 pub use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::node::{
     Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Status, Stopped,
-    Syncs, Ticket, Wall,
+    Syncs, Ticket, Waiting, Wall,
 };
 pub use crate::position::{Incarnation, Index, Position, Term};

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -44,16 +44,23 @@
 //! the node, as `oleaph redis` does from outside: what the node leads it
 //! answers without a round through the network.
 //!
+//! `--awake` keeps a task that awaits a CFT replica's answer awake for
+//! up to that many microseconds, while no other task awaits one, before
+//! it sleeps (see [`Waiting::Awake`]). It saves a lone client's write a
+//! wake-up for a core kept busy meanwhile: for a node with cores of its
+//! own. Unless given, tasks sleep at once.
+//!
 //! `--restore` founds a new cluster from a backup the console's `backup`
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use oleaph_crypto::{KeyPurpose, VerifyingKey};
 use oleaph_meta::NamespaceName;
-use oleaph_raft::{NodeId, Peer};
+use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::Ceiling;
 use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
@@ -240,6 +247,7 @@ pub struct Settings {
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
     redis: Option<SocketAddr>,
+    waiting: Waiting,
     start: Start,
 }
 
@@ -311,6 +319,12 @@ impl Settings {
     #[must_use]
     pub const fn redis(&self) -> Option<SocketAddr> {
         self.redis
+    }
+
+    /// How a task that awaits a CFT replica's answer waits.
+    #[must_use]
+    pub const fn waiting(&self) -> Waiting {
+        self.waiting
     }
 
     /// How it comes into its cluster.
@@ -385,6 +399,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
     let mut metrics = None;
     let mut redis = None;
+    let mut waiting = Waiting::Asleep;
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
         let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
@@ -404,6 +419,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--redis" => redis = Some(read("--redis", &value("--redis")?, addr)?),
+            "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
             _ => return Err(UsageError::Option(arg)),
@@ -419,6 +435,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         ceilings: Ceilings::new(memory, pages),
         metrics,
         redis,
+        waiting,
         start,
     })
 }
@@ -504,6 +521,13 @@ pub(crate) fn addr(text: &str) -> Option<SocketAddr> {
 }
 
 /// A ceiling: a positive number of bytes.
+/// Microseconds to stay awake for.
+fn awake(text: &str) -> Option<Waiting> {
+    text.parse()
+        .ok()
+        .map(|micros| Waiting::Awake(Duration::from_micros(micros)))
+}
+
 fn bytes(text: &str) -> Option<Ceiling> {
     text.parse().ok().map(Ceiling::new)
 }
@@ -584,10 +608,11 @@ impl Default for Ceilings {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_meta::NamespaceName;
-    use oleaph_raft::NodeId;
+    use oleaph_raft::{NodeId, Waiting};
 
     use std::num::NonZeroU64;
 
@@ -643,7 +668,7 @@ mod tests {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --found"
+            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
         );
         let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
             panic!("parses");
@@ -679,11 +704,17 @@ mod tests {
             Some(6379),
             "redis"
         );
+        assert_eq!(
+            settings.waiting(),
+            Waiting::Awake(Duration::from_micros(100)),
+            "awake"
+        );
         let Ok(Invocation::Run(waiting)) = parse(args("run --id 4 --dir d --listen [::1]:1"))
         else {
             panic!("parses");
         };
         assert_eq!(waiting.start(), &Start::Wait, "waits by default");
+        assert_eq!(waiting.waiting(), Waiting::Asleep, "sleeps by default");
         let Ok(Invocation::Run(restoring)) =
             parse(args("run --id 4 --dir d --listen [::1]:1 --restore b"))
         else {

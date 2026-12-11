@@ -3,18 +3,96 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 /// A pair of ends: the replica answers through the first, the caller
-/// waits on the second.
-pub(super) fn channel<T>() -> (Answer<T>, Ticket<T>) {
+/// waits on the second, as `lookout` says.
+pub(super) fn channel<T>(lookout: &Lookout) -> (Answer<T>, Ticket<T>) {
     let slot = Arc::new(Slot {
         state: Mutex::new(State::Waiting(Waiter::Nobody)),
         filled: Condvar::new(),
     });
-    (Answer(Some(Arc::clone(&slot))), Ticket(slot))
+    (
+        Answer(Some(Arc::clone(&slot))),
+        Ticket(slot, lookout.watch()),
+    )
+}
+
+/// How a task that awaits a replica's answer waits for it while no other
+/// task awaits one of the same replica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Waiting {
+    /// It sleeps until the answer wakes it. For a machine whose cores
+    /// other work shares.
+    #[default]
+    Asleep,
+    /// It stays awake for up to this long first, polled again and again
+    /// on its runtime's thread, which then never sleeps. For a machine
+    /// whose cores the node has to itself: a lone client's write saves
+    /// the thread's wake-up, about 15 µs, for a core kept busy meanwhile.
+    Awake(Duration),
+}
+
+/// A replica's tickets' common [`Waiting`], and how many tasks await.
+#[derive(Debug, Clone)]
+pub(super) struct Lookout(Option<Watching>);
+
+/// What a lookout for [`Waiting::Awake`] shares with its tickets.
+#[derive(Debug, Clone)]
+struct Watching {
+    awake: Duration,
+    /// The tickets not dropped yet.
+    tickets: Arc<AtomicUsize>,
+}
+
+impl Lookout {
+    pub(super) fn new(waiting: Waiting) -> Self {
+        Self(match waiting {
+            Waiting::Asleep => None,
+            Waiting::Awake(awake) => Some(Watching {
+                awake,
+                tickets: Arc::new(AtomicUsize::new(0)),
+            }),
+        })
+    }
+
+    fn watch(&self) -> Option<Watch> {
+        self.0.as_ref().map(|watching| {
+            let _before = watching.tickets.fetch_add(1, Ordering::Relaxed);
+            Watch {
+                watching: watching.clone(),
+                since: None,
+            }
+        })
+    }
+}
+
+/// A ticket's part of a lookout for [`Waiting::Awake`]; it counts among
+/// the tickets until dropped.
+struct Watch {
+    watching: Watching,
+    /// When a task first found the ticket unanswered.
+    since: Option<Instant>,
+}
+
+impl Watch {
+    /// Whether the task that found the ticket unanswered `now` stays
+    /// awake: it does, for a while, if no other ticket is out.
+    fn awake(&mut self, now: Instant) -> bool {
+        let since = *self.since.get_or_insert(now);
+        now.saturating_duration_since(since) < self.watching.awake
+            && self.watching.tickets.load(Ordering::Relaxed) == 1
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _before = self.watching.tickets.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct Slot<T> {
@@ -112,7 +190,7 @@ impl<T> Slot<T> {
 /// with [`Ticket::wait`]; a task awaits it, which gives `None` when the
 /// replica stopped first.
 #[must_use = "a ticket is the only way to learn the outcome"]
-pub struct Ticket<T>(Arc<Slot<T>>);
+pub struct Ticket<T>(Arc<Slot<T>>, Option<Watch>);
 
 impl<T> std::fmt::Debug for Ticket<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -182,6 +260,13 @@ impl<T> Future for Ticket<T> {
             return Poll::Ready(answer);
         }
         *state = State::Waiting(Waiter::Task(cx.waker().clone()));
+        drop(state);
+        if let Some(watch) = &mut self.get_mut().1
+            && watch.awake(Instant::now())
+        {
+            // Polled again at once, in place of sleeping.
+            cx.waker().wake_by_ref();
+        }
         Poll::Pending
     }
 }
@@ -190,13 +275,44 @@ impl<T> Future for Ticket<T> {
 mod tests {
     use std::future::Future as _;
     use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::time::Duration;
 
-    use super::channel;
+    use super::{Lookout, Ticket, Waiting, channel};
+
+    fn asleep() -> Lookout {
+        Lookout::new(Waiting::Asleep)
+    }
+
+    /// Counts its wake-ups.
+    #[derive(Default)]
+    struct Alarm(AtomicUsize);
+
+    impl Wake for Alarm {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            let _before = self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// How often polling `ticket`, unanswered, once woke its task.
+    fn wakes(ticket: Ticket<u8>) -> usize {
+        let alarm = Arc::new(Alarm::default());
+        let waker = Waker::from(Arc::clone(&alarm));
+        let mut cx = Context::from_waker(&waker);
+        let mut ticket = pin!(ticket);
+        assert_eq!(ticket.as_mut().poll(&mut cx), Poll::Pending);
+        alarm.0.load(Ordering::Relaxed)
+    }
 
     #[test]
     fn a_ticket_whose_answer_is_dropped_ends_at_once() {
-        let (answer, ticket) = channel::<u8>();
+        let (answer, ticket) = channel::<u8>(&asleep());
         drop(answer);
         let mut ticket = pin!(ticket);
         let mut cx = Context::from_waker(Waker::noop());
@@ -205,7 +321,34 @@ mod tests {
 
     #[test]
     fn a_ticket_names_itself() {
-        let (_answer, ticket) = channel::<u8>();
+        let (_answer, ticket) = channel::<u8>(&asleep());
         assert_eq!(format!("{ticket:?}"), "Ticket");
+    }
+
+    #[test]
+    fn a_task_asleep_waits_for_the_answer_to_wake_it() {
+        let (_answer, ticket) = channel::<u8>(&asleep());
+        assert_eq!(wakes(ticket), 0);
+    }
+
+    #[test]
+    fn a_lone_task_awake_wakes_itself_while_it_may() {
+        let lookout = Lookout::new(Waiting::Awake(Duration::from_secs(60)));
+        let (_answer, awake) = channel::<u8>(&lookout);
+        assert_eq!(wakes(awake), 1);
+        let over = Lookout::new(Waiting::Awake(Duration::ZERO));
+        let (_unanswered, tired) = channel::<u8>(&over);
+        assert_eq!(wakes(tired), 0);
+    }
+
+    #[test]
+    fn a_task_awake_sleeps_while_another_awaits() {
+        let lookout = Lookout::new(Waiting::Awake(Duration::from_secs(60)));
+        let (_first, other) = channel::<u8>(&lookout);
+        let (_second, crowded) = channel::<u8>(&lookout);
+        assert_eq!(wakes(crowded), 0);
+        drop(other);
+        let (_third, alone) = channel::<u8>(&lookout);
+        assert_eq!(wakes(alone), 1);
     }
 }
