@@ -34,6 +34,7 @@ pub use self::chunks::{Chunk, Chunks, Cut};
 use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
+use self::medium::{Due, Reached};
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
@@ -102,6 +103,9 @@ pub struct KvStateOn<M> {
     /// does: see [`KvState::hold`]. It is not part of the state, and is
     /// not encoded.
     held: Option<Version>,
+    /// The keys whose versions the horizon is due to change: see
+    /// [`Due`]. It follows from the keys, and is not encoded.
+    due: Due,
 }
 
 /// The key-value state in memory.
@@ -136,6 +140,7 @@ impl KvStateOn<AnyMedium> {
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             held: None,
+            due: Due::Unknown,
         })
     }
 }
@@ -167,6 +172,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: Clock::new(),
             locks: Locks::EMPTY,
             held: None,
+            due: Due::Unknown,
         }
     }
 
@@ -180,6 +186,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock,
             locks: self.locks,
             held: self.held,
+            due: self.due,
         }
     }
 
@@ -204,6 +211,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             held: None,
+            due: Due::Unknown,
         })
     }
 
@@ -430,7 +438,6 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        let entering = self.retention.window(version) != self.retention.window(self.version);
         self.version = version;
         let horizon = self.forgetting();
         let _marked = self
@@ -449,17 +456,67 @@ impl<M: Keys> KvStateOn<M> {
                 KvOp::Delete { key } => (key, None),
             };
             noted(Noted::Key(&key));
+            let due = &mut self.due;
+            let written = key.clone();
             self.keys.write(key, version, |history| {
+                let before = history.due();
                 history.write(version, value);
                 let _forgot = history.forget(horizon);
+                due.moved(&written, before, history.due());
             })?;
         }
-        if entering {
-            self.keys.sweep(version, |key, history| {
-                keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)))
-            })?;
-        }
+        self.forget_due(horizon, noted)?;
         Ok(Outcome::Committed(version))
+    }
+
+    /// Forgets the versions behind `horizon` of the keys it reached, or of
+    /// every key when it does not know which those are.
+    fn forget_due(
+        &mut self,
+        horizon: Version,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        match self.due.reached(horizon) {
+            Reached::Keys(keys) => {
+                for key in keys {
+                    self.forget_key(key, horizon, noted)?;
+                }
+            }
+            Reached::Unknown => {
+                let mut due = Due::none();
+                self.keys.sweep(self.version, |key, history| {
+                    let (swept, next) = sweeping(key, history, horizon, noted);
+                    due.add(key.to_vec(), next);
+                    swept
+                })?;
+                self.due = due;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets the versions of `key` behind `horizon`, and notes when it
+    /// is due next.
+    fn forget_key(
+        &mut self,
+        key: Vec<u8>,
+        horizon: Version,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        let mut next = None;
+        self.keys.sweep_key(&key, self.version, |key, history| {
+            let (swept, due) = sweeping(key, history, horizon, noted);
+            next = due;
+            swept
+        })?;
+        self.due.add(key, next);
+        Ok(())
     }
 
     /// The newest value of `key` and its lifetime, whether or not it is
@@ -527,6 +584,7 @@ impl<M: Keys> KvStateOn<M> {
             clock: self.clock.clone(),
             locks: self.locks.split_off(at),
             held: None,
+            due: self.due.split_off(at),
         })
     }
 
@@ -1065,6 +1123,7 @@ impl<M: Keys> KvStateOn<M> {
             clock,
             locks,
             held: None,
+            due: Due::Unknown,
         })
     }
 
@@ -1085,6 +1144,7 @@ impl<M: Keys> KvStateOn<M> {
         self.clock = state.clock;
         self.locks = state.locks;
         self.held = None;
+        self.due = Due::Unknown;
         Ok(())
     }
 
@@ -1627,6 +1687,19 @@ impl Versions {
         }
     }
 
+    /// The oldest horizon at which forgetting changes these versions:
+    /// where the second one was written, behind which the first is
+    /// forgotten, or where a lone removal was, behind which the key goes.
+    /// `None` when no horizon changes them: a lone value.
+    #[verifier::external_body]
+    fn due(&self) -> Option<Version> {
+        match self.0.as_slice() {
+            [(_, _), (second, _), ..] => Some(*second),
+            [(removed, None)] => Some(*removed),
+            [] | [(_, Some(_))] => None,
+        }
+    }
+
     /// Whether every readable version sees the key removed, so the key can
     /// go. A transaction that read it at a readable version cannot
     /// conflict with the removal either: the removal is not after it.
@@ -1804,6 +1877,22 @@ fn alive(stored: Cow<'_, [u8]>, moment: Deadline) -> Option<Cow<'_, [u8]>> {
             .at(moment)
             .map(|value| Cow::Owned(value.to_vec())),
     }
+}
+
+/// Forgets what `history` holds behind `horizon` as [`keeps`] does, and
+/// says when what stays is due: see [`Due`].
+fn sweeping(
+    key: &[u8],
+    history: &mut Versions,
+    horizon: Version,
+    noted: &mut impl FnMut(Noted<'_>),
+) -> (Swept, Option<Version>) {
+    let swept = keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)));
+    let due = match swept {
+        Swept::Gone => None,
+        Swept::Same | Swept::Changed => history.due(),
+    };
+    (swept, due)
 }
 
 /// Forgets what `history` holds behind `horizon`, telling `noted` of

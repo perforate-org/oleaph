@@ -303,6 +303,26 @@ impl Medium for Paged {
         Ok(())
     }
 
+    fn sweep_key(
+        &mut self,
+        key: &[u8],
+        newest: Version,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), PagedError> {
+        let Some(versions) = self.versions(key, newest)? else {
+            return Ok(());
+        };
+        let mut versions = versions.into_owned();
+        match sweep(key, &mut versions) {
+            Swept::Same => {}
+            Swept::Changed => self.put(key, &versions)?,
+            Swept::Gone => {
+                let _removed = self.tree.remove(key)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Forks the pages into `into`'s store and cuts each tree at `at`:
     /// no key is copied; see [`Tree::split_off`].
     fn split_off(&mut self, at: &[u8], into: Self, _newest: Version) -> Result<Self, PagedError> {

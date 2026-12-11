@@ -137,23 +137,6 @@ impl Retention {
         }
         Ok(())
     }
-
-    /// Which window of [`Retention::get`] versions `version` falls in.
-    /// Every time the newest version enters a new window, every key
-    /// forgets the versions behind the horizon; two versions in one window
-    /// are less than the retention apart, so that happens at least once
-    /// every retention's worth of versions.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        reason = "the retention is never 0, and a window is a whole number of retentions"
-    )]
-    pub(crate) const fn window(self, version: Version) -> (window: u64)
-        ensures
-            window == version.raw() / self.kept(),
-    {
-        version.0 / self.0.get()
-    }
 }
 
 /// The horizon only moves forward: once forgotten, a version stays
@@ -165,19 +148,6 @@ pub proof fn horizon_moves_forward(kept: int, older: int, newer: int)
     ensures
         horizon_of(kept, older) <= horizon_of(kept, newer),
 {
-}
-
-/// Two versions in one window are less than `kept` apart.
-pub proof fn a_window_is_shorter_than_the_retention(kept: int, a: int, b: int)
-    requires
-        kept >= 1,
-        0 <= a <= b,
-        a / kept == b / kept,
-    ensures
-        b - a < kept,
-{
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a, kept);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(b, kept);
 }
 
 /// Why a version cannot be read.
@@ -236,8 +206,6 @@ mod tests {
         let retention = Retention::new(NonZeroU64::new(3).unwrap());
         assert_eq!(retention.horizon(Version::new(10)), Version::new(7), "back");
         assert_eq!(retention.horizon(Version::new(2)), Version::ZERO, "floor");
-        assert_eq!(retention.window(Version::new(5)), 1, "window");
-        assert_eq!(retention.window(Version::new(6)), 2, "next window");
         assert_eq!(Retention::default().get().get(), 4096, "default");
     }
 

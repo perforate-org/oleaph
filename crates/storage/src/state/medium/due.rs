@@ -1,0 +1,169 @@
+//! The keys whose versions a moving horizon is due to change.
+//!
+//! A state forgets the versions no readable version sees once the horizon
+//! passes them. Walking every key to find them costs as much as the state
+//! is large, and stalls the writes behind it; a [`Due`] keeps, for each
+//! key with versions to forget, the horizon at which it has some, so that
+//! a write visits only the keys the horizon just reached.
+
+use std::collections::BTreeMap;
+use std::mem;
+
+use crate::version::Version;
+
+/// When the keys with versions to forget are due: the horizon at which
+/// each one has some.
+///
+/// A key may be listed more than once, and earlier than it is due, as its
+/// versions change: visiting it early forgets nothing it should keep, and
+/// lists it again when it is due. It is never listed later than it is
+/// due, so that a horizon that passed it has visited it.
+#[derive(Debug, Clone, Default)]
+pub(in crate::state) enum Due {
+    /// Not known yet, as for a state read back or put together from keys:
+    /// every key is to be visited, once.
+    #[default]
+    Unknown,
+    /// The keys by the horizon at which they are due.
+    Known(BTreeMap<Version, Vec<Vec<u8>>>),
+}
+
+impl Due {
+    /// None due: for a state whose keys have no versions to forget.
+    pub(in crate::state) const fn none() -> Self {
+        Self::Known(BTreeMap::new())
+    }
+
+    /// Notes that `key`, due at `before`, is due at `after` now. A key
+    /// that is no longer due stays listed until it is visited.
+    pub(in crate::state) fn moved(
+        &mut self,
+        key: &[u8],
+        before: Option<Version>,
+        after: Option<Version>,
+    ) {
+        if let (Self::Known(due), Some(after)) = (self, after)
+            && before != Some(after)
+        {
+            due.entry(after).or_default().push(key.to_vec());
+        }
+    }
+
+    /// Notes that `key` is due at `at`, taking the key as it is.
+    pub(in crate::state) fn add(&mut self, key: Vec<u8>, at: Option<Version>) {
+        if let (Self::Known(due), Some(at)) = (self, at) {
+            due.entry(at).or_default().push(key);
+        }
+    }
+
+    /// Takes the keys due at or behind `horizon`, which are to be visited,
+    /// or says it does not know them: [`Reached::Unknown`].
+    pub(in crate::state) fn reached(&mut self, horizon: Version) -> Reached {
+        let Self::Known(due) = self else {
+            return Reached::Unknown;
+        };
+        let mut keys = Vec::new();
+        while let Some(entry) = due.first_entry()
+            && *entry.key() <= horizon
+        {
+            let reached = entry.remove();
+            if keys.is_empty() {
+                keys = reached;
+            } else {
+                keys.extend(reached);
+            }
+        }
+        Reached::Keys(keys)
+    }
+
+    /// Moves the keys at or after `at` into a list of their own, which it
+    /// hands back.
+    pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {
+        let Self::Known(due) = self else {
+            return Self::Unknown;
+        };
+        let mut right = BTreeMap::new();
+        due.retain(|version, keys| {
+            let (left, moved): (Vec<_>, Vec<_>) = mem::take(keys)
+                .into_iter()
+                .partition(|key| key.as_slice() < at);
+            if !moved.is_empty() {
+                let _none = right.insert(*version, moved);
+            }
+            *keys = left;
+            !keys.is_empty()
+        });
+        Self::Known(right)
+    }
+}
+
+/// The keys a horizon reached: see [`Due::reached`].
+#[derive(Debug)]
+pub(in crate::state) enum Reached {
+    /// Not known: every key is to be visited.
+    Unknown,
+    /// These keys, which may repeat or have gone.
+    Keys(Vec<Vec<u8>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(reached: Reached) -> Vec<Vec<u8>> {
+        match reached {
+            Reached::Keys(keys) => keys,
+            Reached::Unknown => panic!("known"),
+        }
+    }
+
+    #[test]
+    fn a_horizon_reaches_the_keys_due_at_or_behind_it() {
+        let mut due = Due::none();
+        due.add(b"a".to_vec(), Some(Version::new(3)));
+        due.add(b"b".to_vec(), Some(Version::new(5)));
+        due.add(b"c".to_vec(), Some(Version::new(3)));
+        due.add(b"never".to_vec(), None);
+        assert!(keys(due.reached(Version::new(2))).is_empty(), "none yet");
+        assert_eq!(
+            keys(due.reached(Version::new(4))),
+            [b"a".to_vec(), b"c".to_vec()]
+        );
+        assert!(keys(due.reached(Version::new(4))).is_empty(), "taken");
+        assert_eq!(keys(due.reached(Version::new(9))), [b"b".to_vec()]);
+    }
+
+    #[test]
+    fn a_key_moves_only_when_its_due_changes() {
+        let mut due = Due::none();
+        due.moved(b"k", None, Some(Version::new(2)));
+        due.moved(b"k", Some(Version::new(2)), Some(Version::new(2)));
+        due.moved(b"k", Some(Version::new(2)), None);
+        assert_eq!(keys(due.reached(Version::new(2))), [b"k".to_vec()], "once");
+        due.moved(b"k", Some(Version::new(2)), Some(Version::new(4)));
+        assert_eq!(keys(due.reached(Version::new(9))), [b"k".to_vec()], "again");
+    }
+
+    #[test]
+    fn an_unknown_list_reaches_every_key() {
+        let mut due = Due::Unknown;
+        due.add(b"k".to_vec(), Some(Version::new(1)));
+        due.moved(b"k", None, Some(Version::new(1)));
+        assert!(matches!(due.reached(Version::new(9)), Reached::Unknown));
+        assert!(matches!(due.split_off(b"k"), Due::Unknown));
+    }
+
+    #[test]
+    fn splitting_moves_the_keys_at_or_after_the_cut() {
+        let mut due = Due::none();
+        due.add(b"a".to_vec(), Some(Version::new(1)));
+        due.add(b"m".to_vec(), Some(Version::new(1)));
+        due.add(b"z".to_vec(), Some(Version::new(2)));
+        let mut right = due.split_off(b"m");
+        assert_eq!(keys(due.reached(Version::new(9))), [b"a".to_vec()]);
+        assert_eq!(
+            keys(right.reached(Version::new(9))),
+            [b"m".to_vec(), b"z".to_vec()]
+        );
+    }
+}

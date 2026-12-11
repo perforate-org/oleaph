@@ -336,7 +336,7 @@ fn old_versions_and_removed_keys_are_forgotten() {
 }
 
 #[test]
-fn untouched_keys_are_swept_once_per_window() {
+fn untouched_keys_are_swept_once_the_horizon_passes_them() {
     let mut state = KvState::new(retention(3));
     let _put = state
         .apply(
@@ -348,7 +348,7 @@ fn untouched_keys_are_swept_once_per_window() {
         .apply(Version::new(2), Command::Kv(WriteBatch::new().delete("k")))
         .sure();
     let swept = |state: &KvState| state.versions(b"k").sure().is_none();
-    for version in 3..=5 {
+    for version in 3..=4 {
         let _other = state
             .apply(
                 Version::new(version),
@@ -356,15 +356,63 @@ fn untouched_keys_are_swept_once_per_window() {
             )
             .sure();
     }
-    assert_eq!(state.horizon(), Version::new(2), "the removal is behind");
-    assert!(!swept(&state), "not swept inside the window");
+    assert_eq!(state.horizon(), Version::new(1), "the removal is ahead");
+    assert!(!swept(&state), "not swept while a read sees the value");
     let _next = state
         .apply(
-            Version::new(6),
+            Version::new(5),
             Command::Kv(WriteBatch::new().put("other", "y")),
         )
         .sure();
-    assert!(swept(&state), "swept on entering the next window");
+    assert!(swept(&state), "swept once the horizon reached the removal");
+}
+
+/// A state that sweeps the keys the horizon reached holds what one that
+/// sweeps every key at every write does, through splits and roundtrips.
+#[test]
+fn sweeping_the_keys_due_matches_sweeping_every_key() {
+    proptest!(ProptestConfig { cases: 128, ..ProptestConfig::default() }, |(
+        kept in 1..6_u64,
+        gaps in proptest::collection::vec(1..4_u64, 32),
+        steps in proptest::collection::vec(step(), 32),
+        cut in 0..32_usize,
+        at in any::<u8>(),
+    )| {
+        let mut due = KvState::new(retention(kept));
+        let mut every = KvState::new(retention(kept));
+        let mut version = 0_u64;
+        for (index, (gap, step)) in gaps.into_iter().zip(steps).enumerate() {
+            version = version.checked_add(gap).unwrap();
+            let command = match step {
+                Step::Batch(writes) => Command::Kv(batch(&writes)),
+                Step::Txn { behind, reads, scan, writes } => {
+                    let read_at = due.version().get().saturating_sub(behind);
+                    let range = scan.map(|(start, end)| KeyRange::new(Included(&[start]), Excluded(&[end])));
+                    let read_set = ReadSet::new(reads.iter().map(|key| vec![*key]).collect(), range.into_iter().collect());
+                    transaction(read_at, read_set, batch(&writes))
+                }
+            };
+            every.due = super::medium::Due::Unknown;
+            let (mut by_due, mut by_every) = (Vec::new(), Vec::new());
+            let expected = every.apply_noting(Version::new(version), Deadline::new(0), command.clone(), |noted| by_every.push(format!("{noted:?}"))).sure();
+            let outcome = due.apply_noting(Version::new(version), Deadline::new(0), command, |noted| by_due.push(format!("{noted:?}"))).sure();
+            prop_assert_eq!(outcome, expected, "decision at {}", version);
+            by_due.sort();
+            by_due.dedup();
+            by_every.sort();
+            by_every.dedup();
+            prop_assert_eq!(by_due, by_every, "noted at {}", version);
+            prop_assert_eq!(everything(&due), everything(&every), "state at {}", version);
+            if index == cut {
+                if at % 2 == 0 {
+                    let _right = due.split_off(&[at], Memory::default()).sure();
+                    let _same = every.split_off(&[at], Memory::default()).sure();
+                } else {
+                    due = roundtrip(&due).unwrap();
+                }
+            }
+        }
+    });
 }
 
 #[test]

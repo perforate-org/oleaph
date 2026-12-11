@@ -463,6 +463,28 @@ impl Medium for Strata {
         })
     }
 
+    fn sweep_key(
+        &mut self,
+        key: &[u8],
+        newest: Version,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
+    ) -> Result<(), PagedError> {
+        if !self.resident.contains(key) {
+            return self.pages.sweep_key(key, newest, sweep);
+        }
+        let unsettled = &mut self.unsettled;
+        self.memory
+            .sweep_key(key, newest, |key, versions| {
+                let swept = sweep(key, versions);
+                if swept != Swept::Same {
+                    unsettled.mark(key);
+                }
+                swept
+            })
+            .sure();
+        Ok(())
+    }
+
     fn split_off(
         &mut self,
         at: &[u8],
