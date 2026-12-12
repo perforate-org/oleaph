@@ -287,6 +287,14 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
             leader.busy(later).rate().bytes() > 0
         });
         assert!(busy, "it counts the bytes it wrote");
+        for _ in 0..10 {
+            leader.served(oleaph_storage::Reach::of([b"a".as_slice()]).unwrap());
+        }
+        let read = [9, 10].into_iter().any(|ahead| {
+            let later = counted.checked_add(Duration::from_secs(ahead)).unwrap();
+            leader.busy(later).rate().reads() > 0
+        });
+        assert!(read, "and the reads it served");
         assert!(leader.is_initialized(), "it committed entries");
         cluster.stop(1, Stop::Cleanly);
         assert!(!leader.is_initialized(), "a stopped replica holds none");

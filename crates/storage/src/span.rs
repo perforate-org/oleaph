@@ -545,6 +545,20 @@ mod tests {
         assert_eq!(super::Reach::of(std::iter::empty::<&[u8]>()), None);
     }
 
+    #[test]
+    fn a_command_reaches_the_keys_it_writes() {
+        let batch = crate::WriteBatch::new()
+            .put("m", "1")
+            .delete("c")
+            .put("x", "2");
+        let command = crate::Command::Kv(batch);
+        let reach = command.reach().unwrap();
+        assert_eq!(
+            (reach.first(), reach.last()),
+            (b"c".as_slice(), b"x".as_slice())
+        );
+    }
+
     use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
     use proptest::prelude::*;
