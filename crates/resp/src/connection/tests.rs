@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 use oleaph_storage::{WriteBatch, integer};
 
-use super::{After, Connection, Cursors, MOST_PAGES};
+use super::{After, Connection, Cursors, MOST_PAGES, MOST_ROW};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
 use crate::keyspace::memory::Memory;
@@ -538,7 +538,7 @@ fn a_row_stops_at_what_cannot_run_together() {
 fn a_long_row_runs_in_parts() {
     // Each SET writes its string and removes a hash, a sorted set and a
     // set of the name: one operation for each kind.
-    let fit = super::MOST_ROW.div_euclid(crate::part::KINDS);
+    let fit = MOST_ROW.div_euclid(crate::part::KINDS);
     for (count, rounds) in [(fit, 1), (fit + 1, 2)] {
         let memory = Memory::default();
         let lines: Vec<String> = (0..count).map(|at| format!("SET k{at} v")).collect();
@@ -915,4 +915,22 @@ fn reads_in_a_row_run_at_once_in_their_place() {
     // Each of the seven reads in a round of its own, and the writes and
     // SCARD in three rows.
     assert_eq!(rounds, 10, "rounds");
+}
+
+#[test]
+fn a_row_as_wide_as_the_most_runs_in_one_round() {
+    let memory = Memory::default();
+    let lines: Vec<String> = (0..MOST_ROW).map(|n| format!("GET k{n}")).collect();
+    let asked: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|line| (line.as_str(), "$-1\r\n"))
+        .collect();
+    assert_eq!(check_row(&memory, &asked), 1, "one round");
+    let mut wider = asked.clone();
+    wider.push(("GET k", "$-1\r\n"));
+    assert_eq!(
+        check_row(&memory, &wider),
+        2,
+        "one more key, one more round"
+    );
 }
