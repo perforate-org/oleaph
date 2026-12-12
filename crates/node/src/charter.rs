@@ -693,6 +693,7 @@ impl Kin {
 /// Opens the journal of a replica in `dir`. A node writes the states of
 /// checkpoints behind its decisions, so that a replica never stops to.
 fn open_journal(dir: &Path) -> oleaph_wal::Result<(Journal, Recovered)> {
+    // @ael-label bft-journal-checksummed
     let (journal, recovered) = Journal::open(dir, oleaph_wal::Options::default())?;
     Ok((journal.keeping(Keeping::Behind), recovered))
 }
