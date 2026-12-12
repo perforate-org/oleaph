@@ -39,6 +39,23 @@
           "file": "crates/crypto/src/algorithm.rs",
           "signature_hash": "4fe51043b68ddbbb7bc0d6799ce679c878d9eee059927f2340bf9ea517187d10"
         }
+      },
+      "labels": {
+        "algorithm-from-id": {
+          "scope_hashes": [
+            "5802a19e4ca32eacf9ec6c1e7200ccbfb35d4ae9d6af1e327c9e263df1701481"
+          ]
+        },
+        "algorithm-id": {
+          "scope_hashes": [
+            "3f9132efd09b2bd83f53f65fccabdd2334425c1706170897e004d824b4183346"
+          ]
+        },
+        "algorithm-name": {
+          "scope_hashes": [
+            "fa208b06960728761b70476c56c56e14848503c5a4f53fabdd1877f47b015225"
+          ]
+        }
       }
     },
     "operation.meta::protection": {
@@ -47,6 +64,13 @@
           "file": "crates/meta/src/registry.rs",
           "signature_hash": "f03e973587cbed79320bceb492ead77f1a17c0cd92c0da95348a151081a064b1"
         }
+      },
+      "labels": {
+        "bft-namespaces-sign": {
+          "scope_hashes": [
+            "511fefdb3b110bbdc4bdac4ba543a1c5e10d9a126aed959e86c4ec140dbafc24"
+          ]
+        }
       }
     },
     "operation.node::keep": {
@@ -54,6 +78,15 @@
         "crates::node::src::namespace::keep": {
           "file": "crates/node/src/namespace.rs",
           "signature_hash": "1dd23c3399139ee7136c31b24093bbb4783f9aa47a9065b0e071c498856069df"
+        }
+      }
+    },
+    "operation.node::open_bft_journal": {
+      "labels": {
+        "bft-journal-checksummed": {
+          "scope_hashes": [
+            "18a71baa31b242c1a89468c5c13ded5d6184d58f9a726084f01993aadb3a7942"
+          ]
         }
       }
     },
@@ -70,6 +103,13 @@
         "crates::disk::wal::src::seal::Integrity": {
           "file": "crates/disk/wal/src/seal.rs",
           "signature_hash": "3c17d03160a8b8f1ece8cdce7dbadd09b47adde34d756090d4db83b54aca6ec4"
+        }
+      },
+      "labels": {
+        "wal-default-protection": {
+          "scope_hashes": [
+            "4487f328d3def9cdd1bc90399db5ab60d887fda01875ffd3fac9dae80837d333"
+          ]
         }
       }
     },

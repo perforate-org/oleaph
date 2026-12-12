@@ -54,8 +54,10 @@ verus/check.sh                           # Verus proofs (verus/README.md)
 
 - Before editing a file, `ael contract <file>` prints the decisions,
   invariants and tests bound to it.
-- Changing the signature of an anchored symbol, or editing, renaming or
-  moving a bound test, fails `ael check` until `ael lock` records it. Run
-  `ael lock` only when the change is meant, and say so in the pull request.
+- Changing the signature of an anchored symbol, the code of a function
+  marked `// @ael-label <tag>`, or a bound test (any edit to a file whose
+  inline `mod tests` holds one), fails `ael check` until `ael lock`
+  records it. Run `ael lock` only when the change is meant, and say so in
+  the pull request.
 - A decision that no longer holds is changed in `.ael/` in the same pull
   request, never worked around in code.
