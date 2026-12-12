@@ -46,3 +46,16 @@ verus/check.sh                           # Verus proofs (verus/README.md)
 - Protocols (consensus, cross-shard commit) get a Quint spec in `specs/`
   that names the code it models; a change to the protocol changes the spec
   in the same pull request.
+
+## Design decisions in `.ael/` (trial)
+
+`.ael/` binds some design decisions to the code they govern, with AEL
+(`npm install -g @0xff-ai/ael@0.2.0`). CI runs `ael check --yes --strict`.
+
+- Before editing a file, `ael contract <file>` prints the decisions,
+  invariants and tests bound to it.
+- Changing the signature of an anchored symbol, or editing, renaming or
+  moving a bound test, fails `ael check` until `ael lock` records it. Run
+  `ael lock` only when the change is meant, and say so in the pull request.
+- A decision that no longer holds is changed in `.ael/` in the same pull
+  request, never worked around in code.

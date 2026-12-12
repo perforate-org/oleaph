@@ -1,0 +1,203 @@
+# OleaphDB's crates as components, and the decisions that span them.
+#
+# This is a trial of AEL (https://ael.sh): it binds design decisions to the
+# code they govern so that `ael check` and `ael contract <file>` surface them
+# when that code changes. Correctness of the protocols is not claimed here;
+# the Quint specs, Verus and Kani proofs and the tests check that.
+
+import ael
+import ael.impl
+import ael.ref
+
+# --- Leaves -----------------------------------------------------------------
+
+ael.Component("codec") {
+    title = "Codec"
+    statement = "Little-endian, length-prefixed binary encoding shared by the on-disk and wire formats."
+}
+
+ael.Component("crypto") {
+    title = "Signature keys"
+    statement = "Signature keys and signatures, each tagged with the algorithm that made it."
+}
+
+ael.Component("metrics") {
+    title = "Metrics"
+    statement = "Lock-free latency histograms and the Prometheus text exposition."
+}
+
+# --- Disk -------------------------------------------------------------------
+
+ael.Component("disk") {
+    title = "Disk layer"
+    statement = "Files on disk: the write-ahead log, the page store and the B+tree over it."
+}
+
+ael.Component("wal") {
+    parent = ref.component("disk")
+    title = "Write-ahead log"
+    statement = "Append-only log of segment files with group commit, torn-tail recovery and checksummed or signed records."
+}
+
+ael.Component("pages") {
+    parent = ref.component("disk")
+    title = "Page store"
+    statement = "4 KiB pages kept in immutable checkpoint files, with the pages changed since in memory."
+}
+
+ael.Component("tree") {
+    parent = ref.component("disk")
+    title = "B+tree"
+    statement = "Byte keys to byte values in 4 KiB pages of the page store."
+}
+
+# --- State and replication --------------------------------------------------
+
+ael.Component("storage") {
+    title = "Storage engine"
+    statement = "Memory-first state with WAL durability and snapshot recovery."
+}
+
+ael.Component("shard") {
+    title = "Shards"
+    statement = "Key spans, shard maps for routing, and the state of one shard with its splits."
+}
+
+ael.Component("consensus") {
+    title = "Consensus boundary"
+    statement = "What a replicated shard offers, whatever protocol replicates it."
+}
+
+ael.Component("replication") {
+    title = "Replication"
+    statement = "The consensus protocols that replicate a shard: crash fault tolerant or Byzantine fault tolerant."
+}
+
+ael.Component("cft") {
+    parent = ref.component("replication")
+    title = "CFT core"
+    statement = "Crash fault tolerant consensus: Raft as a deterministic state machine, with CURP-style fast writes."
+    forbids = [ael.Forbid(ref.component("bft_crate")) {per = [ref.decision("cft_runs_without_bft")]}]
+}
+
+ael.Component("raft") {
+    parent = ref.component("replication")
+    title = "CFT replica"
+    statement = "A CFT shard replica: the log store and the memory-first state machine on the CFT core."
+    forbids = [ael.Forbid(ref.component("bft_crate")) {per = [ref.decision("cft_runs_without_bft")]}]
+}
+
+ael.Component("bft") {
+    parent = ref.component("replication")
+    title = "BFT core and replica"
+    statement = "Byzantine fault tolerant consensus with ranked proposers, its journal and checkpoints."
+}
+
+ael.Component("meta") {
+    title = "Meta shard"
+    statement = "The registry of every shard and namespace: placement, durability, protection and new shard ids."
+}
+
+# --- Entry points -----------------------------------------------------------
+
+ael.Component("client") {
+    title = "Client"
+    statement = "Routes reads, writes and transactions to the shards."
+}
+
+ael.Component("resp") {
+    title = "Redis entry point"
+    statement = "RESP2 and RESP3 and the Redis commands on one namespace's keys."
+}
+
+ael.Component("net") {
+    title = "QUIC transport"
+    statement = "Persistent QUIC connections and binary RPC between nodes."
+}
+
+ael.Component("node") {
+    title = "Node process"
+    statement = "Opens a node's store, serves it over QUIC and takes commands from a console."
+}
+
+# --- Checks -----------------------------------------------------------------
+
+ael.Component("checks") {
+    title = "Checks"
+    statement = "Test-only crates: deterministic simulation, isolation checking, and Quint trace replay."
+}
+
+ael.Component("sim") {
+    parent = ref.component("checks")
+    title = "Deterministic simulation"
+    statement = "Seeded simulation of clusters with partitions, loss, delay, crashes and restarts."
+}
+
+ael.Component("history") {
+    parent = ref.component("checks")
+    title = "Isolation checker"
+    statement = "Checks recorded transaction histories for isolation anomalies, as Elle does."
+}
+
+ael.Component("itf") {
+    parent = ref.component("checks")
+    title = "Quint trace reader"
+    statement = "Reads Quint runs in the Informal Trace Format so tests can replay them against the code."
+}
+
+# AEL resolves imports inside one crate only: an import of another workspace
+# crate counts as external. To state a boundary between crates, the crate is
+# named again as an external package.
+ael.Component("bft_crate") {
+    external = True
+    title = "oleaph-bft, as other crates import it"
+    statement = "The `oleaph_bft` crate seen from outside: what a crate that depends on BFT imports."
+}
+
+# --- Decisions --------------------------------------------------------------
+
+ael.Decision("cft_runs_without_bft") {
+    title = "The CFT stack runs without BFT"
+    statement = "A deployment may run CFT only, BFT only, or both. The CFT core and replica, and everything below them, never depend on the BFT crate; crates that offer BFT do so behind a `bft` feature."
+    rationale = "CFT alone has to work as an ordinary distributed database, or as an embedded one on a single machine, without pulling in BFT consensus or the token (decided 2026-11-27)."
+    governs = [ref.component("cft"), ref.component("raft"), ref.component("bft")]
+}
+
+ael.Decision("crypto_agility") {
+    title = "Every signature names its algorithm"
+    statement = "Keys and signatures carry the id of their algorithm, and a signed WAL record writes that id after its signature, so a node can move to another algorithm, a post-quantum one among them, and still read what it signed before."
+    rationale = "Signatures must be replaceable by post-quantum schemes (decided 2026-11-27); ML-DSA, the composite ML-DSA + Ed25519, SLH-DSA and LMS were added without changing any format."
+    governs = [ref.component("crypto"), ref.component("wal")]
+}
+
+# --- Ownership --------------------------------------------------------------
+
+# The parents own their directories, so a new crate beside the others is
+# owned on the day it appears; the children's longer globs win.
+impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
+impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }
+impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
+impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
+impl.Bind(ref.component("crypto")) {
+    owns = [impl.glob("crates/crypto/**")]
+    code = [impl.symbol("Algorithm", file="crates/crypto/src/algorithm.rs", purpose="Shows the decision in the contract of the file. The lock covers the declaration only, not the variants, which are the ids written to disk and to the wire.")]
+}
+impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/metrics/**")] }
+impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
+impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
+impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
+impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
+impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
+impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }
+impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")] }
+impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**")] }
+impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")] }
+impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
+impl.Bind(ref.component("client")) { owns = [impl.glob("crates/client/**")] }
+impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
+impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
+impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }
+impl.Bind(ref.component("sim")) { owns = [impl.glob("crates/checks/sim/**")] }
+impl.Bind(ref.component("history")) { owns = [impl.glob("crates/checks/history/**")] }
+impl.Bind(ref.component("itf")) { owns = [impl.glob("specs/itf/**")] }
+impl.Bind(ref.component("bft_crate")) { packages = ["oleaph_bft"] }
