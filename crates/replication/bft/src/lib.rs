@@ -73,7 +73,7 @@ mod vote;
 mod wire;
 
 pub use attest::{Attestation, StateCertificate};
-pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, Seal, SignedIngress};
+pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedIngress};
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Share,
     StateRoot, Succession,
@@ -102,8 +102,8 @@ pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use view::{Epoch, Rank, Time, View};
 pub use vote::{
-    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Sign,
-    Stage, Support, Vote,
+    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Seal,
+    Sign, Stage, Support, Vote,
 };
 
 /// What the tests share: four members with keys from their ids, in one

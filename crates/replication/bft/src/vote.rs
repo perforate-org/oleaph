@@ -40,7 +40,6 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::lms::{self, Leaf};
 use oleaph_crypto::{Signature, SigningKey};
 
-use crate::block::Seal;
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::{Rank, View};
@@ -50,6 +49,8 @@ use crate::wire::{
 
 /// What a vote's signature is over, after the domain.
 const VOTE: &[u8] = b"oleaph-bft vote";
+/// What a proposal's signature is over, after the domain.
+const PROPOSAL: &[u8] = b"oleaph-bft proposal";
 
 /// Names a block: the BLAKE3 hash of its view, its certificate's view and
 /// block, and its commands.
@@ -1142,6 +1143,73 @@ impl Sign for SigningKey {
     /// Always with the identity key.
     fn ballot(&self, _view: View, _step: Deed, message: &[u8]) -> Ballot {
         Ballot::Identity(self.sign(message))
+    }
+}
+
+/// The bytes a proposal of `block` signs.
+fn proposal(domain: Domain, block: BlockId) -> Vec<u8> {
+    [domain.as_bytes().as_slice(), PROPOSAL, block.as_bytes()].concat()
+}
+
+/// What makes a block its proposer's proposal: who proposed it, and
+/// their signature. A replica that holds the block keeps the seal of a
+/// proposal it may have to pass on again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seal {
+    proposer: NodeId,
+    ballot: Ballot,
+}
+
+impl Seal {
+    /// `proposer`'s seal of `block` as its proposal in `view`.
+    pub(crate) fn sign(
+        key: &impl Sign,
+        domain: Domain,
+        proposer: NodeId,
+        (view, block): (View, BlockId),
+    ) -> Self {
+        let ballot = key.ballot(view, Deed::Propose, &proposal(domain, block));
+        Self { proposer, ballot }
+    }
+
+    /// Who proposed the block.
+    #[must_use]
+    pub const fn proposer(&self) -> NodeId {
+        self.proposer
+    }
+
+    /// Checks that its proposer, a member, signed `block` as its proposal
+    /// in `view`. Whether the proposer holds the block's rank there is for
+    /// the caller to check.
+    ///
+    /// # Errors
+    ///
+    /// When the proposer is not a member, or the signature is not theirs.
+    pub fn check(
+        &self,
+        committee: &Committee,
+        introductions: &Introductions,
+        domain: Domain,
+        (view, block): (View, BlockId),
+    ) -> Result<(), Rejection> {
+        self.ballot.check(
+            committee,
+            introductions,
+            (self.proposer, view, Deed::Propose),
+            &proposal(domain, block),
+        )
+    }
+
+    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_node(out, self.proposer)?;
+        self.ballot.encode(out)
+    }
+
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            proposer: read_node(reader)?,
+            ballot: Ballot::decode(reader)?,
+        })
     }
 }
 

@@ -42,12 +42,13 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::states::{Snapshot, States, Writing, annals};
-use crate::block::{Block, Seal};
+use crate::block::Block;
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
 };
 use crate::core::Recipe;
 use crate::core::{Effects, Record, Recovered, Safety, Step};
+use crate::vote::Seal;
 use crate::vote::{BlockId, Vote};
 use crate::wire::{put_view, read_view};
 

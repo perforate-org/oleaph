@@ -669,7 +669,7 @@ mod tests {
             let mut cluster = Cluster::start(5, 4, Faults::default()).unwrap();
             cluster.settle().await.unwrap();
             let [one, two, three, four] = [1, 2, 3, 4].map(NodeId::new);
-            let committee = Committee::charter(&cluster, 4, Some((four, Lie::Silence)))
+            let committee = Committee::charter(&cluster, 3, Some((four, Lie::Silence)))
                 .await
                 .unwrap();
             cluster.shutdown().unwrap();

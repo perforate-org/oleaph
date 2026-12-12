@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::annals::Annals;
 use super::leaves::{Forge, Recipe};
 use crate::attest::StateCertificate;
-use crate::block::{Block, Seal, prune};
+use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::committee::Vouchers;
 use crate::message::Message;
 use crate::rejection::Rejection;
+use crate::vote::Seal;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
