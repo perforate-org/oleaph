@@ -24,8 +24,8 @@ use self::unsorted::Membered;
 pub(super) use self::unsorted::{combined, moving, reply_gathered, stored};
 use super::{telling, unexpected};
 use crate::command::{
-    Answer, Ask, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi, Reading, Renew,
-    Seek, Told, When, Whole,
+    Answer, Ask, Channel, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi, Reading,
+    Renew, Seek, Told, When, Whole,
 };
 use crate::part;
 use crate::pattern::Pattern;
@@ -71,6 +71,8 @@ pub(super) enum Alone {
     /// `SMOVE`: a member read, then moved from the first set to the
     /// second, as long as what was read stands.
     Move(Vec<u8>, Vec<u8>, Vec<u8>),
+    /// About channels.
+    Channel(Channel),
 }
 
 /// A command that reads, in a round trip of its own, the value of a name
@@ -238,6 +240,7 @@ impl Plan {
             Command::List(command) => list::plan(command)?,
             Command::Control(control) => return Err(Alone::Control(control)),
             Command::Multi(multi) => return Err(Alone::Multi(multi)),
+            Command::Channel(channel) => return Err(Alone::Channel(channel)),
             Command::Scan {
                 cursor,
                 pattern,

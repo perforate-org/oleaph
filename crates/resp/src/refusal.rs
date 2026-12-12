@@ -74,6 +74,12 @@ pub enum Refusal {
     /// server starts.
     #[error("ERR DB index is out of range")]
     Database,
+    /// A command other than those about listening, `PING`, `QUIT` and
+    /// `RESET`, from a connection that listens on channels in RESP2.
+    #[error(
+        "ERR Can't execute this command: only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context"
+    )]
+    Listening,
     /// A version of the protocol this server does not speak.
     #[error("NOPROTO unsupported protocol version")]
     Protocol,

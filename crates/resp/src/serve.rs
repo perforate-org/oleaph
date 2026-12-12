@@ -1,7 +1,8 @@
 //! The server: it takes clients over TCP and answers each on its own
 //! task, every request in the order it came. A client may send many
 //! requests before it reads a reply; the server runs those that arrived,
-//! then sends their replies together.
+//! then sends their replies together. A client that listens on channels
+//! is sent what it hears as it hears it, between replies.
 
 use std::io;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::connection::{After, Connection, Cursors};
+use crate::connection::{After, Connection, Server};
 use crate::frame::{self, Malformed, Parsed, Request};
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
@@ -26,7 +27,7 @@ const READ_SIZE: usize = 16 << 10;
 /// Answers each client that connects to `listener` with the keys of
 /// `keyspace`, until the task that runs it is dropped.
 pub async fn serve<K: Keyspace + Send + 'static>(listener: TcpListener, keyspace: Arc<K>) {
-    let cursors = Arc::new(Cursors::default());
+    let server = Arc::new(Server::default());
     let mut last = 0_u64;
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -36,10 +37,10 @@ pub async fn serve<K: Keyspace + Send + 'static>(listener: TcpListener, keyspace
         last = last.wrapping_add(1);
         let id = last;
         let keyspace = Arc::clone(&keyspace);
-        let cursors = Arc::clone(&cursors);
+        let server = Arc::clone(&server);
         drop(tokio::spawn(async move {
             // A client that goes away is no fault of the server's.
-            let _gone: io::Result<()> = answer(stream, &*keyspace, &cursors, id).await;
+            let _gone: io::Result<()> = answer(stream, &*keyspace, &server, id).await;
         }));
     }
 }
@@ -48,11 +49,11 @@ pub async fn serve<K: Keyspace + Send + 'static>(listener: TcpListener, keyspace
 async fn answer<K: Keyspace>(
     mut stream: TcpStream,
     keyspace: &K,
-    cursors: &Cursors,
+    server: &Server,
     id: u64,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    let mut connection = Connection::new(keyspace, cursors, id);
+    let mut connection = Connection::new(keyspace, server, id);
     let mut arrived: Vec<u8> = Vec::new();
     let mut read = [0_u8; READ_SIZE];
     let mut replies = Vec::new();
@@ -64,7 +65,18 @@ async fn answer<K: Keyspace>(
         if after == After::Close {
             return Ok(());
         }
-        let length = stream.read(&mut read).await?;
+        let length = loop {
+            tokio::select! {
+                length = stream.read(&mut read) => break length?,
+                heard = connection.heard(&mut replies) => {
+                    stream.write_all(&replies).await?;
+                    replies.clear();
+                    if heard == After::Close {
+                        return Ok(());
+                    }
+                }
+            }
+        };
         let Some(bytes) = read.get(..length).filter(|bytes| !bytes.is_empty()) else {
             return Ok(());
         };

@@ -10,14 +10,14 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{run, serve};
-use crate::connection::{After, Connection, Cursors};
+use crate::connection::{After, Connection, Server};
 use crate::keyspace::memory::Memory;
 
 /// What `arrived` gets on a new connection: the replies, how many bytes
 /// were taken, and whether the connection goes on.
 fn ran(arrived: &[u8]) -> (String, usize, After) {
-    let (memory, cursors) = (Memory::default(), Cursors::default());
-    let mut connection = Connection::new(&memory, &cursors, 1);
+    let (memory, server) = (Memory::default(), Server::default());
+    let mut connection = Connection::new(&memory, &server, 1);
     let mut replies = Vec::new();
     let (taken, after) = run(&mut connection, arrived, &mut replies)
         .now_or_never()
@@ -119,4 +119,61 @@ fn clients_are_answered_over_tcp_until_they_quit() {
         .await
     });
     assert!(served.is_ok(), "answered in time");
+}
+
+/// Publishes on `news` over `stream`: the reply.
+async fn published(stream: &mut TcpStream) -> String {
+    stream
+        .write_all(b"PUBLISH news again\r\n")
+        .await
+        .expect("write");
+    read_to(stream, ":0\r\n").await
+}
+
+#[test]
+fn listeners_hear_what_is_published_as_it_is() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    // A server that sends nothing must fail the test, not hang it.
+    let served = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
+            let mut hearer = TcpStream::connect(addr).await.expect("connect");
+            hearer
+                .write_all(b"SUBSCRIBE news\r\n")
+                .await
+                .expect("write");
+            let subscribed = "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n";
+            assert_eq!(
+                read_to(&mut hearer, subscribed).await,
+                subscribed,
+                "subscribed"
+            );
+            let mut publisher = TcpStream::connect(addr).await.expect("connect");
+            publisher
+                .write_all(b"PUBLISH news hi\r\n")
+                .await
+                .expect("write");
+            assert_eq!(read_to(&mut publisher, ":1\r\n").await, ":1\r\n", "one");
+            let message = "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n";
+            assert_eq!(
+                read_to(&mut hearer, message).await,
+                message,
+                "heard unasked"
+            );
+            drop(hearer);
+            // The server forgets the listener once it sees it gone.
+            while published(&mut publisher).await != ":0\r\n" {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            server.abort();
+        })
+        .await
+    });
+    assert!(served.is_ok(), "heard in time");
 }

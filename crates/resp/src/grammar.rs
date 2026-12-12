@@ -3,6 +3,7 @@
 
 use oleaph_storage::Deadline;
 
+mod channel;
 mod hash;
 mod list;
 mod set;
@@ -10,8 +11,8 @@ mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List, Lives,
-    Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
+    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List, Listened,
+    Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -191,6 +192,20 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("unwatch", |words| {
         words.end().map(|()| Command::Multi(Multi::Unwatch))
     }),
+    ("subscribe", |words| {
+        channel::subscribe(words, Listened::Channel)
+    }),
+    ("psubscribe", |words| {
+        channel::subscribe(words, Listened::Pattern)
+    }),
+    ("unsubscribe", |words| {
+        Ok(channel::unsubscribe(words, Listened::Channel))
+    }),
+    ("punsubscribe", |words| {
+        Ok(channel::unsubscribe(words, Listened::Pattern))
+    }),
+    ("publish", channel::publish),
+    ("pubsub", channel::pubsub),
     ("get", |words| Ok(Command::Get(words.last()?))),
     ("set", set),
     ("setnx", |mut words| {
