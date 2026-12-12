@@ -17,6 +17,8 @@
 //! durability/<namespace u32 BE>
 //!                   how durably the namespace's replicas keep writes, when
 //!                   not Sync: 1 millis u64 for Interval
+//! gateway/<node u64 BE>
+//!                   where the node serves Redis clients: an address
 //! signed/<namespace u32 BE>
 //!                   that the namespace's replicas sign their logs, with no
 //!                   value; the others checksum them
@@ -56,6 +58,7 @@
 mod client;
 mod durability;
 mod error;
+mod gateway;
 #[cfg(feature = "bft")]
 pub mod global;
 mod mix;
@@ -68,11 +71,12 @@ mod remote;
 mod signing;
 
 pub use client::{
-    Created, Keeping, Mixing, Protecting, allocate, charter, create, keep, mix, protect, registry,
-    report,
+    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
+    registry, report,
 };
 pub use durability::{BadDurability, Durability, Period};
 pub use error::{MetaError, Result, Unread};
+pub use gateway::Gateway;
 pub use mix::Mix;
 pub use moving::{
     Advance, Advanced, After, BadMedium, Cadence, Deletes, Destination, Flow, Flushed, Flushing,

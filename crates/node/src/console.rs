@@ -151,6 +151,9 @@ pub enum Command {
     Namespace(NamespaceName, Assurance),
     /// Lists the namespaces the registry records.
     Namespaces,
+    /// Lists where each node serves Redis clients, as the meta shard
+    /// records it.
+    Gateways,
     /// Lets one transaction span two namespaces of different assurances.
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
@@ -236,7 +239,7 @@ pub enum Reply {
 }
 
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
-                    | shards | namespace <name> cft | namespaces | mix <name> <name> \
+                    | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -266,6 +269,7 @@ impl Command {
                 Self::Namespace(name.parse().ok()?, assurance.parse().ok()?)
             }
             ["namespaces"] => Self::Namespaces,
+            ["gateways"] => Self::Gateways,
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
@@ -342,6 +346,7 @@ pub async fn execute(
             }
         }
         Command::Namespaces => namespaces(store, ask).await,
+        Command::Gateways => gateways(store, ask).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
@@ -874,13 +879,35 @@ async fn shards(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store) else {
         return no_meta();
     };
-    if let Err(error) = report::heartbeat(store, ask).await {
+    if let Err(error) = report::heartbeat(store, ask, &mut None).await {
         return format!("error: {error}");
     }
     match Meta::new(&meta, ask).registry().await {
         Ok(registry) => {
             let lines: Vec<String> = registry.placements().map(ToString::to_string).collect();
             lines.join("\n")
+        }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Lists where each node serves Redis clients, as the meta shard
+/// records it, one a line.
+async fn gateways(store: &Store, ask: &Quic) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    match Meta::new(&meta, ask).registry().await {
+        Ok(registry) => {
+            let lines: Vec<String> = registry
+                .gateways()
+                .map(|gateway| format!("{} {}", gateway.node(), gateway.addr()))
+                .collect();
+            if lines.is_empty() {
+                "(none)".to_owned()
+            } else {
+                lines.join("\n")
+            }
         }
         Err(error) => format!("error: {error}"),
     }
@@ -1107,6 +1134,12 @@ mod tests {
         );
         assert_eq!(Command::parse("lead 3"), None);
         assert_eq!(Command::parse("lead s 2"), None);
+    }
+
+    #[test]
+    fn a_line_asks_where_nodes_serve_redis_clients() {
+        assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
+        assert_eq!(Command::parse("gateways 1"), None);
     }
 
     #[test]

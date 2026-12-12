@@ -670,7 +670,7 @@ fn talk(addr: &str, asked: &str, expected: &str) {
 #[test]
 fn a_node_serves_redis_clients_itself() {
     let dir = tempfile::tempdir().unwrap();
-    let console = Console::start(
+    let mut console = Console::start(
         &[
             "--id",
             "1",
@@ -685,7 +685,16 @@ fn a_node_serves_redis_clients_itself() {
     let serving = console.read(1);
     let addr = serving
         .strip_prefix("serving default to Redis clients at ")
-        .unwrap_or_else(|| panic!("serving: {serving:?}"));
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    // The meta shard records where it serves them, once it has a leader.
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
     // It answers once the cluster has a leader and names the namespace.
     talk(
         addr,

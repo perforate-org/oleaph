@@ -23,6 +23,7 @@ mod format;
 mod reader;
 
 use std::io::{self, Write};
+use std::net::SocketAddr;
 
 pub use format::Format;
 pub use reader::{Fixed, Reader};
@@ -69,4 +70,25 @@ pub fn put_bytes(out: &mut (impl Write + ?Sized), bytes: &[u8]) -> io::Result<()
     let len = u32::try_from(bytes.len()).map_err(|_| io::Error::other(TooLong(bytes.len())))?;
     out.write_all(&len.to_le_bytes())?;
     out.write_all(bytes)
+}
+
+/// The tag of an IPv4 address.
+const V4: u8 = 4;
+/// The tag of an IPv6 address.
+const V6: u8 = 6;
+
+/// Appends `addr` as `4 [4] port u16` or `6 [16] port u16`, which
+/// [`Reader::addr`] reads back.
+pub fn put_addr(out: &mut Vec<u8>, addr: SocketAddr) {
+    match addr {
+        SocketAddr::V4(addr) => {
+            out.push(V4);
+            out.extend_from_slice(&addr.ip().octets());
+        }
+        SocketAddr::V6(addr) => {
+            out.push(V6);
+            out.extend_from_slice(&addr.ip().octets());
+        }
+    }
+    out.extend_from_slice(&addr.port().to_le_bytes());
 }
