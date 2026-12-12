@@ -37,6 +37,7 @@ use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::layout::Home;
 use crate::network::Transport;
+use crate::network::rpc::Card;
 use crate::proposal::Proposal;
 use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
@@ -145,7 +146,7 @@ impl<C: Config> Replica<C> {
             id.get() ^ shard.get(),
         );
         let pulse = config.pulse();
-        let sender = Sender::new(shard, id, me);
+        let sender = Sender::new(shard, id, &me);
         let deadline = election.end;
         let post = Post::new::<C>(
             sender,
@@ -196,8 +197,8 @@ impl<C: Config> Replica<C> {
     }
 
     /// Hands it `mails` from `from`, reached at `peer`.
-    pub(crate) fn deliver(&self, from: NodeId, peer: &Peer, mails: Vec<oleaph_cft::Mail>) {
-        self.directory.learn(from, peer);
+    pub(crate) fn deliver(&self, from: NodeId, card: &Card, mails: Vec<oleaph_cft::Mail>) {
+        self.directory.introduce(from, card);
         for mail in mails {
             self.handle.deliver(from, mail);
         }
