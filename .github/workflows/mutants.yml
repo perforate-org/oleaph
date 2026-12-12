@@ -7,6 +7,14 @@ name: mutants
 # demand.
 on:
   pull_request:
+    # Mutants come from Rust code: a pull request that changes none starts
+    # no runners.
+    paths:
+      - "**.rs"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/mutants.yml"
   schedule:
     # Off the top of the hour, when GitHub drops scheduled runs under load:
     # the run at 18:00 UTC never started.
