@@ -876,3 +876,80 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
         None
     );
 }
+
+/// The version `replica` applied last.
+fn applied(replica: &Fake) -> Version {
+    replica.state.lock().unwrap().version()
+}
+
+#[test]
+fn a_script_that_writes_nothing_is_answered_as_a_read() {
+    use oleaph_storage::{Bounds, Script, Watch, When};
+    let replica = Fake::new(Route::Here);
+    let _put = ask(
+        &replica,
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", "1"))),
+    );
+    let once = applied(&replica);
+    let set = Script::new().put("k", "2", When::Absent);
+    let Reply::Applied(Outcome::Ran { at, .. }) =
+        ask(&replica, Call::Propose(Command::Script(set)))
+    else {
+        panic!("ran");
+    };
+    assert_eq!((at, applied(&replica)), (once, once), "no new version");
+    let spend = Script::new().add_within("k", -5, Bounds::new(0, i64::MAX).unwrap());
+    assert!(
+        matches!(
+            ask(&replica, Call::Propose(Command::Script(spend))),
+            Reply::Applied(Outcome::Aborted(Abort::Failed(_)))
+        ),
+        "fails on the value"
+    );
+    assert_eq!(applied(&replica), once, "a failure writes nothing");
+    let watched = Script::new()
+        .get("k")
+        .watching(Watch::new(once, [b"k".to_vec()]));
+    let _watched = ask(&replica, Call::Propose(Command::Script(watched)));
+    let twice = applied(&replica);
+    assert!(twice > once, "a watch goes through the log");
+    let write = Script::new().put("j", "1", When::Absent);
+    let Reply::Applied(Outcome::Ran { at: written, .. }) =
+        ask(&replica, Call::Propose(Command::Script(write)))
+    else {
+        panic!("ran");
+    };
+    assert!(written > twice, "a write goes through the log");
+    let Reply::NotLeader(None) = ask(
+        &Fake::new(Route::Unknown),
+        Call::Propose(Command::Script(Script::new().get("k"))),
+    ) else {
+        panic!("only the leader answers");
+    };
+}
+
+#[test]
+fn a_script_meeting_a_prepared_transaction_or_another_shard_is_proposed() {
+    use oleaph_storage::{Deadline, Draft, Prepare, Primary, Script, TxnId, When};
+    let replica = Fake::new(Route::Here);
+    let _put = ask(
+        &replica,
+        Call::Propose(Command::Kv(WriteBatch::new().put("k", "1"))),
+    );
+    let mut draft = Draft::new(applied(&replica));
+    draft.put("j", "x");
+    let part = draft.into_part(NamespaceId::DEFAULT);
+    let primary = Primary::new(NamespaceId::DEFAULT, "j");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::new(u64::MAX), part).unwrap();
+    let _prepared = ask(&replica, Call::Propose(Command::Prepare(prepare)));
+    let held = applied(&replica);
+    let set = Script::new().put("k", "2", When::Absent);
+    let _set = ask(&replica, Call::Propose(Command::Script(set)));
+    assert!(applied(&replica) > held, "the log decides it");
+    let far = Script::new().put("z", "2", When::Present);
+    assert_eq!(
+        ask(&Fake::new(Route::Here), Call::Propose(Command::Script(far))),
+        Reply::Misrouted(left()),
+        "not this shard's key"
+    );
+}
