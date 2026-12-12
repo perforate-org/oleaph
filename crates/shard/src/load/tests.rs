@@ -122,11 +122,25 @@ fn a_window_judged_long_ago_is_forgotten() {
 fn a_sample_keeps_a_bounded_number_of_candidates() {
     let started = Instant::now();
     let load = Load::new(started);
-    let keys: Vec<Vec<u8>> = (0..200_u16).map(|key| key.to_be_bytes().to_vec()).collect();
+    let keys: Vec<Vec<u8>> = (0..1000_u16)
+        .map(|key| key.to_be_bytes().to_vec())
+        .collect();
     let keys: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
     offer(&load, started, 0, &keys);
-    assert_eq!(load.sample.lock().candidates.len(), CANDIDATES);
-    assert_eq!(load.sample.lock().offered, 200);
+    let (held, offered, late) = {
+        let sample = load.sample.lock();
+        // Each key offered stays with the same chance: about half of the
+        // candidates come from the later half of the keys.
+        let late = sample
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.key() >= 500_u16.to_be_bytes().as_slice())
+            .count();
+        (sample.candidates.len(), sample.offered, late)
+    };
+    assert_eq!(held, CANDIDATES);
+    assert_eq!(offered, 1000);
+    assert!((5..=15).contains(&late), "{late} of the later keys");
 }
 
 #[test]
@@ -140,4 +154,31 @@ fn a_redis_key_splits_where_its_slot_begins() {
     offer(&load, started, WINDOW * 1000, &[&bar]);
     let split = load.split().unwrap();
     assert_eq!(split.key(), group::Slot::of(b"foo").start(), "foo's slot");
+    let busy = load.busy(at(started, WINDOW * 1000));
+    assert_eq!(busy.split(), Some(&split), "as busy tells");
+    assert_eq!(busy.rate(), load.rate(at(started, WINDOW * 1000)));
+}
+
+#[test]
+fn a_key_with_nothing_after_it_gives_no_split() {
+    let started = Instant::now();
+    let load = Load::new(started);
+    // `b` becomes a candidate first; every request after it is on `a`.
+    offer(&load, started, 0, &[b"b", b"a", b"a", b"a"]);
+    offer(&load, started, WINDOW * 1000, &[b"a"]);
+    assert_eq!(load.split(), None, "nothing falls after b");
+}
+
+#[test]
+fn the_sample_picks_with_a_xorshift_generator() {
+    let mut samples = super::Samples::default();
+    let drawn = [samples.next(), samples.next(), samples.next()];
+    assert_eq!(
+        drawn,
+        [
+            0xDC1B_77AE_0BF3_4DAD,
+            0x64F0_EEB9_026E_6076,
+            0x7B07_CE91_E590_6136
+        ]
+    );
 }
