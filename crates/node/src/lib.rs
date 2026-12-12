@@ -40,7 +40,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::args::{Redis, Settings, Start};
+use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{balance, endorse, follow, reap, report, split, sweep};
 use crate::console::{Reply, execute};
@@ -274,12 +274,13 @@ async fn redis(
         return Ok(None);
     };
     let listener = TcpListener::bind(redis.addr()).await?;
-    let clustering = match redis {
-        Redis::Alone(_) => None,
+    let (clustering, numbered) = match redis {
+        Redis::Alone(_, numbered) => (None, numbered.clone()),
         Redis::Cluster(_) => {
             let gateway =
                 Gateway::serving(settings.id(), listener.local_addr()?, settings.listen());
-            Some(client::Clustering::new(gateway, store.inbox()))
+            let clustering = client::Clustering::new(gateway, store.inbox());
+            (Some(clustering), Numbered::default())
         }
     };
     let entry = settings
@@ -296,7 +297,7 @@ async fn redis(
     );
     let publishing = Publishing::new(settings.id(), quic, server);
     Ok(Some(client::Inside::start(
-        listener, client, clustering, publishing,
+        listener, client, clustering, numbered, publishing,
     )?))
 }
 

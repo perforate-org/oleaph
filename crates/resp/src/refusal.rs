@@ -70,10 +70,13 @@ pub enum Refusal {
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,
-    /// A database other than the first: a namespace is chosen when the
-    /// server starts.
+    /// A database the server does not serve: which namespace each number
+    /// names is chosen when the server starts.
     #[error("ERR DB index is out of range")]
     Database,
+    /// `SELECT` of another database while keys are watched.
+    #[error("ERR SELECT of another database while keys are watched: UNWATCH first")]
+    SelectWatched,
     /// A command other than those about listening, `PING`, `QUIT` and
     /// `RESET`, from a connection that listens on channels in RESP2.
     #[error(

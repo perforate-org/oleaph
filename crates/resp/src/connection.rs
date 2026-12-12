@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 mod hub;
@@ -199,7 +200,12 @@ pub enum After {
 /// One client's connection to the keys `K`.
 #[derive(Debug)]
 pub struct Connection<'server, K> {
+    /// The keys of the database it selected.
     keyspace: &'server K,
+    /// The number of that database.
+    database: u32,
+    /// The databases it may select.
+    selectable: Selectable<'server, K>,
     server: &'server Server,
     id: u64,
     protocol: Protocol,
@@ -213,6 +219,72 @@ pub struct Connection<'server, K> {
     listens: Listens,
 }
 
+/// The keyspaces `SELECT` chooses among: database 0, which every client
+/// starts in, and any others, each under its own number.
+#[derive(Debug)]
+pub struct Databases<K> {
+    first: K,
+    more: BTreeMap<NonZeroU32, K>,
+}
+
+impl<K> Databases<K> {
+    /// Database 0 alone: `first`.
+    #[must_use]
+    pub const fn new(first: K) -> Self {
+        Self {
+            first,
+            more: BTreeMap::new(),
+        }
+    }
+
+    /// These databases and `keys` as database `number`, in place of any
+    /// that had that number.
+    #[must_use]
+    pub fn numbered(mut self, number: NonZeroU32, keys: K) -> Self {
+        drop(self.more.insert(number, keys));
+        self
+    }
+
+    /// Database `number`, if there is one.
+    #[must_use]
+    pub fn get(&self, number: u32) -> Option<&K> {
+        NonZeroU32::new(number).map_or(Some(&self.first), |number| self.more.get(&number))
+    }
+}
+
+impl<K: Keyspace> Databases<K> {
+    /// The connection numbered `id` to these databases, one of
+    /// `server`'s, in database 0 until it selects another, as
+    /// [`Connection::new`] is to one keyspace.
+    #[must_use]
+    pub fn connect<'server>(
+        &'server self,
+        server: &'server Server,
+        id: u64,
+    ) -> Connection<'server, K> {
+        Connection::selecting(Selectable::Among(self), &self.first, server, id)
+    }
+}
+
+/// The databases a connection may select.
+#[derive(Debug)]
+enum Selectable<'server, K> {
+    /// Database 0 alone.
+    Only(&'server K),
+    /// These.
+    Among(&'server Databases<K>),
+}
+
+impl<'server, K> Selectable<'server, K> {
+    /// Database `number`, if there is one.
+    fn get(&self, number: u32) -> Option<&'server K> {
+        match *self {
+            Self::Only(keyspace) => (number == 0).then_some(keyspace),
+            Self::Among(databases) => databases.get(number),
+        }
+    }
+}
+
 /// The commands a transaction queued.
 #[derive(Debug)]
 enum Queue {
@@ -223,13 +295,25 @@ enum Queue {
 }
 
 impl<'server, K: Keyspace> Connection<'server, K> {
-    /// The connection numbered `id` to `keyspace`, one of `server`'s,
-    /// which holds its scans and channels. Each connection of a server
-    /// has an id of its own. It speaks RESP2 until `HELLO 3`.
+    /// The connection numbered `id` to `keyspace`, database 0 and the
+    /// only one it may select, one of `server`'s, which holds its scans
+    /// and channels. Each connection of a server has an id of its own. It
+    /// speaks RESP2 until `HELLO 3`.
     #[must_use]
     pub fn new(keyspace: &'server K, server: &'server Server, id: u64) -> Self {
+        Self::selecting(Selectable::Only(keyspace), keyspace, server, id)
+    }
+
+    fn selecting(
+        selectable: Selectable<'server, K>,
+        keyspace: &'server K,
+        server: &'server Server,
+        id: u64,
+    ) -> Self {
         Self {
             keyspace,
+            database: 0,
+            selectable,
             server,
             id,
             protocol: Protocol::Resp2,
@@ -664,6 +748,20 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
     }
 
+    /// Selects database `number`, for the commands after. Not while keys
+    /// of another are watched: a transaction runs in one database, and
+    /// could not see them change.
+    fn select(&mut self, asked: i64) -> Result<(), Refusal> {
+        let number = u32::try_from(asked).map_err(|_| Refusal::Database)?;
+        let keyspace = self.selectable.get(number).ok_or(Refusal::Database)?;
+        if number != self.database && self.watched.is_some() {
+            return Err(Refusal::SelectWatched);
+        }
+        self.keyspace = keyspace;
+        self.database = number;
+        Ok(())
+    }
+
     /// Runs a command about the connection or the server, which touches
     /// no key.
     fn control(&mut self, control: Control) -> Reply {
@@ -680,10 +778,14 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 self.hello()
             }
             Control::Auth => Refusal::Password.into(),
-            Control::Select(0) | Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
-            Control::Select(_) => Refusal::Database.into(),
+            Control::Select(number) => self.select(number).map_or_else(Reply::from, |()| Reply::OK),
+            Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
             Control::Reset => {
                 self.server.quiet(&mut self.listens, self.id);
+                if let Some(first) = self.selectable.get(0) {
+                    self.keyspace = first;
+                    self.database = 0;
+                }
                 self.protocol = Protocol::Resp2;
                 self.name = None;
                 self.queued = None;
