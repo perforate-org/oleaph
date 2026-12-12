@@ -137,17 +137,18 @@ impl Slots {
 /// The first slot `holds` holds for, where it holds for every slot after
 /// the first it holds for; `None` when it holds for none.
 fn first_where(holds: impl Fn(Slot) -> bool) -> Option<Slot> {
-    let (mut low, mut high) = (0_u16, Slot::COUNT);
-    // Each turn halves the slots left, so sixteen turns find it.
-    while low < high {
-        let middle = low.midpoint(high);
-        if holds(Slot(middle)) {
-            high = middle;
-        } else {
-            low = middle.saturating_add(1);
+    // Every slot before `failing` fails; each bit, from the highest,
+    // moves it on by that much where the slot before it fails too.
+    let mut failing = 0_u16;
+    for bit in (0..Slot::COUNT.trailing_zeros()).rev() {
+        let probe = failing.saturating_add(1 << bit);
+        if !holds(Slot(probe.saturating_sub(1))) {
+            failing = probe;
         }
     }
-    Slot::new(low)
+    // The bits add up to the last slot, which may fail as well.
+    let first = Slot::new(failing)?;
+    holds(first).then_some(first)
 }
 
 impl std::fmt::Display for Slot {
