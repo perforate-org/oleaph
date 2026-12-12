@@ -774,3 +774,40 @@ proptest! {
         drop(Reply::decode(&bytes));
     }
 }
+
+#[test]
+fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
+    let reach = |call: &Call| {
+        call.reads()
+            .map(|reach| (reach.first().to_vec(), reach.last().to_vec()))
+    };
+    let pair =
+        |first: &str, last: &str| Some((first.as_bytes().to_vec(), last.as_bytes().to_vec()));
+    let get = Call::Get {
+        at: Version::ZERO,
+        key: b"k".to_vec(),
+    };
+    assert_eq!(reach(&get), pair("k", "k"));
+    let latest = Call::Latest(vec![b"m".to_vec(), b"c".to_vec(), b"x".to_vec()]);
+    assert_eq!(reach(&latest), pair("c", "x"));
+    let bounded = Call::LatestRange(Span::new("b", End::Before(b"d".to_vec())).unwrap());
+    assert_eq!(reach(&bounded), pair("b", "d"));
+    let open = Call::Scan {
+        at: Version::ZERO,
+        span: Span::new("b", End::Unbounded).unwrap(),
+    };
+    assert_eq!(reach(&open), pair("b", "b"), "from its start only");
+    let ranking = Call::LatestRanking(Ranking::new(
+        oleaph_storage::Scores::new("z"),
+        Ask::Rank(b"m".to_vec()),
+    ));
+    assert_eq!(
+        reach(&ranking).map(|(first, last)| first == last),
+        Some(true)
+    );
+    assert_eq!(reach(&Call::Begin), None);
+    assert_eq!(
+        reach(&Call::Propose(Command::Kv(WriteBatch::new().put("k", "v")))),
+        None
+    );
+}

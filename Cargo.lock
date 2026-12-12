@@ -1220,6 +1220,7 @@ version = "0.0.1"
 dependencies = [
  "oleaph-codec",
  "oleaph-storage",
+ "parking_lot",
  "proptest",
  "thiserror",
 ]

@@ -13,7 +13,7 @@ use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
 use crate::error::{Error, Result};
-use crate::span::{NamespaceId, Span};
+use crate::span::{NamespaceId, Reach, Span};
 
 /// Everything that can be written to the log.
 ///
@@ -101,6 +101,18 @@ impl Command {
             Self::Prepare(prepare) => prepare.fits(namespace, span),
             Self::Script(script) => script.fits(span),
             Self::Decide(_) | Self::Collect(_) => true,
+        }
+    }
+
+    /// The keys it acts on, from the first to the last, where they say
+    /// where it falls among the shard's keys: those of a write batch or a
+    /// script. A transaction or a step of one across shards tells none.
+    #[must_use]
+    pub fn reach(&self) -> Option<Reach<'_>> {
+        match self {
+            Self::Kv(batch) => batch.reach(),
+            Self::Script(script) => Reach::of(script.keys()),
+            Self::Txn(_) | Self::Prepare(_) | Self::Decide(_) | Self::Collect(_) => None,
         }
     }
 

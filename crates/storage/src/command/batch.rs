@@ -4,7 +4,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
-use crate::span::Span;
+use crate::span::{Reach, Span};
 
 const OP_PUT: u8 = 1;
 const OP_DELETE: u8 = 2;
@@ -93,6 +93,12 @@ impl WriteBatch {
     #[must_use]
     pub fn ops(&self) -> &[KvOp] {
         &self.ops
+    }
+
+    /// The keys it changes, from the first to the last.
+    #[must_use]
+    pub fn reach(&self) -> Option<Reach<'_>> {
+        Reach::of(self.ops.iter().map(KvOp::key))
     }
 
     /// Whether it changes nothing.

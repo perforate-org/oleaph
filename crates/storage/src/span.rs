@@ -496,8 +496,69 @@ impl fmt::Display for Span {
     }
 }
 
+/// The first and the last key a request touches: where it falls among
+/// the keys, as a shard that might split between them sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reach<'key> {
+    first: &'key [u8],
+    last: &'key [u8],
+}
+
+impl<'key> Reach<'key> {
+    /// The reach of `keys`: `None` when there are none.
+    pub fn of(keys: impl IntoIterator<Item = &'key [u8]>) -> Option<Self> {
+        let mut keys = keys.into_iter();
+        let first = keys.next()?;
+        Some(keys.fold(Self { first, last: first }, |reach, key| Self {
+            first: reach.first.min(key),
+            last: reach.last.max(key),
+        }))
+    }
+
+    /// The first key.
+    #[must_use]
+    pub const fn first(&self) -> &'key [u8] {
+        self.first
+    }
+
+    /// The last key.
+    #[must_use]
+    pub const fn last(&self) -> &'key [u8] {
+        self.last
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reach_runs_from_the_least_key_to_the_greatest() {
+        let reach = super::Reach::of([b"m".as_slice(), b"b", b"x", b"c"]).unwrap();
+        assert_eq!(
+            (reach.first(), reach.last()),
+            (b"b".as_slice(), b"x".as_slice())
+        );
+        let one = super::Reach::of([b"k".as_slice()]).unwrap();
+        assert_eq!(
+            (one.first(), one.last()),
+            (b"k".as_slice(), b"k".as_slice())
+        );
+        assert_eq!(super::Reach::of(std::iter::empty::<&[u8]>()), None);
+    }
+
+    #[test]
+    fn a_command_reaches_the_keys_it_writes() {
+        let batch = crate::WriteBatch::new()
+            .put("m", "1")
+            .delete("c")
+            .put("x", "2");
+        let command = crate::Command::Kv(batch);
+        let reach = command.reach().unwrap();
+        assert_eq!(
+            (reach.first(), reach.last()),
+            (b"c".as_slice(), b"x".as_slice())
+        );
+    }
+
     use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
     use proptest::prelude::*;
