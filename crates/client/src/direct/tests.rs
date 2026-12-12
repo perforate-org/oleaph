@@ -16,7 +16,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use super::{Direct, Next, TRIES};
-use crate::remote::{Ask, Call, Order, Place, Ranked, Ranking, Reply};
+use crate::remote::{Ask, Call, Indexed, Indexing, Order, Place, Ranked, Ranking, Reply};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// One shard of the default namespace, whose leader answers each call
@@ -783,6 +783,76 @@ fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
         ..Scripted::new([begun(), Reply::Failed("no".to_owned())])
     };
     assert!(rank(&refused).is_err(), "a failed scan fails it");
+}
+
+fn line() -> Indexing {
+    Indexing::new(
+        oleaph_storage::Members::new("l"),
+        Place::Ahead(1),
+        Place::Behind(0),
+    )
+}
+
+fn index(shards: &Scripted) -> Result<Indexed, Error> {
+    Direct::new(shards)
+        .index(NamespaceId::DEFAULT, &line())
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn an_indexing_on_a_cft_shard_is_one_call() {
+    let found = Indexed::Window {
+        length: 2,
+        values: vec![b"b".to_vec()],
+    };
+    let shards = Scripted::new([misrouted(), Reply::Indexed(found.clone())]);
+    assert_eq!(index(&shards), Ok(found), "after a split");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::LatestIndexing(line()), Call::LatestIndexing(line())]
+    );
+    let failing = Scripted::new([Reply::Failed("no".to_owned())]);
+    assert!(index(&failing).is_err());
+    let splitting = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    assert!(index(&splitting).is_err(), "gives up");
+}
+
+#[test]
+fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
+    let list = oleaph_storage::Members::new("l");
+    let keys = [
+        (b"l".to_vec(), b"2".to_vec()),
+        (list.member(&[1]).key().to_vec(), b"a".to_vec()),
+        (list.member(&[2]).key().to_vec(), b"b".to_vec()),
+    ];
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Entries(keys.into_iter().collect())])
+    };
+    assert_eq!(
+        index(&shards),
+        Ok(Indexed::Window {
+            length: 2,
+            values: vec![b"b".to_vec()]
+        })
+    );
+    let (start, end) = line().span();
+    assert_eq!(
+        *shards.calls.lock(),
+        [
+            Call::Begin,
+            Call::Scan {
+                at: Version::new(4),
+                span: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end)).unwrap(),
+            }
+        ]
+    );
+    let refused = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new([begun(), Reply::Failed("no".to_owned())])
+    };
+    assert!(index(&refused).is_err(), "a failed scan fails it");
 }
 
 #[test]

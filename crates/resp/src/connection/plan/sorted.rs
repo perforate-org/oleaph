@@ -8,7 +8,7 @@
 use oleaph_client::{Ranked as Found, Standing};
 use oleaph_storage::{Answer as Said, Mark, Op, Score};
 
-use super::{Alone, How, KINDS, Shape, refusing, unexpected};
+use super::{Alone, How, KINDS, Shape, unexpected};
 use crate::command::{Many, Order, Reading, Shown, Sorted, Tally};
 use crate::part::{self, Kind};
 use crate::refusal::Refusal;
@@ -201,8 +201,7 @@ fn mark(name: &[u8], member: &[u8], mark: Mark) -> Op {
 
 /// `ops` on the sorted set `name` names, which refuse the other kinds.
 fn writing(name: &[u8], ops: impl IntoIterator<Item = Op>) -> How {
-    let refuse = refusing(name, Kind::Sorted);
-    How::Run(ops.into_iter().chain(refuse).collect())
+    super::writing(name, Kind::Sorted, ops)
 }
 
 /// A read of what the key `name` holds, and then of the scores of

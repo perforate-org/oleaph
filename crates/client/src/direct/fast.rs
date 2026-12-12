@@ -169,6 +169,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Values(..)
         | Reply::Entries(_)
         | Reply::Ranked(_)
+        | Reply::Indexed(_)
         | Reply::NotLeader(_)
         | Reply::Discarded(_)
         | Reply::Refused(_)

@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+mod indexed;
 mod plan;
 mod settle;
 
@@ -457,6 +458,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
                 match self.routed(prefixes.iter().map(Vec::as_slice)) {
                     Ok(()) => self.store(&destination, &names, combine).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            Alone::Index(name, first, last, many) => {
+                match self.routed([group::prefix(&name).as_slice()]) {
+                    Ok(()) => indexed::index(self.keyspace, &name, (first, last), many).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            Alone::Seek(name, value, seek) => {
+                match self.routed([group::prefix(&name).as_slice()]) {
+                    Ok(()) => indexed::seek(self.keyspace, &name, &value, seek).await,
                     Err(refusal) => Err(refusal),
                 }
             }

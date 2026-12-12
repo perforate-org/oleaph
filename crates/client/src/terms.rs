@@ -19,6 +19,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Latest(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
+        | Call::LatestIndexing(_)
         | Call::Propose(_)
         | Call::Grounded(..)
         | Call::Submit(_)

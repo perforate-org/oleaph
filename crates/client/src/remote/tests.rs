@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 #[cfg(feature = "bft")]
 use super::STATUSED;
-use super::{Ask, Call, Ranked, Ranking, Reply, Request, Status, answer};
+use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
 use super::{DIGESTED, MAX_DIGESTS};
 
 /// A replica of the keys before `m`, led by node 1 or not.
@@ -286,6 +286,30 @@ fn a_leader_reads_a_sorted_set_as_it_is_now() {
 }
 
 #[test]
+fn a_leader_reads_a_list_as_it_is_now() {
+    let replica = Fake::new(Route::Here);
+    let list = oleaph_storage::Members::new("a");
+    let _head = ask(&replica, put("a", "2"));
+    let _first = ask(&replica, put_member(&list, 1, "x"));
+    let _second = ask(&replica, put_member(&list, 2, "y"));
+    let indexing = Indexing::new(list, Place::Behind(0), Place::Behind(0));
+    assert_eq!(
+        ask(&replica, Call::LatestIndexing(indexing)),
+        Reply::Indexed(Indexed::Window {
+            length: 2,
+            values: vec![b"y".to_vec()]
+        }),
+        "the last of two"
+    );
+}
+
+/// A write of `value` to the member of `list` at `place`.
+fn put_member(list: &oleaph_storage::Members, place: u8, value: &str) -> Call {
+    let key = list.member(&[place]).key().to_vec();
+    Call::Propose(Command::Kv(WriteBatch::new().put(key, value)))
+}
+
+#[test]
 fn what_the_shard_does_not_hold_is_misrouted() {
     let replica = Fake::new(Route::Here);
     let get = Call::Get {
@@ -305,6 +329,16 @@ fn what_the_shard_does_not_hold_is_misrouted() {
         Ask::Rank(Vec::new()),
     ));
     assert_eq!(ask(&replica, ranking), Reply::Misrouted(left()), "ranking");
+    let indexing = Call::LatestIndexing(Indexing::new(
+        oleaph_storage::Members::new("x"),
+        Place::Ahead(0),
+        Place::Ahead(0),
+    ));
+    assert_eq!(
+        ask(&replica, indexing),
+        Reply::Misrouted(left()),
+        "indexing"
+    );
     let parcel = Call::Parcel {
         at: Version::ZERO,
         span: Span::FULL,
@@ -423,6 +457,11 @@ fn call() -> impl Strategy<Value = Call> {
             oleaph_storage::Scores::new(head),
             Ask::Rank(name)
         ))),
+        (bytes(), any::<u64>()).prop_map(|(head, at)| Call::LatestIndexing(Indexing::new(
+            oleaph_storage::Members::new(head),
+            Place::Ahead(at),
+            Place::Behind(at)
+        ))),
         any::<u64>().prop_map(|at| Call::Scan {
             at: Version::new(at),
             span: left().span().clone()
@@ -489,6 +528,8 @@ fn reply() -> impl Strategy<Value = Reply> {
         proptest::option::of(bytes()).prop_map(Reply::Value),
         proptest::collection::vec((bytes(), bytes()), 0..3).prop_map(Reply::Entries),
         any::<u64>().prop_map(|count| Reply::Ranked(Ranked::Count(count))),
+        (any::<u64>(), proptest::collection::vec(bytes(), 0..3))
+            .prop_map(|(length, values)| Reply::Indexed(Indexed::Window { length, values })),
         any::<u64>().prop_map(|at| Reply::Applied(Outcome::Prepared(Version::new(at)))),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),
@@ -805,6 +846,12 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
         reach(&ranking).map(|(first, last)| first == last),
         Some(true)
     );
+    let indexing = Call::LatestIndexing(Indexing::new(
+        oleaph_storage::Members::new("l"),
+        Place::Ahead(0),
+        Place::Ahead(0),
+    ));
+    assert_eq!(reach(&indexing), pair("l", "l"), "by the list's head");
     assert_eq!(reach(&Call::Begin), None);
     assert_eq!(
         reach(&Call::Propose(Command::Kv(WriteBatch::new().put("k", "v")))),

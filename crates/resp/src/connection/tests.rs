@@ -47,6 +47,7 @@ fn check(lines: &[(&str, &str)]) {
 
 mod cluster;
 mod hash;
+mod list;
 mod sorted;
 mod unsorted;
 

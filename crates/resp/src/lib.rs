@@ -40,8 +40,8 @@ mod serve;
 
 pub use command::{
     Added, Answer, Ask, Asked, Beat, Bounds, Catalog, Combine, Command, Control, Ends, Gathered,
-    Hash, Lives, Many, Order, Place, Reading, Renew, Sample, Score, Shown, Sorted, Tally, Told,
-    Unsorted, When, Whole,
+    Hash, List, Lives, Many, Order, Place, Reading, Renew, Sample, Score, Seek, Shown, Side,
+    Sorted, Tally, Told, Unsorted, When, Whole,
 };
 pub use connection::{After, Connection, Cursors};
 pub use grammar::read;

@@ -170,8 +170,7 @@ fn act(name: &[u8], member: &[u8], act: Act) -> Op {
 
 /// `ops` on the set `name` names, which refuse the other kinds.
 fn writing(name: &[u8], ops: impl IntoIterator<Item = Op>) -> How {
-    let refuse = refusing(name, Kind::Set);
-    How::Run(ops.into_iter().chain(refuse).collect())
+    super::writing(name, Kind::Set, ops)
 }
 
 /// A read of what the key `name` holds, and then of `members` of its set.
