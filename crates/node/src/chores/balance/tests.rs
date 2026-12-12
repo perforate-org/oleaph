@@ -169,6 +169,10 @@ fn a_busy_shard_splits_when_a_half_of_it_could_move() {
         planned(&warm, &everywhere(&warm, &[1, 2]), &BTreeSet::new()),
         Some(cut(1, 1))
     );
+    // Half of 200 to n2 leaves 100 and 200, as far apart as before.
+    let level = BTreeMap::from([(node(1), vec![even(1, 200)]), (node(2), vec![led(2, 100)])]);
+    let both = everywhere(&level, &[1, 2]);
+    assert_eq!(planned(&level, &both, &BTreeSet::new()), None);
     let hot_key = BTreeMap::from([(node(1), vec![led(1, 500)]), (node(2), Vec::new())]);
     let held = everywhere(&hot_key, &[1, 2]);
     assert_eq!(planned(&hot_key, &held, &BTreeSet::new()), None);
