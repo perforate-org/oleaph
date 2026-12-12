@@ -1,16 +1,17 @@
 //! What a replica asks its driver to do after each event, in an order the
 //! types enforce: make the safety state durable, then send.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::annals::Annals;
 use super::leaves::{Forge, Recipe};
 use crate::attest::StateCertificate;
-use crate::block::{Block, Seal, prune};
+use crate::block::{Block, prune};
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::committee::Vouchers;
 use crate::message::Message;
 use crate::rejection::Rejection;
+use crate::vote::Seal;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
@@ -31,12 +32,12 @@ use crate::wire::{put_count, put_view, read_count, read_view};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Safety {
     view: View,
-    noted: BTreeMap<Rank, BlockId>,
+    noted: BTreeSet<(Rank, BlockId)>,
     proposed: View,
 }
 
 impl Safety {
-    pub(crate) const fn new(view: View, noted: BTreeMap<Rank, BlockId>, proposed: View) -> Self {
+    pub(crate) const fn new(view: View, noted: BTreeSet<(Rank, BlockId)>, proposed: View) -> Self {
         Self {
             view,
             noted,
@@ -50,10 +51,11 @@ impl Safety {
         self.view
     }
 
-    /// The block of each rank the replica shared notarization for in its
-    /// view.
+    /// The blocks the replica shared notarization for in its view, by
+    /// rank: one of each rank, but of the top rank, when its proposer
+    /// equivocated.
     #[must_use]
-    pub const fn noted(&self) -> &BTreeMap<Rank, BlockId> {
+    pub const fn noted(&self) -> &BTreeSet<(Rank, BlockId)> {
         &self.noted
     }
 
@@ -76,16 +78,14 @@ impl Safety {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let view = read_view(reader)?;
         let proposed = read_view(reader)?;
-        let mut noted = BTreeMap::new();
+        let mut noted = BTreeSet::new();
         for _ in 0..read_count(reader)? {
             let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
-            if noted
-                .last_key_value()
-                .is_some_and(|(last, _)| *last >= rank)
-            {
+            let share = (rank, BlockId::decode(reader)?);
+            if noted.last().is_some_and(|last| *last >= share) {
                 return Err(DecodeError::Invalid);
             }
-            let _first = noted.insert(rank, BlockId::decode(reader)?);
+            let _first = noted.insert(share);
         }
         Ok(Self {
             view,

@@ -3,9 +3,7 @@
 
 use oleaph_wal::Options;
 
-use super::{
-    certify, config, follower, proposal, proposal_in, ranked, receive, stall, top, votes_in,
-};
+use super::{config, follower, proposal, proposal_in, receive, slow, stall, top, votes_in};
 use crate::core::{Core, Event, Recovered};
 use crate::message::Message;
 use crate::rejection::Rejection;
@@ -31,13 +29,11 @@ fn a_replica_remembers_its_shares_across_a_restart() {
     let again = restarted.handle(Event::Start).persisted();
     assert_eq!(restarted.view(), View::new(1), "back in its view");
     assert!(proposal_in(&again).is_none(), "proposes once a view");
-    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
-    assert_ne!(twin.block().id(), proposed.block().id(), "another block");
-    let effects = receive(&mut restarted, Message::Proposal(twin));
+    let effects = receive(&mut restarted, Message::Proposal(proposed.clone()));
     assert_eq!(
         effects.rejected(),
         Some(Rejection::Voted(View::new(1), Rank::TOP)),
-        "notarizes once a rank"
+        "notarizes once a block"
     );
     // Some replicas may have missed the proposal, and those that heard
     // it may have restarted too: it passes it on again as its view stalls.
@@ -61,10 +57,8 @@ fn a_replica_sends_its_shares_again_after_a_restart() {
             message: proposed,
         }))
         .unwrap();
-    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
-        panic!("a notarization");
-    };
-    let certified = Message::Certificate(certificate);
+    // Notarized, not finalized fast.
+    let certified = Message::Certificate(slow(&first));
     let _entered = journal
         .persist(replica.handle(Event::Received {
             from,
@@ -100,9 +94,9 @@ fn a_stalled_replica_sends_the_shares_it_keeps_again() {
     let mut replica = Core::recover(config(node), fresh);
     let mut events = vec![Event::Start];
     let first = proposal(1, Justify::Genesis);
-    let after_first = certify(1, first.block().id());
+    let after_first = Justify::Certified(slow(&first));
     let second = proposal(2, after_first.clone());
-    let after_second = certify(2, second.block().id());
+    let after_second = Justify::Certified(slow(&second));
     for (proposed, certified) in [(&first, after_first), (&second, after_second)] {
         let Justify::Certified(certificate) = certified else {
             panic!("a notarization");

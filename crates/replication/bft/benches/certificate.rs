@@ -16,7 +16,7 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use oleaph_bft::{
     Annals, Ballot, Block, BlockId, Certificate, Committee, Deed, Domain, Epoch, Introduction,
-    Introductions, Justify, Message, Order, Proposal, Rank, Sign, Stage, Time, View, Vote,
+    Introductions, Justify, Mark, Message, Order, Proposal, Rank, Sign, Stage, Time, View, Vote,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::lms::{self, Height};
@@ -59,11 +59,11 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
         .iter()
         .take(committee.quorum())
         .map(|(node, key)| {
-            let vote = Vote::sign(key, domain, *node, (view, NOTARIZE), block);
+            let vote = Vote::sign(key, domain, *node, (view, NOTARIZE, Mark::Fast), block);
             (*node, vote.ballot().clone())
         })
         .collect();
-    let justify = Justify::Certified(Certificate::new((view, NOTARIZE), block, signatures));
+    let justify = Justify::Certified(fast(view, block, signatures));
     let empty = Block::new(
         (View::new(8), Rank::TOP),
         justify.clone(),
@@ -79,6 +79,26 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
 /// The stage of the votes in the certificates: the top rank's
 /// notarization.
 const NOTARIZE: Stage = Stage::Notarize(Rank::TOP);
+
+/// Whether `justify` checks out, with no top proposer known: its fast
+/// votes unlock it alone.
+fn verified(
+    justify: &Justify,
+    committee: &Committee,
+    introductions: &Introductions,
+    domain: Domain,
+) -> bool {
+    black_box(justify)
+        .verify(committee, introductions, domain, None)
+        .is_ok()
+}
+
+/// The notarization of `block` in `view` that `signatures`, fast votes
+/// all, make: enough to unlock the block.
+fn fast(view: View, block: BlockId, signatures: BTreeMap<NodeId, Ballot>) -> Certificate {
+    let voters = signatures.keys().copied().collect();
+    Certificate::new((view, NOTARIZE), block, signatures).marked(voters)
+}
 
 /// The view the LMS keys start in.
 const SINCE: View = View::new(1);
@@ -138,13 +158,13 @@ fn leaf_certified(height: Height, size: u64) -> (Committee, Domain, Justify, usi
         .iter()
         .take(committee.quorum())
         .map(|(node, (_, leaves))| {
-            let vote = Vote::sign(leaves, domain, *node, (view, NOTARIZE), block);
+            let vote = Vote::sign(leaves, domain, *node, (view, NOTARIZE, Mark::Fast), block);
             (*node, vote.ballot().clone())
         })
         .collect();
-    let justify = Justify::Certified(Certificate::new((view, NOTARIZE), block, signatures));
+    let justify = Justify::Certified(fast(view, block, signatures));
     justify
-        .verify(&committee, annals.introduced(), domain)
+        .verify(&committee, annals.introduced(), domain, None)
         .unwrap();
     let empty = Block::new(
         (View::new(8), Rank::TOP),
@@ -175,7 +195,7 @@ fn certificates(c: &mut Criterion) {
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/{}", algorithm.name()), size),
                 |bench| {
-                    bench.iter(|| black_box(&justify).verify(&committee, &introductions, domain));
+                    bench.iter(|| verified(&justify, &committee, &introductions, domain));
                 },
             );
         }
@@ -185,7 +205,7 @@ fn certificates(c: &mut Criterion) {
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/lms-{height:?}"), size),
                 |bench| {
-                    bench.iter(|| black_box(&justify).verify(&committee, &introductions, domain));
+                    bench.iter(|| verified(&justify, &committee, &introductions, domain));
                 },
             );
         }

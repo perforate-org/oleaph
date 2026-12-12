@@ -58,7 +58,7 @@ jobs:
     needs: quint-specs
     if: needs.quint-specs.outputs.specs != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -89,9 +89,12 @@ jobs:
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
+          # Apalache's default of 4 GiB runs out on rounds; the runner has 16.
+          JVM_ARGS: -Xmx12g
 
   # The checks of the inductive invariant of rounds (specs/rounds/check.sh
-  # inductive), each in a job of its own: the slowest take minutes.
+  # inductive), each in a job of its own: since the fast path's unlocking,
+  # the slowest take over an hour.
   inductive-checks:
     name: list the checks of the inductive invariant
     needs: quint-specs
@@ -111,7 +114,7 @@ jobs:
     name: quint inductive invariant (rounds, ${{ matrix.check }})
     needs: inductive-checks
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
