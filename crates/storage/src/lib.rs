@@ -54,7 +54,7 @@ pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew, Score,
-    Scored, Scores, Script, Watch, When, integer,
+    Scored, Scores, Script, Side, Watch, When, integer,
 };
 pub use command::two_phase::{
     Collect, Decide, Decided, Decision, MAX_PARTS, Outline, OutlineDigest, Part, PartDigest,

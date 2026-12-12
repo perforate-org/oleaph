@@ -20,6 +20,7 @@
 //! it has to read again.
 
 mod holding;
+mod list;
 mod members;
 mod pick;
 mod scores;
@@ -31,6 +32,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 pub(crate) use self::holding::Held;
 pub use self::holding::Holding;
 use self::holding::Overlay;
+pub use self::list::Side;
 pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
 pub use self::pick::Draw;
@@ -59,6 +61,8 @@ const OP_REFUSE: u8 = 11;
 const OP_EXPIRE_MEMBERS: u8 = 12;
 const OP_SCORE: u8 = 13;
 const OP_PICK: u8 = 14;
+const OP_PUSH: u8 = 15;
+const OP_POP: u8 = 16;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -401,6 +405,32 @@ pub enum Op {
         /// How many to take.
         count: u64,
     },
+    /// Pushes each of `values` in turn at `side` of the list `members`
+    /// holds, when its head is there as `when` asks, keeping the count the
+    /// head holds as [`Op::Member`] does: answers how many members it
+    /// holds after, or 0 when it pushed nothing. A list's members are
+    /// named by their places, so their keys keep them in order.
+    Push {
+        /// The list.
+        members: Members,
+        /// The end it pushes at.
+        side: Side,
+        /// The values, pushed first to last.
+        values: Vec<Vec<u8>>,
+        /// When it pushes, by whether the head is there.
+        when: When,
+    },
+    /// Takes `count` members from `side` of the list `members` holds, or
+    /// every one if there are fewer: answers their values, in the order
+    /// it took them ([`Answer::Values`]).
+    Pop {
+        /// The list.
+        members: Members,
+        /// The end it takes from.
+        side: Side,
+        /// How many to take.
+        count: u64,
+    },
 }
 
 impl Op {
@@ -421,7 +451,9 @@ impl Op {
             Self::Score { scored, .. } => scored.key(),
             Self::Clear { members }
             | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => members.head(),
+            | Self::Pick { members, .. }
+            | Self::Push { members, .. }
+            | Self::Pop { members, .. } => members.head(),
         }
     }
 
@@ -433,7 +465,9 @@ impl Op {
             Self::Score { scored, .. } => Some(scored.members()),
             Self::Clear { members }
             | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => Some(members),
+            | Self::Pick { members, .. }
+            | Self::Push { members, .. }
+            | Self::Pop { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -456,7 +490,9 @@ impl Op {
             Self::Score { scored, .. } => Some(scored.members()),
             Self::Clear { members }
             | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => Some(members),
+            | Self::Pick { members, .. }
+            | Self::Push { members, .. }
+            | Self::Pop { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -681,7 +717,9 @@ impl Script {
     /// (get 1, put 2 with `when u8 | value`, take 3, add 4 as add's
     /// rest), keyed by the member's key; clear 10 with `head | prefix`,
     /// keyed by the head; refuse 11; expire members 12; score 13; pick 14
-    /// with `seed u64 | count u64`, keyed by the head. Keys and values are length
+    /// with `seed u64 | count u64`, keyed by the head; push 15 with
+    /// `side u8 | when u8 | count u32 | value*` and pop 16 with
+    /// `side u8 | count u64`, keyed by the head (side: front 1, back 2). Keys and values are length
     /// prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
@@ -749,6 +787,26 @@ impl Script {
                 } => {
                     put_key(out, OP_PICK, members.head())?;
                     out.extend_from_slice(&seed.to_le_bytes());
+                    out.extend_from_slice(&take.to_le_bytes());
+                }
+                Op::Push {
+                    members,
+                    side,
+                    values,
+                    when,
+                } => {
+                    put_key(out, OP_PUSH, members.head())?;
+                    out.push(side.tag());
+                    out.push(when_tag(*when));
+                    put_values(out, values)?;
+                }
+                Op::Pop {
+                    members,
+                    side,
+                    count: take,
+                } => {
+                    put_key(out, OP_POP, members.head())?;
+                    out.push(side.tag());
                     out.extend_from_slice(&take.to_le_bytes());
                 }
             }
@@ -828,6 +886,21 @@ impl Script {
                 OP_PICK => Op::Pick {
                     members: Members::new(key),
                     seed: reader.read()?,
+                    count: reader.read()?,
+                },
+                OP_PUSH => {
+                    let side = read_side(reader)?;
+                    let when = read_when(reader)?;
+                    Op::Push {
+                        members: Members::new(key),
+                        side,
+                        values: read_values(reader)?,
+                        when,
+                    }
+                }
+                OP_POP => Op::Pop {
+                    members: Members::new(key),
+                    side: read_side(reader)?,
                     count: reader.read()?,
                 },
                 other => return Err(DecodeError::Tag(other)),
@@ -1026,6 +1099,20 @@ fn ran<H: Holding>(
             seed,
             count,
         } => return pick::ran(members, Draw::new(*seed), *count, keys, now),
+        Op::Push {
+            members,
+            side,
+            values,
+            when,
+        } => {
+            let pushing = list::Pushing::new(*side, values, *when);
+            return list::push(members, pushing, keys, now);
+        }
+        Op::Pop {
+            members,
+            side,
+            count,
+        } => return list::pop(members, *side, *count, keys, now),
         Op::Clear { members } => {
             let head = keys.held(members.head())?;
             let alive = head.is_some_and(|(_, lifetime)| lifetime.lives_at(now));
@@ -1137,6 +1224,31 @@ const fn renew_tag(when: Renew) -> u8 {
         Renew::Sooner => RENEW_SOONER,
         Renew::ExpiringSooner => RENEW_EXPIRING_SOONER,
     }
+}
+
+/// Appends `count u32 | value*`, each value length prefixed.
+fn put_values(out: &mut Vec<u8>, values: &[Vec<u8>]) -> Result<()> {
+    let count = u32::try_from(values.len()).map_err(|_| Error::BatchTooLarge)?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for value in values {
+        put_bytes(out, value).map_err(Error::too_large)?;
+    }
+    Ok(())
+}
+
+/// Reads what [`put_values`] wrote.
+fn read_values(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
+    let mut values = Vec::new();
+    for _ in 0..reader.read::<u32>()? {
+        values.push(reader.bytes()?.to_vec());
+    }
+    Ok(values)
+}
+
+/// Reads a tag [`Side::tag`] wrote.
+fn read_side(reader: &mut Reader<'_>) -> Result<Side, DecodeError> {
+    let tag = reader.read::<u8>()?;
+    Side::of(tag).ok_or(DecodeError::Tag(tag))
 }
 
 /// Reads a tag [`renew_tag`] wrote.
