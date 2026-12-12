@@ -15,6 +15,7 @@ const SNAPSHOT: u8 = 4;
 const PRE_VOTE: u8 = 5;
 const PRE_VOTED: u8 = 6;
 const UNHEARD: u8 = 7;
+const HANDOVER: u8 = 8;
 
 /// The most writes a replica tells the leader of in one
 /// [`Message::Unheard`].
@@ -26,6 +27,7 @@ const FORGOT: u8 = 2;
 
 const VOTE_FOR: u8 = 0;
 const REVIVE: u8 = 1;
+const HANDED: u8 = 2;
 
 const HOLDS: u8 = 0;
 const LACKS: u8 = 1;
@@ -60,6 +62,10 @@ pub enum Plea {
     /// A vote to revive the shard, which every voter forgot: from every
     /// voter, which grants it even though it forgot.
     Revive,
+    /// A vote for the replica the leader of the term before handed its
+    /// lead to: from a quorum, which grant it even while they wait for
+    /// that leader, whose lease ended as it handed over.
+    Handed,
 }
 
 /// A follower's answer to entries from a leader.
@@ -145,6 +151,13 @@ pub enum Message {
         /// Where the snapshot ends.
         base: Base,
     },
+    /// The leader hands its lead to a follower whose log holds all of its
+    /// own, and has stepped down: the follower stands in the next term at
+    /// once.
+    Handover {
+        /// The leader's term.
+        term: Term,
+    },
 }
 
 impl Message {
@@ -158,7 +171,8 @@ impl Message {
             | Self::PreVoted { term, .. }
             | Self::Ack { term, .. }
             | Self::Unheard { term, .. }
-            | Self::Snapshot { term, .. } => *term,
+            | Self::Snapshot { term, .. }
+            | Self::Handover { term } => *term,
             Self::Append(append) => append.term,
         }
     }
@@ -176,6 +190,7 @@ impl Message {
                 out.push(match plea {
                     Plea::Vote => VOTE_FOR,
                     Plea::Revive => REVIVE,
+                    Plea::Handed => HANDED,
                 });
             }
             Self::PreVote { term, last } => put_ask(out, PRE_VOTE, *term, *last),
@@ -257,6 +272,10 @@ impl Message {
                 put_u64s(out, [term.get()]);
                 base.encode(out)?;
             }
+            Self::Handover { term } => {
+                out.push(HANDOVER);
+                put_u64s(out, [term.get()]);
+            }
         }
         Ok(())
     }
@@ -280,6 +299,7 @@ impl Message {
                 plea: match reader.read::<u8>()? {
                     VOTE_FOR => Plea::Vote,
                     REVIVE => Plea::Revive,
+                    HANDED => Plea::Handed,
                     other => return Err(DecodeError::Tag(other)),
                 },
             },
@@ -359,6 +379,7 @@ impl Message {
                 term,
                 base: Base::decode(&mut reader)?,
             },
+            HANDOVER => Self::Handover { term },
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

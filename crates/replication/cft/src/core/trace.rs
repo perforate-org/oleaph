@@ -238,8 +238,15 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             let message = if tag == "PreVote" {
                 Message::PreVote { term, last }
             } else {
+                // Runs recorded before handovers carry no `handed`.
+                let handed = match body.field("handed") {
+                    Ok(handed) => handed.boolean()?,
+                    Err(_) => false,
+                };
                 let plea = if body.field("revive")?.boolean()? {
                     Plea::Revive
+                } else if handed {
+                    Plea::Handed
                 } else {
                     Plea::Vote
                 };
@@ -293,6 +300,11 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                 },
             )
         }
+        "Handover" => (
+            from,
+            id(body.field("to")?.text()?),
+            Message::Handover { term },
+        ),
         "Snapshot" => {
             let base = base_of(&entries(body.field("state")?)?);
             (
@@ -515,7 +527,17 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
                 format!("{granted:?}"),
                 format!("{:?}", model.granted),
             );
-            check("plea", format!("{plea:?}"), format!("{:?}", model.reviving));
+            // The model's candidate keeps whether it revives alone: a
+            // candidate the lead was handed to asked once, in its request.
+            let revives = match plea {
+                Plea::Handed => &Plea::Vote,
+                plea @ (Plea::Vote | Plea::Revive) => plea,
+            };
+            check(
+                "plea",
+                format!("{revives:?}"),
+                format!("{:?}", model.reviving),
+            );
             commits(found, pace, core.commit(), model.commit);
         }
         Role::Leader { peers, .. } => {
@@ -628,6 +650,51 @@ fn parted(path: &Path, at: usize, error: &dyn std::error::Error) -> Fault {
     ))
 }
 
+/// Replays a step of the model's leader `replica`: `action` at step `at`
+/// of the run in `path`.
+fn lead(
+    replica: &mut Driven,
+    action: &str,
+    step: ItfStep<'_>,
+    path: &Path,
+    at: usize,
+) -> Result<(), Fault> {
+    let out = match action {
+        "propose" => {
+            let value = step.pick("v")?.text()?.as_bytes().to_vec();
+            let (_, out) = replica.core.propose([value]).map_err(|not| {
+                Fault::Parted(format!(
+                    "{}: step {at}: the model's leader does not lead: {not:?}",
+                    path.display()
+                ))
+            })?;
+            out
+        }
+        "change" => {
+            let new = nodes(step.pick("new")?)?;
+            let learners = nodes(step.pick("learners")?)?;
+            let (_, out) = replica.core.change(new, learners).map_err(|error| {
+                Fault::Parted(format!(
+                    "{}: step {at}: the code makes no change: {error}",
+                    path.display()
+                ))
+            })?;
+            out
+        }
+        "handOver" => {
+            let to = id(step.pick("peer")?.text()?);
+            replica
+                .core
+                .hand_over(to)
+                .map_err(|error| parted(path, at, &error))?
+        }
+        // "leave" | "retire"
+        _ => replica.core.settle(),
+    };
+    replica.carry(out);
+    Ok(())
+}
+
 fn replay(path: &Path) -> Result<(), Fault> {
     let trace = Trace::read(path)?;
     let mut steps = trace.steps();
@@ -646,33 +713,9 @@ fn replay(path: &Path) -> Result<(), Fault> {
                     .unwrap()
                     .handle(Event::Tick(Time::from_millis(now)));
             }
-            "propose" => {
-                let value = step.pick("v")?.text()?.as_bytes().to_vec();
-                let replica = driven.get_mut(&replica()?).unwrap();
-                let (_, out) = replica.core.propose([value]).map_err(|not| {
-                    Fault::Parted(format!(
-                        "{}: step {at}: the model's leader does not lead: {not:?}",
-                        path.display()
-                    ))
-                })?;
-                replica.carry(out);
-            }
-            "change" => {
-                let new = nodes(step.pick("new")?)?;
-                let learners = nodes(step.pick("learners")?)?;
-                let replica = driven.get_mut(&replica()?).unwrap();
-                let (_, out) = replica.core.change(new, learners).map_err(|error| {
-                    Fault::Parted(format!(
-                        "{}: step {at}: the code makes no change: {error}",
-                        path.display()
-                    ))
-                })?;
-                replica.carry(out);
-            }
-            "leave" | "retire" => {
-                let replica = driven.get_mut(&replica()?).unwrap();
-                let out = replica.core.settle();
-                replica.carry(out);
+            "propose" | "change" | "leave" | "retire" | "handOver" => {
+                let leader = driven.get_mut(&replica()?).unwrap();
+                lead(leader, action, step, path, at)?;
             }
             "found" => {
                 let founder = driven.get_mut(&replica()?).unwrap();

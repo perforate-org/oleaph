@@ -168,6 +168,8 @@ pub enum Command {
     Add(NodeId, Peer),
     /// Promotes a learner.
     Promote(NodeId),
+    /// Has the leader of a shard on this node hand its lead to a voter.
+    Lead(ShardId, NodeId),
     /// Removes a node.
     Remove(NodeId),
     /// Shows the epoch and committee of each BFT shard.
@@ -239,7 +241,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
-                    | status | members | add <id> <addr> <key> | promote <id> \
+                    | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
@@ -278,6 +280,7 @@ impl Command {
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
             ["promote", id] => Self::Promote(node_id(id)?),
+            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), node_id(id)?),
             ["remove", id] => Self::Remove(node_id(id)?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
@@ -365,6 +368,7 @@ pub async fn execute(
             }
             everywhere(outcomes)
         }
+        Command::Lead(shard, to) => lead(store, shard, to).await,
         Command::Remove(id) => {
             let mut outcomes = Vec::new();
             for replica in held(store) {
@@ -776,6 +780,19 @@ fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
         .filter(|replica| replica.is_initialized())
 }
 
+/// Has this node's replica of `asked`, which leads it, hand its lead to
+/// `to`.
+async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
+    let Some(replica) = held(store).find(|replica| replica.shard_id() == asked) else {
+        return format!("error: this node holds no replica of {asked}");
+    };
+    let shard = replica.shard_id();
+    match replica.hand_over(to).await {
+        Ok(()) => format!("ok: {shard} hands its lead to {to}"),
+        Err(error) => format!("error on {shard}: {error}"),
+    }
+}
+
 /// The replica of the shard that holds `key`, as this node knows it, or
 /// what to show instead. The meta shard holds none of the cluster's keys.
 async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, String> {
@@ -1080,6 +1097,16 @@ mod tests {
             None,
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_line_names_the_shard_and_the_voter_to_lead() {
+        assert_eq!(
+            Command::parse("lead 3 2"),
+            Some(Command::Lead(super::ShardId::new(3), NodeId::new(2)))
+        );
+        assert_eq!(Command::parse("lead 3"), None);
+        assert_eq!(Command::parse("lead s 2"), None);
     }
 
     #[test]

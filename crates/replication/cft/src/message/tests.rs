@@ -73,7 +73,7 @@ fn message() -> impl Strategy<Value = Message> {
         (
             term.clone(),
             place.clone(),
-            prop_oneof![Just(Plea::Vote), Just(Plea::Revive)]
+            prop_oneof![Just(Plea::Vote), Just(Plea::Revive), Just(Plea::Handed)]
         )
             .prop_map(|(term, last, plea)| Message::RequestVote { term, last, plea }),
         (term.clone(), place.clone()).prop_map(|(term, last)| Message::PreVote { term, last }),
@@ -88,6 +88,7 @@ fn message() -> impl Strategy<Value = Message> {
                 testimony
             }),
         (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
+        term.clone().prop_map(|term| Message::Handover { term }),
         (
             term.clone(),
             prop::collection::vec(

@@ -19,8 +19,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    ChangeError, Edit, Fast, Handle, Index, Journal, Node, NotLeader, Outcome, Pace, Part,
-    Patience, Record, Standing, Start, Status, Syncs, Time,
+    ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Node, NotLeader, Outcome, Pace,
+    Part, Patience, Record, Standing, Start, Status, Syncs, Time,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -515,6 +515,32 @@ impl<C: Config> Replica<C> {
         self.edit(Edit::Leave(id)).await
     }
 
+    /// As the leader, hands its lead to the voter `to`: it takes no write
+    /// from now on, and `to` stands at once, without waiting out this
+    /// leader's lease, once its log holds all of this leader's. If `to`
+    /// does not catch up within the patience of an election, this replica
+    /// leads on.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotLeader`] when it does not lead, and [`Error::Raft`]
+    /// when `to` is no other voter or the shard is not settled.
+    pub async fn hand_over(&self, to: NodeId) -> Result<()> {
+        let ticket = self.handle.hand_over(to);
+        self.synced();
+        match ticket.await {
+            Some(Ok(())) => Ok(()),
+            Some(Err(HandError::NotLeader(
+                NotLeader::Follows(leader) | NotLeader::Handing(leader),
+            ))) => Err(Error::NotLeader {
+                leader: Some(leader),
+            }),
+            Some(Err(HandError::NotLeader(_))) => Err(self.not_leader()),
+            Some(Err(refused)) => Err(Error::Raft(Box::new(refused))),
+            None => Err(Error::Stopped("the replica stopped".into())),
+        }
+    }
+
     /// Makes `edit` to the members. A change of voters goes on to the new
     /// voters alone by itself once it commits; this waits until that
     /// commits too, while it leads, so that the next change can start.
@@ -594,9 +620,11 @@ impl<C: Config> Replica<C> {
     /// The error of a proposal, change or read that came to `outcome`.
     fn failed<O>(&self, outcome: Option<&Outcome<O>>) -> Error {
         match outcome {
-            Some(Outcome::Refused(NotLeader::Follows(leader))) => Error::NotLeader {
-                leader: Some(*leader),
-            },
+            Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
+                Error::NotLeader {
+                    leader: Some(*leader),
+                }
+            }
             Some(Outcome::Refused(NotLeader::Unknown)) => self.not_leader(),
             // Lost to a leader whose log does not hold it: it never commits.
             Some(Outcome::Lost) => Error::Lost {
@@ -605,11 +633,11 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Unknown) => Error::Discarded {
                 leader: self.handle.status().and_then(|status| status.leader()),
             },
-            Some(Outcome::Declined(ChangeError::NotLeader(NotLeader::Follows(leader)))) => {
-                Error::NotLeader {
-                    leader: Some(*leader),
-                }
-            }
+            Some(Outcome::Declined(ChangeError::NotLeader(
+                NotLeader::Follows(leader) | NotLeader::Handing(leader),
+            ))) => Error::NotLeader {
+                leader: Some(*leader),
+            },
             Some(Outcome::Declined(declined)) => Error::Raft(Box::new(*declined)),
             Some(Outcome::NotFounded(unfounded)) => Error::Raft(Box::new(*unfounded)),
             Some(Outcome::Applied(..) | Outcome::Committed(_) | Outcome::Readable(_) | _) => {

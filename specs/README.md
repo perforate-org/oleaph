@@ -13,7 +13,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `attest/attest.qnt` | `crates/replication/bft` の状態の証言(`Attestation`・`StateCertificate`、`Core::attest`・`Core::count_attestation`、`Attestations::count`)と、クライアントが一台の証明を信じる条件(`crates/client` の `proved`) |
 | `import/import.qnt` | BFT シャードへの取り込み(`crates/replication/bft` の `Imports`・`ImportStep`・`Feeds`、`Ledger` の `Order::Import` の扱い): feed が許した送り手が範囲と小包の一覧を開き、小包を一つずつ置き、一度の書き込みで封じる |
 | `move/move.qnt` | CFT シャードの範囲を BFT シャード群へ移すこと(`crates/client` の `Client::carry`): 範囲を読み、読んだ全体をロックして読んだキーを消す準備済みトランザクションで固め、移す先の各シャードがその一部として取り込みを準備済みにしたらコミット、一つでも拒まれたら中止し、各分を結果どおりに決着させる |
-| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、1 台からのシャードの立ち上げ(`found`) |
+| `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、リーダーの移譲(`handOver`)、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 | `curp/curp.qnt` | CFT シャードの速い経路(CURP。核は `crates/replication/cft` の `witness.rs` と `Core::witness`・`Core::accept`・`Core::take_back`・`Core::commit_to`): 書き込みをリーダーと全レプリカへ同時に送り、リーダーの追記と超過半数(f + ⌈f/2⌉ + 1)の証人の記録で1往復で完了する。証人は同じキーの別の記録を持てば断り、記録には自分の任期を付け、書き手はリーダーの任期の記録だけを数える。新しいリーダーは投票した過半数の記録から ⌈f/2⌉ + 1 個以上にある書き込みを取り戻す |
 
@@ -477,6 +477,13 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
   後の任期のリーダーがいないこと。コードは時計の読み遅れ(最大 1 拍)と進み方の差のぶんリースを
   1 ハートビートと 1/8 短くするが、正確な一つの時計のモデルはそれを省く。リースを持たないリーダーが
   降りる(コードの check-quorum)のは常に安全なのでモデルには入れない。
+- リーダーの移譲(Raft 論文の TimeoutNow): 落ち着いたリーダー(`settled`)は、ディスクが自分のログを
+  全部持つと分かった投票者に `Handover` を送ってすぐ退く(`handOver`、以後は読みにも答えない)。
+  そのリーダーに従うフォロワーは、同じ任期のうちに受け取れば pre-vote を飛ばして次の任期に立ち
+  (`receiveHandover`、忘れたレプリカと立候補できないレプリカは立たない)、その投票依頼(`handed`)には
+  リーダーを待つフォロワーも答える。譲ったリーダーはリースを持たないので、待たずに投票しても
+  `leaseSafety` は崩れない。コードは譲り先が追いつくまで書き込みを断って待ち、選挙の粘りの上限を
+  過ぎれば諦めて率い続ける(モデルは追いついた後の一歩だけを書く)。
 - スナップショット: レプリカは `base` までをスナップショットに置き換える(`compact`)。置き換えられる
   のはコミット済みで自分のディスクにある分だけ。スナップショットの中身は、モデルではその範囲の
   項目そのものとして書く(比較のため `log`・`disk` には項目を残し、レプリカはその中を読まない)。
@@ -505,7 +512,7 @@ s0 の台帳(`Registry` の規則で動く `Ledger`)と、それを追うシャ�
 メッセージは失われたものとする)から 2 倍の手数で走らせる。
 `committedSomething`・`heldLease`・`committedInALaterTerm`・`installedSnapshot`(`n3`、後の二つは
 pre-vote と選挙の往復が要るので 2 倍の手数)・
-`changedVoters`(`m4`)は破られるべき目撃条件で、
+`changedVoters`・`ledByHandover`(`m4`)は破られるべき目撃条件で、
 シミュレーションがそれを破らなければ失敗にする。`safety` のシミュレーションはインスタンスごとに
 コアの数に分け、目撃条件と並べて走らせる(`m4` 1 本だけで CI の 30 分制限に近づいたため)。
 目撃条件はまず `check.sh` に書いた種から 1 本だけ走らせる(届くと分かっている実行なので数秒)。
@@ -519,13 +526,15 @@ pre-vote と選挙の往復が要るので 2 倍の手数)・
 `found` は `Core::found`(投票者は `Initial`)に写す。
 `pass` はコードの時計と関係しないので何もしない(印はモデルの値をそのまま運ぶ)。元リーダーはクラッシュするまでモデルより
 先にコミットを知ってよい(モデルは `advanceCommit` を別の行動にしている)。`change` は
-`Core::change`、`leave`・`retire` は `Core::settle`、`compact` はモデルの新しい `base` での
+`Core::change`、`leave`・`retire` は `Core::settle`、`handOver` は `Core::hand_over`(モデルの前提は譲り先のディスクが
+リーダーのログを全部持つことなので、コードはすぐ `Handover` を送って退く)、`compact` はモデルの新しい `base` での
 `Core::compact` に写す。スナップショットはモデルの `base` と、その後ろのログを比べる。`m4` の実行は再生器が
 `blankCommitted` と同じ手順(n1 の `found` から)でコードを `ledInit` の状態にしてから始める。固定トレース
 `traces/n3-later-term.itf.json` は後の任期のリーダーが前の任期の項目を自分の項目と一緒に
 コミットする実行、`traces/m4-changed-voters.itf.json` は投票者の変更がコミットされる実行、
 `traces/n3-installed-snapshot.itf.json` はフォロワーがリーダーのスナップショットでログを置き換える
-実行で、次で作り直す。
+実行、`traces/m4-handed.itf.json` はリーダーが投票者にリーダーを譲り、他の投票者がそれを選ぶ実行で、
+次で作り直す。
 
 ```sh
 quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
@@ -534,6 +543,8 @@ quint run --backend typescript --main m4 --init ledInit --step progress --invari
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-changed-voters.itf.json raft.qnt
 quint run --backend typescript --main n3 --step progress --invariant installedSnapshot \
   --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-installed-snapshot.itf.json raft.qnt
+quint run --backend typescript --main m4 --init ledInit --step progress --invariant ledByHandover \
+  --mbt --max-samples 2000 --max-steps 80 --out-itf traces/m4-handed.itf.json raft.qnt
 ```
 
 ### raft: 感度分析
@@ -551,7 +562,9 @@ pre-vote の変異体(古いログに「する」と答える、待っている�
 リースの変異体(待つフォロワーが期限前に立つ、追記で待ちが延びない、クラッシュが待ちを忘れる、
 リースが `Patience` より長い、自分の任期のコミットなしでリースを持つ、フォロワーが受け取った印でなく
 今の時刻を返す)と立ち上げの変異体(誰も立ち上げていないレプリカが立候補する、始まったシャードを
-もう一度立ち上げる)もシナリオが捕まえる。
+もう一度立ち上げる)と移譲の変異体(ログの足りない投票者に譲る、落ち着く前に譲る、譲っても率い
+続ける、従っていないリーダーの `Handover` で立つ、待つフォロワーが譲られた立候補者に答えない)も
+シナリオが捕まえる。
 
 ## `early/early.qnt`
 

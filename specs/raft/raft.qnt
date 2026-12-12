@@ -165,7 +165,9 @@ module raft {
   }
 
   type Message =
-    | RequestVote({ term: int, from: str, lastTerm: int, lastIndex: int, revive: bool })
+    // `handed`: the leader of the term before handed its lead to the
+    // candidate, and stepped down.
+    | RequestVote({ term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool })
     | Vote({ term: int, from: str, to: str, verdict: Verdict })
     // A pre-candidate asks whether a voter would vote for it in `term`,
     // the term after its own, which it has not started.
@@ -179,6 +181,9 @@ module raft {
     // The leader's snapshot: the state of the entries up to `base`, which
     // the model writes as the entries themselves.
     | Snapshot({ term: int, from: str, to: str, base: int, state: List[Entry] })
+    // The leader of `term` hands its lead to `to`, whose log holds all of
+    // its own, and has stepped down.
+    | Handover({ term: int, from: str, to: str })
 
   // ------------------------------------------------------------------
   // Helpers
@@ -371,10 +376,10 @@ module raft {
   }
 
   /// `s`, the replica `r`, once it stands in the next term, and its
-  /// request for votes, for a revival or not.
-  pure def stood(r: str, s: Replica, revive: bool): (Replica, Message) = (
+  /// request for votes, for a revival or not, handed the lead or not.
+  pure def stood(r: str, s: Replica, revive: bool, handed: bool): (Replica, Message) = (
     { ...s, term: s.term + 1, voted: r, role: Candidate, leader: Nobody, waits: false, stamp: -1, granted: Set(r), forgot: Set(), verified: 0, reviving: revive },
-    RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(), revive: revive }),
+    RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(), revive: revive, handed: handed }),
   )
 
   /// Whether the voters in `granted` carry `s`, a pre-candidate, as a
@@ -415,9 +420,9 @@ module raft {
       not(s.role == Follower and s.waits) or now >= s.deadline,
       replicas' = replicas.set(r,
         if (not(stands)) { ...s, leader: Nobody, waits: false, stamp: -1 }
-        else if (alone) stood(r, s, not(normal))._1
+        else if (alone) stood(r, s, not(normal), false)._1
         else pre),
-      messages' = if (not(stands)) messages else messages.union(Set(if (alone) stood(r, s, not(normal))._2 else ask)),
+      messages' = if (not(stands)) messages else messages.union(Set(if (alone) stood(r, s, not(normal), false)._2 else ask)),
       elected' = elected,
       decided' = decided,
       broken' = broken,
@@ -472,8 +477,8 @@ module raft {
         s.role == PreCandidate,
         m.term == s.term + 1,
         s.term < MaxTerm,
-        replicas' = replicas.set(r, if (won) stood(r, s, not(normal))._1 else { ...s, granted: granted, forgot: forgot }),
-        messages' = if (won) messages.union(Set(stood(r, s, not(normal))._2)) else messages,
+        replicas' = replicas.set(r, if (won) stood(r, s, not(normal), false)._1 else { ...s, granted: granted, forgot: forgot }),
+        messages' = if (won) messages.union(Set(stood(r, s, not(normal), false)._2)) else messages,
       } else all {
         m.verdict == Refused,
         not(m.forgot),
@@ -492,8 +497,10 @@ module raft {
   /// only to a candidate whose log is at least as up to date as its own.
   /// A follower that waits for its leader does not read it: it does not
   /// even take its term. A replica that forgot grants only a revival,
-  /// which it reads even while it waits: no voter holds a lease then.
-  action receiveVoteRequest(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int, revive: bool }): bool = {
+  /// which it reads even while it waits: no voter holds a lease then. A
+  /// follower reads a request of the replica a leader handed its lead to
+  /// even while it waits: that leader stepped down, and holds no lease.
+  action receiveVoteRequest(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool }): bool = {
     val s = heard(replicas.get(r), m.term)
     val grant = and {
       m.term == s.term,
@@ -503,7 +510,7 @@ module raft {
     }
     all {
       r != m.from,
-      not(replicas.get(r).role == Follower and replicas.get(r).waits) or (m.revive and replicas.get(r).forgetful),
+      not(replicas.get(r).role == Follower and replicas.get(r).waits) or (m.revive and replicas.get(r).forgetful) or m.handed,
       replicas' = replicas.set(r, if (grant) { ...s, voted: m.from } else s),
       messages' = messages.union(Set(Vote({ term: s.term, from: r, to: m.from, verdict: if (grant) Granted else Refused }))),
       elected' = elected,
@@ -847,6 +854,49 @@ module raft {
     }
   }
 
+  /// The leader `r` hands its lead to the voter `peer`, whose log it
+  /// knows holds all of its own, and steps down: it answers no read from
+  /// now on, and `peer` stands at once once it hears.
+  action handOver(r: str, peer: str): bool = {
+    val s = replicas.get(r)
+    val m = membersOf(s.log)
+    all {
+      settled(s),
+      not(joint(m)),
+      peer != r,
+      voters(m).contains(peer),
+      s.matched.get(peer) >= s.log.length(),
+      replicas' = replicas.set(r, { ...s, role: Follower, leader: Nobody }),
+      messages' = messages.union(Set(Handover({ term: s.term, from: r, to: peer }))),
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
+  /// `r`, which follows the leader of its term that handed it the lead,
+  /// stands in the next term at once, without a pre-vote, unless it may
+  /// not stand or forgot.
+  action receiveHandover(r: str, m: { term: int, from: str, to: str }): bool = {
+    val s = replicas.get(r)
+    all {
+      m.to == r,
+      s.role == Follower,
+      s.leader == m.from,
+      s.term == m.term,
+      s.term < MaxTerm,
+      eligible(r, s),
+      not(s.forgetful),
+      replicas' = replicas.set(r, stood(r, s, false, true)._1),
+      messages' = messages.union(Set(stood(r, s, false, true)._2)),
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
   /// `r` keeps its log loose from now on.
   action loosen(r: str): bool = all {
     not(replicas.get(r).loose),
@@ -935,7 +985,8 @@ module raft {
     val snapshots = messages.filter(m => match m { | Snapshot(_) => true | _ => false })
     val asks = messages.filter(m => match m { | PreVote(_) => true | _ => false })
     val answers = messages.filter(m => match m { | PreVoted(_) => true | _ => false })
-    nondet kind = Set(requests, votes, appends, acks, snapshots, asks, answers).filter(k => k != Set()).oneOf()
+    val handovers = messages.filter(m => match m { | Handover(_) => true | _ => false })
+    nondet kind = Set(requests, votes, appends, acks, snapshots, asks, answers, handovers).filter(k => k != Set()).oneOf()
     nondet m = kind.oneOf()
     nondet voter = Replicas.oneOf()
     match m {
@@ -946,6 +997,7 @@ module raft {
       | Snapshot(q) => receiveSnapshot(q.to, q)
       | PreVote(q) => receivePreVote(voter, q)
       | PreVoted(q) => receivePreVoted(q.to, q)
+      | Handover(q) => receiveHandover(q.to, q)
     }
   }
 
@@ -965,6 +1017,7 @@ module raft {
       change(r, new, learners),
       leave(r),
       retire(r),
+      handOver(r, peer),
       sendAppend(r, peer, prev),
       compact(r, n),
       sendSnapshot(r, peer),
@@ -1022,6 +1075,7 @@ module raft {
       change(r, new, learners),
       leave(r),
       retire(r),
+      all { rare == 0, handOver(r, peer) },
       sendAppend(r, peer, prev),
       sync(r),
       ack(r),
@@ -1142,6 +1196,12 @@ module raft {
   val committedInALaterTerm: bool = not(decided.keys().exists(i => decided.get(i)._2 >= 2))
   val changedVoters: bool = committedMembers.new == Initial or joint(committedMembers)
   val heldLease: bool = not(Replicas.exists(r => holdsLease(r)))
+  /// A replica a leader handed its lead to leads.
+  val ledByHandover: bool =
+    not(messages.exists(m => match m {
+      | Handover(h) => replicas.get(h.to).role == Leader and replicas.get(h.to).term == h.term + 1
+      | _ => false
+    }))
   /// A follower caught up from a snapshot it did not take itself, which
   /// replaced its log: its snapshot is its whole disk.
   val installedSnapshot: bool =
@@ -1174,7 +1234,7 @@ module n3 {
       .then(timeout("n2"))
       .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
   pure val B1: Entry = { term: 1, payload: Blank }
@@ -1249,7 +1309,7 @@ module n3 {
   run oneVoteATermTest =
     electN1
       .then(timeout("n2"))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
 
   /// n1 commits `a` with n2; once n2 stops waiting for n1, it would not
@@ -1261,7 +1321,7 @@ module n3 {
       .then(timeout("n2"))
       .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0 }))
       .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false })))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
       .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused })))
 
   /// n2 follows n1: it would vote for nobody, and reads no request for
@@ -1270,7 +1330,7 @@ module n3 {
     electAndCommitTest
       .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
       .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false })))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
       .fail()
 
   /// n2 waits for n1, and a later term it hears of, from an answer to a
@@ -1279,14 +1339,14 @@ module n3 {
     electAndCommitTest
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Refused }))
       .expect(replicas.get("n2").term == 2)
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
       .fail()
 
   /// n2 comes back from a crash and waits before it votes.
   run aReplicaThatComesBackWaitsTest =
     electAndCommitTest
       .then(crash("n2"))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
       .fail()
 
   /// A replica that nobody founded and no leader sent anything stands
@@ -1334,7 +1394,7 @@ module n3 {
       .then(timeout("n2"))
       .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
       .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 1, state: [F] }))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 0, entries: [B1], commit: 1, stamp: 0, incarnation: -1 }))
@@ -1423,7 +1483,7 @@ module n3 {
       .then(timeout("n2"))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
       .then(timeout("n3"))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .then(sendAppend("n2", "n3", 0))
       .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0, incarnation: -1 }))
@@ -1441,7 +1501,7 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
       .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
 
   /// n1 commits `a` with n2 and puts it in a snapshot.
@@ -1541,7 +1601,7 @@ module n3 {
   /// leader that lacks what it acknowledged.
   run aForgetfulReplicaVotesForNobodyTest =
     n2Forgot
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
       .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused })))
 
   /// Nor would it.
@@ -1618,8 +1678,8 @@ module n3 {
     allForget
       .then(receivePreVote("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3 }))
       .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Refused, forgot: true }))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
       .then(receiveVote("n1", { term: 2, from: "n2", to: "n1", verdict: Granted }))
       // A quorum does not revive it.
       .expect(replicas.get("n1").role == Candidate)
@@ -1651,8 +1711,8 @@ module n3 {
       .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3 }))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
       .expect(replicas.get("n2").role == Candidate and replicas.get("n2").reviving)
-      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true }))
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
       .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .expect(and {
@@ -1660,6 +1720,65 @@ module n3 {
         decided.get(3)._1 == A1,
         safety,
       })
+
+  pure val Handed: { term: int, from: str, to: str } = { term: 1, from: "n1", to: "n2" }
+
+  /// n1, which holds a lease, hands its lead to n2, whose disk holds all
+  /// of n1's log, and steps down: n2 stands in term 2 at once, and n3,
+  /// which waits for a leader, votes for it.
+  run handedToN2 =
+    electAndCommitTest
+      .expect(holdsLease("n1"))
+      .then(handOver("n1", "n2"))
+      .expect(replicas.get("n1").role == Follower and not(holdsLease("n1")))
+      .then(receiveHandover("n2", Handed))
+      .expect(replicas.get("n2").role == Candidate and replicas.get("n2").term == 2)
+
+  /// n3 waits for a leader and votes for n2 alone: the leader of term 1
+  /// handed n2 its lead.
+  run aHandoverElectsTheVoterWhileTheOthersWaitTest =
+    handedToN2
+      .expect(replicas.get("n3").waits)
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: true }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .expect(and {
+        replicas.get("n2").role == Leader,
+        decided.get(3)._1 == A1,
+        safety,
+      })
+
+  /// The leader hands its lead only to a voter whose disk holds its whole
+  /// log: n2 has not acknowledged `b`.
+  run aHandoverWaitsForTheVoterToHoldTheLogTest =
+    electAndCommitTest
+      .then(propose("n1", "b"))
+      .then(handOver("n1", "n2"))
+      .fail()
+
+  /// The leader hands its lead only once an entry of its term is
+  /// committed: n2's disk holds n1's log, which n1 has not committed.
+  run aHandoverWaitsForTheLeaderToSettleTest =
+    n2TakesA
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .expect(replicas.get("n1").matched.get("n2") == 3)
+      .then(handOver("n1", "n2"))
+      .fail()
+
+  /// The leader that handed its lead takes no write.
+  run aLeaderThatHandedTakesNoWriteTest =
+    electAndCommitTest
+      .then(handOver("n1", "n2"))
+      .then(propose("n1", "b"))
+      .fail()
+
+  /// Only the leader n2 follows makes it stand: n3 does not lead.
+  run onlyTheLeaderMakesAFollowerStandTest =
+    electAndCommitTest
+      .then(handOver("n1", "n2"))
+      .then(receiveHandover("n2", { term: 1, from: "n3", to: "n2" }))
+      .fail()
 }
 
 /// Four replicas, three of them voters at first: membership changes.
@@ -1744,7 +1863,7 @@ module m4 {
       .then(timeout("n2"))
       .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
       .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
 
   /// n1 commits its blank entry with n2.
@@ -1799,7 +1918,7 @@ module m4 {
       .then(timeout("n3"))
       .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
       .expect(replicas.get("n2").role == Leader and replicas.get("n2").commit == 2)
       .then(change("n2", New, Set()))
