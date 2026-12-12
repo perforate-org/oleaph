@@ -1,5 +1,7 @@
 //! Reading values back off the front of a buffer.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
 use crate::DecodeError;
 
 /// A fixed-width value a [`Reader`] can read: a little-endian integer, or
@@ -91,6 +93,21 @@ impl<'a> Reader<'a> {
         self.take(usize::try_from(len).map_err(|_| DecodeError::Truncated)?)
     }
 
+    /// Reads an address written by [`put_addr`](crate::put_addr).
+    ///
+    /// # Errors
+    ///
+    /// [`DecodeError::Tag`] when it is neither IPv4 nor IPv6, and
+    /// [`DecodeError::Truncated`] when the input ends before it does.
+    pub fn addr(&mut self) -> Result<SocketAddr, DecodeError> {
+        let ip: IpAddr = match self.read::<u8>()? {
+            crate::V4 => Ipv4Addr::from(self.read::<[u8; 4]>()?).into(),
+            crate::V6 => Ipv6Addr::from(self.read::<[u8; 16]>()?).into(),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(SocketAddr::new(ip, self.read()?))
+    }
+
     /// How many bytes are left, without taking them.
     #[must_use]
     pub const fn remaining(&self) -> usize {
@@ -122,8 +139,30 @@ impl<'a> Reader<'a> {
 mod tests {
     use proptest::prelude::*;
 
+    use std::net::SocketAddr;
+
     use super::Reader;
-    use crate::{DecodeError, put_bytes};
+    use crate::{DecodeError, put_addr, put_bytes};
+
+    #[test]
+    fn addresses_come_back() {
+        for text in ["127.0.0.1:6379", "[::1]:7001", "[2001:db8::7]:65535"] {
+            let addr: SocketAddr = text.parse().unwrap();
+            let mut out = Vec::new();
+            put_addr(&mut out, addr);
+            let mut reader = Reader::new(&out);
+            assert_eq!(reader.addr(), Ok(addr), "{text}");
+            assert_eq!(reader.finish(), Ok(()), "{text}: all of it");
+            for cut in 0..out.len() {
+                let (head, _) = out.split_at(cut);
+                assert!(Reader::new(head).addr().is_err(), "{text} cut at {cut}");
+            }
+        }
+        assert_eq!(Reader::new(&[5, 0, 0]).addr(), Err(DecodeError::Tag(5)));
+        let mut v4 = Vec::new();
+        put_addr(&mut v4, "10.1.2.3:80".parse().unwrap());
+        assert_eq!(v4, [4, 10, 1, 2, 3, 80, 0], "the layout");
+    }
 
     #[test]
     fn reads_what_was_written() {

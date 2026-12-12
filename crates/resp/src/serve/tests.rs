@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use super::{run, serve};
 use crate::connection::{After, Connection, Cursors};
-use crate::memory::Memory;
+use crate::keyspace::memory::Memory;
 
 /// What `arrived` gets on a new connection: the replies, how many bytes
 /// were taken, and whether the connection goes on.

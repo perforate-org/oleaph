@@ -29,6 +29,8 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
+use crate::Span;
+
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
 
@@ -89,6 +91,64 @@ impl Slot {
         let [high, low] = self.0.to_be_bytes();
         [MARK, high, low]
     }
+}
+
+/// The slots a span of keys holds whole: those whose keys begin in it, as
+/// the slots of a shard that splits only where slots begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slots {
+    first: Slot,
+    last: Slot,
+}
+
+impl Slots {
+    /// The slots whose keys begin in `span`, the first to the last;
+    /// `None` when none does.
+    #[must_use]
+    pub fn of(span: &Span) -> Option<Self> {
+        let first = first_where(|slot| span.start() <= slot.start().as_slice())?;
+        let after = first_where(|slot| slot >= first && !span.contains(&slot.start()));
+        let last = match after {
+            Some(after) => Slot::new(after.get().checked_sub(1)?)?,
+            None => Slot::LAST,
+        };
+        (first <= last).then_some(Self { first, last })
+    }
+
+    /// The first.
+    #[must_use]
+    pub const fn first(&self) -> Slot {
+        self.first
+    }
+
+    /// The last.
+    #[must_use]
+    pub const fn last(&self) -> Slot {
+        self.last
+    }
+
+    /// Whether it holds `slot`.
+    #[must_use]
+    pub fn contains(&self, slot: Slot) -> bool {
+        self.first <= slot && slot <= self.last
+    }
+}
+
+/// The first slot `holds` holds for, where it holds for every slot after
+/// the first it holds for; `None` when it holds for none.
+fn first_where(holds: impl Fn(Slot) -> bool) -> Option<Slot> {
+    // Every slot before `failing` fails; each bit, from the highest,
+    // moves it on by that much where the slot before it fails too.
+    let mut failing = 0_u16;
+    for bit in (0..Slot::COUNT.trailing_zeros()).rev() {
+        let probe = failing.saturating_add(1 << bit);
+        if !holds(Slot(probe.saturating_sub(1))) {
+            failing = probe;
+        }
+    }
+    // The bits add up to the last slot, which may fail as well.
+    let first = Slot::new(failing)?;
+    holds(first).then_some(first)
 }
 
 impl std::fmt::Display for Slot {
@@ -220,7 +280,8 @@ fn name_end(key: &[u8]) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, Slot, end, key, prefix, slot, split, start};
+    use super::{MARK, Slot, Slots, end, key, prefix, slot, split, start};
+    use crate::{End, Span};
 
     /// The mark and the slot of `name`, as its keys start.
     fn slotted(name: &[u8]) -> Vec<u8> {
@@ -267,6 +328,55 @@ mod tests {
         assert_eq!(Slot::new(16_384), None);
         assert_eq!(Slot::LAST.get(), 16_383);
         assert_eq!(Slot::LAST.to_string(), "16383");
+    }
+
+    #[test]
+    fn a_span_holds_the_slots_whose_keys_begin_in_it() {
+        let slot = |number| Slot::new(number).unwrap();
+        let span = |start: Vec<u8>, end: Option<[u8; 3]>| {
+            let end = end.map_or(End::Unbounded, |end| End::Before(end.to_vec()));
+            Span::new(start, end).unwrap()
+        };
+        let whole = Slots::of(&Span::FULL).unwrap();
+        assert_eq!(
+            (whole.first(), whole.last()),
+            (Slot::FIRST, Slot::LAST),
+            "every slot"
+        );
+        let left = Slots::of(&span(Vec::new(), Some(slot(100).start()))).unwrap();
+        assert_eq!(
+            (left.first(), left.last()),
+            (Slot::FIRST, slot(99)),
+            "the left half"
+        );
+        let right = Slots::of(&span(slot(100).start().to_vec(), None)).unwrap();
+        assert_eq!(
+            (right.first(), right.last()),
+            (slot(100), Slot::LAST),
+            "the right half"
+        );
+        let one = Slots::of(&span(slot(7).start().to_vec(), Some(slot(8).start()))).unwrap();
+        assert_eq!((one.first(), one.last()), (slot(7), slot(7)), "one slot");
+        assert!(one.contains(slot(7)) && !one.contains(slot(6)) && !one.contains(slot(8)));
+        // A span that starts within a slot holds it no more.
+        let within = Slots::of(&span(key(b"x", b""), None)).unwrap();
+        assert_eq!(
+            within.first(),
+            slot(Slot::of(b"x").get() + 1),
+            "past the slot of x"
+        );
+        assert_eq!(within.last(), Slot::LAST, "to the last");
+        let after_x = slot(Slot::of(b"x").get() + 1);
+        assert_eq!(
+            Slots::of(&span(key(b"x", b""), Some(after_x.start()))),
+            None,
+            "within one slot alone"
+        );
+        assert_eq!(
+            Slots::of(&span(vec![MARK, 0xFF], None)),
+            None,
+            "past every slot"
+        );
     }
 
     #[test]

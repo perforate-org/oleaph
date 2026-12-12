@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr> | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -42,7 +42,10 @@
 //!
 //! `--redis` serves the default namespace to Redis clients from inside
 //! the node, as `oleaph redis` does from outside: what the node leads it
-//! answers without a round through the network.
+//! answers without a round through the network. `--redis-cluster`
+//! serves it as a node of a Redis Cluster whose nodes are the cluster's
+//! nodes that serve Redis clients: a client that names a key whose shard
+//! another such node leads is sent there with `MOVED`.
 //!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
@@ -246,9 +249,31 @@ pub struct Settings {
     charters: Vec<PathBuf>,
     ceilings: Ceilings,
     metrics: Option<SocketAddr>,
-    redis: Option<SocketAddr>,
+    redis: Option<Redis>,
     waiting: Waiting,
     start: Start,
+}
+
+/// How a node serves the default namespace to Redis clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Redis {
+    /// As one Redis server, at this address: it forwards what other nodes
+    /// lead.
+    Alone(SocketAddr),
+    /// As a node of a Redis Cluster, at this address: it sends a client to
+    /// the node that leads a key's shard.
+    Cluster(SocketAddr),
+}
+
+impl Redis {
+    /// Where it serves them.
+    #[must_use]
+    pub const fn addr(self) -> SocketAddr {
+        match self {
+            Self::Alone(addr) | Self::Cluster(addr) => addr,
+        }
+    }
 }
 
 /// How a replica comes into its cluster.
@@ -314,10 +339,9 @@ impl Settings {
         self.metrics
     }
 
-    /// Where it serves the default namespace to Redis clients, if
-    /// anywhere.
+    /// How it serves the default namespace to Redis clients, if it does.
     #[must_use]
-    pub const fn redis(&self) -> Option<SocketAddr> {
+    pub const fn redis(&self) -> Option<Redis> {
         self.redis
     }
 
@@ -418,7 +442,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 pages = read(option, &value(option)?, bytes)?;
             }
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
-            "--redis" => redis = Some(read("--redis", &value("--redis")?, addr)?),
+            "--redis" => redis = Some(Redis::Alone(read("--redis", &value("--redis")?, addr)?)),
+            "--redis-cluster" => {
+                let option = "--redis-cluster";
+                redis = Some(Redis::Cluster(read(option, &value(option)?, addr)?));
+            }
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
             "--restore" => start = Start::Restore(PathBuf::from(value("--restore")?)),
@@ -620,7 +648,7 @@ mod tests {
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
-    use super::{Ceilings, Gateway, Invocation, Op, Start, UsageError, key, parse, span};
+    use super::{Ceilings, Gateway, Invocation, Op, Redis, Start, UsageError, key, parse, span};
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())
@@ -664,6 +692,22 @@ mod tests {
     }
 
     #[test]
+    fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
+        let Ok(Invocation::Run(settings)) = parse(args(
+            "run --id 4 --dir d --listen [::1]:1 --redis-cluster 127.0.0.1:7000",
+        )) else {
+            panic!("parses");
+        };
+        let redis = settings.redis().unwrap();
+        assert_eq!(redis, Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
+        assert_eq!(redis.addr().port(), 7000);
+        assert!(matches!(
+            parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
+            Err(UsageError::Missing("--redis-cluster"))
+        ));
+    }
+
+    #[test]
     fn a_run_line_parses() {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
@@ -700,8 +744,8 @@ mod tests {
             "metrics"
         );
         assert_eq!(
-            settings.redis().map(|addr| addr.port()),
-            Some(6379),
+            settings.redis(),
+            Some(Redis::Alone("127.0.0.1:6379".parse().unwrap())),
             "redis"
         );
         assert_eq!(

@@ -9,6 +9,7 @@ use oleaph_wal::Protection;
 
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
+use crate::gateway::Gateway;
 use crate::mix::Mix;
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::{Placement, Reported};
@@ -369,6 +370,28 @@ async fn try_report(meta: &impl Replicated, placement: &Placement) -> Result<Rep
     }
     let mut value = Vec::new();
     placement.encode(&mut value)?;
+    txn.put(key, value);
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
+/// Records `gateway` in the meta shard through `meta`, its leader:
+/// [`Reported::Stale`] when it records the same already.
+///
+/// # Errors
+///
+/// [`MetaError::Consensus`] when `meta` is not the leader, or the
+/// transaction fails.
+pub async fn announce(meta: &impl Replicated, gateway: &Gateway) -> Result<Reported> {
+    retried(|| try_announce(meta, gateway)).await
+}
+
+async fn try_announce(meta: &impl Replicated, gateway: &Gateway) -> Result<Reported> {
+    let (key, value) = (gateway.key(), gateway.value());
+    let mut txn = meta.begin().await?;
+    if txn.get(&key)?.as_deref() == Some(value.as_slice()) {
+        return Ok(Reported::Stale);
+    }
     txn.put(key, value);
     let _version = txn.commit().await?;
     Ok(Reported::Recorded)

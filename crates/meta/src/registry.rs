@@ -5,6 +5,7 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_consensus::NodeId;
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{KvStateOn, Medium};
 use oleaph_wal::Protection;
@@ -12,6 +13,7 @@ use oleaph_wal::Protection;
 use crate::error::Unread;
 
 use crate::durability::{DURABILITIES, DURABILITIES_END, Durability};
+use crate::gateway::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::mix::{MIXES, MIXES_END, Mix};
 use crate::namespace::{Assurance, Namespace, NamespaceName};
 use crate::placement::Placement;
@@ -182,6 +184,8 @@ pub struct Registry {
     /// The namespaces whose replicas sign their logs.
     signed: BTreeSet<NamespaceId>,
     placements: BTreeMap<ShardId, Placement>,
+    /// Where each node that serves Redis clients serves them.
+    gateways: BTreeMap<NodeId, Gateway>,
     next: ShardId,
 }
 
@@ -243,12 +247,19 @@ impl Registry {
         let _founding: &mut Placement = placements
             .entry(ShardId::FIRST)
             .or_insert_with(|| Placement::new(Shard::first(), BTreeSet::new(), 0));
+        let mut gateways = BTreeMap::new();
+        for entry in kv.range(Bound::Included(GATEWAYS), Bound::Excluded(GATEWAYS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let gateway = Gateway::from_record(&key, &value)?;
+            let _earlier: Option<Gateway> = gateways.insert(gateway.node(), gateway);
+        }
         Ok(Self {
             namespaces,
             mixes,
             durabilities,
             signed,
             placements,
+            gateways,
             next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
         })
     }
@@ -313,6 +324,17 @@ impl Registry {
         self.placements.values()
     }
 
+    /// Where `node` serves Redis clients, if it does.
+    #[must_use]
+    pub fn gateway(&self, node: NodeId) -> Option<&Gateway> {
+        self.gateways.get(&node)
+    }
+
+    /// Every node that serves Redis clients, by id.
+    pub fn gateways(&self) -> impl Iterator<Item = &Gateway> {
+        self.gateways.values()
+    }
+
     /// The id the next split will get.
     #[must_use]
     pub const fn next(&self) -> ShardId {
@@ -331,9 +353,10 @@ impl Registry {
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
     /// | count u32 (bytes(name) bytes(namespace))* | count u32 (low u32
     /// high u32)* | count u32 (namespace u32 durability)* | count u32
-    /// namespace u32*`, placements by id, namespaces by name, pairs given
-    /// leave to mix, durabilities and the namespaces that sign by
-    /// namespace in order, each as [`Placement::encode`],
+    /// namespace u32* | count u32 (node u64 addr)*`, placements by id,
+    /// namespaces by name, pairs given leave to mix, durabilities and the
+    /// namespaces that sign by namespace in order, and gateways by node,
+    /// each as [`Placement::encode`],
     /// [`Namespace::encode`] and a durability's record write it. The
     /// default namespace is left out, since every registry holds it, and
     /// so is every durability that is [`Durability::Sync`].
@@ -373,6 +396,11 @@ impl Registry {
         out.extend_from_slice(&signed_count.to_le_bytes());
         for id in &self.signed {
             out.extend_from_slice(&id.get().to_le_bytes());
+        }
+        let gateway_count = u32::try_from(self.gateways.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&gateway_count.to_le_bytes());
+        for gateway in self.gateways.values() {
+            gateway.encode(out);
         }
         Ok(())
     }
@@ -443,12 +471,25 @@ impl Registry {
             }
             let _new: bool = signed.insert(id);
         }
+        let mut gateways = BTreeMap::new();
+        for _ in 0..reader.read::<u32>()? {
+            let gateway = Gateway::decode(reader)?;
+            // Above the last, so in order and once.
+            if gateways
+                .last_key_value()
+                .is_some_and(|(last, _)| *last >= gateway.node())
+            {
+                return Err(DecodeError::Invalid);
+            }
+            let _earlier: Option<Gateway> = gateways.insert(gateway.node(), gateway);
+        }
         Ok(Self {
             namespaces,
             mixes,
             durabilities,
             signed,
             placements,
+            gateways,
             next,
         })
     }
@@ -468,6 +509,7 @@ mod tests {
     use super::{NEXT, Registry, namespace_key, next_namespace, shard_key};
     use crate::durability::{Durability, Period};
     use crate::error::Unread;
+    use crate::gateway::Gateway;
     use crate::mix::Mix;
     use crate::namespace::{Assurance, Namespace, NamespaceName};
     use crate::placement::Placement;
@@ -675,14 +717,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(8);
+            let at = listed.len().saturating_sub(12);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&0_u32.to_le_bytes());
+            listed.extend_from_slice(&[0_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat());
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -756,12 +798,13 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(4);
+            let at = listed.len().saturating_sub(8);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
             }
+            listed.extend_from_slice(&0_u32.to_le_bytes());
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -772,6 +815,50 @@ mod tests {
         ] {
             assert_eq!(signed_wire(ids), Err(DecodeError::Invalid), "{why}");
         }
+    }
+
+    #[test]
+    fn nodes_serve_redis_clients_where_their_records_say() {
+        let mut state = KvState::default();
+        let two = Gateway::new(NodeId::new(2), "127.0.0.1:6380".parse().unwrap());
+        let one = Gateway::new(NodeId::new(1), "[::1]:6379".parse().unwrap());
+        record(&mut state, 1, two.key(), two.value());
+        record(&mut state, 2, one.key(), one.value());
+        let registry = Registry::read(&state).unwrap();
+        assert_eq!(registry.gateway(NodeId::new(2)), Some(&two));
+        assert_eq!(registry.gateway(NodeId::new(3)), None, "no record");
+        assert_eq!(
+            registry.gateways().collect::<Vec<_>>(),
+            [&one, &two],
+            "by node"
+        );
+        let mut out = Vec::new();
+        registry.encode(&mut out).unwrap();
+        assert_eq!(
+            Registry::decode(&mut Reader::new(&out)),
+            Ok(registry),
+            "roundtrip"
+        );
+        let mut bad = state.clone();
+        record(&mut bad, 3, b"gateway/\x01".to_vec(), one.value());
+        assert!(Registry::read(&bad).is_err(), "a short key");
+        let listed = |gateways: &[Gateway]| {
+            let mut listed = wire(&[]);
+            let at = listed.len().saturating_sub(4);
+            listed.truncate(at);
+            listed.extend_from_slice(&u32::try_from(gateways.len()).unwrap().to_le_bytes());
+            for gateway in gateways {
+                gateway.encode(&mut listed);
+            }
+            Registry::decode(&mut Reader::new(&listed))
+        };
+        assert!(listed(&[one, two]).is_ok(), "in order");
+        assert_eq!(
+            listed(&[two, one]),
+            Err(DecodeError::Invalid),
+            "out of order"
+        );
+        assert_eq!(listed(&[one, one]), Err(DecodeError::Invalid), "twice");
     }
 
     /// A namespace's record.
@@ -793,9 +880,11 @@ mod tests {
             put_bytes(&mut out, name.as_bytes()).unwrap();
             put_bytes(&mut out, &namespace(*id)).unwrap();
         }
-        // No pairs mix, every namespace syncs, and none signs.
+        // No pairs mix, every namespace syncs, none signs, and no node
+        // serves Redis clients.
         out.extend_from_slice(
             &[
+                0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),
                 0_u32.to_le_bytes(),

@@ -237,7 +237,7 @@ redis-cli get apple
 `ZRANGE [BYSCORE] [REV] [LIMIT] [WITHSCORES]`・`ZREVRANGE`・`ZRANGEBYSCORE`・
 `ZREVRANGEBYSCORE`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・
 `WATCH`・`UNWATCH`)と接続まわり
-(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
+(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`CLUSTER`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
 シャードが適用するときに読んで書く 1 つのスクリプトになる。
@@ -266,6 +266,17 @@ Sorted Set も見出し(メンバー数と期限)の下に、メンバーごと�
 位置・`ZCOUNT` はメンバー数によらず木を数段たどるだけで 1 往復で答える。BFT の名前空間では集合を
 1 版で丸ごと読んで数える。Redis と違う点: `BYLEX` は使えない、`ZRANGE` などは `MULTI` の中に
 入れられない、スコアは RESP3 でも文字列で返す、1 回の `ZRANGE` が返すのは 65536 件まで。
+
+ノードは `--redis <addr>` で自分の中から既定の名前空間を配る(自分が率いないシャードの分は
+QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノードとして配る: Redis を
+配るノードはそれぞれのアドレスをメタシャードに記録し、各シャードのスロットをそのリーダーの
+ノードのものとして `CLUSTER SLOTS`・`CLUSTER SHARDS`・`CLUSTER NODES`・`CLUSTER INFO`・
+`CLUSTER MYID`・`CLUSTER KEYSLOT` に答える。他のノードが率いるスロットのキーには
+`MOVED <slot> <addr>` を返すので、`redis-cli -c` や `redis-benchmark --cluster` などの Cluster 対応
+クライアントはリーダーに直接繋ぐ。1 つのコマンドや `MULTI` のキーが複数のスロットにまたがると
+`CROSSSLOT`。`READONLY`・`READWRITE`・`ASKING` は何も変えず `OK`。リーダーが Redis を配らない
+シャードのスロットは受けたノードが自分の分として転送する。console の `split slot <n>` は
+スロット `n` の始まりで既定の名前空間のシャードを割る。
 
 ## BFT シャードを動かす(試作)
 

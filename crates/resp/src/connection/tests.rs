@@ -9,7 +9,7 @@ use oleaph_storage::{WriteBatch, integer};
 use super::{After, Connection, Cursors, MOST_PAGES};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
-use crate::memory::Memory;
+use crate::keyspace::memory::Memory;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
 
@@ -45,6 +45,7 @@ fn check(lines: &[(&str, &str)]) {
     }
 }
 
+mod cluster;
 mod hash;
 mod sorted;
 

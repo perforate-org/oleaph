@@ -16,7 +16,7 @@
 //!        | 6 mix bytes(name) bytes(name) | 7 keep bytes(name) durability
 //!        | 8 operate handover | 9 order order | 10 moves
 //!        | 11 advance serial u64 stage | 12 note serial u64 flushed
-//!        | 13 protect bytes(name) protection
+//!        | 13 protect bytes(name) protection | 14 announce gateway
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -44,10 +44,11 @@
 //! ```
 //!
 //! `placement`, `registry`, `shard`, `namespace`, `handover`, `order`,
-//! `moves` and `flushed` are as [`Placement::encode`],
+//! `moves`, `flushed` and `gateway` are as [`Placement::encode`],
 //! [`Registry::encode`], [`Shard::encode`], [`Namespace::encode`],
-//! [`Handover::encode`], [`Order::encode`], [`Moves::encode`] and
-//! [`Flushed::encode`] write them.
+//! [`Handover::encode`], [`Order::encode`], [`Moves::encode`],
+//! [`Flushed::encode`] and the registry's gateways (`node u64 addr`)
+//! write them. An announce is answered as a report is.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -59,11 +60,12 @@ use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_wal::Protection;
 
 use crate::client::{
-    Created, Keeping, Mixing, Protecting, allocate, charter, create, keep, mix, protect, registry,
-    report,
+    Created, Keeping, Mixing, Protecting, allocate, announce, charter, create, keep, mix, protect,
+    registry, report,
 };
 use crate::durability::Durability;
 use crate::error::{MetaError, Result};
+use crate::gateway::Gateway;
 use crate::mix::Mix;
 #[cfg(doc)]
 use crate::moving::Flushed;
@@ -89,6 +91,7 @@ const MOVES: u8 = 10;
 const ADVANCE: u8 = 11;
 const NOTE: u8 = 12;
 const PROTECT: u8 = 13;
+const ANNOUNCE: u8 = 14;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -159,6 +162,8 @@ pub enum Call {
     Note(Note),
     /// [`protect`] the logs of the namespace so called as this says.
     Protect(NamespaceName, Protection),
+    /// [`announce`] where a node serves Redis clients.
+    Announce(Gateway),
 }
 
 /// What [`create`] is asked to make: a crash fault tolerant namespace's
@@ -372,6 +377,10 @@ impl Call {
                 out.push(NOTE);
                 note.encode(&mut out)?;
             }
+            Self::Announce(gateway) => {
+                out.push(ANNOUNCE);
+                gateway.encode(&mut out);
+            }
         }
         Ok(out)
     }
@@ -406,6 +415,7 @@ impl Call {
             MOVES => Self::Moves,
             ADVANCE => Self::Advance(Advance::decode(&mut reader)?),
             NOTE => Self::Note(Note::decode(&mut reader)?),
+            ANNOUNCE => Self::Announce(Gateway::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -618,6 +628,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
         Call::Protect(name, protection) => protect(meta, name, *protection)
             .await
             .map(Answer::Protecting),
+        Call::Announce(gateway) => announce(meta, gateway).await.map(Answer::Reported),
     };
     answered.unwrap_or_else(|error| {
         if let MetaError::Consensus(oleaph_consensus::Error::NotLeader { leader }) = &error {
@@ -676,6 +687,19 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// As [`report`], and as [`Meta::call`].
     pub async fn report(&self, placement: &Placement) -> Result<Reported> {
         let answer = self.call(Call::Report(placement.clone())).await?;
+        let Answer::Reported(reported) = answer else {
+            return Err(unanswered(answer));
+        };
+        Ok(reported)
+    }
+
+    /// [`announce`] on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`announce`], and as [`Meta::call`].
+    pub async fn announce(&self, gateway: Gateway) -> Result<Reported> {
+        let answer = self.call(Call::Announce(gateway)).await?;
         let Answer::Reported(reported) = answer else {
             return Err(unanswered(answer));
         };
@@ -916,6 +940,7 @@ mod tests {
 
     use crate::client::{Created, Keeping, Mixing, Protecting};
     use crate::durability::tests::durabilities;
+    use crate::gateway::tests::gateways;
     use crate::mix::tests::mixes;
     use crate::moving::tests::stages;
     use crate::moving::{
@@ -932,11 +957,19 @@ mod tests {
 
     /// A registry of `placements`, one per shard but the meta shard, and
     /// `next`.
-    fn registry(next: u64, placements: Vec<crate::Placement>) -> Registry {
+    fn registry(
+        next: u64,
+        placements: Vec<crate::Placement>,
+        gateways: Vec<crate::Gateway>,
+    ) -> Registry {
         let by_id: BTreeMap<_, _> = placements
             .into_iter()
             .filter(|placement| placement.id() != ShardId::META)
             .map(|placement| (placement.id(), placement))
+            .collect();
+        let by_node: BTreeMap<_, _> = gateways
+            .into_iter()
+            .map(|gateway| (gateway.node(), gateway))
             .collect();
         let mut out = next.to_le_bytes().to_vec();
         out.extend_from_slice(&u32::try_from(by_id.len()).unwrap().to_le_bytes());
@@ -954,6 +987,10 @@ mod tests {
             ]
             .concat(),
         );
+        out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
+        for gateway in by_node.values() {
+            gateway.encode(&mut out);
+        }
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -1002,6 +1039,7 @@ mod tests {
             }),
             orders().prop_map(Call::Order),
             Just(Call::Moves),
+            gateways().prop_map(Call::Announce),
             (any::<u64>(), stages())
                 .prop_map(|(serial, stage)| Call::Advance(Advance::new(serial, stage))),
             (
@@ -1023,8 +1061,14 @@ mod tests {
             any::<u64>().prop_map(|id| Answer::Allocated(ShardId::new(id))),
             Just(Answer::Reported(Reported::Recorded)),
             Just(Answer::Reported(Reported::Stale)),
-            (any::<u64>(), proptest::collection::vec(placements(), 0..3))
-                .prop_map(|(next, placements)| Answer::Registry(registry(next, placements))),
+            (
+                any::<u64>(),
+                proptest::collection::vec(placements(), 0..3),
+                proptest::collection::vec(gateways(), 0..3)
+            )
+                .prop_map(|(next, placements, gateways)| {
+                    Answer::Registry(registry(next, placements, gateways))
+                }),
             proptest::option::of(any::<u64>())
                 .prop_map(|leader| Answer::NotLeader(leader.map(NodeId::new))),
             ".{0,8}".prop_map(Answer::Failed),
@@ -1131,7 +1175,7 @@ mod tests {
 
     #[test]
     fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-        assert_eq!(Call::decode(&[14]), Err(DecodeError::Tag(14)), "call");
+        assert_eq!(Call::decode(&[15]), Err(DecodeError::Tag(15)), "call");
         assert_eq!(
             Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
             Err(DecodeError::Tag(4)),
@@ -1185,7 +1229,9 @@ mod tests {
         assert_eq!(Call::decode(&[1, 0]), Err(DecodeError::Trailing), "call");
         let Answer::Registry(registry) = Answer::decode(&{
             let mut out = vec![3];
-            registry(5, Vec::new()).encode(&mut out).unwrap();
+            registry(5, Vec::new(), Vec::new())
+                .encode(&mut out)
+                .unwrap();
             out
         })
         .unwrap() else {
