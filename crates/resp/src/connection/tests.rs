@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 use oleaph_storage::{WriteBatch, integer};
 
-use super::{After, Connection, Cursors, MOST_PAGES, MOST_ROW};
+use super::{After, Connection, MOST_HEARD, MOST_PAGES, MOST_ROW, Server};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
 use crate::keyspace::memory::Memory;
@@ -23,8 +23,8 @@ fn one(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
 
 /// Runs each line on one connection, and shows each reply as RESP.
 fn session(memory: &Memory, lines: &[&str]) -> Vec<String> {
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(memory, &cursors, 7);
+    let server = Server::default();
+    let mut connection = Connection::new(memory, &server, 7);
     lines
         .iter()
         .map(|line| {
@@ -45,6 +45,7 @@ fn check(lines: &[(&str, &str)]) {
     }
 }
 
+mod channel;
 mod cluster;
 mod hash;
 mod list;
@@ -374,8 +375,8 @@ fn the_connection_and_server_commands_answer() {
 /// Runs `lines` on one connection as one row, as a client sends them
 /// without waiting for replies: each reply as RESP.
 fn row(memory: &Memory, lines: &[&str]) -> Vec<String> {
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(memory, &cursors, 7);
+    let server = Server::default();
+    let mut connection = Connection::new(memory, &server, 7);
     let commands = lines
         .iter()
         .map(|line| crate::read(Request::new(words(line.as_bytes()).unwrap())))
@@ -555,8 +556,8 @@ fn a_long_row_runs_in_parts() {
 #[test]
 fn quit_closes_once_answered() {
     let memory = Memory::default();
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(&memory, &cursors, 1);
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 1);
     let command = crate::read(Request::new(vec![b"QUIT".to_vec()])).unwrap();
     let (reply, after) = connection.run(command).now_or_never().unwrap();
     assert_eq!((reply, after), (Reply::OK, After::Close), "closes");
@@ -565,14 +566,14 @@ fn quit_closes_once_answered() {
 
 #[test]
 fn cursors_are_forgotten_oldest_first() {
-    let cursors = Cursors::default();
-    let first = cursors.keep(b"a".to_vec());
+    let server = Server::default();
+    let first = server.cursors.keep(b"a".to_vec());
     for _ in 0..super::MOST_CURSORS {
-        let _cursor = cursors.keep(b"b".to_vec());
+        let _cursor = server.cursors.keep(b"b".to_vec());
     }
-    assert_eq!(cursors.start(first), None, "forgotten");
-    assert_eq!(cursors.start(first + 1), Some(b"b".to_vec()), "kept");
-    assert_eq!(cursors.start(0), Some(Vec::new()), "zero starts");
+    assert_eq!(server.cursors.start(first), None, "forgotten");
+    assert_eq!(server.cursors.start(first + 1), Some(b"b".to_vec()), "kept");
+    assert_eq!(server.cursors.start(0), Some(Vec::new()), "zero starts");
 }
 
 /// A model of the strings: what each command does to a map.
@@ -647,8 +648,8 @@ proptest! {
     #[test]
     fn commands_do_what_the_model_does(ops in proptest::collection::vec(op(), 0..24)) {
         let memory = Memory::default();
-        let cursors = Cursors::default();
-        let mut connection = Connection::new(&memory, &cursors, 1);
+        let server = Server::default();
+        let mut connection = Connection::new(&memory, &server, 1);
         let mut held = BTreeMap::new();
         for op in &ops {
             let command = crate::read(op.request()).unwrap();
@@ -662,10 +663,10 @@ proptest! {
 /// Runs each `(client, line)` on the connection of that client, two of
 /// them on `memory`, and checks each reply.
 fn check_two(memory: &Memory, lines: &[(usize, &str, &str)]) {
-    let cursors = Cursors::default();
+    let server = Server::default();
     let mut connections = [
-        Connection::new(memory, &cursors, 1),
-        Connection::new(memory, &cursors, 2),
+        Connection::new(memory, &server, 1),
+        Connection::new(memory, &server, 2),
     ];
     for (client, line, expected) in lines {
         let connection = &mut connections[*client];

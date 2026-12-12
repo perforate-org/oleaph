@@ -417,6 +417,39 @@ pub enum Command {
     Unsorted(Unsorted),
     /// A command on a list.
     List(List),
+    /// A command about channels, which carry messages to whoever
+    /// listens and keep none.
+    Channel(Channel),
+}
+
+/// What a connection listens on: a channel by name, or every channel a
+/// pattern matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Listened {
+    /// A channel: `SUBSCRIBE`.
+    Channel,
+    /// A pattern of channels: `PSUBSCRIBE`.
+    Pattern,
+}
+
+/// A command about channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Channel {
+    /// `SUBSCRIBE channel ...` and `PSUBSCRIBE pattern ...`: listen.
+    Subscribe(Listened, Vec<Vec<u8>>),
+    /// `UNSUBSCRIBE [channel ...]` and `PUNSUBSCRIBE [pattern ...]`:
+    /// stop listening, on every one if none is named.
+    Unsubscribe(Listened, Vec<Vec<u8>>),
+    /// `PUBLISH channel message`.
+    Publish(Vec<u8>, Vec<u8>),
+    /// `PUBSUB CHANNELS [pattern]`: the channels someone listens on.
+    Channels(Option<Pattern>),
+    /// `PUBSUB NUMSUB [channel ...]`: how many listen on each.
+    NumSub(Vec<Vec<u8>>),
+    /// `PUBSUB NUMPAT`: how many patterns are listened on.
+    NumPat,
 }
 
 /// How a command on several sets combines them.

@@ -10,7 +10,8 @@
 //! - [`Connection`] runs commands on a [`Keyspace`]: one namespace of a
 //!   cluster, as [`Namespaced`] reaches it, each command touching one
 //!   shard where it can.
-//! - [`serve`] answers clients over TCP.
+//! - [`serve`] answers clients over TCP, and sends each what it hears on
+//!   the channels it listens on as it hears it.
 //!
 //! Every value is a string. Commands that read and then write, such as
 //! `INCR` and `SET NX`, go to the shard as a script that it runs as it
@@ -25,6 +26,10 @@
 //! from the moment its command applies, and reads at the newest version
 //! judge it by the leader's clock. `INCR` and `APPEND` keep a value's
 //! lifetime and `SET` without `KEEPTTL` ends it, as in Redis.
+//!
+//! Channels carry messages and keep none, as Redis's do: `PUBLISH` hands
+//! a message to the connections of the [`Server`] that listen on its
+//! channel when it is published, and to no one else.
 
 pub mod frame;
 
@@ -39,11 +44,11 @@ mod reply;
 mod serve;
 
 pub use command::{
-    Added, Answer, Ask, Asked, Beat, Bounds, Catalog, Combine, Command, Control, Ends, Gathered,
-    Hash, List, Lives, Many, Order, Place, Reading, Renew, Sample, Score, Seek, Shown, Side,
-    Sorted, Tally, Told, Unsorted, When, Whole,
+    Added, Answer, Ask, Asked, Beat, Bounds, Catalog, Channel, Combine, Command, Control, Ends,
+    Gathered, Hash, List, Listened, Lives, Many, Order, Place, Reading, Renew, Sample, Score, Seek,
+    Shown, Side, Sorted, Tally, Told, Unsorted, When, Whole,
 };
-pub use connection::{After, Connection, Cursors};
+pub use connection::{After, Connection, Server};
 pub use grammar::read;
 pub use keyspace::{Cluster, Keyspace, Namespaced, Topology};
 pub use pattern::Pattern;
