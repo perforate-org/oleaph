@@ -32,7 +32,7 @@ use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Rank, Time, View};
 use crate::vote::{
-    Ballot, BlockId, Certificate, Introduction, Introductions, Justify, Stage, Vote,
+    Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Stage, Vote,
 };
 
 /// How far past its own clock a replica lets the time of a block it votes
@@ -183,7 +183,7 @@ pub struct Core {
     /// The view this replica is in.
     view: View,
     /// The block of each rank it shared notarization for in its view.
-    noted: BTreeMap<Rank, BlockId>,
+    noted: BTreeSet<(Rank, BlockId)>,
     /// The last view it proposed in.
     proposed: View,
     /// The notarization of the view before that it entered its view on.
@@ -213,7 +213,11 @@ pub struct Core {
     /// Blocks it asked for.
     wanted: BTreeSet<BlockId>,
     /// The votes it collects, by view, stage and block.
-    votes: BTreeMap<(View, Stage, BlockId), BTreeMap<NodeId, Ballot>>,
+    votes: BTreeMap<(View, Stage, BlockId), BTreeMap<NodeId, Vote>>,
+    /// The notarizations of its view and the view before that it holds no
+    /// fast votes enough to unlock yet, which it may not leave its view
+    /// on, nor propose on.
+    locked: BTreeMap<(View, BlockId), Certificate>,
     /// Commands submitted and not yet decided.
     pending: Vec<Vec<u8>>,
     /// The certified checkpoint its blocks start after: those before it
@@ -331,6 +335,7 @@ impl Core {
             heard,
             wanted: BTreeSet::new(),
             votes: BTreeMap::new(),
+            locked: BTreeMap::new(),
             pending: Vec::new(),
             base: certified.clone(),
             tally: Tally::since(certified),
@@ -515,6 +520,7 @@ impl Core {
         self.heard.clear();
         self.wanted.clear();
         self.votes.clear();
+        self.locked.clear();
         self.shared = None;
         self.ending = None;
         self.handed.clear();
@@ -1110,6 +1116,8 @@ impl Core {
         self.heard = self.heard.split_off(&(view, BlockId::GENESIS));
         self.cast
             .retain(|vote| vote.stage() == Stage::Finalize || vote.view().next() == Some(view));
+        self.locked
+            .retain(|(locked, _), _| locked.next() >= Some(view));
         self.turn = Rank::TOP;
         self.stalls = 0;
         self.handed.clear();
@@ -1235,7 +1243,7 @@ impl Core {
         for vote in &self.cast {
             self.effects.send(To::Others, Message::Vote(vote.clone()));
         }
-        for id in self.noted.values() {
+        for (_, id) in &self.noted {
             if let (Some(seal), Some(block)) =
                 (self.heard.get(&(self.view, *id)), self.blocks.get(id))
             {
@@ -1273,58 +1281,138 @@ impl Core {
 
     // --- Notarization and finalization ---
 
-    /// Learns of `certificate`, a valid one: a notarization may move it
-    /// on to the next view, and a finalization decides its block.
+    /// Learns of `certificate`, a valid one: a finalization, or a
+    /// notarization that `n - p` fast votes make, decides its block, and a
+    /// notarization may move it on to the next view.
     fn observe(&mut self, certificate: Certificate) {
         let (view, block) = (certificate.view(), certificate.block());
         // Of a view it decided, a notarization may still move it on: it
         // may have learned the decision first.
         let decided = view <= self.committed.1;
-        match certificate.stage() {
-            Stage::Finalize if decided => {}
-            Stage::Finalize => {
-                if self
-                    .finalized
-                    .as_ref()
-                    .is_none_or(|newest| newest.view() < view)
-                {
-                    self.finalized = Some(certificate);
-                }
-                self.trace(block);
-                self.decide_finalized();
+        if !decided {
+            self.trace(block);
+        }
+        if certificate.finalizes(self.config.committee.tolerance()) && !decided {
+            if self
+                .finalized
+                .as_ref()
+                .is_none_or(|newest| newest.view() < view)
+            {
+                self.finalized = Some(certificate.clone());
             }
-            Stage::Notarize(_) => {
-                if !decided {
-                    self.trace(block);
-                }
-                if view >= self.view
-                    && let Some(next) = view.next()
-                {
-                    self.leave((view, block));
-                    self.enter(next, Justify::Certified(certificate));
-                } else if view.next() == Some(self.view) && self.entered.view() < view {
-                    // Restarted in its view, it learns again what it
-                    // entered on, and may propose on it.
-                    self.entered = Justify::Certified(certificate);
-                    self.offer();
-                }
-            }
+            self.decide_finalized();
+        }
+        if let Stage::Notarize(_) = certificate.stage() {
+            self.notarized(certificate);
+        }
+    }
+
+    /// Learns that `certificate`, a notarization, notarizes its block. Of
+    /// its view or a later one, it leaves its view for the one after, on
+    /// that block, once it sees the block unlocked; until then it holds
+    /// the notarization. Of the view before its own, after a restart, the
+    /// notarization is what it entered on.
+    fn notarized(&mut self, certificate: Certificate) {
+        let (view, block) = (certificate.view(), certificate.block());
+        let ahead = view >= self.view;
+        let entered = view.next() == Some(self.view) && self.entered.view() < view;
+        if !ahead && !entered {
+            return;
+        }
+        let Some(unlocked) = self.unlock(&certificate) else {
+            drop(self.locked.insert((view, block), certificate));
+            return;
+        };
+        drop(self.locked.remove(&(view, block)));
+        if ahead && let Some(next) = view.next() {
+            self.leave((view, block));
+            self.enter(next, Justify::Certified(unlocked));
+        } else {
+            // Restarted in its view, it learns again what it entered on,
+            // and may propose on it.
+            self.entered = Justify::Certified(unlocked);
+            self.offer();
+        }
+    }
+
+    /// The notarization `certificate` with the fast votes that unlock its
+    /// block, if those it holds and those the certificate carries do: none
+    /// if its own unlock it.
+    fn unlock(&self, certificate: &Certificate) -> Option<Certificate> {
+        let tolerance = self.config.committee.tolerance();
+        let view = certificate.view();
+        let Stage::Notarize(_) = certificate.stage() else {
+            return None;
+        };
+        // The view is ranked on the chain the block extends.
+        let top = self
+            .blocks
+            .get(&certificate.block())
+            .and_then(|block| self.ranking_on(view, block.parent()).ok())
+            .and_then(|ranking| ranking.at(Rank::TOP));
+        if certificate.unlocked(tolerance, top) {
+            return Some(certificate.clone());
+        }
+        let backing: Vec<Backing> = self.backing(view, top);
+        let backed = certificate.clone().backed(backing);
+        backed.unlocked(tolerance, top).then_some(backed)
+    }
+
+    /// The fast votes it holds for blocks of `view`: the shares marked fast
+    /// it counted, and the proposals of blocks of the top rank it heard,
+    /// with `top` the view's top proposer.
+    fn backing(&self, view: View, top: Option<NodeId>) -> Vec<Backing> {
+        let shares = self
+            .votes
+            .range((view, Stage::Notarize(Rank::TOP), BlockId::GENESIS)..)
+            .take_while(|((of, _, _), _)| *of == view)
+            .flat_map(|(_, voters)| voters.values())
+            .filter(|vote| vote.mark() == Mark::Fast)
+            .cloned()
+            .map(Backing::Vote);
+        let tops = self
+            .heard
+            .range((view, BlockId::GENESIS)..)
+            .take_while(|((of, _), _)| *of == view)
+            .filter(|((_, id), seal)| {
+                Some(seal.proposer()) == top
+                    && self
+                        .blocks
+                        .get(id)
+                        .is_some_and(|block| block.rank() == Rank::TOP)
+            })
+            .map(|((_, id), seal)| Backing::Top(*id, seal.clone()));
+        shares.chain(tops).collect()
+    }
+
+    /// Takes up again the notarizations of `view` it held, which the fast
+    /// votes it just counted may unlock.
+    fn unlock_held(&mut self, view: View) {
+        let held: Vec<Certificate> = self
+            .locked
+            .range((view, BlockId::GENESIS)..)
+            .take_while(|((of, _), _)| *of == view)
+            .map(|(_, certificate)| certificate.clone())
+            .collect();
+        for certificate in held {
+            self.notarized(certificate);
         }
     }
 
     /// Leaves its view on `block` of `view`, notarized: when that is its
-    /// view and it shared notarization for no other block there, it
-    /// shares finalization for it.
+    /// view, undecided, and it shared notarization for no other block
+    /// there, it shares finalization for it. A view the fast path decided
+    /// needs no finalization.
     fn leave(&mut self, (view, block): (View, BlockId)) {
-        let alone = self.noted.values().all(|noted| *noted == block);
-        if !alone || view != self.view || self.ending.is_some() {
+        let alone = self.noted.iter().all(|(_, noted)| *noted == block);
+        if !alone || view != self.view || view <= self.committed.1 || self.ending.is_some() {
             return;
         }
         let vote = Vote::sign(
             &self.signer(),
             self.config.domain,
             self.node(),
-            (self.view, Stage::Finalize),
+            (self.view, Stage::Finalize, Mark::Plain),
             block,
         );
         self.cast_vote(vote);
@@ -1343,13 +1431,15 @@ impl Core {
     /// Shares notarization for the blocks of its view it may: as many
     /// ranks as it may, the lowest first.
     fn notarize_any(&mut self) {
-        let candidates: Vec<BlockId> = self
+        let mut candidates: Vec<(Rank, BlockId)> = self
             .blocks
             .values()
             .filter(|block| block.view() == self.view)
-            .map(Block::id)
+            .map(|block| (block.rank(), block.id()))
             .collect();
-        for id in candidates {
+        // The lowest rank first: its first share is its fast vote.
+        candidates.sort_unstable();
+        for (_, id) in candidates {
             // Most blocks are not fit yet, or not fit at all: one that
             // never will be was rejected as it came.
             let _unfit: Result<(), Rejection> = self.notarize(id);
@@ -1361,23 +1451,34 @@ impl Core {
         let block = self.blocks.get(&id).ok_or(Rejection::Unwanted)?;
         self.check_notarize(block)?;
         let (view, rank) = (block.view(), block.rank());
-        let _noted = self.noted.insert(rank, id);
-        let vote = Vote::sign(
-            &self.signer(),
-            self.config.domain,
-            self.node(),
-            (view, Stage::Notarize(rank)),
-            id,
-        );
+        // Its first share of a view is its fast vote.
+        let mark = if self.noted.is_empty() {
+            Mark::Fast
+        } else {
+            Mark::Plain
+        };
+        // A second share for the top rank, its proposer having equivocated,
+        // has no leaf of its own: it signs it with its identity key.
+        let again = self.noted.iter().any(|(of, _)| *of == rank);
+        let _noted = self.noted.insert((rank, id));
+        let at = (view, Stage::Notarize(rank), mark);
+        let vote = if again {
+            Vote::sign(&self.config.key, self.config.domain, self.node(), at, id)
+        } else {
+            Vote::sign(&self.signer(), self.config.domain, self.node(), at, id)
+        };
         self.cast_vote(vote);
         Ok(())
     }
 
     /// Whether this replica may share notarization for `block`, a valid
     /// one it holds: in its own view, once its rank's turn came, once for
-    /// its rank, for no rank that proposed twice, above no lower rank it
-    /// holds a block of that did not, and not dated more than [`DRIFT`]
-    /// past its clock.
+    /// the block; of a rank after the top, once for the rank and for no
+    /// rank that proposed twice; above no lower rank it holds a block of
+    /// that did not, and not dated more than [`DRIFT`] past its clock.
+    /// Of the top rank it shares for every block, as in Banyan: should its
+    /// proposer equivocate, the block most fast votes back must be
+    /// notarized for the view to be unlocked.
     fn check_notarize(&self, block: &Block) -> Result<(), Rejection> {
         if self.ending.is_some() {
             return Err(Rejection::Ended(self.epoch()));
@@ -1389,7 +1490,9 @@ impl Core {
         if rank > self.turn {
             return Err(Rejection::Untimely(view, rank));
         }
-        if self.noted.contains_key(&rank) || self.disqualified(rank) {
+        let once = rank == Rank::TOP
+            || !(self.noted.iter().any(|(of, _)| *of == rank) || self.disqualified(rank));
+        if self.noted.contains(&(rank, block.id())) || !once {
             return Err(Rejection::Voted(view, rank));
         }
         if self.outranked(rank) {
@@ -1430,15 +1533,28 @@ impl Core {
         Ok(())
     }
 
-    /// Counts a valid vote, and takes in the certificate it completes.
+    /// Counts a valid vote, and takes in the certificate it completes. A
+    /// fast vote may also unlock a notarization it holds.
     fn count_vote(&mut self, vote: Vote) {
         let (view, stage, block) = (vote.view(), vote.stage(), vote.block());
-        let voter = vote.voter();
-        let ballots = self.votes.entry((view, stage, block)).or_default();
-        drop(ballots.insert(voter, vote.into_ballot()));
-        if ballots.len() >= self.config.committee.quorum() {
-            let certificate = Certificate::new((view, stage), block, ballots.clone());
+        let fast = vote.mark() == Mark::Fast;
+        let votes = self.votes.entry((view, stage, block)).or_default();
+        drop(votes.insert(vote.voter(), vote));
+        if votes.len() >= self.config.committee.quorum() {
+            let marked = votes
+                .values()
+                .filter(|vote| vote.mark() == Mark::Fast)
+                .map(Vote::voter)
+                .collect();
+            let ballots = votes
+                .iter()
+                .map(|(voter, vote)| (*voter, vote.ballot().clone()))
+                .collect();
+            let certificate = Certificate::new((view, stage), block, ballots).marked(marked);
             self.observe(certificate);
+        }
+        if fast {
+            self.unlock_held(view);
         }
     }
 
@@ -1566,10 +1682,16 @@ impl Core {
     fn store(&mut self, block: Block) {
         let id = block.id();
         let _known: bool = self.wanted.remove(&id);
+        let view = block.view();
         if let Entry::Vacant(entry) = self.blocks.entry(id) {
             self.learned.push(block.clone());
             let _stored: &mut Block = entry.insert(block);
             self.hear(id);
+        }
+        // A notarization of a block it lacked waited for it: the block's
+        // parent ranks its view, and so tells whose seal unlocks it.
+        if self.locked.contains_key(&(view, id)) {
+            self.unlock_held(view);
         }
         self.decide_finalized();
     }
@@ -1672,7 +1794,10 @@ impl Core {
         let Some(rank) = ranking.of(self.node()) else {
             return;
         };
-        if rank > self.turn || self.outranked(rank) {
+        // A proposal of the top rank is its proposer's fast vote: after a
+        // share, it would be its second.
+        if rank > self.turn || self.outranked(rank) || (rank == Rank::TOP && !self.noted.is_empty())
+        {
             return;
         }
         let commands = self.unproposed(self.entered.block());
@@ -1751,7 +1876,14 @@ impl Core {
         if block.view() >= self.view && self.heard.insert((block.view(), id), seal).is_none() {
             self.sealed.push((block.view(), id));
         }
+        let (view, rank) = (block.view(), block.rank());
+        let top = rank == Rank::TOP;
         self.store(block);
+        // A block of the top rank is its proposer's fast vote, which may
+        // unlock a notarization it holds.
+        if top {
+            self.unlock_held(view);
+        }
         let notarized = match self.notarize(id) {
             // It shares for the block once its rank's turn comes, if no
             // lower rank's block came first.
@@ -1760,7 +1892,7 @@ impl Core {
         };
         // A second block of a rank shows its proposer equivocated: the
         // blocks of the ranks after it it held back may be fit now.
-        if matches!(notarized, Err(Rejection::Voted(..))) {
+        if matches!(notarized, Err(Rejection::Voted(..))) || self.disqualified(rank) {
             self.notarize_any();
         }
         // A lower rank's block may keep it from proposing now.

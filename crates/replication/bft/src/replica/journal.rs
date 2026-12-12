@@ -376,7 +376,7 @@ mod tests {
     use crate::view::{Epoch, Rank, View};
     use crate::vote::{BlockId, Introductions, Justify};
     use oleaph_codec::{DecodeError, Reader};
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
 
     /// `state`, with no receipts or imports, on the first terms, with
     /// `annals`, as `last` left it at `height`.
@@ -478,7 +478,7 @@ mod tests {
             Record::Seal(first.view(), first.id(), seal),
             Record::Safety(Safety::new(
                 View::new(4),
-                BTreeMap::from([
+                BTreeSet::from([
                     (Rank::TOP, block.id()),
                     (Rank::new(2).unwrap(), BlockId::GENESIS),
                 ]),
@@ -511,12 +511,12 @@ mod tests {
         let mut bytes = Vec::new();
         Safety::new(
             View::new(2),
-            BTreeMap::from([(Rank::TOP, BlockId::GENESIS)]),
+            BTreeSet::from([(Rank::TOP, BlockId::GENESIS)]),
             View::GENESIS,
         )
         .encode(&mut bytes)
         .unwrap();
-        // A second entry of the same rank.
+        // The same share twice.
         bytes[16..20].copy_from_slice(&2_u32.to_le_bytes());
         bytes.push(0);
         bytes.extend_from_slice(BlockId::GENESIS.as_bytes());
@@ -526,7 +526,7 @@ mod tests {
             "twice"
         );
         let mut beyond = Vec::new();
-        Safety::new(View::new(2), BTreeMap::new(), View::GENESIS)
+        Safety::new(View::new(2), BTreeSet::new(), View::GENESIS)
             .encode(&mut beyond)
             .unwrap();
         beyond[16..20].copy_from_slice(&1_u32.to_le_bytes());
@@ -651,7 +651,7 @@ mod tests {
         let live = [
             Record::Block(second.clone()),
             Record::Block(later.clone()),
-            Record::Safety(Safety::new(View::new(3), BTreeMap::new(), View::new(3))),
+            Record::Safety(Safety::new(View::new(3), BTreeSet::new(), View::new(3))),
             Record::Committed(second.id(), View::new(2)),
             Record::Checkpoint(certificate.clone()),
         ];

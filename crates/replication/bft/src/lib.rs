@@ -95,7 +95,8 @@ pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use view::{Epoch, Rank, Time, View};
 pub use vote::{
-    Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Sign, Stage, Vote,
+    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Sign,
+    Stage, Support, Vote,
 };
 
 /// What the tests share: four members with keys from their ids, in one

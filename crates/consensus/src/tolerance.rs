@@ -150,6 +150,79 @@ impl Tolerance {
         proof { use_type_invariant(self); }
         2 * self.faults() + 1
     }
+
+    /// `p`, the fast votes a fast path does without: the most with
+    /// `3f + 2p <= n + 1`, and no more than `f`. Votes of `n - p`
+    /// finalize a block in one round trip; more than `f + p` unlock it.
+    #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        reason = "Verus proves it neither overflows nor underflows, and p rounds down by definition"
+    )]
+    pub const fn spare(self) -> (p: usize)
+        ensures
+            p == self.spare_spec(),
+            p <= faulty(self.size()),
+            3 * faulty(self.size()) + 2 * p <= self.size() + 1,
+            faulty(self.size()) == p || self.size() + 1 < 3 * faulty(self.size()) + 2 * p + 2,
+    {
+        proof { use_type_invariant(self); }
+        let f = self.faults();
+        let most = (self.members - 3 * f + 1) / 2;
+        if most < f { most } else { f }
+    }
+
+    /// `n - p`: the fast votes that finalize a block in one round trip.
+    /// They are a quorum, so they notarize it too, and more than `f + p`,
+    /// so they unlock it.
+    #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves it neither overflows nor underflows"
+    )]
+    pub const fn fast_quorum(self) -> (v: usize)
+        ensures
+            v == self.size() - self.spare_spec(),
+            v >= self.size() - faulty(self.size()),
+            v >= faulty(self.size()) + self.spare_spec() + 1,
+            v <= self.size(),
+    {
+        proof { use_type_invariant(self); }
+        self.members - self.spare()
+    }
+
+    /// `f + p + 1`: the fast votes that unlock a block. A block that
+    /// `n - p` cast a fast vote for leaves fewer to every other block of
+    /// its view, since each honest member casts one: of `n - f` honest
+    /// ones, `n - p - f` cast it for that block, and the rest with the
+    /// faulty ones are `f + p`. And the honest alone unlock one: should a
+    /// faulty top proposer split them between two blocks, its proposals
+    /// count for both, and `n - f + 2` votes leave more than `f + p` to
+    /// one side or the other.
+    #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves it neither overflows nor underflows"
+    )]
+    pub const fn unlocking(self) -> (v: usize)
+        ensures
+            v == faulty(self.size()) + self.spare_spec() + 1,
+            (self.size() - self.spare_spec() - faulty(self.size())) + (v - faulty(self.size()))
+                > self.size() - faulty(self.size()),
+            v <= self.size() - faulty(self.size()),
+            self.size() - faulty(self.size()) + 2 >= 2 * v - 1,
+    {
+        proof { use_type_invariant(self); }
+        self.faults() + self.spare() + 1
+    }
+
+    /// `p`, in proofs.
+    pub open spec fn spare_spec(self) -> int {
+        let f = faulty(self.size());
+        let most = (self.size() - 3 * f + 1) / 2;
+        if most < f { most } else { f }
+    }
 }
 
 } // verus!
@@ -194,6 +267,29 @@ mod tests {
     }
 
     #[test]
+    fn fast_paths_do_without_a_vote_at_3f_plus_1() {
+        // (n, p, n - p, f + p + 1)
+        let cases = [
+            (1, 0, 1, 1),
+            (3, 0, 3, 1),
+            (4, 1, 3, 3),
+            (5, 1, 4, 3),
+            (6, 1, 5, 3),
+            (7, 1, 6, 4),
+            (9, 2, 7, 5),
+            (10, 1, 9, 5),
+            (13, 1, 12, 6),
+            (21, 2, 19, 9),
+        ];
+        for (n, p, fast, unlocking) in cases {
+            let tolerance = of(n);
+            assert_eq!(tolerance.spare(), p, "p of {n}");
+            assert_eq!(tolerance.fast_quorum(), fast, "n - p of {n}");
+            assert_eq!(tolerance.unlocking(), unlocking, "f + p + 1 of {n}");
+        }
+    }
+
+    #[test]
     fn no_committee_is_empty() {
         assert_eq!(Tolerance::of(0), None);
     }
@@ -221,6 +317,14 @@ mod tests {
             prop_assert!(q - (n - q) > f, "two quorums share f + 1");
             prop_assert!(wide(tolerance.one_honest()) > f, "f + 1 hold an honest one");
             prop_assert!(wide(tolerance.honest_majority()) <= q, "the honest are 2f + 1");
+            let (p, fast, unlocking) =
+                (wide(tolerance.spare()), wide(tolerance.fast_quorum()), wide(tolerance.unlocking()));
+            prop_assert!(p <= f && 3 * f + 2 * p <= n + 1, "p fits n");
+            prop_assert!(p == f || n + 1 < 3 * f + 2 * p + 2, "p is the most that fits");
+            prop_assert_eq!(fast, n - p, "the fast quorum");
+            prop_assert!(fast >= q && fast >= unlocking, "a fast quorum notarizes and unlocks");
+            prop_assert!((fast - f) + (unlocking - f) > n - f, "a fast quorum leaves no other unlocked");
+            prop_assert!(unlocking <= q && n - f + 2 >= 2 * unlocking - 1, "the honest unlock a block");
         }
     }
 }

@@ -8,9 +8,10 @@
 /// Each round has up to R proposers in an order its seed draws, rank 0
 /// first. A correct proposer of rank k proposes once in the round, on a
 /// block of the round before that a quorum notarized. A correct replica
-/// shares notarization for blocks of its round, one block of each rank at
-/// most, for no rank it saw propose twice (disqualified), and for none
-/// above a lower rank it saw a valid block of that is not disqualified. A
+/// shares notarization for blocks of its round: for every block of the top
+/// rank, and one block of each rank after at most, for no rank it saw
+/// propose twice (disqualified), and for none above a lower rank it saw a
+/// valid block of that is not disqualified. A
 /// quorum's shares notarize a block, and a replica leaves its round for
 /// the next on any notarized block of it (or of a later round). Leaving
 /// the round with block b notarized, it shares finalization for b if it
@@ -25,6 +26,22 @@
 /// in a later round extends the one finalized in an earlier one. Neither
 /// the lock nor the uniqueness of a round's certificate of `HotStuff-2` is
 /// needed: a round may notarize several blocks, and finalizes one at most.
+///
+/// A fast path finalizes a block in two message delays, as Banyan does
+/// (Vonlanthen, Sliwinski, Albarello, Wattenhofer, "Banyan: Fast Rotating
+/// Leader BFT"): a replica's first notarization share in a round is also
+/// its fast vote, and so is a top proposer's proposal; n - P fast votes
+/// for a block of rank 0 finalize it, with P the most with
+/// n >= 3F + 2P - 1, and P <= F. A replica leaves its round only on a
+/// notarized block that is unlocked, and a proposer extends only such a
+/// block: one that it and the blocks below the top hold more than F + P
+/// fast votes for, or any block of a round whose blocks, but any one of
+/// rank 0, hold more than F + P. A correct replica casts one fast vote in
+/// a round, so a block that n - P cast for leaves at most F + P for every
+/// other: no other block of its round is unlocked, and every later block
+/// extends it. Should the top proposer equivocate, its proposals count
+/// for both its blocks, and the n - F correct replicas' votes unlock one
+/// of them, or the round.
 ///
 /// The model is at the level of the protocol, not of the bytes, but its
 /// correct replicas do what `Core` does, step for step, so that runs of it
@@ -81,12 +98,30 @@ module rounds {
   /// times larger.
   const Ids: Set[BlockId]
   const Quorums: Set[Set[str]]
+  /// The fast votes that may be missing from those that finalize a block
+  /// on the fast path, which `FastP` derives, and the sets of replicas
+  /// whose fast votes do, which `FastQuorumsOf` derives: an instance may
+  /// set more, to show that safety needs no more.
+  const P: int
+  const FastQuorums: Set[Set[str]]
+  /// The sets of `F + P + 1` replicas, whose fast votes unlock a block,
+  /// which `UnlockersOf` derives.
+  const Unlockers: Set[Set[str]]
 
   pure val Correct: Set[str] = Replicas.exclude(Faulty)
   /// The faults the committee tolerates.
   pure val F: int = (Replicas.size() - 1) / 3
   /// The shares that notarize or finalize a block.
   pure val Quorum: int = Replicas.size() - F
+  /// The most fast votes the fast path does without: the most `p` with
+  /// `n >= 3F + 2p - 1`, and no more than `F`.
+  pure val FastP: int = {
+    val most = (Replicas.size() - 3 * F + 1) / 2
+    if (most < F) most else F
+  }
+  /// More fast votes than this, for a block and those below the top,
+  /// unlock it.
+  pure val Unlocking: int = F + P
   pure val Rounds: Set[int] = 1.to(MaxRound)
   /// The blocks a faulty proposer signs in a round at most: two make it
   /// equivocate, more add nothing.
@@ -172,8 +207,21 @@ module rounds {
   /// The sets of replicas whose shares notarize or finalize a block.
   pure val QuorumsOf: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Quorum)
 
-  /// Whether the instance lists `Ids` and `Quorums` right.
-  pure val listed: bool = Ids == Signable and Quorums == QuorumsOf
+  /// The sets of replicas whose fast votes finalize a block of rank 0.
+  pure val FastQuorumsOf: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Replicas.size() - P)
+
+  /// The sets of replicas whose fast votes unlock a block.
+  pure val UnlockersOf: Set[Set[str]] = Replicas.powerset().filter(q => q.size() == Unlocking + 1)
+
+  /// Whether the instance lists `Ids`, `Quorums`, `FastQuorums` and
+  /// `Unlockers` right, and sets `P` as the committee's size does.
+  pure val listed: bool = and {
+    Ids == Signable,
+    Quorums == QuorumsOf,
+    FastQuorums == FastQuorumsOf,
+    Unlockers == UnlockersOf,
+    P == FastP,
+  }
 
   pure val GenesisBlock: Block = {
     round: 0, rank: 0, proposer: "", parent: Genesis, justified: true,
@@ -201,6 +249,12 @@ module rounds {
   var notes: BlockId -> Set[str]
   /// The replicas that shared finalization for each block.
   var finals: BlockId -> Set[str]
+  /// The replicas that cast a fast vote for each block: their first
+  /// notarization share of its round, marked so. A top proposer's
+  /// proposal counts as its fast vote too where blocks are unlocked, but
+  /// a share of it finalizes a block, as the code finalizes from shares
+  /// alone.
+  var fasts: BlockId -> Set[str]
 
   // ------------------------------------------------------------------
   // Notarization, finalization, validity
@@ -215,6 +269,52 @@ module rounds {
   /// Whether a quorum shared finalization for `b`.
   def finalized(b: BlockId): bool =
     b != Genesis and Quorums.exists(q => q.subseteq(finals.get(b)))
+
+  /// Whether `n - P` replicas cast a fast vote for `b`, of rank 0: the
+  /// fast path finalizes it and every block before it.
+  def fastFinalized(b: BlockId): bool =
+    b != Genesis and rankOf(b) == 0 and FastQuorums.exists(q => q.subseteq(fasts.get(b)))
+
+  /// Whether `b` is final: finalized on either path.
+  def final(b: BlockId): bool = finalized(b) or fastFinalized(b)
+
+  /// Whether `v` cast a fast vote for `c`: a marked share, or at the top
+  /// rank its proposal.
+  def backs(v: str, c: BlockId): bool =
+    fasts.get(c).contains(v) or (rankOf(c) == 0 and has(c) and blocks.get(c).proposer == v)
+
+  /// Whether more than `F + P` replicas cast a fast vote for blocks of
+  /// `round` for which `counts` holds: whether some set of `Unlockers`
+  /// did, each member for one of them.
+  def backed(round: int, counts: BlockId => bool): bool =
+    Unlockers.exists(u => u.forall(v => Ids.exists(c => and {
+      roundOf(c) == round,
+      counts(c),
+      backs(v, c),
+    })))
+
+  /// Whether `b` is unlocked: the genesis block is; a block of a round is
+  /// if it and the blocks below the top hold more than `F + P` fast
+  /// votes, or if the blocks of the round but any one of rank 0 do. Every
+  /// share that counts is one some replica can show, so a replica that
+  /// sees `b` unlocked sees it with the shares it holds.
+  def unlocked(b: BlockId): bool = {
+    val round = roundOf(b)
+    or {
+      b == Genesis,
+      backed(round, c => c == b or rankOf(c) > 0),
+      Ids.forall(m => (roundOf(m) == round and rankOf(m) == 0) implies backed(round, c => c != m)),
+    }
+  }
+
+  /// Whether a replica may leave a round on `b`, or enter the round after
+  /// on it: `b` is notarized and unlocked.
+  def leavable(b: BlockId): bool = and {
+    has(b),
+    b != Genesis,
+    notarized(b),
+    unlocked(b),
+  }
 
   /// Whether `r` holds a rank in `round`, and which: its ranks there.
   pure def ranksOf(r: str, round: int): Set[int] =
@@ -278,9 +378,18 @@ module rounds {
       roundOf(b) == s.round,
       s.seen.contains(b),
       rank <= s.turn,
-      // One block of each rank at most.
-      Slots.forall(slot => not(s.noted.contains(blockId(s.round, rank, slot)))),
-      not(disqualified(s, rank)),
+      not(s.noted.contains(b)),
+      // Of the top rank, every block, as in Banyan: should its proposer
+      // equivocate, the block most fast votes back must be notarized for
+      // the round to be unlocked. Of the ranks after, one block each at
+      // most, and none of a rank that proposed twice.
+      or {
+        rank == 0,
+        and {
+          Slots.forall(slot => not(s.noted.contains(blockId(s.round, rank, slot)))),
+          not(disqualified(s, rank)),
+        },
+      },
       // None above a lower rank that it saw propose once only.
       not(outranked(s, rank)),
     }
@@ -296,11 +405,17 @@ module rounds {
 
   /// Whether `r` may propose in its round: its turn came, it did not
   /// propose there yet, it knows the notarization it entered on, and it
-  /// holds no lower rank's block.
+  /// holds no lower rank's block. At the top rank its proposal is its fast
+  /// vote, so it proposes there only before it shares notarization in the
+  /// round: its first share is its fast vote too.
   def mayPropose(r: str): bool = {
     val s = replicas.get(r)
     and {
-      ranksOf(r, s.round).exists(rank => rank <= s.turn and not(outranked(s, rank))),
+      ranksOf(r, s.round).exists(rank => and {
+        rank <= s.turn,
+        not(outranked(s, rank)),
+        rank > 0 or notedIn(s, s.round) == Set(),
+      }),
       not(s.proposed.contains(s.round)),
       s.entered != Forgotten,
     }
@@ -314,13 +429,21 @@ module rounds {
   // Actions of the correct replicas
   // ------------------------------------------------------------------
 
+  /// The block of the lowest rank in `fresh`, which holds blocks of one
+  /// round, or the genesis block if it holds none.
+  pure def lowest(fresh: Set[BlockId]): BlockId =
+    fresh.fold(Genesis, (low, b) => if (low == Genesis or rankOf(b) < rankOf(low)) b else low)
+
   /// `r` becomes `s` and shares notarization for all it may then, each
-  /// after its journal holds it.
+  /// after its journal holds it, the lowest rank first: its first share
+  /// in its round is its fast vote.
   action settle(r: str, s: Replica): bool = {
     val after = settled(s)
+    val fresh = after.noted.exclude(s.noted)
     all {
       replicas' = replicas.set(r, after),
-      notes' = sharing(notes, r, after.noted.exclude(s.noted)),
+      notes' = sharing(notes, r, fresh),
+      fasts' = if (notedIn(s, s.round) == Set() and fresh != Set()) sharing(fasts, r, Set(lowest(fresh))) else fasts,
     }
   }
 
@@ -380,6 +503,7 @@ module rounds {
       notes' = notes,
       blocks' = blocks,
       finals' = finals,
+      fasts' = fasts,
     }
   }
 
@@ -394,19 +518,24 @@ module rounds {
     }
   }
 
-  /// `r` learns of `b`, a notarized block. Of its round or a later one, it
-  /// leaves its round for the one after `b`'s, on `b`: leaving on a block
+  /// `r` learns of `b`, a notarized block, and sees it unlocked. Of its
+  /// round or a later one, it leaves its round for the one after `b`'s,
+  /// on `b`: leaving on a block
   /// of its round that it shared notarization for alone, or shared for
   /// none, it shares finalization for it. Of the round before its own, `b`
   /// is what it entered on, if it forgot that.
   action advance(r: str, b: BlockId): bool = {
     val s = replicas.get(r)
     val round = roundOf(b)
-    val finishes = round == s.round and notedIn(s, s.round).subseteq(Set(b))
+    // A round it decided, on either path, needs no finalization share.
+    val finishes = and {
+      round == s.round,
+      notedIn(s, s.round).subseteq(Set(b)),
+      s.decided.forall(d => roundOf(d) < round),
+    }
     all {
-      has(b),
-      b != Genesis,
-      notarized(b),
+      leavable(b),
+      fasts' = fasts,
       if (round >= s.round) all {
         replicas' = replicas.set(r, {
           ...s,
@@ -430,12 +559,29 @@ module rounds {
     }
   }
 
-  /// `r` learns that `b` is finalized, and so is every block before it.
+  /// Whether `s` may learn that `b` is final: a finalization proves it at
+  /// any time; the fast path's proof is a notarization, which moves a
+  /// replica of b's round on as it decides, so it learns the block final
+  /// this way only once past the round, knowing what it entered on.
+  def learnable(s: Replica, b: BlockId): bool = or {
+    finalized(b),
+    and {
+      fastFinalized(b),
+      or {
+        roundOf(b) + 1 < s.round,
+        roundOf(b) + 1 == s.round and s.entered != Forgotten,
+      },
+    },
+  }
+
+  /// `r` learns that `b` is final, on either path, and so is every block
+  /// before it.
   action finalize(r: str, b: BlockId): bool = {
     val s = replicas.get(r)
     all {
       has(b),
-      finalized(b),
+      learnable(s, b),
+      fasts' = fasts,
       not(s.decided.contains(b)),
       replicas' = replicas.set(r, {
         ...s,
@@ -463,6 +609,7 @@ module rounds {
       blocks' = blocks,
       notes' = notes,
       finals' = finals,
+      fasts' = fasts,
     }
   }
 
@@ -472,7 +619,8 @@ module rounds {
 
   /// Faulty `f` proposes in `round`, where it holds a rank, its `slot`-th
   /// block there, on any block before it, notarized or not, of the round
-  /// right before or not.
+  /// right before or not. Its proposal at the top rank backs its block
+  /// (`backs`).
   action faultyPropose(f: str, round: int, slot: int, parent: BlockId): bool = {
     val ranks = ranksOf(f, round)
     all {
@@ -489,11 +637,12 @@ module rounds {
           rank: rank,
           proposer: f,
           parent: parent,
-          justified: notarized(parent),
+          justified: notarized(parent) and unlocked(parent),
         }),
         replicas' = replicas,
         notes' = notes,
         finals' = finals,
+        fasts' = fasts,
       },
     }
   }
@@ -506,6 +655,7 @@ module rounds {
     replicas' = replicas,
     blocks' = blocks,
     finals' = finals,
+    fasts' = fasts,
   }
 
   /// Faulty `f` shares finalization for any block.
@@ -516,6 +666,19 @@ module rounds {
     replicas' = replicas,
     blocks' = blocks,
     notes' = notes,
+    fasts' = fasts,
+  }
+
+  /// Faulty `f` casts a fast vote for any block, as many as it likes.
+  action faultyFast(f: str, b: BlockId): bool = all {
+    has(b),
+    b != Genesis,
+    fasts' = sharing(fasts, f, Set(b)),
+    replicas' = replicas,
+    blocks' = blocks,
+    // A fast vote is a notarization share.
+    notes' = sharing(notes, f, Set(b)),
+    finals' = finals,
   }
 
   // ------------------------------------------------------------------
@@ -527,6 +690,7 @@ module rounds {
     blocks' = Map(Genesis -> GenesisBlock),
     notes' = NoShares,
     finals' = NoShares,
+    fasts' = NoShares,
   }
 
   /// Which finalized blocks a replica may learn of.
@@ -544,13 +708,13 @@ module rounds {
     val s = replicas.get(r)
     val arrived = Ids.filter(b => has(b) and roundOf(b) == s.round and not(s.seen.contains(b)) and valid(b))
     val ahead = Ids.filter(b =>
-      has(b) and notarized(b) and or {
+      leavable(b) and or {
         roundOf(b) >= s.round,
         roundOf(b) + 1 == s.round and s.entered == Forgotten,
       }
     )
     val learned = Ids.filter(b =>
-      has(b) and finalized(b) and not(s.decided.contains(b)) and (learns == Any or roundOf(b) < s.round)
+      has(b) and learnable(s, b) and not(s.decided.contains(b)) and (learns == Any or roundOf(b) < s.round)
     )
     all {
       s.round <= MaxRound,
@@ -574,7 +738,12 @@ module rounds {
     nondet b = blocks.keys().oneOf()
     nondet round = Rounds.oneOf()
     nondet slot = Slots.oneOf()
-    any { faultyPropose(f, round, slot, b), faultyNotarize(f, b), faultyFinalize(f, b) },
+    any {
+      faultyPropose(f, round, slot, b),
+      faultyNotarize(f, b),
+      faultyFinalize(f, b),
+      faultyFast(f, b),
+    },
   }
 
   /// The steps of the runs replayed against the code: a replica that
@@ -599,11 +768,11 @@ module rounds {
   /// Whether some correct replica decided `b`.
   def decidedSomewhere(b: BlockId): bool = Correct.exists(r => replicas.get(r).decided.contains(b))
 
-  /// Agreement: every finalized block, and every block a correct replica
-  /// decides, is on one chain.
+  /// Agreement: every block final on either path, and every block a
+  /// correct replica decides, is on one chain.
   val agreement: bool =
-    Ids.forall(a => (finalized(a) or decidedSomewhere(a)) implies Ids.forall(b =>
-      (finalized(b) or decidedSomewhere(b)) implies onOneChain(a, b)
+    Ids.forall(a => (final(a) or decidedSomewhere(a)) implies Ids.forall(b =>
+      (final(b) or decidedSomewhere(b)) implies onOneChain(a, b)
     ))
 
   /// A round with a finalized block notarizes no other.
@@ -612,12 +781,22 @@ module rounds {
       (notarized(b) and roundOf(a) == roundOf(b)) implies a == b
     ))
 
-  /// A notarized block extends a notarized block of the round right
-  /// before.
+  /// A round with a block final on the fast path unlocks no other.
+  val fastAlone: bool =
+    Ids.forall(a => fastFinalized(a) implies Ids.forall(b =>
+      (has(b) and unlocked(b) and roundOf(a) == roundOf(b)) implies a == b
+    ))
+
+  /// A notarized block extends a notarized, unlocked block of the round
+  /// right before.
   val notarizedChains: bool =
     Ids.forall(b => (has(b) and notarized(b)) implies {
       val block = blocks.get(b)
-      notarized(block.parent) and blocks.get(block.parent).round + 1 == block.round
+      and {
+        notarized(block.parent),
+        unlocked(block.parent),
+        blocks.get(block.parent).round + 1 == block.round,
+      }
     })
 
   /// A correct proposer proposes once in a round at most, crashes or not:
@@ -628,10 +807,12 @@ module rounds {
       b == blockId(roundOf(b), rankOf(b), 0)
     )
 
-  /// A correct replica shares notarization for one block of each rank of
-  /// a round at most: so it signs with each notarization leaf once.
+  /// A correct replica shares notarization for one block of each rank
+  /// after the top of a round at most: so it signs with each notarization
+  /// leaf once. Its shares for the top rank's blocks past the first, only
+  /// when that proposer equivocated, it signs with its identity key.
   val oneSharePerRank: bool =
-    Correct.forall(r => Ids.forall(a => notes.get(a).contains(r) implies Ids.forall(b =>
+    Correct.forall(r => Ids.forall(a => (notes.get(a).contains(r) and rankOf(a) > 0) implies Ids.forall(b =>
       (notes.get(b).contains(r) and roundOf(a) == roundOf(b) and rankOf(a) == rankOf(b)) implies a == b
     )))
 
@@ -642,13 +823,24 @@ module rounds {
       (roundOf(b) == roundOf(a) and (finals.get(b).contains(r) or notes.get(b).contains(r))) implies a == b
     )))
 
+  /// A correct replica casts one fast vote in a round at most, for a
+  /// block it shared notarization for: so the fast vote is a mark on a
+  /// share it signs anyway, or, at the top rank, its proposal.
+  val fastOnce: bool =
+    Correct.forall(r => Ids.forall(a => fasts.get(a).contains(r) implies and {
+      notes.get(a).contains(r),
+      Ids.forall(b => (fasts.get(b).contains(r) and roundOf(a) == roundOf(b)) implies a == b),
+    }))
+
   val safety: bool = and {
     agreement,
     finalizedAlone,
+    fastAlone,
     notarizedChains,
     proposesOnce,
     oneSharePerRank,
     finalizesOnce,
+    fastOnce,
   }
 
   // ------------------------------------------------------------------
@@ -672,6 +864,18 @@ module rounds {
 
   /// A block not of rank 0 is finalized.
   val finalizedBelowTheTop: bool = Ids.exists(b => finalized(b) and rankOf(b) > 0)
+
+  /// A block is final on the fast path.
+  val finalizedFast: bool = Ids.exists(b => fastFinalized(b))
+
+  /// A block is final on the fast path, and a block of a later round on
+  /// the slow one.
+  val finalizedFastThenSlow: bool =
+    Ids.exists(a => fastFinalized(a) and Ids.exists(b => finalized(b) and roundOf(b) > roundOf(a)))
+
+  /// A notarized block is locked: a replica may not leave its round on
+  /// it.
+  val notarizedLocked: bool = Ids.exists(b => has(b) and notarized(b) and not(unlocked(b)))
 }
 
 /// The proposers' order of each round: the order the code's test
@@ -688,6 +892,10 @@ module schedule {
   pure val Threes: Set[Set[str]] = Set(
     Set("n1", "n2", "n3"), Set("n1", "n2", "n4"), Set("n1", "n3", "n4"), Set("n2", "n3", "n4"),
   )
+  /// Any two of the four replicas.
+  pure val Twos: Set[Set[str]] = Set(
+    Set("n1", "n2"), Set("n1", "n3"), Set("n1", "n4"), Set("n2", "n3"), Set("n2", "n4"), Set("n3", "n4"),
+  )
 }
 
 module n4f1 {
@@ -699,6 +907,9 @@ module n4f1 {
     Ranks = Order,
     Ids = Set(1, 2, 3, 5, 7, 9, 11, 13, 15, 16, 17, 19, 20, 21, 23, 25, 26, 27, 29, 31),
     Quorums = Threes,
+    P = 1,
+    FastQuorums = Threes,
+    Unlockers = Threes,
   ).*
 
   run listedTest = assert(listed)
@@ -719,7 +930,7 @@ module n4f1 {
       .then(advance("n4", 3))
       .then(advance("n2", 3))
       .then(advance("n3", 3))
-      .expect(finalized(3) and finalizedBelowTheTop)
+      .expect(finalized(3) and finalizedBelowTheTop and fasts.get(3) == Set("n2", "n3", "n4") and not(fastFinalized(3)))
       .then(finalize("n2", 3))
       .expect(replicas.get("n2").decided == Set(3) and safety)
 
@@ -774,9 +985,9 @@ module n4f1 {
       .then(finalize("n4", 9))
       .expect(replicas.get("n4").decided == Set(9) and blocks.get(9).parent == 1 and safety)
 
-  /// n1 heads round 1 and proposes twice: n2 shares for the first, then
-  /// sees the second, and shares for no other block of the rank; n3,
-  /// seeing both, shares for n4's block above them.
+  /// n1 heads round 1 and proposes twice: n2 shares for the first, with
+  /// its fast vote, then for the second too, as for any block of the top
+  /// rank; n3, seeing both, shares for n4's block above them as well.
   run anEquivocatingRankIsDisqualifiedTest =
     init
       .then(faultyPropose("n1", 1, 0, Genesis))
@@ -786,12 +997,12 @@ module n4f1 {
       .then(receive("n2", 1))
       .expect(replicas.get("n2").noted == Set(1))
       .then(receive("n2", 2))
-      .expect(not(mayNotarize(replicas.get("n2"), 2)))
+      .expect(replicas.get("n2").noted == Set(1, 2) and fasts.get(2) == Set())
       .then(receive("n3", 1))
       .then(receive("n3", 2))
       .then(wait("n3"))
       .then(receive("n3", 3))
-      .expect(replicas.get("n3").noted == Set(1, 3) and safety)
+      .expect(replicas.get("n3").noted == Set(1, 2, 3) and safety)
 
   /// n1, last in round 2, proposes twice there: a replica that holds both
   /// blocks before n1's turn comes shares for neither when it does.
@@ -899,6 +1110,93 @@ module n4f1 {
       .then(wait("n4"))
       .expect(replicas.get("n4").proposed == Set(1) and not(mayPropose("n4")))
 
+  /// Round 2's top proposer, n3, proposes, and n2 and n4 share for its
+  /// block: their first shares of the round are fast votes, and three of
+  /// them, n - P, finalize the block in one round trip.
+  run theFastPathFinalizesTest =
+    init
+      .then(wait("n4"))
+      .then(propose("n4"))
+      .then(wait("n2"))
+      .then(receive("n2", 3))
+      .then(wait("n3"))
+      .then(receive("n3", 3))
+      .then(advance("n2", 3))
+      .then(advance("n3", 3))
+      .then(advance("n4", 3))
+      .then(propose("n3"))
+      .then(receive("n2", 9))
+      .then(receive("n4", 9))
+      .expect(fasts.get(9) == Set("n2", "n3", "n4") and fastFinalized(9) and not(finalized(9)))
+      .then(advance("n2", 9))
+      .then(finalize("n2", 9))
+      .expect(replicas.get("n2").decided == Set(9) and finalizedFast and safety)
+
+  /// A replica whose first share of a round was for another block casts no
+  /// fast vote for the next it shares for.
+  run oneFastVoteARoundTest =
+    init
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(wait("n4"))
+      .then(propose("n4"))
+      .then(wait("n2"))
+      .then(receive("n2", 3))
+      .then(receive("n2", 1))
+      .expect(replicas.get("n2").noted == Set(1, 3) and fasts.get(1) == Set() and fasts.get(3) == Set("n4", "n2"))
+
+  /// A top proposer that shared notarization in its round proposes no
+  /// more there: its proposal would be a second fast vote.
+  run noTopProposalAfterAShareTest =
+    init
+      .then(wait("n4"))
+      .then(propose("n4"))
+      .then(wait("n2"))
+      .then(receive("n2", 3))
+      .then(wait("n3"))
+      .then(receive("n3", 3))
+      .then(advance("n2", 3))
+      .then(advance("n3", 3))
+      .then(advance("n4", 3))
+      .expect(mayPropose("n3"))
+      .then(wait("n2"))
+      .then(propose("n2"))
+      .then(wait("n3"))
+      .then(receive("n3", 11))
+      .expect(replicas.get("n3").noted == Set(3, 11) and not(mayPropose("n3")))
+
+  /// n1, at the top of round 1, proposes twice: n2 and n4 cast their fast
+  /// votes for its first block, n3 for its second. With n1's proposal the
+  /// first is unlocked, and with n1's fast vote final; all three then
+  /// share for n4's
+  /// block of rank 1, which is notarized too, but locked: the fast votes
+  /// it and the other blocks below the top hold, n3's and n1's, are
+  /// F + P, not more. Leaving round 1 on it would fork the chain, and a
+  /// block of round 2 on it is not valid.
+  run aBlockBesideAFastFinalOneStaysLockedTest =
+    init
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(faultyPropose("n1", 1, 1, Genesis))
+      .then(receive("n2", 1))
+      .then(receive("n3", 2))
+      .then(receive("n4", 1))
+      .expect(not(fastFinalized(1)) and unlocked(1) and not(unlocked(2)))
+      .then(faultyFast("n1", 1))
+      .expect(fastFinalized(1))
+      .then(receive("n4", 2))
+      .then(wait("n4"))
+      .then(propose("n4"))
+      .then(receive("n2", 2))
+      .then(wait("n2"))
+      .then(receive("n2", 3))
+      .then(receive("n3", 1))
+      .then(wait("n3"))
+      .then(receive("n3", 3))
+      .expect(notarized(3) and not(unlocked(3)) and not(leavable(3)) and notarizedLocked)
+      .then(faultyNotarize("n1", 1))
+      .expect(leavable(1) and safety)
+      .then(faultyPropose("n1", 2, 0, 3))
+      .expect(not(valid(15)))
+
   /// A replica that crashed in round 2 forgets the notarization it
   /// entered on, and proposes once it learns it again; a block of its
   /// round shows it too.
@@ -934,6 +1232,9 @@ module n4f0 {
     Ranks = Order,
     Ids = Set(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31),
     Quorums = Threes,
+    P = 1,
+    FastQuorums = Threes,
+    Unlockers = Threes,
   ).*
 
   run listedTest = assert(listed)
@@ -950,6 +1251,9 @@ module n4f2 {
     Ranks = Order,
     Ids = Set(1, 2, 3, 4, 5, 7, 9, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 25, 26, 27, 29, 30, 31),
     Quorums = Threes,
+    P = 1,
+    FastQuorums = Threes,
+    Unlockers = Threes,
   ).*
 
   run listedTest = assert(listed)
@@ -969,6 +1273,34 @@ module n4f2 {
       .then(faultyFinalize("n1", 1))
       .then(faultyFinalize("n4", 1))
       .expect(finalized(1) and notarized(5) and not(safety))
+}
+
+/// n4f1 with a fast path that does without two fast votes, more than
+/// four replicas allow (`FastP` is 1): two blocks of a round are final on
+/// it, which shows `safety` needs the bound on `P`.
+module n4f1p2 {
+  import schedule.*
+  import rounds(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1"),
+    MaxRound = 4,
+    Ranks = Order,
+    Ids = Set(1, 2, 3, 5, 7, 9, 11, 13, 15, 16, 17, 19, 20, 21, 23, 25, 26, 27, 29, 31),
+    Quorums = Threes,
+    P = 2,
+    FastQuorums = Twos,
+    Unlockers = Set(Set("n1", "n2", "n3", "n4")),
+  ).*
+
+  run tooLargeAPBreaksSafetyTest =
+    init
+      .then(faultyPropose("n1", 1, 0, Genesis))
+      .then(faultyPropose("n1", 1, 1, Genesis))
+      .then(receive("n2", 1))
+      .then(receive("n3", 2))
+      .then(faultyFast("n1", 1))
+      .then(faultyFast("n1", 2))
+      .expect(fastFinalized(1) and fastFinalized(2) and not(safety))
 }
 
 /// n4f1 in rounds 1 and 2, so that every run stays in them. `inductive` is
@@ -994,6 +1326,9 @@ module n4f1r2 {
     Ranks = Order,
     Ids = Set(1, 2, 3, 5, 7, 9, 11, 13, 15, 16),
     Quorums = Threes,
+    P = 1,
+    FastQuorums = Threes,
+    Unlockers = Threes,
   ).*
 
   run listedTest = assert(listed)
@@ -1037,7 +1372,12 @@ module n4f1r2 {
     }),
     notes.keys() == Ids,
     finals.keys() == Ids,
-    Ids.forall(b => notes.get(b).subseteq(Replicas) and finals.get(b).subseteq(Replicas)),
+    fasts.keys() == Ids,
+    Ids.forall(b => and {
+      notes.get(b).subseteq(Replicas),
+      finals.get(b).subseteq(Replicas),
+      fasts.get(b).subseteq(Replicas),
+    }),
   }
 
   /// Any state that `inductive` holds in, for the second check: each
@@ -1057,6 +1397,7 @@ module n4f1r2 {
     nondet justified = Ids.setOfMaps(Set(false, true)).oneOf()
     nondet notes0 = Ids.setOfMaps(Replicas.powerset()).oneOf()
     nondet finals0 = Ids.setOfMaps(Replicas.powerset()).oneOf()
+    nondet fasts0 = Ids.setOfMaps(Replicas.powerset()).oneOf()
     all {
       replicas' = Correct.mapBy(r => {
         round: round.get(r),
@@ -1080,6 +1421,7 @@ module n4f1r2 {
       ),
       notes' = notes0,
       finals' = finals0,
+      fasts' = fasts0,
       stepped' = false,
     },
     // Apalache reads the state variables here as the ones just assigned.
@@ -1092,25 +1434,27 @@ module n4f1r2 {
   // ------------------------------------------------------------------
 
   /// Every block extends a block of an earlier round. A block that carries
-  /// a notarization carries a genuine one, and a correct proposer's does.
+  /// a notarization carries a genuine one, of an unlocked block, and a
+  /// correct proposer's does.
   val blocksChain: bool = Ids.forall(b => has(b) implies {
     val block = blocks.get(b)
     val parent = blocks.get(block.parent)
     and {
       has(block.parent),
       parent.round < block.round,
-      block.justified implies notarized(block.parent),
+      block.justified implies (notarized(block.parent) and unlocked(block.parent)),
       Correct.contains(block.proposer) implies block.justified,
     }
   })
 
-  /// Every share names a block that exists.
-  val sharesKnown: bool = Ids.forall(b => (notes.get(b) != Set() or finals.get(b) != Set()) implies has(b))
+  /// Every share and fast vote names a block that exists.
+  val sharesKnown: bool =
+    Ids.forall(b => (notes.get(b) != Set() or finals.get(b) != Set() or fasts.get(b) != Set()) implies has(b))
 
   /// A correct replica entered its round on a notarization of the round
-  /// before.
+  /// before, of an unlocked block.
   val replicasEnter: bool = Correct.forall(r => match replicas.get(r).entered {
-    | Known(b) => has(b) and notarized(b) and roundOf(b) + 1 == replicas.get(r).round
+    | Known(b) => has(b) and notarized(b) and unlocked(b) and roundOf(b) + 1 == replicas.get(r).round
     | Forgotten => true
   })
 
@@ -1145,26 +1489,34 @@ module n4f1r2 {
     }
   })
 
-  /// A correct replica shared finalization for a notarized block of a
-  /// round it left, and in that round for no other block.
+  /// A correct replica shared finalization for a notarized, unlocked
+  /// block of a round it left, and in that round for no other block.
   val replicasFinalize: bool = Correct.forall(r => {
     val s = replicas.get(r)
     Ids.forall(b => finals.get(b).contains(r) implies and {
       notarized(b),
+      unlocked(b),
       roundOf(b) < s.round,
       Ids.forall(c => (s.noted.contains(c) and roundOf(c) == roundOf(b)) implies c == b),
     })
   })
 
-  /// A correct replica learned of finalized blocks only.
+  /// A correct replica learned of final blocks only.
   val replicasDecide: bool =
-    Correct.forall(r => Ids.forall(d => replicas.get(r).decided.contains(d) implies (has(d) and finalized(d))))
+    Correct.forall(r => Ids.forall(d => replicas.get(r).decided.contains(d) implies (has(d) and final(d))))
 
   /// A finalized block is notarized, and every notarized block of its
   /// round or a later one extends it.
   val finalizedPrefix: bool = Ids.forall(b => finalized(b) implies and {
     notarized(b),
     Ids.forall(c => (has(c) and notarized(c) and roundOf(c) >= roundOf(b)) implies extends(c, b)),
+  })
+
+  /// A block final on the fast path leaves no other block of its round
+  /// unlocked, and every notarized block of a later round extends it.
+  val fastPrefix: bool = Ids.forall(b => fastFinalized(b) implies and {
+    Ids.forall(c => (has(c) and roundOf(c) == roundOf(b) and c != b) implies not(unlocked(c))),
+    Ids.forall(c => (has(c) and notarized(c) and roundOf(c) > roundOf(b)) implies extends(c, b)),
   })
 
   /// `inductive` but `typed`. Of `safety` it holds the parts that no
@@ -1181,9 +1533,11 @@ module n4f1r2 {
     replicasDecide,
     notarizedChains,
     finalizedPrefix,
+    fastPrefix,
     proposesOnce,
     oneSharePerRank,
     finalizesOnce,
+    fastOnce,
   }
 
   /// What makes `safety` hold after every step.
@@ -1210,9 +1564,11 @@ module n4f1r2 {
     stepped implies replicasDecide,
     stepped implies notarizedChains,
     stepped implies finalizedPrefix,
+    stepped implies fastPrefix,
     stepped implies proposesOnce,
     stepped implies oneSharePerRank,
     stepped implies finalizesOnce,
+    stepped implies fastOnce,
   }
 
   /// `init`, with no step yet.
@@ -1277,5 +1633,10 @@ module n4f1r2 {
     nondet f = Faulty.oneOf()
     nondet b = Ids.oneOf()
     all { stepped' = true, faultyFinalize(f, b) }
+  }
+  action faultyFastStep: bool = {
+    nondet f = Faulty.oneOf()
+    nondet b = Ids.oneOf()
+    all { stepped' = true, faultyFast(f, b) }
   }
 }

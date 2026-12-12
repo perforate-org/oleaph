@@ -31,15 +31,16 @@
 //! Checkpoint shares, attestations and endorsements are signed with the
 //! identity key alone: they are bound to no view.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::lms::{self, Leaf};
 use oleaph_crypto::{Signature, SigningKey};
 
+use crate::block::Seal;
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::{Rank, View};
@@ -91,15 +92,55 @@ impl fmt::Display for BlockId {
 }
 
 /// The bytes a vote for `block` in `view` signs.
-fn statement(domain: Domain, view: View, stage: Stage, block: BlockId) -> Vec<u8> {
+fn statement(domain: Domain, view: View, (stage, mark): (Stage, Mark), block: BlockId) -> Vec<u8> {
     [
         domain.as_bytes().as_slice(),
         VOTE,
         &view.get().to_le_bytes(),
         &stage.bytes(),
+        &[mark.byte()],
         block.as_bytes(),
     ]
     .concat()
+}
+
+/// Whether a notarization share is its voter's fast vote too: the first
+/// share it casts in its view, which the voter marks so as it signs it.
+///
+/// An honest member casts one fast vote in a view, so it costs no leaf of
+/// its own. `n - p` fast votes for a block of the top rank finalize it in
+/// one round trip; more than `f + p` for a block and those below the top
+/// unlock it, which a replica needs to leave its view on it (see
+/// [`Certificate::unlocked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Mark {
+    /// A share, and no more: every finalization share, and every
+    /// notarization share after a voter's first in its view.
+    Plain,
+    /// A voter's first notarization share in its view, its fast vote.
+    Fast,
+}
+
+/// Tags of [`Mark`]'s encoding.
+const PLAIN: u8 = 0;
+const FAST: u8 = 1;
+
+impl Mark {
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Plain => PLAIN,
+            Self::Fast => FAST,
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            PLAIN => Ok(Self::Plain),
+            FAST => Ok(Self::Fast),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
 }
 
 /// What a vote is for: that a block of its rank is fit to be finalized
@@ -162,27 +203,39 @@ impl Stage {
 pub struct Vote {
     view: View,
     stage: Stage,
+    mark: Mark,
     block: BlockId,
     voter: NodeId,
     ballot: Ballot,
 }
 
 impl Vote {
-    /// `voter`'s vote of `stage` for `block` in `view`, signed by `key`.
+    /// `voter`'s vote of `stage` for `block` in `view`, marked `mark`,
+    /// signed by `key`. A finalization share is never marked fast.
     #[must_use]
     pub fn sign(
         key: &impl Sign,
         domain: Domain,
         voter: NodeId,
-        (view, stage): (View, Stage),
+        (view, stage, mark): (View, Stage, Mark),
         block: BlockId,
     ) -> Self {
+        let mark = if stage == Stage::Finalize {
+            Mark::Plain
+        } else {
+            mark
+        };
         Self {
             view,
             stage,
+            mark,
             block,
             voter,
-            ballot: key.ballot(view, stage.deed(), &statement(domain, view, stage, block)),
+            ballot: key.ballot(
+                view,
+                stage.deed(),
+                &statement(domain, view, (stage, mark), block),
+            ),
         }
     }
 
@@ -196,6 +249,12 @@ impl Vote {
     #[must_use]
     pub const fn stage(&self) -> Stage {
         self.stage
+    }
+
+    /// Whether it is its voter's fast vote too.
+    #[must_use]
+    pub const fn mark(&self) -> Mark {
+        self.mark
     }
 
     /// The block it is for.
@@ -222,7 +281,7 @@ impl Vote {
         introductions: &Introductions,
         domain: Domain,
     ) -> Result<(), Rejection> {
-        let message = statement(domain, self.view, self.stage, self.block);
+        let message = statement(domain, self.view, (self.stage, self.mark), self.block);
         self.ballot.check(
             committee,
             introductions,
@@ -237,22 +296,26 @@ impl Vote {
         &self.ballot
     }
 
-    pub(crate) fn into_ballot(self) -> Ballot {
-        self.ballot
-    }
-
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_view(out, self.view)?;
         self.stage.encode(out)?;
+        out.write_all(&[self.mark.byte()])?;
         self.block.encode(out)?;
         put_node(out, self.voter)?;
         self.ballot.encode(out)
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let view = read_view(reader)?;
+        let stage = Stage::decode(reader)?;
+        let mark = Mark::decode(reader)?;
+        if stage == Stage::Finalize && mark == Mark::Fast {
+            return Err(DecodeError::Invalid);
+        }
         Ok(Self {
-            view: read_view(reader)?,
-            stage: Stage::decode(reader)?,
+            view,
+            stage,
+            mark,
             block: BlockId::decode(reader)?,
             voter: read_node(reader)?,
             ballot: Ballot::decode(reader)?,
@@ -267,17 +330,114 @@ impl Vote {
 /// two quorums share an honest member, and an honest member that casts a
 /// finalization share notarized no other block of the view: so a view
 /// that finalizes a block notarizes no other.
+///
+/// A notarization says which of its shares are fast votes, and may carry
+/// the fast votes for other blocks of its view that, with its own, unlock
+/// its block ([`Certificate::unlocked`]). One whose block is of the top
+/// rank and that `n - p` fast votes make finalizes its block too, on the
+/// fast path ([`Certificate::finalizes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certificate {
     view: View,
     stage: Stage,
     block: BlockId,
     signatures: BTreeMap<NodeId, Ballot>,
+    /// The signers whose shares are marked fast.
+    fast: BTreeSet<NodeId>,
+    /// Fast votes for other blocks of the view.
+    backing: Vec<Backing>,
+}
+
+/// A fast vote for a block of a view, which helps unlock another block of
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Backing {
+    /// A notarization share marked fast.
+    Vote(Vote),
+    /// The proposal of a block of the view's top rank, which counts as its
+    /// proposer's fast vote: should the proposer propose two blocks there,
+    /// it counts for both, so that the honest members' fast votes unlock
+    /// one, or the view.
+    Top(BlockId, Seal),
+}
+
+/// Tags of [`Backing`]'s encoding.
+const BACKING_VOTE: u8 = 0;
+const BACKING_TOP: u8 = 1;
+
+impl Backing {
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Vote(vote) => {
+                out.write_all(&[BACKING_VOTE])?;
+                vote.encode(out)
+            }
+            Self::Top(block, seal) => {
+                out.write_all(&[BACKING_TOP])?;
+                block.encode(out)?;
+                seal.encode(out)
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            BACKING_VOTE => Ok(Self::Vote(Vote::decode(reader)?)),
+            BACKING_TOP => Ok(Self::Top(BlockId::decode(reader)?, Seal::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// Who cast a fast vote for each block of a view, by the block and the
+/// rank it is of: of the shares and proposals a replica holds, which
+/// need not be all. More fast votes only unlock more, so a replica that
+/// finds a block unlocked with some finds it so with all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Support(BTreeMap<(BlockId, Rank), BTreeSet<NodeId>>);
+
+impl Support {
+    /// Counts `voter`'s fast vote for `block` of `rank`.
+    pub fn back(&mut self, (block, rank): (BlockId, Rank), voter: NodeId) {
+        let _new = self.0.entry((block, rank)).or_default().insert(voter);
+    }
+
+    /// The voters for the blocks for which `counts` holds.
+    fn voters(&self, counts: impl Fn(&(BlockId, Rank)) -> bool) -> BTreeSet<NodeId> {
+        self.0
+            .iter()
+            .filter(|(key, _)| counts(key))
+            .flat_map(|(_, voters)| voters.iter().copied())
+            .collect()
+    }
+
+    /// Whether `block` of `rank` is unlocked: more than `f + p` cast a
+    /// fast vote for it or a block below the top, or for the blocks but
+    /// any one of the top rank.
+    #[must_use]
+    pub fn unlocks(&self, (block, rank): (BlockId, Rank), tolerance: Tolerance) -> bool {
+        let need = tolerance.unlocking();
+        let below =
+            |(other, of): &(BlockId, Rank)| (*other == block && *of == rank) || *of > Rank::TOP;
+        if self.voters(below).len() >= need {
+            return true;
+        }
+        // A top block the replica holds no fast vote for counts like one
+        // missing from the votes: excluding it leaves them all.
+        let tops: Vec<&(BlockId, Rank)> =
+            self.0.keys().filter(|(_, of)| *of == Rank::TOP).collect();
+        if self.voters(|_| true).len() < need {
+            return false;
+        }
+        tops.iter()
+            .all(|top| self.voters(|key| key != *top).len() >= need)
+    }
 }
 
 impl Certificate {
     /// The certificate for `block` in `view` of `stage` that
-    /// `signatures`, each a vote's, make.
+    /// `signatures`, each a vote's, make, none marked fast.
     #[must_use]
     pub const fn new(
         (view, stage): (View, Stage),
@@ -289,7 +449,21 @@ impl Certificate {
             stage,
             block,
             signatures,
+            fast: BTreeSet::new(),
+            backing: Vec::new(),
         }
+    }
+
+    /// The same, with the shares of `fast` marked fast.
+    #[must_use]
+    pub fn marked(self, fast: BTreeSet<NodeId>) -> Self {
+        Self { fast, ..self }
+    }
+
+    /// The same, with `backing` for other blocks of its view.
+    #[must_use]
+    pub fn backed(self, backing: Vec<Backing>) -> Self {
+        Self { backing, ..self }
     }
 
     /// The view of its votes.
@@ -310,6 +484,63 @@ impl Certificate {
         self.block
     }
 
+    /// The signers whose shares are fast votes.
+    #[must_use]
+    pub const fn fast(&self) -> &BTreeSet<NodeId> {
+        &self.fast
+    }
+
+    /// Whether it finalizes its block: a finalization, or a notarization
+    /// of a block of the top rank that `n - p` fast votes make, the fast
+    /// path.
+    #[must_use]
+    pub fn finalizes(&self, tolerance: Tolerance) -> bool {
+        match self.stage {
+            Stage::Finalize => true,
+            Stage::Notarize(rank) => {
+                rank == Rank::TOP && self.fast.len() >= tolerance.fast_quorum()
+            }
+        }
+    }
+
+    /// The fast votes it holds, its own and those of its backing, with the
+    /// proposal of a block of the top rank counted only if `top` made it:
+    /// `top` is the view's top proposer, if known.
+    #[must_use]
+    pub fn support(&self, top: Option<NodeId>) -> Support {
+        let mut support = Support::default();
+        if let Stage::Notarize(rank) = self.stage {
+            for voter in &self.fast {
+                support.back((self.block, rank), *voter);
+            }
+        }
+        for backing in &self.backing {
+            match backing {
+                Backing::Vote(vote) => {
+                    if let (Stage::Notarize(rank), Mark::Fast) = (vote.stage, vote.mark) {
+                        support.back((vote.block, rank), vote.voter);
+                    }
+                }
+                Backing::Top(block, seal) => {
+                    if Some(seal.proposer()) == top {
+                        support.back((*block, Rank::TOP), seal.proposer());
+                    }
+                }
+            }
+        }
+        support
+    }
+
+    /// Whether the fast votes it holds unlock its block, a notarization's:
+    /// `top` is its view's top proposer, if known.
+    #[must_use]
+    pub fn unlocked(&self, tolerance: Tolerance, top: Option<NodeId>) -> bool {
+        match self.stage {
+            Stage::Notarize(rank) => self.support(top).unlocks((self.block, rank), tolerance),
+            Stage::Finalize => false,
+        }
+    }
+
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_view(out, self.view)?;
         self.stage.encode(out)?;
@@ -317,16 +548,35 @@ impl Certificate {
         put_count(out, self.signatures.len())?;
         self.signatures.iter().try_for_each(|(signer, ballot)| {
             put_node(out, *signer)?;
+            let mark = if self.fast.contains(signer) {
+                Mark::Fast
+            } else {
+                Mark::Plain
+            };
+            out.write_all(&[mark.byte()])?;
             ballot.encode(out)
-        })
+        })?;
+        put_count(out, self.backing.len())?;
+        self.backing
+            .iter()
+            .try_for_each(|backing| backing.encode(out))
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let view = read_view(reader)?;
         let stage = Stage::decode(reader)?;
         let block = BlockId::decode(reader)?;
-        let signatures = read_signatures(reader)?;
-        Ok(Self::new((view, stage), block, signatures))
+        let (signatures, fast) = read_signatures(reader)?;
+        if stage == Stage::Finalize && !fast.is_empty() {
+            return Err(DecodeError::Invalid);
+        }
+        let count = read_count(reader)?;
+        let backing = (0..count)
+            .map(|_| Backing::decode(reader))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::new((view, stage), block, signatures)
+            .marked(fast)
+            .backed(backing))
     }
 
     /// Each signer's ballot.
@@ -335,12 +585,15 @@ impl Certificate {
         &self.signatures
     }
 
-    /// Checks that a quorum of members signed it.
+    /// Checks that a quorum of members signed it, each share as it is
+    /// marked, and that the fast votes of its backing are members'.
     ///
     /// # Errors
     ///
-    /// When a signer is not a member, a signature is not its signer's, or
-    /// the signers are fewer than a quorum.
+    /// When a signer is not a member, a signature is not its signer's, the
+    /// signers are fewer than a quorum, a share marked fast is not a
+    /// signer's, or a fast vote of its backing is of another view, not a
+    /// notarization share marked fast, or not its voter's.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -352,14 +605,39 @@ impl Certificate {
         if have < need {
             return Err(Rejection::Short { have, need });
         }
-        let message = statement(domain, self.view, self.stage, self.block);
+        if !self
+            .fast
+            .is_subset(&self.signatures.keys().copied().collect())
+        {
+            return Err(Rejection::Unjustified(self.view));
+        }
         self.signatures.iter().try_for_each(|(signer, ballot)| {
+            let mark = if self.fast.contains(signer) {
+                Mark::Fast
+            } else {
+                Mark::Plain
+            };
+            let message = statement(domain, self.view, (self.stage, mark), self.block);
             ballot.check(
                 committee,
                 introductions,
                 (*signer, self.view, self.stage.deed()),
                 &message,
             )
+        })?;
+        self.backing.iter().try_for_each(|backing| match backing {
+            Backing::Vote(vote) => {
+                if vote.view != self.view
+                    || vote.mark != Mark::Fast
+                    || vote.stage == Stage::Finalize
+                {
+                    return Err(Rejection::Unjustified(self.view));
+                }
+                vote.verify(committee, introductions, domain)
+            }
+            Backing::Top(block, seal) => {
+                seal.check(committee, introductions, domain, (self.view, *block))
+            }
         })
     }
 }
@@ -393,17 +671,21 @@ impl Justify {
         }
     }
 
-    /// Checks the certificate, as [`Certificate::verify`] does, and that
-    /// it is a notarization. Genesis needs no signatures.
+    /// Checks the certificate, as [`Certificate::verify`] does, that it
+    /// is a notarization, and that the fast votes it holds unlock its
+    /// block, with `top` the top proposer of its view, if known. Genesis
+    /// needs no signatures.
     ///
     /// # Errors
     ///
-    /// As [`Certificate::verify`], and when it is a finalization.
+    /// As [`Certificate::verify`], when it is a finalization, and when it
+    /// does not unlock its block.
     pub fn verify(
         &self,
         committee: &Committee,
         introductions: &Introductions,
         domain: Domain,
+        top: Option<NodeId>,
     ) -> Result<(), Rejection> {
         match self {
             Self::Genesis => Ok(()),
@@ -411,7 +693,12 @@ impl Justify {
                 if certificate.stage == Stage::Finalize {
                     return Err(Rejection::Unjustified(certificate.view));
                 }
-                certificate.verify(committee, introductions, domain)
+                certificate.verify(committee, introductions, domain)?;
+                if certificate.unlocked(committee.tolerance(), top) {
+                    Ok(())
+                } else {
+                    Err(Rejection::Locked(certificate.view))
+                }
             }
         }
     }
@@ -438,11 +725,15 @@ impl Justify {
 const GENESIS: u8 = 0;
 const CERTIFIED: u8 = 1;
 
-/// Reads `count u32 | (node | ballot)*`, in strictly increasing node
-/// order, so that every set has one encoding.
-fn read_signatures(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, Ballot>, DecodeError> {
+/// Reads `count u32 | (node | mark | ballot)*`, in strictly increasing
+/// node order, so that every set has one encoding: the ballots, and the
+/// signers whose shares are marked fast.
+fn read_signatures(
+    reader: &mut Reader<'_>,
+) -> Result<(BTreeMap<NodeId, Ballot>, BTreeSet<NodeId>), DecodeError> {
     let count = read_count(reader)?;
     let mut signatures = BTreeMap::new();
+    let mut fast = BTreeSet::new();
     for _ in 0..count {
         let signer = read_node(reader)?;
         if signatures
@@ -451,9 +742,12 @@ fn read_signatures(reader: &mut Reader<'_>) -> Result<BTreeMap<NodeId, Ballot>, 
         {
             return Err(DecodeError::Invalid);
         }
+        if Mark::decode(reader)? == Mark::Fast {
+            let _new = fast.insert(signer);
+        }
         drop(signatures.insert(signer, Ballot::decode(reader)?));
     }
-    Ok(signatures)
+    Ok((signatures, fast))
 }
 
 /// What an introduction's signature is over, after the domain.
@@ -852,7 +1146,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::{BlockId, Certificate, Vote};
+    use super::{BlockId, Certificate, Mark, Vote};
     use crate::committee::Domain;
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
@@ -871,7 +1165,7 @@ mod tests {
             &key(node),
             DOMAIN,
             NodeId::new(node),
-            (View::new(view), Stage::Notarize(Rank::TOP)),
+            (View::new(view), Stage::Notarize(Rank::TOP), Mark::Plain),
             BlockId::new([block; 32]),
         )
     }
@@ -902,7 +1196,7 @@ mod tests {
             &key(9),
             DOMAIN,
             NodeId::new(9),
-            (View::new(3), Stage::Finalize),
+            (View::new(3), Stage::Finalize, Mark::Plain),
             BlockId::GENESIS,
         );
         assert_eq!(
@@ -917,7 +1211,7 @@ mod tests {
         let committee = committee();
         let signatures = |view, block| -> BTreeMap<NodeId, _> {
             (1..=3)
-                .map(|node| (NodeId::new(node), vote(node, view, block).into_ballot()))
+                .map(|node| (NodeId::new(node), vote(node, view, block).ballot().clone()))
                 .collect()
         };
         let certificate = |view, block, signed: BTreeMap<_, _>| {

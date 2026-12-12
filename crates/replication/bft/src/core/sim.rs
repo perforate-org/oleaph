@@ -27,7 +27,7 @@ use crate::core::{Config, Core, Event};
 use crate::core::{Effects, To, Wait};
 use crate::message::Message;
 use crate::view::{Epoch, Rank, Time, View};
-use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
+use crate::vote::{Ballot, BlockId, Certificate, Justify, Mark, Stage, Vote};
 
 /// When the network settles: no more drops, delays of a few ticks.
 const SETTLED: u64 = 800;
@@ -154,6 +154,8 @@ enum Ends {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Signed {
     Vote(Stage),
+    /// A share marked fast: one a view.
+    Fast,
     Proposal,
 }
 
@@ -365,15 +367,31 @@ impl Sim {
         let replica = &mut self.replicas[node];
         let me = replica.core.node();
         for outgoing in effects.messages() {
-            let (view, kind, block) = match outgoing.message() {
-                Message::Vote(vote) if vote.voter() == me => {
-                    (vote.view(), Signed::Vote(vote.stage()), vote.block())
+            let signed: Vec<(View, Signed, BlockId)> = match outgoing.message() {
+                // A share for the top rank past its fast vote, signed with
+                // its identity key, as those for an equivocating top
+                // proposer's blocks past the first are, uses no leaf: as
+                // many as it likes.
+                Message::Vote(vote)
+                    if vote.voter() == me
+                        && vote.mark() == Mark::Plain
+                        && vote.stage() == Stage::Notarize(Rank::TOP)
+                        && matches!(vote.ballot(), Ballot::Identity(_)) =>
+                {
+                    continue;
                 }
-                Message::Proposal(proposal) if proposal.proposer() == me => (
+                Message::Vote(vote) if vote.voter() == me => {
+                    let mut signed = vec![(vote.view(), Signed::Vote(vote.stage()), vote.block())];
+                    if vote.mark() == Mark::Fast {
+                        signed.push((vote.view(), Signed::Fast, vote.block()));
+                    }
+                    signed
+                }
+                Message::Proposal(proposal) if proposal.proposer() == me => vec![(
                     proposal.block().view(),
                     Signed::Proposal,
                     proposal.block().id(),
-                ),
+                )],
                 Message::Vote(_)
                 | Message::Proposal(_)
                 | Message::Fetch(_)
@@ -388,10 +406,12 @@ impl Sim {
                 | Message::Handoff(..)
                 | Message::Attestation(_) => continue,
             };
-            let first = *replica.signed.entry((view, kind)).or_insert(block);
-            if first != block {
-                let fork = format!("{} signed two {kind:?}s in {view}", replica.core.node());
-                self.fork = self.fork.take().or(Some(fork));
+            for (view, kind, block) in signed {
+                let first = *replica.signed.entry((view, kind)).or_insert(block);
+                if first != block {
+                    let fork = format!("{me} signed two {kind:?}s in {view}");
+                    self.fork = self.fork.take().or(Some(fork));
+                }
             }
         }
     }
@@ -512,7 +532,13 @@ impl Sim {
             Behavior::Equivocate => {
                 // Shares for every proposal, whatever it shared before.
                 for stage in [Stage::Notarize(rank), Stage::Finalize] {
-                    let vote = Vote::sign(&key, self.domain, id(node), (view, stage), block);
+                    let vote = Vote::sign(
+                        &key,
+                        self.domain,
+                        id(node),
+                        (view, stage, Mark::Plain),
+                        block,
+                    );
                     self.broadcast(node, &Message::Vote(vote));
                 }
             }
@@ -540,7 +566,7 @@ impl Sim {
                 key,
                 self.domain,
                 victim,
-                (view, stage),
+                (view, stage, Mark::Plain),
                 BlockId::new([9; 32]),
             );
             self.broadcast(node, &Message::Vote(forged));
@@ -554,10 +580,10 @@ impl Sim {
                     key,
                     self.domain,
                     id(i),
-                    (view, notarize),
+                    (view, notarize, Mark::Plain),
                     proposal.block().id(),
                 );
-                (id(i), vote.into_ballot())
+                (id(i), vote.ballot().clone())
             })
             .collect();
         let certificate = Certificate::new((view, notarize), proposal.block().id(), signatures);

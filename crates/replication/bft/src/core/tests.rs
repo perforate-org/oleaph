@@ -1,6 +1,6 @@
 //! The rules of one replica, one event at a time.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
@@ -21,8 +21,8 @@ use crate::fixture::{
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Rank, Time, View};
+use crate::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
 use crate::vote::{Ballot, Introductions};
-use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
 
 mod ranking;
 mod restart;
@@ -89,40 +89,96 @@ fn proposal(view: u64, justify: Justify) -> Proposal {
     ranked(view, Rank::TOP, justify, b"command")
 }
 
-/// A vote of `stage` for `block` in `view`, by `node`.
+/// A vote of `stage` for `block` in `view`, by `node`: a notarization
+/// share is its voter's fast vote.
 fn vote(node: NodeId, (view, stage): (u64, Stage), block: BlockId) -> Vote {
     Vote::sign(
         &key(node.get()),
         DOMAIN,
         node,
-        (View::new(view), stage),
+        (View::new(view), stage, Mark::Fast),
         block,
     )
 }
 
+/// A notarization of `block`, of `rank` in `view`, by nodes 1 to 3, their
+/// fast votes: enough to unlock the block, and to finalize it if of the
+/// top rank.
+fn notarization(view: u64, rank: Rank, block: BlockId) -> Certificate {
+    let signers: BTreeSet<NodeId> = (1..=3).map(NodeId::new).collect();
+    notarized_by((view, rank), block, signers.clone(), &signers)
+}
+
+/// A notarization of `proposal`'s block, of the top rank, by its proposer
+/// and two fast votes, with its proposer's seal backing it: enough to
+/// unlock the block, not to finalize it.
+fn slow(proposal: &Proposal) -> Certificate {
+    let (block, proposer) = (proposal.block(), proposal.proposer());
+    let fast: BTreeSet<NodeId> = (1..=4)
+        .map(NodeId::new)
+        .filter(|signer| *signer != proposer)
+        .take(2)
+        .collect();
+    let mut signers = fast.clone();
+    let _proposer = signers.insert(proposer);
+    notarized_by(
+        (block.view().get(), block.rank()),
+        block.id(),
+        signers,
+        &fast,
+    )
+    .backed(vec![Backing::Top(block.id(), proposal.seal().clone())])
+}
+
+/// The notarization of `block`, of `rank` in `view`, by `signers`, of
+/// whom `fast` cast their fast votes.
+fn notarized_by(
+    (view, rank): (u64, Rank),
+    block: BlockId,
+    signers: BTreeSet<NodeId>,
+    fast: &BTreeSet<NodeId>,
+) -> Certificate {
+    let stage = Stage::Notarize(rank);
+    let signatures = signers
+        .iter()
+        .map(|node| {
+            let mark = if fast.contains(node) {
+                Mark::Fast
+            } else {
+                Mark::Plain
+            };
+            let share = Vote::sign(
+                &key(node.get()),
+                DOMAIN,
+                *node,
+                (View::new(view), stage, mark),
+                block,
+            );
+            (*node, share.ballot().clone())
+        })
+        .collect();
+    Certificate::new((View::new(view), stage), block, signatures).marked(fast.clone())
+}
+
 /// A notarization of `block` in `view`, signed by nodes 1 to 3.
 fn certify(view: u64, block: BlockId) -> Justify {
-    let stage = Stage::Notarize(Rank::TOP);
-    let signatures = (1..=3)
-        .map(NodeId::new)
-        .map(|node| (node, vote(node, (view, stage), block).into_ballot()))
-        .collect();
-    Justify::Certified(Certificate::new(
-        (View::new(view), stage),
-        block,
-        signatures,
-    ))
+    Justify::Certified(notarization(view, Rank::TOP, block))
 }
 
 /// The votes of `stage` for `block` in `view` of two members other than
 /// `node`: with its own, a quorum.
 fn two_votes(node: NodeId, (view, stage): (u64, Stage), block: BlockId) -> Vec<Message> {
-    (1..=4)
-        .map(NodeId::new)
-        .filter(|other| *other != node)
-        .take(2)
+    voters(node)
+        .into_iter()
         .map(|other| Message::Vote(vote(other, (view, stage), block)))
         .collect()
+}
+
+/// The two members but `node` the shares of [`two_votes`] come from.
+fn voters(node: NodeId) -> [NodeId; 2] {
+    let mut others = (1..=4).map(NodeId::new).filter(|other| *other != node);
+    let first = others.next().unwrap_or(node);
+    [first, others.next().unwrap_or(node)]
 }
 
 fn receive(core: &mut Core, message: Message) -> Effects {
@@ -187,8 +243,8 @@ fn the_top_proposer_proposes_on_start() {
     let effects = step.persisted();
     let proposal = proposal_in(&effects).unwrap();
     assert_eq!(
-        safety.noted().get(&Rank::TOP),
-        Some(&proposal.block().id()),
+        safety.noted(),
+        &BTreeSet::from([(Rank::TOP, proposal.block().id())]),
         "and notarizes its own block"
     );
     assert_eq!(first.view(), View::new(1), "in the first view");
@@ -249,7 +305,7 @@ fn a_replica_notarizes_once_a_rank() {
         message: Message::Proposal(proposal.clone()),
     });
     let safety = step.safety().cloned().unwrap();
-    assert_eq!(safety.noted().get(&Rank::TOP), Some(&id), "noted");
+    assert_eq!(safety.noted(), &BTreeSet::from([(Rank::TOP, id)]), "noted");
     let effects = step.persisted();
     let [outgoing] = effects.messages() else {
         panic!("one share: {effects:?}");
@@ -270,13 +326,52 @@ fn a_replica_notarizes_once_a_rank() {
     );
     let again = receive(&mut replica, Message::Proposal(proposal));
     assert!(again.messages().is_empty(), "no second share");
-    // Another block of the same rank: its proposer equivocated.
+    assert_eq!(vote.mark(), Mark::Fast, "its first share is its fast vote");
+    // Another block of the same rank: its proposer equivocated. Of the
+    // top rank, it shares for that one too, with its identity key, and
+    // not fast.
     let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
-    let twice = receive(&mut replica, Message::Proposal(twin));
+    let twin_id = twin.block().id();
+    let twice = receive(&mut replica, Message::Proposal(twin.clone()));
+    assert_eq!(twice.rejected(), None, "every block of the top rank");
+    let shares: Vec<&Vote> = twice
+        .messages()
+        .iter()
+        .filter_map(|outgoing| match outgoing.message() {
+            Message::Vote(vote) => Some(vote),
+            _ => None,
+        })
+        .collect();
+    let [share] = shares.as_slice() else {
+        panic!("one share: {shares:?}");
+    };
+    assert_eq!(share.block(), twin_id, "for the twin");
+    assert_eq!(share.mark(), Mark::Plain, "not fast");
+    assert!(
+        matches!(share.ballot(), Ballot::Identity(_)),
+        "no leaf of its own"
+    );
+    let thrice = receive(&mut replica, Message::Proposal(twin));
     assert_eq!(
-        twice.rejected(),
+        thrice.rejected(),
         Some(Rejection::Voted(View::new(1), Rank::TOP)),
-        "once a rank"
+        "once a block"
+    );
+}
+
+#[test]
+fn a_replica_notarizes_one_block_of_a_later_rank() {
+    let node = follower(&[1]);
+    let mut replica = started(node);
+    let _turns = replica.handle(Event::Expired(View::new(1))).persisted();
+    let one = ranked(1, second(), Justify::Genesis, b"one");
+    let noted = receive(&mut replica, Message::Proposal(one));
+    assert!(!votes_in(&noted).is_empty(), "shares for the first");
+    let twin = ranked(1, second(), Justify::Genesis, b"twin");
+    assert_eq!(
+        receive(&mut replica, Message::Proposal(twin)).rejected(),
+        Some(Rejection::Voted(View::new(1), second())),
+        "once a rank after the top"
     );
 }
 
@@ -342,7 +437,7 @@ fn strangers_sign_nothing() {
         &key(9),
         DOMAIN,
         stranger,
-        (View::new(stage.0), stage.1),
+        (View::new(stage.0), stage.1, Mark::Plain),
         BlockId::GENESIS,
     );
     let effects = receive(&mut replica, Message::Vote(share));
@@ -354,7 +449,7 @@ fn strangers_sign_nothing() {
 }
 
 #[test]
-fn a_quorum_of_shares_notarizes_and_then_finalizes() {
+fn a_quorum_of_fast_votes_notarizes_and_finalizes_a_top_block() {
     let node = follower(&[1, 2]);
     let mut replica = started(node);
     let first = proposal(1, Justify::Genesis);
@@ -382,24 +477,19 @@ fn a_quorum_of_shares_notarizes_and_then_finalizes() {
         "the next view's turns"
     );
     assert!(
-        votes_in(&effects).contains(&(View::new(1), Stage::Finalize, id)),
-        "finalizes the block it left on: {effects:?}"
+        !votes_in(&effects).contains(&(View::new(1), Stage::Finalize, id)),
+        "a decided view needs no finalization: {effects:?}"
     );
-    assert!(effects.decided().is_empty(), "not yet decided");
+    let decided: Vec<BlockId> = effects.decided().iter().map(Block::id).collect();
+    assert_eq!(decided, [id], "the fast path: three fast votes of four");
+    assert_eq!(replica.committed(), id, "committed");
     let second = proposal(2, certify(1, id));
     let _second = receive(&mut replica, Message::Proposal(second.clone()));
-    let mut decided = Vec::new();
     for share in two_votes(node, (1, Stage::Finalize), id) {
         let finalizing = receive(&mut replica, share);
-        decided.extend(finalizing.decided().iter().map(Block::id));
-        assert_eq!(
-            waits(&finalizing),
-            None,
-            "a decision that ranks the view alike leaves its turns be"
-        );
+        assert!(finalizing.decided().is_empty(), "decided already");
+        assert_eq!(waits(&finalizing), None, "a decided view's shares");
     }
-    assert_eq!(decided, [id], "decided");
-    assert_eq!(replica.committed(), id, "committed");
     // Its view stalls: it sends again its share of the view it is in,
     // and no more the finalization of the view it decided.
     let stalled = stall(&mut replica);
@@ -713,11 +803,12 @@ fn a_stalled_view_proposes_an_empty_block_to_finalize_those_before() {
     let node = top(2);
     let mut replica = core(node);
     let _start = replica.handle(Event::Start).persisted();
-    let first = proposal(1, Justify::Genesis);
-    let _noted = receive(&mut replica, Message::Proposal(first.clone()));
-    let Justify::Certified(certificate) = certify(1, first.block().id()) else {
-        panic!("a notarization");
-    };
+    // A block of the second rank: notarized, but not finalized fast.
+    let first = ranked(1, second(), Justify::Genesis, b"command");
+    let _held = receive(&mut replica, Message::Proposal(first.clone()));
+    // Its rank's turn comes.
+    let _noted = replica.handle(Event::Expired(View::new(1))).persisted();
+    let certificate = notarization(1, second(), first.block().id());
     let entered = receive(&mut replica, Message::Certificate(certificate));
     assert_eq!(replica.view(), View::new(2), "moved on");
     assert!(proposal_in(&entered).is_none(), "nothing to propose");
@@ -734,11 +825,7 @@ fn a_stalled_view_proposes_an_empty_block_to_finalize_those_before() {
         "and its finalization share again: {stalled:?}"
     );
     assert!(
-        votes_in(&stalled).contains(&(
-            View::new(1),
-            Stage::Notarize(Rank::TOP),
-            first.block().id()
-        )),
+        votes_in(&stalled).contains(&(View::new(1), Stage::Notarize(second()), first.block().id())),
         "and its notarization share, should no replica hold the certificate"
     );
 }
@@ -1929,7 +2016,7 @@ fn a_restarted_replica_learns_again_what_it_entered_its_view_on() {
     let mut recovered = Recovered::default();
     recovered.note(Record::Safety(Safety::new(
         View::new(2),
-        BTreeMap::new(),
+        BTreeSet::new(),
         View::GENESIS,
     )));
     let mut replica = Core::recover(config(node), recovered);

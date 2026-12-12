@@ -2,8 +2,8 @@
 
 use oleaph_consensus::NodeId;
 
-use super::{core, ranked, receive, second, top, vote};
-use crate::block::Proposal;
+use super::{core, notarization, ranked, receive, second, slow, top, vote};
+use crate::block::{Block, Proposal};
 use crate::core::{Core, Event};
 use crate::fixture::committee;
 use crate::message::Message;
@@ -20,24 +20,13 @@ fn silent() -> NodeId {
     top(2)
 }
 
-/// A notarization of `block`, of `rank` in `view`, by the first three
-/// members.
-fn notarized(view: u64, rank: Rank, block: BlockId) -> Certificate {
-    let stage = Stage::Notarize(rank);
-    let signatures = (1..=3)
-        .map(NodeId::new)
-        .map(|signer| (signer, vote(signer, (view, stage), block).into_ballot()))
-        .collect();
-    Certificate::new((View::new(view), stage), block, signatures)
-}
-
 /// A finalization of `block` in `view`, by the first three members.
 fn finalized(view: u64, block: BlockId) -> Message {
     let signatures = (1..=3)
         .map(NodeId::new)
         .map(|signer| {
             let share = vote(signer, (view, Stage::Finalize), block);
-            (signer, share.into_ballot())
+            (signer, share.ballot().clone())
         })
         .collect();
     Message::Certificate(Certificate::new(
@@ -52,7 +41,7 @@ fn finalized(view: u64, block: BlockId) -> Message {
 /// made view 2's block; it misses the proposal of view `missing`, if
 /// any. It returns the replica, the notarization it entered on, and the
 /// blocks of the views before by view.
-fn entered(missing: Option<u64>) -> (Core, Justify, Vec<BlockId>) {
+fn entered(missing: Option<u64>) -> (Core, Justify, Vec<Block>) {
     let node = (1..=4)
         .map(NodeId::new)
         .find(|node| *node != silent())
@@ -66,27 +55,35 @@ fn entered(missing: Option<u64>) -> (Core, Justify, Vec<BlockId>) {
         let rank = if view == 2 { second() } else { Rank::TOP };
         let made = ranked(view, rank, justify, b"command");
         let id = made.block().id();
+        // Notarized, and not finalized fast.
+        let certificate = if rank == Rank::TOP {
+            slow(&made)
+        } else {
+            notarization(view, rank, id)
+        };
         if missing != Some(view) {
             assert_eq!(
-                receive(&mut replica, Message::Proposal(made)).rejected(),
+                receive(&mut replica, Message::Proposal(made.clone())).rejected(),
                 None,
                 "view {view}"
             );
         }
-        justify = Justify::Certified(notarized(view, rank, id));
-        blocks.push(id);
+        blocks.push(made.block().clone());
+        justify = Justify::Certified(certificate);
     }
     let Justify::Certified(entered) = justify.clone() else {
         panic!("a notarization");
     };
     let _entered = receive(&mut replica, Message::Certificate(entered));
-    assert_eq!(replica.view(), View::new(NOW), "moved on");
+    if missing.is_none() {
+        assert_eq!(replica.view(), View::new(NOW), "moved on");
+    }
     (replica, justify, blocks)
 }
 
 /// The proposal of `rank` in [`NOW`] by its proposer in `ranking`.
 fn proposal_by(proposer: NodeId, rank: Rank, justify: Justify) -> Proposal {
-    let block = crate::block::Block::new(
+    let block = Block::new(
         (View::new(NOW), rank),
         justify,
         crate::view::Time::ZERO,
@@ -125,7 +122,7 @@ fn a_view_is_ranked_by_the_turns_of_its_chain_before_they_are_decided() {
         None
     );
     // Deciding the chain ranks the view alike: it keeps what it holds.
-    let last = *blocks.last().unwrap();
+    let last = blocks.last().unwrap().id();
     let _decided = receive(&mut replica, finalized(NOW - 1, last));
     assert_eq!(replica.committed(), last, "decided");
     assert_eq!(replica.ranking(), ranking, "ranked alike");
@@ -142,6 +139,12 @@ fn a_replica_that_lacks_a_block_of_the_chain_fetches_it_before_it_ranks() {
         effects.rejected(),
         Some(Rejection::Unranked(View::new(NOW)))
     );
-    let parent = *blocks.last().unwrap();
-    assert!(replica.wanted.contains(&parent), "fetches it");
+    let parent = blocks.last().unwrap().clone();
+    assert!(replica.wanted.contains(&parent.id()), "fetches it");
+    assert!(
+        replica.view() < View::new(NOW),
+        "the notarization waits for it"
+    );
+    let _delivered = receive(&mut replica, Message::Deliver(parent));
+    assert_eq!(replica.view(), View::new(NOW), "moved on once it holds it");
 }

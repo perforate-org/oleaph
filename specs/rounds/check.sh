@@ -22,8 +22,11 @@ if runs mutants; then
   # checking are reachable: a block finalized past a silent top rank, a
   # round that notarizes two blocks and a later one that finalizes one of
   # them, a disqualified rank, and in n4f2, with more faults than
-  # tolerated, a round that finalizes one block and notarizes another.
-  for main in n4f1 n4f2; do
+  # tolerated, a round that finalizes one block and notarizes another; the
+  # fast path finalizing a block, a notarized block beside it that stays
+  # locked, and in n4f1p2, with a fast path that does without more votes
+  # than four replicas allow, two blocks of a round final on it.
+  for main in n4f1 n4f2 n4f1p2; do
     step "scenarios of $main"
     quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$spec"
   done
@@ -32,13 +35,23 @@ if runs mutants; then
   # blocks, so a replica that holds two of a rank holds a disqualified one.
   mutants=(
     "quorum of 2f|s/Quorum: int = Replicas\.size\(\) - F/Quorum: int = Replicas.size() - F - 1/"
-    "no disqualification|s/      not\(disqualified\(s, rank\)\),\n//"
+    "no disqualification|s/          not\(disqualified\(s, rank\)\),\n//"
+    "one share for the top rank|s/        rank == 0,\n//"
     "shares above a lower rank|s/      not\(outranked\(s, rank\)\),\n//"
     "finalizes after two shares|s/notedIn\(s, s\.round\)\.subseteq\(Set\(b\)\)/notedIn(s, s.round).contains(b)/"
     "crash forgets the shares|s/        turn: 0,\n        entered: if/        turn: 0,\n        noted: Set(),\n        entered: if/"
     "crash forgets the proposal|s/        turn: 0,\n        entered: if/        turn: 0,\n        proposed: Set(),\n        entered: if/"
     "shares in a round it left|s/      roundOf\(b\) == s\.round,\n      s\.seen\.contains\(b\)/      roundOf(b) <= s.round,\n      s.seen.contains(b)/"
     "extends an unnotarized block|s/      block\.justified,\n//"
+    "unlocks at F + P fast votes|s/Unlockers\.exists\(u => u\.forall\((.*?)\}\)\)\)/Unlockers.exists(u => u.exists(w => u.exclude(Set(w)).forall(\1}))))/s"
+    "unlocks a round past any one top block|s/Ids\.forall\(m => \(roundOf\(m\) == round and rankOf\(m\) == 0\) implies/Ids.exists(m => (roundOf(m) == round and rankOf(m) == 0) and/"
+    "unlocks with the block's own votes alone|s/backed\(round, c => c == b or rankOf\(c\) > 0\)/backed(round, c => c == b)/"
+    "leaves on a locked block|s/    notarized\(b\),\n    unlocked\(b\),\n/    notarized(b),\n/"
+    "a fast vote after the first share|s/if \(notedIn\(s, s\.round\) == Set\(\) and fresh != Set\(\)\)/if (fresh != Set())/"
+    "a top proposal after a share|s/        rank > 0 or notedIn\(s, s\.round\) == Set\(\),\n//"
+    "a top proposal is no fast vote|s/fasts\.get\(c\)\.contains\(v\) or \(rankOf\(c\) == 0 and has\(c\) and blocks\.get\(c\)\.proposer == v\)/fasts.get(c).contains(v)/"
+    "the fast path below the top|s/b != Genesis and rankOf\(b\) == 0 and FastQuorums/b != Genesis and FastQuorums/"
+    "extends a locked block|s/justified: notarized\(parent\) and unlocked\(parent\)/justified: notarized(parent)/"
     "extends an older round|s/      blocks\.get\(block\.parent\)\.round \+ 1 == block\.round,/      blocks.get(block.parent).round < block.round,/"
   )
   check_mutants "$spec" n4f1
@@ -79,7 +92,7 @@ fi
 if runs inductive; then
   kinds=(
     proposeStep receiveStep waitStep rouseStep advanceStep finalizeStep crashStep
-    faultyProposeStep faultyNotarizeStep faultyFinalizeStep
+    faultyProposeStep faultyNotarizeStep faultyFinalizeStep faultyFastStep
   )
   # The actions a region of the spec calls, but on the lines that define
   # them: names followed by `(` that name an action of the spec.

@@ -654,6 +654,34 @@ pub struct Seal {
 }
 
 impl Seal {
+    /// Who proposed the block.
+    #[must_use]
+    pub const fn proposer(&self) -> NodeId {
+        self.proposer
+    }
+
+    /// Checks that its proposer, a member, signed `block` as its proposal
+    /// in `view`. Whether the proposer holds the block's rank there is for
+    /// the caller to check.
+    ///
+    /// # Errors
+    ///
+    /// When the proposer is not a member, or the signature is not theirs.
+    pub fn check(
+        &self,
+        committee: &Committee,
+        introductions: &Introductions,
+        domain: Domain,
+        (view, block): (View, BlockId),
+    ) -> Result<(), Rejection> {
+        self.ballot.check(
+            committee,
+            introductions,
+            (self.proposer, view, Deed::Propose),
+            &statement(domain, block),
+        )
+    }
+
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_node(out, self.proposer)?;
         self.ballot.encode(out)
@@ -704,15 +732,24 @@ impl Proposal {
         self.seal.proposer
     }
 
+    /// Its proposer's signature: of a block of the top rank, its
+    /// proposer's fast vote.
+    #[must_use]
+    pub const fn seal(&self) -> &Seal {
+        &self.seal
+    }
+
     /// Checks that the proposer of the block's rank in its view, as
     /// `ranking` draws them, signed it, and that the block extends a
-    /// block of the view right before that its certificate notarizes.
+    /// block of the view right before that its certificate notarizes and
+    /// shows unlocked.
     ///
     /// # Errors
     ///
     /// When `ranking` cannot draw the view's proposers, the proposer does
     /// not hold the block's rank, the signature is not theirs, the parent
-    /// is not of the view before, or its certificate does not check out.
+    /// is not of the view before, or its certificate does not check out
+    /// or leaves its block locked.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -721,21 +758,23 @@ impl Proposal {
         ranking: impl Fn(View) -> Result<Ranking, Rejection>,
     ) -> Result<(), Rejection> {
         let view = self.block.view;
-        let Seal { proposer, ballot } = &self.seal;
-        if ranking(view)?.at(self.block.rank) != Some(*proposer) {
-            return Err(Rejection::NotLeader(*proposer, view));
+        let proposer = self.seal.proposer;
+        if ranking(view)?.at(self.block.rank) != Some(proposer) {
+            return Err(Rejection::NotLeader(proposer, view));
         }
-        let message = statement(domain, self.block.id);
-        ballot.check(
-            committee,
-            introductions,
-            (*proposer, view, Deed::Propose),
-            &message,
-        )?;
-        if !view.follows(self.block.justify.view()) {
+        self.seal
+            .check(committee, introductions, domain, (view, self.block.id))?;
+        let before = self.block.justify.view();
+        if !view.follows(before) {
             return Err(Rejection::Unjustified(view));
         }
-        self.block.justify.verify(committee, introductions, domain)
+        let top = match &self.block.justify {
+            Justify::Genesis => None,
+            Justify::Certified(_) => ranking(before)?.at(Rank::TOP),
+        };
+        self.block
+            .justify
+            .verify(committee, introductions, domain, top)
     }
 
     /// The block and its seal, once [`Proposal::verify`] finds it valid.
