@@ -1,30 +1,39 @@
 //! Keys grouped under a name: every key a name owns starts with the same
-//! prefix, and no shard splits between them.
+//! prefix, and the names fall into slots, which no shard splits.
 //!
 //! ```text
-//! MARK | name, each 0x00 written 0x00 0xFF | 0x00 0x01 | rest
+//! MARK | slot, 2 bytes | name, each 0x00 written 0x00 0xFF | 0x00 0x01 | rest
 //! ```
 //!
-//! The escape keeps the order of names, and no name's prefix starts
-//! another's, whatever bytes follow it, so the keys of one name lie next
-//! to each other and apart from every other name's. The Redis gateway writes every key so: the
-//! name is a Redis key, and the rest says what part of it the key holds,
-//! a string, a hash's head or one of its fields. [`crate::KvState`] splits a
-//! shard only where a group begins ([`start`]), so the parts of a name
-//! stay on one shard. A key that does not start with [`MARK`] belongs to
-//! no group.
+//! The slot is Redis Cluster's: CRC16 of the name, or of its hash tag
+//! (the bytes between its first `{` and the first `}` after it, if any
+//! lie between), modulo 16384 ([`Slot::of`]). The escape keeps no name's
+//! prefix the start of another's, whatever bytes follow it, so the keys of
+//! one name lie next to each other and apart from every other name's,
+//! and the names of one slot lie next to each other. The Redis gateway
+//! writes every key so: the name is a Redis key, and the rest says what
+//! part of it the key holds, a string, a hash's head or one of its fields.
+//! [`crate::KvState`] splits a shard only where a slot begins
+//! ([`start`]), so a shard holds whole slots, as a node of a Redis
+//! Cluster does, and the parts of a name stay on one shard. A key that
+//! does not start with [`MARK`] belongs to no group.
 //!
 //! ```
-//! use oleaph_storage::group;
+//! use oleaph_storage::group::{self, Slot};
 //!
 //! let field = group::key(b"player:1", b"fgold");
-//! assert_eq!(group::start(&field), Some(group::prefix(b"player:1").as_slice()));
+//! let slot = Slot::of(b"player:1");
+//! assert_eq!(group::start(&field), Some(slot.start().as_slice()));
+//! assert_eq!(group::slot(&field), Some(slot));
 //! assert_eq!(group::split(&field), Some((b"player:1".to_vec(), b"fgold".as_slice())));
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
 /// The first byte of every grouped key.
 pub const MARK: u8 = 0xFF;
+
+/// The bytes of the mark and the slot, before the name.
+const SLOTTED: usize = 3;
 
 /// Starts an escape or the end of the name.
 const ZERO: u8 = 0x00;
@@ -36,13 +45,93 @@ const ESCAPED: u8 = 0xFF;
 /// a name goes on with, so a name sorts before the names it starts.
 const ENDED: u8 = 0x01;
 
-/// The prefix every key of `name` starts with: [`MARK`], the name
-/// escaped, and its end.
+/// A slot of Redis Cluster's: where a name falls among the 16384 of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Slot(u16);
+
+impl Slot {
+    /// How many slots there are.
+    pub const COUNT: u16 = 16_384;
+
+    /// The first slot.
+    pub const FIRST: Self = Self(0);
+
+    /// The last slot.
+    pub const LAST: Self = Self(Self::COUNT - 1);
+
+    /// The slot `name` falls in: CRC16 (XMODEM) of its hash tag, or of
+    /// the whole name when it has none, modulo [`Self::COUNT`].
+    #[must_use]
+    pub fn of(name: &[u8]) -> Self {
+        Self(crc16(tag(name)) % Self::COUNT)
+    }
+
+    /// Slot `number`; `None` past the last.
+    #[must_use]
+    pub const fn new(number: u16) -> Option<Self> {
+        if number < Self::COUNT {
+            Some(Self(number))
+        } else {
+            None
+        }
+    }
+
+    /// Its number.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// The prefix every key of the slot starts with, where a shard may
+    /// split.
+    #[must_use]
+    pub const fn start(self) -> [u8; 3] {
+        let [high, low] = self.0.to_be_bytes();
+        [MARK, high, low]
+    }
+}
+
+impl std::fmt::Display for Slot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The bytes of `name` its slot is drawn from: its hash tag if it has
+/// one, the whole name otherwise.
+fn tag(name: &[u8]) -> &[u8] {
+    let Some(open) = name.iter().position(|&byte| byte == b'{') else {
+        return name;
+    };
+    let Some(after) = name.get(open.saturating_add(1)..) else {
+        return name;
+    };
+    match after.iter().position(|&byte| byte == b'}') {
+        Some(0) | None => name,
+        Some(close) => after.get(..close).unwrap_or(name),
+    }
+}
+
+/// CRC16 as Redis Cluster takes it: XMODEM, polynomial 0x1021, from zero.
+fn crc16(bytes: &[u8]) -> u16 {
+    bytes.iter().fold(0_u16, |crc, &byte| {
+        (0..8).fold(crc ^ (u16::from(byte) << 8), |crc, _| {
+            if crc & 0x8000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ 0x1021
+            }
+        })
+    })
+}
+
+/// The prefix every key of `name` starts with: [`MARK`], its slot, the
+/// name escaped, and its end.
 #[must_use]
 pub fn prefix(name: &[u8]) -> Vec<u8> {
-    // Room for the mark and the end; a name with zeros grows it.
-    let mut out = Vec::with_capacity(name.len().saturating_add(3));
-    out.push(MARK);
+    // Room for the mark, the slot and the end; a name with zeros grows it.
+    let mut out = Vec::with_capacity(name.len().saturating_add(5));
+    out.extend_from_slice(&Slot::of(name).start());
     for &byte in name {
         out.push(byte);
         if byte == ZERO {
@@ -71,12 +160,22 @@ pub fn key(name: &[u8], rest: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The prefix of the group `key` belongs to, which [`prefix`] gives for
-/// its name; `None` for a key that belongs to none.
+/// Where the slot of `key` begins ([`Slot::start`]), the place before
+/// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
 pub fn start(key: &[u8]) -> Option<&[u8]> {
-    let end = name_end(key)?;
-    key.get(..end.checked_add(2)?)
+    let _end = name_end(key)?;
+    key.get(..SLOTTED)
+}
+
+/// The slot of `key`; `None` for a key that belongs to no group.
+#[must_use]
+pub fn slot(key: &[u8]) -> Option<Slot> {
+    let _end = name_end(key)?;
+    match key {
+        [MARK, high, low, ..] => Some(Slot(u16::from_be_bytes([*high, *low]))),
+        _ => None,
+    }
 }
 
 /// The name `key` belongs to, and the rest of it; `None` for a key that
@@ -84,7 +183,7 @@ pub fn start(key: &[u8]) -> Option<&[u8]> {
 #[must_use]
 pub fn split(key: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let end = name_end(key)?;
-    let escaped = key.get(1..end)?;
+    let escaped = key.get(SLOTTED..end)?;
     let mut name = Vec::with_capacity(escaped.len());
     let mut bytes = escaped.iter();
     while let Some(&byte) = bytes.next() {
@@ -99,10 +198,12 @@ pub fn split(key: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 
 /// Where the name of `key` ends: the place of the 0x00 that ends it.
 fn name_end(key: &[u8]) -> Option<usize> {
-    let (&MARK, _) = key.split_first()? else {
+    let [MARK, high, low, ..] = key else {
         return None;
     };
-    let mut at = 1;
+    // A slot past the last is no slot's.
+    let _slot = Slot::new(u16::from_be_bytes([*high, *low]))?;
+    let mut at = SLOTTED;
     // Each turn moves past a byte of the name, or two for an escape.
     for _ in 0..key.len() {
         match (key.get(at)?, key.get(at.checked_add(1)?)?) {
@@ -119,28 +220,74 @@ fn name_end(key: &[u8]) -> Option<usize> {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{MARK, end, key, prefix, split, start};
+    use super::{MARK, Slot, end, key, prefix, slot, split, start};
+
+    /// The mark and the slot of `name`, as its keys start.
+    fn slotted(name: &[u8]) -> Vec<u8> {
+        Slot::of(name).start().to_vec()
+    }
 
     #[test]
-    fn a_name_is_escaped_and_ended() {
-        assert_eq!(prefix(b"a\0b"), [MARK, b'a', 0, 0xFF, b'b', 0, 1]);
-        assert_eq!(prefix(b""), [MARK, 0, 1]);
-        assert_eq!(key(b"k", b"s"), [MARK, b'k', 0, 1, b's']);
+    fn a_name_is_slotted_escaped_and_ended() {
+        let mut expected = slotted(b"a\0b");
+        expected.extend_from_slice(&[b'a', 0, 0xFF, b'b', 0, 1]);
+        assert_eq!(prefix(b"a\0b"), expected);
+        let mut empty = slotted(b"");
+        empty.extend_from_slice(&[0, 1]);
+        assert_eq!(prefix(b""), empty);
+        assert_eq!(Slot::of(b"k").start(), [MARK, 0x1D, 0xCD]);
+        assert_eq!(key(b"k", b"s"), [MARK, 0x1D, 0xCD, b'k', 0, 1, b's']);
+    }
+
+    #[test]
+    fn slots_are_redis_clusters() {
+        // Redis's own examples: CRC16("123456789") is 0x31C3.
+        assert_eq!(super::crc16(b"123456789"), 0x31C3);
+        assert_eq!(Slot::of(b"foo").get(), 12_182);
+        assert_eq!(Slot::of(b"bar").get(), 5_061);
+        assert_eq!(Slot::of(b"").get(), 0);
+        // A hash tag puts keys in one slot.
+        assert_eq!(
+            Slot::of(b"{user1000}.following"),
+            Slot::of(b"{user1000}.followers")
+        );
+        assert_eq!(Slot::of(b"{user1000}.following"), Slot::of(b"user1000"));
+        // The first `{` and the first `}` after it; an empty tag is none.
+        assert_eq!(Slot::of(b"foo{{bar}}zap"), Slot::of(b"{bar"));
+        assert_eq!(Slot::of(b"foo{bar}{zap}"), Slot::of(b"bar"));
+        assert_eq!(super::tag(b"foo{}{bar}"), b"foo{}{bar}");
+        assert_eq!(super::tag(b"foo{bar"), b"foo{bar");
+        assert_eq!(super::tag(b"}{a}"), b"a");
+    }
+
+    #[test]
+    fn slots_are_numbered_below_their_count() {
+        assert_eq!(Slot::new(0), Some(Slot::FIRST));
+        assert_eq!(Slot::new(16_383), Some(Slot::LAST));
+        assert_eq!(Slot::new(16_384), None);
+        assert_eq!(Slot::LAST.get(), 16_383);
+        assert_eq!(Slot::LAST.to_string(), "16383");
     }
 
     #[test]
     fn keys_without_the_mark_or_an_end_belong_to_no_group() {
+        let k = Slot::of(b"k").start();
+        let with = |rest: &[u8]| [k.as_slice(), rest].concat();
         assert_eq!(start(b""), None, "empty");
         assert_eq!(start(b"k\0s"), None, "no mark");
-        assert_eq!(start(&[MARK, b'k']), None, "no end");
-        assert_eq!(start(&[MARK, b'k', 0]), None, "half an end");
-        assert_eq!(start(&[MARK, b'k', 0, 0xFF]), None, "an escape is no end");
+        assert_eq!(start(&with(b"k")), None, "no end");
+        assert_eq!(start(&with(&[b'k', 0])), None, "half an end");
+        assert_eq!(start(&with(&[b'k', 0, 0xFF])), None, "an escape is no end");
         assert_eq!(
-            start(&[MARK, b'k', 0, 2, 0, 1]),
+            start(&with(&[b'k', 0, 2, 0, 1])),
             None,
             "nor another byte, whatever follows"
         );
+        assert_eq!(start(&[MARK, 0x40, 0, b'k', 0, 1]), None, "no slot");
+        assert_eq!(slot(&[MARK, 0x40, 0, b'k', 0, 1]), None, "no slot");
+        assert_eq!(slot(b"k\0s"), None, "no mark");
         assert_eq!(split(&[MARK]), None, "the mark alone");
+        assert_eq!(split(&k), None, "the slot alone");
     }
 
     proptest! {
@@ -148,28 +295,35 @@ mod tests {
         fn names_and_rests_come_back(name in proptest::collection::vec(any::<u8>(), 0..12),
                                      rest in proptest::collection::vec(any::<u8>(), 0..6)) {
             let key = key(&name, &rest);
-            let prefix = prefix(&name);
-            prop_assert_eq!(start(&key), Some(prefix.as_slice()));
+            let slotted = slotted(&name);
+            prop_assert_eq!(start(&key), Some(slotted.as_slice()));
+            prop_assert_eq!(slot(&key), Some(Slot::of(&name)));
+            prop_assert!(key.starts_with(&prefix(&name)));
             prop_assert_eq!(split(&key), Some((name, rest.as_slice())));
         }
 
         #[test]
-        fn names_keep_their_order_and_their_keys_together(
+        fn names_keep_their_keys_together_in_their_slots(
             one in proptest::collection::vec(any::<u8>(), 0..8),
             other in proptest::collection::vec(any::<u8>(), 0..8),
             rest in proptest::collection::vec(any::<u8>(), 0..4),
         ) {
             prop_assume!(one != other);
-            let (low, high) = if one < other { (one, other) } else { (other, one) };
-            // Every key of the lower name sorts before the higher name's
-            // prefix, whatever it holds after it.
-            prop_assert!(key(&low, &rest) < prefix(&high));
-            prop_assert!(!prefix(&high).starts_with(&prefix(&low)));
-            // Every key of a name lies before its end, and the other
-            // name's keys outside.
-            prop_assert!(key(&low, &rest) < end(&low));
-            prop_assert!(key(&high, &rest) >= end(&low) || key(&high, &rest) < prefix(&low));
-            prop_assert!(key(&low, &rest) >= end(&high) || key(&low, &rest) < prefix(&high));
+            // Every key of a name lies within its prefix and its end, and
+            // the other name's keys outside.
+            for (name, another) in [(&one, &other), (&other, &one)] {
+                prop_assert!(key(name, &rest) >= prefix(name));
+                prop_assert!(key(name, &rest) < end(name));
+                prop_assert!(!prefix(another).starts_with(&prefix(name)));
+                let theirs = key(another, &rest);
+                prop_assert!(theirs >= end(name) || theirs < prefix(name));
+            }
+            // And the names sort by their slots first.
+            let (low, high) = (Slot::of(&one), Slot::of(&other));
+            if low < high {
+                prop_assert!(end(&one) <= high.start().to_vec());
+                prop_assert!(key(&one, &rest) < key(&other, &rest));
+            }
         }
     }
 }

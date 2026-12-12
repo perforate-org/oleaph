@@ -158,30 +158,30 @@ mod tests {
     }
 
     #[test]
-    fn the_middle_keeps_a_group_whole() {
+    fn the_middle_keeps_a_slot_whole() {
         let put = |state: &mut KvState, step, key: Vec<u8>, len| {
             let batch = WriteBatch::new().put(key, vec![0; len]);
             let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
         };
-        // The middle falls among the fields of "b": the split moves to
-        // where "b" begins.
+        // "b" falls in slot 3300 and "a" in 15495. The middle falls among
+        // the fields of "a": the split moves to where its slot begins.
         let mut state = KvState::default();
-        put(&mut state, 1, group::key(b"a", b"s"), 10);
-        put(&mut state, 2, group::key(b"b", b"h"), 1);
-        put(&mut state, 3, group::key(b"b", b"f1"), 10);
-        put(&mut state, 4, group::key(b"b", b"f2"), 10);
-        put(&mut state, 5, group::key(b"b", b"f3"), 10);
+        put(&mut state, 1, group::key(b"b", b"s"), 10);
+        put(&mut state, 2, group::key(b"a", b"h"), 1);
+        put(&mut state, 3, group::key(b"a", b"f1"), 10);
+        put(&mut state, 4, group::key(b"a", b"f2"), 10);
+        put(&mut state, 5, group::key(b"a", b"f3"), 10);
         assert_eq!(
             state.middle().sure().as_deref(),
-            Some(group::prefix(b"b").as_slice()),
-            "where b begins"
+            Some(group::Slot::of(b"a").start().as_slice()),
+            "where the slot of a begins"
         );
-        // A group alone does not split.
+        // A slot alone does not split, whatever names it holds.
         let mut alone = KvState::default();
-        put(&mut alone, 1, group::key(b"b", b"f1"), 10);
-        put(&mut alone, 2, group::key(b"b", b"f2"), 10);
-        put(&mut alone, 3, group::key(b"b", b"f3"), 10);
-        assert_eq!(alone.middle().sure(), None, "nothing before b");
+        put(&mut alone, 1, group::key(b"{a}1", b"f1"), 10);
+        put(&mut alone, 2, group::key(b"{a}2", b"f2"), 10);
+        put(&mut alone, 3, group::key(b"{a}3", b"f3"), 10);
+        assert_eq!(alone.middle().sure(), None, "nothing before the slot");
     }
 
     fn writes() -> impl Strategy<Value = Vec<(u8, Option<usize>)>> {
