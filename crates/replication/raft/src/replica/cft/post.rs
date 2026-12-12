@@ -15,9 +15,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Poll, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use oleaph_cft::{Link, Mail};
@@ -215,8 +216,37 @@ impl Outbox {
 
     /// Everything queued, once there is any, or `None` once the outbox
     /// is closed.
+    ///
+    /// Once there is mail, it lets the tasks ready to run go first: the
+    /// mail they queue meanwhile goes out in the same message, so a burst
+    /// of writes costs each peer one packet rather than one a write.
     async fn take(&self) -> Option<Vec<Mail>> {
+        self.0.ready().await?;
+        Turn::Due.await;
         self.0.take().await
+    }
+}
+
+/// A future that is ready the second time it is polled: awaiting it lets
+/// the other tasks that are ready run first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Due,
+    Passed,
+}
+
+impl Future for Turn {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        match *self {
+            Self::Due => {
+                *self = Self::Passed;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Self::Passed => Poll::Ready(()),
+        }
     }
 }
 
@@ -284,6 +314,24 @@ impl<I> Pile<I> {
         if let Some(taker) = heap.taker.take() {
             taker.wake();
         }
+    }
+
+    /// Once there is anything piled, or `None` once it is closed.
+    async fn ready(&self) -> Option<()> {
+        poll_fn(|cx| {
+            let mut heap = self.0.lock();
+            let ready = match (heap.open, heap.items.is_empty()) {
+                (Open::Closed, _) => Poll::Ready(None),
+                (Open::Open, false) => Poll::Ready(Some(())),
+                (Open::Open, true) => {
+                    heap.taker = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            };
+            drop(heap);
+            ready
+        })
+        .await
     }
 
     /// Everything piled, once there is any, or `None` once it is closed.
