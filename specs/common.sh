@@ -22,8 +22,10 @@
 # (Apalache's bounded model checking) or `inductive` (Apalache's checks
 # of an inductive invariant, which take hours, so `all` leaves them out).
 # CI runs `mutants`, `simulate`, `replay` and `verify` as jobs of their
-# own on every change, `replay` with many more and longer runs each
-# night, and `inductive` one check to a job.
+# own: on a pull request, those its change concerns (specs/parts.sh,
+# specs/list.sh), and all of them on main; `replay` with many more and
+# longer runs each night, and `inductive` one check to a job, after the
+# merge and each night.
 part="${1:-all}"
 case "$part" in
   all | run | mutants | simulate | replay | verify | inductive) ;;

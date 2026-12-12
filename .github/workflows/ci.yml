@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs the checks main requires, on the pull request
+  # merged into the queue ahead of it, and nothing else: the pull request
+  # ran the rest, and main runs them all again after the merge.
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -44,6 +48,7 @@ jobs:
 
   deslop:
     name: deslop-please
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -58,6 +63,7 @@ jobs:
 
   qlty:
     name: qlty
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -91,9 +97,12 @@ jobs:
         env:
           AEL_NO_DAEMON: "1"
           BASE_REF: ${{ github.base_ref }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           if [ -n "$BASE_REF" ]; then
             base="$(git merge-base "origin/$BASE_REF" HEAD)" || exit 1
+          elif [ -n "$QUEUE_BASE" ]; then
+            base="$QUEUE_BASE"
           else
             base="$(git rev-parse HEAD)"
           fi
@@ -107,6 +116,7 @@ jobs:
 
   kani:
     name: kani proofs
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -117,18 +127,29 @@ jobs:
         with:
           args: --workspace
 
-  quint-specs:
-    name: list the quint specs
+  quint-parts:
+    name: list the quint checks
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      specs: ${{ steps.list.outputs.specs }}
+      parts: ${{ steps.list.outputs.parts }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # A pull request checks the specs it changes, and replays against the
+      # code the specs whose crates it changes (specs/parts.sh); a change
+      # to this workflow checks them all, as does a push to main.
       - id: list
-        run: echo "specs=$(specs/list.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            parts="$(specs/parts.sh "origin/${{ github.base_ref }}" .github/workflows/ci.yml)"
+          else
+            parts="$(specs/parts.sh)"
+          fi
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
 
   # Each part of each spec's checks in a job of its own, side by side:
   # the scenarios and their mutants, the simulations, and trace
@@ -136,47 +157,39 @@ jobs:
   # side by side too.
   quint:
     name: quint specs (${{ matrix.spec }}, ${{ matrix.part }})
-    needs: quint-specs
+    needs: quint-parts
+    if: needs.quint-parts.outputs.parts != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        spec: ${{ fromJSON(needs.quint-specs.outputs.specs) }}
-        part: [mutants, simulate, replay]
+        include: ${{ fromJSON(needs.quint-parts.outputs.parts) }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # Not every spec is replayed against the code: its job ends here.
-      - id: has
-        run: |
-          if grep -q "^if runs ${{ matrix.part }}; then" specs/${{ matrix.spec }}/check.sh; then
-            echo "part=yes" >> "$GITHUB_OUTPUT"
-          fi
-      # Trace validation replays the models' runs against crates/replication
-      # and crates/storage.
-      - if: steps.has.outputs.part && matrix.part == 'replay'
+      # Trace validation replays the models' runs against the crates their
+      # check.sh names.
+      - if: matrix.part == 'replay'
         name: Install the pinned toolchain
         run: rustup toolchain install
-      - if: steps.has.outputs.part && matrix.part == 'replay'
+      - if: matrix.part == 'replay'
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: quint
-      - if: steps.has.outputs.part
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - if: steps.has.outputs.part
-        name: Install quint
+      - name: Install quint
         run: npm install --global @informalsystems/quint@0.35.0
-      - if: steps.has.outputs.part
-        run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
+      - run: specs/${{ matrix.spec }}/check.sh ${{ matrix.part }}
         env:
           QUINT_SAMPLES: 3000
 
   simulation:
     name: simulation, 500 seeds (${{ matrix.shard }}/4)
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Each job runs the seeds that leave its shard divided by four: one
@@ -201,6 +214,7 @@ jobs:
 
   byzantine:
     name: Byzantine simulation, 200 seeds
+    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
