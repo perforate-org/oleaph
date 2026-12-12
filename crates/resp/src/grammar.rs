@@ -313,6 +313,8 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("sunion", |words| set::combined(words, Combine::Union)),
     ("sdiff", |words| set::combined(words, Combine::Diff)),
     ("sintercard", set::inter_card),
+    ("spop", set::pop),
+    ("srandmember", set::sample),
 ];
 
 /// The command `request` asks for.

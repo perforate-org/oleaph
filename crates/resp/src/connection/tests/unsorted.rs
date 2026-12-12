@@ -100,3 +100,52 @@ fn scans_name_sets_by_their_type() {
     let replies = session(&memory, &["SADD s a b", "SET k v", "SCAN 0 TYPE set"]);
     assert!(replies[2].ends_with("*1\r\n$1\r\ns\r\n"), "{}", replies[2]);
 }
+
+#[test]
+fn sets_give_up_members_at_random() {
+    let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+    check(&[
+        ("SADD s a", ":1\r\n"),
+        ("SRANDMEMBER s", "$1\r\na\r\n"),
+        (
+            "SRANDMEMBER s -3",
+            "*3\r\n$1\r\na\r\n$1\r\na\r\n$1\r\na\r\n",
+        ),
+        ("SRANDMEMBER none", "$-1\r\n"),
+        ("SRANDMEMBER none 2", "*0\r\n"),
+        ("SRANDMEMBER none -2", "*0\r\n"),
+        ("SPOP s", "$1\r\na\r\n"),
+        ("EXISTS s", ":0\r\n"),
+        ("SPOP s", "$-1\r\n"),
+        ("SPOP s 2", "*0\r\n"),
+        ("SADD s a b c", ":3\r\n"),
+        ("SRANDMEMBER s 5", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n"),
+        ("SRANDMEMBER s 0", "*0\r\n"),
+        ("SPOP s 0", "*0\r\n"),
+        ("SCARD s", ":3\r\n"),
+        ("SPOP s 5", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n"),
+        ("EXISTS s", ":0\r\n"),
+        ("SET k v", "+OK\r\n"),
+        ("SPOP k", wrong),
+        ("SRANDMEMBER k", wrong),
+        ("GET k", "$1\r\nv\r\n"),
+    ]);
+}
+
+#[test]
+fn a_pop_takes_what_it_answers() {
+    let memory = Memory::default();
+    let replies = session(&memory, &["SADD s a b c d e", "SPOP s 2", "SMEMBERS s"]);
+    let [_, popped, left] = replies.as_slice() else {
+        panic!("{replies:?}");
+    };
+    let count = |reply: &str| reply.matches("$1\r\n").count();
+    assert_eq!((count(popped), count(left)), (2, 3), "{popped} {left}");
+    for member in ["a", "b", "c", "d", "e"] {
+        let line = format!("$1\r\n{member}\r\n");
+        assert!(
+            popped.contains(&line) != left.contains(&line),
+            "{member} once: {popped} {left}"
+        );
+    }
+}

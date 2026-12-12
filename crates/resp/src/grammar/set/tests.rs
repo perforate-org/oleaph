@@ -1,4 +1,4 @@
-use crate::command::{Combine, Command, Gathered, Many, Unsorted};
+use crate::command::{Combine, Command, Gathered, Many, Sample, Unsorted};
 use crate::frame::Request;
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -143,4 +143,41 @@ fn sscan_reads_the_set_whole() {
     assert_eq!(read("SSCAN s 0 COUNT 0"), Err(Refusal::Syntax));
     assert_eq!(read("SSCAN s 0 TYPE set"), Err(Refusal::Syntax));
     assert_eq!(read("SSCAN s 0 MATCH"), Err(Refusal::Syntax));
+}
+
+#[test]
+fn spop_takes_one_or_a_count() {
+    let pop = |count, take| {
+        Ok(Command::Unsorted(Unsorted::Pop {
+            key: bytes("s"),
+            count,
+            take,
+        }))
+    };
+    assert_eq!(read("SPOP s"), pop(Many::One, 1));
+    assert_eq!(read("SPOP s 3"), pop(Many::Many, 3));
+    assert_eq!(read("SPOP s 0"), pop(Many::Many, 0));
+    assert_eq!(read("SPOP s -1"), Err(Refusal::Positive));
+    assert_eq!(read("SPOP s x"), Err(Refusal::NotInteger));
+    assert_eq!(read("SPOP s 1 2"), Err(Refusal::Syntax));
+    assert_eq!(read("SPOP"), Err(Refusal::Arity("spop")));
+}
+
+#[test]
+fn srandmember_draws_one_distinct_or_repeated() {
+    let sample = |sample| Ok(reading(&["s"], Combine::Union, Gathered::Sample(sample)));
+    assert_eq!(read("SRANDMEMBER s"), sample(Sample::One));
+    assert_eq!(read("SRANDMEMBER s 4"), sample(Sample::Distinct(4)));
+    assert_eq!(read("SRANDMEMBER s 0"), sample(Sample::Distinct(0)));
+    assert_eq!(read("SRANDMEMBER s -4"), sample(Sample::Repeated(4)));
+    assert_eq!(
+        read(&format!("SRANDMEMBER s -{}", super::MOST_SAMPLES)),
+        sample(Sample::Repeated(super::MOST_SAMPLES))
+    );
+    assert_eq!(
+        read(&format!("SRANDMEMBER s -{}", super::MOST_SAMPLES + 1)),
+        Err(Refusal::NotInteger)
+    );
+    assert_eq!(read("SRANDMEMBER s 1 2"), Err(Refusal::Syntax));
+    assert_eq!(read("SRANDMEMBER"), Err(Refusal::Arity("srandmember")));
 }
