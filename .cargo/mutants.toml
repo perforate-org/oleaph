@@ -103,6 +103,12 @@ exclude_re = [
     # a value, nor how many each did; `KvStateOn::expired` and `Op::Reap`
     # are tested on what they find and remove.
     "chores/reap\\.rs",
+    # Balancing asks every node of a cluster of several, led by the one
+    # whose replica leads the meta shard, how busy it is, and moves a lead
+    # only once one node is a quarter busier than another for ten seconds.
+    # `plan` is tested on what it moves, and the steers it sends in the
+    # QUIC tests; the whole runs in the leader-balance measurement.
+    "Balancing::next",
     # Why a replica of a new shard did not start goes to the operator on
     # stderr, which the node's tests do not read.
     "replace tell -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)",

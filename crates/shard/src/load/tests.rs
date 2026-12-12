@@ -245,3 +245,11 @@ fn the_sample_picks_with_a_xorshift_generator() {
         ]
     );
 }
+
+#[test]
+fn a_write_weighs_four_reads() {
+    assert_eq!(Rate::new(10, 5, 100).weight(), 30);
+    assert_eq!(Rate::new(u64::MAX, 1, 0).weight(), u64::MAX, "saturates");
+    let rate = Rate::new(1, 2, 3);
+    assert_eq!((rate.reads(), rate.writes(), rate.bytes()), (1, 2, 3));
+}
