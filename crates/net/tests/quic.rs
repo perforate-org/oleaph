@@ -20,7 +20,7 @@ use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
 use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Wall};
 use oleaph_raft::{
-    Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
+    Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
     Request, Response, Role, Settings, Transport as _,
 };
 use oleaph_shard::{NamespaceId, ShardId};
@@ -345,7 +345,7 @@ fn mail_from(sender: u64) -> Message {
     let peer = Peer::new(LOOPBACK.parse().unwrap(), key(sender));
     let mail = Request::Mail {
         from: NodeId::new(sender),
-        peer,
+        peer: Card::of(&peer),
         mails: Vec::new(),
     };
     Message::new(ShardId::FIRST, mail)

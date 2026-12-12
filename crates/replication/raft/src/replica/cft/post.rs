@@ -26,7 +26,7 @@ use openraft_rt::AsyncRuntime as _;
 use parking_lot::Mutex;
 
 use crate::config::Config;
-use crate::network::rpc::{Message, Request};
+use crate::network::rpc::{Card, Message, Request};
 use crate::network::{Connection as _, Transport};
 use crate::types::{NodeId, Peer};
 
@@ -39,20 +39,51 @@ const QUEUED: usize = 4096;
 /// from the mail they send and the peers their shards' logs name. Clones
 /// share it.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Directory(Arc<Mutex<BTreeMap<NodeId, Peer>>>);
+pub(crate) struct Directory(Arc<Mutex<BTreeMap<NodeId, Known>>>);
+
+/// How a node is reached, and the card that names it so.
+#[derive(Debug)]
+struct Known {
+    card: Card,
+    peer: Peer,
+}
 
 impl Directory {
     /// Takes note that `id` is reached at `peer`.
     pub(crate) fn learn(&self, id: NodeId, peer: &Peer) {
         let mut known = self.0.lock();
-        if known.get(&id) != Some(peer) {
-            let _former = known.insert(id, peer.clone());
+        if known.get(&id).map(|known| &known.peer) != Some(peer) {
+            let _former = known.insert(
+                id,
+                Known {
+                    card: Card::of(peer),
+                    peer: peer.clone(),
+                },
+            );
+        }
+    }
+
+    /// Takes note that `id` is reached as `card` names, if it names a
+    /// peer. It reads the card only when it is not the one it knows.
+    pub(crate) fn introduce(&self, id: NodeId, card: &Card) {
+        let mut known = self.0.lock();
+        if known.get(&id).map(|known| &known.card) == Some(card) {
+            return;
+        }
+        if let Some(peer) = card.read() {
+            let _former = known.insert(
+                id,
+                Known {
+                    card: card.clone(),
+                    peer,
+                },
+            );
         }
     }
 
     /// Where `id` is reached, if it knows.
     pub(crate) fn find(&self, id: NodeId) -> Option<Peer> {
-        self.0.lock().get(&id).cloned()
+        self.0.lock().get(&id).map(|known| known.peer.clone())
     }
 
     /// Where `id` is reached: as it knows, or else as `machine`'s shard
@@ -71,12 +102,16 @@ impl Directory {
 pub(crate) struct Sender {
     shard: ShardId,
     id: NodeId,
-    peer: Peer,
+    card: Card,
 }
 
 impl Sender {
-    pub(crate) const fn new(shard: ShardId, id: NodeId, peer: Peer) -> Self {
-        Self { shard, id, peer }
+    pub(crate) fn new(shard: ShardId, id: NodeId, peer: &Peer) -> Self {
+        Self {
+            shard,
+            id,
+            card: Card::of(peer),
+        }
     }
 }
 
@@ -297,7 +332,7 @@ impl<T: Transport> Courier<T> {
             };
             let request = Request::Mail {
                 from: self.sender.id,
-                peer: self.sender.peer.clone(),
+                peer: self.sender.card.clone(),
                 mails,
             };
             let message = Message::new(self.sender.shard, request);
