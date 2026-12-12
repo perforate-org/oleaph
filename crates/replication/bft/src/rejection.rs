@@ -42,6 +42,11 @@ pub enum Rejection {
     /// before it, or a finalization where a notarization belongs.
     #[error("a proposal in {0} that does not follow from the view before")]
     Unjustified(View),
+    /// A proposal that extends a notarized block whose certificate does
+    /// not show it unlocked: too few fast votes for it, or for the blocks
+    /// below the top, of its view.
+    #[error("a proposal on a block of {0} that is not unlocked")]
+    Locked(View),
     /// A proposal in this view on a chain the replica lacks a block of,
     /// after the last it decided, whose turns rank the view: it fetches
     /// the block.

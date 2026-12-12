@@ -17,7 +17,14 @@
 //!   [`Stage::Notarize`] sent to every replica, for the block of the
 //!   lowest rank it holds once that rank's turn came, and for no block
 //!   of a higher rank after it; a quorum of shares for a block is a
-//!   [`Certificate`] that notarizes it and starts the next view;
+//!   [`Certificate`] that notarizes it;
+//! - as in Banyan, a replica's first share of a view is its fast vote
+//!   ([`Mark::Fast`]), and a proposal of the top rank is its proposer's:
+//!   `n - p` fast votes for a block of the top rank decide it in one round
+//!   trip, with `p` the [`Tolerance`](oleaph_consensus::Tolerance)'s
+//!   spare; a notarized block starts the next view once it is unlocked,
+//!   when more than `f + p` fast votes ([`Support`]) show that no other
+//!   block of its view can have been decided so;
 //! - a replica that leaves a view on a block, having shared notarization
 //!   for no other there, shares its finalization ([`Stage::Finalize`]);
 //!   a quorum of those decides the block and its ancestors;
@@ -66,7 +73,7 @@ mod vote;
 mod wire;
 
 pub use attest::{Attestation, StateCertificate};
-pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, Seal, SignedIngress};
+pub use block::{Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedIngress};
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Share,
     StateRoot, Succession,
@@ -95,7 +102,8 @@ pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use view::{Epoch, Rank, Time, View};
 pub use vote::{
-    Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Sign, Stage, Vote,
+    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Seal,
+    Sign, Stage, Support, Vote,
 };
 
 /// What the tests share: four members with keys from their ids, in one

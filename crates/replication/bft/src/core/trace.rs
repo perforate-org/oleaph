@@ -36,7 +36,7 @@ use crate::core::Recovered;
 use crate::fixture::{DOMAIN, committee, key};
 use crate::message::Message;
 use crate::view::{Rank, Time, View};
-use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
+use crate::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
 
 /// A replica's name in the model: `n1` to `n4`, members 1 to 4.
 type Name = String;
@@ -78,6 +78,8 @@ struct State {
     blocks: BTreeMap<u64, Block>,
     notes: BTreeSet<Share>,
     finals: BTreeSet<Share>,
+    /// The notarization shares marked fast.
+    fasts: BTreeSet<Share>,
     action: String,
     picks: Picks,
 }
@@ -105,6 +107,7 @@ struct Node {
 struct Sent {
     proposals: Vec<Proposal>,
     notarized: BTreeSet<BlockId>,
+    fast: BTreeSet<BlockId>,
     finalized: BTreeSet<BlockId>,
 }
 
@@ -172,25 +175,79 @@ impl Replay {
         )
     }
 
-    /// The certificate of `stage` for the model's `block` that `shares`,
-    /// those of the model's pool, make.
-    fn certificate(&self, shares: &BTreeSet<Share>, stage: Stage, block: u64) -> Certificate {
+    /// `signer`'s vote of `stage` for the model's `block`, marked `mark`.
+    fn vote(&self, signer: &str, (stage, mark): (Stage, Mark), block: u64) -> Vote {
         let (view, id) = (self.blocks[&block].block().view(), self.id(block));
+        let signer = member(signer);
+        Vote::sign(&key(signer.get()), DOMAIN, signer, (view, stage, mark), id)
+    }
+
+    /// The certificate of `stage` for the model's `block` that `shares`,
+    /// those of the model's pool, make, with the shares of `fast` marked.
+    fn certificate(
+        &self,
+        shares: &BTreeSet<Share>,
+        (stage, fast): (Stage, &BTreeSet<Share>),
+        block: u64,
+    ) -> Certificate {
+        let (view, id) = (self.blocks[&block].block().view(), self.id(block));
+        let mut marked = BTreeSet::new();
         let signatures = shares
             .iter()
             .filter(|share| share.block == block)
             .map(|share| {
-                let signer = member(&share.signer);
-                let vote = Vote::sign(&key(signer.get()), DOMAIN, signer, (view, stage), id);
-                (signer, vote.into_ballot())
+                let mark = if fast.contains(share) {
+                    let _new: bool = marked.insert(member(&share.signer));
+                    Mark::Fast
+                } else {
+                    Mark::Plain
+                };
+                let vote = self.vote(&share.signer, (stage, mark), block);
+                (vote.voter(), vote.ballot().clone())
             })
             .collect();
-        Certificate::new((view, stage), id, signatures)
+        Certificate::new((view, stage), id, signatures).marked(marked)
     }
 
+    /// A notarization of the model's `block` from the pool of `state`,
+    /// that does not show the block final on the fast path, as the model
+    /// leaves that to `finalize`: its shares unmarked, and every fast vote
+    /// of its round, and every top proposal there, as its backing.
     fn notarization(&self, state: &State, block: u64) -> Certificate {
         let notarize = Stage::Notarize(rank(state.blocks[&block].rank));
-        self.certificate(&state.notes, notarize, block)
+        let round = state.blocks[&block].round;
+        let fast = state
+            .fasts
+            .iter()
+            .filter(|share| state.blocks[&share.block].round == round)
+            .map(|share| {
+                let rank = rank(state.blocks[&share.block].rank);
+                let vote = self.vote(
+                    &share.signer,
+                    (Stage::Notarize(rank), Mark::Fast),
+                    share.block,
+                );
+                Backing::Vote(vote)
+            });
+        let tops = state
+            .blocks
+            .iter()
+            .filter(|(id, made)| **id != 0 && made.round == round && made.rank == 0)
+            .filter_map(|(id, _)| self.blocks.get(id))
+            .map(|proposal| Backing::Top(proposal.block().id(), proposal.seal().clone()));
+        self.certificate(&state.notes, (notarize, &BTreeSet::new()), block)
+            .backed(fast.chain(tops).collect())
+    }
+
+    /// The proof that the model's `block` is final: a finalization if its
+    /// pool holds one, or else the notarization its fast votes make.
+    fn finality(&self, state: &State, block: u64) -> Certificate {
+        let finalize = self.certificate(&state.finals, (Stage::Finalize, &BTreeSet::new()), block);
+        if finalize.ballots().len() >= committee().quorum() {
+            return finalize;
+        }
+        let notarize = Stage::Notarize(rank(state.blocks[&block].rank));
+        self.certificate(&state.notes, (notarize, &state.fasts), block)
     }
 
     // --- Driving the code ---
@@ -238,6 +295,9 @@ impl Replay {
                     Stage::Finalize => &mut sent.finalized,
                 };
                 let _new: bool = shares.insert(vote.block());
+                if vote.mark() == Mark::Fast {
+                    let _first: bool = sent.fast.insert(vote.block());
+                }
             }
             Message::Fetch(id) => {
                 let block = self
@@ -299,7 +359,7 @@ impl Replay {
                 self.correct(before, after, &name, &mut out);
                 drop(sent.insert(name, out));
             }
-            "faultyPropose" | "faultyNotarize" | "faultyFinalize" => {}
+            "faultyPropose" | "faultyNotarize" | "faultyFinalize" | "faultyFast" => {}
             other => panic!("{}: unknown action {other}", self.name),
         }
         sent
@@ -336,7 +396,7 @@ impl Replay {
                 self.deliver(name, other(name), Message::Certificate(certificate), sent);
             }
             "finalize" => {
-                let certificate = self.certificate(&before.finals, Stage::Finalize, after.block());
+                let certificate = self.finality(before, after.block());
                 self.deliver(name, other(name), Message::Certificate(certificate), sent);
             }
             _crash => {
@@ -443,7 +503,7 @@ impl Replay {
                 .map(RealBlock::id)
                 .collect();
             assert_eq!(held, self.ids(&model.seen), "{at}: blocks of its round");
-            let noted: BTreeSet<BlockId> = core.noted.values().copied().collect();
+            let noted: BTreeSet<BlockId> = core.noted.iter().map(|(_, id)| *id).collect();
             let noted_here: BTreeSet<u64> = model
                 .noted
                 .iter()
@@ -473,6 +533,11 @@ impl Replay {
                 out.map_or(&nothing, |out| &out.notarized),
                 &added(&before.notes, &after.notes),
                 "{at}: notarization shares"
+            );
+            assert_eq!(
+                out.map_or(&nothing, |out| &out.fast),
+                &added(&before.fasts, &after.fasts),
+                "{at}: fast votes"
             );
             assert_eq!(
                 out.map_or(&nothing, |out| &out.finalized),

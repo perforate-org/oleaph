@@ -232,7 +232,7 @@ mod tests {
     use crate::block::{Block, Proposal};
     use crate::checkpoint::{Checkpoint, Height, Manifest, Part, Share, StateRoot};
     use crate::view::{Rank, Time, View};
-    use crate::vote::{BlockId, Certificate, Justify, Stage, Vote};
+    use crate::vote::{BlockId, Certificate, Justify, Mark, Stage, Vote};
 
     fn stage() -> impl Strategy<Value = Stage> {
         prop_oneof![
@@ -245,8 +245,14 @@ mod tests {
         let signatures = signers
             .into_iter()
             .map(|node| {
-                let vote = Vote::sign(&key(node), DOMAIN, NodeId::new(node), (view, stage), block);
-                (NodeId::new(node), vote.into_ballot())
+                let vote = Vote::sign(
+                    &key(node),
+                    DOMAIN,
+                    NodeId::new(node),
+                    (view, stage, Mark::Plain),
+                    block,
+                );
+                (NodeId::new(node), vote.ballot().clone())
             })
             .collect();
         Certificate::new((view, stage), block, signatures)
@@ -337,7 +343,7 @@ mod tests {
                         &key(node),
                         DOMAIN,
                         NodeId::new(node),
-                        (View::new(view), stage),
+                        (View::new(view), stage, Mark::Plain),
                         BlockId::new(block),
                     ))
                 }
@@ -465,7 +471,8 @@ mod tests {
             "no head"
         );
         let mut vote = vec![super::VOTE];
-        vote.extend_from_slice(&[0; 8 + 2 + 32 + 8]);
+        // The view, the stage, the mark, the block and the voter.
+        vote.extend_from_slice(&[0; 8 + 2 + 1 + 32 + 8]);
         vote.push(77);
         assert_eq!(
             Message::decode(&framed(&vote)),
@@ -486,17 +493,22 @@ mod tests {
             signed(view, stage, block, vec![node])
                 .encode(&mut bytes)
                 .unwrap();
-            // The view, the stage, the block and the count come first.
-            bytes.split_off(8 + 2 + 32 + 4)
+            // The view, the stage, the block and the count come first,
+            // and the count of its backing, none, last.
+            let mut entry = bytes.split_off(8 + 2 + 32 + 4);
+            entry.truncate(entry.len() - 4);
+            entry
         };
         let mut unordered = vec![super::CERTIFICATE];
         signed(view, stage, block, Vec::new())
             .encode(&mut unordered)
             .unwrap();
-        unordered.truncate(unordered.len() - 4);
+        // Without its counts of signers and of backing.
+        unordered.truncate(unordered.len() - 8);
         unordered.extend_from_slice(&2_u32.to_le_bytes());
         unordered.extend(entry(2));
         unordered.extend(entry(1));
+        unordered.extend_from_slice(&0_u32.to_le_bytes());
         assert_eq!(
             Message::decode(&framed(&unordered)),
             Err(DecodeError::Invalid),

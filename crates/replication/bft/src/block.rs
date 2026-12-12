@@ -15,10 +15,10 @@ use crate::committee::{
 };
 use crate::rejection::Rejection;
 use crate::view::{Rank, Time, View};
-use crate::vote::{Ballot, BlockId, Deed, Introduction, Introductions, Justify, Sign};
+use crate::vote::{BlockId, Introduction, Introductions, Justify, Seal, Sign};
 use crate::wire::{
-    put_chain, put_commands, put_node, put_signature, put_view, read_chain, read_commands,
-    read_node, read_signature, read_view,
+    put_chain, put_commands, put_signature, put_view, read_chain, read_commands, read_signature,
+    read_view,
 };
 
 /// Forgets the blocks of `blocks` that can no longer matter once
@@ -31,9 +31,6 @@ pub(crate) fn prune(blocks: &mut BTreeMap<BlockId, Block>, through: BlockId, vie
 
 /// The key derivation context of block ids. Fixed forever.
 const ID_CONTEXT: &str = "oleaph 2026-11 bft block id";
-
-/// What a proposal's signature is over, after the domain.
-const PROPOSAL: &[u8] = b"oleaph-bft proposal";
 
 /// Commands proposed in a view by the proposer of a rank.
 ///
@@ -632,11 +629,6 @@ fn len(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-/// The bytes a proposal of `block` signs.
-fn statement(domain: Domain, block: BlockId) -> Vec<u8> {
-    [domain.as_bytes().as_slice(), PROPOSAL, block.as_bytes()].concat()
-}
-
 /// A ranked proposer proposes a block in its view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
@@ -644,38 +636,12 @@ pub struct Proposal {
     seal: Seal,
 }
 
-/// What makes a block its proposer's proposal: who proposed it, and
-/// their signature. A replica that holds the block keeps the seal of a
-/// proposal it may have to pass on again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Seal {
-    proposer: NodeId,
-    ballot: Ballot,
-}
-
-impl Seal {
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
-        put_node(out, self.proposer)?;
-        self.ballot.encode(out)
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            proposer: read_node(reader)?,
-            ballot: Ballot::decode(reader)?,
-        })
-    }
-}
-
 impl Proposal {
     /// `proposer`'s proposal of `block`.
     #[must_use]
     pub fn sign(key: &impl Sign, domain: Domain, proposer: NodeId, block: Block) -> Self {
-        let ballot = key.ballot(block.view, Deed::Propose, &statement(domain, block.id()));
-        Self {
-            block,
-            seal: Seal { proposer, ballot },
-        }
+        let seal = Seal::sign(key, domain, proposer, (block.view, block.id()));
+        Self { block, seal }
     }
 
     /// The proposal that `block` and its `seal`, taken apart by
@@ -701,18 +667,27 @@ impl Proposal {
     /// Who proposed it.
     #[must_use]
     pub const fn proposer(&self) -> NodeId {
-        self.seal.proposer
+        self.seal.proposer()
+    }
+
+    /// Its proposer's signature: of a block of the top rank, its
+    /// proposer's fast vote.
+    #[must_use]
+    pub const fn seal(&self) -> &Seal {
+        &self.seal
     }
 
     /// Checks that the proposer of the block's rank in its view, as
     /// `ranking` draws them, signed it, and that the block extends a
-    /// block of the view right before that its certificate notarizes.
+    /// block of the view right before that its certificate notarizes and
+    /// shows unlocked.
     ///
     /// # Errors
     ///
     /// When `ranking` cannot draw the view's proposers, the proposer does
     /// not hold the block's rank, the signature is not theirs, the parent
-    /// is not of the view before, or its certificate does not check out.
+    /// is not of the view before, or its certificate does not check out
+    /// or leaves its block locked.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -721,21 +696,23 @@ impl Proposal {
         ranking: impl Fn(View) -> Result<Ranking, Rejection>,
     ) -> Result<(), Rejection> {
         let view = self.block.view;
-        let Seal { proposer, ballot } = &self.seal;
-        if ranking(view)?.at(self.block.rank) != Some(*proposer) {
-            return Err(Rejection::NotLeader(*proposer, view));
+        let proposer = self.seal.proposer();
+        if ranking(view)?.at(self.block.rank) != Some(proposer) {
+            return Err(Rejection::NotLeader(proposer, view));
         }
-        let message = statement(domain, self.block.id);
-        ballot.check(
-            committee,
-            introductions,
-            (*proposer, view, Deed::Propose),
-            &message,
-        )?;
-        if !view.follows(self.block.justify.view()) {
+        self.seal
+            .check(committee, introductions, domain, (view, self.block.id))?;
+        let before = self.block.justify.view();
+        if !view.follows(before) {
             return Err(Rejection::Unjustified(view));
         }
-        self.block.justify.verify(committee, introductions, domain)
+        let top = match &self.block.justify {
+            Justify::Genesis => None,
+            Justify::Certified(_) => ranking(before)?.at(Rank::TOP),
+        };
+        self.block
+            .justify
+            .verify(committee, introductions, domain, top)
     }
 
     /// The block and its seal, once [`Proposal::verify`] finds it valid.

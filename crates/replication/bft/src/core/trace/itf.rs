@@ -19,6 +19,7 @@ impl State {
             blocks: pairs(step.var("blocks")?, nat, Block::read)?,
             notes: Share::pool(step.var("notes")?)?,
             finals: Share::pool(step.var("finals")?)?,
+            fasts: Share::pool(step.var("fasts")?)?,
             action: step.action()?.to_owned(),
             picks: Picks::read(step)?,
         })
