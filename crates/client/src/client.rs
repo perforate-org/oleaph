@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
-use oleaph_meta::{Assurance, Durability, Mix, Namespace, NamespaceName, Registry};
+use oleaph_meta::{Assurance, Durability, Gateway, Mix, Namespace, NamespaceName, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
@@ -123,6 +123,8 @@ struct Known {
     /// The replicas of each shard whose namespace takes writes on the
     /// fast path.
     fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
+    /// The nodes that serve Redis clients, and where.
+    gateways: Vec<Gateway>,
 }
 
 impl Known {
@@ -169,6 +171,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 leaders: BTreeMap::new(),
                 committees: BTreeMap::new(),
                 fast: BTreeMap::new(),
+                gateways: Vec::new(),
             }),
             origin,
             txns: AtomicU64::new(0),
@@ -243,6 +246,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn namespace(&self, name: &NamespaceName) -> Option<NamespaceId> {
         Some(self.known.lock().namespaces.get(name)?.id())
+    }
+
+    /// The nodes that serve Redis clients, and where, as this client last
+    /// learned them; see [`Client::learn`].
+    #[must_use]
+    pub fn gateways(&self) -> Vec<Gateway> {
+        self.known.lock().gateways.clone()
     }
 
     /// Leave for one transaction to span `one` and `other`, as this client
@@ -482,6 +492,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .map(|(name, namespace)| (name.clone(), *namespace)),
         );
         known.mixes = registry.mixed().copied().collect();
+        known.gateways = registry.gateways().copied().collect();
         known.committees.extend(replicas(registry, |namespace| {
             namespace.assurance() == Assurance::Bft
         }));

@@ -1,7 +1,7 @@
 //! Hashes: fields counted under a head, beside strings of other names.
 
 use super::{check, check_timed, check_two, session};
-use crate::memory::Memory;
+use crate::keyspace::memory::Memory;
 
 #[test]
 fn hashes_are_set_and_read() {

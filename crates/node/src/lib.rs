@@ -38,7 +38,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::args::{Settings, Start};
+use crate::args::{Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{endorse, follow, reap, report, split, sweep};
 use crate::console::{Reply, execute};
@@ -262,9 +262,19 @@ async fn redis(
     settings: &Settings,
     me: Peer,
     server: &Server,
+    store: &Store,
 ) -> Result<Option<client::Inside>, NodeError> {
-    let Some(addr) = settings.redis() else {
+    let Some(redis) = settings.redis() else {
         return Ok(None);
+    };
+    let listener = TcpListener::bind(redis.addr()).await?;
+    let clustering = match redis {
+        Redis::Alone(_) => None,
+        Redis::Cluster(_) => {
+            let gateway =
+                Gateway::serving(settings.id(), listener.local_addr()?, settings.listen());
+            Some(client::Clustering::new(gateway, store.inbox()))
+        }
     };
     let entry = settings
         .peers()
@@ -278,10 +288,7 @@ async fn redis(
         entry,
         client::origin()?,
     );
-    Ok(Some(client::Inside::start(
-        TcpListener::bind(addr).await?,
-        client,
-    )?))
+    Ok(Some(client::Inside::start(listener, client, clustering)?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -409,7 +416,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     )?;
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
-    let redis = redis(settings, me.clone(), &server).await?;
+    let redis = redis(settings, me.clone(), &server, &store).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings

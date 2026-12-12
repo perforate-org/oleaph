@@ -711,6 +711,51 @@ fn a_node_serves_redis_clients_itself() {
 }
 
 #[test]
+fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis-cluster",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let serving = console.read(1);
+    let addr = serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
+    // `foo` and `bar` fall in different slots; the node owns them all.
+    let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
+    let nodes = format!(
+        "{:040x} {addr}@{} myself,master - 0 0 1 connected 0-16383\n",
+        1,
+        port + 10_000
+    );
+    talk(
+        addr,
+        "CLUSTER KEYSLOT foo\r\nSET foo 1\r\nGET foo\r\nMGET foo bar\r\nCLUSTER NODES\r\n",
+        &format!(
+            ":12182\r\n+OK\r\n$1\r\n1\r\n-CROSSSLOT Keys in request don't hash to the same slot\r\n${}\r\n{nodes}\r\n",
+            nodes.len()
+        ),
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     let dir = tempfile::tempdir().unwrap();
     let mut console = Console::start(
