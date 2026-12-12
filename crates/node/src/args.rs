@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -49,7 +49,10 @@
 //! answers without a round through the network. `--redis-cluster`
 //! serves it as a node of a Redis Cluster whose nodes are the cluster's
 //! nodes that serve Redis clients: a client that names a key whose shard
-//! another such node leads is sent there with `MOVED`.
+//! another such node leads is sent there with `MOVED`. With `--redis`,
+//! each `--redis-db` names the namespace a client reaches once it selects
+//! database `n`, from 1 on: database 0 is the default namespace, and the
+//! only one a node of a Redis Cluster serves, as in Redis Cluster.
 //!
 //! `--awake` keeps a task that awaits a CFT replica's answer awake for
 //! up to that many microseconds, while no other task awaits one, before
@@ -61,8 +64,9 @@
 //! wrote: the node holds every shard of it, as their only voter, and
 //! other nodes join it as learners.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -260,12 +264,13 @@ pub struct Settings {
 }
 
 /// How a node serves the default namespace to Redis clients.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Redis {
     /// As one Redis server, at this address: it forwards what other nodes
-    /// lead.
-    Alone(SocketAddr),
+    /// lead. Its clients reach the default namespace as database 0, and
+    /// these by the numbers they select.
+    Alone(SocketAddr, Numbered),
     /// As a node of a Redis Cluster, at this address: it sends a client to
     /// the node that leads a key's shard.
     Cluster(SocketAddr),
@@ -274,9 +279,31 @@ pub enum Redis {
 impl Redis {
     /// Where it serves them.
     #[must_use]
-    pub const fn addr(self) -> SocketAddr {
-        match self {
-            Self::Alone(addr) | Self::Cluster(addr) => addr,
+    pub const fn addr(&self) -> SocketAddr {
+        match *self {
+            Self::Alone(addr, _) | Self::Cluster(addr) => addr,
+        }
+    }
+}
+
+/// The namespaces Redis clients reach by the number of the database they
+/// select, each from 1 on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Numbered(BTreeMap<NonZeroU32, NamespaceName>);
+
+impl Numbered {
+    /// Each number and the namespace it names, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (NonZeroU32, &NamespaceName)> {
+        self.0.iter().map(|(number, name)| (*number, name))
+    }
+
+    /// Takes `<n>=<name>`, a number none named before.
+    fn take(&mut self, text: &str) -> Option<()> {
+        let (number, name) = text.split_once('=')?;
+        let (number, name) = (number.parse().ok()?, name.parse().ok()?);
+        match self.0.insert(number, name) {
+            None => Some(()),
+            Some(_) => None,
         }
     }
 }
@@ -346,8 +373,8 @@ impl Settings {
 
     /// How it serves the default namespace to Redis clients, if it does.
     #[must_use]
-    pub const fn redis(&self) -> Option<Redis> {
-        self.redis
+    pub const fn redis(&self) -> Option<&Redis> {
+        self.redis.as_ref()
     }
 
     /// How a task that awaits a CFT replica's answer waits.
@@ -381,6 +408,9 @@ pub enum UsageError {
     /// An option without its value.
     #[error("{0} needs a value")]
     Missing(&'static str),
+    /// An option without the other it goes with.
+    #[error("{0} goes only with {1}")]
+    Without(&'static str, &'static str),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -429,6 +459,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut heat = Heat::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
+    let mut numbered = Numbered::default();
     let mut waiting = Waiting::Asleep;
     let mut start = Start::Wait;
     while let Some(arg) = args.next() {
@@ -449,10 +480,17 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--split-busier" => heat = read("--split-busier", &value("--split-busier")?, busier)?,
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
-            "--redis" => redis = Some(Redis::Alone(read("--redis", &value("--redis")?, addr)?)),
+            "--redis" => {
+                let at = read("--redis", &value("--redis")?, addr)?;
+                redis = Some(Redis::Alone(at, Numbered::default()));
+            }
             "--redis-cluster" => {
                 let option = "--redis-cluster";
                 redis = Some(Redis::Cluster(read(option, &value(option)?, addr)?));
+            }
+            "--redis-db" => {
+                let text = value("--redis-db")?;
+                read("--redis-db", &text, |text| numbered.take(text))?;
             }
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
             "--found" => start = Start::Found,
@@ -460,6 +498,11 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             _ => return Err(UsageError::Option(arg)),
         }
     }
+    let redis = match redis {
+        Some(Redis::Alone(at, _)) => Some(Redis::Alone(at, numbered)),
+        other if numbered == Numbered::default() => other,
+        Some(Redis::Cluster(_)) | None => return Err(UsageError::Without("--redis-db", "--redis")),
+    };
     Ok(Settings {
         id: id.ok_or(UsageError::Missing("--id"))?,
         dir: dir.ok_or(UsageError::Missing("--dir"))?,
@@ -723,7 +766,8 @@ mod tests {
     use oleaph_storage::{End, Span};
 
     use super::{
-        Ceilings, Gateway, Heat, Invocation, Op, Redis, Start, UsageError, key, parse, span,
+        Ceilings, Gateway, Heat, Invocation, Numbered, Op, Redis, Start, UsageError, key, parse,
+        span,
     };
 
     fn ceiling(bytes: u64) -> Ceiling {
@@ -790,12 +834,57 @@ mod tests {
             panic!("parses");
         };
         let redis = settings.redis().unwrap();
-        assert_eq!(redis, Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
+        assert_eq!(redis, &Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
         assert_eq!(redis.addr().port(), 7000);
         assert!(matches!(
             parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
             Err(UsageError::Missing("--redis-cluster"))
         ));
+    }
+
+    #[test]
+    fn a_node_serves_namespaces_as_numbered_databases() {
+        let whole = "run --id 4 --dir d --listen [::1]:1 --redis-db 3=cache --redis 127.0.0.1:7000 --redis-db 1=games";
+        let Ok(Invocation::Run(settings)) = parse(args(whole)) else {
+            panic!("parses");
+        };
+        let Some(Redis::Alone(at, numbered)) = settings.redis() else {
+            panic!("alone");
+        };
+        assert_eq!(at.port(), 7000);
+        let numbered: Vec<_> = numbered
+            .iter()
+            .map(|(number, name)| (number.get(), name.as_str()))
+            .collect();
+        assert_eq!(numbered, [(1, "games"), (3, "cache")]);
+        let refused = [
+            ("--redis 127.0.0.1:1 --redis-db 0=cache", "0=cache"),
+            ("--redis 127.0.0.1:1 --redis-db cache", "cache"),
+            ("--redis 127.0.0.1:1 --redis-db 1=a --redis-db 1=b", "1=b"),
+        ];
+        for (options, value) in refused {
+            let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
+            assert!(
+                matches!(
+                    parse(args(&line)),
+                    Err(UsageError::Value { option: "--redis-db", value: given }) if given == value
+                ),
+                "{options}"
+            );
+        }
+        for options in [
+            "--redis-db 1=a",
+            "--redis-cluster 127.0.0.1:1 --redis-db 1=a",
+        ] {
+            let line = format!("run --id 4 --dir d --listen [::1]:1 {options}");
+            assert!(
+                matches!(
+                    parse(args(&line)),
+                    Err(UsageError::Without("--redis-db", "--redis"))
+                ),
+                "{options}"
+            );
+        }
     }
 
     #[test]
@@ -839,7 +928,10 @@ mod tests {
         );
         assert_eq!(
             settings.redis(),
-            Some(Redis::Alone("127.0.0.1:6379".parse().unwrap())),
+            Some(&Redis::Alone(
+                "127.0.0.1:6379".parse().unwrap(),
+                Numbered::default()
+            )),
             "redis"
         );
         assert_eq!(

@@ -1,0 +1,244 @@
+//! Redis clients served from inside a node: commands, databases, a
+//! Redis Cluster's routing, and messages published across nodes.
+
+use std::io::Write as _;
+use std::time::{Duration, Instant};
+
+use super::{ANSWER_TIMEOUT, Console, ask_until, key_of};
+
+/// Sends `asked` to the Redis server at `addr`, and checks that it answers
+/// `expected`.
+pub(crate) fn talk(addr: &str, asked: &str, expected: &str) {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    stream.write_all(asked.as_bytes()).unwrap();
+    let mut answered = Vec::new();
+    let mut buffer = [0_u8; 64];
+    while answered.len() < expected.len() {
+        let length = std::io::Read::read(&mut stream, &mut buffer).unwrap();
+        assert!(length > 0, "closed early: {answered:?}");
+        answered.extend_from_slice(buffer.get(..length).unwrap());
+    }
+    assert_eq!(String::from_utf8(answered).unwrap(), expected, "answered");
+}
+
+#[test]
+fn a_node_serves_redis_clients_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let serving = console.read(1);
+    let addr = serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    // The meta shard records where it serves them, once it has a leader.
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
+    // It answers once the cluster has a leader and names the namespace.
+    talk(
+        addr,
+        concat!(
+            "SET k v\r\nGET k\r\nINCR n\r\nMGET k n\r\nHSET h f x\r\nHGETALL h\r\n",
+            "ZADD z 2 a 1 b\r\nZRANGE z 0 -1 WITHSCORES\r\nZCOUNT z (1 +inf\r\n",
+        ),
+        concat!(
+            "+OK\r\n$1\r\nv\r\n:1\r\n*2\r\n$1\r\nv\r\n$1\r\n1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
+            ":2\r\n*4\r\n$1\r\nb\r\n$1\r\n1\r\n$1\r\na\r\n$1\r\n2\r\n:1\r\n",
+        ),
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_redis_client_selects_a_namespace_by_its_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis",
+            "127.0.0.1:0",
+            "--redis-db",
+            "2=games",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let addr = serving(&console);
+    // The node serves Redis clients once the cluster names every
+    // namespace they may select.
+    drop(ask_until(
+        &mut console,
+        "namespace games cft",
+        1,
+        "ok: games starts as",
+    ));
+    talk(
+        &addr,
+        "SET k zero\r\nSELECT 2\r\nGET k\r\nSET k two\r\nSELECT 1\r\nGET k\r\nSELECT 0\r\nGET k\r\n",
+        "+OK\r\n+OK\r\n$-1\r\n+OK\r\n-ERR DB index is out of range\r\n$3\r\ntwo\r\n+OK\r\n$4\r\nzero\r\n",
+    );
+    // Each connection starts in database 0.
+    talk(&addr, "GET k\r\n", "$4\r\nzero\r\n");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis-cluster",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let serving = console.read(1);
+    let addr = serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
+    // `foo` and `bar` fall in different slots; the node owns them all.
+    let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
+    let nodes = format!(
+        "{:040x} {addr}@{} myself,master - 0 0 1 connected 0-16383\n",
+        1,
+        port + 10_000
+    );
+    talk(
+        addr,
+        "CLUSTER KEYSLOT foo\r\nSET foo 1\r\nGET foo\r\nMGET foo bar\r\nCLUSTER NODES\r\n",
+        &format!(
+            ":12182\r\n+OK\r\n$1\r\n1\r\n-CROSSSLOT Keys in request don't hash to the same slot\r\n${}\r\n{nodes}\r\n",
+            nodes.len()
+        ),
+    );
+    // The node counts what each shard it holds answers.
+    let load = console.ask("load", 2);
+    assert!(load.starts_with("s0 "), "{load}");
+    assert!(load.contains("\ns1 "), "{load}");
+    assert!(load.contains(" reads/s, "), "{load}");
+    assert!(load.contains("; no even split"), "{load}");
+    // The shard splits where a slot begins; the node leads both halves.
+    let split = console.ask("split slot 5461", 1);
+    assert!(split.starts_with("ok: s1 "), "{split}");
+    assert!(split.contains("| s"), "{split}");
+    let past = console.ask("split slot 16384", 1);
+    assert!(past.starts_with("commands:"), "no such slot: {past}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A port no one listens on over UDP, for a node's QUIC endpoint.
+fn free_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Where the node `console` started serves Redis clients.
+fn serving(console: &Console) -> String {
+    let serving = console.read(1);
+    serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned()
+}
+
+/// A connection to the Redis server at `addr` that listens on `channel`.
+fn subscribed(addr: &str, channel: &str) -> std::net::TcpStream {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    write!(stream, "SUBSCRIBE {channel}\r\n").unwrap();
+    let confirmed = format!(
+        "*3\r\n$9\r\nsubscribe\r\n${}\r\n{channel}\r\n:1\r\n",
+        channel.len()
+    );
+    let mut read = vec![0_u8; confirmed.len()];
+    std::io::Read::read_exact(&mut stream, &mut read).unwrap();
+    assert_eq!(String::from_utf8(read).unwrap(), confirmed, "subscribed");
+    stream
+}
+
+#[test]
+fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let keys: Vec<String> = dirs.iter().map(|dir| key_of(dir.path())).collect();
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let peer = |i: usize| format!("{}=127.0.0.1:{},{}", i + 1, ports[i], keys[i]);
+    let start = |i: usize, founds: bool| {
+        let (id, listen) = ((i + 1).to_string(), format!("127.0.0.1:{}", ports[i]));
+        let others: Vec<String> = (0..3).filter(|j| *j != i).map(peer).collect();
+        let mut args = vec!["--id", &id, "--listen", &listen, "--redis", "127.0.0.1:0"];
+        for other in &others {
+            args.extend(["--peer", other.as_str()]);
+        }
+        if founds {
+            args.push("--found");
+        }
+        Console::start(&args, dirs[i].path())
+    };
+    let (second, third) = (start(1, false), start(2, false));
+    let first = start(0, true);
+    let addrs: Vec<String> = [&first, &second, &third].map(serving).into();
+    // The two that joined follow the first: neither leads a shard.
+    let mut listener = subscribed(&addrs[2], "news");
+    let mut publisher = std::net::TcpStream::connect(&addrs[1]).unwrap();
+    publisher.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    let message = "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n";
+    listener
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let started = Instant::now();
+    let mut heard = Vec::new();
+    // A node spreads to the others once the cluster has a leader, and it
+    // learned where they serve.
+    while !String::from_utf8_lossy(&heard).contains(message) {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "heard {heard:?}"
+        );
+        publisher.write_all(b"PUBLISH news hi\r\n").unwrap();
+        let mut replied = [0_u8; 4];
+        std::io::Read::read_exact(&mut publisher, &mut replied).unwrap();
+        assert_eq!(&replied, b":0\r\n", "none listens at the second");
+        let mut buffer = [0_u8; 256];
+        if let Ok(length) = std::io::Read::read(&mut listener, &mut buffer) {
+            heard.extend_from_slice(buffer.get(..length).unwrap());
+        }
+    }
+    for console in [first, second, third] {
+        drop(console.quit());
+    }
+}

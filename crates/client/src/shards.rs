@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_consensus::{FastId, GivenUp, NodeId};
@@ -68,6 +69,55 @@ pub trait Shards: Sync {
     /// once it applied, and the write itself is given up on if its writer
     /// did not learn whether it applies.
     fn finished(&self, _write: &Witnesses, _end: Ended) {}
+}
+
+/// Shards shared, as when several namespaces are reached through one
+/// client.
+impl<S: Shards + Send> Shards for Arc<S> {
+    fn locate(&self, namespace: NamespaceId, key: &[u8]) -> Option<ShardId> {
+        S::locate(self, namespace, key)
+    }
+
+    fn assurance(&self, namespace: NamespaceId) -> Option<Assurance> {
+        S::assurance(self, namespace)
+    }
+
+    fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send {
+        S::refresh(self)
+    }
+
+    fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
+        S::call(self, shard, call)
+    }
+
+    fn now(&self) -> Deadline {
+        S::now(self)
+    }
+
+    fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send {
+        S::pause(self, length)
+    }
+
+    fn next_txn(&self) -> TxnId {
+        S::next_txn(self)
+    }
+
+    fn fast(&self, shard: ShardId) -> Option<Witnesses> {
+        S::fast(self, shard)
+    }
+
+    fn call_on(
+        &self,
+        shard: ShardId,
+        node: NodeId,
+        call: Call,
+    ) -> impl Future<Output = Option<Reply>> + Send {
+        S::call_on(self, shard, node, call)
+    }
+
+    fn finished(&self, write: &Witnesses, end: Ended) {
+        S::finished(self, write, end);
+    }
 }
 
 /// How a write on the fast path ended, as its writer heard.
@@ -195,5 +245,126 @@ impl Error {
             | Reply::Appended { .. }
             | Reply::Witnessed(_)) => Self::Failed(format!("unexpected reply {other:?}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures_util::FutureExt as _;
+    use oleaph_consensus::{FastId, NodeId};
+    use oleaph_meta::Assurance;
+    use oleaph_shard::{NamespaceId, Shard, ShardId};
+    use oleaph_storage::{Deadline, TxnId};
+    use parking_lot::Mutex;
+
+    use super::{Ended, Shards, Witnesses};
+    use crate::remote::{Call, Reply};
+
+    /// Shards that note each method called on them, and answer with
+    /// what no default would.
+    #[derive(Debug, Default)]
+    struct Noted(Mutex<Vec<&'static str>>);
+
+    impl Noted {
+        fn note(&self, method: &'static str) {
+            self.0.lock().push(method);
+        }
+    }
+
+    fn witnesses() -> Witnesses {
+        Witnesses::new(FastId::new(9, 1), BTreeSet::from([NodeId::new(2)]))
+    }
+
+    impl Shards for Noted {
+        fn locate(&self, _namespace: NamespaceId, _key: &[u8]) -> Option<ShardId> {
+            self.note("locate");
+            Some(ShardId::new(3))
+        }
+
+        fn assurance(&self, _namespace: NamespaceId) -> Option<Assurance> {
+            self.note("assurance");
+            Some(Assurance::Cft)
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            self.note("refresh");
+            vec![Shard::whole(NamespaceId::DEFAULT, ShardId::FIRST)]
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            self.note("call");
+            Some(Reply::NoReplica)
+        }
+
+        fn now(&self) -> Deadline {
+            self.note("now");
+            Deadline::new(100)
+        }
+
+        async fn pause(&self, _length: Duration) {
+            self.note("pause");
+        }
+
+        fn next_txn(&self) -> TxnId {
+            self.note("next_txn");
+            TxnId::new(5)
+        }
+
+        fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
+            self.note("fast");
+            Some(witnesses())
+        }
+
+        async fn call_on(&self, _shard: ShardId, _node: NodeId, _call: Call) -> Option<Reply> {
+            self.note("call_on");
+            Some(Reply::NoReplica)
+        }
+
+        fn finished(&self, _write: &Witnesses, _end: Ended) {
+            self.note("finished");
+        }
+    }
+
+    #[test]
+    fn shared_shards_are_the_shards_they_share() {
+        let noted = Arc::new(Noted::default());
+        let (namespace, shard) = (NamespaceId::DEFAULT, ShardId::FIRST);
+        let call = || Call::Latest(Vec::new());
+        assert_eq!(noted.locate(namespace, b"k"), Some(ShardId::new(3)));
+        assert_eq!(noted.assurance(namespace), Some(Assurance::Cft));
+        assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
+        assert_eq!(
+            noted.call(shard, call()).now_or_never(),
+            Some(Some(Reply::NoReplica))
+        );
+        assert_eq!(noted.now(), Deadline::new(100));
+        assert_eq!(noted.pause(Duration::ZERO).now_or_never(), Some(()));
+        assert_eq!(noted.next_txn(), TxnId::new(5));
+        assert_eq!(
+            noted.fast(shard).map(|fast| fast.id()),
+            Some(witnesses().id())
+        );
+        let on = noted.call_on(shard, NodeId::new(2), call()).now_or_never();
+        assert_eq!(on, Some(Some(Reply::NoReplica)));
+        noted.finished(&witnesses(), Ended::Applied);
+        assert_eq!(
+            *noted.0.lock(),
+            [
+                "locate",
+                "assurance",
+                "refresh",
+                "call",
+                "now",
+                "pause",
+                "next_txn",
+                "fast",
+                "call_on",
+                "finished",
+            ]
+        );
     }
 }

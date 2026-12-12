@@ -49,6 +49,7 @@ mod channel;
 mod cluster;
 mod hash;
 mod list;
+mod select;
 mod sorted;
 mod unsorted;
 

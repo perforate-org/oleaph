@@ -17,7 +17,7 @@ use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
 use oleaph_net::{Endpoint, Hearing, Inbox, Near, Publisher, Quic, Wall};
-use oleaph_resp::{Cluster, Namespaced, Relay, Server, Topology, serve};
+use oleaph_resp::{Cluster, Databases, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
 use tokio::io::AsyncWriteExt as _;
@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::NodeError;
-use crate::args::{Gateway, Joining, Op, Session};
+use crate::args::{Gateway, Joining, Numbered, Op, Session};
 use crate::charter::Charter;
 use crate::secret;
 
@@ -115,7 +115,7 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     out.flush().await?;
     serve(
         listener,
-        Arc::new(Namespaced::new(client, namespace)),
+        Arc::new(Databases::new(Namespaced::new(client, namespace))),
         Arc::default(),
     )
     .await;
@@ -145,7 +145,8 @@ impl Inside {
     /// Starts answering the Redis clients that connect to `listener`
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
-    /// publish spread as `publishing` says.
+    /// publish spread as `publishing` says. Besides the default namespace,
+    /// database 0, they reach each `numbered` one by its number.
     ///
     /// # Errors
     ///
@@ -154,11 +155,13 @@ impl Inside {
         listener: TcpListener,
         client: Client<Near, Wall>,
         clustering: Option<Clustering>,
+        numbered: Numbered,
         publishing: Publishing,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move {
-            let said = match inside(listener, client, clustering, publishing).await {
+            let serving = inside(listener, client, clustering, numbered, publishing);
+            let said = match serving.await {
                 Ok(()) => return,
                 Err(error) => format!("not serving Redis clients: {error}\n"),
             };
@@ -245,56 +248,83 @@ impl Drop for Inside {
     }
 }
 
-/// Serves the default namespace to the Redis clients of `listener`
-/// through `client`, once the cluster names it, as a node of a Redis
-/// Cluster when `clustering` says how to see it, with what they publish
-/// spread as `publishing` says.
+/// Serves the default namespace to Redis clients of `listener` as
+/// database 0, and each `numbered` one as its number, through `client`,
+/// once the cluster names them, as a node of a Redis Cluster when
+/// `clustering` says how to see it, with what they publish spread as
+/// `publishing` says.
 async fn inside(
     listener: TcpListener,
     client: Client<Near, Wall>,
     clustering: Option<Clustering>,
+    numbered: Numbered,
     publishing: Publishing,
 ) -> Result<(), NodeError> {
-    let name = NamespaceName::default_name();
-    let mut namespace = None;
-    for _ in 0..FINDS {
-        if client.learn().await {
-            namespace = client.namespace(&name);
-        }
-        if namespace.is_some() {
-            break;
-        }
-        tokio::time::sleep(FIND_PAUSE).await;
-    }
-    let namespace = namespace.ok_or(NodeError::NoNamespace(name))?;
+    let client = Arc::new(client);
+    let first = NamespaceName::default_name();
+    let names: Vec<_> = std::iter::once(&first)
+        .chain(numbered.iter().map(|(_, name)| name))
+        .collect();
+    let mut found = found(&client, &names).await?.into_iter();
+    let namespace = found.next().ok_or(NodeError::NoNamespace(first.clone()))?;
     publishing.aim(&client);
     let server = publishing.server();
     let topology = clustering
         .as_ref()
         .map(|clustering| Arc::new(Topology::new(clustering.look(&client, namespace))));
-    let keys = Namespaced::new(client, namespace);
-    let keys = Arc::new(match &topology {
+    let keys = Namespaced::new(Arc::clone(&client), namespace);
+    let mut databases = Databases::new(match &topology {
         Some(topology) => keys.clustered(Arc::clone(topology)),
         None => keys,
     });
-    let looking = Arc::clone(&keys);
+    for ((number, _), id) in numbered.iter().zip(found) {
+        databases = databases.numbered(number, Namespaced::new(Arc::clone(&client), id));
+    }
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let look = async move {
         loop {
             let _at = looks.tick().await;
             // A look that learned nothing new shows the cluster as before.
-            let _learned = looking.shards().learn().await;
-            publishing.aim(looking.shards());
+            let _learned = client.learn().await;
+            publishing.aim(&client);
             if let (Some(clustering), Some(topology)) = (&clustering, &topology) {
-                topology.set(clustering.look(looking.shards(), namespace));
+                topology.set(clustering.look(&client, namespace));
             }
         }
     };
     tokio::select! {
-        () = serve(listener, keys, server) => {}
+        () = serve(listener, Arc::new(databases), server) => {}
         () = look => {}
     }
     Ok(())
+}
+
+/// The namespaces named `names`, in their order, once `client` learned
+/// them all, as it looks again [`FIND_PAUSE`] apart.
+///
+/// # Errors
+///
+/// When one is still unknown after [`FINDS`] looks.
+async fn found(
+    client: &Client<Near, Wall>,
+    names: &[&NamespaceName],
+) -> Result<Vec<NamespaceId>, NodeError> {
+    let mut unknown = names.first().copied();
+    for _ in 0..FINDS {
+        if client.learn().await {
+            let ids: Result<Vec<_>, _> = names
+                .iter()
+                .map(|name| client.namespace(name).ok_or(*name))
+                .collect();
+            match ids {
+                Ok(ids) => return Ok(ids),
+                Err(name) => unknown = Some(name),
+            }
+        }
+        tokio::time::sleep(FIND_PAUSE).await;
+    }
+    let name = unknown.cloned().unwrap_or_else(NamespaceName::default_name);
+    Err(NodeError::NoNamespace(name))
 }
 
 /// The namespace named `name`, as `client` learned the namespaces, or
