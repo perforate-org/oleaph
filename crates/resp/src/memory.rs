@@ -40,7 +40,7 @@ impl Memory {
     /// Keys on two shards, the second from the Redis key named `at` on.
     pub(crate) fn split(at: &[u8]) -> Self {
         Self {
-            split: Some(oleaph_storage::group::prefix(at)),
+            split: Some(oleaph_storage::group::Slot::of(at).start().to_vec()),
             ..Self::default()
         }
     }

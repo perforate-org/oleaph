@@ -1003,7 +1003,7 @@ impl<M: Keys> KvStateOn<M> {
     /// tree by the tallies of its branches; in memory, it walks every key.
     ///
     /// A key of a [`group`](crate::group) moves the split to where its
-    /// group begins, so that the group stays whole: `None` when no key lies
+    /// slot begins, so that the slot stays whole: `None` when no key lies
     /// before it.
     ///
     /// # Errors
