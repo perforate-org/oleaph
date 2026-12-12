@@ -10,7 +10,7 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::{Keys, Score, Scores, View};
+use oleaph_storage::{Keys, Members, Score, Scores, View};
 
 /// Where a member stands in a window's order: counted from its first
 /// member, or back from its last, as Redis counts a negative index.
@@ -147,18 +147,7 @@ impl Ranking {
     /// it refuses.
     #[must_use]
     pub fn span(&self) -> (Vec<u8>, Vec<u8>) {
-        let members = self.set.members();
-        let start = self
-            .refused
-            .iter()
-            .map(Vec::as_slice)
-            .fold(members.head(), |least, key| least.min(key));
-        let end = self
-            .refused
-            .iter()
-            .map(|key| [key.as_slice(), &[0]].concat())
-            .fold(members.end(), Ord::max);
-        (start.to_vec(), end)
+        spanning(self.set.members(), &self.refused)
     }
 
     /// What it finds in `source`.
@@ -167,10 +156,8 @@ impl Ranking {
     ///
     /// When `source` cannot be read.
     pub fn read<S: Sorted>(&self, source: &S) -> Result<Ranked, S::Error> {
-        for key in &self.refused {
-            if source.value(key)?.is_some() {
-                return Ok(Ranked::Refused(key.clone()));
-            }
+        if let Some(key) = held_of(source, &self.refused)? {
+            return Ok(Ranked::Refused(key));
         }
         let count = source
             .value(self.set.members().head())?
@@ -447,6 +434,34 @@ impl Sorted for BTreeMap<Vec<u8>, Vec<u8>> {
     }
 }
 
+/// The keys a read of `members` reads, from first to past the last: the
+/// members', and the `refused` keys that say its name holds something
+/// else.
+pub(super) fn spanning(members: &Members, refused: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>) {
+    let start = refused
+        .iter()
+        .map(Vec::as_slice)
+        .fold(members.head(), |least, key| least.min(key));
+    let end = refused
+        .iter()
+        .map(|key| [key.as_slice(), &[0]].concat())
+        .fold(members.end(), Ord::max);
+    (start.to_vec(), end)
+}
+
+/// The first of `refused` that holds a value in `source`.
+pub(super) fn held_of<S: Sorted>(
+    source: &S,
+    refused: &[Vec<u8>],
+) -> Result<Option<Vec<u8>>, S::Error> {
+    for key in refused {
+        if source.value(key)?.is_some() {
+            return Ok(Some(key.clone()));
+        }
+    }
+    Ok(None)
+}
+
 /// From `start` to before `end`, or nothing when `end` comes first.
 fn between<'a>(start: &'a [u8], end: &'a [u8]) -> (Bound<&'a [u8]>, Bound<&'a [u8]>) {
     let end = end.max(start);
@@ -455,7 +470,7 @@ fn between<'a>(start: &'a [u8], end: &'a [u8]) -> (Bound<&'a [u8]>, Bound<&'a [u
 
 /// The members from `first` to `last` among `count` in `order`, as
 /// indexes from the lowest score: `None` when there are none.
-fn window(count: u64, first: Place, last: Place, order: Order) -> Option<(u64, u64)> {
+pub(super) fn window(count: u64, first: Place, last: Place, order: Order) -> Option<(u64, u64)> {
     let top = count.checked_sub(1)?;
     let from = match first {
         Place::Ahead(ahead) => ahead,
@@ -494,13 +509,13 @@ const RANKED_COUNT: u8 = 3;
 const RANKED_UNRANKED: u8 = 4;
 const RANKED_RANK: u8 = 5;
 
-fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
+pub(super) fn put_count(out: &mut Vec<u8>, count: usize) -> io::Result<()> {
     let count = u32::try_from(count).map_err(io::Error::other)?;
     out.extend_from_slice(&count.to_le_bytes());
     Ok(())
 }
 
-fn read_count(reader: &mut Reader<'_>) -> Result<u32, DecodeError> {
+pub(super) fn read_count(reader: &mut Reader<'_>) -> Result<u32, DecodeError> {
     reader.read::<u32>()
 }
 
@@ -525,7 +540,7 @@ fn read_bound(reader: &mut Reader<'_>) -> Result<Bound<Score>, DecodeError> {
     })
 }
 
-fn put_place(out: &mut Vec<u8>, place: Place) {
+pub(super) fn put_place(out: &mut Vec<u8>, place: Place) {
     let (tag, at) = match place {
         Place::Ahead(at) => (AHEAD, at),
         Place::Behind(at) => (BEHIND, at),
@@ -534,7 +549,7 @@ fn put_place(out: &mut Vec<u8>, place: Place) {
     out.extend_from_slice(&at.to_le_bytes());
 }
 
-fn read_place(reader: &mut Reader<'_>) -> Result<Place, DecodeError> {
+pub(super) fn read_place(reader: &mut Reader<'_>) -> Result<Place, DecodeError> {
     Ok(match reader.read::<u8>()? {
         AHEAD => Place::Ahead(reader.read()?),
         BEHIND => Place::Behind(reader.read()?),

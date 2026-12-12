@@ -113,7 +113,10 @@ fn sets_combine_as_their_command_says() {
     assert_eq!(read("SINTERCARD 0 a"), Err(Refusal::NumKeys));
     assert_eq!(read("SINTERCARD 3 a b"), Err(Refusal::NumKeys));
     assert_eq!(read("SINTERCARD x a"), Err(Refusal::NotInteger));
-    assert_eq!(read("SINTERCARD 1 a LIMIT -1"), Err(Refusal::Limit));
+    assert_eq!(
+        read("SINTERCARD 1 a LIMIT -1"),
+        Err(Refusal::Negative("LIMIT"))
+    );
     assert_eq!(read("SINTERCARD 1 a CAP 1"), Err(Refusal::Syntax));
     assert_eq!(
         read("SINTERCARD 1 a LIMIT"),

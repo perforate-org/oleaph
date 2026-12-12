@@ -2,7 +2,7 @@
 //! them from a request's words.
 
 pub use oleaph_client::{Ask, Order, Place};
-pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, When};
+pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
@@ -415,6 +415,8 @@ pub enum Command {
     Sorted(Sorted),
     /// A command on a set, which keeps its members in no order.
     Unsorted(Unsorted),
+    /// A command on a list.
+    List(List),
 }
 
 /// How a command on several sets combines them.
@@ -525,5 +527,122 @@ pub enum Unsorted {
         combine: Combine,
         /// What to answer.
         gathered: Gathered,
+    },
+}
+
+/// Where `LPOS` looks for a value, and how many it answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Seek {
+    /// Which match to answer first: the first is 1, the last -1 (`RANK`).
+    pub rank: i64,
+    /// How many matches to answer as an array, 0 for all; one as a value
+    /// when `None` (`COUNT`).
+    pub count: Option<u64>,
+    /// How many values to look through at most, 0 for all (`MAXLEN`).
+    pub most: u64,
+}
+
+/// A command on a list: a key that holds values in order, which may
+/// repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum List {
+    /// `LPUSH`, `RPUSH`, `LPUSHX` and `RPUSHX key value ...`.
+    Push {
+        /// The key.
+        key: Vec<u8>,
+        /// The end to push at.
+        side: Side,
+        /// The values, pushed in turn.
+        values: Vec<Vec<u8>>,
+        /// When to push: [`When::Present`] for `LPUSHX`, only to a list
+        /// that is there.
+        when: When,
+    },
+    /// `LPOP` and `RPOP key [count]`.
+    Pop {
+        /// The key.
+        key: Vec<u8>,
+        /// The end to take from.
+        side: Side,
+        /// One, answered as a value: or many, answered as an array.
+        count: Many,
+        /// How many to take.
+        take: u64,
+    },
+    /// `LLEN key`.
+    Len(Vec<u8>),
+    /// `LINDEX key index` and `LRANGE key start stop`: the values from
+    /// `first` to `last`, counted back from the end when negative.
+    Range {
+        /// The key.
+        key: Vec<u8>,
+        /// The first index.
+        first: i64,
+        /// The last index.
+        last: i64,
+        /// One value, `LINDEX`, or an array of them, `LRANGE`.
+        many: Many,
+    },
+    /// `LSET key index value`.
+    Set {
+        /// The key.
+        key: Vec<u8>,
+        /// Where, counted back from the end when negative.
+        index: i64,
+        /// The new value.
+        value: Vec<u8>,
+    },
+    /// `LINSERT key BEFORE | AFTER pivot value`.
+    Insert {
+        /// The key.
+        key: Vec<u8>,
+        /// Before the pivot, [`Side::Front`], or after it.
+        side: Side,
+        /// The value to put it beside: the first that matches.
+        pivot: Vec<u8>,
+        /// The value.
+        value: Vec<u8>,
+    },
+    /// `LREM key count value`.
+    Rem {
+        /// The key.
+        key: Vec<u8>,
+        /// How many to remove, from the front, or from the back when
+        /// negative: 0 removes every one.
+        count: i64,
+        /// The value.
+        value: Vec<u8>,
+    },
+    /// `LTRIM key start stop`.
+    Trim {
+        /// The key.
+        key: Vec<u8>,
+        /// The first index kept.
+        start: i64,
+        /// The last index kept.
+        stop: i64,
+    },
+    /// `LMOVE source destination LEFT | RIGHT LEFT | RIGHT` and
+    /// `RPOPLPUSH source destination`.
+    Move {
+        /// The list it leaves.
+        source: Vec<u8>,
+        /// The list it joins.
+        destination: Vec<u8>,
+        /// The end of the source to take from.
+        from: Side,
+        /// The end of the destination to push at.
+        to: Side,
+    },
+    /// `LPOS key value [RANK rank] [COUNT count] [MAXLEN len]`.
+    Pos {
+        /// The key.
+        key: Vec<u8>,
+        /// The value looked for.
+        value: Vec<u8>,
+        /// Where to look, and how many to answer.
+        seek: Seek,
     },
 }

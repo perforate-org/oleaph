@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use oleaph_client::{Direct, Error, Page, Ranked, Ranking, Shards};
+use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, KeyValue, Script, Span, Version, WriteBatch};
 
@@ -53,6 +53,10 @@ pub trait Keyspace: Sync {
     /// What `ranking` finds in its sorted set, as of one version of the
     /// shard that holds it.
     fn rank(&self, ranking: &Ranking) -> impl Future<Output = Result<Ranked, Error>> + Send;
+
+    /// What `indexing` finds in its list, as of one version of the shard
+    /// that holds it.
+    fn index(&self, indexing: &Indexing) -> impl Future<Output = Result<Indexed, Error>> + Send;
 
     /// The cluster its gateway is a node of, as Redis Cluster clients see
     /// it: `None` when the gateway serves the keys as one Redis server.
@@ -138,6 +142,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
         self.direct().rank(self.namespace, ranking).await
+    }
+
+    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
+        self.direct().index(self.namespace, indexing).await
     }
 
     fn cluster(&self) -> Option<Arc<Cluster>> {

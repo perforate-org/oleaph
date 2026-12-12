@@ -78,7 +78,7 @@ fn a_read_of_sets_replies_as_its_command_asks() {
 fn a_member_counts_only_while_its_set_is_there() {
     let head = Some(b"2".to_vec());
     let member = Some(Vec::new());
-    let kinds = |set: Option<Vec<u8>>| vec![None, None, None, set];
+    let kinds = |set: Option<Vec<u8>>| vec![None, None, None, set, None];
     let read = |set: Option<Vec<u8>>, members: &[Option<Vec<u8>>]| {
         let mut values = kinds(set);
         values.extend_from_slice(members);

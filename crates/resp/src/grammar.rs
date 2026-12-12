@@ -4,13 +4,14 @@
 use oleaph_storage::Deadline;
 
 mod hash;
+mod list;
 mod set;
 mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, Lives, Many,
-    Multi, Order, Renew, Sorted, Told, Unsorted, When, Whole,
+    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List, Lives,
+    Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -319,6 +320,28 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("sunionstore", |words| set::store(words, Combine::Union)),
     ("sdiffstore", |words| set::store(words, Combine::Diff)),
     ("srandmember", set::sample),
+    ("lpush", |words| {
+        list::push(words, Side::Front, When::Always)
+    }),
+    ("rpush", |words| list::push(words, Side::Back, When::Always)),
+    ("lpushx", |words| {
+        list::push(words, Side::Front, When::Present)
+    }),
+    ("rpushx", |words| {
+        list::push(words, Side::Back, When::Present)
+    }),
+    ("lpop", |words| list::pop(words, Side::Front)),
+    ("rpop", |words| list::pop(words, Side::Back)),
+    ("llen", |words| Ok(Command::List(List::Len(words.last()?)))),
+    ("lindex", list::index),
+    ("lrange", list::range),
+    ("lset", list::set),
+    ("linsert", list::insert),
+    ("lrem", list::rem),
+    ("ltrim", list::trim),
+    ("lmove", list::moved),
+    ("rpoplpush", list::pop_push),
+    ("lpos", list::pos),
 ];
 
 /// The command `request` asks for.

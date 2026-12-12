@@ -277,6 +277,7 @@ mod tests {
                 | Call::Latest(_)
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
+                | Call::LatestIndexing(_)
                 | Call::Propose(_)
                 | Call::Submit(_)
                 | Call::Status { .. }

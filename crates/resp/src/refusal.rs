@@ -52,9 +52,21 @@ pub enum Refusal {
     /// A negative count where it must not be: `SPOP`.
     #[error("ERR value is out of range, must be positive")]
     Positive,
-    /// A negative `LIMIT`.
-    #[error("ERR LIMIT can't be negative")]
-    Limit,
+    /// A negative count of this option where it must not be: `LIMIT`,
+    /// `COUNT`, `MAXLEN`.
+    #[error("ERR {0} can't be negative")]
+    Negative(&'static str),
+    /// `LPOS ... RANK 0`.
+    #[error(
+        "ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list"
+    )]
+    Rank,
+    /// `LSET` past either end of the list.
+    #[error("ERR index out of range")]
+    IndexRange,
+    /// `LSET` of a list that is not there.
+    #[error("ERR no such key")]
+    NoSuchKey,
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,

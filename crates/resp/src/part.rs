@@ -20,11 +20,21 @@ pub(crate) enum Kind {
     /// A set: a head that counts its members, and an empty key for each
     /// member just after it ([`Members`]).
     Set,
+    /// A list: a head that counts its members, and a key for each value
+    /// just after it, named by its place, so their keys keep list order
+    /// ([`Members`]).
+    List,
 }
 
 impl Kind {
     /// Every kind, in the order of their keys.
-    pub(crate) const ALL: [Self; KINDS] = [Self::String, Self::Hash, Self::Sorted, Self::Set];
+    pub(crate) const ALL: [Self; KINDS] = [
+        Self::String,
+        Self::Hash,
+        Self::Sorted,
+        Self::Set,
+        Self::List,
+    ];
 
     /// The kind whose key holds something, of the values `kinds` read
     /// in the order of [`Kind::ALL`].
@@ -52,6 +62,7 @@ impl Kind {
             Self::Hash => b'h',
             Self::Sorted => b'z',
             Self::Set => b'S',
+            Self::List => b'l',
         }
     }
 
@@ -63,6 +74,7 @@ impl Kind {
             Self::Hash => Some(fields(name)),
             Self::Sorted => Some(scores(name).members().clone()),
             Self::Set => Some(set(name)),
+            Self::List => Some(list(name)),
         }
     }
 
@@ -73,6 +85,7 @@ impl Kind {
             Self::Hash => "hash",
             Self::Sorted => "zset",
             Self::Set => "set",
+            Self::List => "list",
         }
     }
 
@@ -83,6 +96,7 @@ impl Kind {
             b'h' => Some(Self::Hash),
             b'z' => Some(Self::Sorted),
             b'S' => Some(Self::Set),
+            b'l' => Some(Self::List),
             _ => None,
         }
     }
@@ -118,8 +132,14 @@ pub(crate) fn set(name: &[u8]) -> Members {
     Members::new(group::key(name, &[Kind::Set.tag()]))
 }
 
-/// The keys that tell what `name` holds, a string, a hash, a sorted set
-/// or a set: the string and the heads, in the order of [`Kind::ALL`].
+/// The values of the list `name` names, under its head.
+pub(crate) fn list(name: &[u8]) -> Members {
+    Members::new(group::key(name, &[Kind::List.tag()]))
+}
+
+/// The keys that tell what `name` holds, a string, a hash, a sorted set,
+/// a set or a list: the string and the heads, in the order of
+/// [`Kind::ALL`].
 pub(crate) fn kinds(name: &[u8]) -> [Vec<u8>; KINDS] {
     Kind::ALL.map(|kind| group::key(name, &[kind.tag()]))
 }
@@ -134,7 +154,7 @@ pub(crate) fn others(name: &[u8], kind: Kind) -> impl Iterator<Item = Vec<u8>> {
 }
 
 /// How many kinds of value a Redis key may hold.
-pub(crate) const KINDS: usize = 4;
+pub(crate) const KINDS: usize = 5;
 
 /// The Redis key `key` tells of, and what it holds; `None` for a key
 /// that tells of none, as one the gateway did not write.
@@ -164,13 +184,20 @@ mod tests {
         let field = fields(b"h").member(b"gold");
         assert_eq!(named(field.key()), None, "a field is no key of its own");
         let set_head = set(b"h").head().to_vec();
+        let list_head = list(b"h").head().to_vec();
         assert_eq!(
             kinds(b"h"),
-            [string(b"h"), head(b"h"), board(b"h"), set_head.clone()]
+            [
+                string(b"h"),
+                head(b"h"),
+                board(b"h"),
+                set_head.clone(),
+                list_head.clone()
+            ]
         );
         assert_eq!(
             others(b"h", Kind::Hash).collect::<Vec<_>>(),
-            [string(b"h"), board(b"h"), set_head]
+            [string(b"h"), board(b"h"), set_head, list_head]
         );
     }
 
@@ -208,6 +235,19 @@ mod tests {
             Some(scores(b"s").members().clone())
         );
         assert_eq!(Kind::String.members(b"s"), None);
+    }
+
+    #[test]
+    fn a_list_comes_back_by_its_head_alone() {
+        let values = list(b"l");
+        assert_eq!(named(values.head()), Some((b"l".to_vec(), Kind::List)));
+        assert_eq!(Kind::List.name(), "list");
+        assert_eq!(named(values.member(&[0; 8]).key()), None);
+        assert_eq!(Kind::List.members(b"l"), Some(values));
+        assert_eq!(
+            Kind::held(&[None, None, None, None, Some(Vec::new())]),
+            Some(Kind::List)
+        );
     }
 
     #[test]

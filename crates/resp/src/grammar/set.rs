@@ -78,7 +78,7 @@ pub(super) fn inter_card(mut words: Words) -> Result<Command, Refusal> {
         if !is(&option, "limit") {
             return Err(Refusal::Syntax);
         }
-        let most = u64::try_from(integer(&value)?).map_err(|_| Refusal::Limit)?;
+        let most = u64::try_from(integer(&value)?).map_err(|_| Refusal::Negative("LIMIT"))?;
         // 0 counts every member.
         limit = (most > 0).then_some(most);
         words.end()?;

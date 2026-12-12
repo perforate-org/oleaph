@@ -5,7 +5,7 @@
 
 use oleaph_storage::{Act, Op};
 
-use super::{Alone, How, KINDS, Shape, When, refusing};
+use super::{Alone, How, KINDS, Shape, When};
 use crate::command::{Added, Hash};
 use crate::part;
 use crate::refusal::Refusal;
@@ -119,8 +119,7 @@ fn act(name: &[u8], field: &[u8], act: Act) -> Op {
 
 /// `ops` on the hash `name` names, which refuse the other kinds.
 fn writing(name: &[u8], ops: impl IntoIterator<Item = Op>) -> How {
-    let refuse = refusing(name, part::Kind::Hash);
-    How::Run(ops.into_iter().chain(refuse).collect())
+    super::writing(name, part::Kind::Hash, ops)
 }
 
 /// A read of what the key `name` holds, and then of `fields` of its hash.
