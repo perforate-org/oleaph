@@ -158,7 +158,8 @@ impl Tolerance {
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::integer_division,
-        reason = "Verus proves it neither overflows nor underflows, and p rounds down by definition"
+        clippy::manual_div_ceil,
+        reason = "Verus proves it neither overflows nor underflows, p rounds down by definition, and Verus has no `div_ceil`"
     )]
     pub const fn spare(self) -> (p: usize)
         ensures

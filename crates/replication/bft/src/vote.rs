@@ -367,6 +367,20 @@ const BACKING_VOTE: u8 = 0;
 const BACKING_TOP: u8 = 1;
 
 impl Backing {
+    /// The fast vote it is, by the block and rank it backs: a proposal
+    /// counts only if `top`, the view's top proposer if known, made it.
+    fn vote(&self, top: Option<NodeId>) -> Option<((BlockId, Rank), NodeId)> {
+        match self {
+            Self::Vote(vote) => match (vote.stage, vote.mark) {
+                (Stage::Notarize(rank), Mark::Fast) => Some(((vote.block, rank), vote.voter)),
+                (Stage::Notarize(_) | Stage::Finalize, Mark::Plain | Mark::Fast) => None,
+            },
+            Self::Top(block, seal) => {
+                (Some(seal.proposer()) == top).then_some(((*block, Rank::TOP), seal.proposer()))
+            }
+        }
+    }
+
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Self::Vote(vote) => {
@@ -391,9 +405,11 @@ impl Backing {
 }
 
 /// Who cast a fast vote for each block of a view, by the block and the
-/// rank it is of: of the shares and proposals a replica holds, which
-/// need not be all. More fast votes only unlock more, so a replica that
-/// finds a block unlocked with some finds it so with all.
+/// rank it is of.
+///
+/// It holds the shares and proposals a replica holds, which need not be
+/// all. More fast votes only unlock more, so a replica that finds a block
+/// unlocked with some finds it so with all.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Support(BTreeMap<(BlockId, Rank), BTreeSet<NodeId>>);
 
@@ -514,19 +530,8 @@ impl Certificate {
                 support.back((self.block, rank), *voter);
             }
         }
-        for backing in &self.backing {
-            match backing {
-                Backing::Vote(vote) => {
-                    if let (Stage::Notarize(rank), Mark::Fast) = (vote.stage, vote.mark) {
-                        support.back((vote.block, rank), vote.voter);
-                    }
-                }
-                Backing::Top(block, seal) => {
-                    if Some(seal.proposer()) == top {
-                        support.back((*block, Rank::TOP), seal.proposer());
-                    }
-                }
-            }
+        for (key, voter) in self.backing.iter().filter_map(|backing| backing.vote(top)) {
+            support.back(key, voter);
         }
         support
     }

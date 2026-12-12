@@ -281,17 +281,24 @@ module rounds {
   /// Whether `v` cast a fast vote for `c`: a marked share, or at the top
   /// rank its proposal.
   def backs(v: str, c: BlockId): bool =
-    fasts.get(c).contains(v) or (rankOf(c) == 0 and has(c) and blocks.get(c).proposer == v)
+    fasts.get(c).contains(v) or (rankOf(c) == 0 and has(c) and proposerOf(roundOf(c), 0) == v)
+
+  /// Whether `v` cast a fast vote for a block of `round` for which
+  /// `counts` holds.
+  def backsIn(v: str, round: int, counts: BlockId => bool): bool =
+    Ids.exists(c => and {
+      roundOf(c) == round,
+      counts(c),
+      backs(v, c),
+    })
 
   /// Whether more than `F + P` replicas cast a fast vote for blocks of
   /// `round` for which `counts` holds: whether some set of `Unlockers`
   /// did, each member for one of them.
-  def backed(round: int, counts: BlockId => bool): bool =
-    Unlockers.exists(u => u.forall(v => Ids.exists(c => and {
-      roundOf(c) == round,
-      counts(c),
-      backs(v, c),
-    })))
+  def backed(round: int, counts: BlockId => bool): bool = {
+    val backers = Replicas.filter(v => backsIn(v, round, counts))
+    Unlockers.exists(u => u.subseteq(backers))
+  }
 
   /// Whether `b` is unlocked: the genesis block is; a block of a round is
   /// if it and the blocks below the top hold more than `F + P` fast
@@ -789,15 +796,18 @@ module rounds {
 
   /// A notarized block extends a notarized, unlocked block of the round
   /// right before.
-  val notarizedChains: bool =
+  val notarizedChains: bool = and {
     Ids.forall(b => (has(b) and notarized(b)) implies {
       val block = blocks.get(b)
       and {
         notarized(block.parent),
-        unlocked(block.parent),
         blocks.get(block.parent).round + 1 == block.round,
       }
-    })
+    }),
+    // Of each block by name, not of a block's parent: Apalache takes the
+    // rounds of a named block as constants.
+    Ids.forall(p => Ids.exists(b => has(b) and notarized(b) and blocks.get(b).parent == p) implies unlocked(p)),
+  }
 
   /// A correct proposer proposes once in a round at most, crashes or not:
   /// so it signs with each proposal leaf once at most. Its blocks are in
@@ -1436,16 +1446,20 @@ module n4f1r2 {
   /// Every block extends a block of an earlier round. A block that carries
   /// a notarization carries a genuine one, of an unlocked block, and a
   /// correct proposer's does.
-  val blocksChain: bool = Ids.forall(b => has(b) implies {
-    val block = blocks.get(b)
-    val parent = blocks.get(block.parent)
-    and {
-      has(block.parent),
-      parent.round < block.round,
-      block.justified implies (notarized(block.parent) and unlocked(block.parent)),
-      Correct.contains(block.proposer) implies block.justified,
-    }
-  })
+  val blocksChain: bool = and {
+    Ids.forall(b => has(b) implies {
+      val block = blocks.get(b)
+      val parent = blocks.get(block.parent)
+      and {
+        has(block.parent),
+        parent.round < block.round,
+        block.justified implies notarized(block.parent),
+        Correct.contains(block.proposer) implies block.justified,
+      }
+    }),
+    // Of each block by name, as in `notarizedChains`.
+    Ids.forall(p => Ids.exists(b => has(b) and blocks.get(b).justified and blocks.get(b).parent == p) implies unlocked(p)),
+  }
 
   /// Every share and fast vote names a block that exists.
   val sharesKnown: bool =
@@ -1495,11 +1509,22 @@ module n4f1r2 {
     val s = replicas.get(r)
     Ids.forall(b => finals.get(b).contains(r) implies and {
       notarized(b),
-      unlocked(b),
       roundOf(b) < s.round,
       Ids.forall(c => (s.noted.contains(c) and roundOf(c) == roundOf(b)) implies c == b),
     })
   })
+
+  /// A correct replica shared finalization for unlocked blocks only.
+  val finalsUnlocked: bool =
+    Ids.forall(b => Correct.exists(r => finals.get(b).contains(r)) implies unlocked(b))
+
+  /// A correct top proposer's fast vote in its round is its own block:
+  /// it proposes before it shares, and its first share is for the block
+  /// it proposed.
+  val topFast: bool = Correct.forall(r => Ids.forall(b =>
+    (has(b) and rankOf(b) == 0 and blocks.get(b).proposer == r) implies
+      Ids.forall(c => (fasts.get(c).contains(r) and roundOf(c) == roundOf(b)) implies c == b)
+  ))
 
   /// A correct replica learned of final blocks only.
   val replicasDecide: bool =
@@ -1512,12 +1537,12 @@ module n4f1r2 {
     Ids.forall(c => (has(c) and notarized(c) and roundOf(c) >= roundOf(b)) implies extends(c, b)),
   })
 
-  /// A block final on the fast path leaves no other block of its round
-  /// unlocked, and every notarized block of a later round extends it.
-  val fastPrefix: bool = Ids.forall(b => fastFinalized(b) implies and {
-    Ids.forall(c => (has(c) and roundOf(c) == roundOf(b) and c != b) implies not(unlocked(c))),
-    Ids.forall(c => (has(c) and notarized(c) and roundOf(c) > roundOf(b)) implies extends(c, b)),
-  })
+  /// Every notarized block of a round after one with a block final on the
+  /// fast path extends that block. That the block leaves no other of its
+  /// round unlocked, `fastAlone`, follows from `fastOnce` and `topFast`.
+  val fastPrefix: bool = Ids.forall(b => fastFinalized(b) implies
+    Ids.forall(c => (has(c) and notarized(c) and roundOf(c) > roundOf(b)) implies extends(c, b))
+  )
 
   /// `inductive` but `typed`. Of `safety` it holds the parts that no
   /// other part implies: `check.sh` checks that it implies the rest, which
@@ -1530,6 +1555,7 @@ module n4f1r2 {
     replicasNote,
     replicasPropose,
     replicasFinalize,
+    finalsUnlocked,
     replicasDecide,
     notarizedChains,
     finalizedPrefix,
@@ -1538,6 +1564,7 @@ module n4f1r2 {
     oneSharePerRank,
     finalizesOnce,
     fastOnce,
+    topFast,
   }
 
   /// What makes `safety` hold after every step.
@@ -1561,6 +1588,7 @@ module n4f1r2 {
     stepped implies replicasNote,
     stepped implies replicasPropose,
     stepped implies replicasFinalize,
+    stepped implies finalsUnlocked,
     stepped implies replicasDecide,
     stepped implies notarizedChains,
     stepped implies finalizedPrefix,
@@ -1569,6 +1597,7 @@ module n4f1r2 {
     stepped implies oneSharePerRank,
     stepped implies finalizesOnce,
     stepped implies fastOnce,
+    stepped implies topFast,
   }
 
   /// `init`, with no step yet.

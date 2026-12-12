@@ -17,7 +17,14 @@
 //!   [`Stage::Notarize`] sent to every replica, for the block of the
 //!   lowest rank it holds once that rank's turn came, and for no block
 //!   of a higher rank after it; a quorum of shares for a block is a
-//!   [`Certificate`] that notarizes it and starts the next view;
+//!   [`Certificate`] that notarizes it;
+//! - as in Banyan, a replica's first share of a view is its fast vote
+//!   ([`Mark::Fast`]), and a proposal of the top rank is its proposer's:
+//!   `n - p` fast votes for a block of the top rank decide it in one round
+//!   trip, with `p` the [`Tolerance`](oleaph_consensus::Tolerance)'s
+//!   spare; a notarized block starts the next view once it is unlocked,
+//!   when more than `f + p` fast votes ([`Support`]) show that no other
+//!   block of its view can have been decided so;
 //! - a replica that leaves a view on a block, having shared notarization
 //!   for no other there, shares its finalization ([`Stage::Finalize`]);
 //!   a quorum of those decides the block and its ancestors;

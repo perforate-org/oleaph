@@ -1543,12 +1543,12 @@ impl Core {
         if votes.len() >= self.config.committee.quorum() {
             let marked = votes
                 .values()
-                .filter(|vote| vote.mark() == Mark::Fast)
+                .filter(|share| share.mark() == Mark::Fast)
                 .map(Vote::voter)
                 .collect();
             let ballots = votes
                 .iter()
-                .map(|(voter, vote)| (*voter, vote.ballot().clone()))
+                .map(|(voter, share)| (*voter, share.ballot().clone()))
                 .collect();
             let certificate = Certificate::new((view, stage), block, ballots).marked(marked);
             self.observe(certificate);

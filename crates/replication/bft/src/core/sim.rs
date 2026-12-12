@@ -159,6 +159,42 @@ enum Signed {
     Proposal,
 }
 
+/// What `me` signed in `message`, by view and kind, with the block: a
+/// share for the top rank past its fast vote, signed with its identity
+/// key as those for an equivocating top proposer's blocks past the first
+/// are, uses no leaf, and it may sign as many as it likes.
+fn signed(me: NodeId, message: &Message) -> Vec<(View, Signed, BlockId)> {
+    match message {
+        Message::Vote(vote) if vote.voter() == me => {
+            let again = vote.mark() == Mark::Plain
+                && vote.stage() == Stage::Notarize(Rank::TOP)
+                && matches!(vote.ballot(), Ballot::Identity(_));
+            let share = (!again).then_some((vote.view(), Signed::Vote(vote.stage()), vote.block()));
+            let fast =
+                (vote.mark() == Mark::Fast).then_some((vote.view(), Signed::Fast, vote.block()));
+            share.into_iter().chain(fast).collect()
+        }
+        Message::Proposal(proposal) if proposal.proposer() == me => vec![(
+            proposal.block().view(),
+            Signed::Proposal,
+            proposal.block().id(),
+        )],
+        Message::Vote(_)
+        | Message::Proposal(_)
+        | Message::Fetch(_)
+        | Message::Deliver(_)
+        | Message::Certificate(_)
+        | Message::Forward(_)
+        | Message::Checkpoint(_)
+        | Message::Certified(_)
+        | Message::Want(..)
+        | Message::Manifest(..)
+        | Message::Chunk(..)
+        | Message::Handoff(..)
+        | Message::Attestation(_) => Vec::new(),
+    }
+}
+
 #[derive(Debug)]
 struct Sim {
     rng: Rng,
@@ -366,52 +402,15 @@ impl Sim {
     fn check_signed(&mut self, node: usize, effects: &Effects) {
         let replica = &mut self.replicas[node];
         let me = replica.core.node();
-        for outgoing in effects.messages() {
-            let signed: Vec<(View, Signed, BlockId)> = match outgoing.message() {
-                // A share for the top rank past its fast vote, signed with
-                // its identity key, as those for an equivocating top
-                // proposer's blocks past the first are, uses no leaf: as
-                // many as it likes.
-                Message::Vote(vote)
-                    if vote.voter() == me
-                        && vote.mark() == Mark::Plain
-                        && vote.stage() == Stage::Notarize(Rank::TOP)
-                        && matches!(vote.ballot(), Ballot::Identity(_)) =>
-                {
-                    continue;
-                }
-                Message::Vote(vote) if vote.voter() == me => {
-                    let mut signed = vec![(vote.view(), Signed::Vote(vote.stage()), vote.block())];
-                    if vote.mark() == Mark::Fast {
-                        signed.push((vote.view(), Signed::Fast, vote.block()));
-                    }
-                    signed
-                }
-                Message::Proposal(proposal) if proposal.proposer() == me => vec![(
-                    proposal.block().view(),
-                    Signed::Proposal,
-                    proposal.block().id(),
-                )],
-                Message::Vote(_)
-                | Message::Proposal(_)
-                | Message::Fetch(_)
-                | Message::Deliver(_)
-                | Message::Certificate(_)
-                | Message::Forward(_)
-                | Message::Checkpoint(_)
-                | Message::Certified(_)
-                | Message::Want(..)
-                | Message::Manifest(..)
-                | Message::Chunk(..)
-                | Message::Handoff(..)
-                | Message::Attestation(_) => continue,
-            };
-            for (view, kind, block) in signed {
-                let first = *replica.signed.entry((view, kind)).or_insert(block);
-                if first != block {
-                    let fork = format!("{me} signed two {kind:?}s in {view}");
-                    self.fork = self.fork.take().or(Some(fork));
-                }
+        let signed = effects
+            .messages()
+            .iter()
+            .flat_map(|outgoing| signed(me, outgoing.message()));
+        for (view, kind, block) in signed {
+            let first = *replica.signed.entry((view, kind)).or_insert(block);
+            if first != block {
+                let fork = format!("{me} signed two {kind:?}s in {view}");
+                self.fork = self.fork.take().or(Some(fork));
             }
         }
     }

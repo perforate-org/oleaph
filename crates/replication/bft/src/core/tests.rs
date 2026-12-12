@@ -106,7 +106,7 @@ fn vote(node: NodeId, (view, stage): (u64, Stage), block: BlockId) -> Vote {
 /// top rank.
 fn notarization(view: u64, rank: Rank, block: BlockId) -> Certificate {
     let signers: BTreeSet<NodeId> = (1..=3).map(NodeId::new).collect();
-    notarized_by((view, rank), block, signers.clone(), &signers)
+    notarized_by((view, rank), block, &signers, &signers)
 }
 
 /// A notarization of `proposal`'s block, of the top rank, by its proposer
@@ -124,7 +124,7 @@ fn slow(proposal: &Proposal) -> Certificate {
     notarized_by(
         (block.view().get(), block.rank()),
         block.id(),
-        signers,
+        &signers,
         &fast,
     )
     .backed(vec![Backing::Top(block.id(), proposal.seal().clone())])
@@ -135,7 +135,7 @@ fn slow(proposal: &Proposal) -> Certificate {
 fn notarized_by(
     (view, rank): (u64, Rank),
     block: BlockId,
-    signers: BTreeSet<NodeId>,
+    signers: &BTreeSet<NodeId>,
     fast: &BTreeSet<NodeId>,
 ) -> Certificate {
     let stage = Stage::Notarize(rank);
@@ -337,9 +337,12 @@ fn a_replica_notarizes_once_a_rank() {
     let shares: Vec<&Vote> = twice
         .messages()
         .iter()
-        .filter_map(|outgoing| match outgoing.message() {
-            Message::Vote(vote) => Some(vote),
-            _ => None,
+        .filter_map(|sent| {
+            if let Message::Vote(share) = sent.message() {
+                Some(share)
+            } else {
+                None
+            }
         })
         .collect();
     let [share] = shares.as_slice() else {

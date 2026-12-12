@@ -80,6 +80,19 @@ fn certified(algorithm: Algorithm, size: u64) -> (Committee, Domain, Justify, us
 /// notarization.
 const NOTARIZE: Stage = Stage::Notarize(Rank::TOP);
 
+/// Whether `justify` checks out, with no top proposer known: its fast
+/// votes unlock it alone.
+fn verified(
+    justify: &Justify,
+    committee: &Committee,
+    introductions: &Introductions,
+    domain: Domain,
+) -> bool {
+    black_box(justify)
+        .verify(committee, introductions, domain, None)
+        .is_ok()
+}
+
 /// The notarization of `block` in `view` that `signatures`, fast votes
 /// all, make: enough to unlock the block.
 fn fast(view: View, block: BlockId, signatures: BTreeMap<NodeId, Ballot>) -> Certificate {
@@ -182,9 +195,7 @@ fn certificates(c: &mut Criterion) {
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/{}", algorithm.name()), size),
                 |bench| {
-                    bench.iter(|| {
-                        black_box(&justify).verify(&committee, &introductions, domain, None)
-                    });
+                    bench.iter(|| verified(&justify, &committee, &introductions, domain));
                 },
             );
         }
@@ -194,9 +205,7 @@ fn certificates(c: &mut Criterion) {
             let _: &mut _ = group.bench_function(
                 BenchmarkId::new(format!("verify/lms-{height:?}"), size),
                 |bench| {
-                    bench.iter(|| {
-                        black_box(&justify).verify(&committee, &introductions, domain, None)
-                    });
+                    bench.iter(|| verified(&justify, &committee, &introductions, domain));
                 },
             );
         }
