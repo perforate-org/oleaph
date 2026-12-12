@@ -19,6 +19,7 @@ bft = ["dep:oleaph-bft", "dep:getrandom", "oleaph-client/bft"]
 getrandom = { version = "0.4.3", optional = true }
 oleaph-bft = { workspace = true, optional = true }
 oleaph-client.workspace = true
+oleaph-codec.workspace = true
 oleaph-meta.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true

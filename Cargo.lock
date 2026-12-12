@@ -1126,6 +1126,7 @@ dependencies = [
  "getrandom 0.4.3",
  "oleaph-bft",
  "oleaph-client",
+ "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-meta",
@@ -1220,6 +1221,7 @@ version = "0.0.1"
 dependencies = [
  "oleaph-codec",
  "oleaph-storage",
+ "parking_lot",
  "proptest",
  "thiserror",
 ]

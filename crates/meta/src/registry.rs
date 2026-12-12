@@ -290,6 +290,7 @@ impl Registry {
     /// [`Protection::Signature`].
     #[must_use]
     pub fn protection(&self, id: NamespaceId) -> Protection {
+        // @ael-label bft-namespaces-sign
         let byzantine = self
             .namespaces
             .0

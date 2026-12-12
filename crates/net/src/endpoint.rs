@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oleaph_client::{Reach, Reply, Request};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
@@ -19,6 +19,7 @@ use crate::bft::Replicas;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::roster::{Caller, Members, Roster};
+use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
 
 /// Why an endpoint could not start.
@@ -350,6 +351,7 @@ async fn stream(
             raft(sender, message, &serving.inbox)
         }
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
+        (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
         #[cfg(feature = "bft")]
         (Some((Channel::Bft, frame)), Caller::Node(sender) | Caller::Member(sender)) => {
@@ -359,7 +361,10 @@ async fn stream(
         // A build without BFT holds no BFT replica to hand a message to.
         #[cfg(not(feature = "bft"))]
         (Some((Channel::Bft, _)), Caller::Node(_) | Caller::Member(_)) => Vec::new(),
-        (Some((Channel::Raft | Channel::Meta, _)), Caller::Client | Caller::Member(_))
+        (
+            Some((Channel::Raft | Channel::Meta | Channel::Steer, _)),
+            Caller::Client | Caller::Member(_),
+        )
         | (Some((Channel::Bft, _)), Caller::Client) => Response::Refused(Refusal::Forged).encode(),
         (None, _) => Response::Refused(Refusal::Malformed).encode(),
     };
@@ -394,6 +399,27 @@ async fn meta(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
     answer.encode().unwrap_or_default()
 }
 
+/// Does the [`Steer`] `bytes` asks of the shards this node leads, and
+/// encodes what came of it. An answer too long to encode is none.
+async fn steered(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
+    let steered = match Steer::decode(bytes) {
+        Ok(Steer::Busy) => Steered::Leading(leading(inbox.replicas(), Instant::now())),
+        Ok(Steer::Lead(shard, to)) => match inbox.replica(shard) {
+            Some(replica) => match replica.hand_over(to).await {
+                Ok(()) => Steered::Led,
+                Err(error) => Steered::Failed(error.to_string()),
+            },
+            None => Steered::Failed(format!("this node holds no replica of {shard}")),
+        },
+        Ok(Steer::Split(shard, at, right)) => match inbox.split(shard, &at, right).await {
+            Ok(_) => Steered::Halved,
+            Err(error) => Steered::Failed(error.to_string()),
+        },
+        Err(error) => Steered::Failed(format!("the steer does not decode: {error}")),
+    };
+    steered.encode().unwrap_or_default()
+}
+
 /// Answers the client request `bytes` from this node's replicas, and
 /// encodes the reply. A reply too long to encode is none.
 async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
@@ -409,7 +435,12 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
     match request {
         Request::Map => map(serving).await,
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
-            Some(replica) => oleaph_client::answer(&replica, call).await,
+            Some(replica) => {
+                if let Some(reach) = call.reads() {
+                    replica.served(reach);
+                }
+                oleaph_client::answer(&replica, call).await
+            }
             #[cfg(feature = "bft")]
             None => serving
                 .committees

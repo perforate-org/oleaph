@@ -440,6 +440,40 @@ impl Request {
 }
 
 impl Call {
+    /// The keys it reads, from the first to the last, if it reads keys of
+    /// the shard as its leader: where it falls among them. A span with no
+    /// end reaches from its start only.
+    #[must_use]
+    pub fn reads(&self) -> Option<oleaph_storage::Reach<'_>> {
+        match self {
+            Self::Get { key, .. } => oleaph_storage::Reach::of([key.as_slice()]),
+            Self::Latest(keys) => oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice)),
+            Self::LatestRange(span) | Self::Scan { span, .. } => {
+                let end = match span.end() {
+                    End::Before(end) => Some(end.as_slice()),
+                    End::Unbounded | _ => None,
+                };
+                oleaph_storage::Reach::of(std::iter::once(span.start()).chain(end))
+            }
+            Self::LatestRanking(ranking) => oleaph_storage::Reach::of([ranking.key()]),
+            Self::Begin
+            | Self::Propose(_)
+            | Self::Submit(_)
+            | Self::Status { .. }
+            | Self::Certified(_)
+            | Self::Vouchers
+            | Self::Txn(_)
+            | Self::Grounded(..)
+            | Self::Listed(_)
+            | Self::Successions(_)
+            | Self::Divided { .. }
+            | Self::Parcel { .. }
+            | Self::Digests { .. }
+            | Self::Accept { .. }
+            | Self::Witness { .. } => None,
+        }
+    }
+
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Begin => out.push(BEGIN),

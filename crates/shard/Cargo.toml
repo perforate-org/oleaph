@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 oleaph-codec.workspace = true
 oleaph-storage.workspace = true
+parking_lot.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,10 @@
 //! Splits: by hand from the console, or on their own when a shard this
 //! node leads grows past its ceiling of [`Ceilings`].
 //!
+//! A shard that gets busy splits when the meta shard's leader balances
+//! leads and finds a node to take half of it
+//! ([`balance`](crate::chores::balance)).
+//!
 //! A split takes its new shard's id from the meta shard, splits through
 //! the shard's leader on this node, and reports both halves to the meta
 //! shard, so that clients route by them at once. A split that fails after

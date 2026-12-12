@@ -41,6 +41,7 @@
 //! flush <serial>           run a round of a flush now
 //! stop <serial>            stop a flush, or a move only ordered
 //! moves                    the region's operator, and every move with how far it got
+//! load                     reads, writes and bytes a second, and where each shard would split evenly
 //! status                   role, term, leader and log positions, by shard
 //! members                  voters and learners with their peers, by shard
 //! add <id> <addr> <key>    add a learner to every shard
@@ -76,6 +77,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use oleaph_bft::{Committee, Settled, Track};
 use oleaph_client::Collected;
@@ -89,7 +91,7 @@ use oleaph_meta::{
 use oleaph_net::{BftReplica, Quic, Replica, Store};
 use oleaph_raft::Backup;
 use oleaph_shard::Applied;
-use oleaph_shard::{NamespaceId, ShardId};
+use oleaph_shard::{Busy, NamespaceId, ShardId};
 use oleaph_storage::WriteBatch;
 use oleaph_storage::group::Slot;
 use oleaph_storage::{KvState, Outcome};
@@ -168,6 +170,9 @@ pub enum Command {
     /// Hands the region over, moves a span of its keys, or shows its
     /// moves, signed by this node's caller as the region's operator.
     Region(Region),
+    /// Shows how busy each shard is here, and where it would split so
+    /// that its requests fall evenly on both sides.
+    Load,
     /// Shows where each replica stands.
     Status,
     /// Shows the membership.
@@ -249,7 +254,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
-                    | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
+                    | load | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
@@ -286,6 +291,7 @@ impl Command {
             ["operator" | "move" | "flush" | "stop" | "moves", ..] => {
                 Self::Region(Region::parse(&words)?)
             }
+            ["load"] => Self::Load,
             ["status"] => Self::Status,
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
@@ -361,6 +367,7 @@ pub async fn execute(
             Some(meta) => Box::pin(region.run(&Meta::new(&meta, ask), caller, (store, ask))).await,
             None => no_meta(),
         },
+        Command::Load => by_shard(store, |replica| busy(&replica.busy(Instant::now()))),
         Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => {
@@ -1050,6 +1057,21 @@ fn by_shard(store: &Store, show: impl Fn(&Replica) -> String) -> String {
     lines.join("\n")
 }
 
+/// How `busy` its shard is, as its leader counted the ten seconds before,
+/// and where it would split.
+fn busy(busy: &Busy) -> String {
+    let rate = busy.rate();
+    let split = busy
+        .split()
+        .map_or_else(|| "no even split".to_owned(), ToString::to_string);
+    format!(
+        ": {} reads/s, {} writes/s, {} bytes/s; {split}",
+        rate.reads(),
+        rate.writes(),
+        rate.bytes()
+    )
+}
+
 /// `ok` with every shard that took a change, or the first refusal.
 fn everywhere<T>(outcomes: Vec<(ShardId, oleaph_raft::Result<T>)>) -> String {
     let mut shards = Vec::new();
@@ -1174,6 +1196,8 @@ mod tests {
     fn a_line_asks_where_nodes_serve_redis_clients() {
         assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
         assert_eq!(Command::parse("gateways 1"), None);
+        assert_eq!(Command::parse("load"), Some(Command::Load));
+        assert_eq!(Command::parse("load 1"), None);
     }
 
     #[test]

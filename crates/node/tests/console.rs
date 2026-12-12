@@ -752,6 +752,12 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
             nodes.len()
         ),
     );
+    // The node counts what each shard it holds answers.
+    let load = console.ask("load", 2);
+    assert!(load.starts_with("s0 "), "{load}");
+    assert!(load.contains("\ns1 "), "{load}");
+    assert!(load.contains(" reads/s, "), "{load}");
+    assert!(load.contains("; no even split"), "{load}");
     // The shard splits where a slot begins; the node leads both halves.
     let split = console.ask("split slot 5461", 1);
     assert!(split.starts_with("ok: s1 "), "{split}");

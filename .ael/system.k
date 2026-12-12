@@ -180,7 +180,12 @@ impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("crypto")) {
     owns = [impl.glob("crates/crypto/**")]
-    code = [impl.symbol("Algorithm", file="crates/crypto/src/algorithm.rs", purpose="Shows the decision in the contract of the file. The lock covers the declaration only, not the variants, which are the ids written to disk and to the wire.")]
+    code = [
+        impl.symbol("Algorithm", file="crates/crypto/src/algorithm.rs", purpose="Shows the decision in the contract of the file."),
+        impl.label("algorithm-id", purpose="The byte that names each algorithm on disk and on the wire."),
+        impl.label("algorithm-from-id", purpose="Reads that byte back."),
+        impl.label("algorithm-name", purpose="The name that starts the text form of a key."),
+    ]
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/metrics/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }

@@ -195,10 +195,7 @@ impl<C: Config, T: Transport> Store<C, T> {
     /// [`Error::Misrouted`] when the split does not apply to the shard as
     /// it is now, and otherwise as [`Replica::write`].
     pub async fn split(&self, shard: ShardId, at: &[u8], right: ShardId) -> Result<Halves> {
-        let replica = self.replica(shard)?.ok_or(Error::NoReplica { shard })?;
-        let halves = replica.split(at, right).await?;
-        self.shared.plant()?;
-        Ok(halves)
+        self.inbox().split(shard, at, right).await
     }
 
     /// What every replica the node holds a state of is doing, as a page in
@@ -386,6 +383,26 @@ impl<C: Config, T: Transport> Inbox<C, T> {
     pub fn replica(&self, shard: ShardId) -> Option<Arc<Replica<C>>> {
         let held = self.shared.replicas.lock().get(&shard).cloned();
         held.filter(|replica| replica.is_initialized())
+    }
+
+    /// Every replica the store holds.
+    #[must_use]
+    pub fn replicas(&self) -> Vec<Arc<Replica<C>>> {
+        self.shared.replicas.lock().values().cloned().collect()
+    }
+
+    /// [`Store::split`], asked by another node.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::split`].
+    pub async fn split(&self, shard: ShardId, at: &[u8], right: ShardId) -> Result<Halves> {
+        self.shared.plant()?;
+        let held = self.shared.replicas.lock().get(&shard).cloned();
+        let replica = held.ok_or(Error::NoReplica { shard })?;
+        let halves = replica.split(at, right).await?;
+        self.shared.plant()?;
+        Ok(halves)
     }
 
     /// The members of the store's replicas, as they change.

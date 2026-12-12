@@ -4,12 +4,13 @@
 use oleaph_storage::Deadline;
 
 mod hash;
+mod set;
 mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Asked, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Multi, Order,
-    Renew, Sorted, Told, When, Whole,
+    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, Lives, Many,
+    Multi, Order, Renew, Sorted, Told, Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -299,6 +300,19 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("zrevrangebyscore", |words| {
         sorted::range(words, Some((By::Score, Order::Falling)))
     }),
+    ("sadd", set::add),
+    ("srem", set::rem),
+    ("sismember", |words| set::has(words, Many::One)),
+    ("smismember", |words| set::has(words, Many::Many)),
+    ("scard", |words| {
+        Ok(Command::Unsorted(Unsorted::Card(words.last()?)))
+    }),
+    ("smembers", set::members),
+    ("sscan", set::scan),
+    ("sinter", |words| set::combined(words, Combine::Inter)),
+    ("sunion", |words| set::combined(words, Combine::Union)),
+    ("sdiff", |words| set::combined(words, Combine::Diff)),
+    ("sintercard", set::inter_card),
 ];
 
 /// The command `request` asks for.
