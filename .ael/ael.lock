@@ -5,7 +5,7 @@
         "crates::meta::src::registry::tests::a_crash_fault_tolerant_namespace_signs_as_its_record_says": {
           "file": "crates/meta/src/registry.rs",
           "signature_hash": "206bebd687d52e4166aad4157f13e8dd85ef83e184851ddbd5a2f3ab8e93f817",
-          "body_hash": "bbbd3ac037c2d2f63a6bcd32828ada40ca87bed558143d973bc807b6a7896a32"
+          "body_hash": "dc6637e6705e74d109442752637f8a1bfeeb43d9d515c4ffe403a7e0ea62794b"
         }
       }
     },

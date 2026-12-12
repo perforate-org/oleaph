@@ -409,7 +409,12 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
     match request {
         Request::Map => map(serving).await,
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
-            Some(replica) => oleaph_client::answer(&replica, call).await,
+            Some(replica) => {
+                if let Some(reach) = call.reads() {
+                    replica.served(reach);
+                }
+                oleaph_client::answer(&replica, call).await
+            }
             #[cfg(feature = "bft")]
             None => serving
                 .committees

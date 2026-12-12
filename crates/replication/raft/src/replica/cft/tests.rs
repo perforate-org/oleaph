@@ -279,6 +279,14 @@ fn the_founder_leads_and_the_others_take_the_shard_from_it() {
             );
         }
         assert_eq!(keys(&leader).len(), 3);
+        // Its load counts the writes it proposed in the second they fell
+        // in, which the ten whole seconds before one of these include.
+        let counted = std::time::Instant::now();
+        let busy = [9, 10].into_iter().any(|ahead| {
+            let later = counted.checked_add(Duration::from_secs(ahead)).unwrap();
+            leader.busy(later).rate().bytes() > 0
+        });
+        assert!(busy, "it counts the bytes it wrote");
         assert!(leader.is_initialized(), "it committed entries");
         cluster.stop(1, Stop::Cleanly);
         assert!(!leader.is_initialized(), "a stopped replica holds none");

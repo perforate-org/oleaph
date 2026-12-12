@@ -38,6 +38,7 @@
 
 mod ceiling;
 mod id;
+mod load;
 mod map;
 mod shard;
 mod state;
@@ -45,6 +46,7 @@ mod state;
 pub use ceiling::{BadCeiling, Ceiling};
 
 pub use id::{Epoch, NamespaceId, ShardId};
+pub use load::{Busy, Candidate, Load, Rate};
 pub use map::{ShardMap, Stale};
 pub use oleaph_storage::Uncut;
 pub use shard::{Halves, Shard, Split};

@@ -72,7 +72,7 @@ pub use oleaph_tree::{Checkpoints, Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Failure, Outcome, Stale};
 
-pub use span::{End, NamespaceId, Span};
+pub use span::{End, NamespaceId, Reach, Span};
 pub use state::{
     AnyMedium, AnyRange, Budget, Chunk, Chunks, Cut, Entry, Expired, Export, Footprint, Held,
     Keeping, Keys, KvState, KvStateOn, Layering, Medium, Memory, MemoryRange, Noted, Paged,

@@ -27,7 +27,9 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::KeyPurpose;
 use oleaph_metrics::{Exposition, Histogram, Label};
-use oleaph_shard::{Admission, Applied, Halves, Shard, ShardId, ShardState, ShardStateOn, Split};
+use oleaph_shard::{
+    Admission, Applied, Busy, Halves, Load, Shard, ShardId, ShardState, ShardStateOn, Split,
+};
 use oleaph_storage::{AnyMedium, Command, Deadline, KvStateOn, Restrata, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Protection};
 use openraft_rt::{AsyncRuntime as _, Instant as _};
@@ -38,7 +40,7 @@ use crate::error::{Error, Result};
 use crate::layout::Home;
 use crate::network::Transport;
 use crate::network::rpc::Card;
-use crate::proposal::Proposal;
+use crate::proposal::{Body, Proposal};
 use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
@@ -98,6 +100,9 @@ pub struct Replica<C: Config> {
     /// that [`Replica::is_initialized`], which every call from another
     /// node asks, need not wait for its core from then on.
     committed: OnceLock<Committed>,
+    /// The writes it proposed and the reads it served, as the leader: how
+    /// busy the shard is, and where it would split evenly.
+    load: Load,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -182,6 +187,7 @@ impl<C: Config> Replica<C> {
             directory,
             commits: Histogram::default(),
             committed: OnceLock::new(),
+            load: Load::new(Instant::now()),
             config: std::marker::PhantomData,
         })
     }
@@ -216,7 +222,7 @@ impl<C: Config> Replica<C> {
     /// learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
-        let order = Order::Command(Proposal::new(command, C::now())?);
+        let order = Order::Command(self.proposal(command)?);
         self.order(&order, effect).await
     }
 
@@ -249,7 +255,7 @@ impl<C: Config> Replica<C> {
     /// applied it up to `checked`, and returns once the leader appended
     /// it, or, if something since may change that, once it applied it.
     async fn append(&self, command: Command, checked: Index) -> Result<u64> {
-        let order = Order::Command(Proposal::new(command, C::now())?);
+        let order = Order::Command(self.proposal(command)?);
         let started = Instant::now();
         let ticket = self.handle.append(order.encode()?, checked);
         self.synced();
@@ -262,6 +268,32 @@ impl<C: Config> Replica<C> {
             }
             other => Err(self.failed(other.as_ref())),
         }
+    }
+
+    /// `command` as a proposal stamped now, counted as a write in its
+    /// load: its encoded bytes, and the keys it reaches.
+    fn proposal(&self, command: Command) -> Result<Proposal> {
+        let proposal = Proposal::new(command, C::now())?;
+        if let Body::Command(_, encoded) = proposal.body() {
+            self.load.wrote(
+                Instant::now(),
+                encoded.payload().len(),
+                encoded.command().reach(),
+            );
+        }
+        Ok(proposal)
+    }
+
+    /// Counts a read this replica serves, on keys from `reach`'s first to
+    /// its last.
+    pub fn served(&self, reach: oleaph_storage::Reach<'_>) {
+        self.load.read(Instant::now(), Some(reach));
+    }
+
+    /// How busy the shard is at `now`, as this replica led it: the writes
+    /// it proposed and the reads it served, and where it would split.
+    pub fn busy(&self, now: Instant) -> Busy {
+        self.load.busy(now)
     }
 
     /// Appends `fast`, a write on the fast path that applies to the state
@@ -755,7 +787,8 @@ impl<C: Config> Replicated for Replica<C> {
         wait: Wait,
     ) -> oleaph_consensus::Result<Accepted> {
         let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
-        let fast = fast(id, batch, C::now())?.giving_up(given_up);
+        let keys = keys(&batch);
+        let fast = ordered(id, keys, self.proposal(Command::Kv(batch))?)?.giving_up(given_up);
         let early = wait == Wait::Appended && admission == Admission::Applies;
         if early && let Some(appended) = self.appended(fast.clone(), checked).await {
             return Ok(appended);
@@ -791,9 +824,18 @@ impl<C: Config> Replicated for Replica<C> {
 /// `batch` as the write `id` on the fast path, ordered at `now`: the
 /// keys it touches, and the order the machine applies.
 fn fast(id: FastId, batch: WriteBatch, now: Deadline) -> Result<Fast> {
-    let keys: Vec<Vec<u8>> = batch.ops().iter().map(|op| op.key().to_vec()).collect();
-    let order = Order::Command(Proposal::new(Command::Kv(batch), now)?);
-    Ok(Fast::new(id, keys, order.encode()?))
+    let keys = keys(&batch);
+    ordered(id, keys, Proposal::new(Command::Kv(batch), now)?)
+}
+
+/// `proposal`, which touches `keys`, as the write `id` on the fast path.
+fn ordered(id: FastId, keys: Vec<Vec<u8>>, proposal: Proposal) -> Result<Fast> {
+    Ok(Fast::new(id, keys, Order::Command(proposal).encode()?))
+}
+
+/// The keys `batch` touches, which a write on the fast path names.
+fn keys(batch: &WriteBatch) -> Vec<Vec<u8>> {
+    batch.ops().iter().map(|op| op.key().to_vec()).collect()
 }
 
 /// What applying a command did to the shard's data.
