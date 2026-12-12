@@ -12,11 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
+use oleaph_consensus::NodeId;
 use oleaph_crypto::KeyPurpose;
+use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
-use oleaph_net::{Endpoint, Near, Quic, Wall};
-use oleaph_resp::{Namespaced, serve};
-use oleaph_shard::NamespaceId;
+use oleaph_net::{Endpoint, Inbox, Near, Quic, Wall};
+use oleaph_resp::{Cluster, Namespaced, Topology, serve};
+use oleaph_shard::{NamespaceId, Shard, ShardId};
+use oleaph_storage::group::Slots;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
 
@@ -134,15 +137,20 @@ pub struct Inside {
 
 impl Inside {
     /// Starts answering the Redis clients that connect to `listener`
-    /// through `client`.
+    /// through `client`, as one Redis server, or as a node of a Redis
+    /// Cluster when `clustering` says how to see it.
     ///
     /// # Errors
     ///
     /// When the listener has no address.
-    pub fn start(listener: TcpListener, client: Client<Near, Wall>) -> std::io::Result<Self> {
+    pub fn start(
+        listener: TcpListener,
+        client: Client<Near, Wall>,
+        clustering: Option<Clustering>,
+    ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move {
-            let said = match inside(listener, client).await {
+            let said = match inside(listener, client, clustering).await {
                 Ok(()) => return,
                 Err(error) => format!("not serving Redis clients: {error}\n"),
             };
@@ -159,6 +167,70 @@ impl Inside {
     }
 }
 
+/// How often a node that serves Redis clients as a node of a Redis
+/// Cluster looks at the cluster again: which shards there are, which
+/// node leads each, and where the others serve Redis clients.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How a node that serves Redis clients as a node of a Redis Cluster sees
+/// the cluster.
+#[derive(Debug)]
+pub struct Clustering {
+    me: Served,
+    inbox: Inbox,
+}
+
+impl Clustering {
+    /// Node `me` serves Redis clients, and sees which node leads each
+    /// shard through the replicas `inbox` delivers to.
+    #[must_use]
+    pub const fn new(me: Served, inbox: Inbox) -> Self {
+        Self { me, inbox }
+    }
+
+    /// The cluster as `client` last learned it: the slots of each shard
+    /// of `namespace`, led by the node its replica here follows, and the
+    /// nodes that serve Redis clients.
+    fn look(&self, client: &Client<Near, Wall>, namespace: NamespaceId) -> Cluster {
+        let leader = |shard: ShardId| {
+            let replica = self.inbox.replica(shard)?;
+            replica.status().leader()
+        };
+        seen(
+            self.me,
+            &client.gateways(),
+            client.shards(),
+            namespace,
+            leader,
+        )
+    }
+}
+
+/// The cluster as node `me` sees it, with `gateways` serving Redis clients:
+/// the slots of each of `shards` of `namespace`, led by the node `leader`
+/// names.
+fn seen(
+    me: Served,
+    gateways: &[Served],
+    shards: Vec<Shard>,
+    namespace: NamespaceId,
+    leader: impl Fn(ShardId) -> Option<NodeId>,
+) -> Cluster {
+    let mut cluster = Cluster::new(me.node().get(), me.addr());
+    for gateway in gateways {
+        cluster = cluster.gateway(gateway.node().get(), gateway.addr());
+    }
+    let shards = shards
+        .into_iter()
+        .filter(|shard| shard.namespace() == namespace);
+    for shard in shards {
+        if let (Some(slots), Some(leader)) = (Slots::of(shard.span()), leader(shard.id())) {
+            cluster = cluster.led(slots, leader.get());
+        }
+    }
+    cluster
+}
+
 impl Drop for Inside {
     fn drop(&mut self) {
         self.task.abort();
@@ -166,8 +238,13 @@ impl Drop for Inside {
 }
 
 /// Serves the default namespace to the Redis clients of `listener`
-/// through `client`, once the cluster names it.
-async fn inside(listener: TcpListener, client: Client<Near, Wall>) -> Result<(), NodeError> {
+/// through `client`, once the cluster names it, as a node of a Redis
+/// Cluster when `clustering` says how to see it.
+async fn inside(
+    listener: TcpListener,
+    client: Client<Near, Wall>,
+    clustering: Option<Clustering>,
+) -> Result<(), NodeError> {
     let name = NamespaceName::default_name();
     let mut namespace = None;
     for _ in 0..FINDS {
@@ -180,7 +257,26 @@ async fn inside(listener: TcpListener, client: Client<Near, Wall>) -> Result<(),
         tokio::time::sleep(FIND_PAUSE).await;
     }
     let namespace = namespace.ok_or(NodeError::NoNamespace(name))?;
-    serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
+    let Some(clustering) = clustering else {
+        serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
+        return Ok(());
+    };
+    let topology = Arc::new(Topology::new(clustering.look(&client, namespace)));
+    let keys = Arc::new(Namespaced::new(client, namespace).clustered(Arc::clone(&topology)));
+    let looking = Arc::clone(&keys);
+    let mut looks = tokio::time::interval(LOOK_EVERY);
+    let look = async move {
+        loop {
+            let _at = looks.tick().await;
+            // A look that learned nothing new shows the cluster as before.
+            let _learned = looking.shards().learn().await;
+            topology.set(clustering.look(looking.shards(), namespace));
+        }
+    };
+    tokio::select! {
+        () = serve(listener, keys) => {}
+        () = look => {}
+    }
     Ok(())
 }
 
@@ -251,7 +347,48 @@ pub(crate) fn origin() -> Result<u64, NodeError> {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{Inside, local, origin};
+    use oleaph_consensus::NodeId;
+    use oleaph_meta::Gateway;
+    use oleaph_resp::Cluster;
+    use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
+    use oleaph_storage::group::{Slot, Slots};
+    use oleaph_storage::{End, Span};
+
+    use super::{Inside, local, origin, seen};
+
+    #[test]
+    fn a_gateway_sees_the_slots_of_its_namespace_s_shards_led_by_their_leaders() {
+        let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
+        let one = Gateway::new(NodeId::new(1), addr(6391));
+        let two = Gateway::new(NodeId::new(2), addr(6392));
+        let middle = Slot::new(8000).unwrap().start().to_vec();
+        let (ours, theirs) = (NamespaceId::new(1), NamespaceId::new(2));
+        let left = Span::new(Vec::new(), End::Before(middle.clone())).unwrap();
+        let right = Span::new(middle, End::Unbounded).unwrap();
+        let shards = vec![
+            Shard::new(ours, ShardId::new(1), left.clone(), Epoch::ZERO),
+            Shard::new(ours, ShardId::new(2), right.clone(), Epoch::ZERO),
+            // Another namespace's shard, led by node 2, spans every slot.
+            Shard::new(
+                theirs,
+                ShardId::new(3),
+                Span::new(Vec::new(), End::Unbounded).unwrap(),
+                Epoch::ZERO,
+            ),
+        ];
+        let leader = |shard: ShardId| match shard.get() {
+            1 => Some(NodeId::new(1)),
+            2 | 3 => Some(NodeId::new(2)),
+            _ => None,
+        };
+        assert_eq!(
+            seen(one, &[one, two], shards, ours, leader),
+            Cluster::new(1, addr(6391))
+                .gateway(2, addr(6392))
+                .led(Slots::of(&left).unwrap(), 1)
+                .led(Slots::of(&right).unwrap(), 2)
+        );
+    }
 
     #[test]
     fn a_client_binds_in_the_family_of_its_peer() {

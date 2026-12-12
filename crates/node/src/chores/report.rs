@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_meta::{Meta, MetaError, Placement};
+use oleaph_meta::{Gateway, Meta, MetaError, Placement};
 use oleaph_net::{Quic, Store};
 use oleaph_shard::ShardId;
 
@@ -17,14 +17,20 @@ use oleaph_shard::ShardId;
 pub const EVERY: Duration = Duration::from_secs(2);
 
 /// Reports every shard but the meta shard whose chores are the [`Duty`] of
-/// a replica of `store`,
-/// through the store's replica of the meta shard and `ask`. The first
-/// failure ends the beat.
+/// a replica of `store`, then the node's gateway, `unannounced`.
+///
+/// The gateway is the one the meta shard does not record yet, if any, and
+/// is taken once recorded. Reports go through the store's replica of the
+/// meta shard and `ask`. The first failure ends the beat.
 ///
 /// # Errors
 ///
 /// When the store holds no replica of the meta shard, or a report fails.
-pub async fn heartbeat(store: &Store, ask: &Quic) -> Result<(), Unreported> {
+pub async fn heartbeat(
+    store: &Store,
+    ask: &Quic,
+    unannounced: &mut Option<Gateway>,
+) -> Result<(), Unreported> {
     let meta = store
         .inbox()
         .replica(ShardId::META)
@@ -37,6 +43,10 @@ pub async fn heartbeat(store: &Store, ask: &Quic) -> Result<(), Unreported> {
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine);
     for replica in leading {
         let _reported = meta.report(&Placement::of(&replica)).await?;
+    }
+    if let Some(gateway) = *unannounced {
+        let _recorded = meta.announce(gateway).await?;
+        *unannounced = None;
     }
     Ok(())
 }

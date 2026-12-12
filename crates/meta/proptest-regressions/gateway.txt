@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bf29719ec1b61b61e7e1ee38f30d5c0792881f01b5e1ffce29d09a8cb9c7a40e # shrinks to gateway = Gateway { node: NodeId(0), addr: [::ffff:0.0.0.0%1]:0 }

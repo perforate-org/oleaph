@@ -32,8 +32,6 @@ mod command;
 mod connection;
 mod grammar;
 mod keyspace;
-#[cfg(test)]
-mod memory;
 mod part;
 mod pattern;
 mod refusal;
@@ -41,12 +39,12 @@ mod reply;
 mod serve;
 
 pub use command::{
-    Added, Answer, Ask, Beat, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Order,
-    Place, Reading, Renew, Score, Shown, Sorted, Tally, Told, When, Whole,
+    Added, Answer, Ask, Asked, Beat, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many,
+    Order, Place, Reading, Renew, Score, Shown, Sorted, Tally, Told, When, Whole,
 };
 pub use connection::{After, Connection, Cursors};
 pub use grammar::read;
-pub use keyspace::{Keyspace, Namespaced};
+pub use keyspace::{Cluster, Keyspace, Namespaced, Topology};
 pub use pattern::Pattern;
 pub use refusal::Refusal;
 pub use reply::{Protocol, Reply};

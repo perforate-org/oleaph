@@ -9,17 +9,18 @@
 //! ```text
 //! message   = shard u64 | request
 //! request   = 1 mail
-//! mail      = node u64 from | peer | count u32 bytes(cft mail)*
+//! mail      = node u64 from | bytes(peer) | count u32 bytes(cft mail)*
 //!
 //! response  = 0 refusal | 1 received
 //! refusal   = 1 stopped | 2 forged | 3 malformed
 //! ```
 //!
-//! `peer` is as [`Peer::encode`] writes it, and `cft mail` as
+//! `peer` is as [`Peer::encode`] writes it (see [`Card`]), and `cft mail` as
 //! [`oleaph_cft::Mail::encode`]; `bytes(x)` is `x` behind a `u32` length,
 //! as `oleaph_codec::put_bytes` writes it.
 
 use std::fmt;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
@@ -47,10 +48,37 @@ pub enum Request {
         from: NodeId,
         /// How the sender is reached, so that the receiver can answer
         /// before it learns of the sender from its shard's members.
-        peer: Peer,
+        peer: Card,
         /// The mail.
         mails: Vec<oleaph_cft::Mail>,
     },
+}
+
+/// How a replica is reached, as its sender wrote it. Cheap to clone.
+///
+/// It is read into a [`Peer`] only when the receiver does not know it
+/// already, since reading a key decompresses a curve point, which costs
+/// more than the rest of a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card(Arc<[u8]>);
+
+impl Card {
+    /// The card of `peer`.
+    #[must_use]
+    pub fn of(peer: &Peer) -> Self {
+        let mut out = Vec::new();
+        peer.encode(&mut out);
+        Self(out.into())
+    }
+
+    /// The peer it names, or `None` when it names none.
+    #[must_use]
+    pub fn read(&self) -> Option<Peer> {
+        let mut reader = Reader::new(&self.0);
+        let peer = Peer::decode(&mut reader).ok()?;
+        reader.finish().ok()?;
+        Some(peer)
+    }
 }
 
 /// The answer to a [`Request`].
@@ -101,7 +129,7 @@ impl Request {
             Self::Mail { from, peer, mails } => {
                 out.push(MAIL);
                 out.extend_from_slice(&from.get().to_le_bytes());
-                peer.encode(out);
+                put_bytes(out, &peer.0)?;
                 let count = u32::try_from(mails.len()).map_err(std::io::Error::other)?;
                 out.extend_from_slice(&count.to_le_bytes());
                 let mut encoded = Vec::new();
@@ -120,7 +148,7 @@ impl Request {
         match reader.read::<u8>()? {
             MAIL => {
                 let from = NodeId::new(reader.read()?);
-                let peer = Peer::decode(reader)?;
+                let peer = Card(reader.bytes()?.into());
                 let mut mails = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
                     mails.push(oleaph_cft::Mail::decode(reader.bytes()?)?);
@@ -236,7 +264,7 @@ mod tests {
     use oleaph_shard::ShardId;
     use proptest::prelude::*;
 
-    use super::{Message, Refusal, Request, Response};
+    use super::{Card, Message, Refusal, Request, Response};
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
@@ -274,7 +302,7 @@ mod tests {
         (1..9_u64, proptest::collection::vec(mail(), 0..3)).prop_map(|(from, mails)| {
             Request::Mail {
                 from: NodeId::new(from),
-                peer: peer(from),
+                peer: Card::of(&peer(from)),
                 mails,
             }
         })
@@ -296,12 +324,23 @@ mod tests {
     fn a_request_names_its_sender() {
         let request = Request::Mail {
             from: NodeId::new(2),
-            peer: peer(2),
+            peer: Card::of(&peer(2)),
             mails: Vec::new(),
         };
         assert_eq!(request.sender(), NodeId::new(2));
         let message = Message::new(ShardId::FIRST, request);
         assert_eq!(message.sender(), NodeId::new(2));
+    }
+
+    #[test]
+    fn a_card_names_its_peer_and_nothing_else() {
+        let card = Card::of(&peer(3));
+        assert_eq!(card.read(), Some(peer(3)));
+        let mut longer = card.0.to_vec();
+        longer.push(0);
+        assert_eq!(Card(longer.into()).read(), None, "trailing bytes");
+        let shorter = &card.0[..card.0.len() - 1];
+        assert_eq!(Card(shorter.into()).read(), None, "cut short");
     }
 
     #[test]

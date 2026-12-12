@@ -2,10 +2,17 @@
 //! client reaches it.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use oleaph_client::{Direct, Error, Page, Ranked, Ranking, Shards};
 use oleaph_shard::NamespaceId;
 use oleaph_storage::{Answer, KeyValue, Script, Span, Version, WriteBatch};
+
+mod cluster;
+#[cfg(test)]
+pub(crate) mod memory;
+
+pub use self::cluster::{Cluster, Topology};
 
 /// The keys of one namespace, as the commands need them. Each method
 /// touches one shard where it can.
@@ -46,6 +53,12 @@ pub trait Keyspace: Sync {
     /// What `ranking` finds in its sorted set, as of one version of the
     /// shard that holds it.
     fn rank(&self, ranking: &Ranking) -> impl Future<Output = Result<Ranked, Error>> + Send;
+
+    /// The cluster its gateway is a node of, as Redis Cluster clients see
+    /// it: `None` when the gateway serves the keys as one Redis server.
+    fn cluster(&self) -> Option<Arc<Cluster>> {
+        None
+    }
 }
 
 /// A namespace of the shards `S` reaches.
@@ -53,13 +66,34 @@ pub trait Keyspace: Sync {
 pub struct Namespaced<S> {
     shards: S,
     namespace: NamespaceId,
+    topology: Option<Arc<Topology>>,
 }
 
 impl<S: Shards> Namespaced<S> {
     /// The keys of `namespace` of `shards`.
     #[must_use]
     pub const fn new(shards: S, namespace: NamespaceId) -> Self {
-        Self { shards, namespace }
+        Self {
+            shards,
+            namespace,
+            topology: None,
+        }
+    }
+
+    /// The keys, served by a gateway that is a node of the cluster
+    /// `topology` shows, as a node of a Redis Cluster serves them.
+    #[must_use]
+    pub fn clustered(self, topology: Arc<Topology>) -> Self {
+        Self {
+            topology: Some(topology),
+            ..self
+        }
+    }
+
+    /// The shards.
+    #[must_use]
+    pub const fn shards(&self) -> &S {
+        &self.shards
     }
 
     /// The shards, given back.
@@ -104,5 +138,9 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
         self.direct().rank(self.namespace, ranking).await
+    }
+
+    fn cluster(&self) -> Option<Arc<Cluster>> {
+        self.topology.as_ref().map(|topology| topology.get())
     }
 }

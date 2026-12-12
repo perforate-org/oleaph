@@ -98,6 +98,30 @@ pub enum Control {
     ConfigGet,
     /// `INFO [section ...]`.
     Info,
+    /// `CLUSTER ...`: what the gateways of the cluster are.
+    Cluster(Asked),
+    /// `READONLY`, `READWRITE` and `ASKING`, which change nothing: every
+    /// gateway reads and writes the slots it owns, and none moves a slot
+    /// a key at a time.
+    Routing,
+}
+
+/// What `CLUSTER` asks about the cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Asked {
+    /// `CLUSTER SLOTS`: each run of slots and its gateway.
+    Slots,
+    /// `CLUSTER SHARDS`: each gateway and the slots it owns.
+    Shards,
+    /// `CLUSTER NODES`: each gateway and its slots, a line each.
+    Nodes,
+    /// `CLUSTER INFO`.
+    Info,
+    /// `CLUSTER MYID`: the id of the gateway asked.
+    MyId,
+    /// `CLUSTER KEYSLOT key`: the slot the key falls in.
+    KeySlot(Vec<u8>),
 }
 
 /// What `HSET` and `HMSET` answer.

@@ -118,7 +118,7 @@ fn an_operator_carries_a_span_of_its_keys_into_a_bft_shard() {
         let large = Span::new("p", End::Before(b"q".to_vec())).expect("a span");
         in_pieces((&cluster, &committee), &client, large).await;
         let copied = Span::new("r", End::Before(b"s".to_vec())).expect("a span");
-        copies_and_patches((&cluster, &committee), &client, copied).await;
+        Box::pin(copies_and_patches((&cluster, &committee), &client, copied)).await;
         let stopped = Span::new("t", End::Before(b"u".to_vec())).expect("a span");
         Box::pin(stops_where_occupied(
             (&cluster, &committee),

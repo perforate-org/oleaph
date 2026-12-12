@@ -101,6 +101,18 @@ pub enum Refusal {
     /// holds another, such as a string.
     #[error("WRONGTYPE Operation against a key holding the wrong kind of value")]
     WrongType,
+    /// The key's slot belongs to another gateway: the client should ask
+    /// it, at `addr`.
+    #[error("MOVED {slot} {addr}")]
+    Moved {
+        /// The slot.
+        slot: oleaph_storage::group::Slot,
+        /// Where the gateway that owns it serves Redis clients.
+        addr: std::net::SocketAddr,
+    },
+    /// `CLUSTER` of a gateway that serves its keys as one Redis server.
+    #[error("ERR This instance has cluster support disabled")]
+    NoCluster,
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),

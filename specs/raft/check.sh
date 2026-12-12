@@ -40,7 +40,7 @@ if runs mutants; then
     "commits an earlier term's entry by counting|s/    s\.log\[n - 1\]\.term == s\.term,\n//"
     "votes for an out-of-date log|s/      upToDate\(s, m\.lastTerm, m\.lastIndex\),\n      not\(s\.forgetful\) or m\.revive,/      true,\n      not(s.forgetful) or m.revive,/"
     "would vote for an out-of-date log|s/val behind = upToDate\(s, m\.lastTerm, m\.lastIndex\) and /val behind = /"
-    "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\) or \(m\.revive and replicas\.get\(r\)\.forgetful\),\n//"
+    "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\) or \(m\.revive and replicas\.get\(r\)\.forgetful\) or m\.handed,\n//"
     "a follower that waits would vote|s/      s\.role != Leader and not\(s\.role == Follower and s\.waits\),/      s.role != Leader,/"
     "a later term stops a follower waiting|s/waits: s\.role == Follower and s\.waits,/waits: false,/"
     "a crash stops a follower waiting|s/    leader: Nobody,\n    waits: true,\n    deadline: t \+ Patience,/    leader: Nobody,\n    waits: false,\n    deadline: t + Patience,/"
@@ -74,6 +74,11 @@ if runs mutants; then
     "a replica nobody founded stands|s/  pure val Start: Members = \{ old: Set\(\), new: Set\(\), learners: Set\(\) \}/  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }/"
     "founds a shard that is under way|s/  val unfounded: bool = Replicas\.forall\(q => replicas\.get\(q\)\.log == \[\] and replicas\.get\(q\)\.disk == \[\]\)/  val unfounded: bool = true/"
     "a seed is not in its snapshot|s/disk: \[Founding\], base: 1 \}/disk: [Founding], base: 0 }/"
+    "hands its lead to a voter that lacks its log|s/      s\.matched\.get\(peer\) >= s\.log\.length\(\),\n//"
+    "hands its lead before it settles|s/      settled\(s\),\n      not\(joint\(m\)\),\n      peer != r,/      not(joint(m)),\n      peer != r,/"
+    "a leader that hands its lead keeps leading|s/      replicas' = replicas\.set\(r, \{ \.\.\.s, role: Follower, leader: Nobody \}\),\n      messages' = messages\.union\(Set\(Handover/      replicas' = replicas,\n      messages' = messages.union(Set(Handover/"
+    "a follower stands for any handover|s/      s\.leader == m\.from,\n//"
+    "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -144,10 +149,11 @@ if runs simulate; then
   done
   side_by_side simulation "${simulations[@]}" \
     "witness installedSnapshot n3long 0x1c842a234f9819" \
-    "witness committedInALaterTerm n3long 0x1974c0095671e9" \
-    "witness heldLease n3 0x8b1b4e1754792" \
-    "witness committedSomething n3 0x108964559d6626" \
-    "witness changedVoters m4 0x638392b203d65"
+    "witness committedInALaterTerm n3long 0x1777113db0f030" \
+    "witness heldLease n3 0x5b06a4b0a1d94" \
+    "witness committedSomething n3 0xdb0ff2210de1b" \
+    "witness changedVoters m4 0x1cf32768b45489" \
+    "witness ledByHandover m4 0x1462060da1ea63"
 fi
 
 if runs replay; then
@@ -158,7 +164,8 @@ if runs replay; then
   # with one of its own, in m4-changed-voters.itf.json (`changedVoters`)
   # a change of voters commits, in n3-installed-snapshot.itf.json
   # (`installedSnapshot`) a follower takes the leader's snapshot in place
-  # of its log. A change to the model that they no longer
+  # of its log, in m4-handed.itf.json (`ledByHandover`) a leader hands its
+  # lead to a voter, which the others elect. A change to the model that they no longer
   # follow needs new ones, made the same way: `quint run --mbt --out-itf`
   # with the witness as the invariant, and m4's options above.
   record_step=progress record_traces "$spec" n3

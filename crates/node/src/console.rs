@@ -13,6 +13,7 @@
 //! del <key> [in <namespace>]
 //! get <key> [in <namespace>]           a linearizable read through the leader
 //! split <key> [in <namespace>]         split the shard that holds <key> there, under an id the meta shard allocates
+//! split slot <n>           split the default namespace's shard where Redis Cluster's slot <n> begins
 //! shards                   every shard the meta shard records, with its span, epoch, namespace and replicas
 //! namespace <name> cft     make a namespace whose shards are crash fault tolerant, on the meta shard's voters;
 //!                          a bft one is made by its committee's charter
@@ -90,6 +91,7 @@ use oleaph_raft::Backup;
 use oleaph_shard::Applied;
 use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::WriteBatch;
+use oleaph_storage::group::Slot;
 use oleaph_storage::{KvState, Outcome};
 
 use crate::amendment::{AmendmentFile, peer_lines};
@@ -145,12 +147,18 @@ pub enum Command {
     Get(Key),
     /// Splits the shard that holds a key there.
     Split(Key),
+    /// Splits the default namespace's shard where a slot of Redis
+    /// Cluster's begins.
+    SplitSlot(Slot),
     /// Lists the shards the registry records.
     Shards,
     /// Makes a namespace.
     Namespace(NamespaceName, Assurance),
     /// Lists the namespaces the registry records.
     Namespaces,
+    /// Lists where each node serves Redis clients, as the meta shard
+    /// records it.
+    Gateways,
     /// Lets one transaction span two namespaces of different assurances.
     Mix(NamespaceName, NamespaceName),
     /// Has a namespace's replicas keep its writes as durably as this.
@@ -168,6 +176,8 @@ pub enum Command {
     Add(NodeId, Peer),
     /// Promotes a learner.
     Promote(NodeId),
+    /// Has the leader of a shard on this node hand its lead to a voter.
+    Lead(ShardId, NodeId),
     /// Removes a node.
     Remove(NodeId),
     /// Shows the epoch and committee of each BFT shard.
@@ -233,13 +243,13 @@ pub enum Reply {
     Quit,
 }
 
-const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] \
-                    | shards | namespace <name> cft | namespaces | mix <name> <name> \
+const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <namespace>] | split slot <n> \
+                    | shards | namespace <name> cft | namespaces | gateways | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
-                    | status | members | add <id> <addr> <key> | promote <id> \
+                    | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
                     | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
@@ -258,12 +268,14 @@ impl Command {
             },
             ["del", key, rest @ ..] => Self::Delete(Key::parse(key, rest)?),
             ["get", key, rest @ ..] => Self::Get(Key::parse(key, rest)?),
+            ["split", "slot", number] => Self::SplitSlot(Slot::new(number.parse().ok()?)?),
             ["split", at, rest @ ..] => Self::Split(Key::parse(at, rest)?),
             ["shards"] => Self::Shards,
             ["namespace", name, assurance] => {
                 Self::Namespace(name.parse().ok()?, assurance.parse().ok()?)
             }
             ["namespaces"] => Self::Namespaces,
+            ["gateways"] => Self::Gateways,
             ["mix", one, other] => Self::Mix(one.parse().ok()?, other.parse().ok()?),
             ["durability", name, rest @ ..] => {
                 Self::Durability(name.parse().ok()?, rest.join(" ").parse().ok()?)
@@ -278,6 +290,7 @@ impl Command {
             ["members"] => Self::Members,
             ["add", id, at, public] => Self::Add(node_id(id)?, Peer::new(addr(at)?, key(public)?)),
             ["promote", id] => Self::Promote(node_id(id)?),
+            ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), node_id(id)?),
             ["remove", id] => Self::Remove(node_id(id)?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
@@ -331,6 +344,7 @@ pub async fn execute(
             Err(error) => error,
         },
         Command::Split(at) => split(store, ask, &at).await,
+        Command::SplitSlot(slot) => split_slot(store, ask, slot).await,
         Command::Shards => shards(store, ask).await,
         Command::Namespace(name, assurance) => {
             match Box::pin(namespace::create(store, ask, &name, assurance)).await {
@@ -339,6 +353,7 @@ pub async fn execute(
             }
         }
         Command::Namespaces => namespaces(store, ask).await,
+        Command::Gateways => gateways(store, ask).await,
         Command::Mix(one, other) => mix(store, ask, one, other).await,
         Command::Durability(name, durability) => keep(store, ask, name, durability).await,
         Command::Protection(name, protection) => protect(store, ask, name, protection).await,
@@ -365,6 +380,7 @@ pub async fn execute(
             }
             everywhere(outcomes)
         }
+        Command::Lead(shard, to) => lead(store, shard, to).await,
         Command::Remove(id) => {
             let mut outcomes = Vec::new();
             for replica in held(store) {
@@ -776,6 +792,19 @@ fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
         .filter(|replica| replica.is_initialized())
 }
 
+/// Has this node's replica of `asked`, which leads it, hand its lead to
+/// `to`.
+async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
+    let Some(replica) = held(store).find(|replica| replica.shard_id() == asked) else {
+        return format!("error: this node holds no replica of {asked}");
+    };
+    let shard = replica.shard_id();
+    match replica.hand_over(to).await {
+        Ok(()) => format!("ok: {shard} hands its lead to {to}"),
+        Err(error) => format!("error on {shard}: {error}"),
+    }
+}
+
 /// The replica of the shard that holds `key`, as this node knows it, or
 /// what to show instead. The meta shard holds none of the cluster's keys.
 async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, String> {
@@ -784,17 +813,17 @@ async fn holder(store: &Store, ask: &Quic, key: &Key) -> Result<Arc<Replica>, St
     let namespace = Box::pin(namespace::resolve(store, ask, &key.namespace))
         .await
         .map_err(|error| format!("error: {error}"))?;
-    held_in(store, namespace, &key.key).ok_or_else(unheld)
+    held_in(store, namespace, key.key.as_bytes()).ok_or_else(unheld)
 }
 
 /// The replica of the shard of `namespace` that holds `key`, if this node
 /// holds one.
-fn held_in(store: &Store, namespace: NamespaceId, key: &str) -> Option<Arc<Replica>> {
+fn held_in(store: &Store, namespace: NamespaceId, key: &[u8]) -> Option<Arc<Replica>> {
     held(store).find(|replica| {
         let shard = replica.shard();
         replica.shard_id() != ShardId::META
             && shard.namespace() == namespace
-            && shard.span().contains(key.as_bytes())
+            && shard.span().contains(key)
     })
 }
 
@@ -851,19 +880,58 @@ async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
     }
 }
 
+/// Splits the default namespace's shard where `slot` begins.
+async fn split_slot(store: &Store, ask: &Quic, slot: Slot) -> String {
+    let name = NamespaceName::default_name();
+    let namespace = match Box::pin(namespace::resolve(store, ask, &name)).await {
+        Ok(namespace) => namespace,
+        Err(error) => return format!("error: {error}"),
+    };
+    let at = slot.start();
+    let Some(replica) = held_in(store, namespace, &at) else {
+        return unheld();
+    };
+    match crate::chores::split::split(store, ask, replica.shard_id(), &at).await {
+        Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
+        Err(error) => format!("error: {error}"),
+    }
+}
+
 /// Reports every shard this node leads to the meta shard, then lists what
 /// the meta shard records, one shard a line.
 async fn shards(store: &Store, ask: &Quic) -> String {
     let Some(meta) = meta(store) else {
         return no_meta();
     };
-    if let Err(error) = report::heartbeat(store, ask).await {
+    if let Err(error) = report::heartbeat(store, ask, &mut None).await {
         return format!("error: {error}");
     }
     match Meta::new(&meta, ask).registry().await {
         Ok(registry) => {
             let lines: Vec<String> = registry.placements().map(ToString::to_string).collect();
             lines.join("\n")
+        }
+        Err(error) => format!("error: {error}"),
+    }
+}
+
+/// Lists where each node serves Redis clients, as the meta shard
+/// records it, one a line.
+async fn gateways(store: &Store, ask: &Quic) -> String {
+    let Some(meta) = meta(store) else {
+        return no_meta();
+    };
+    match Meta::new(&meta, ask).registry().await {
+        Ok(registry) => {
+            let lines: Vec<String> = registry
+                .gateways()
+                .map(|gateway| format!("{} {}", gateway.node(), gateway.addr()))
+                .collect();
+            if lines.is_empty() {
+                "(none)".to_owned()
+            } else {
+                lines.join("\n")
+            }
         }
         Err(error) => format!("error: {error}"),
     }
@@ -1027,7 +1095,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName};
     use oleaph_shard::NamespaceId;
 
-    use super::{Command, Key, Region, members, replacing};
+    use super::{Command, Key, Region, Slot, members, replacing};
 
     /// `key` of the default namespace.
     fn default(key: &str) -> Key {
@@ -1080,6 +1148,32 @@ mod tests {
             None,
             "unknown"
         );
+    }
+
+    #[test]
+    fn a_line_names_the_shard_and_the_voter_to_lead() {
+        assert_eq!(
+            Command::parse("lead 3 2"),
+            Some(Command::Lead(super::ShardId::new(3), NodeId::new(2)))
+        );
+        assert_eq!(Command::parse("lead 3"), None);
+        assert_eq!(Command::parse("lead s 2"), None);
+    }
+
+    #[test]
+    fn a_line_splits_where_a_slot_begins() {
+        assert_eq!(
+            Command::parse("split slot 5461"),
+            Some(Command::SplitSlot(Slot::new(5461).unwrap()))
+        );
+        assert_eq!(Command::parse("split slot 16384"), None);
+        assert_eq!(Command::parse("split slot x"), None);
+    }
+
+    #[test]
+    fn a_line_asks_where_nodes_serve_redis_clients() {
+        assert_eq!(Command::parse("gateways"), Some(Command::Gateways));
+        assert_eq!(Command::parse("gateways 1"), None);
     }
 
     #[test]

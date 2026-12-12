@@ -12,6 +12,7 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
+use crate::keyspace::Cluster;
 use crate::keyspace::Keyspace;
 use crate::part;
 
@@ -34,13 +35,23 @@ pub(crate) struct Memory {
     /// The version of the last write, and the version each key was last
     /// written at, for scripts that watch keys.
     written: Mutex<(u64, BTreeMap<Vec<u8>, u64>)>,
+    /// The cluster its gateway is a node of, if any.
+    cluster: Option<std::sync::Arc<Cluster>>,
 }
 
 impl Memory {
     /// Keys on two shards, the second from the Redis key named `at` on.
     pub(crate) fn split(at: &[u8]) -> Self {
         Self {
-            split: Some(oleaph_storage::group::prefix(at)),
+            split: Some(oleaph_storage::group::Slot::of(at).start().to_vec()),
+            ..Self::default()
+        }
+    }
+
+    /// Keys served by a gateway of `cluster`.
+    pub(crate) fn clustered(cluster: Cluster) -> Self {
+        Self {
+            cluster: Some(std::sync::Arc::new(cluster)),
             ..Self::default()
         }
     }
@@ -142,6 +153,10 @@ impl Memory {
 }
 
 impl Keyspace for Memory {
+    fn cluster(&self) -> Option<std::sync::Arc<Cluster>> {
+        self.cluster.clone()
+    }
+
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.round();
         Ok(self.live().get(key).cloned())

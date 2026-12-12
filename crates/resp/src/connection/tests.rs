@@ -9,7 +9,7 @@ use oleaph_storage::{WriteBatch, integer};
 use super::{After, Connection, Cursors, MOST_PAGES};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
-use crate::memory::Memory;
+use crate::keyspace::memory::Memory;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
 
@@ -45,6 +45,7 @@ fn check(lines: &[(&str, &str)]) {
     }
 }
 
+mod cluster;
 mod hash;
 mod sorted;
 
@@ -228,7 +229,7 @@ fn numbers_add_up() {
 
 #[test]
 fn del_removes_keys_on_several_shards_one_by_one() {
-    let memory = Memory::split(b"m");
+    let memory = Memory::split(b"d");
     let replies = session(
         &memory,
         &["MSET a 1 b 2 z 3", "DEL a b", "DEL a z q", "EXISTS a b z"],
@@ -272,18 +273,19 @@ fn scans_go_on_from_their_cursor() {
             "KEYS ?",
         ],
     );
+    // Keys come in the order of their slots: b, c, d, then a.
     assert_eq!(
-        replies[1], "*2\r\n$1\r\n1\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n",
+        replies[1], "*2\r\n$1\r\n1\r\n*2\r\n$1\r\nb\r\n$1\r\nc\r\n",
         "first page"
     );
     assert_eq!(
-        replies[2], "*2\r\n$1\r\n0\r\n*2\r\n$1\r\nc\r\n$1\r\nd\r\n",
+        replies[2], "*2\r\n$1\r\n0\r\n*2\r\n$1\r\nd\r\n$1\r\na\r\n",
         "last page"
     );
     assert_eq!(replies[3], "*2\r\n$1\r\n2\r\n*1\r\n$1\r\nb\r\n", "matched");
     assert_eq!(replies[4], "*2\r\n$1\r\n3\r\n*0\r\n", "no hashes");
     assert_eq!(replies[5], "-ERR invalid cursor\r\n", "unknown cursor");
-    let all = "*4\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n";
+    let all = "*4\r\n$1\r\nb\r\n$1\r\nc\r\n$1\r\nd\r\n$1\r\na\r\n";
     assert_eq!(replies[6], all, "every key");
     assert_eq!(replies[7], all, "every key of one byte");
 }
@@ -468,7 +470,7 @@ fn a_row_with_a_failing_command_runs_each_on_its_own() {
 
 #[test]
 fn a_row_across_shards_runs_each_on_its_own() {
-    let memory = Memory::split(b"m");
+    let memory = Memory::split(b"d");
     let rounds = check_row(
         &memory,
         &[
@@ -501,7 +503,7 @@ fn a_set_that_answers_ok_is_a_write_not_a_script() {
 
 #[test]
 fn a_row_of_sets_across_shards_is_one_write() {
-    let memory = Memory::split(b"m");
+    let memory = Memory::split(b"d");
     let rounds = check_row(&memory, &[("SET a 1", "+OK\r\n"), ("SET z 2", "+OK\r\n")]);
     assert_eq!(rounds, 1, "one write");
     assert_eq!(memory.keys().len(), 2, "a and z: {:?}", memory.keys());
@@ -780,7 +782,7 @@ fn a_transaction_runs_only_while_what_it_watched_stands() {
 
 #[test]
 fn keys_watched_or_queued_on_several_shards_are_refused() {
-    let memory = Memory::split(b"m");
+    let memory = Memory::split(b"d");
     check_two(
         &memory,
         &[

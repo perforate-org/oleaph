@@ -8,8 +8,8 @@ mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Multi, Order, Renew,
-    Sorted, Told, When, Whole,
+    Added, Answer, Asked, Bounds, Catalog, Command, Control, Ends, Hash, Lives, Many, Multi, Order,
+    Renew, Sorted, Told, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -164,6 +164,16 @@ const COMMANDS: &[(&str, Reader)] = &[
         }
     }),
     ("info", |_| Ok(Command::Control(Control::Info))),
+    ("cluster", cluster),
+    ("readonly", |words| {
+        words.end().map(|()| Command::Control(Control::Routing))
+    }),
+    ("readwrite", |words| {
+        words.end().map(|()| Command::Control(Control::Routing))
+    }),
+    ("asking", |words| {
+        words.end().map(|()| Command::Control(Control::Routing))
+    }),
     ("multi", |words| {
         words.end().map(|()| Command::Multi(Multi::Begin))
     }),
@@ -345,6 +355,30 @@ fn client(mut words: Words) -> Result<Command, Refusal> {
     } else {
         Err(Refusal::Syntax)
     }
+}
+
+/// The questions `CLUSTER` takes with no argument, by name.
+const ASKED: &[(&str, Asked)] = &[
+    ("slots", Asked::Slots),
+    ("shards", Asked::Shards),
+    ("nodes", Asked::Nodes),
+    ("info", Asked::Info),
+    ("myid", Asked::MyId),
+];
+
+fn cluster(mut words: Words) -> Result<Command, Refusal> {
+    let what = words.next()?;
+    let asked = if is(&what, "keyslot") {
+        Asked::KeySlot(words.last()?)
+    } else {
+        let (_, asked) = ASKED
+            .iter()
+            .find(|(name, _)| is(&what, name))
+            .ok_or(Refusal::Syntax)?;
+        words.end()?;
+        asked.clone()
+    };
+    Ok(Command::Control(Control::Cluster(asked)))
 }
 
 fn catalog(mut words: Words) -> Result<Command, Refusal> {

@@ -48,8 +48,8 @@ use oleaph_codec::DecodeError;
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, Keeping, NotLeader, Proposed, ReadError, Request,
-    Snapshot, Step, Time, Witnessed, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed,
+    ReadError, Request, Snapshot, Step, Time, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -428,6 +428,15 @@ impl<O> Handle<O> {
         ticket
     }
 
+    /// As the leader, hands its lead to the voter `to` (see
+    /// [`Core::hand_over`]). The ticket answers once the core took it up:
+    /// `to` leads the next term once it catches up and is elected.
+    pub fn hand_over(&self, to: NodeId) -> Ticket<Result<(), HandError>> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0.give_lead(to, answer);
+        ticket
+    }
+
     /// Founds a new shard with the voters `voters` (see [`Core::found`]):
     /// call it on one replica of the shard, once, whose machine holds the
     /// shard's first state. The ticket answers once the founding entry
@@ -554,6 +563,7 @@ trait Inbox<O>: Send + Sync {
     fn found(&self, voters: BTreeSet<NodeId>, answer: Reply<O>);
     fn change(&self, voters: BTreeSet<NodeId>, learners: BTreeSet<NodeId>, answer: Reply<O>);
     fn edit(&self, edit: Edit, answer: Reply<O>);
+    fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>);
     fn read(&self, answer: Reply<O>);
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
@@ -1074,6 +1084,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(|driver| driver.read(answer));
     }
 
+    fn give_lead(&self, to: NodeId, answer: Answer<Result<(), HandError>>) {
+        self.work(|driver| driver.give_lead(to, answer));
+    }
+
     fn witness(&self, fast: Fast, answer: Answer<Witnessed>) {
         self.work(|driver| driver.witness(fast, answer));
     }
@@ -1274,6 +1288,23 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// Records `fast` as a witness, and answers once its disk holds the
     /// record; a refusal it answers at once.
+    fn give_lead(
+        &mut self,
+        to: NodeId,
+        answer: Answer<Result<(), HandError>>,
+    ) -> Result<(), Stopped> {
+        match self.core.hand_over(to) {
+            Ok(step) => {
+                answer.send(Ok(()));
+                self.carry(step)
+            }
+            Err(error) => {
+                answer.send(Err(error));
+                Ok(())
+            }
+        }
+    }
+
     fn witness(&mut self, fast: Fast, answer: Answer<Witnessed>) -> Result<(), Stopped> {
         let witnessed = self.core.witness(fast.clone());
         match witnessed {
@@ -1422,7 +1453,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 | Message::PreVoted { .. }
                 | Message::Append(_)
                 | Message::Ack { .. }
-                | Message::Unheard { .. }) => self.link.send(to, &Mail::Core(message)),
+                | Message::Unheard { .. }
+                | Message::Handover { .. }) => self.link.send(to, &Mail::Core(message)),
             }
         }
         if let Some(commit) = commit {

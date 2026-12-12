@@ -237,7 +237,7 @@ redis-cli get apple
 `ZRANGE [BYSCORE] [REV] [LIMIT] [WITHSCORES]`・`ZREVRANGE`・`ZRANGEBYSCORE`・
 `ZREVRANGEBYSCORE`)、トランザクション(`MULTI`・`EXEC`・`DISCARD`・
 `WATCH`・`UNWATCH`)と接続まわり
-(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`QUIT`・`RESET`)。
+(`PING`・`ECHO`・`HELLO`・`SELECT 0`・`CLIENT`・`COMMAND`・`INFO`・`CLUSTER`・`QUIT`・`RESET`)。
 1 シャードで済む書き込みはそのシャードのログに 1 コマンドで入り、`MSET` はキーが複数の
 シャードにまたがると二相コミットで全部か無しかになる。`INCR` など読んでから書くコマンドは、
 シャードが適用するときに読んで書く 1 つのスクリプトになる。
@@ -251,9 +251,10 @@ OleaphDB 独自の拡張として、`INCR`・`DECR`・`INCRBY`・`DECRBY` の後
 `CROSSSLOT` で断る。途中のコマンドが失敗する(数でない値への `INCR` など)と、他も含めて
 何も書かず `EXEC` がエラーになる。`MULTI` の中に入れられるのはキーを触るコマンドだけで、
 それ以外は `EXEC` で全体を捨てる。BFT の名前空間への書き込みはゲートウェイの caller 鍵で署名する。
-Redis のキーは名前空間のキーそのものではなく、印 `0xFF`・名前・終わり・部分(文字列は `s`)と
-並べた別のキーに入る。シャードはこの名前の切れ目でだけ分かれるので、1 つの Redis キーの部分は
-必ず同じシャードに載る。ゲートウェイの外から書いたキーは `SCAN`・`KEYS` に出ない。
+Redis のキーは名前空間のキーそのものではなく、印 `0xFF`・スロット(2 バイト)・名前・終わり・
+部分(文字列は `s`)と並べた別のキーに入る。スロットは Redis Cluster と同じ(名前の CRC16 を 16384 で
+割った余り、`{tag}` があればその中身から)。シャードはスロットの切れ目でだけ分かれるので、1 つの
+Redis キーの部分と、同じスロットのキーは必ず同じシャードに載る。`SCAN`・`KEYS` はスロットの順に返す。ゲートウェイの外から書いたキーは `SCAN`・`KEYS` に出ない。
 Hash は見出し(フィールド数と期限)とフィールドごとのキーで持ち、書き込みはシャードが適用時に
 走らせるスクリプトで数を合わせる。`HINCRBY` も `MIN`・`MAX` を取る。`HGETALL` は名前の範囲を
 1 版で 1 回読む。Hash に文字列のコマンドで書く(`INCR` など)と、文字列に Hash のコマンドを使うと
@@ -265,6 +266,17 @@ Sorted Set も見出し(メンバー数と期限)の下に、メンバーごと�
 位置・`ZCOUNT` はメンバー数によらず木を数段たどるだけで 1 往復で答える。BFT の名前空間では集合を
 1 版で丸ごと読んで数える。Redis と違う点: `BYLEX` は使えない、`ZRANGE` などは `MULTI` の中に
 入れられない、スコアは RESP3 でも文字列で返す、1 回の `ZRANGE` が返すのは 65536 件まで。
+
+ノードは `--redis <addr>` で自分の中から既定の名前空間を配る(自分が率いないシャードの分は
+QUIC で転送する)。`--redis-cluster <addr>` なら Redis Cluster の 1 ノードとして配る: Redis を
+配るノードはそれぞれのアドレスをメタシャードに記録し、各シャードのスロットをそのリーダーの
+ノードのものとして `CLUSTER SLOTS`・`CLUSTER SHARDS`・`CLUSTER NODES`・`CLUSTER INFO`・
+`CLUSTER MYID`・`CLUSTER KEYSLOT` に答える。他のノードが率いるスロットのキーには
+`MOVED <slot> <addr>` を返すので、`redis-cli -c` や `redis-benchmark --cluster` などの Cluster 対応
+クライアントはリーダーに直接繋ぐ。1 つのコマンドや `MULTI` のキーが複数のスロットにまたがると
+`CROSSSLOT`。`READONLY`・`READWRITE`・`ASKING` は何も変えず `OK`。リーダーが Redis を配らない
+シャードのスロットは受けたノードが自分の分として転送する。console の `split slot <n>` は
+スロット `n` の始まりで既定の名前空間のシャードを割る。
 
 ## BFT シャードを動かす(試作)
 

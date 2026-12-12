@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
-use super::{Cluster, Crashes, Draws, committed_at_1000, deliver, node};
+use super::{Cluster, Crashes, Draws, Handovers, committed_at_1000, deliver, node};
 use crate::core::Witnessed;
 use crate::core::{Event, ReadError, Standing, Time};
 use crate::log::Payload;
@@ -349,10 +349,13 @@ impl Writers {
         self.sent = self.sent.saturating_add(1);
         let key = u8::try_from(draws.below(3)).unwrap();
         let id = FastId::new(1, self.sent);
-        let _sent = self.after.insert(id, self.done.len());
         let fast = Fast::new(id, [vec![key]], self.sent.to_be_bytes().to_vec());
         let core = &mut cluster.replicas.get_mut(&leader).unwrap().core;
-        let (proposed, step) = core.accept(fast.clone()).unwrap();
+        // A leader that hands its lead over takes no write: none was sent.
+        let Ok((proposed, step)) = core.accept(fast.clone()) else {
+            return;
+        };
+        let _sent = self.after.insert(id, self.done.len());
         assert_eq!(
             step.testimony(),
             [Testimony::new(fast.clone(), proposed.term())],
@@ -488,7 +491,12 @@ impl Writers {
 /// A random run of `voters` with writes on the fast path: a witness
 /// writes each record to its disk before it answers.
 fn run_fast(voters: u64, seed: u64, crashes: Crashes) {
+    run_fast_handing(voters, seed, (crashes, Handovers::Off));
+}
+
+fn run_fast_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Handovers)) {
     let mut cluster = Cluster::new(voters, seed);
+    cluster.handovers = handovers;
     let mut writers = Writers::default();
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
@@ -511,6 +519,14 @@ fn random_runs_of_three_with_fast_writes_keep_what_is_done() {
     }
     for seed in 0..30 {
         run_fast(3, seed, Crashes::None);
+    }
+}
+
+#[test]
+fn random_runs_with_fast_writes_and_handovers_keep_what_is_done() {
+    for seed in 0..60 {
+        run_fast_handing(3, seed, (Crashes::Some, Handovers::On));
+        run_fast_handing(5, seed, (Crashes::Some, Handovers::On));
     }
 }
 

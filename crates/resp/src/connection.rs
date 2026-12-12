@@ -180,7 +180,12 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
         match command.map(Plan::of) {
             Ok(Ok(plan)) => {
-                self.queue(row, plan, replies).await;
+                if let Err(refusal) = self.routed(plan.keys()) {
+                    self.run_row(row, replies).await;
+                    replies.push((Reply::from(refusal), After::Open));
+                } else {
+                    self.queue(row, plan, replies).await;
+                }
                 After::Open
             }
             Err(refusal) => {
@@ -324,6 +329,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Ok(Command::Control(Control::Reset)) => self.control(Control::Reset),
             Ok(command) => match Plan::of(command) {
                 Ok(plan) => {
+                    // One slot for the whole transaction, as Redis Cluster
+                    // asks.
+                    let refused = match &self.queued {
+                        Some(Queue::Sound(before)) => {
+                            let keys = before.iter().flat_map(Plan::keys).chain(plan.keys());
+                            self.routed(keys).err()
+                        }
+                        Some(Queue::Spoiled) | None => None,
+                    };
+                    if let Some(refusal) = refused {
+                        return (self.spoil(refusal), After::Open);
+                    }
                     if let Some(Queue::Sound(plans)) = &mut self.queued {
                         plans.push(plan);
                     }
@@ -391,6 +408,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Multi::Watch(names) => {
                 // A write to a hash's field writes its head too.
                 let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
+                self.routed(keys.iter().map(Vec::as_slice))?;
                 let at = match self.keyspace.watch(&keys).await {
                     Ok(at) => at,
                     Err(Error::Scattered) => return Err(Refusal::CrossSlot),
@@ -418,8 +436,16 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
-            Alone::Whole(name, whole) => self.whole(&name, whole).await,
-            Alone::Ranking(name, ask, reading) => self.ranking(&name, ask, reading).await,
+            Alone::Whole(name, whole) => match self.routed([group::prefix(&name).as_slice()]) {
+                Ok(()) => self.whole(&name, whole).await,
+                Err(refusal) => Err(refusal),
+            },
+            Alone::Ranking(name, ask, reading) => {
+                match self.routed([group::prefix(&name).as_slice()]) {
+                    Ok(()) => self.ranking(&name, ask, reading).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -440,7 +466,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 self.hello()
             }
             Control::Auth => Refusal::Password.into(),
-            Control::Select(0) | Control::SetInfo | Control::Quit => Reply::OK,
+            Control::Select(0) | Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
             Control::Select(_) => Refusal::Database.into(),
             Control::Reset => {
                 self.protocol = Protocol::Resp2;
@@ -459,9 +485,43 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Catalog(Catalog::Count) => Reply::Integer(0),
             Control::Catalog(Catalog::Docs) | Control::ConfigGet => Reply::Map(Vec::new()),
             Control::Info => Reply::text(&format!(
-                "# Server\r\nredis_version:{REDIS_VERSION}\r\nserver_name:oleaph\r\nredis_mode:standalone\r\n"
+                "# Server\r\nredis_version:{REDIS_VERSION}\r\nserver_name:oleaph\r\nredis_mode:{}\r\n\
+                 \r\n# Cluster\r\ncluster_enabled:{}\r\n",
+                self.mode(),
+                u8::from(self.keyspace.cluster().is_some())
             )),
+            Control::Cluster(asked) => self.keyspace.cluster().map_or_else(
+                || Refusal::NoCluster.into(),
+                |cluster| cluster.answer(&asked),
+            ),
         }
+    }
+
+    /// Whether its gateway serves the keys as one Redis server or as a
+    /// node of a Redis Cluster, as `INFO` and `HELLO` name it.
+    fn mode(&self) -> &'static str {
+        if self.keyspace.cluster().is_some() {
+            "cluster"
+        } else {
+            "standalone"
+        }
+    }
+
+    /// Whether this gateway takes a command on `keys`: refused when they
+    /// fall in several slots, or their slot belongs to another gateway,
+    /// where its gateway is a node of a cluster.
+    fn routed<'key>(&self, keys: impl IntoIterator<Item = &'key [u8]>) -> Result<(), Refusal> {
+        let Some(cluster) = self.keyspace.cluster() else {
+            return Ok(());
+        };
+        let mut slots = keys.into_iter().filter_map(group::slot);
+        let Some(slot) = slots.next() else {
+            return Ok(());
+        };
+        if slots.any(|other| other != slot) {
+            return Err(Refusal::CrossSlot);
+        }
+        cluster.moved(slot).map_or(Ok(()), Err)
     }
 
     /// What `HELLO` answers: who the server is, and how the connection
@@ -473,7 +533,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             (Reply::text("version"), Reply::text(REDIS_VERSION)),
             (Reply::text("proto"), Reply::Integer(self.protocol.number())),
             (Reply::text("id"), Reply::Integer(id)),
-            (Reply::text("mode"), Reply::text("standalone")),
+            (Reply::text("mode"), Reply::text(self.mode())),
             (Reply::text("role"), Reply::text("master")),
             (Reply::text("modules"), Reply::Array(Vec::new())),
         ])

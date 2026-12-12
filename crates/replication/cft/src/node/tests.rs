@@ -18,7 +18,8 @@ use super::{
     Waiting, Wall,
 };
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, NotLeader, Patience, Time, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Time, Write,
+    WriteId,
 };
 use crate::image::{Assembly, Ready};
 use crate::journal::Journal;
@@ -314,7 +315,9 @@ impl Cluster {
                     *self.led.lock().unwrap() = Some(to);
                     return index;
                 }
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
+                    to = leader;
+                }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
                 | None => {
                     std::thread::sleep(Duration::from_millis(5));
@@ -346,7 +349,9 @@ impl Cluster {
             };
             match handle.read().settle() {
                 Some(Outcome::Readable(index)) => return (to, index),
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
+                    to = leader;
+                }
                 Some(Outcome::Refused(NotLeader::Unknown)) | None => {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
@@ -518,6 +523,29 @@ fn another_replica_leads_once_the_leader_stops() {
     assert!(
         cluster.applies(survivor, b"second"),
         "and the others apply what it committed"
+    );
+}
+
+#[test]
+fn a_leader_hands_its_lead_to_the_voter_it_names() {
+    let cluster = Cluster::new();
+    let _first = cluster.commit(b"first");
+    let old = cluster.leader();
+    let to = after(old);
+    let handle = cluster.handles.lock().unwrap()[&old].clone();
+    assert_eq!(
+        handle.hand_over(to).settle(),
+        Some(Ok(())),
+        "it takes it up"
+    );
+    let _second = cluster.commit(b"second");
+    assert_eq!(cluster.leader(), to, "the voter it named leads");
+    assert!(
+        matches!(
+            handle.hand_over(old).settle(),
+            Some(Err(HandError::NotLeader(_)))
+        ),
+        "and the old leader no longer does"
     );
 }
 

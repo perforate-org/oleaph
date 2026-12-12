@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer};
-use oleaph_meta::{Assurance, Durability, Mix, Namespace, NamespaceName, Registry};
+use oleaph_meta::{Assurance, Durability, Gateway, Mix, Namespace, NamespaceName, Registry};
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
@@ -123,6 +123,8 @@ struct Known {
     /// The replicas of each shard whose namespace takes writes on the
     /// fast path.
     fast: BTreeMap<ShardId, BTreeSet<NodeId>>,
+    /// The nodes that serve Redis clients, and where.
+    gateways: Vec<Gateway>,
 }
 
 impl Known {
@@ -169,6 +171,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 leaders: BTreeMap::new(),
                 committees: BTreeMap::new(),
                 fast: BTreeMap::new(),
+                gateways: Vec::new(),
             }),
             origin,
             txns: AtomicU64::new(0),
@@ -243,6 +246,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn namespace(&self, name: &NamespaceName) -> Option<NamespaceId> {
         Some(self.known.lock().namespaces.get(name)?.id())
+    }
+
+    /// The nodes that serve Redis clients, and where, as this client last
+    /// learned them; see [`Client::learn`].
+    #[must_use]
+    pub fn gateways(&self) -> Vec<Gateway> {
+        self.known.lock().gateways.clone()
     }
 
     /// Leave for one transaction to span `one` and `other`, as this client
@@ -482,6 +492,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .map(|(name, namespace)| (name.clone(), *namespace)),
         );
         known.mixes = registry.mixed().copied().collect();
+        known.gateways = registry.gateways().copied().collect();
         known.committees.extend(replicas(registry, |namespace| {
             namespace.assurance() == Assurance::Bft
         }));
@@ -922,10 +933,10 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_codec::{Reader, put_bytes};
+    use oleaph_codec::{Reader, put_addr, put_bytes};
     use oleaph_consensus::{FastId, NodeId, Peer};
     use oleaph_crypto::{Algorithm, SigningKey};
-    use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Placement, Registry};
+    use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
         Abort, Command, Deadline, End, Outcome, Span, TxnId, Unreadable, Version, WriteBatch,
@@ -1004,6 +1015,9 @@ mod tests {
 
     /// A registry as [`placed`] gives, whose namespaces `fast` take
     /// writes on the fast path.
+    /// Where node 1 serves Redis clients in a registry [`laid`] gives.
+    const REDIS: ([u8; 4], u16) = ([127, 0, 0, 1], 6379);
+
     fn laid(
         shards: &[Shard],
         nodes: &[u8],
@@ -1041,6 +1055,10 @@ mod tests {
         }
         // No namespace signs its logs.
         out.extend_from_slice(&0_u32.to_le_bytes());
+        // Node 1 serves Redis clients.
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&1_u64.to_le_bytes());
+        put_addr(&mut out, REDIS.into());
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -1226,7 +1244,13 @@ mod tests {
             "no leave yet"
         );
         assert_eq!(client.locate(id, b"a"), None, "no shards known");
+        assert!(client.gateways().is_empty(), "no gateways yet");
         assert!(client.learn().now_or_never().unwrap(), "learned");
+        assert_eq!(
+            client.gateways(),
+            [Gateway::new(node(1), REDIS.into())],
+            "where node 1 serves Redis clients"
+        );
         assert_eq!(client.namespace(&payments), Some(id), "by name");
         let default = NamespaceName::default_name();
         assert_eq!(

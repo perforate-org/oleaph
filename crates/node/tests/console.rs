@@ -164,6 +164,16 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "a stranger cannot be promoted"
     );
     assert_eq!(
+        ask("lead 1 1", 1),
+        "error on s1: Raft refused the request: n1 is no other voter",
+        "a lone voter has none to hand its lead to"
+    );
+    assert_eq!(
+        ask("lead 9 2", 1),
+        "error: this node holds no replica of s9",
+        "nor a shard it does not hold"
+    );
+    assert_eq!(
         ask("split m", 1),
         "ok: s1 [, m) at e1 in ns0 | s2 [m, ..) at e1 in ns0",
         "split"
@@ -660,7 +670,7 @@ fn talk(addr: &str, asked: &str, expected: &str) {
 #[test]
 fn a_node_serves_redis_clients_itself() {
     let dir = tempfile::tempdir().unwrap();
-    let console = Console::start(
+    let mut console = Console::start(
         &[
             "--id",
             "1",
@@ -675,7 +685,16 @@ fn a_node_serves_redis_clients_itself() {
     let serving = console.read(1);
     let addr = serving
         .strip_prefix("serving default to Redis clients at ")
-        .unwrap_or_else(|| panic!("serving: {serving:?}"));
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    // The meta shard records where it serves them, once it has a leader.
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
     // It answers once the cluster has a leader and names the namespace.
     talk(
         addr,
@@ -688,6 +707,57 @@ fn a_node_serves_redis_clients_itself() {
             ":2\r\n*4\r\n$1\r\nb\r\n$1\r\n1\r\n$1\r\na\r\n$1\r\n2\r\n:1\r\n",
         ),
     );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis-cluster",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let serving = console.read(1);
+    let addr = serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned();
+    let addr = addr.as_str();
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
+    // `foo` and `bar` fall in different slots; the node owns them all.
+    let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
+    let nodes = format!(
+        "{:040x} {addr}@{} myself,master - 0 0 1 connected 0-16383\n",
+        1,
+        port + 10_000
+    );
+    talk(
+        addr,
+        "CLUSTER KEYSLOT foo\r\nSET foo 1\r\nGET foo\r\nMGET foo bar\r\nCLUSTER NODES\r\n",
+        &format!(
+            ":12182\r\n+OK\r\n$1\r\n1\r\n-CROSSSLOT Keys in request don't hash to the same slot\r\n${}\r\n{nodes}\r\n",
+            nodes.len()
+        ),
+    );
+    // The shard splits where a slot begins; the node leads both halves.
+    let split = console.ask("split slot 5461", 1);
+    assert!(split.starts_with("ok: s1 "), "{split}");
+    assert!(split.contains("| s"), "{split}");
+    let past = console.ask("split slot 16384", 1);
+    assert!(past.starts_with("commands:"), "no such slot: {past}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

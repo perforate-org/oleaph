@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "invariant.bft_namespaces_sign": {
+      "verifier_symbols": {
+        "crates::meta::src::registry::tests::a_crash_fault_tolerant_namespace_signs_as_its_record_says": {
+          "file": "crates/meta/src/registry.rs",
+          "signature_hash": "206bebd687d52e4166aad4157f13e8dd85ef83e184851ddbd5a2f3ab8e93f817",
+          "body_hash": "bbbd3ac037c2d2f63a6bcd32828ada40ca87bed558143d973bc807b6a7896a32"
+        }
+      }
+    },
+    "invariant.protection_changes_by_segment": {
+      "verifier_symbols": {
+        "crates::disk::wal::tests::signed::a_keyed_log_changes_its_protection_segment_by_segment": {
+          "file": "crates/disk/wal/tests/signed.rs",
+          "signature_hash": "cfe9976138db730863624a1e986d8f866776a757bdf6887de78ddd290ab38d89",
+          "body_hash": "a4199addfb04f866ce0142ac0b8053eb784f81f325559d3f7a34e89064d8e679"
+        },
+        "crates::disk::wal::tests::signed::only_a_keyed_log_changes_its_protection": {
+          "file": "crates/disk/wal/tests/signed.rs",
+          "signature_hash": "d6603e0f50f0da08fcdf855352b93321444a80f99f2a86b216b2807659db387c",
+          "body_hash": "163699ec699522e1dfe5acbb4885df37cf9b0ea9daca6de9047c1a6255ff156a"
+        },
+        "crates::disk::wal::tests::signed::the_protection_must_match": {
+          "file": "crates/disk/wal/tests/signed.rs",
+          "signature_hash": "065557736df7b044b243c531a9f19e173120dd679f21189d8676a141919d38ad",
+          "body_hash": "a9a1ec69c9cc6b7bb51420895b0545daa3ac3d9bf331900e485b24ea5fe45e21"
+        },
+        "crates::replication::cft::src::node::tests::a_keyed_replica_signs_its_journal_once_asked": {
+          "file": "crates/replication/cft/src/node/tests.rs",
+          "signature_hash": "8577486991c707d341b06e247c6b049d5b485134306539705d54152d6768d3f0",
+          "body_hash": "24fd7f9c839f8db1fffd9e82e4af250fb90248f75f1a0c5ce78dd9533045d8d9"
+        }
+      }
+    },
+    "component.crypto": {
+      "signatures": {
+        "crates::crypto::src::algorithm::Algorithm": {
+          "file": "crates/crypto/src/algorithm.rs",
+          "signature_hash": "4fe51043b68ddbbb7bc0d6799ce679c878d9eee059927f2340bf9ea517187d10"
+        }
+      }
+    },
+    "operation.meta::protection": {
+      "signatures": {
+        "crates::meta::src::registry::Registry::protection": {
+          "file": "crates/meta/src/registry.rs",
+          "signature_hash": "f03e973587cbed79320bceb492ead77f1a17c0cd92c0da95348a151081a064b1"
+        }
+      }
+    },
+    "operation.node::keep": {
+      "signatures": {
+        "crates::node::src::namespace::keep": {
+          "file": "crates/node/src/namespace.rs",
+          "signature_hash": "1dd23c3399139ee7136c31b24093bbb4783f9aa47a9065b0e071c498856069df"
+        }
+      }
+    },
+    "operation.wal::protect": {
+      "signatures": {
+        "crates::disk::wal::src::log::Options::default": {
+          "file": "crates/disk/wal/src/log.rs",
+          "signature_hash": "40d0cd7b551e84378030b70873b12f111f1a9e23d9f7e95550b37a604f5b7338"
+        },
+        "crates::disk::wal::src::log::Wal::protect": {
+          "file": "crates/disk/wal/src/log.rs",
+          "signature_hash": "61e1c33ca419c4de64f14c651982de81562f5f31e528e5f1cf6dc16805c529fe"
+        },
+        "crates::disk::wal::src::seal::Integrity": {
+          "file": "crates/disk/wal/src/seal.rs",
+          "signature_hash": "3c17d03160a8b8f1ece8cdce7dbadd09b47adde34d756090d4db83b54aca6ec4"
+        }
+      }
+    },
+    "config.meta::namespace_protection": {
+      "signatures": {
+        "crates::disk::wal::src::seal::Protection": {
+          "file": "crates/disk/wal/src/seal.rs",
+          "signature_hash": "396d2a7d32b52f54300a18e8aad6db112df983fee7417a6f378bda093320749d"
+        }
+      }
+    }
+  }
+}

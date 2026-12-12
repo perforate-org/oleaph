@@ -211,6 +211,14 @@ impl Plan {
         }
     }
 
+    /// The keys it reads or acts on.
+    pub(super) fn keys(&self) -> Box<dyn Iterator<Item = &[u8]> + '_> {
+        match &self.how {
+            How::Read(keys) => Box::new(keys.iter().map(Vec::as_slice)),
+            How::Run(ops) => Box::new(ops.iter().map(Op::key)),
+        }
+    }
+
     /// How many values or answers it takes.
     pub(super) const fn width(&self) -> usize {
         match &self.how {

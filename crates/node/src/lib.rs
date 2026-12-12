@@ -29,8 +29,8 @@ use std::sync::Arc;
 
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
-use oleaph_meta::Chartered;
 use oleaph_meta::global::Listings;
+use oleaph_meta::{Chartered, Gateway};
 use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
@@ -38,7 +38,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::args::{Settings, Start};
+use crate::args::{Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
 use crate::chores::{endorse, follow, reap, report, split, sweep};
 use crate::console::{Reply, execute};
@@ -150,6 +150,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     announce(&mut out, &scrapes, &server).await?;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut beats = tokio::time::interval(report::EVERY);
+    let mut unannounced = server
+        .redis()
+        .map(|redis| Gateway::serving(settings.id(), redis, settings.listen()));
     let mut sweeps = tokio::time::interval(sweep::EVERY);
     let mut checks = tokio::time::interval(split::EVERY);
     let mut records = tokio::time::interval(report::EVERY);
@@ -165,7 +168,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             line = lines.next_line() => line?,
             _ = beats.tick() => {
                 // A beat that failed is made again on the next one.
-                drop(report::heartbeat(&store, &quic).await);
+                drop(report::heartbeat(&store, &quic, &mut unannounced).await);
                 continue;
             }
             _ = keeps.tick() => {
@@ -203,12 +206,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             }
             _ = follows.tick() => {
                 // A shard left behind its registry follows on the next round.
-                let committees = replicas.all();
-                let mut missed = Vec::new();
-                for shard in committees.keys() {
-                    drop(follow::follow(&store, &committees, &quic, *shard).await);
-                    missed.extend(lineage::missed(&store, &committees, &quic, *shard, settings.id()).await);
-                }
+                let missed = follow_all(&store, &replicas, &quic, settings.id()).await;
                 // The shards splits handed on first: a replica that made
                 // the split starts from what it handed on.
                 while let Ok(birth) = born.try_recv() {
@@ -264,9 +262,19 @@ async fn redis(
     settings: &Settings,
     me: Peer,
     server: &Server,
+    store: &Store,
 ) -> Result<Option<client::Inside>, NodeError> {
-    let Some(addr) = settings.redis() else {
+    let Some(redis) = settings.redis() else {
         return Ok(None);
+    };
+    let listener = TcpListener::bind(redis.addr()).await?;
+    let clustering = match redis {
+        Redis::Alone(_) => None,
+        Redis::Cluster(_) => {
+            let gateway =
+                Gateway::serving(settings.id(), listener.local_addr()?, settings.listen());
+            Some(client::Clustering::new(gateway, store.inbox()))
+        }
     };
     let entry = settings
         .peers()
@@ -280,10 +288,24 @@ async fn redis(
         entry,
         client::origin()?,
     );
-    Ok(Some(client::Inside::start(
-        TcpListener::bind(addr).await?,
-        client,
-    )?))
+    Ok(Some(client::Inside::start(listener, client, clustering)?))
+}
+
+/// Has each shard follow its registry, and finds the shards node `me`
+/// should hold a replica of that splits made and it missed.
+async fn follow_all(
+    store: &Store,
+    replicas: &Replicas,
+    quic: &Quic,
+    me: NodeId,
+) -> Vec<lineage::Adoption> {
+    let committees = replicas.all();
+    let mut missed = Vec::new();
+    for shard in committees.keys() {
+        drop(follow::follow(store, &committees, quic, *shard).await);
+        missed.extend(lineage::missed(store, &committees, quic, *shard, me).await);
+    }
+    missed
 }
 
 /// Has each BFT shard's committee endorse what it should: members to
@@ -394,7 +416,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     )?;
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
-    let redis = redis(settings, me.clone(), &server).await?;
+    let redis = redis(settings, me.clone(), &server, &store).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings

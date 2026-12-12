@@ -1,7 +1,7 @@
 //! Hashes: fields counted under a head, beside strings of other names.
 
 use super::{check, check_timed, check_two, session};
-use crate::memory::Memory;
+use crate::keyspace::memory::Memory;
 
 #[test]
 fn hashes_are_set_and_read() {
@@ -172,14 +172,15 @@ fn scans_name_hashes_once() {
             "SCAN 0 TYPE string",
         ],
     );
-    assert_eq!(replies[2], "*2\r\n$1\r\nh\r\n$1\r\ns\r\n", "each name once");
+    // In the order of their slots: "s" falls in 3828, "h" in 11694.
+    assert_eq!(replies[2], "*2\r\n$1\r\ns\r\n$1\r\nh\r\n", "each name once");
     assert!(replies[3].contains("$1\r\nh\r\n") && !replies[3].contains("$1\r\ns\r\n"));
     assert!(!replies[4].contains("$1\r\nh\r\n"));
 }
 
 #[test]
 fn hashes_on_two_shards_stay_whole() {
-    let memory = Memory::split(b"m");
+    let memory = Memory::split(b"d");
     check_two(
         &memory,
         &[

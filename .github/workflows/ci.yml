@@ -73,6 +73,38 @@ jobs:
       - run: qlty check --all --no-progress --trigger build
       - run: qlty smells --all
 
+  ael:
+    name: ael check (design decisions bound to code)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install ael
+        run: npm install --global @0xff-ai/ael@0.2.0
+      # `.ael/` is read-only against the base: `--yes` accepts the pull
+      # request's own spec change so the code is checked against it, and
+      # review decides whether the change is wanted.
+      - name: Check the code against .ael/
+        env:
+          AEL_NO_DAEMON: "1"
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            base="$(git merge-base "origin/$BASE_REF" HEAD)" || exit 1
+          else
+            base="$(git rev-parse HEAD)"
+          fi
+          echo "AEL_BASE=$base" >> "$GITHUB_ENV"
+          ael check --yes --strict --base "$base"
+      - name: What the change does to the design, for review
+        if: github.event_name == 'pull_request'
+        env:
+          AEL_NO_DAEMON: "1"
+        run: ael diff --base "$AEL_BASE" HEAD >> "$GITHUB_STEP_SUMMARY"
+
   kani:
     name: kani proofs
     runs-on: ubuntu-latest
