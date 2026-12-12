@@ -49,7 +49,7 @@ use oleaph_meta::Registry;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
     Abort, Command, Cut, Deadline, End, Export, KeyValue, Keys, KvStateOn, MAX_PARTS, Medium,
-    Outcome, Parcel, ParcelDigest, Span, TxnId, Unreadable, Version, WriteBatch,
+    Outcome, Parcel, ParcelDigest, Script, Span, TxnId, Unreadable, Version, WriteBatch,
 };
 
 mod indexing;
@@ -1232,6 +1232,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
             let read = replica.read(|kv| digests(kv, span.clone())).await;
             held(replica, |held| held.holds(start, end), read, Reply::Digests)
         }
+        // Boxed: its read and its proposal would make every call's
+        // future larger.
+        Call::Propose(Command::Script(script)) => Box::pin(scripted(replica, script)).await,
         Call::Propose(command) => propose(replica, command).await,
         Call::Accept {
             id,
@@ -1280,6 +1283,54 @@ async fn propose(replica: &impl Replicated, command: Command) -> Reply {
         Ok(outcome) => Reply::Applied(outcome),
         Err(error) => failed(error),
     }
+}
+
+/// The answer to a proposal of `script`: as a read, when it would write
+/// nothing on the newest values, otherwise replicated. A script that
+/// writes nothing changes no state, so ordering it in the log adds a
+/// round of consensus and an fsync to what is a read: a pop of an empty
+/// list, a `SET NX` of a key that is set, a decrement that would go
+/// below its floor. It reads as [`Call::Latest`] does, so it is as
+/// fresh. A script that watches keys, or meets a transaction prepared
+/// here, goes through the log as before: the log decides those.
+async fn scripted(replica: &impl Replicated, script: Script) -> Reply {
+    let moment = Deadline::of(SystemTime::now());
+    let read = replica.read(|kv| unwritten(kv, &script, moment)).await;
+    match read {
+        Ok(Ok(Some(outcome))) if holds_all(replica.shard().span(), &script) => {
+            Reply::Applied(outcome)
+        }
+        Ok(Ok(_)) => propose(replica, Command::Script(script)).await,
+        Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
+        Err(error) => failed(error),
+    }
+}
+
+/// Whether `span` holds every key `script` touches.
+fn holds_all(span: &Span, script: &Script) -> bool {
+    script.keys().all(|key| span.contains(key))
+}
+
+/// What `script` comes to on `kv`'s newest values, judged at `moment` or
+/// later, if it writes nothing there: `None` when it would write, watches
+/// keys, or `kv` holds a prepared transaction.
+fn unwritten<M: Medium>(
+    kv: &KvStateOn<M>,
+    script: &Script,
+    moment: Deadline,
+) -> Result<Option<Outcome>, M::Error> {
+    if script.watch().is_some() || kv.is_locked() {
+        return Ok(None);
+    }
+    let mut holding = kv;
+    Ok(match script.run(moment.max(kv.now()), &mut holding)? {
+        Ok((batch, _)) if !batch.is_empty() => None,
+        Ok((_, answers)) => Some(Outcome::Ran {
+            at: kv.version(),
+            answers,
+        }),
+        Err(failure) => Some(Outcome::Aborted(Abort::Failed(failure))),
+    })
 }
 
 /// The answer to [`Call::Latest`] of `keys`: the newest version the
