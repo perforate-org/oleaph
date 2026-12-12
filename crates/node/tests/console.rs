@@ -752,6 +752,12 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
             nodes.len()
         ),
     );
+    // The shard splits where a slot begins; the node leads both halves.
+    let split = console.ask("split slot 5461", 1);
+    assert!(split.starts_with("ok: s1 "), "{split}");
+    assert!(split.contains("| s"), "{split}");
+    let past = console.ask("split slot 16384", 1);
+    assert!(past.starts_with("commands:"), "no such slot: {past}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

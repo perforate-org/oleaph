@@ -186,6 +186,19 @@ fn the_rest_of_cluster_answers() {
     assert!(info.contains("cluster_state:ok\r\n"), "{info}");
     assert!(info.contains("cluster_known_nodes:3\r\n"), "{info}");
     assert!(info.contains("cluster_size:3\r\n"), "{info}");
+    // Node 2 owns no slot: it is known, but no part of the cluster's size.
+    let idle = Cluster::new(1, addr(6379)).gateway(2, addr(6380));
+    let Reply::Bulk(told) = idle.answer(&Asked::Info) else {
+        panic!("text");
+    };
+    let told = String::from_utf8(told).unwrap();
+    assert!(told.contains("cluster_known_nodes:2\r\n"), "{told}");
+    assert!(told.contains("cluster_size:1\r\n"), "{told}");
+    let Reply::Bulk(alone) = Cluster::new(1, addr(6379)).answer(&Asked::Info) else {
+        panic!("text");
+    };
+    let alone = String::from_utf8(alone).unwrap();
+    assert!(alone.contains("cluster_size:1\r\n"), "{alone}");
 }
 
 #[test]
