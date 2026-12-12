@@ -388,6 +388,12 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         held.filter(|replica| replica.is_initialized())
     }
 
+    /// Every replica the store holds.
+    #[must_use]
+    pub fn replicas(&self) -> Vec<Arc<Replica<C>>> {
+        self.shared.replicas.lock().values().cloned().collect()
+    }
+
     /// The members of the store's replicas, as they change.
     #[must_use]
     pub fn memberships(&self) -> Memberships<C> {

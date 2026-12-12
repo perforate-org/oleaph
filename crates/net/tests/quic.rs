@@ -18,7 +18,7 @@ use oleaph_client::{
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Ask as _, Call, Meta, Placement, Registry, Reported};
-use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Wall};
+use oleaph_net::{Endpoint, Leading, Quic, Replica, Server, Steer, Steered, Store, Wall};
 use oleaph_raft::{
     Card, Compaction, Connection as _, Failure, Member, Message, NodeId, Peer, Progress, Refusal,
     Request, Response, Role, Settings, Transport as _,
@@ -669,4 +669,41 @@ async fn client_requests() {
         drop(server);
         store.shutdown().unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_tells_how_busy_its_leaders_are_and_hands_one_over() {
+    within(steering()).await;
+}
+
+async fn steering() {
+    let nodes = three_nodes().await;
+    write(&nodes, "k").await;
+    let leading = leader(&nodes).unwrap().id().get();
+    let other = if leading == 1 { 2 } else { 1 };
+    let asker = &nodes[&other].quic;
+    let at = |id: u64| (NodeId::new(id), &nodes[&id].peer);
+    let (node, peer) = at(leading);
+    let busy = asker.steer(node, peer, &Steer::Busy).await.unwrap();
+    let Steered::Leading(led) = busy else {
+        panic!("{busy:?}");
+    };
+    let shards: Vec<ShardId> = led.iter().map(Leading::shard).collect();
+    assert_eq!(shards, vec![ShardId::FIRST], "the shard it leads");
+    let (follower, follower_peer) = at(other);
+    let quiet = asker
+        .steer(follower, follower_peer, &Steer::Busy)
+        .await
+        .unwrap();
+    assert_eq!(quiet, Steered::Leading(Vec::new()), "it leads nothing");
+    let unheld = Steer::Lead(ShardId::new(99), NodeId::new(other));
+    let refused = asker.steer(node, peer, &unheld).await.unwrap();
+    assert!(matches!(refused, Steered::Failed(_)), "{refused:?}");
+    let hand = Steer::Lead(ShardId::FIRST, NodeId::new(other));
+    let handed = asker.steer(node, peer, &hand).await.unwrap();
+    assert_eq!(handed, Steered::Led, "the other node leads");
+    eventually("the lead moved", || {
+        leader(&nodes).is_some_and(|replica| replica.id() == NodeId::new(other))
+    })
+    .await;
 }

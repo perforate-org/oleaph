@@ -2,6 +2,7 @@
 //! asks: each chore runs on its own interval, and one that fails runs
 //! again on the next.
 
+pub mod balance;
 pub mod endorse;
 pub mod follow;
 pub mod reap;

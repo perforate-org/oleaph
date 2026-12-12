@@ -67,6 +67,24 @@ pub struct Rate {
 }
 
 impl Rate {
+    /// `reads`, `writes` and `bytes` written a second.
+    #[must_use]
+    pub const fn new(reads: u64, writes: u64, bytes: u64) -> Self {
+        Self {
+            reads,
+            writes,
+            bytes,
+        }
+    }
+
+    /// How much work it makes a leader do, in reads a second: a write
+    /// counts as four, as [`Heat::DEFAULT`] lets a shard take four times
+    /// as many reads as writes before it splits.
+    #[must_use]
+    pub const fn weight(self) -> u64 {
+        self.writes.saturating_mul(4).saturating_add(self.reads)
+    }
+
     /// Reads a second.
     #[must_use]
     pub const fn reads(&self) -> u64 {

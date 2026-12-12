@@ -40,7 +40,7 @@ use tokio::sync::mpsc;
 
 use crate::args::{Redis, Settings, Start};
 use crate::charter::{Charter, CharterError, Committees, Kin};
-use crate::chores::{endorse, follow, reap, report, split, sweep};
+use crate::chores::{balance, endorse, follow, reap, report, split, sweep};
 use crate::console::{Reply, execute};
 use crate::lineage::Lineage;
 use crate::namespace::Uncreated;
@@ -161,6 +161,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut replaces = tokio::time::interval(endorse::EVERY);
     let mut reaps = tokio::time::interval(reap::EVERY);
     let mut reaping = reap::Reaping::default();
+    let mut balancing = balance::Balancing::default();
     let mut placing = namespace::Placing::default();
     let mut flushes = namespace::Flushes::default();
     loop {
@@ -198,6 +199,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = checks.tick() => {
                 // A shard left too large is split on the next check.
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
+                // A lead left where it is moves on a later check, if it
+                // still should.
+                let _moved = balancing.next(&store, &quic, settings.id()).await;
                 continue;
             }
             Some(birth) = born.recv() => {

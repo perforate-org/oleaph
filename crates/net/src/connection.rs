@@ -27,6 +27,7 @@ use parking_lot::Mutex;
 use quinn::crypto::rustls::QuicClientConfig;
 
 use crate::frame::{self, MAX_MESSAGE};
+use crate::steer::{Steer, Steered};
 use crate::tls::Identity;
 
 /// What a stream carries, as its first byte says.
@@ -41,6 +42,8 @@ pub(crate) enum Channel {
     /// A message of a shard's BFT consensus, framed with the shard's id,
     /// answered by nothing once the replica took it in.
     Bft,
+    /// A [`Steer`] on the shards a node leads, answered by a [`Steered`].
+    Steer,
 }
 
 impl Channel {
@@ -48,6 +51,7 @@ impl Channel {
     const META: u8 = 2;
     const CLIENT: u8 = 3;
     const BFT: u8 = 4;
+    const STEER: u8 = 5;
 
     const fn tag(self) -> u8 {
         match self {
@@ -55,6 +59,7 @@ impl Channel {
             Self::Meta => Self::META,
             Self::Client => Self::CLIENT,
             Self::Bft => Self::BFT,
+            Self::Steer => Self::STEER,
         }
     }
 
@@ -66,6 +71,7 @@ impl Channel {
             Self::META => Self::Meta,
             Self::CLIENT => Self::Client,
             Self::BFT => Self::Bft,
+            Self::STEER => Self::Steer,
             _ => return None,
         };
         Some((channel, rest))
@@ -92,6 +98,23 @@ pub struct Quic {
 }
 
 impl Quic {
+    /// Asks `node`, reached as `peer`, to `steer` the shards it leads, on
+    /// a connection of its own, as a call on the meta shard does: the
+    /// meta shard's leader asks each node once in a while.
+    ///
+    /// # Errors
+    ///
+    /// When the node cannot be reached in time, or its answer does not
+    /// decode.
+    pub async fn steer(&self, node: NodeId, peer: &Peer, steer: &Steer) -> io::Result<Steered> {
+        let mut link = self.connect(node, peer);
+        let reply =
+            tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &steer.encode()))
+                .await
+                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        Steered::decode(&reply).map_err(io::Error::other)
+    }
+
     pub(crate) fn new(
         endpoint: quinn::Endpoint,
         identity: Identity,
