@@ -933,10 +933,10 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_codec::{Reader, put_bytes};
+    use oleaph_codec::{Reader, put_addr, put_bytes};
     use oleaph_consensus::{FastId, NodeId, Peer};
     use oleaph_crypto::{Algorithm, SigningKey};
-    use oleaph_meta::{Assurance, Mix, Namespace, NamespaceName, Placement, Registry};
+    use oleaph_meta::{Assurance, Gateway, Mix, Namespace, NamespaceName, Placement, Registry};
     use oleaph_shard::{Epoch, NamespaceId, Shard, ShardId};
     use oleaph_storage::{
         Abort, Command, Deadline, End, Outcome, Span, TxnId, Unreadable, Version, WriteBatch,
@@ -1015,6 +1015,9 @@ mod tests {
 
     /// A registry as [`placed`] gives, whose namespaces `fast` take
     /// writes on the fast path.
+    /// Where node 1 serves Redis clients in a registry [`laid`] gives.
+    const REDIS: ([u8; 4], u16) = ([127, 0, 0, 1], 6379);
+
     fn laid(
         shards: &[Shard],
         nodes: &[u8],
@@ -1052,8 +1055,10 @@ mod tests {
         }
         // No namespace signs its logs.
         out.extend_from_slice(&0_u32.to_le_bytes());
-        // No node serves Redis clients.
-        out.extend_from_slice(&0_u32.to_le_bytes());
+        // Node 1 serves Redis clients.
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&1_u64.to_le_bytes());
+        put_addr(&mut out, REDIS.into());
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
@@ -1239,7 +1244,13 @@ mod tests {
             "no leave yet"
         );
         assert_eq!(client.locate(id, b"a"), None, "no shards known");
+        assert!(client.gateways().is_empty(), "no gateways yet");
         assert!(client.learn().now_or_never().unwrap(), "learned");
+        assert_eq!(
+            client.gateways(),
+            [Gateway::new(node(1), REDIS.into())],
+            "where node 1 serves Redis clients"
+        );
         assert_eq!(client.namespace(&payments), Some(id), "by name");
         let default = NamespaceName::default_name();
         assert_eq!(
