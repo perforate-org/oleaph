@@ -9,7 +9,7 @@ use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
 use oleaph_storage::{Act, Answer as Said, Draw, Op};
 
-use super::{Alone, How, KINDS, Shape, When, refusing, removals};
+use super::{Alone, How, KINDS, Read, Shape, When, refusing, removals};
 use crate::command::{Combine, Gathered, Many, Sample, Unsorted};
 use crate::connection::unexpected;
 use crate::part::{self, Kind};
@@ -95,7 +95,7 @@ pub(super) fn plan(command: Unsorted) -> Result<(How, Shape), Alone> {
             keys,
             combine,
             gathered,
-        } => return Err(Alone::Gather(keys, combine, gathered)),
+        } => return Err(Alone::Read(Read::Gather(keys, combine, gathered))),
         Unsorted::Store {
             destination,
             keys,

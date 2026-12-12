@@ -5,7 +5,7 @@
 
 use oleaph_storage::{Act, Op};
 
-use super::{Alone, How, KINDS, Shape, When};
+use super::{Alone, How, KINDS, Read, Shape, When};
 use crate::command::{Added, Hash};
 use crate::part;
 use crate::refusal::Refusal;
@@ -105,7 +105,7 @@ pub(super) fn plan(command: Hash) -> Result<(How, Shape), Alone> {
         Hash::Exists { key, field } => (reading(&key, [field]), Shape::Fields(Fielded::Exists)),
         Hash::Strlen { key, field } => (reading(&key, [field]), Shape::Fields(Fielded::Length)),
         Hash::Len(key) => (reading(&key, []), Shape::Fields(Fielded::Count)),
-        Hash::All(key, whole) => return Err(Alone::Whole(key, whole)),
+        Hash::All(key, whole) => return Err(Alone::Read(Read::Whole(key, whole))),
     })
 }
 
