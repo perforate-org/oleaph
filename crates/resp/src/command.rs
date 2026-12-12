@@ -488,6 +488,25 @@ pub enum Unsorted {
     },
     /// `SCARD key`.
     Card(Vec<u8>),
+    /// `SINTERSTORE`, `SUNIONSTORE` and `SDIFFSTORE`: the sets `keys`
+    /// name, combined, written to `destination` in place of what it held.
+    Store {
+        /// Where the result goes.
+        destination: Vec<u8>,
+        /// The sets to combine, which lie in one slot with it.
+        keys: Vec<Vec<u8>>,
+        /// How to combine them.
+        combine: Combine,
+    },
+    /// `SMOVE source destination member`.
+    Move {
+        /// The set it leaves.
+        source: Vec<u8>,
+        /// The set it joins.
+        destination: Vec<u8>,
+        /// The member.
+        member: Vec<u8>,
+    },
     /// `SPOP key [count]`: members removed at random.
     Pop {
         /// The key.

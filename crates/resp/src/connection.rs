@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 mod plan;
+mod settle;
 
 use oleaph_client::{Error, Ranking};
 use oleaph_storage::{
@@ -411,11 +412,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 // A write to a hash's field writes its head too.
                 let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
                 self.routed(keys.iter().map(Vec::as_slice))?;
-                let at = match self.keyspace.watch(&keys).await {
-                    Ok(at) => at,
-                    Err(Error::Scattered) => return Err(Refusal::CrossSlot),
-                    Err(error) => return Err(error.into()),
-                };
+                let at = self.watch(&keys).await?;
                 self.watched = Some(watched(self.watched.take(), at, keys));
                 Ok(Reply::OK)
             }
@@ -452,6 +449,21 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
                 match self.routed(prefixes.iter().map(Vec::as_slice)) {
                     Ok(()) => self.gather(&names, combine, gathered).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            Alone::Store(destination, names, combine) => {
+                let every = std::iter::once(&destination).chain(&names);
+                let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
+                match self.routed(prefixes.iter().map(Vec::as_slice)) {
+                    Ok(()) => self.store(&destination, &names, combine).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            Alone::Move(source, destination, member) => {
+                let prefixes = [group::prefix(&source), group::prefix(&destination)];
+                match self.routed(prefixes.iter().map(Vec::as_slice)) {
+                    Ok(()) => self.moved(&source, &destination, &member).await,
                     Err(refusal) => Err(refusal),
                 }
             }
