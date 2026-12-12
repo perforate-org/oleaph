@@ -844,8 +844,21 @@ fn a_node_splits_a_busy_shard_where_its_requests_fall_evenly() {
         }
         let shards = console.ask("shards", 1);
         if shards.starts_with("s1 [, ") && !shards.starts_with("s1 [, ..)") {
+            // It splits at one of the keys written, past the first.
+            let at = shards
+                .strip_prefix("s1 [, ")
+                .and_then(|rest| rest.split_once(')'))
+                .map(|(at, _)| at.to_owned())
+                .unwrap();
+            assert!(
+                at.len() == 1 && ("b".."u").contains(&at.as_str()),
+                "{shards}"
+            );
             let right = console.read(1);
-            assert!(right.starts_with("s2 ["), "{shards} | {right}");
+            assert!(
+                right.starts_with(&format!("s2 [{at}, ..)")),
+                "{shards} | {right}"
+            );
             break;
         }
         assert!(
