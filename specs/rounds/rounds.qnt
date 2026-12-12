@@ -1537,12 +1537,14 @@ module n4f1r2 {
   val finalsUnlocked: bool =
     Ids.forall(b => Correct.exists(r => finals.get(b).contains(r)) implies unlocked(b))
 
-  /// A correct top proposer's fast vote in its round is its own block:
-  /// it proposes before it shares, and its first share is for the block
-  /// it proposed.
+  /// A correct top proposer's fast vote in its round is its own block,
+  /// which carries it: it proposes before it shares, and its first share
+  /// is for the block it proposed.
   val topFast: bool = Correct.forall(r => Ids.forall(b =>
-    (has(b) and rankOf(b) == 0 and blocks.get(b).proposer == r) implies
-      Ids.forall(c => (fasts.get(c).contains(r) and roundOf(c) == roundOf(b)) implies c == b)
+    (has(b) and rankOf(b) == 0 and blocks.get(b).proposer == r) implies and {
+      fasts.get(b).contains(r),
+      Ids.forall(c => (fasts.get(c).contains(r) and roundOf(c) == roundOf(b)) implies c == b),
+    }
   ))
 
   /// A correct replica learned of final blocks only.

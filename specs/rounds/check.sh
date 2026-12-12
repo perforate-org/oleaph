@@ -94,6 +94,11 @@ if runs inductive; then
     proposeStep receiveStep waitStep rouseStep advanceStep finalizeStep crashStep
     faultyProposeStep faultyNotarizeStep faultyFinalizeStep faultyFastStep
   )
+  # The steps that take longest, over two hours with every part of `kept`,
+  # are checked a third of its parts at a time: `proposeStep/1` checks the
+  # first, the fourth, and so on.
+  split=(proposeStep receiveStep waitStep advanceStep)
+  thirds=3
   # The actions a region of the spec calls, but on the lines that define
   # them: names followed by `(` that name an action of the spec.
   called() {
@@ -127,6 +132,19 @@ if runs inductive; then
         step "inductive invariant of n4f1r2: it implies safety"
         quint verify --main n4f1r2 --init assumed --step stepping --invariant safety --max-steps 0 --verbosity 1 "$spec"
         ;;
+      */*)
+        local kind="${1%/*}" third="${1#*/}" dir
+        step "inductive invariant of n4f1r2: $kind keeps the parts of it in third $third"
+        dir="$(mktemp -d)"
+        awk -v third="$third" -v thirds="$thirds" '
+          /^  val kept: bool = and \{/ { inside = 1; print; next }
+          inside && /^  \}/ { inside = 0 }
+          inside { if (n++ % thirds != third - 1) next }
+          { print }
+        ' "$spec" > "$dir/rounds.qnt"
+        quint verify --main n4f1r2 --init assumed --step "$kind" --invariant kept --max-steps 1 \
+          --verbosity 1 "$dir/rounds.qnt"
+        ;;
       *)
         step "inductive invariant of n4f1r2: $1 keeps it"
         quint verify --main n4f1r2 --init assumed --step "$1" --invariant kept --max-steps 1 \
@@ -134,13 +152,24 @@ if runs inductive; then
         ;;
     esac
   }
+  # Each check, the steps of `split` a third at a time.
+  checks() {
+    printf '%s\n' init safety
+    for kind in "${kinds[@]}"; do
+      if printf '%s\n' "${split[@]}" | grep -qx "$kind"; then
+        for third in $(seq 1 "$thirds"); do echo "$kind/$third"; done
+      else
+        echo "$kind"
+      fi
+    done
+  }
   if [ "${2:-}" = list ]; then
     # The checks, as a JSON array, for CI to run one to a job.
-    printf '%s\n' init safety "${kinds[@]}" | jq -R . | jq -sc .
+    checks | jq -R . | jq -sc .
   elif [ $# -gt 1 ]; then
     inductive "$2"
   else
-    for check in init safety "${kinds[@]}"; do
+    for check in $(checks); do
       inductive "$check"
     done
   fi
