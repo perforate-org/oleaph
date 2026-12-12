@@ -10,8 +10,8 @@ mod pick;
 mod scores;
 
 use super::{
-    Act, Beat, Bounds, Ends, Lives, Mark, Members, Op, Renew, Scores, Script, Side, Watch, When,
-    integer,
+    Act, Beat, Bounds, Edit, Ends, Lives, Mark, Members, Op, Renew, Scores, Script, Side, Watch,
+    When, integer,
 };
 use crate::across::Deadline;
 use crate::command::batch::{KvOp, WriteBatch};
@@ -365,7 +365,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 17), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 16), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -452,22 +452,31 @@ fn op() -> impl Strategy<Value = Op> {
             seed,
             count,
         }),
+        (key(), edit()).prop_map(|(head, edit)| Op::List {
+            members: Members::new(head),
+            edit,
+        }),
+    ]
+}
+
+fn edit() -> impl Strategy<Value = Edit> {
+    let key = || proptest::collection::vec(any::<u8>(), 0..6);
+    prop_oneof![
         (
-            key(),
             side(),
             proptest::collection::vec(key(), 0..3),
             prop_oneof![Just(When::Always), Just(When::Present)]
         )
-            .prop_map(|(head, side, values, pushing)| Op::Push {
-                members: Members::new(head),
-                side,
-                values,
-                when: pushing,
-            }),
-        (key(), side(), any::<u64>()).prop_map(|(head, side, count)| Op::Pop {
-            members: Members::new(head),
+            .prop_map(|(side, values, when)| Edit::Push { side, values, when }),
+        (side(), any::<u64>()).prop_map(|(side, count)| Edit::Pop { side, count }),
+        (any::<i64>(), key()).prop_map(|(index, value)| Edit::Overwrite { index, value }),
+        (side(), key(), key()).prop_map(|(side, pivot, value)| Edit::Insert { side, pivot, value }),
+        (any::<i64>(), key()).prop_map(|(count, value)| Edit::Remove { count, value }),
+        (any::<i64>(), any::<i64>()).prop_map(|(start, stop)| Edit::Trim { start, stop }),
+        (side(), key(), side()).prop_map(|(from, to, side)| Edit::Move {
+            from,
+            to: Members::new(to),
             side,
-            count,
         }),
     ]
 }

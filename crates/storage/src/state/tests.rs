@@ -869,20 +869,21 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
 /// of the same keys finds them by walking.
 #[test]
 fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
-    use crate::command::script::{Members, Op, Side};
+    use crate::command::script::{Edit, Members, Op, Side};
     use crate::lifetime::Lifetime;
 
     let list = Members::new("l");
-    let push = |side, value: &str| Op::Push {
+    let push = |side, value: &str| Op::List {
         members: list.clone(),
-        side,
-        values: vec![value.as_bytes().to_vec()],
-        when: When::Always,
+        edit: Edit::Push {
+            side,
+            values: vec![value.as_bytes().to_vec()],
+            when: When::Always,
+        },
     };
-    let pop = |side, count| Op::Pop {
+    let pop = |side, count| Op::List {
         members: list.clone(),
-        side,
-        count,
+        edit: Edit::Pop { side, count },
     };
     let scripts = [
         vec![
