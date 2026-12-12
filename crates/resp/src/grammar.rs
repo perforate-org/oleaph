@@ -357,6 +357,12 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("lmove", list::moved),
     ("rpoplpush", list::pop_push),
     ("lpos", list::pos),
+    ("blpop", |words| list::blocking_pop(words, Side::Front)),
+    ("brpop", |words| list::blocking_pop(words, Side::Back)),
+    ("blmove", |words| list::blocking_move(words, None)),
+    ("brpoplpush", |words| {
+        list::blocking_move(words, Some((Side::Back, Side::Front)))
+    }),
 ];
 
 /// The command `request` asks for.

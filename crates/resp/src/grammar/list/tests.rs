@@ -1,4 +1,6 @@
-use crate::command::{Command, List, Many, Seek, Side, When};
+use std::time::Duration;
+
+use crate::command::{Blocking, Command, List, Many, Seek, Side, Taking, When};
 use crate::frame::Request;
 use crate::refusal::Refusal;
 
@@ -155,4 +157,49 @@ fn positions_read_their_options() {
     assert_eq!(read("LPOS l v MAXLEN -1"), Err(Refusal::Negative("MAXLEN")));
     assert_eq!(read("LPOS l v SIZE 1"), Err(Refusal::Syntax));
     assert_eq!(read("LPOS l v RANK"), Err(Refusal::Arity("lpos")));
+}
+
+#[test]
+fn blocking_pops_read_their_keys_and_timeout() {
+    let pop = |keys: &[&str], side, timeout| {
+        Ok(Command::Blocking(Blocking {
+            taking: Taking::Pop {
+                keys: keys.iter().map(|key| bytes(key)).collect(),
+                side,
+            },
+            timeout,
+        }))
+    };
+    let half = Some(Duration::from_millis(500));
+    assert_eq!(read("BLPOP a b 0.5"), pop(&["a", "b"], Side::Front, half));
+    assert_eq!(read("BRPOP a 0"), pop(&["a"], Side::Back, None));
+    assert_eq!(read("BLPOP a"), Err(Refusal::Arity("blpop")));
+    assert_eq!(read("BLPOP a soon"), Err(Refusal::Timeout));
+    assert_eq!(read("BLPOP a inf"), Err(Refusal::Timeout));
+    assert_eq!(read("BLPOP a -1"), Err(Refusal::NegativeTimeout));
+    let moved = |from, to, timeout| {
+        Ok(Command::Blocking(Blocking {
+            taking: Taking::Move {
+                source: bytes("a"),
+                destination: bytes("b"),
+                from,
+                to,
+            },
+            timeout,
+        }))
+    };
+    let two = Some(Duration::from_secs(2));
+    assert_eq!(
+        read("BLMOVE a b LEFT RIGHT 2"),
+        moved(Side::Front, Side::Back, two)
+    );
+    assert_eq!(
+        read("BRPOPLPUSH a b 0"),
+        moved(Side::Back, Side::Front, None)
+    );
+    assert_eq!(read("BLMOVE a b LEFT RIGHT"), Err(Refusal::Arity("blmove")));
+    assert_eq!(
+        read("BRPOPLPUSH a b 0 1"),
+        Err(Refusal::Arity("brpoplpush"))
+    );
 }

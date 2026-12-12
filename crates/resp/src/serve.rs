@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::connection::{After, Connection, Server};
+use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{self, Malformed, Parsed, Request};
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
@@ -25,11 +25,11 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 const READ_SIZE: usize = 16 << 10;
 
 /// Answers each client that connects to `listener` with the keys of
-/// `keyspace`, as a connection of `server`, until the task that runs it
+/// `databases`, as a connection of `server`, until the task that runs it
 /// is dropped.
 pub async fn serve<K: Keyspace + Send + 'static>(
     listener: TcpListener,
-    keyspace: Arc<K>,
+    databases: Arc<Databases<K>>,
     server: Arc<Server>,
 ) {
     let mut last = 0_u64;
@@ -40,11 +40,11 @@ pub async fn serve<K: Keyspace + Send + 'static>(
         };
         last = last.wrapping_add(1);
         let id = last;
-        let keyspace = Arc::clone(&keyspace);
+        let databases = Arc::clone(&databases);
         let server = Arc::clone(&server);
         drop(tokio::spawn(async move {
             // A client that goes away is no fault of the server's.
-            let _gone: io::Result<()> = answer(stream, &*keyspace, &server, id).await;
+            let _gone: io::Result<()> = answer(stream, &databases, &server, id).await;
         }));
     }
 }
@@ -52,12 +52,12 @@ pub async fn serve<K: Keyspace + Send + 'static>(
 /// Answers the client on `stream`, connection `id`, until it closes.
 async fn answer<K: Keyspace>(
     mut stream: TcpStream,
-    keyspace: &K,
+    databases: &Databases<K>,
     server: &Server,
     id: u64,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    let mut connection = Connection::new(keyspace, server, id);
+    let mut connection = databases.connect(server, id);
     let mut arrived: Vec<u8> = Vec::new();
     let mut read = [0_u8; READ_SIZE];
     let mut replies = Vec::new();

@@ -452,6 +452,12 @@ fn call() -> impl Strategy<Value = Call> {
             key
         }),
         proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
+        (proptest::collection::vec(bytes(), 0..4), any::<u32>()).prop_map(|(keys, millis)| {
+            Call::Await {
+                keys,
+                within: std::time::Duration::from_millis(u64::from(millis)),
+            }
+        }),
         Just(Call::LatestRange(left().span().clone())),
         (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
             oleaph_storage::Scores::new(head),
@@ -705,6 +711,18 @@ fn a_call_reads_at_most_so_many_latest_keys() {
     let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), latest(count)),
+        super::MOST_LATEST,
+    );
+}
+
+#[test]
+fn a_call_awaits_at_most_so_many_keys() {
+    let awaited = |count| Call::Await {
+        keys: vec![b"k".to_vec(); count],
+        within: std::time::Duration::from_secs(2),
+    };
+    holds_at_most(
+        |count| Request::Shard(ShardId::new(1), awaited(count)),
         super::MOST_LATEST,
     );
 }

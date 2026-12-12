@@ -32,6 +32,12 @@ pub enum Refusal {
     /// A score is not a float, or is NaN.
     #[error("ERR value is not a valid float")]
     NotFloat,
+    /// The timeout of a blocking pop, which is no number of seconds.
+    #[error("ERR timeout is not a float or out of range")]
+    Timeout,
+    /// The timeout of a blocking pop, below zero.
+    #[error("ERR timeout is negative")]
+    NegativeTimeout,
     /// A bound on scores, as `ZCOUNT` and `ZRANGEBYSCORE` take, that is
     /// not a float.
     #[error("ERR min or max is not a float")]
@@ -70,10 +76,13 @@ pub enum Refusal {
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,
-    /// A database other than the first: a namespace is chosen when the
-    /// server starts.
+    /// A database the server does not serve: which namespace each number
+    /// names is chosen when the server starts.
     #[error("ERR DB index is out of range")]
     Database,
+    /// `SELECT` of another database while keys are watched.
+    #[error("ERR SELECT of another database while keys are watched: UNWATCH first")]
+    SelectWatched,
     /// A command other than those about listening, `PING`, `QUIT` and
     /// `RESET`, from a connection that listens on channels in RESP2.
     #[error(

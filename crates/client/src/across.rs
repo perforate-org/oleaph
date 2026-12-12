@@ -618,6 +618,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::Await { .. }
                 | Call::Scan { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)
@@ -868,6 +869,7 @@ mod tests {
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)
+                | Call::Await { .. }
                 | Call::Propose(_)
                 | Call::Txn(_)
                 | Call::Grounded(..)

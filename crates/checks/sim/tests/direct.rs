@@ -309,6 +309,18 @@ fn redis_commands_reach_keys_on_both_shards() {
             ("SCAN 1", "*2\r\n$1\r\n2\r\n*1\r\n$9\r\ncounter/2\r\n"),
             // Pages end where a parcel did, so the last one is empty.
             ("SCAN 2", "*2\r\n$1\r\n0\r\n*0\r\n"),
+            // A blocked pop waits on one shard, which must hold every list
+            // it names, once they are all empty.
+            (
+                "BLPOP counter/0 counter/3 0.05",
+                "-ERR the script's keys lie on several shards\r\n",
+            ),
+            ("BLPOP counter/0 0.05", "*-1\r\n"),
+            ("RPUSH counter/3 job", ":1\r\n"),
+            (
+                "BLPOP counter/3 0.05",
+                "*2\r\n$9\r\ncounter/3\r\n$3\r\njob\r\n",
+            ),
         ];
         for (line, expected) in lines {
             assert_eq!(redis(&mut connection, line).await, expected, "{line}");
