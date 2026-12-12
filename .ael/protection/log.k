@@ -17,6 +17,7 @@ ael.Config(ref.component("meta"), "namespace_protection") {
 ael.Decision("cft_logs_checksummed_by_default") {
     title = "CFT logs are checksummed unless their namespace asks for signatures"
     statement = "A CFT replica opens its log keyed, writes checksummed records until its namespace is set to `signed`, and switches segment by segment. A BFT namespace always reports `signed`, and an operator record cannot change that."
+    description = "For a BFT namespace, `signed` means that its members sign what they vote for: blocks, votes and checkpoints carry the committee's signatures. A BFT replica's own journal is opened checksummed, as `oleaph_wal::Options::default()` gives it, and recovery reads it back without checking a signature: the operator of a replica holds the key it would sign with, so a hash chain under that key proves nothing to the other members, and a journal changed on disk makes at most that one replica faulty, which consensus tolerates. A checkpoint's state is checked against its certificate's root when it is loaded."
     rationale = "The replicas of a CFT shard are all run by one operator, so a signature per batch proves nothing to an outsider while it costs every synced batch on a write path that aims at Redis-class latency. A namespace that wants tamper evidence of its log can still ask for it. BFT replicas are run by independent operators, who must not be able to rewrite what they logged (decided 2026-12-11, oleaph #185)."
     rejected_alternatives = {
         sign_every_cft_log = "What the CFT replica did before #185: every synced batch paid for a signature, on shards whose replicas one operator runs anyway."
@@ -27,6 +28,7 @@ ael.Decision("cft_logs_checksummed_by_default") {
         ref.component("wal"),
         ref.component("raft"),
         ref.component("node"),
+        ref.component("bft"),
     ]
 }
 
@@ -62,6 +64,11 @@ ael.Operation(ref.component("wal"), "protect") {
     preserves = [ref.invariant("protection_changes_by_segment")]
 }
 
+ael.Operation(ref.component("node"), "open_bft_journal") {
+    title = "Open a BFT replica's journal"
+    statement = "Opens the journal of a BFT replica checksummed, with the states of checkpoints written behind its decisions."
+}
+
 ael.Operation(ref.component("node"), "keep") {
     title = "Apply each namespace's durability and protection"
     statement = "Has every replica this node holds sync and protect its log as its namespace's records say; the meta shard's own replica always checksums."
@@ -72,7 +79,10 @@ impl.Bind(ref.component("meta").config("namespace_protection")) {
 }
 
 impl.Bind(ref.component("meta").operation("protection")) {
-    code = [impl.symbol("Registry::protection", file="crates/meta/src/registry.rs")]
+    code = [
+        impl.symbol("Registry::protection", file="crates/meta/src/registry.rs"),
+        impl.label("bft-namespaces-sign", purpose="The body: a BFT namespace is signed whatever records say."),
+    ]
 }
 
 impl.Bind(ref.component("wal").operation("protect")) {
@@ -80,7 +90,12 @@ impl.Bind(ref.component("wal").operation("protect")) {
         impl.symbol("Wal::protect", file="crates/disk/wal/src/log.rs"),
         impl.symbol("Integrity", file="crates/disk/wal/src/seal.rs"),
         impl.symbol("Options::default", file="crates/disk/wal/src/log.rs"),
+        impl.label("wal-default-protection", purpose="The body: a log is checksummed unless asked otherwise."),
     ]
+}
+
+impl.Bind(ref.component("node").operation("open_bft_journal")) {
+    code = [impl.label("bft-journal-checksummed", purpose="The options the journal is opened with.")]
 }
 
 impl.Bind(ref.component("node").operation("keep")) {

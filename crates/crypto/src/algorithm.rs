@@ -85,6 +85,7 @@ impl Algorithm {
     /// The byte that names this algorithm in binary encodings.
     #[must_use]
     pub const fn id(self) -> u8 {
+        // @ael-label algorithm-id
         match self {
             Self::Ed25519 => 1,
             Self::EcdsaP256 => 2,
@@ -98,6 +99,7 @@ impl Algorithm {
     /// The algorithm `id` names, if this build knows it.
     #[must_use]
     pub const fn from_id(id: u8) -> Option<Self> {
+        // @ael-label algorithm-from-id
         match id {
             1 => Some(Self::Ed25519),
             2 => Some(Self::EcdsaP256),
@@ -112,6 +114,7 @@ impl Algorithm {
     /// The name that starts the text form of a key.
     #[must_use]
     pub const fn name(self) -> &'static str {
+        // @ael-label algorithm-name
         match self {
             Self::Ed25519 => "ed25519",
             Self::EcdsaP256 => "ecdsa-p256",

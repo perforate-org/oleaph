@@ -35,6 +35,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
+        // @ael-label wal-default-protection
         Self {
             segment_size: 64 * 1024 * 1024,
             integrity: Integrity::Checksum,
