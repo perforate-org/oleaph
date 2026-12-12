@@ -8,20 +8,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use oleaph_client::{Across, Client, Coordinator, Signer, Transacted};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::KeyPurpose;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::NamespaceName;
-use oleaph_net::{Endpoint, Inbox, Near, Quic, Wall};
-use oleaph_resp::{Cluster, Namespaced, Topology, serve};
+use oleaph_net::{Endpoint, Hearing, Inbox, Near, Publisher, Quic, Wall};
+use oleaph_resp::{Cluster, Namespaced, Relay, Server, Topology, serve};
 use oleaph_shard::{NamespaceId, Shard, ShardId};
 use oleaph_storage::group::Slots;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Op, Session};
@@ -112,7 +113,12 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     out.write_all(ready.as_bytes()).await?;
     out.flush().await?;
-    serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
+    serve(
+        listener,
+        Arc::new(Namespaced::new(client, namespace)),
+        Arc::default(),
+    )
+    .await;
     Ok(())
 }
 
@@ -138,7 +144,8 @@ pub struct Inside {
 impl Inside {
     /// Starts answering the Redis clients that connect to `listener`
     /// through `client`, as one Redis server, or as a node of a Redis
-    /// Cluster when `clustering` says how to see it.
+    /// Cluster when `clustering` says how to see it, with what they
+    /// publish spread as `publishing` says.
     ///
     /// # Errors
     ///
@@ -147,10 +154,11 @@ impl Inside {
         listener: TcpListener,
         client: Client<Near, Wall>,
         clustering: Option<Clustering>,
+        publishing: Publishing,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
         let task = tokio::spawn(async move {
-            let said = match inside(listener, client, clustering).await {
+            let said = match inside(listener, client, clustering, publishing).await {
                 Ok(()) => return,
                 Err(error) => format!("not serving Redis clients: {error}\n"),
             };
@@ -239,11 +247,13 @@ impl Drop for Inside {
 
 /// Serves the default namespace to the Redis clients of `listener`
 /// through `client`, once the cluster names it, as a node of a Redis
-/// Cluster when `clustering` says how to see it.
+/// Cluster when `clustering` says how to see it, with what they publish
+/// spread as `publishing` says.
 async fn inside(
     listener: TcpListener,
     client: Client<Near, Wall>,
     clustering: Option<Clustering>,
+    publishing: Publishing,
 ) -> Result<(), NodeError> {
     let name = NamespaceName::default_name();
     let mut namespace = None;
@@ -257,12 +267,16 @@ async fn inside(
         tokio::time::sleep(FIND_PAUSE).await;
     }
     let namespace = namespace.ok_or(NodeError::NoNamespace(name))?;
-    let Some(clustering) = clustering else {
-        serve(listener, Arc::new(Namespaced::new(client, namespace))).await;
-        return Ok(());
-    };
-    let topology = Arc::new(Topology::new(clustering.look(&client, namespace)));
-    let keys = Arc::new(Namespaced::new(client, namespace).clustered(Arc::clone(&topology)));
+    publishing.aim(&client);
+    let server = publishing.server();
+    let topology = clustering
+        .as_ref()
+        .map(|clustering| Arc::new(Topology::new(clustering.look(&client, namespace))));
+    let keys = Namespaced::new(client, namespace);
+    let keys = Arc::new(match &topology {
+        Some(topology) => keys.clustered(Arc::clone(topology)),
+        None => keys,
+    });
     let looking = Arc::clone(&keys);
     let mut looks = tokio::time::interval(LOOK_EVERY);
     let look = async move {
@@ -270,11 +284,14 @@ async fn inside(
             let _at = looks.tick().await;
             // A look that learned nothing new shows the cluster as before.
             let _learned = looking.shards().learn().await;
-            topology.set(clustering.look(looking.shards(), namespace));
+            publishing.aim(looking.shards());
+            if let (Some(clustering), Some(topology)) = (&clustering, &topology) {
+                topology.set(clustering.look(looking.shards(), namespace));
+            }
         }
     };
     tokio::select! {
-        () = serve(listener, keys) => {}
+        () = serve(listener, keys, server) => {}
         () = look => {}
     }
     Ok(())
@@ -341,6 +358,128 @@ pub(crate) fn origin() -> Result<u64, NodeError> {
     let mut bytes = [0_u8; 8];
     getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
     Ok(u64::from_le_bytes(bytes))
+}
+
+// Spreading what Redis clients publish at a node to the other nodes that
+// serve Redis clients, so that a client hears a message whichever node it
+// listens at, as in a Redis Cluster. Each node it spreads to has a queue
+// and a task of its own, which publishes in order over one stream. A
+// message that a full queue has no room for, or that the node cannot take
+// in time, is dropped: messages on channels reach those who listen at
+// most once, and are kept nowhere.
+
+/// How many messages wait for one node at most.
+const QUEUE: usize = 1 << 12;
+
+/// How long a node may take to take a message before the stream to it is
+/// dropped, and the message with it.
+const DEADLINE: Duration = Duration::from_secs(2);
+
+/// A message published on a channel: the channel and the message.
+type Published = (Arc<[u8]>, Arc<[u8]>);
+
+/// How a node's Redis clients publish on channels: to each other, and
+/// through the other nodes that serve Redis clients, to theirs.
+#[derive(Debug)]
+pub struct Publishing {
+    me: NodeId,
+    server: Arc<Server>,
+    spread: Arc<Spread>,
+}
+
+impl Publishing {
+    /// Publishing for node `me`, which reaches the others over `quic` and
+    /// hears from them through `net`.
+    #[must_use]
+    pub fn new(me: NodeId, quic: Quic, net: &oleaph_net::Server) -> Self {
+        let spread = Arc::new(Spread::new(quic));
+        let relay: Arc<dyn Relay> = Arc::<Spread>::clone(&spread);
+        let server = Arc::new(Server::relaying(relay));
+        net.hear_with(Arc::new(Heard(Arc::clone(&server))));
+        Self { me, server, spread }
+    }
+
+    /// The server the node's Redis clients connect to.
+    #[must_use]
+    pub fn server(&self) -> Arc<Server> {
+        Arc::clone(&self.server)
+    }
+
+    /// Spreads to the other nodes that serve Redis clients, as `client`
+    /// last learned them.
+    pub fn aim(&self, client: &Client<Near, Wall>) {
+        let nodes = client
+            .gateways()
+            .iter()
+            .map(Served::node)
+            .filter(|node| *node != self.me)
+            .filter_map(|node| Some((node, client.peer(node)?)))
+            .collect::<BTreeMap<_, _>>();
+        self.spread.aim(nodes);
+    }
+}
+
+/// Where messages published at this node go.
+#[derive(Debug)]
+struct Spread {
+    quic: Quic,
+    queues: Mutex<BTreeMap<NodeId, (Peer, mpsc::Sender<Published>)>>,
+}
+
+impl Spread {
+    /// Spreads over `quic` to no node yet; see [`Spread::aim`].
+    fn new(quic: Quic) -> Self {
+        Self {
+            quic,
+            queues: Mutex::default(),
+        }
+    }
+
+    /// Spreads to `nodes` from now on, each reached as its peer says, and
+    /// to no other.
+    fn aim(&self, nodes: BTreeMap<NodeId, Peer>) {
+        let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        queues.retain(|node, (peer, _)| nodes.get(node) == Some(peer));
+        for (node, peer) in nodes {
+            if queues.contains_key(&node) {
+                continue;
+            }
+            let (sender, receiver) = mpsc::channel(QUEUE);
+            let publisher = Publisher::new(&self.quic, node, &peer);
+            drop(tokio::spawn(publish(publisher, receiver)));
+            let _new = queues.insert(node, (peer, sender));
+        }
+    }
+}
+
+impl Relay for Spread {
+    fn relay(&self, channel: &[u8], message: &[u8]) {
+        let published: Published = (Arc::from(channel), Arc::from(message));
+        let queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
+        for (_, sender) in queues.values() {
+            // A full queue drops the message for that node alone.
+            let _sent = sender.try_send(published.clone());
+        }
+    }
+}
+
+/// Publishes what comes on `receiver` through `publisher`, until the
+/// queue is dropped.
+async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Published>) {
+    while let Some((channel, message)) = receiver.recv().await {
+        // One the node could not take is gone; the next opens a new stream.
+        let _published = publisher.publish(&channel, &message, DEADLINE).await;
+    }
+}
+
+/// Hands what other nodes publish here to the Redis clients that listen.
+#[derive(Debug)]
+struct Heard(Arc<Server>);
+
+impl Hearing for Heard {
+    fn hear(&self, channel: &[u8], message: &[u8]) {
+        self.0.hear(channel, message);
+    }
 }
 
 #[cfg(test)]

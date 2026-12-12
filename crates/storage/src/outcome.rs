@@ -36,6 +36,7 @@ const RAN: u8 = 4;
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
 const LIFETIME: u8 = 3;
+const VALUES: u8 = 4;
 const NONE: u8 = 0;
 const SOME: u8 = 1;
 
@@ -162,6 +163,9 @@ pub enum Answer {
         /// When the script ran.
         now: Deadline,
     },
+    /// Names, in key order: the members [`Op::Pick`](crate::Op::Pick)
+    /// took.
+    Values(Vec<Vec<u8>>),
 }
 
 /// Why a [`Script`](crate::Script) wrote nothing: an operation could not
@@ -497,6 +501,13 @@ fn put_answer(out: &mut Vec<u8>, answer: &Answer) -> io::Result<()> {
             }
             now.encode(out);
         }
+        Answer::Values(values) => {
+            out.push(VALUES);
+            put_count(out, values.len())?;
+            for value in values {
+                put_bytes(out, value)?;
+            }
+        }
     }
     Ok(())
 }
@@ -519,6 +530,14 @@ fn read_answer(reader: &mut Reader<'_>) -> Result<Answer, DecodeError> {
                 lifetime,
                 now: Deadline::decode(reader)?,
             })
+        }
+        VALUES => {
+            let count = reader.read::<u32>()?;
+            let mut values = Vec::new();
+            for _ in 0..count {
+                values.push(reader.bytes()?.to_vec());
+            }
+            Ok(Answer::Values(values))
         }
         other => Err(DecodeError::Tag(other)),
     }
@@ -615,6 +634,8 @@ mod tests {
                     }),
                     now: Deadline::new(now),
                 }),
+            proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..8), 0..4)
+                .prop_map(Answer::Values),
         ]
     }
 

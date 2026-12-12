@@ -11,7 +11,7 @@ use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
 use parking_lot::Mutex;
 
-use super::machine::Held;
+use super::machine::{Ground, Held, Nursery};
 use super::post::Directory;
 use super::{Reach, Replica};
 use crate::config::{Config, Settings};
@@ -57,6 +57,9 @@ struct Shared<C: Config, T> {
     settings: Settings,
     reach: Reach<T>,
     replicas: Arc<Replicas<C>>,
+    /// The first states of the shards this node's splits made, until
+    /// their replicas open.
+    nursery: Nursery,
     /// Held while a replica opens or a seed is planted, so that a shard
     /// opens once.
     opening: Mutex<()>,
@@ -85,6 +88,7 @@ impl<C: Config, T: Transport> Store<C, T> {
                 settings,
                 reach: Reach::new(transport, directory, me),
                 replicas: Arc::default(),
+                nursery: Nursery::default(),
                 opening: Mutex::new(()),
             }),
         };
@@ -275,7 +279,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
         let replica = Arc::new(Replica::open(
             &self.member,
             shard,
-            &home,
+            &Ground::new(home, self.nursery.clone()),
             &self.settings,
             self.reach.clone(),
         )?);
@@ -295,14 +299,12 @@ impl<C: Config, T: Transport> Shared<C, T> {
             .sow(state.shard().id(), &SnapshotBytes::encode(&held, state)?)
     }
 
-    /// Plants every seed sown since the last call.
+    /// Plants every seed sown since the last call. It takes them while it
+    /// holds `opening`, so a call that finds none returns once the seeds
+    /// another took are planted: its replicas are open then.
     fn plant(&self) -> Result<()> {
-        let seeds = self.layout.seeds()?;
-        if seeds.is_empty() {
-            return Ok(());
-        }
         let _opening = self.opening.lock();
-        for (shard, seed) in seeds {
+        for (shard, seed) in self.layout.seeds()? {
             self.plant_one(shard, &seed)?;
         }
         Ok(())
@@ -310,12 +312,14 @@ impl<C: Config, T: Transport> Shared<C, T> {
 
     /// Plants `seed` as the first state of `shard` and opens its replica,
     /// unless the replica already holds a state. An empty replica that
-    /// mail opened is stopped first, and opened again on the seed. The
-    /// caller holds `opening`.
+    /// mail opened is stopped first, and opened again on the seed. It
+    /// opens on the state the split kept in the nursery, if it kept one
+    /// and the seed is the replica's snapshot. The caller holds `opening`.
     fn plant_one(&self, shard: ShardId, seed: &Seed) -> Result<()> {
         let open = self.replicas.lock().get(&shard).cloned();
         if let Some(replica) = open {
             if replica.is_initialized() {
+                self.nursery.forget(shard);
                 return self.layout.discard(shard);
             }
             drop(self.replicas.lock().remove(&shard));
@@ -326,9 +330,14 @@ impl<C: Config, T: Transport> Shared<C, T> {
                 let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
                 if snapshots.load()?.is_none() {
                     snapshots.store(bytes)?;
+                } else {
+                    self.nursery.forget(shard);
                 }
             }
-            Seed::Paged => self.layout.plant_pages(shard)?,
+            Seed::Paged => {
+                self.nursery.forget(shard);
+                self.layout.plant_pages(shard)?;
+            }
         }
         self.layout.discard(shard)?;
         let _replica: Arc<Replica<C>> = self.open(shard)?;

@@ -12,9 +12,12 @@ use super::medium::{
     Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure as _, Swept, middle_of_all,
 };
 use super::paged::{Paged, PagedError, PagedRange, Shift};
-use super::spans::Spans;
 use super::{Footprint, Version, Versions};
 use crate::span::{End, Span};
+
+mod spans;
+
+pub use self::spans::Spans;
 
 /// Where a medium is to keep its keys, for [`Stratified::restrata`]: the
 /// spans whose keys go into pages, the rest into memory, and how many

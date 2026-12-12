@@ -198,6 +198,21 @@ mod tests {
         }
 
         #[test]
+        fn the_tallies_match_a_walk_of_every_key(writes in writes()) {
+            use crate::state::medium::{Keys as _, middle_of_all};
+            let state = written(&writes);
+            let keys = &state.keys;
+            let newest = state.version;
+            let mut walked = Footprint::ZERO;
+            for record in keys.range(std::ops::Bound::Unbounded, std::ops::Bound::Unbounded, newest) {
+                let (key, versions) = record.sure();
+                walked = walked.saturating_add(Footprint::of(&key, &versions));
+            }
+            prop_assert_eq!(keys.footprint(newest).sure(), walked);
+            prop_assert_eq!(keys.middle(newest).sure(), middle_of_all(keys, newest).sure());
+        }
+
+        #[test]
         fn the_middle_leaves_keys_on_both_sides(writes in writes()) {
             let state = written(&writes);
             let keys: Vec<Cow<'_, [u8]>> = state.keys().map(Sure::sure).collect();

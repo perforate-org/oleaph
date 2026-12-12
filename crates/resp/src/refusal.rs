@@ -49,9 +49,24 @@ pub enum Refusal {
     /// A count of keys that is not positive, or more than the keys given.
     #[error("ERR numkeys should be greater than 0")]
     NumKeys,
-    /// A negative `LIMIT`.
-    #[error("ERR LIMIT can't be negative")]
-    Limit,
+    /// A negative count where it must not be: `SPOP`.
+    #[error("ERR value is out of range, must be positive")]
+    Positive,
+    /// A negative count of this option where it must not be: `LIMIT`,
+    /// `COUNT`, `MAXLEN`.
+    #[error("ERR {0} can't be negative")]
+    Negative(&'static str),
+    /// `LPOS ... RANK 0`.
+    #[error(
+        "ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list"
+    )]
+    Rank,
+    /// `LSET` past either end of the list.
+    #[error("ERR index out of range")]
+    IndexRange,
+    /// `LSET` of a list that is not there.
+    #[error("ERR no such key")]
+    NoSuchKey,
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,
@@ -59,6 +74,12 @@ pub enum Refusal {
     /// server starts.
     #[error("ERR DB index is out of range")]
     Database,
+    /// A command other than those about listening, `PING`, `QUIT` and
+    /// `RESET`, from a connection that listens on channels in RESP2.
+    #[error(
+        "ERR Can't execute this command: only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context"
+    )]
+    Listening,
     /// A version of the protocol this server does not speak.
     #[error("NOPROTO unsupported protocol version")]
     Protocol,
@@ -96,6 +117,10 @@ pub enum Refusal {
     /// `EXEC` after a command of the transaction was refused.
     #[error("EXECABORT Transaction discarded because of previous errors.")]
     ExecAbort,
+    /// What a command read kept changing under it, so its write never
+    /// stood: the client may try again.
+    #[error("TRYAGAIN the keys changed while the command ran")]
+    TryAgain,
     /// The keys a transaction or `WATCH` touches lie on several shards.
     #[error("CROSSSLOT Keys in request don't hash to the same slot")]
     CrossSlot,

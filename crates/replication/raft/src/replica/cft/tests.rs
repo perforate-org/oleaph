@@ -21,7 +21,7 @@ use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
-use super::machine::Held;
+use super::machine::{Ground, Held, Nursery};
 use super::{Directory, Reach, Replica};
 use crate::config::Settings;
 use crate::error::Error;
@@ -156,8 +156,16 @@ impl Cluster {
         let home = self.layout(node).home(shard);
         std::fs::create_dir_all(home.log()).unwrap();
         let reach = Reach::new(self.wires.clone(), Directory::default(), peer(node));
-        let replica =
-            Arc::new(Replica::open(&member(node), shard, &home, &self.settings, reach).unwrap());
+        let replica = Arc::new(
+            Replica::open(
+                &member(node),
+                shard,
+                &Ground::new(home, Nursery::default()),
+                &self.settings,
+                reach,
+            )
+            .unwrap(),
+        );
         let _former = self
             .wires
             .0

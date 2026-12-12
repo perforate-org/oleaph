@@ -64,6 +64,12 @@ pub enum Reply {
     NilArray,
     /// Pairs of a key and its value.
     Map(Vec<(Self, Self)>),
+    /// What the server sends of its own, out of turn: a message on a
+    /// channel listened on, or how listening changed. An array in RESP2.
+    Push(Vec<Self>),
+    /// Replies one after another, to one request that asks for several,
+    /// as `SUBSCRIBE` of several channels does.
+    Several(Vec<Self>),
 }
 
 impl Reply {
@@ -111,6 +117,20 @@ impl Reply {
                 line(out, '*', &items.len().to_string());
                 for item in items {
                     item.encode(protocol, out);
+                }
+            }
+            Self::Push(items) => {
+                match protocol {
+                    Protocol::Resp2 => line(out, '*', &items.len().to_string()),
+                    Protocol::Resp3 => line(out, '>', &items.len().to_string()),
+                }
+                for item in items {
+                    item.encode(protocol, out);
+                }
+            }
+            Self::Several(replies) => {
+                for reply in replies {
+                    reply.encode(protocol, out);
                 }
             }
             Self::Map(pairs) => {
@@ -168,6 +188,24 @@ mod tests {
         assert_eq!(
             encoded(&reply, Protocol::Resp3),
             "%2\r\n$1\r\na\r\n:-1\r\n$1\r\nb\r\n_\r\n",
+            "RESP3"
+        );
+    }
+
+    #[test]
+    fn a_push_is_an_array_in_resp2() {
+        let reply = Reply::Several(vec![
+            Reply::Push(vec![Reply::text("message"), Reply::text("c")]),
+            Reply::Integer(1),
+        ]);
+        assert_eq!(
+            encoded(&reply, Protocol::Resp2),
+            "*2\r\n$7\r\nmessage\r\n$1\r\nc\r\n:1\r\n",
+            "RESP2"
+        );
+        assert_eq!(
+            encoded(&reply, Protocol::Resp3),
+            ">2\r\n$7\r\nmessage\r\n$1\r\nc\r\n:1\r\n",
             "RESP3"
         );
     }

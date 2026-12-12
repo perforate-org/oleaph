@@ -32,6 +32,8 @@ use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Chartered, Gateway};
 use oleaph_net::{Birth, Births, Endpoint, NetError, Quic, Replicas, Server, Store};
+
+use crate::client::Publishing;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -266,6 +268,7 @@ async fn redis(
     me: Peer,
     server: &Server,
     store: &Store,
+    quic: Quic,
 ) -> Result<Option<client::Inside>, NodeError> {
     let Some(redis) = settings.redis() else {
         return Ok(None);
@@ -291,7 +294,10 @@ async fn redis(
         entry,
         client::origin()?,
     );
-    Ok(Some(client::Inside::start(listener, client, clustering)?))
+    let publishing = Publishing::new(settings.id(), quic, server);
+    Ok(Some(client::Inside::start(
+        listener, client, clustering, publishing,
+    )?))
 }
 
 /// Has each shard follow its registry, and finds the shards node `me`
@@ -419,7 +425,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
     )?;
     let quic = endpoint.transport();
     let server = endpoint.serve(store.inbox())?;
-    let redis = redis(settings, me.clone(), &server, &store).await?;
+    let redis = redis(settings, me.clone(), &server, &store, quic.clone()).await?;
     match settings.start() {
         Start::Found => {
             let voters = settings

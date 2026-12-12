@@ -68,6 +68,18 @@ fn keys_of_one_command_share_a_slot() {
                 "WATCH bar {b}1",
                 "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
             ),
+            (
+                "SUNIONSTORE bar {b}1",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
+            (
+                "SMOVE {b}1 bar m",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
+            (
+                "LMOVE {b}1 bar LEFT LEFT",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
+            ),
             ("MULTI", "+OK\r\n"),
             ("SET {b}1 z", "+QUEUED\r\n"),
             (

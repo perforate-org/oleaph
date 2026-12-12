@@ -6,7 +6,7 @@ use proptest::prelude::*;
 
 use oleaph_storage::{WriteBatch, integer};
 
-use super::{After, Connection, Cursors, MOST_PAGES};
+use super::{After, Connection, MOST_HEARD, MOST_PAGES, MOST_ROW, Relay, Server};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
 use crate::keyspace::memory::Memory;
@@ -23,8 +23,8 @@ fn one(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
 
 /// Runs each line on one connection, and shows each reply as RESP.
 fn session(memory: &Memory, lines: &[&str]) -> Vec<String> {
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(memory, &cursors, 7);
+    let server = Server::default();
+    let mut connection = Connection::new(memory, &server, 7);
     lines
         .iter()
         .map(|line| {
@@ -45,8 +45,10 @@ fn check(lines: &[(&str, &str)]) {
     }
 }
 
+mod channel;
 mod cluster;
 mod hash;
+mod list;
 mod sorted;
 mod unsorted;
 
@@ -373,8 +375,8 @@ fn the_connection_and_server_commands_answer() {
 /// Runs `lines` on one connection as one row, as a client sends them
 /// without waiting for replies: each reply as RESP.
 fn row(memory: &Memory, lines: &[&str]) -> Vec<String> {
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(memory, &cursors, 7);
+    let server = Server::default();
+    let mut connection = Connection::new(memory, &server, 7);
     let commands = lines
         .iter()
         .map(|line| crate::read(Request::new(words(line.as_bytes()).unwrap())))
@@ -537,7 +539,7 @@ fn a_row_stops_at_what_cannot_run_together() {
 fn a_long_row_runs_in_parts() {
     // Each SET writes its string and removes a hash, a sorted set and a
     // set of the name: one operation for each kind.
-    let fit = super::MOST_ROW.div_euclid(crate::part::KINDS);
+    let fit = MOST_ROW.div_euclid(crate::part::KINDS);
     for (count, rounds) in [(fit, 1), (fit + 1, 2)] {
         let memory = Memory::default();
         let lines: Vec<String> = (0..count).map(|at| format!("SET k{at} v")).collect();
@@ -554,8 +556,8 @@ fn a_long_row_runs_in_parts() {
 #[test]
 fn quit_closes_once_answered() {
     let memory = Memory::default();
-    let cursors = Cursors::default();
-    let mut connection = Connection::new(&memory, &cursors, 1);
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 1);
     let command = crate::read(Request::new(vec![b"QUIT".to_vec()])).unwrap();
     let (reply, after) = connection.run(command).now_or_never().unwrap();
     assert_eq!((reply, after), (Reply::OK, After::Close), "closes");
@@ -564,14 +566,14 @@ fn quit_closes_once_answered() {
 
 #[test]
 fn cursors_are_forgotten_oldest_first() {
-    let cursors = Cursors::default();
-    let first = cursors.keep(b"a".to_vec());
+    let server = Server::default();
+    let first = server.cursors.keep(b"a".to_vec());
     for _ in 0..super::MOST_CURSORS {
-        let _cursor = cursors.keep(b"b".to_vec());
+        let _cursor = server.cursors.keep(b"b".to_vec());
     }
-    assert_eq!(cursors.start(first), None, "forgotten");
-    assert_eq!(cursors.start(first + 1), Some(b"b".to_vec()), "kept");
-    assert_eq!(cursors.start(0), Some(Vec::new()), "zero starts");
+    assert_eq!(server.cursors.start(first), None, "forgotten");
+    assert_eq!(server.cursors.start(first + 1), Some(b"b".to_vec()), "kept");
+    assert_eq!(server.cursors.start(0), Some(Vec::new()), "zero starts");
 }
 
 /// A model of the strings: what each command does to a map.
@@ -646,8 +648,8 @@ proptest! {
     #[test]
     fn commands_do_what_the_model_does(ops in proptest::collection::vec(op(), 0..24)) {
         let memory = Memory::default();
-        let cursors = Cursors::default();
-        let mut connection = Connection::new(&memory, &cursors, 1);
+        let server = Server::default();
+        let mut connection = Connection::new(&memory, &server, 1);
         let mut held = BTreeMap::new();
         for op in &ops {
             let command = crate::read(op.request()).unwrap();
@@ -661,10 +663,10 @@ proptest! {
 /// Runs each `(client, line)` on the connection of that client, two of
 /// them on `memory`, and checks each reply.
 fn check_two(memory: &Memory, lines: &[(usize, &str, &str)]) {
-    let cursors = Cursors::default();
+    let server = Server::default();
     let mut connections = [
-        Connection::new(memory, &cursors, 1),
-        Connection::new(memory, &cursors, 2),
+        Connection::new(memory, &server, 1),
+        Connection::new(memory, &server, 2),
     ];
     for (client, line, expected) in lines {
         let connection = &mut connections[*client];
@@ -890,4 +892,46 @@ fn an_add_out_of_bounds_fails_the_whole_transaction() {
         ("INCR items", "+QUEUED\r\n"),
         ("EXEC", "*2\r\n:70\r\n:1\r\n"),
     ]);
+}
+
+#[test]
+fn reads_in_a_row_run_at_once_in_their_place() {
+    let memory = Memory::default();
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SADD a x", ":1\r\n"),
+            ("SMEMBERS a", "*1\r\n$1\r\nx\r\n"),
+            ("HGETALL h", "*0\r\n"),
+            ("LRANGE l 0 -1", "*0\r\n"),
+            ("SADD a y", ":1\r\n"),
+            ("HSET h f v", ":1\r\n"),
+            ("SMEMBERS a", "*2\r\n$1\r\nx\r\n$1\r\ny\r\n"),
+            ("HGETALL h", "*2\r\n$1\r\nf\r\n$1\r\nv\r\n"),
+            ("ZRANGE z 0 -1", "*0\r\n"),
+            ("LPOS l a", "$-1\r\n"),
+            ("SCARD a", ":2\r\n"),
+        ],
+    );
+    // Each of the seven reads in a round of its own, and the writes and
+    // SCARD in three rows.
+    assert_eq!(rounds, 10, "rounds");
+}
+
+#[test]
+fn a_row_as_wide_as_the_most_runs_in_one_round() {
+    let memory = Memory::default();
+    let lines: Vec<String> = (0..MOST_ROW).map(|n| format!("GET k{n}")).collect();
+    let asked: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|line| (line.as_str(), "$-1\r\n"))
+        .collect();
+    assert_eq!(check_row(&memory, &asked), 1, "one round");
+    let mut wider = asked.clone();
+    wider.push(("GET k", "$-1\r\n"));
+    assert_eq!(
+        check_row(&memory, &wider),
+        2,
+        "one more key, one more round"
+    );
 }

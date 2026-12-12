@@ -3,13 +3,30 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{CowMap, FEWEST, FILL, Keep, MOST, Weigh};
+use super::{CowMap, FEWEST, FILL, Keep, MOST, Weigh, Weight};
 
-/// An odd value weighs one, an even one nothing.
+/// An odd value counts as one, an even one as nothing; a key takes its
+/// length and the value's.
 impl Weigh for u32 {
-    fn weight(&self) -> u64 {
-        u64::from(self % 2)
+    fn weight(&self, key: &[u8]) -> Weight {
+        Weight::new(u64::from(self % 2), bytes(key, *self))
     }
+}
+
+/// The bytes of `key` with `value`, as the map weighs them.
+fn bytes(key: &[u8], value: u32) -> u64 {
+    u64::try_from(key.len())
+        .unwrap()
+        .saturating_add(u64::from(value % 7))
+}
+
+/// The key `CowMap::reaching` should find in `expected` for `left`.
+fn reaching(expected: &BTreeMap<Vec<u8>, u32>, left: u64) -> Option<&[u8]> {
+    let mut sum = 0;
+    expected.iter().find_map(|(key, value)| {
+        sum = bytes(key, *value).saturating_add(sum);
+        (sum > left).then_some(key.as_slice())
+    })
 }
 
 /// How many odd values `expected` holds between two bounds.
@@ -139,6 +156,7 @@ proptest! {
                     let expected_right = expected.split_off(&at);
                     prop_assert_eq!(all(&right), model(&expected_right));
                     prop_assert_eq!(right.len(), expected_right.len());
+                    sound(&right);
                 }
                 Op::Fork => {
                     let original = map.clone();
@@ -149,7 +167,14 @@ proptest! {
                 }
             }
             prop_assert_eq!(map.len(), expected.len());
+            sound(&map);
             prop_assert_eq!(map.weigh(Unbounded, Unbounded), odd(&expected, &Unbounded, &Unbounded));
+            let total: u64 = expected.iter().map(|(key, value)| bytes(key, *value)).sum();
+            prop_assert_eq!(map.bytes(), total);
+        }
+        let total = map.bytes();
+        for left in (0..=total).step_by(3).chain([total.saturating_sub(1)]) {
+            prop_assert_eq!(map.reaching(left), reaching(&expected, left), "{}", left);
         }
         prop_assert_eq!(all(&map), model(&expected));
         for (key, value) in &expected {
@@ -275,6 +300,111 @@ fn a_map_shows_as_its_entries() {
     assert_eq!(format!("{map:?}"), format!("{model:?}"));
     let range = map.range(Unbounded, Excluded(&b"b"[..]));
     assert_eq!(format!("{range:?}"), "Range { end: Excluded([98]), .. }");
+}
+
+/// Checks the shape of `map`: its root is a leaf or has two children or
+/// more, no other node is empty, every leaf lies at the same depth, each
+/// child's keys lie between the lows around it, and each branch weighs
+/// what its children do.
+fn sound(map: &CowMap<u32>) {
+    if let super::Node::Branch(branch) = &*map.root {
+        assert!(branch.children.len() >= 2, "a root branch of one child");
+    }
+    let mut depths = std::collections::BTreeSet::new();
+    shaped(&map.root, (Unbounded, Unbounded), 1, &mut depths);
+    assert!(depths.len() <= 1, "leaves at depths {depths:?}");
+    assert_eq!(u64::try_from(map.len()).unwrap(), map.root.weight().keys);
+}
+
+fn shaped(
+    node: &super::Node<u32>,
+    (low, high): (Bound<&[u8]>, Bound<&[u8]>),
+    depth: usize,
+    depths: &mut std::collections::BTreeSet<usize>,
+) {
+    match node {
+        super::Node::Leaf(entries) => {
+            let _new = depths.insert(depth);
+            for (key, _) in entries {
+                assert!(
+                    std::ops::RangeBounds::contains(&(low, high), &key.as_slice()),
+                    "a key out of its node"
+                );
+            }
+        }
+        super::Node::Branch(branch) => {
+            assert_eq!(branch.lows.len().saturating_add(1), branch.children.len());
+            let weight = branch.children.iter().fold(Weight::ZERO, |sum, child| {
+                assert!(child.size() > 0, "an empty node");
+                sum.plus(child.weight())
+            });
+            assert_eq!(branch.weight, weight);
+            let lows = branch.lows.iter().map(Vec::as_slice);
+            let starts = std::iter::once(low).chain(lows.clone().map(Included));
+            let ends = lows.map(Excluded).chain(std::iter::once(high));
+            for ((child, start), end) in branch.children.iter().zip(starts).zip(ends) {
+                shaped(child, (start, end), depth.saturating_add(1), depths);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_split_cuts_one_path_and_shares_the_rest() {
+    let keys: Vec<Vec<u8>> = (0..20_000_u32).map(|n| n.to_be_bytes().to_vec()).collect();
+    let mut map = CowMap::<u32>::default();
+    for (n, key) in (0_u32..).zip(&keys) {
+        map.update(key.clone(), |kept| *kept = n);
+    }
+    for at in [0_usize, 1, 7_777, 12_345, 19_999] {
+        let mut left = map.clone();
+        let right = left.split_off(&keys[at]);
+        sound(&left);
+        sound(&right);
+        assert_eq!(
+            (left.len(), right.len()),
+            (at, 20_000_usize.saturating_sub(at))
+        );
+        assert_eq!(
+            right.range(Unbounded, Unbounded).next().map(|(key, _)| key),
+            Some(&keys[at])
+        );
+        assert_eq!(
+            left.weigh(Unbounded, Unbounded)
+                .saturating_add(right.weigh(Unbounded, Unbounded)),
+            10_000
+        );
+        // Only the nodes on the path are new: the rest are the map's.
+        let fresh = fresh(&map.root, &left.root).saturating_add(fresh(&map.root, &right.root));
+        assert!(fresh <= depth(&map).saturating_mul(2), "{fresh} new nodes");
+    }
+    let mut all = map.clone();
+    let none = all.split_off(&[0xff; 5]);
+    assert_eq!((all.len(), none.len(), depth(&none)), (20_000, 0, 1));
+}
+
+/// How many nodes of `of` are not the very nodes of `kept`, by address.
+fn fresh(kept: &super::Node<u32>, of: &super::Node<u32>) -> usize {
+    let mut addresses = std::collections::BTreeSet::new();
+    let mut kept_nodes = vec![kept];
+    while let Some(node) = kept_nodes.pop() {
+        let _new = addresses.insert(std::ptr::from_ref(node).addr());
+        if let super::Node::Branch(branch) = node {
+            kept_nodes.extend(branch.children.iter().map(|child| &**child));
+        }
+    }
+    let mut count = 0_usize;
+    let mut stack = vec![of];
+    while let Some(node) = stack.pop() {
+        if addresses.contains(&(std::ptr::from_ref(node).addr())) {
+            continue;
+        }
+        count = count.saturating_add(1);
+        if let super::Node::Branch(branch) = node {
+            stack.extend(branch.children.iter().map(|child| &**child));
+        }
+    }
+    count
 }
 
 fn depth(map: &CowMap<u32>) -> usize {

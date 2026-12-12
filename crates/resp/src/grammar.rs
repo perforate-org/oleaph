@@ -3,14 +3,16 @@
 
 use oleaph_storage::Deadline;
 
+mod channel;
 mod hash;
+mod list;
 mod set;
 mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, Lives, Many,
-    Multi, Order, Renew, Sorted, Told, Unsorted, When, Whole,
+    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List, Listened,
+    Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -190,6 +192,20 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("unwatch", |words| {
         words.end().map(|()| Command::Multi(Multi::Unwatch))
     }),
+    ("subscribe", |words| {
+        channel::subscribe(words, Listened::Channel)
+    }),
+    ("psubscribe", |words| {
+        channel::subscribe(words, Listened::Pattern)
+    }),
+    ("unsubscribe", |words| {
+        Ok(channel::unsubscribe(words, Listened::Channel))
+    }),
+    ("punsubscribe", |words| {
+        Ok(channel::unsubscribe(words, Listened::Pattern))
+    }),
+    ("publish", channel::publish),
+    ("pubsub", channel::pubsub),
     ("get", |words| Ok(Command::Get(words.last()?))),
     ("set", set),
     ("setnx", |mut words| {
@@ -313,6 +329,34 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("sunion", |words| set::combined(words, Combine::Union)),
     ("sdiff", |words| set::combined(words, Combine::Diff)),
     ("sintercard", set::inter_card),
+    ("spop", set::pop),
+    ("smove", set::moved),
+    ("sinterstore", |words| set::store(words, Combine::Inter)),
+    ("sunionstore", |words| set::store(words, Combine::Union)),
+    ("sdiffstore", |words| set::store(words, Combine::Diff)),
+    ("srandmember", set::sample),
+    ("lpush", |words| {
+        list::push(words, Side::Front, When::Always)
+    }),
+    ("rpush", |words| list::push(words, Side::Back, When::Always)),
+    ("lpushx", |words| {
+        list::push(words, Side::Front, When::Present)
+    }),
+    ("rpushx", |words| {
+        list::push(words, Side::Back, When::Present)
+    }),
+    ("lpop", |words| list::pop(words, Side::Front)),
+    ("rpop", |words| list::pop(words, Side::Back)),
+    ("llen", |words| Ok(Command::List(List::Len(words.last()?)))),
+    ("lindex", list::index),
+    ("lrange", list::range),
+    ("lset", list::set),
+    ("linsert", list::insert),
+    ("lrem", list::rem),
+    ("ltrim", list::trim),
+    ("lmove", list::moved),
+    ("rpoplpush", list::pop_push),
+    ("lpos", list::pos),
 ];
 
 /// The command `request` asks for.

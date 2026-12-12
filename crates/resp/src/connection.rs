@@ -3,18 +3,27 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
+mod hub;
+mod indexed;
+mod listen;
 mod plan;
+mod settle;
 
+use futures_util::future::join_all;
 use oleaph_client::{Error, Ranking};
 use oleaph_storage::{
     Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, Version, Watch, group,
 };
 use parking_lot::Mutex;
 
-use self::plan::{Alone, Plan};
+use self::hub::Hub;
+use self::listen::Listens;
+use self::plan::{Alone, Plan, Read};
 use crate::command::{
-    Ask, Catalog, Combine, Command, Control, Gathered, Multi, Reading, Told, Whole,
+    Ask, Catalog, Channel, Combine, Command, Control, Gathered, Multi, Reading, Told, Whole,
 };
 use crate::keyspace::Keyspace;
 use crate::part;
@@ -33,15 +42,116 @@ const MOST_PAGES: usize = 1 << 10;
 /// past them, the rest of the row runs as another.
 const MOST_ROW: usize = 256;
 
+/// Commands in a row, waiting to run: plans that run together, then reads
+/// that came after them, which run at once, each in a round trip of its
+/// own. A plan that comes after reads runs once they ran.
+#[derive(Debug, Default)]
+struct Row {
+    plans: Vec<Plan>,
+    reads: Vec<Read>,
+}
+
 /// The version of Redis this server answers as, for clients that choose
 /// what to send by it.
 const REDIS_VERSION: &str = "7.4.0";
+
+/// The most bytes of what a connection heard that it sends at once.
+const MOST_HEARD: usize = 64 << 10;
+
+/// What a server holds for all its connections: where each scan stands,
+/// who listens on which channel, and where else what is published goes.
+#[derive(Debug, Default)]
+pub struct Server {
+    cursors: Cursors,
+    hub: Hub,
+    relay: Option<Arc<dyn Relay>>,
+}
+
+/// Where a server hands on what its clients publish, beyond them: to the
+/// other servers of a cluster, which hand it to their own listeners.
+pub trait Relay: Send + Sync + fmt::Debug {
+    /// Hands on `message`, published on `channel` here.
+    fn relay(&self, channel: &[u8], message: &[u8]);
+}
+
+impl Server {
+    /// A server that hands on what its clients publish through `relay`.
+    #[must_use]
+    pub fn relaying(relay: Arc<dyn Relay>) -> Self {
+        Self {
+            relay: Some(relay),
+            ..Self::default()
+        }
+    }
+
+    /// Hands `message`, published on `channel` at another server, to the
+    /// connections that listen on it here.
+    pub fn hear(&self, channel: &[u8], message: &[u8]) {
+        let _reached = self.hub.publish(channel, message);
+    }
+
+    /// A cursor for a scan that goes on at `start`.
+    fn cursor(&self, start: Vec<u8>) -> u64 {
+        self.cursors.keep(start)
+    }
+
+    /// Where the scan `cursor` names goes on, if this server gave it and
+    /// still holds it.
+    fn resumed(&self, cursor: u64) -> Option<Vec<u8>> {
+        self.cursors.start(cursor)
+    }
+
+    /// Stops connection `id`, which listens on `listens`, listening on
+    /// anything.
+    fn quiet(&self, listens: &mut Listens, id: u64) {
+        listens.quiet(&self.hub, id);
+    }
+
+    /// Runs `channel`, a command about channels, for connection `id`,
+    /// which listens on `listens`.
+    fn channel(&self, listens: &mut Listens, id: u64, channel: Channel) -> Reply {
+        let hub = &self.hub;
+        match channel {
+            Channel::Subscribe(listened, names) => listens.subscribe((hub, id), listened, names),
+            Channel::Unsubscribe(listened, names) => {
+                listens.unsubscribe((hub, id), listened, names)
+            }
+            Channel::Publish(channel, message) => Reply::count(self.publish(&channel, &message)),
+            Channel::Channels(pattern) => Reply::Array(
+                hub.channels(pattern.as_ref())
+                    .into_iter()
+                    .map(Reply::Bulk)
+                    .collect(),
+            ),
+            Channel::NumSub(channels) => Reply::Map(
+                channels
+                    .into_iter()
+                    .map(|name| {
+                        let count = hub.listening(&name);
+                        (Reply::Bulk(name), Reply::count(count))
+                    })
+                    .collect(),
+            ),
+            Channel::NumPat => Reply::count(hub.patterns()),
+        }
+    }
+
+    /// Hands `message`, published on `channel` by a client, to the
+    /// connections that listen on it here, and on through the relay: how
+    /// many it reached here.
+    fn publish(&self, channel: &[u8], message: &[u8]) -> usize {
+        if let Some(relay) = &self.relay {
+            relay.relay(channel, message);
+        }
+        self.hub.publish(channel, message)
+    }
+}
 
 /// Where each `SCAN` a server answered stands: the key the next page
 /// starts at, by cursor. A scan may go on over any connection, as with
 /// Redis, so the cursors belong to the server.
 #[derive(Debug, Default)]
-pub struct Cursors {
+struct Cursors {
     held: Mutex<Held>,
 }
 
@@ -90,7 +200,7 @@ pub enum After {
 #[derive(Debug)]
 pub struct Connection<'server, K> {
     keyspace: &'server K,
-    cursors: &'server Cursors,
+    server: &'server Server,
     id: u64,
     protocol: Protocol,
     name: Option<Vec<u8>>,
@@ -99,6 +209,8 @@ pub struct Connection<'server, K> {
     /// The keys `WATCH` named since the last `EXEC`, and the version they
     /// were watched at.
     watched: Option<Watch>,
+    /// The channels and patterns it listens on.
+    listens: Listens,
 }
 
 /// The commands a transaction queued.
@@ -111,19 +223,40 @@ enum Queue {
 }
 
 impl<'server, K: Keyspace> Connection<'server, K> {
-    /// The connection numbered `id` to `keyspace`, whose scans are held
-    /// in `cursors`. It speaks RESP2 until `HELLO 3`.
+    /// The connection numbered `id` to `keyspace`, one of `server`'s,
+    /// which holds its scans and channels. Each connection of a server
+    /// has an id of its own. It speaks RESP2 until `HELLO 3`.
     #[must_use]
-    pub const fn new(keyspace: &'server K, cursors: &'server Cursors, id: u64) -> Self {
+    pub fn new(keyspace: &'server K, server: &'server Server, id: u64) -> Self {
         Self {
             keyspace,
-            cursors,
+            server,
             id,
             protocol: Protocol::Resp2,
             name: None,
             queued: None,
             watched: None,
+            listens: Listens::default(),
         }
+    }
+
+    /// Waits until the connection hears something on a channel it
+    /// listens on, which is never while it listens on none, then appends
+    /// what it heard, and what else waits, as pushes. Whether it goes
+    /// on: it closes when it fell too far behind.
+    pub async fn heard(&mut self, out: &mut Vec<u8>) -> After {
+        let Some(first) = self.listens.heard().await else {
+            return After::Close;
+        };
+        first.encode(self.protocol, out);
+        while out.len() < MOST_HEARD {
+            match self.listens.ready() {
+                Ok(Some(reply)) => reply.encode(self.protocol, out),
+                Ok(None) => break,
+                Err(_behind) => return After::Close,
+            }
+        }
+        After::Open
     }
 
     /// The version of the protocol it speaks.
@@ -149,13 +282,15 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// only read, they read their keys at one version of each shard;
     /// otherwise their operations run in one script, in order, where their
     /// keys lie on one shard. When they cannot, as when their keys lie on
-    /// several shards or an operation fails, each runs on its own.
+    /// several shards or an operation fails, each runs on its own. Reads
+    /// of values other than strings in a row, as `SMEMBERS`, each take a
+    /// round trip of their own, all at once.
     pub async fn run_all(
         &mut self,
         commands: Vec<Result<Command, Refusal>>,
     ) -> Vec<(Reply, After)> {
         let mut replies = Vec::with_capacity(commands.len());
-        let mut row: Vec<Plan> = Vec::new();
+        let mut row = Row::default();
         for command in commands {
             if self.step(command, &mut row, &mut replies).await == After::Close {
                 return replies;
@@ -171,7 +306,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     async fn step(
         &mut self,
         command: Result<Command, Refusal>,
-        row: &mut Vec<Plan>,
+        row: &mut Row,
         replies: &mut Vec<(Reply, After)>,
     ) -> After {
         if self.queued.is_some() {
@@ -180,14 +315,21 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             replies.push((reply, after));
             return after;
         }
+        let command = match self.heed(command) {
+            Ok(command) => command,
+            Err(reply) => {
+                self.run_row(row, replies).await;
+                replies.push((reply, After::Open));
+                return After::Open;
+            }
+        };
         match command.map(Plan::of) {
             Ok(Ok(plan)) => {
-                if let Err(refusal) = self.routed(plan.keys()) {
-                    self.run_row(row, replies).await;
-                    replies.push((Reply::from(refusal), After::Open));
-                } else {
-                    self.queue(row, plan, replies).await;
-                }
+                self.take(plan, row, replies).await;
+                After::Open
+            }
+            Ok(Err(Alone::Read(read))) => {
+                row.reads.push(read);
                 After::Open
             }
             Err(refusal) => {
@@ -204,20 +346,45 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
     }
 
-    /// Adds `plan` to `row`, running the row first if it would grow past
-    /// [`MOST_ROW`].
-    async fn queue(&self, row: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
-        let width: usize = row.iter().map(Plan::width).sum();
-        if width.saturating_add(plan.width()) > MOST_ROW {
+    /// Adds `plan` to `row`, once the reads before it ran, or refuses it
+    /// once the row ran when its keys lie elsewhere.
+    async fn take(&self, plan: Plan, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+        if let Err(refusal) = self.routed(plan.keys()) {
+            self.run_row(row, replies).await;
+            replies.push((Reply::from(refusal), After::Open));
+            return;
+        }
+        if !row.reads.is_empty() {
             self.run_row(row, replies).await;
         }
-        row.push(plan);
+        self.queue(&mut row.plans, plan, replies).await;
     }
 
-    /// Runs the commands of `row` together, emptying it, and adds their
-    /// replies to `replies`.
-    async fn run_row(&self, row: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
-        let plans = std::mem::take(row);
+    /// Adds `plan` to `plans`, running them first if they would grow past
+    /// [`MOST_ROW`].
+    async fn queue(&self, plans: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
+        let width: usize = plans.iter().map(Plan::width).sum();
+        if width.saturating_add(plan.width()) > MOST_ROW {
+            self.run_plans(plans, replies).await;
+        }
+        plans.push(plan);
+    }
+
+    /// Runs the commands of `row`, emptying it, and adds their replies to
+    /// `replies`: its plans together, then its reads at once, at most
+    /// [`MOST_ROW`] at a time.
+    async fn run_row(&self, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+        self.run_plans(&mut row.plans, replies).await;
+        for reads in std::mem::take(&mut row.reads).chunks(MOST_ROW) {
+            let answered = join_all(reads.iter().map(|read| self.read(read.clone()))).await;
+            replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
+        }
+    }
+
+    /// Runs `plans` together, emptying them, and adds their replies to
+    /// `replies`.
+    async fn run_plans(&self, plans: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
+        let plans = std::mem::take(plans);
         let answered = match plans.as_slice() {
             [] => Vec::new(),
             [plan] => vec![self.run_one(plan).await],
@@ -411,11 +578,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 // A write to a hash's field writes its head too.
                 let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
                 self.routed(keys.iter().map(Vec::as_slice))?;
-                let at = match self.keyspace.watch(&keys).await {
-                    Ok(at) => at,
-                    Err(Error::Scattered) => return Err(Refusal::CrossSlot),
-                    Err(error) => return Err(error.into()),
-                };
+                let at = self.watch(&keys).await?;
                 self.watched = Some(watched(self.watched.take(), at, keys));
                 Ok(Reply::OK)
             }
@@ -438,25 +601,67 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
-            Alone::Whole(name, whole) => match self.routed([group::prefix(&name).as_slice()]) {
-                Ok(()) => self.whole(&name, whole).await,
-                Err(refusal) => Err(refusal),
-            },
-            Alone::Ranking(name, ask, reading) => {
-                match self.routed([group::prefix(&name).as_slice()]) {
-                    Ok(()) => self.ranking(&name, ask, reading).await,
+            Alone::Read(read) => Ok(self.read(read).await),
+            Alone::Channel(channel) => Ok(self.server.channel(&mut self.listens, self.id, channel)),
+            Alone::Store(destination, names, combine) => {
+                let every = std::iter::once(&destination).chain(&names);
+                let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
+                match self.routed(prefixes.iter().map(Vec::as_slice)) {
+                    Ok(()) => self.store(&destination, &names, combine).await,
                     Err(refusal) => Err(refusal),
                 }
             }
-            Alone::Gather(names, combine, gathered) => {
-                let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
+            Alone::Move(source, destination, member) => {
+                let prefixes = [group::prefix(&source), group::prefix(&destination)];
                 match self.routed(prefixes.iter().map(Vec::as_slice)) {
-                    Ok(()) => self.gather(&names, combine, gathered).await,
+                    Ok(()) => self.moved(&source, &destination, &member).await,
                     Err(refusal) => Err(refusal),
                 }
             }
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
+    }
+
+    /// Runs `read`, in a round trip of its own.
+    async fn read(&self, read: Read) -> Reply {
+        let prefixes: Vec<_> = read.names().map(group::prefix).collect();
+        if let Err(refusal) = self.routed(prefixes.iter().map(Vec::as_slice)) {
+            return refusal.into();
+        }
+        let replied = match read {
+            Read::Whole(name, whole) => self.whole(&name, whole).await,
+            Read::Ranking(name, ask, reading) => self.ranking(&name, ask, reading).await,
+            Read::Gather(names, combine, gathered) => self.gather(&names, combine, gathered).await,
+            Read::Index(name, first, last, many) => {
+                indexed::index(self.keyspace, &name, (first, last), many).await
+            }
+            Read::Seek(name, value, seek) => {
+                indexed::seek(self.keyspace, &name, &value, seek).await
+            }
+        };
+        replied.unwrap_or_else(Reply::from)
+    }
+
+    /// `command`, as a connection that listens on channels in RESP2
+    /// takes it, or the reply in its place: there, it takes only the
+    /// commands about listening, `QUIT` and `RESET`, and `PING` answers
+    /// as an array.
+    fn heed(&self, command: Result<Command, Refusal>) -> Result<Result<Command, Refusal>, Reply> {
+        if self.protocol == Protocol::Resp3 || self.listens.count() == 0 {
+            return Ok(command);
+        }
+        match command {
+            Ok(Command::Control(Control::Ping(message))) => Err(Reply::Array(vec![
+                Reply::text("pong"),
+                Reply::Bulk(message.unwrap_or_default()),
+            ])),
+            Ok(
+                Command::Channel(Channel::Subscribe(..) | Channel::Unsubscribe(..))
+                | Command::Control(Control::Quit | Control::Reset),
+            )
+            | Err(_) => Ok(command),
+            Ok(_other) => Err(Refusal::Listening.into()),
+        }
     }
 
     /// Runs a command about the connection or the server, which touches
@@ -478,6 +683,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Select(0) | Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
             Control::Select(_) => Refusal::Database.into(),
             Control::Reset => {
+                self.server.quiet(&mut self.listens, self.id);
                 self.protocol = Protocol::Resp2;
                 self.name = None;
                 self.queued = None;
@@ -554,7 +760,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         pattern: Option<&Pattern>,
         kind: Option<&[u8]>,
     ) -> Result<Reply, Refusal> {
-        let start = self.cursors.start(cursor).ok_or(Refusal::Cursor)?;
+        let start = self.server.resumed(cursor).ok_or(Refusal::Cursor)?;
         let (entries, next) = self.keyspace.page(&start).await?.into_parts();
         let keys = names(entries)
             .filter(|(name, held)| {
@@ -563,7 +769,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             })
             .map(|(name, _)| Reply::Bulk(name))
             .collect();
-        let next = next.map_or(0, |next| self.cursors.keep(next));
+        let next = next.map_or(0, |next| self.server.cursor(next));
         Ok(Reply::Array(vec![
             Reply::text(&next.to_string()),
             Reply::Array(keys),
@@ -708,6 +914,12 @@ fn telling(lifetime: Option<Lifetime>, now: Deadline, told: Told) -> i64 {
 /// That a script answered `answer`, which its operation does not.
 fn unexpected(answer: Option<&Said>) -> Refusal {
     Refusal::Store(Error::Failed(format!("unexpected answer {answer:?}")))
+}
+
+impl<K> Drop for Connection<'_, K> {
+    fn drop(&mut self) {
+        self.server.quiet(&mut self.listens, self.id);
+    }
 }
 
 #[cfg(test)]

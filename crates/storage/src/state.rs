@@ -13,7 +13,7 @@ use oleaph_tree::{Checkpoints, TreeError};
 use crate::across::{Deadline, TxnId};
 use crate::command::Command;
 use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::script::{Holding, Script};
+use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
 use crate::lifetime::{Lifetime, Stored};
@@ -37,19 +37,18 @@ use self::medium::{Due, Reached, is_ordered};
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
-pub use self::spans::Spans;
 pub use self::standing::{Stage, Standing};
-pub use self::strata::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
+pub use self::strata::{Budget, Layering, Restrata, Spans, Strata, StrataRange, Stratified};
 
 mod any;
 mod chunks;
 mod clock;
 mod footprint;
+mod holding;
 mod locks;
 mod medium;
 mod paged;
 mod parcel;
-mod spans;
 mod standing;
 mod strata;
 
@@ -977,8 +976,8 @@ impl<M: Keys> KvStateOn<M> {
         self.iter().next().transpose().map(|first| first.is_none())
     }
 
-    /// The bytes the keys take, every kept version included: in pages, a
-    /// tally the pages keep; in memory, it walks every key.
+    /// The bytes the keys take, every kept version included: a tally the
+    /// pages, or the tree in memory, keep.
     ///
     /// # Errors
     ///
@@ -999,8 +998,8 @@ impl<M: Keys> KvStateOn<M> {
     /// It is the first key past the first whose keys before it take at
     /// least half, or the last key when the last key alone takes more
     /// than half. `None` when the state keeps fewer than two keys, so that
-    /// no split leaves both sides with a key. In pages, it goes down the
-    /// tree by the tallies of its branches; in memory, it walks every key.
+    /// no split leaves both sides with a key. It goes down the tree, in
+    /// pages or in memory, by the tallies of its branches.
     ///
     /// A key of a [`group`](crate::group) moves the split to where its
     /// slot begins, so that the slot stays whole: `None` when no key lies
@@ -1915,30 +1914,6 @@ enum Forgot {
 }
 
 } // verus!
-
-/// A state's keys as a script that applies to it runs on them.
-impl<M: Keys> Holding for &KvStateOn<M> {
-    type Error = M::Error;
-
-    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
-        self.stored(key)
-    }
-
-    fn keys_between(
-        &mut self,
-        start: Bound<&[u8]>,
-        end: Bound<&[u8]>,
-    ) -> Result<Vec<Vec<u8>>, M::Error> {
-        let mut keys = Vec::new();
-        for record in self.histories(start, end) {
-            let (key, history) = record?;
-            if value_at(history, self.version).is_some() {
-                keys.push(key.into_owned());
-            }
-        }
-        Ok(keys)
-    }
-}
 
 /// The value `history` reads at `at`, lent when `history` is.
 fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {

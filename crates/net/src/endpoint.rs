@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oleaph_client::{Reach, Reply, Request};
@@ -18,6 +18,7 @@ use crate::Inbox;
 use crate::bft::Replicas;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
+use crate::publish::{self, Hearing};
 use crate::roster::{Caller, Members, Roster};
 use crate::steer::{Steer, Steered, leading};
 use crate::tls::{Identity, presented_key};
@@ -156,6 +157,7 @@ impl Endpoint {
         let serving = Serving {
             inbox,
             quic,
+            hearing: Arc::default(),
             #[cfg(feature = "bft")]
             committees: self.committees,
         };
@@ -178,6 +180,13 @@ pub struct Server {
 }
 
 impl Server {
+    /// Has `hearing` take the messages other nodes publish to this one.
+    /// Until it does, and after the first, they are dropped: a message
+    /// published on a channel reaches those who listen then, if any.
+    pub fn hear_with(&self, hearing: Arc<dyn Hearing>) {
+        let _taken = self.serving.hearing.set(hearing);
+    }
+
     /// A way to reach the nodes that answers what is asked of `me`, the
     /// node this server serves, on its own replicas, without a round
     /// through the network: for a client running inside the node.
@@ -222,6 +231,8 @@ impl Drop for Server {
 struct Serving {
     inbox: Inbox,
     quic: Quic,
+    /// What takes the messages other nodes publish here, once set.
+    hearing: Arc<OnceLock<Arc<dyn Hearing>>>,
     #[cfg(feature = "bft")]
     committees: Replicas,
 }
@@ -295,20 +306,28 @@ fn cut_off(connection: &quinn::Connection) {
     connection.close(quinn::VarInt::from_u32(2), b"not a member");
 }
 
-/// Delivers the Raft messages a node posts on `recv`, one after another,
-/// for as long as it stays a member. Nothing answers them: a message its
-/// replica refuses is dropped, as the network may drop one. A message
-/// that does not decode, or claims another sender, ends the stream: the
-/// rest of it cannot be trusted either.
+/// Takes the messages a peer posts on `recv`, one after another, on the
+/// channel its first byte names: Raft mail, or messages published on
+/// channels.
 async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     let mut tag = [0];
     let Ok(()) = recv.read_exact(&mut tag).await else {
         return;
     };
-    // Only Raft mail is posted.
-    if Channel::split(&tag) != Some((Channel::Raft, &[])) {
-        return;
+    match Channel::split(&tag) {
+        Some((Channel::Raft, [])) => mail(posting, recv, serving).await,
+        Some((Channel::Publish, [])) => heard(posting, recv, serving).await,
+        // Nothing else is posted.
+        Some(_) | None => {}
     }
+}
+
+/// Delivers the Raft messages a node posts on `recv`, one after another,
+/// for as long as it stays a member. Nothing answers them: a message its
+/// replica refuses is dropped, as the network may drop one. A message
+/// that does not decode, or claims another sender, ends the stream: the
+/// rest of it cannot be trusted either.
+async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
     while let Ok(Some(message)) = frame::next(&mut recv).await {
         match posting.roster.identify(&posting.key) {
             Some(Caller::Node(sender)) => {
@@ -319,6 +338,27 @@ async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving)
                 }
             }
             // Only nodes take part in replication.
+            Some(Caller::Client | Caller::Member(_)) => return,
+            None => return cut_off(&posting.connection),
+        }
+    }
+}
+
+/// Hands the messages a node publishes on `recv` to whoever hears them
+/// here, for as long as it stays a member. One that does not decode ends
+/// the stream.
+async fn heard(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+    while let Ok(Some(published)) = frame::next(&mut recv).await {
+        match posting.roster.identify(&posting.key) {
+            Some(Caller::Node(_)) => {
+                let Some((channel, message)) = publish::decode(&published) else {
+                    return;
+                };
+                if let Some(hearing) = serving.hearing.get() {
+                    hearing.hear(channel, message);
+                }
+            }
+            // Only nodes publish to each other.
             Some(Caller::Client | Caller::Member(_)) => return,
             None => return cut_off(&posting.connection),
         }
@@ -366,7 +406,8 @@ async fn stream(
             Caller::Client | Caller::Member(_),
         )
         | (Some((Channel::Bft, _)), Caller::Client) => Response::Refused(Refusal::Forged).encode(),
-        (None, _) => Response::Refused(Refusal::Malformed).encode(),
+        // Published messages are posted, never asked.
+        (Some((Channel::Publish, _)) | None, _) => Response::Refused(Refusal::Malformed).encode(),
     };
     if send.write_all(&answer).await.is_ok() {
         drop(send.finish());

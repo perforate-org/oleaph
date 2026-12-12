@@ -60,6 +60,7 @@ mod bft;
 mod connection;
 mod endpoint;
 mod frame;
+mod publish;
 mod roster;
 mod steer;
 mod tls;
@@ -69,6 +70,7 @@ mod wall;
 pub use bft::{BftReplica, Birth, Births, Replicas, Taken, Wire, Wiring};
 pub use connection::{Quic, QuicLink};
 pub use endpoint::{Endpoint, Near, NetError, Server};
+pub use publish::{Hearing, Publisher};
 pub use steer::{Leading, Steer, Steered, leading};
 pub use wall::Wall;
 

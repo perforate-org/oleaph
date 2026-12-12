@@ -8,6 +8,7 @@
 //! others, and a command on one kind refuses a key that holds another.
 
 mod hash;
+mod list;
 mod sorted;
 mod unsorted;
 
@@ -16,14 +17,15 @@ use std::borrow::Cow;
 use oleaph_storage::{Answer as Said, Deadline, Lifetime, Members, Op, WriteBatch};
 
 pub(super) use self::hash::Fielded;
+use self::list::Listed;
 pub(super) use self::sorted::reply_found;
 use self::sorted::{Ranked as RankedShape, Scored};
 use self::unsorted::Membered;
-pub(super) use self::unsorted::{combined, reply_gathered};
+pub(super) use self::unsorted::{combined, moving, reply_gathered, stored};
 use super::{telling, unexpected};
 use crate::command::{
-    Answer, Ask, Combine, Command, Control, Ends, Gathered, Lives, Multi, Reading, Renew, Told,
-    When, Whole,
+    Answer, Ask, Channel, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi, Reading,
+    Renew, Seek, Told, When, Whole,
 };
 use crate::part;
 use crate::pattern::Pattern;
@@ -60,6 +62,24 @@ pub(super) enum Alone {
     },
     /// `KEYS`.
     Keys(Pattern),
+    /// A read of a value of a kind other than a string.
+    Read(Read),
+    /// `SINTERSTORE` and its kin: the sets of these names read whole,
+    /// combined, and written to the first name, as long as what was read
+    /// stands.
+    Store(Vec<u8>, Vec<Vec<u8>>, Combine),
+    /// `SMOVE`: a member read, then moved from the first set to the
+    /// second, as long as what was read stands.
+    Move(Vec<u8>, Vec<u8>, Vec<u8>),
+    /// About channels.
+    Channel(Channel),
+}
+
+/// A command that reads, in a round trip of its own, the value of a name
+/// that is not a string, and writes nothing: reads of this kind in a row
+/// run at once, each on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Read {
     /// `HGETALL` and its kin: every field of a hash, read as a range.
     Whole(Vec<u8>, Whole),
     /// `ZRANGE` and its kin: a read of the sorted set of a name by rank
@@ -68,6 +88,25 @@ pub(super) enum Alone {
     /// `SMEMBERS` and its kin: the sets of these names read whole, and
     /// combined.
     Gather(Vec<Vec<u8>>, Combine, Gathered),
+    /// `LINDEX` and `LRANGE`: the values of the list of a name from one
+    /// index to another, one or many.
+    Index(Vec<u8>, i64, i64, Many),
+    /// `LPOS`: where the list of a name holds a value.
+    Seek(Vec<u8>, Vec<u8>, Seek),
+}
+
+impl Read {
+    /// The names it reads.
+    pub(super) fn names(&self) -> impl Iterator<Item = &[u8]> {
+        let names: &[Vec<u8>] = match self {
+            Self::Gather(names, ..) => names,
+            Self::Whole(name, _)
+            | Self::Ranking(name, ..)
+            | Self::Index(name, ..)
+            | Self::Seek(name, ..) => std::slice::from_ref(name),
+        };
+        names.iter().map(Vec::as_slice)
+    }
 }
 
 /// What a plan does with the keys.
@@ -128,6 +167,11 @@ enum Shape {
     /// From a set's members, read after its kinds: `SISMEMBER` and its
     /// kin.
     Members(Membered),
+    /// The members a pick took, one or many: `SPOP`.
+    Popped(Many),
+    /// From what a list's edit answered, or its head: `LPUSH` and its
+    /// kin.
+    Listed(Listed),
 }
 
 impl Plan {
@@ -193,8 +237,10 @@ impl Plan {
             Command::Hash(command) => hash::plan(command)?,
             Command::Sorted(command) => sorted::plan(command)?,
             Command::Unsorted(command) => unsorted::plan(command)?,
+            Command::List(command) => list::plan(command)?,
             Command::Control(control) => return Err(Alone::Control(control)),
             Command::Multi(multi) => return Err(Alone::Multi(multi)),
+            Command::Channel(channel) => return Err(Alone::Channel(channel)),
             Command::Scan {
                 cursor,
                 pattern,
@@ -266,6 +312,7 @@ impl Plan {
             Shape::Fields(fielded) => fielded.reply(values)?,
             Shape::Scores(scored) => scored.reply(values)?,
             Shape::Members(membered) => membered.reply(values)?,
+            Shape::Listed(Listed::Length) => Listed::length(&values)?,
             Shape::Written
             | Shape::Set(..)
             | Shape::SetNx
@@ -277,7 +324,9 @@ impl Plan {
             | Shape::First
             | Shape::Added
             | Shape::Taken
-            | Shape::Ranked(_) => return Err(unexpected(None)),
+            | Shape::Ranked(_)
+            | Shape::Popped(_)
+            | Shape::Listed(_) => return Err(unexpected(None)),
         })
     }
 
@@ -296,8 +345,11 @@ impl Plan {
             | Shape::Kind
             | Shape::Fields(_)
             | Shape::Scores(_)
-            | Shape::Members(_) => self.reply_read(values_of(answers)?)?,
+            | Shape::Members(_)
+            | Shape::Listed(Listed::Length) => self.reply_read(values_of(answers)?)?,
             Shape::Ranked(ranked) => ranked.reply(answers)?,
+            Shape::Popped(count) => unsorted::reply_popped(count, answers)?,
+            Shape::Listed(listed) => listed.reply_ran(answers)?,
             Shape::Written => Reply::OK,
             Shape::Set(when, Answer::Done) if when.admits(old()?.as_deref()) => Reply::OK,
             Shape::Set(_, Answer::Done) => Reply::Nil,
@@ -475,12 +527,15 @@ fn headed(name: &[u8]) -> impl Iterator<Item = Members> {
 /// Removals of what each of `names` holds, a part for each name: its
 /// string, and each kind with a head, with its members.
 fn removing(names: &[Vec<u8>]) -> How {
-    let removals = names.iter().flat_map(|name| {
-        let key = part::string(name);
-        let cleared = headed(name).map(|members| Op::Clear { members });
-        std::iter::once(Op::Take { key }).chain(cleared)
-    });
-    How::Run(removals.collect())
+    How::Run(names.iter().flat_map(|name| removals(name)).collect())
+}
+
+/// Removals of what `name` holds: its string, and each kind with a head,
+/// with its members.
+fn removals(name: &[u8]) -> impl Iterator<Item = Op> {
+    let key = part::string(name);
+    let cleared = headed(name).map(|members| Op::Clear { members });
+    std::iter::once(Op::Take { key }).chain(cleared)
 }
 
 /// A new lifetime, ending as `ends` says, for what `name` holds, when
@@ -503,6 +558,11 @@ fn expiring(name: &[u8], ends: Ends, when: Renew) -> How {
 fn on_string(name: &[u8], op: impl FnOnce(Vec<u8>) -> Op) -> How {
     let ops = std::iter::once(op(part::string(name))).chain(refusing(name, part::Kind::String));
     How::Run(ops.collect())
+}
+
+/// `ops` on what `name` holds as `kind`, which refuse the other kinds.
+fn writing(name: &[u8], kind: part::Kind, ops: impl IntoIterator<Item = Op>) -> How {
+    How::Run(ops.into_iter().chain(refusing(name, kind)).collect())
 }
 
 /// Operations that refuse whatever `name` holds other than `kind`.

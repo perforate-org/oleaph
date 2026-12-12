@@ -178,6 +178,7 @@ impl Error {
             | Reply::Values(..)
             | Reply::Entries(_)
             | Reply::Ranked(_)
+            | Reply::Indexed(_)
             | Reply::Parcel(_)
             | Reply::Digests(_)
             | Reply::Applied(_)

@@ -5,11 +5,13 @@
 //! one version. A read of whole sets runs alone.
 
 use std::collections::BTreeSet;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
-use oleaph_storage::{Act, Op};
+use oleaph_storage::{Act, Answer as Said, Draw, Op};
 
-use super::{Alone, How, KINDS, Shape, When, refusing};
-use crate::command::{Combine, Gathered, Many, Unsorted};
+use super::{Alone, How, KINDS, Read, Shape, When, refusing, removals};
+use crate::command::{Combine, Gathered, Many, Sample, Unsorted};
+use crate::connection::unexpected;
 use crate::part::{self, Kind};
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -81,12 +83,81 @@ pub(super) fn plan(command: Unsorted) -> Result<(How, Shape), Alone> {
             many: Many::Many,
         } => (reading(&key, members), Shape::Members(Membered::Are)),
         Unsorted::Card(key) => (reading(&key, []), Shape::Members(Membered::Count)),
+        Unsorted::Pop { key, count, take } => {
+            let pick = Op::Pick {
+                members: part::set(&key),
+                seed: seed(),
+                count: take,
+            };
+            (writing(&key, [pick]), Shape::Popped(count))
+        }
         Unsorted::Read {
             keys,
             combine,
             gathered,
-        } => return Err(Alone::Gather(keys, combine, gathered)),
+        } => return Err(Alone::Read(Read::Gather(keys, combine, gathered))),
+        Unsorted::Store {
+            destination,
+            keys,
+            combine,
+        } => return Err(Alone::Store(destination, keys, combine)),
+        Unsorted::Move {
+            source,
+            destination,
+            member,
+        } => return Err(Alone::Move(source, destination, member)),
     })
+}
+
+/// What `SPOP` replies, its pick having answered first in `answers`:
+/// the member, or nil, or an array of them.
+pub(super) fn reply_popped(count: Many, answers: &[Said]) -> Result<Reply, Refusal> {
+    let first = answers.first();
+    let Some(Said::Values(names)) = first else {
+        return Err(unexpected(first));
+    };
+    let mut names = names.iter().cloned().map(Reply::Bulk);
+    Ok(match count {
+        Many::One => names.next().unwrap_or(Reply::Nil),
+        Many::Many => Reply::Array(names.collect()),
+    })
+}
+
+/// What `SINTERSTORE` and its kin write: `members` in the set
+/// `destination` names, in place of whatever it held.
+pub(in crate::connection) fn stored(destination: &[u8], members: &BTreeSet<Vec<u8>>) -> Vec<Op> {
+    let puts = members.iter().map(|member| {
+        act(
+            destination,
+            member,
+            Act::Put {
+                value: Vec::new(),
+                when: When::Always,
+            },
+        )
+    });
+    removals(destination).chain(puts).collect()
+}
+
+/// What `SMOVE` writes: `member` taken from the set `source` names and
+/// put in the one `destination` names, which refuses the other kinds.
+pub(in crate::connection) fn moving(source: &[u8], destination: &[u8], member: &[u8]) -> Vec<Op> {
+    let put = Act::Put {
+        value: Vec::new(),
+        when: When::Always,
+    };
+    [
+        act(source, member, Act::Take),
+        act(destination, member, put),
+    ]
+    .into_iter()
+    .chain(refusing(destination, Kind::Set))
+    .collect()
+}
+
+/// A seed no one can foresee, for a draw of members.
+fn seed() -> u64 {
+    RandomState::new().build_hasher().finish()
 }
 
 /// `act` on `member` of the set `name` names.
@@ -99,8 +170,7 @@ fn act(name: &[u8], member: &[u8], act: Act) -> Op {
 
 /// `ops` on the set `name` names, which refuse the other kinds.
 fn writing(name: &[u8], ops: impl IntoIterator<Item = Op>) -> How {
-    let refuse = refusing(name, Kind::Set);
-    How::Run(ops.into_iter().chain(refuse).collect())
+    super::writing(name, Kind::Set, ops)
 }
 
 /// A read of what the key `name` holds, and then of `members` of its set.
@@ -155,6 +225,40 @@ pub(in crate::connection) fn reply_gathered(
                 .map(Reply::Bulk)
                 .collect();
             Reply::Array(vec![Reply::text("0"), Reply::Array(page)])
+        }
+        Gathered::Sample(sample) => sampled(
+            &members.into_iter().collect::<Vec<_>>(),
+            sample,
+            Draw::new(seed()),
+        ),
+    }
+}
+
+/// What `SRANDMEMBER` replies: `members` drawn as `sample` says.
+fn sampled(members: &[Vec<u8>], sample: Sample, mut draw: Draw) -> Reply {
+    let count = u64::try_from(members.len()).unwrap_or(u64::MAX);
+    let at = |place: u64| {
+        usize::try_from(place)
+            .ok()
+            .and_then(|place| members.get(place))
+            .cloned()
+            .map(Reply::Bulk)
+    };
+    match sample {
+        Sample::One => count
+            .checked_sub(1)
+            .and_then(|last| at(draw.upto(last)))
+            .unwrap_or(Reply::Nil),
+        Sample::Distinct(take) => Reply::Array(
+            draw.places(count, take)
+                .into_iter()
+                .filter_map(at)
+                .collect(),
+        ),
+        Sample::Repeated(take) => {
+            Reply::Array(count.checked_sub(1).map_or_else(Vec::new, |last| {
+                (0..take).filter_map(|_| at(draw.upto(last))).collect()
+            }))
         }
     }
 }

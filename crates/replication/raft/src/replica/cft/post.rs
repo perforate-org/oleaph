@@ -89,7 +89,7 @@ impl Directory {
 
     /// Where `id` is reached: as it knows, or else as `machine`'s shard
     /// names it, which it then takes note of.
-    fn reach(&self, id: NodeId, machine: &ShardMachine) -> Option<Peer> {
+    pub(crate) fn reach(&self, id: NodeId, machine: &ShardMachine) -> Option<Peer> {
         self.find(id).or_else(|| {
             let peer = machine.peers().remove(&id)?;
             self.learn(id, &peer);

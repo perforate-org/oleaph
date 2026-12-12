@@ -44,8 +44,8 @@ pub use collect::{Collected, Collector};
 pub use direct::{Direct, Next, Page};
 pub use flush::{Round, Unflushed, flush};
 pub use remote::{
-    Ask, Call, MOST_LATEST, MOST_RANKED, Order, Place, Ranked, Ranking, Reach, Reply, Request,
-    Sorted, Standing, Status, answer,
+    Ask, Call, Indexed, Indexing, MOST_LATEST, MOST_RANKED, Order, Place, Ranked, Ranking, Reach,
+    Reply, Request, Sorted, Standing, Status, answer,
 };
 pub use resolve::{Lock, resolve_expired};
 pub use shards::{Ended, Error, Shards, Witnesses};

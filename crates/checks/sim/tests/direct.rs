@@ -24,7 +24,7 @@ use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
-use oleaph_resp::{Connection, Cursors, Namespaced, Protocol};
+use oleaph_resp::{Connection, Namespaced, Protocol, Server};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::{Script, WriteBatch, group};
@@ -227,8 +227,8 @@ fn redis_hashes_stay_whole_on_either_shard() {
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
-        let cursors = Cursors::default();
-        let mut connection = Connection::new(&keyspace, &cursors, 1);
+        let server = Server::default();
+        let mut connection = Connection::new(&keyspace, &server, 1);
         let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
         let lines = [
             ("HSET counter/0 gold 5 name a", ":2\r\n"),
@@ -274,8 +274,8 @@ fn redis_commands_reach_keys_on_both_shards() {
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
-        let cursors = Cursors::default();
-        let mut connection = Connection::new(&keyspace, &cursors, 1);
+        let server = Server::default();
+        let mut connection = Connection::new(&keyspace, &server, 1);
         let lines = [
             ("GET counter/0", "$-1\r\n"),
             ("MSET counter/0 a counter/3 b", "+OK\r\n"),

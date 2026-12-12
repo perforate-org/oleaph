@@ -7,7 +7,7 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use self::cow::{CowMap, Keep, Weigh};
+use self::cow::{CowMap, Keep, Weigh, Weight};
 pub(super) use self::due::{Due, Reached};
 use super::{Footprint, Version, Versions};
 
@@ -195,10 +195,14 @@ fn holds(versions: &Versions, newest: Version) -> bool {
     versions.at(newest).is_some()
 }
 
-/// A key weighs one in a count of keys if its newest version is a value.
+/// A key counts as one if its newest version is a value, and takes the
+/// bytes of its [`Footprint`].
 impl Weigh for Versions {
-    fn weight(&self) -> u64 {
-        u64::from(holds(self, self.newest()))
+    fn weight(&self, key: &[u8]) -> Weight {
+        Weight::new(
+            u64::from(holds(self, self.newest())),
+            Footprint::of(key, self).bytes(),
+        )
     }
 }
 
@@ -369,6 +373,32 @@ impl Keys for Memory {
         _: Version,
     ) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
         Ok(self.0.nth(start, index).map(Cow::Borrowed))
+    }
+
+    /// The tally of its tree: what it holds of a key is no newer than
+    /// `newest`.
+    fn footprint(&self, _: Version) -> Result<Footprint, Infallible> {
+        Ok(Footprint::new(self.0.bytes()))
+    }
+
+    /// Found down one path of its tree, and one step on.
+    fn middle(&self, _: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
+        if self.0.len() < 2 {
+            return Ok(None);
+        }
+        // The first key with which the keys up to it take half, rounded
+        // up, so an even cut is taken at once; the split is after it.
+        let half = self.0.bytes().div_ceil(2);
+        let Some(reached) = self.0.reaching(half.saturating_sub(1)) else {
+            return Ok(None);
+        };
+        let after = self
+            .0
+            .range(Bound::Excluded(reached), Bound::Unbounded)
+            .next();
+        Ok(Some(Cow::Borrowed(
+            after.map_or(reached, |(key, _)| key.as_slice()),
+        )))
     }
 }
 

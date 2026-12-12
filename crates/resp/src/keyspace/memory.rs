@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use std::convert::Infallible;
 
-use oleaph_client::{Error, Page, Ranked, Ranking};
+use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking};
 use oleaph_storage::{
     Abort, Answer, Deadline, KeyValue, KvOp, Lifetime, Script, Span, Stale, Version, Watch,
     WriteBatch,
@@ -237,5 +237,13 @@ impl Keyspace for Memory {
         self.one_side([start.as_slice(), end.as_slice()].into_iter())?;
         let Ok(ranked) = ranking.read(&self.live());
         Ok(ranked)
+    }
+
+    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
+        self.round();
+        let (start, end) = indexing.span();
+        self.one_side([start.as_slice(), end.as_slice()].into_iter())?;
+        let Ok(indexed) = indexing.read(&self.live());
+        Ok(indexed)
     }
 }

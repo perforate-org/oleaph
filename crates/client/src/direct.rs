@@ -27,17 +27,23 @@ use oleaph_storage::{
 
 use self::fast::Sent;
 use crate::across::{Across, Coordinator, Transacted};
-use crate::remote::{Call, MOST_LATEST, Ranked, Ranking, Reply};
+use crate::remote::{Call, Indexed, Indexing, MOST_LATEST, Ranked, Ranking, Reply};
 use crate::resolve::resolve_expired;
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// How many times a command is tried before it gives up: a shard that
 /// split, a lock in the way, or, for a change, a write that came first.
-const TRIES: usize = 16;
+/// With the pauses between, about nine seconds.
+const TRIES: usize = 96;
 
 /// How long a command waits before it tries again, at first; each try
-/// doubles it.
+/// doubles it, up to [`MOST_PAUSE`].
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// The longest a command waits before it tries again: a shard that split
+/// is read from its new half soon after the half can answer, not a pause
+/// as long as all the tries before it later.
+const MOST_PAUSE: Duration = Duration::from_millis(100);
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -364,16 +370,77 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// What `ranking` finds on the Byzantine fault tolerant `shard`: the
     /// set read whole at a version its members agree on, and counted.
     async fn rank_agreed(self, shard: ShardId, ranking: &Ranking) -> Result<Reply, Error> {
-        let (start, end) = ranking.span();
+        Ok(match self.agreed(shard, ranking.span()).await? {
+            Ok(entries) => {
+                let Ok(ranked) = ranking.read(&entries);
+                Reply::Ranked(ranked)
+            }
+            Err(reply) => reply,
+        })
+    }
+
+    /// The entries from `start` to before `end` on the Byzantine fault
+    /// tolerant `shard`, read whole at a version its members agree on: or
+    /// the reply that came instead.
+    async fn agreed(
+        self,
+        shard: ShardId,
+        (start, end): (Vec<u8>, Vec<u8>),
+    ) -> Result<Result<BTreeMap<Vec<u8>, Vec<u8>>, Reply>, Error> {
         let span = Span::new(start, End::Before(end)).ok_or(Error::Scattered)?;
         let (held, at) = self.begin(shard).await?;
         let reply = self.call(held.id(), Call::Scan { at, span }).await?;
         let Reply::Entries(entries) = reply else {
-            return Ok(reply);
+            return Ok(Err(reply));
         };
-        let entries: BTreeMap<_, _> = entries.into_iter().collect();
-        let Ok(ranked) = ranking.read(&entries);
-        Ok(Reply::Ranked(ranked))
+        Ok(Ok(entries.into_iter().collect()))
+    }
+
+    /// What `indexing` finds in its list of `namespace`, as of one
+    /// version of the shard that holds it, as [`Direct::rank`] reads a
+    /// sorted set.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::range`].
+    pub async fn index(
+        self,
+        namespace: NamespaceId,
+        indexing: &Indexing,
+    ) -> Result<Indexed, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, indexing.key())?;
+            let reply = match self.shards.assurance(namespace) {
+                Some(Assurance::Cft) => {
+                    self.call(shard, Call::LatestIndexing(indexing.clone()))
+                        .await?
+                }
+                Some(Assurance::Bft | _) => self.index_agreed(shard, indexing).await?,
+                None => return Err(Error::Unmapped(namespace)),
+            };
+            let error = if let Reply::Indexed(indexed) = reply {
+                return Ok(indexed);
+            } else {
+                misrouted(Error::of(reply))?
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// What `indexing` finds on the Byzantine fault tolerant `shard`: the
+    /// list read whole at a version its members agree on, and counted.
+    async fn index_agreed(self, shard: ShardId, indexing: &Indexing) -> Result<Reply, Error> {
+        Ok(match self.agreed(shard, indexing.span()).await? {
+            Ok(entries) => {
+                let Ok(indexed) = indexing.read(&entries);
+                Reply::Indexed(indexed)
+            }
+            Err(reply) => reply,
+        })
     }
 
     /// Applies `batch` to `namespace`: as one command when one shard
@@ -828,14 +895,15 @@ fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
     }
 }
 
-/// The pauses between the tries of one command, each twice the last:
-/// one fewer than the tries. A command stops trying when they run out,
+/// The pauses between the tries of one command, each twice the last up
+/// to [`MOST_PAUSE`]: one fewer than the tries. A command stops trying when they run out,
 /// so the bound lies in the iterator, not in a test a change could flip.
 type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
 
 /// The pauses of a new command.
 fn pauses() -> Pauses {
-    let doubled: fn(&Duration) -> Option<Duration> = |pause| pause.checked_mul(2);
+    let doubled: fn(&Duration) -> Option<Duration> =
+        |pause| Some(pause.saturating_mul(2).min(MOST_PAUSE));
     successors(Some(FIRST_PAUSE), doubled).take(TRIES.saturating_sub(1))
 }
 
