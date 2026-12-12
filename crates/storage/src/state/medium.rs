@@ -7,7 +7,7 @@ use std::ops::Bound;
 
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
-use self::cow::{CowMap, Weigh};
+use self::cow::{CowMap, Keep, Weigh};
 pub(super) use self::due::{Due, Reached};
 use super::{Footprint, Version, Versions};
 
@@ -411,17 +411,12 @@ impl Medium for Memory {
         _: Version,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Infallible> {
-        // Swept where it lies: a copy would cost the versions' and, put
-        // back, a second walk down the map.
-        if self.0.get(key).is_none() {
-            return Ok(());
-        }
-        let mut swept = Swept::Same;
-        self.0
-            .update(key.to_vec(), |versions| swept = sweep(key, versions));
-        if swept == Swept::Gone {
-            let _gone = self.take(key);
-        }
+        // Swept where it lies, in one walk down the map: a copy would cost
+        // the versions' and, put back, a second walk.
+        self.0.prune(key, |versions| match sweep(key, versions) {
+            Swept::Gone => Keep::Dropped,
+            Swept::Same | Swept::Changed => Keep::Kept,
+        });
         Ok(())
     }
 
