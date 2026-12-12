@@ -27,10 +27,11 @@
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
 //! shard that keeps its keys in pages, `--split-above-in-pages` bytes,
-//! [`Ceiling::PAGED`] unless given. It also splits one busier than
-//! `--split-busier` writes or reads a second over ten seconds,
-//! [`Heat::DEFAULT`] unless given, where its requests would fall on both
-//! sides.
+//! [`Ceiling::PAGED`] unless given. While its replica leads the meta
+//! shard, it also has a shard busier than `--split-busier` writes or reads
+//! a second over ten seconds, [`Heat::DEFAULT`] unless given, split where
+//! its requests would fall on both sides, once another node could take
+//! half of it.
 //!
 //! `oleaph key` prints the node's transport key, or with `--consensus`
 //! the key it signs BFT votes with, or with `--caller` the principal it
@@ -61,13 +62,14 @@
 //! other nodes join it as learners.
 
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use oleaph_crypto::{KeyPurpose, VerifyingKey};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::{Ceiling, Heat};
+use oleaph_shard::{Ceiling, Rate};
 use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
 /// What the process was asked to do.
@@ -595,6 +597,45 @@ pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
     text.parse().ok()
 }
 
+/// How busy a shard may be before it splits: writes or reads a second,
+/// over the ten seconds its [`Load`](oleaph_shard::Load) averages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Heat {
+    writes: NonZeroU64,
+    reads: NonZeroU64,
+}
+
+impl Heat {
+    /// 5000 writes or 20 000 reads a second: a leader applies about 50 000
+    /// writes a second, so a shard this busy takes a tenth of what one
+    /// leader can, and splitting it lets another leader take half.
+    pub const DEFAULT: Self = match (NonZeroU64::new(5000), NonZeroU64::new(20_000)) {
+        (Some(writes), Some(reads)) => Self { writes, reads },
+        _ => Self {
+            writes: NonZeroU64::MIN,
+            reads: NonZeroU64::MIN,
+        },
+    };
+
+    /// A shard splits at `writes` or `reads` a second.
+    #[must_use]
+    pub const fn new(writes: NonZeroU64, reads: NonZeroU64) -> Self {
+        Self { writes, reads }
+    }
+
+    /// Whether a shard as busy as `rate` is busy enough to split.
+    #[must_use]
+    pub const fn reached(self, rate: Rate) -> bool {
+        rate.writes() >= self.writes.get() || rate.reads() >= self.reads.get()
+    }
+}
+
+impl Default for Heat {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// The ceilings of CFT shards: how large one grows, by where it keeps
 /// its keys, in memory or in pages, and how busy, before it splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -631,7 +672,8 @@ impl Ceilings {
         Self { heat, ..self }
     }
 
-    /// How busy a shard gets before it splits.
+    /// How busy a shard gets before it may split, once another node could
+    /// take half of it.
     #[must_use]
     pub const fn heat(self) -> Heat {
         self.heat
@@ -675,11 +717,14 @@ mod tests {
 
     use std::num::NonZeroU64;
 
-    use oleaph_shard::{Ceiling, Heat};
+    use oleaph_shard::{Ceiling, Rate};
+
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
-    use super::{Ceilings, Gateway, Invocation, Op, Redis, Start, UsageError, key, parse, span};
+    use super::{
+        Ceilings, Gateway, Heat, Invocation, Op, Redis, Start, UsageError, key, parse, span,
+    };
 
     fn ceiling(bytes: u64) -> Ceiling {
         Ceiling::new(NonZeroU64::new(bytes).unwrap())
@@ -687,6 +732,21 @@ mod tests {
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_shard_is_busy_enough_to_split_by_writes_or_by_reads() {
+        let heat = Heat::new(NonZeroU64::new(32).unwrap(), NonZeroU64::new(1000).unwrap());
+        assert!(heat.reached(Rate::new(0, 32, 0)), "writes");
+        assert!(!heat.reached(Rate::new(999, 31, 0)), "not busy enough");
+        assert!(heat.reached(Rate::new(1000, 0, 0)), "reads");
+        assert_eq!(
+            Heat::default(),
+            Heat::new(
+                NonZeroU64::new(5000).unwrap(),
+                NonZeroU64::new(20_000).unwrap()
+            )
+        );
     }
 
     #[test]

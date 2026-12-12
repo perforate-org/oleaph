@@ -104,14 +104,14 @@ impl Quic {
     ///
     /// # Errors
     ///
-    /// When the node cannot be reached in time, or its answer does not
-    /// decode.
+    /// When `steer` does not encode, the node cannot be reached in time,
+    /// or its answer does not decode.
     pub async fn steer(&self, node: NodeId, peer: &Peer, steer: &Steer) -> io::Result<Steered> {
+        let asked = steer.encode()?;
         let mut link = self.connect(node, peer);
-        let reply =
-            tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &steer.encode()))
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let reply = tokio::time::timeout(ASK_TIMEOUT, link.exchange(Channel::Steer, &asked))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         Steered::decode(&reply).map_err(io::Error::other)
     }
 

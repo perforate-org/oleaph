@@ -1,6 +1,7 @@
 //! What one node asks another about the shards it leads, which the meta
 //! shard's leader asks to balance their leaders across nodes: how busy
-//! they are, and to hand one's lead to another node.
+//! they are and where each would split evenly, to hand one's lead to
+//! another node, and to split one so that a half can move.
 
 use std::io;
 use std::sync::Arc;
@@ -15,10 +16,15 @@ use crate::Replica;
 
 const BUSY: u8 = 1;
 const LEAD: u8 = 2;
+const SPLIT: u8 = 3;
 
 const LEADING: u8 = 1;
 const LED: u8 = 2;
 const FAILED: u8 = 3;
+const HALVED: u8 = 4;
+
+const UNEVEN: u8 = 0;
+const EVEN: u8 = 1;
 
 /// What a node asks another.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +35,9 @@ pub enum Steer {
     /// Hand its lead of a shard to a node: a [`Steered::Led`] once the
     /// node leads.
     Lead(ShardId, NodeId),
+    /// Split a shard it leads at a key, the keys from it on going to a new
+    /// shard: a [`Steered::Halved`] once the split applied.
+    Split(ShardId, Vec<u8>, ShardId),
 }
 
 /// What a node answers a [`Steer`].
@@ -39,22 +48,27 @@ pub enum Steered {
     Leading(Vec<Leading>),
     /// The node it handed the lead to leads.
     Led,
+    /// The shard split.
+    Halved,
     /// It could not do what it was asked.
     Failed(String),
 }
 
-/// A shard a node leads, and how busy it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A shard a node leads, how busy it is, and where it would split so
+/// that its requests fall about evenly.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leading {
     shard: ShardId,
     rate: Rate,
+    even: Option<Vec<u8>>,
 }
 
 impl Leading {
-    /// `shard`, as busy as `rate`.
+    /// `shard`, as busy as `rate`, whose requests a split at `even` would
+    /// halve, if any.
     #[must_use]
-    pub const fn new(shard: ShardId, rate: Rate) -> Self {
-        Self { shard, rate }
+    pub const fn new(shard: ShardId, rate: Rate, even: Option<Vec<u8>>) -> Self {
+        Self { shard, rate, even }
     }
 
     /// The shard.
@@ -69,11 +83,25 @@ impl Leading {
         self.rate
     }
 
-    /// Appends `shard u64 | reads u64 | writes u64 | bytes u64`.
-    fn encode(&self, out: &mut Vec<u8>) {
+    /// Where a split would halve its requests, if anywhere.
+    #[must_use]
+    pub fn even(&self) -> Option<&[u8]> {
+        self.even.as_deref()
+    }
+
+    /// Appends `shard u64 | reads u64 | writes u64 | bytes u64`, then
+    /// `0`, or `1` and the key of an even split.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         let rate = self.rate;
         for number in [self.shard.get(), rate.reads(), rate.writes(), rate.bytes()] {
             out.extend_from_slice(&number.to_le_bytes());
+        }
+        if let Some(at) = &self.even {
+            out.push(EVEN);
+            put_bytes(out, at)
+        } else {
+            out.push(UNEVEN);
+            Ok(())
         }
     }
 
@@ -81,32 +109,51 @@ impl Leading {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let shard = ShardId::new(reader.read()?);
         let rate = Rate::new(reader.read()?, reader.read()?, reader.read()?);
-        Ok(Self::new(shard, rate))
+        let even = match reader.read::<u8>()? {
+            UNEVEN => None,
+            EVEN => Some(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(shard, rate, even))
     }
 }
 
 /// The shards of `replicas` that their node leads, but the meta shard,
-/// and how busy each was at `now`.
+/// how busy each was at `now`, and where each would split evenly.
 #[must_use]
 pub fn leading(replicas: Vec<Arc<Replica>>, now: Instant) -> Vec<Leading> {
     replicas
         .into_iter()
         .filter(|replica| replica.shard_id() != ShardId::META && replica.duty() == Duty::Mine)
-        .map(|replica| Leading::new(replica.shard_id(), replica.busy(now).rate()))
+        .map(|replica| {
+            let busy = replica.busy(now);
+            let even = busy.even(replica.shard().span()).map(<[u8]>::to_vec);
+            Leading::new(replica.shard_id(), busy.rate(), even)
+        })
         .collect()
 }
 
 impl Steer {
     /// Encodes it.
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    ///
+    /// When a split's key is too long to encode.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
         match self {
-            Self::Busy => vec![BUSY],
+            Self::Busy => Ok(vec![BUSY]),
             Self::Lead(shard, to) => {
                 let mut out = vec![LEAD];
                 out.extend_from_slice(&shard.get().to_le_bytes());
                 out.extend_from_slice(&to.get().to_le_bytes());
-                out
+                Ok(out)
+            }
+            Self::Split(shard, at, right) => {
+                let mut out = vec![SPLIT];
+                out.extend_from_slice(&shard.get().to_le_bytes());
+                put_bytes(&mut out, at)?;
+                out.extend_from_slice(&right.get().to_le_bytes());
+                Ok(out)
             }
         }
     }
@@ -121,6 +168,11 @@ impl Steer {
         let steer = match reader.read::<u8>()? {
             BUSY => Self::Busy,
             LEAD => Self::Lead(ShardId::new(reader.read()?), NodeId::new(reader.read()?)),
+            SPLIT => {
+                let shard = ShardId::new(reader.read()?);
+                let at = reader.bytes()?.to_vec();
+                Self::Split(shard, at, ShardId::new(reader.read()?))
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -142,10 +194,11 @@ impl Steered {
                 let count = u32::try_from(leading.len()).map_err(io::Error::other)?;
                 out.extend_from_slice(&count.to_le_bytes());
                 for led in leading {
-                    led.encode(&mut out);
+                    led.encode(&mut out)?;
                 }
             }
             Self::Led => out.push(LED),
+            Self::Halved => out.push(HALVED),
             Self::Failed(why) => {
                 out.push(FAILED);
                 put_bytes(&mut out, why.as_bytes())?;
@@ -171,6 +224,7 @@ impl Steered {
                 Self::Leading(leading)
             }
             LED => Self::Led,
+            HALVED => Self::Halved,
             FAILED => Self::Failed(String::from_utf8_lossy(reader.bytes()?).into_owned()),
             other => return Err(DecodeError::Tag(other)),
         };
@@ -189,17 +243,22 @@ mod tests {
 
     #[test]
     fn steers_and_answers_decode_as_they_were() {
-        for steer in [Steer::Busy, Steer::Lead(ShardId::new(7), NodeId::new(3))] {
-            assert_eq!(Steer::decode(&steer.encode()), Ok(steer));
+        for steer in [
+            Steer::Busy,
+            Steer::Lead(ShardId::new(7), NodeId::new(3)),
+            Steer::Split(ShardId::new(7), b"m".to_vec(), ShardId::new(9)),
+        ] {
+            assert_eq!(Steer::decode(&steer.encode().unwrap()), Ok(steer));
         }
         let leading = vec![
-            Leading::new(ShardId::new(1), Rate::new(10, 20, 30)),
-            Leading::new(ShardId::new(4), Rate::default()),
+            Leading::new(ShardId::new(1), Rate::new(10, 20, 30), Some(b"k".to_vec())),
+            Leading::new(ShardId::new(4), Rate::default(), None),
         ];
         for steered in [
             Steered::Leading(leading),
             Steered::Leading(Vec::new()),
             Steered::Led,
+            Steered::Halved,
             Steered::Failed("not the leader".to_owned()),
         ] {
             assert_eq!(Steered::decode(&steered.encode().unwrap()), Ok(steered));
@@ -207,5 +266,9 @@ mod tests {
         assert_eq!(Steer::decode(&[9]), Err(DecodeError::Tag(9)));
         assert_eq!(Steered::decode(&[9]), Err(DecodeError::Tag(9)));
         assert!(Steer::decode(&[1, 0]).is_err(), "trailing bytes");
+        let mut unknown = vec![1, 1, 0, 0, 0];
+        unknown.extend_from_slice(&[0; 32]);
+        unknown.push(2);
+        assert_eq!(Steered::decode(&unknown), Err(DecodeError::Tag(2)));
     }
 }
