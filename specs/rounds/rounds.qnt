@@ -803,7 +803,7 @@ module rounds {
   /// A round with a block final on the fast path unlocks no other.
   val fastAlone: bool =
     Ids.forall(a => fastFinalized(a) implies Ids.forall(b =>
-      (has(b) and unlocked(b) and roundOf(a) == roundOf(b)) implies a == b
+      (has(b) and b != a and roundOf(b) == roundOf(a)) implies not(unlocked(b))
     ))
 
   /// A notarized block extends a notarized, unlocked block of the round
@@ -817,8 +817,12 @@ module rounds {
       }
     }),
     // Of each block by name, not of a block's parent: Apalache takes the
-    // rounds of a named block as constants.
-    Ids.forall(p => Ids.exists(b => has(b) and notarized(b) and blocks.get(b).parent == p) implies unlocked(p)),
+    // rounds of a named block as constants. The parents are gathered once,
+    // which the simulator needs.
+    {
+      val parents = Ids.filter(b => has(b) and notarized(b)).map(b => blocks.get(b).parent)
+      Ids.forall(p => parents.contains(p) implies unlocked(p))
+    },
   }
 
   /// A correct proposer proposes once in a round at most, crashes or not:
@@ -1470,7 +1474,10 @@ module n4f1r2 {
       }
     }),
     // Of each block by name, as in `notarizedChains`.
-    Ids.forall(p => Ids.exists(b => has(b) and blocks.get(b).justified and blocks.get(b).parent == p) implies unlocked(p)),
+    {
+      val parents = Ids.filter(b => has(b) and blocks.get(b).justified).map(b => blocks.get(b).parent)
+      Ids.forall(p => parents.contains(p) implies unlocked(p))
+    },
   }
 
   /// Every share and fast vote names a block that exists.
