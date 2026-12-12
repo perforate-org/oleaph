@@ -6,7 +6,7 @@
 
 use oleaph_storage::{Answer as Said, Edit, Op};
 
-use super::{Alone, How, KINDS, Shape, writing};
+use super::{Alone, How, KINDS, Read, Shape, writing};
 use crate::command::{List, Many};
 use crate::connection::unexpected;
 use crate::part::{self, Kind};
@@ -138,8 +138,8 @@ pub(super) fn plan(command: List) -> Result<(How, Shape), Alone> {
             first,
             last,
             many,
-        } => return Err(Alone::Index(key, first, last, many)),
-        List::Pos { key, value, seek } => return Err(Alone::Seek(key, value, seek)),
+        } => return Err(Alone::Read(Read::Index(key, first, last, many))),
+        List::Pos { key, value, seek } => return Err(Alone::Read(Read::Seek(key, value, seek))),
     })
 }
 

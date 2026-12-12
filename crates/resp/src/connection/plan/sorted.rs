@@ -8,7 +8,7 @@
 use oleaph_client::{Ranked as Found, Standing};
 use oleaph_storage::{Answer as Said, Mark, Op, Score};
 
-use super::{Alone, How, KINDS, Shape, unexpected};
+use super::{Alone, How, KINDS, Read, Shape, unexpected};
 use crate::command::{Many, Order, Reading, Shown, Sorted, Tally};
 use crate::part::{self, Kind};
 use crate::refusal::Refusal;
@@ -187,7 +187,9 @@ pub(super) fn plan(command: Sorted) -> Result<(How, Shape), Alone> {
             (reading(&key, members), Shape::Scores(scored))
         }
         Sorted::Card(key) => (reading(&key, []), Shape::Scores(Scored::Count)),
-        Sorted::Read { key, ask, reading } => return Err(Alone::Ranking(key, ask, reading)),
+        Sorted::Read { key, ask, reading } => {
+            return Err(Alone::Read(Read::Ranking(key, ask, reading)));
+        }
     })
 }
 

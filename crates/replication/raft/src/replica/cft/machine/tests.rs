@@ -183,6 +183,20 @@ fn the_right_half_opens_as_the_split_left_it() {
 }
 
 #[test]
+fn a_forgotten_right_half_opens_on_its_home_alone() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    replica.nursery.forget(ShardId::new(9));
+    let right = replica.open_shard(ShardId::new(9));
+    assert_eq!(keys(&right).kv().len(), Ok(0), "its home holds no snapshot");
+}
+
+#[test]
 fn a_right_half_in_pages_is_not_kept_in_memory() {
     let replica = Replica::new(Keys::InPages);
     let mut machine = filled(&replica, 4);

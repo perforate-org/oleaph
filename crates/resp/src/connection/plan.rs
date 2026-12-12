@@ -62,6 +62,22 @@ pub(super) enum Alone {
     },
     /// `KEYS`.
     Keys(Pattern),
+    /// A read of a value of a kind other than a string.
+    Read(Read),
+    /// `SINTERSTORE` and its kin: the sets of these names read whole,
+    /// combined, and written to the first name, as long as what was read
+    /// stands.
+    Store(Vec<u8>, Vec<Vec<u8>>, Combine),
+    /// `SMOVE`: a member read, then moved from the first set to the
+    /// second, as long as what was read stands.
+    Move(Vec<u8>, Vec<u8>, Vec<u8>),
+}
+
+/// A command that reads, in a round trip of its own, the value of a name
+/// that is not a string, and writes nothing: reads of this kind in a row
+/// run at once, each on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Read {
     /// `HGETALL` and its kin: every field of a hash, read as a range.
     Whole(Vec<u8>, Whole),
     /// `ZRANGE` and its kin: a read of the sorted set of a name by rank
@@ -70,18 +86,25 @@ pub(super) enum Alone {
     /// `SMEMBERS` and its kin: the sets of these names read whole, and
     /// combined.
     Gather(Vec<Vec<u8>>, Combine, Gathered),
-    /// `SINTERSTORE` and its kin: the sets of these names read whole,
-    /// combined, and written to the first name, as long as what was read
-    /// stands.
-    Store(Vec<u8>, Vec<Vec<u8>>, Combine),
-    /// `SMOVE`: a member read, then moved from the first set to the
-    /// second, as long as what was read stands.
-    Move(Vec<u8>, Vec<u8>, Vec<u8>),
     /// `LINDEX` and `LRANGE`: the values of the list of a name from one
     /// index to another, one or many.
     Index(Vec<u8>, i64, i64, Many),
     /// `LPOS`: where the list of a name holds a value.
     Seek(Vec<u8>, Vec<u8>, Seek),
+}
+
+impl Read {
+    /// The names it reads.
+    pub(super) fn names(&self) -> impl Iterator<Item = &[u8]> {
+        let names: &[Vec<u8>] = match self {
+            Self::Gather(names, ..) => names,
+            Self::Whole(name, _)
+            | Self::Ranking(name, ..)
+            | Self::Index(name, ..)
+            | Self::Seek(name, ..) => std::slice::from_ref(name),
+        };
+        names.iter().map(Vec::as_slice)
+    }
 }
 
 /// What a plan does with the keys.

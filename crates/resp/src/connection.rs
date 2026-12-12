@@ -8,13 +8,14 @@ mod indexed;
 mod plan;
 mod settle;
 
+use futures_util::future::join_all;
 use oleaph_client::{Error, Ranking};
 use oleaph_storage::{
     Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, Version, Watch, group,
 };
 use parking_lot::Mutex;
 
-use self::plan::{Alone, Plan};
+use self::plan::{Alone, Plan, Read};
 use crate::command::{
     Ask, Catalog, Combine, Command, Control, Gathered, Multi, Reading, Told, Whole,
 };
@@ -34,6 +35,15 @@ const MOST_PAGES: usize = 1 << 10;
 /// The most keys and operations a row of commands run together takes:
 /// past them, the rest of the row runs as another.
 const MOST_ROW: usize = 256;
+
+/// Commands in a row, waiting to run: plans that run together, then reads
+/// that came after them, which run at once, each in a round trip of its
+/// own. A plan that comes after reads runs once they ran.
+#[derive(Debug, Default)]
+struct Row {
+    plans: Vec<Plan>,
+    reads: Vec<Read>,
+}
 
 /// The version of Redis this server answers as, for clients that choose
 /// what to send by it.
@@ -151,13 +161,15 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// only read, they read their keys at one version of each shard;
     /// otherwise their operations run in one script, in order, where their
     /// keys lie on one shard. When they cannot, as when their keys lie on
-    /// several shards or an operation fails, each runs on its own.
+    /// several shards or an operation fails, each runs on its own. Reads
+    /// of values other than strings in a row, as `SMEMBERS`, each take a
+    /// round trip of their own, all at once.
     pub async fn run_all(
         &mut self,
         commands: Vec<Result<Command, Refusal>>,
     ) -> Vec<(Reply, After)> {
         let mut replies = Vec::with_capacity(commands.len());
-        let mut row: Vec<Plan> = Vec::new();
+        let mut row = Row::default();
         for command in commands {
             if self.step(command, &mut row, &mut replies).await == After::Close {
                 return replies;
@@ -173,7 +185,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     async fn step(
         &mut self,
         command: Result<Command, Refusal>,
-        row: &mut Vec<Plan>,
+        row: &mut Row,
         replies: &mut Vec<(Reply, After)>,
     ) -> After {
         if self.queued.is_some() {
@@ -184,12 +196,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
         match command.map(Plan::of) {
             Ok(Ok(plan)) => {
-                if let Err(refusal) = self.routed(plan.keys()) {
-                    self.run_row(row, replies).await;
-                    replies.push((Reply::from(refusal), After::Open));
-                } else {
-                    self.queue(row, plan, replies).await;
-                }
+                self.take(plan, row, replies).await;
+                After::Open
+            }
+            Ok(Err(Alone::Read(read))) => {
+                row.reads.push(read);
                 After::Open
             }
             Err(refusal) => {
@@ -206,20 +217,45 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
     }
 
-    /// Adds `plan` to `row`, running the row first if it would grow past
-    /// [`MOST_ROW`].
-    async fn queue(&self, row: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
-        let width: usize = row.iter().map(Plan::width).sum();
-        if width.saturating_add(plan.width()) > MOST_ROW {
+    /// Adds `plan` to `row`, once the reads before it ran, or refuses it
+    /// once the row ran when its keys lie elsewhere.
+    async fn take(&self, plan: Plan, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+        if let Err(refusal) = self.routed(plan.keys()) {
+            self.run_row(row, replies).await;
+            replies.push((Reply::from(refusal), After::Open));
+            return;
+        }
+        if !row.reads.is_empty() {
             self.run_row(row, replies).await;
         }
-        row.push(plan);
+        self.queue(&mut row.plans, plan, replies).await;
     }
 
-    /// Runs the commands of `row` together, emptying it, and adds their
-    /// replies to `replies`.
-    async fn run_row(&self, row: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
-        let plans = std::mem::take(row);
+    /// Adds `plan` to `plans`, running them first if they would grow past
+    /// [`MOST_ROW`].
+    async fn queue(&self, plans: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
+        let width: usize = plans.iter().map(Plan::width).sum();
+        if width.saturating_add(plan.width()) > MOST_ROW {
+            self.run_plans(plans, replies).await;
+        }
+        plans.push(plan);
+    }
+
+    /// Runs the commands of `row`, emptying it, and adds their replies to
+    /// `replies`: its plans together, then its reads at once, at most
+    /// [`MOST_ROW`] at a time.
+    async fn run_row(&self, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+        self.run_plans(&mut row.plans, replies).await;
+        for reads in std::mem::take(&mut row.reads).chunks(MOST_ROW) {
+            let answered = join_all(reads.iter().map(|read| self.read(read.clone()))).await;
+            replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
+        }
+    }
+
+    /// Runs `plans` together, emptying them, and adds their replies to
+    /// `replies`.
+    async fn run_plans(&self, plans: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
+        let plans = std::mem::take(plans);
         let answered = match plans.as_slice() {
             [] => Vec::new(),
             [plan] => vec![self.run_one(plan).await],
@@ -436,40 +472,12 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 kind,
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
-            Alone::Whole(name, whole) => match self.routed([group::prefix(&name).as_slice()]) {
-                Ok(()) => self.whole(&name, whole).await,
-                Err(refusal) => Err(refusal),
-            },
-            Alone::Ranking(name, ask, reading) => {
-                match self.routed([group::prefix(&name).as_slice()]) {
-                    Ok(()) => self.ranking(&name, ask, reading).await,
-                    Err(refusal) => Err(refusal),
-                }
-            }
-            Alone::Gather(names, combine, gathered) => {
-                let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
-                match self.routed(prefixes.iter().map(Vec::as_slice)) {
-                    Ok(()) => self.gather(&names, combine, gathered).await,
-                    Err(refusal) => Err(refusal),
-                }
-            }
+            Alone::Read(read) => Ok(self.read(read).await),
             Alone::Store(destination, names, combine) => {
                 let every = std::iter::once(&destination).chain(&names);
                 let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
                 match self.routed(prefixes.iter().map(Vec::as_slice)) {
                     Ok(()) => self.store(&destination, &names, combine).await,
-                    Err(refusal) => Err(refusal),
-                }
-            }
-            Alone::Index(name, first, last, many) => {
-                match self.routed([group::prefix(&name).as_slice()]) {
-                    Ok(()) => indexed::index(self.keyspace, &name, (first, last), many).await,
-                    Err(refusal) => Err(refusal),
-                }
-            }
-            Alone::Seek(name, value, seek) => {
-                match self.routed([group::prefix(&name).as_slice()]) {
-                    Ok(()) => indexed::seek(self.keyspace, &name, &value, seek).await,
                     Err(refusal) => Err(refusal),
                 }
             }
@@ -482,6 +490,26 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             }
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
+    }
+
+    /// Runs `read`, in a round trip of its own.
+    async fn read(&self, read: Read) -> Reply {
+        let prefixes: Vec<_> = read.names().map(group::prefix).collect();
+        if let Err(refusal) = self.routed(prefixes.iter().map(Vec::as_slice)) {
+            return refusal.into();
+        }
+        let replied = match read {
+            Read::Whole(name, whole) => self.whole(&name, whole).await,
+            Read::Ranking(name, ask, reading) => self.ranking(&name, ask, reading).await,
+            Read::Gather(names, combine, gathered) => self.gather(&names, combine, gathered).await,
+            Read::Index(name, first, last, many) => {
+                indexed::index(self.keyspace, &name, (first, last), many).await
+            }
+            Read::Seek(name, value, seek) => {
+                indexed::seek(self.keyspace, &name, &value, seek).await
+            }
+        };
+        replied.unwrap_or_else(Reply::from)
     }
 
     /// Runs a command about the connection or the server, which touches

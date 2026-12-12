@@ -892,3 +892,27 @@ fn an_add_out_of_bounds_fails_the_whole_transaction() {
         ("EXEC", "*2\r\n:70\r\n:1\r\n"),
     ]);
 }
+
+#[test]
+fn reads_in_a_row_run_at_once_in_their_place() {
+    let memory = Memory::default();
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SADD a x", ":1\r\n"),
+            ("SMEMBERS a", "*1\r\n$1\r\nx\r\n"),
+            ("HGETALL h", "*0\r\n"),
+            ("LRANGE l 0 -1", "*0\r\n"),
+            ("SADD a y", ":1\r\n"),
+            ("HSET h f v", ":1\r\n"),
+            ("SMEMBERS a", "*2\r\n$1\r\nx\r\n$1\r\ny\r\n"),
+            ("HGETALL h", "*2\r\n$1\r\nf\r\n$1\r\nv\r\n"),
+            ("ZRANGE z 0 -1", "*0\r\n"),
+            ("LPOS l a", "$-1\r\n"),
+            ("SCARD a", ":2\r\n"),
+        ],
+    );
+    // Each of the seven reads in a round of its own, and the writes and
+    // SCARD in three rows.
+    assert_eq!(rounds, 10, "rounds");
+}
