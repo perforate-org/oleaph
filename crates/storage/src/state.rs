@@ -16,7 +16,7 @@ use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
-use crate::lifetime::{Lifetime, Stored};
+use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Span;
 use crate::version::{Retention, Unreadable, Version};
@@ -33,7 +33,7 @@ pub use self::chunks::{Chunk, Chunks, Cut, Uncut};
 use self::clock::{Clock, Stamped};
 pub use self::footprint::Footprint;
 use self::locks::Locks;
-use self::medium::{Due, Reached, is_ordered};
+use self::medium::{Due, Forgetting, Reached, is_ordered};
 pub use self::medium::{Keeping, Keys, Medium, Memory, MemoryRange, Record, Sure, Swept};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
@@ -444,10 +444,10 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         self.version = version;
-        let horizon = self.forgetting();
-        let _marked = self
-            .clock
-            .mark(version, horizon, |marked| noted(Noted::Moment(marked)));
+        let forgetting = Forgetting::new(self.forgetting(), self.retention.get());
+        let _marked = self.clock.mark(version, forgetting.horizon(), |marked| {
+            noted(Noted::Moment(marked));
+        });
         for op in writes.into_ops() {
             let (key, value) = match op {
                 KvOp::Put {
@@ -466,34 +466,34 @@ impl<M: Keys> KvStateOn<M> {
             self.keys.write(key, version, |history| {
                 let before = history.due();
                 history.write(version, value);
-                let _forgot = history.forget(horizon);
+                forget_reached(history, forgetting);
                 due.moved(&written, before, history.due());
             })?;
         }
-        self.forget_due(horizon, noted)?;
+        self.forget_due(forgetting, noted)?;
         Ok(Outcome::Committed(version))
     }
 
-    /// Forgets the versions behind `horizon` of the keys it reached, or of
-    /// every key when it does not know which those are.
+    /// Forgets the versions behind the horizon of the keys `forgetting`
+    /// reached, or of every key when it does not know which those are.
     fn forget_due(
         &mut self,
-        horizon: Version,
+        forgetting: Forgetting,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<(), M::Error>
     where
         M: Medium,
     {
-        match self.due.reached(horizon) {
+        match self.due.reached(forgetting.lax()) {
             Reached::Keys(keys) => {
                 for key in keys {
-                    self.forget_key(key, horizon, noted)?;
+                    self.forget_key(key, forgetting, noted)?;
                 }
             }
             Reached::Unknown => {
                 let mut due = Due::none();
                 self.keys.sweep(self.version, |key, history| {
-                    let (swept, next) = sweeping(key, history, horizon, noted);
+                    let (swept, next) = sweeping(key, history, forgetting, noted);
                     due.add(key.to_vec(), next);
                     swept
                 })?;
@@ -515,23 +515,19 @@ impl<M: Keys> KvStateOn<M> {
     fn forget_key(
         &mut self,
         key: Vec<u8>,
-        horizon: Version,
+        forgetting: Forgetting,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<(), M::Error>
     where
         M: Medium,
     {
-        let reached = self
-            .keys
-            .versions(&key, self.version)?
-            .and_then(|history| history.due())
-            .is_some_and(|due| due <= horizon);
-        if !reached {
+        let found = self.keys.versions(&key, self.version)?;
+        if !forgetting.reaches(found.and_then(|history| history.due())) {
             return Ok(());
         }
         let mut next = None;
         self.keys.sweep_key(&key, self.version, |key, history| {
-            let (swept, due) = sweeping(key, history, horizon, noted);
+            let (swept, due) = sweeping(key, history, forgetting, noted);
             next = due;
             swept
         })?;
@@ -1539,8 +1535,10 @@ verus! {
 ///
 /// Verus proves the reads and forgetting for histories of every length
 /// (`verus/README.md`).
+/// Next to them it keeps the bytes they encode to, as [`Footprint`] counts
+/// them: a key written often keeps thousands, weighed on every write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Versions(Vec<(Version, Option<Vec<u8>>)>);
+pub struct Versions(Vec<(Version, Option<Vec<u8>>)>, u64);
 
 /// The entries of `history` at or before version `at`, in proofs: a read
 /// at `at` sees the last of them.
@@ -1671,7 +1669,15 @@ impl Versions {
         }
         let written = self.0.iter().take_while(|(version, _)| *version <= at);
         let kept: Vec<_> = written.cloned().collect();
-        (!kept.is_empty()).then_some(Cow::Owned(Self(kept)))
+        (!kept.is_empty()).then_some(Cow::Owned(Self::holding(kept)))
+    }
+
+    /// The history of `entries`, oldest first, each newer than the one
+    /// before.
+    #[verifier::external]
+    fn holding(entries: Vec<(Version, Option<Vec<u8>>)>) -> Self {
+        let load = Footprint::of_versions(&entries);
+        Self(entries, load)
     }
 
     /// Records `value` at `version`, the newest. A batch that writes a
@@ -1692,8 +1698,10 @@ impl Versions {
     {
         let len = self.0.len();
         if len > 0 && self.0[len - 1].0.get() == version.get() {
-            let _rewritten = self.0.pop();
+            let rewritten = self.0.pop();
+            lighten(&mut self.1, rewritten.as_ref());
         }
+        add_load(&mut self.1, value.as_ref());
         self.0.push((version, value));
     }
 
@@ -1717,7 +1725,7 @@ impl Versions {
         let ghost before = self.0@;
         let kept = self.written(horizon);
         let dropped = if kept == 0 { 0 } else { kept - 1 };
-        drop_front(&mut self.0, dropped);
+        drop_front(&mut self.0, dropped, &mut self.1);
         proof {
             let after = self.0@;
             assert forall|at: int| at >= horizon.raw() implies #[trigger] self.visible(at) == old(self).visible(at) by {
@@ -1833,7 +1841,7 @@ impl Versions {
         if versions.is_empty() {
             return Err(DecodeError::Invalid);
         }
-        Ok(Self(versions))
+        Ok(Self::holding(versions))
     }
 }
 
@@ -1894,16 +1902,33 @@ proof fn seen_partitions(history: Seq<(Version, Option<Vec<u8>>)>, at: int)
 }
 
 /// Drops the first `count` entries of `entries`, keeping the rest in
-/// order. Trusted: it is `Vec::drain`, which Verus has no specification
-/// of.
+/// order, and takes what they encode to off `load`. Trusted: it is
+/// `Vec::drain`, which Verus has no specification of.
 #[verifier::external_body]
-fn drop_front<T>(entries: &mut Vec<T>, count: usize)
+fn drop_front(entries: &mut Vec<(Version, Option<Vec<u8>>)>, count: usize, load: &mut u64)
     requires
         count <= old(entries).len(),
     ensures
         final(entries)@ == old(entries)@.subrange(count as int, old(entries).len() as int),
 {
-    drop(entries.drain(..count));
+    let dropped = Footprint::of_versions(entries.drain(..count).as_slice());
+    *load = load.saturating_sub(dropped);
+}
+
+/// Takes what the version `entry` encodes to off `load`, if there is one.
+/// Trusted: the load is outside what Verus proves of a history.
+#[verifier::external_body]
+fn lighten(load: &mut u64, entry: Option<&(Version, Option<Vec<u8>>)>) {
+    if let Some((_, value)) = entry {
+        *load = load.saturating_sub(Footprint::of_version(value.as_ref()));
+    }
+}
+
+/// Adds what a version holding `value` encodes to to `load`. Trusted, as
+/// [`lighten`].
+#[verifier::external_body]
+fn add_load(load: &mut u64, value: Option<&Vec<u8>>) {
+    *load = load.saturating_add(Footprint::of_version(value));
 }
 
 /// Whether forgetting dropped any version.
@@ -1923,25 +1948,25 @@ fn value_at(history: Cow<'_, Versions>, at: Version) -> Option<Cow<'_, [u8]>> {
     }
 }
 
-/// The value `stored` holds, if it is there at `moment`, lent when
-/// `stored` is. A value that does not read as stored is not there.
-fn alive(stored: Cow<'_, [u8]>, moment: Deadline) -> Option<Cow<'_, [u8]>> {
-    match stored {
-        Cow::Borrowed(stored) => Stored::read(stored)?.at(moment).map(Cow::Borrowed),
-        Cow::Owned(stored) => Stored::read(&stored)?
-            .at(moment)
-            .map(|value| Cow::Owned(value.to_vec())),
+/// Forgets what `history` holds behind the horizon, if `forgetting` reaches it.
+fn forget_reached(history: &mut Versions, forgetting: Forgetting) {
+    if forgetting.reaches(history.due()) {
+        let _forgot = history.forget(forgetting.horizon());
     }
 }
 
-/// Forgets what `history` holds behind `horizon` as [`keeps`] does, and
-/// says when what stays is due: see [`Due`].
+/// Forgets what `history` holds behind the horizon as [`keeps`] does, if
+/// `forgetting` reaches it, and says when what stays is due: see [`Due`].
 fn sweeping(
     key: &[u8],
     history: &mut Versions,
-    horizon: Version,
+    forgetting: Forgetting,
     noted: &mut impl FnMut(Noted<'_>),
 ) -> (Swept, Option<Version>) {
+    if !forgetting.reaches(history.due()) {
+        return (Swept::Same, history.due());
+    }
+    let horizon = forgetting.horizon();
     let swept = keeps(key, history, horizon, &mut |kept| noted(Noted::Key(kept)));
     let due = match swept {
         Swept::Gone => None,

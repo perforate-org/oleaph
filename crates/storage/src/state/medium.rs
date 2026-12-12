@@ -8,7 +8,7 @@ use std::ops::Bound;
 use oleaph_tree::{Checkpointed as CheckpointedTree, Checkpoints, TreeError};
 
 use self::cow::{CowMap, Keep, Weigh, Weight};
-pub(super) use self::due::{Due, Reached};
+pub(super) use self::due::{Due, Forgetting, Reached};
 use super::{Footprint, Version, Versions};
 
 mod cow;
