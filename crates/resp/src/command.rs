@@ -413,4 +413,74 @@ pub enum Command {
     Hash(Hash),
     /// A command on a sorted set.
     Sorted(Sorted),
+    /// A command on a set, which keeps its members in no order.
+    Unsorted(Unsorted),
+}
+
+/// How a command on several sets combines them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Combine {
+    /// The members of every set: `SINTER`.
+    Inter,
+    /// The members of any set: `SUNION`.
+    Union,
+    /// The members of the first set that no other holds: `SDIFF`.
+    Diff,
+}
+
+/// What a command that reads sets answers of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Gathered {
+    /// The members: `SMEMBERS`, `SINTER`, `SUNION` and `SDIFF`.
+    Members,
+    /// How many members, counting no further than the limit, if any:
+    /// `SINTERCARD`.
+    Count(Option<u64>),
+    /// A page of members, and the cursor of the next: `SSCAN`. A set is
+    /// read whole, so the next cursor is 0.
+    Page(Option<Pattern>),
+}
+
+/// A command on a set: a key that holds members, each at most once, in
+/// no order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unsorted {
+    /// `SADD key member ...`.
+    Add {
+        /// The key.
+        key: Vec<u8>,
+        /// The members to add.
+        members: Vec<Vec<u8>>,
+    },
+    /// `SREM key member ...`.
+    Rem {
+        /// The key.
+        key: Vec<u8>,
+        /// The members to remove.
+        members: Vec<Vec<u8>>,
+    },
+    /// `SISMEMBER key member` and `SMISMEMBER key member ...`.
+    Has {
+        /// The key.
+        key: Vec<u8>,
+        /// The members asked about.
+        members: Vec<Vec<u8>>,
+        /// One answer or an array of them.
+        many: Many,
+    },
+    /// `SCARD key`.
+    Card(Vec<u8>),
+    /// `SMEMBERS`, `SSCAN`, `SINTER`, `SUNION`, `SDIFF` and `SINTERCARD`:
+    /// the sets `keys` name, read whole, and combined.
+    Read {
+        /// The keys, which lie in one slot.
+        keys: Vec<Vec<u8>>,
+        /// How to combine them.
+        combine: Combine,
+        /// What to answer.
+        gathered: Gathered,
+    },
 }

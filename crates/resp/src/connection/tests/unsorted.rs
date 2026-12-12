@@ -1,0 +1,102 @@
+//! Sets: members counted under a head, beside strings and hashes of
+//! other names.
+
+use super::{check, check_timed, session};
+use crate::keyspace::memory::Memory;
+
+#[test]
+fn sets_take_members_once() {
+    check(&[
+        ("SADD s a b a", ":2\r\n"),
+        ("SADD s b c", ":1\r\n"),
+        ("SCARD s", ":3\r\n"),
+        ("SCARD none", ":0\r\n"),
+        ("SISMEMBER s a", ":1\r\n"),
+        ("SISMEMBER s z", ":0\r\n"),
+        ("SISMEMBER none a", ":0\r\n"),
+        ("SMISMEMBER s a z c", "*3\r\n:1\r\n:0\r\n:1\r\n"),
+        ("SMEMBERS s", "*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nc\r\n"),
+        ("SMEMBERS none", "*0\r\n"),
+        (
+            "SSCAN s 0 MATCH [ab]",
+            "*2\r\n$1\r\n0\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n",
+        ),
+        ("TYPE s", "+set\r\n"),
+        ("SREM s a z", ":1\r\n"),
+        ("SREM s b c", ":2\r\n"),
+        ("EXISTS s", ":0\r\n"),
+        ("SMEMBERS s", "*0\r\n"),
+    ]);
+}
+
+#[test]
+fn sets_combine_in_one_slot() {
+    check(&[
+        ("SADD {p}a 1 2 3", ":3\r\n"),
+        ("SADD {p}b 2 3 4", ":3\r\n"),
+        ("SINTER {p}a {p}b", "*2\r\n$1\r\n2\r\n$1\r\n3\r\n"),
+        (
+            "SUNION {p}a {p}b",
+            "*4\r\n$1\r\n1\r\n$1\r\n2\r\n$1\r\n3\r\n$1\r\n4\r\n",
+        ),
+        ("SDIFF {p}a {p}b", "*1\r\n$1\r\n1\r\n"),
+        (
+            "SDIFF {p}a {p}none",
+            "*3\r\n$1\r\n1\r\n$1\r\n2\r\n$1\r\n3\r\n",
+        ),
+        ("SINTER {p}a {p}none", "*0\r\n"),
+        ("SINTERCARD 2 {p}a {p}b", ":2\r\n"),
+        ("SINTERCARD 2 {p}a {p}b LIMIT 1", ":1\r\n"),
+    ]);
+}
+
+#[test]
+fn a_key_holds_a_set_or_another_kind() {
+    let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+    check(&[
+        ("SET k v", "+OK\r\n"),
+        ("SADD k a", wrong),
+        ("SREM k a", wrong),
+        ("SISMEMBER k a", wrong),
+        ("SCARD k", wrong),
+        ("SMEMBERS k", wrong),
+        ("SINTER k", wrong),
+        ("SADD s a", ":1\r\n"),
+        ("HSET s a 1", wrong),
+        ("ZADD s 1 a", wrong),
+        ("HGETALL s", wrong),
+        ("INCR s", wrong),
+        ("GET s", "$-1\r\n"),
+        ("SET s v", "+OK\r\n"),
+        ("TYPE s", "+string\r\n"),
+        ("SMEMBERS s", wrong),
+        ("DEL s", ":1\r\n"),
+        // What the set left behind is gone with it.
+        ("SADD s b", ":1\r\n"),
+        ("SMEMBERS s", "*1\r\n$1\r\nb\r\n"),
+        ("DEL s", ":1\r\n"),
+        ("SCARD s", ":0\r\n"),
+    ]);
+}
+
+#[test]
+fn a_set_expires_whole() {
+    check_timed(&[
+        ("SADD s a b", ":2\r\n"),
+        ("EXPIRE s 10", ":1\r\n"),
+        ("PTTL s", ":10000\r\n"),
+        ("WAIT 10000", ""),
+        ("SCARD s", ":0\r\n"),
+        ("SISMEMBER s a", ":0\r\n"),
+        ("SMEMBERS s", "*0\r\n"),
+        ("SADD s c", ":1\r\n"),
+        ("SMEMBERS s", "*1\r\n$1\r\nc\r\n"),
+    ]);
+}
+
+#[test]
+fn scans_name_sets_by_their_type() {
+    let memory = Memory::default();
+    let replies = session(&memory, &["SADD s a b", "SET k v", "SCAN 0 TYPE set"]);
+    assert!(replies[2].ends_with("*1\r\n$1\r\ns\r\n"), "{}", replies[2]);
+}

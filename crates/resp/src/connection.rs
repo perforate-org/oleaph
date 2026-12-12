@@ -13,7 +13,9 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use self::plan::{Alone, Plan};
-use crate::command::{Ask, Catalog, Command, Control, Multi, Reading, Told, Whole};
+use crate::command::{
+    Ask, Catalog, Combine, Command, Control, Gathered, Multi, Reading, Told, Whole,
+};
 use crate::keyspace::Keyspace;
 use crate::part;
 use crate::pattern::Pattern;
@@ -446,6 +448,13 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                     Err(refusal) => Err(refusal),
                 }
             }
+            Alone::Gather(names, combine, gathered) => {
+                let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
+                match self.routed(prefixes.iter().map(Vec::as_slice)) {
+                    Ok(()) => self.gather(&names, combine, gathered).await,
+                    Err(refusal) => Err(refusal),
+                }
+            }
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
     }
@@ -564,25 +573,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// `HGETALL` and its kin: every key of the Redis key `name`, read as
     /// one range at one version, so its kinds and fields agree.
     async fn whole(&self, name: &[u8], whole: Whole) -> Result<Reply, Refusal> {
-        let span = Span::new(group::prefix(name), End::Before(group::end(name)))
-            .ok_or_else(|| unexpected(None))?;
-        let entries = match self.keyspace.range(&span).await {
-            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
-            other => other?,
-        };
-        let members = part::fields(name);
-        let head = members.head().to_vec();
-        let others: Vec<_> = part::others(name, part::Kind::Hash).collect();
-        if entries.iter().any(|(key, _)| others.contains(key)) {
-            return Err(Refusal::WrongType);
-        }
-        if !entries.iter().any(|(key, _)| *key == head) {
-            return Ok(Reply::Array(Vec::new()));
-        }
-        let fields = entries.into_iter().filter_map(|(key, value)| {
-            let field = key.strip_prefix(members.prefix())?.to_vec();
-            Some((field, value))
-        });
+        let fields = self.members(name, part::Kind::Hash).await?.into_iter();
         Ok(match whole {
             Whole::Pairs => Reply::Map(
                 fields
@@ -592,6 +583,57 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Whole::Fields => Reply::Array(fields.map(|(field, _)| Reply::Bulk(field)).collect()),
             Whole::Values => Reply::Array(fields.map(|(_, value)| Reply::Bulk(value)).collect()),
         })
+    }
+
+    /// `SMEMBERS` and its kin: the sets `names` name, each read whole,
+    /// combined as `combine` says, refused when a name holds another
+    /// kind.
+    async fn gather(
+        &self,
+        names: &[Vec<u8>],
+        combine: Combine,
+        gathered: Gathered,
+    ) -> Result<Reply, Refusal> {
+        let mut sets = Vec::with_capacity(names.len());
+        for name in names {
+            let members = self.members(name, part::Kind::Set).await?;
+            sets.push(members.into_iter().map(|(member, _)| member).collect());
+        }
+        Ok(plan::reply_gathered(
+            plan::combined(combine, sets),
+            gathered,
+        ))
+    }
+
+    /// Each member of what `name` holds of `kind`, a kind with a head,
+    /// and its value, read as a range at one version: none when `name`
+    /// holds nothing, refused when it holds another kind.
+    async fn members(
+        &self,
+        name: &[u8],
+        kind: part::Kind,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
+        let span = Span::new(group::prefix(name), End::Before(group::end(name)))
+            .ok_or_else(|| unexpected(None))?;
+        let entries = match self.keyspace.range(&span).await {
+            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
+            other => other?,
+        };
+        let members = kind.members(name).ok_or_else(|| unexpected(None))?;
+        let others: Vec<_> = part::others(name, kind).collect();
+        if entries.iter().any(|(key, _)| others.contains(key)) {
+            return Err(Refusal::WrongType);
+        }
+        if !entries.iter().any(|(key, _)| key == members.head()) {
+            return Ok(Vec::new());
+        }
+        Ok(entries
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let member = key.strip_prefix(members.prefix())?.to_vec();
+                Some((member, value))
+            })
+            .collect())
     }
 
     /// `ZRANGE` and its kin: a read of the sorted set `name` names by rank
