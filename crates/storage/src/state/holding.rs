@@ -43,4 +43,8 @@ impl<M: Keys> Holding for &KvStateOn<M> {
             .filter(|key| is_ordered(Bound::Excluded(key), end))
             .map(Cow::into_owned))
     }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
+        self.keys.holding(start, end, self.version)
+    }
 }

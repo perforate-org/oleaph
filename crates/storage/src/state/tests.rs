@@ -865,6 +865,73 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
     }
 }
 
+/// Pushes and pops find a list's ends down the state's tally as a map
+/// of the same keys finds them by walking.
+#[test]
+fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
+    use crate::command::script::{Edit, Members, Op, Side};
+    use crate::lifetime::Lifetime;
+
+    let list = Members::new("l");
+    let push = |side, value: &str| Op::List {
+        members: list.clone(),
+        edit: Edit::Push {
+            side,
+            values: vec![value.as_bytes().to_vec()],
+            when: When::Always,
+        },
+    };
+    let pop = |side, count| Op::List {
+        members: list.clone(),
+        edit: Edit::Pop { side, count },
+    };
+    let scripts = [
+        vec![
+            push(Side::Back, "a"),
+            push(Side::Back, "b"),
+            push(Side::Front, "c"),
+        ],
+        vec![pop(Side::Back, 1), push(Side::Back, "d")],
+        vec![
+            pop(Side::Front, 2),
+            push(Side::Front, "e"),
+            pop(Side::Back, 1),
+        ],
+        vec![push(Side::Back, "f"), pop(Side::Front, 5)],
+    ];
+    let mut state = state();
+    let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
+    for (at, ops) in (3_u64..).zip(scripts) {
+        let script = ops.into_iter().fold(Script::new(), Script::then);
+        let Ok(ran) = script.run(Deadline::new(0), &mut map.clone());
+        let (batch, expected) = ran.unwrap();
+        for op in batch.into_ops() {
+            match op {
+                crate::command::batch::KvOp::Put {
+                    key,
+                    value,
+                    lifetime,
+                } => {
+                    let _old = map.insert(key, (value, lifetime));
+                }
+                crate::command::batch::KvOp::Delete { key } => {
+                    let _old = map.remove(&key);
+                }
+            }
+        }
+        assert_eq!(
+            state
+                .apply(Version::new(at), Command::Script(script))
+                .sure(),
+            Outcome::Ran {
+                at: Version::new(at),
+                answers: expected,
+            },
+            "at {at}"
+        );
+    }
+}
+
 #[test]
 fn a_script_that_fails_writes_nothing() {
     let mut state = state();

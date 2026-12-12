@@ -20,6 +20,7 @@
 //! it has to read again.
 
 mod holding;
+mod list;
 mod members;
 mod pick;
 mod scores;
@@ -31,6 +32,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 pub(crate) use self::holding::Held;
 pub use self::holding::Holding;
 use self::holding::Overlay;
+pub use self::list::{Edit, Side};
 pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
 pub use self::pick::Draw;
@@ -59,6 +61,7 @@ const OP_REFUSE: u8 = 11;
 const OP_EXPIRE_MEMBERS: u8 = 12;
 const OP_SCORE: u8 = 13;
 const OP_PICK: u8 = 14;
+const OP_LIST: u8 = 15;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -401,6 +404,16 @@ pub enum Op {
         /// How many to take.
         count: u64,
     },
+    /// Edits the list `members` holds as `edit` says: answers as it
+    /// says. A list's members are named by their places, so their keys
+    /// keep them in order, and its head counts them as [`Op::Member`]
+    /// keeps the count.
+    List {
+        /// The list.
+        members: Members,
+        /// What it does to it.
+        edit: Edit,
+    },
 }
 
 impl Op {
@@ -421,42 +434,27 @@ impl Op {
             Self::Score { scored, .. } => scored.key(),
             Self::Clear { members }
             | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => members.head(),
+            | Self::Pick { members, .. }
+            | Self::List { members, .. } => members.head(),
         }
     }
 
-    /// The keys it acts on beside [`Op::key`]: the head of a member's
-    /// members, and where the members begin.
+    /// The keys it acts on beside [`Op::key`]: the head of each of its
+    /// members, and where they begin.
     fn others(&self) -> impl Iterator<Item = &[u8]> {
-        let members = match self {
-            Self::Member { member, .. } => Some(member.members()),
-            Self::Score { scored, .. } => Some(scored.members()),
-            Self::Clear { members }
-            | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => Some(members),
-            Self::Get { .. }
-            | Self::Put { .. }
-            | Self::Take { .. }
-            | Self::Add { .. }
-            | Self::Append { .. }
-            | Self::Expire { .. }
-            | Self::Lifetime { .. }
-            | Self::Reap { .. }
-            | Self::Refuse { .. } => None,
-        };
-        members
-            .into_iter()
+        self.clears()
             .flat_map(|members| [members.head(), members.prefix()])
     }
 
-    /// The members whose keys it may remove all of.
-    const fn clears(&self) -> Option<&Members> {
-        match self {
-            Self::Member { member, .. } => Some(member.members()),
-            Self::Score { scored, .. } => Some(scored.members()),
+    /// The members whose keys it may read or remove all of.
+    fn clears(&self) -> impl Iterator<Item = &Members> {
+        let (one, other) = match self {
+            Self::Member { member, .. } => (Some(member.members()), None),
+            Self::Score { scored, .. } => (Some(scored.members()), None),
             Self::Clear { members }
             | Self::ExpireMembers { members, .. }
-            | Self::Pick { members, .. } => Some(members),
+            | Self::Pick { members, .. } => (Some(members), None),
+            Self::List { members, edit } => (Some(members), edit.other()),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -465,8 +463,9 @@ impl Op {
             | Self::Expire { .. }
             | Self::Lifetime { .. }
             | Self::Reap { .. }
-            | Self::Refuse { .. } => None,
-        }
+            | Self::Refuse { .. } => (None, None),
+        };
+        one.into_iter().chain(other)
     }
 }
 
@@ -630,7 +629,7 @@ impl Script {
     #[must_use]
     pub fn fits(&self, span: &Span) -> bool {
         self.keys().all(|key| span.contains(key))
-            && self.ops.iter().filter_map(Op::clears).all(|members| {
+            && self.ops.iter().flat_map(Op::clears).all(|members| {
                 let range = members.range();
                 span.holds(range.start(), range.end())
             })
@@ -644,7 +643,7 @@ impl Script {
         for key in self.keys() {
             reads.add_key(key);
         }
-        for members in self.ops.iter().filter_map(Op::clears) {
+        for members in self.ops.iter().flat_map(Op::clears) {
             reads.add_range(members.range());
         }
         reads
@@ -681,7 +680,8 @@ impl Script {
     /// (get 1, put 2 with `when u8 | value`, take 3, add 4 as add's
     /// rest), keyed by the member's key; clear 10 with `head | prefix`,
     /// keyed by the head; refuse 11; expire members 12; score 13; pick 14
-    /// with `seed u64 | count u64`, keyed by the head. Keys and values are length
+    /// with `seed u64 | count u64`, keyed by the head; list 15 with the
+    /// edit as [`Edit`] writes it, keyed by the head. Keys and values are length
     /// prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
@@ -750,6 +750,10 @@ impl Script {
                     put_key(out, OP_PICK, members.head())?;
                     out.extend_from_slice(&seed.to_le_bytes());
                     out.extend_from_slice(&take.to_le_bytes());
+                }
+                Op::List { members, edit } => {
+                    put_key(out, OP_LIST, members.head())?;
+                    edit.encode(out)?;
                 }
             }
         }
@@ -829,6 +833,10 @@ impl Script {
                     members: Members::new(key),
                     seed: reader.read()?,
                     count: reader.read()?,
+                },
+                OP_LIST => Op::List {
+                    members: Members::new(key),
+                    edit: Edit::decode(reader)?,
                 },
                 other => return Err(DecodeError::Tag(other)),
             });
@@ -1026,6 +1034,7 @@ fn ran<H: Holding>(
             seed,
             count,
         } => return pick::ran(members, Draw::new(*seed), *count, keys, now),
+        Op::List { members, edit } => return list::ran(members, edit, keys, now),
         Op::Clear { members } => {
             let head = keys.held(members.head())?;
             let alive = head.is_some_and(|(_, lifetime)| lifetime.lives_at(now));

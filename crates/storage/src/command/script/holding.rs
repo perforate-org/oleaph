@@ -52,6 +52,21 @@ pub trait Holding {
         let skip = usize::try_from(index).unwrap_or(usize::MAX);
         Ok(self.keys_between(start, end)?.into_iter().nth(skip))
     }
+
+    /// How many keys [`Holding::keys_between`] finds between `start` and
+    /// `end`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn count_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<u64, Self::Error> {
+        let count = self.keys_between(start, end)?.len();
+        Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    }
 }
 
 /// Keys in a map, as tests and models hold them.
@@ -152,6 +167,76 @@ impl<'held, H: Holding> Overlay<'held, H> {
             );
         }
         Ok(found)
+    }
+
+    /// The first key in `range` that holds a value now: found down the
+    /// keys as they were, past those the script removed, and among those
+    /// it wrote.
+    pub(super) fn first(&mut self, range: &KeyRange) -> Result<Option<Vec<u8>>, H::Error> {
+        let held = self.held_first(range)?;
+        let written = self.written_in(range).next().cloned();
+        Ok(match (held, written) {
+            (Some(held), Some(written)) => Some(held.min(written)),
+            (held, written) => held.or(written),
+        })
+    }
+
+    /// The last key in `range` that holds a value now, as
+    /// [`Overlay::first`] finds the first.
+    pub(super) fn last(&mut self, range: &KeyRange) -> Result<Option<Vec<u8>>, H::Error> {
+        let held = self.held_last(range)?;
+        let written = self.written_in(range).next_back().cloned();
+        Ok(match (held, written) {
+            (Some(held), Some(written)) => Some(held.max(written)),
+            (held, written) => held.or(written),
+        })
+    }
+
+    /// The keys in `range` the script wrote a value to, in order.
+    fn written_in<'range>(
+        &'range self,
+        range: &'range KeyRange,
+    ) -> impl DoubleEndedIterator<Item = &'range Vec<u8>> + 'range {
+        self.written
+            .iter()
+            .filter(|(key, left)| left.is_some() && range.contains(key))
+            .map(|(key, _)| key)
+    }
+
+    /// The first key in `range` as they were that the script did not
+    /// remove.
+    fn held_first(&mut self, range: &KeyRange) -> Result<Option<Vec<u8>>, H::Error> {
+        let mut index = 0_u64;
+        loop {
+            let key = self
+                .holding
+                .nth_between(range.start(), range.end(), index)?;
+            match key {
+                Some(key) if self.removed(&key) => index = index.saturating_add(1),
+                other => return Ok(other),
+            }
+        }
+    }
+
+    /// The last key in `range` as they were that the script did not
+    /// remove.
+    fn held_last(&mut self, range: &KeyRange) -> Result<Option<Vec<u8>>, H::Error> {
+        let mut left = self.holding.count_between(range.start(), range.end())?;
+        while let Some(index) = left.checked_sub(1) {
+            let key = self
+                .holding
+                .nth_between(range.start(), range.end(), index)?;
+            match key {
+                Some(key) if self.removed(&key) => left = index,
+                other => return Ok(other),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the script removed `key`.
+    fn removed(&self, key: &[u8]) -> bool {
+        matches!(self.written.get(key), Some(None))
     }
 
     /// Removes every key in `range` that holds a value now.
