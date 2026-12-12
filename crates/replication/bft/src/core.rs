@@ -1374,13 +1374,9 @@ impl Core {
             .heard
             .range((view, BlockId::GENESIS)..)
             .take_while(|((of, _), _)| *of == view)
-            .filter(|((_, id), seal)| {
-                Some(seal.proposer()) == top
-                    && self
-                        .blocks
-                        .get(id)
-                        .is_some_and(|block| block.rank() == Rank::TOP)
-            })
+            // The top proposer holds no other rank: its blocks are of the
+            // top rank.
+            .filter(|(_, seal)| Some(seal.proposer()) == top)
             .map(|((_, id), seal)| Backing::Top(*id, seal.clone()));
         shares.chain(tops).collect()
     }

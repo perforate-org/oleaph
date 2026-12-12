@@ -9,13 +9,13 @@ use super::{
     Forge, Forged, Lossless, Recipe, certified, certify, config, core, proposal, receive, stall,
     started,
 };
-use crate::block::{Block, Order};
+use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{Checkpoint, Height, StateRoot};
 use crate::core::{Core, Effects, Event, Record, Recovered};
 use crate::fixture::{DOMAIN, key};
 use crate::message::Message;
 use crate::rejection::Rejection;
-use crate::view::View;
+use crate::view::{Rank, View};
 use crate::vote::{Ballot, BlockId, Justify};
 
 /// A key of height 5, which lasts 4 views, for `node`, from `nonce`.
@@ -340,4 +340,60 @@ fn a_restarted_replica_makes_its_keys_again_and_takes_only_those() {
         .collect();
     assert_eq!(kept.len(), 2, "both keys outlive a compaction: {kept:?}");
     assert_eq!(kept.first(), Some(&View::new(3)), "the old first");
+}
+
+#[test]
+fn a_second_share_for_the_top_rank_is_signed_with_the_identity_key() {
+    let mut cores: BTreeMap<NodeId, Core> = (1..=4)
+        .map(|node| (NodeId::new(node), core(NodeId::new(node))))
+        .collect();
+    let _network = run_forging(&mut cores, 3_000, &mut 0);
+    // A replica that shared, with a leaf, for a top block of its view.
+    let (node, replica, (view, id)) = cores
+        .iter_mut()
+        .find_map(|(node, replica)| {
+            let view = replica.view;
+            let id = replica
+                .noted
+                .iter()
+                .find(|(rank, _)| *rank == Rank::TOP)
+                .map(|(_, id)| *id)?;
+            let leaf = replica.cast.iter().any(|vote| {
+                vote.view() == view
+                    && vote.block() == id
+                    && matches!(vote.ballot(), Ballot::Leaf { .. })
+            });
+            leaf.then_some((*node, replica, (view, id)))
+        })
+        .expect("a replica voted with a leaf in its view");
+    let block = replica.blocks[&id].clone();
+    let proposer = replica.heard[&(view, id)].proposer();
+    // Its proposer equivocates.
+    let twin = Block::new(
+        (view, Rank::TOP),
+        block.justify().clone(),
+        block.time(),
+        vec![b"twin".to_vec()],
+    );
+    let twin = Proposal::sign(&key(proposer.get()), DOMAIN, proposer, twin);
+    let shared = replica
+        .handle(Event::Received {
+            from: proposer,
+            message: Message::Proposal(twin.clone()),
+        })
+        .persisted();
+    let share = shared
+        .messages()
+        .iter()
+        .find_map(|out| {
+            let Message::Vote(vote) = out.message() else {
+                return None;
+            };
+            (vote.block() == twin.block().id()).then(|| vote.clone())
+        })
+        .unwrap_or_else(|| panic!("{node} shares for the twin: {shared:?}"));
+    assert!(
+        matches!(share.ballot(), Ballot::Identity(_)),
+        "its leaf for the rank signed the first"
+    );
 }

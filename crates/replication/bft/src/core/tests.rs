@@ -24,6 +24,7 @@ use crate::view::{Epoch, Rank, Time, View};
 use crate::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
 use crate::vote::{Ballot, Introductions};
 
+mod fast;
 mod leaves;
 mod ranking;
 mod restart;

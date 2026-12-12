@@ -1219,12 +1219,13 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::{BlockId, Certificate, Mark, Vote};
+    use super::{Backing, BlockId, Certificate, Mark, Support, Vote};
     use crate::committee::Domain;
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
     use crate::view::View;
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_consensus::Tolerance;
     use oleaph_crypto::lms::{self, Height};
 
     use super::{Deed, Introduction, Introductions, Stage};
@@ -1545,6 +1546,95 @@ mod tests {
             listed(&[introduce(3, 1, 1), introduce(2, 4, 1)]),
             Err(DecodeError::Invalid),
             "members out of order"
+        );
+    }
+
+    /// Fast votes of nodes `voters` for the blocks `(block, rank)`, of a
+    /// committee of four: three unlock (f + p + 1).
+    fn support(backs: &[((u8, Rank), &[u64])]) -> Support {
+        let mut support = Support::default();
+        for ((block, rank), voters) in backs {
+            for voter in *voters {
+                support.back((BlockId::new([*block; 32]), *rank), NodeId::new(*voter));
+            }
+        }
+        support
+    }
+
+    #[test]
+    fn a_block_is_unlocked_by_more_than_f_plus_p_fast_votes_for_it_or_later_ranks() {
+        let four = Tolerance::of(4).unwrap();
+        let second = Rank::TOP.next().unwrap();
+        let (top, other) = ((1, Rank::TOP), (2, Rank::TOP));
+        let unlocks = |support: &Support, (block, rank): (u8, Rank)| {
+            support.unlocks((BlockId::new([block; 32]), rank), four)
+        };
+        assert!(
+            !unlocks(&Support::default(), top),
+            "no votes unlock nothing"
+        );
+        assert!(unlocks(&support(&[(top, &[1, 2, 3])]), top), "its own");
+        assert!(
+            unlocks(&support(&[(top, &[1]), ((3, second), &[2, 3])]), top),
+            "with a later rank's"
+        );
+        assert!(
+            !unlocks(&support(&[(top, &[1, 2, 3])]), (4, Rank::TOP)),
+            "not by another top block's"
+        );
+        // Whichever top block is left out, three remain: the round is
+        // unlocked, every block of it.
+        let round = support(&[(top, &[1]), (other, &[2]), ((3, second), &[3, 4])]);
+        assert!(unlocks(&round, (4, Rank::TOP)), "three left without either");
+        let spread = support(&[(top, &[1]), (other, &[2]), ((3, second), &[3])]);
+        assert!(
+            !unlocks(&spread, (4, Rank::TOP)),
+            "two left without the first"
+        );
+        let one = support(&[(top, &[1, 2, 3, 4]), ((3, second), &[1])]);
+        assert!(!unlocks(&one, (4, Rank::TOP)), "all but one top block's");
+        let both = support(&[(top, &[1, 2, 3]), (other, &[1, 2, 3])]);
+        assert!(
+            unlocks(&both, (4, Rank::TOP)),
+            "three left without either top block"
+        );
+    }
+
+    #[test]
+    fn a_backing_is_of_fast_notarization_shares_of_its_view() {
+        let committee = committee();
+        let block = BlockId::new([7; 32]);
+        let shares = (1..=3)
+            .map(|node| (NodeId::new(node), vote(node, 3, 7).ballot().clone()))
+            .collect();
+        let certificate =
+            Certificate::new((View::new(3), Stage::Notarize(Rank::TOP)), block, shares);
+        let backed = |view, stage, mark| {
+            let fast = Vote::sign(
+                &key(4),
+                DOMAIN,
+                NodeId::new(4),
+                (View::new(view), stage, mark),
+                block,
+            );
+            certificate
+                .clone()
+                .backed(vec![Backing::Vote(fast)])
+                .verify(&committee, &Introductions::default(), DOMAIN)
+        };
+        let notarize = Stage::Notarize(Rank::TOP);
+        assert_eq!(backed(3, notarize, Mark::Fast), Ok(()), "a fast vote");
+        let unjustified = Err(Rejection::Unjustified(View::new(3)));
+        assert_eq!(
+            backed(4, notarize, Mark::Fast),
+            unjustified,
+            "of another view"
+        );
+        assert_eq!(backed(3, notarize, Mark::Plain), unjustified, "unmarked");
+        assert_eq!(
+            backed(3, Stage::Finalize, Mark::Fast),
+            unjustified,
+            "a finalization share"
         );
     }
 }
