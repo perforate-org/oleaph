@@ -46,6 +46,12 @@ pub enum Refusal {
     /// The key's new number would not fit 64 bits.
     #[error("ERR increment or decrement would overflow")]
     Overflow,
+    /// A count of keys that is not positive, or more than the keys given.
+    #[error("ERR numkeys should be greater than 0")]
+    NumKeys,
+    /// A negative `LIMIT`.
+    #[error("ERR LIMIT can't be negative")]
+    Limit,
     /// A cursor this server did not give, or forgot.
     #[error("ERR invalid cursor")]
     Cursor,

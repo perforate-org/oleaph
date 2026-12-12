@@ -17,11 +17,14 @@ pub(crate) enum Kind {
     /// each member just after it, one by name and one by score
     /// ([`Scores`]).
     Sorted,
+    /// A set: a head that counts its members, and an empty key for each
+    /// member just after it ([`Members`]).
+    Set,
 }
 
 impl Kind {
     /// Every kind, in the order of their keys.
-    pub(crate) const ALL: [Self; KINDS] = [Self::String, Self::Hash, Self::Sorted];
+    pub(crate) const ALL: [Self; KINDS] = [Self::String, Self::Hash, Self::Sorted, Self::Set];
 
     /// The kind whose key holds something, of the values `kinds` read
     /// in the order of [`Kind::ALL`].
@@ -48,6 +51,18 @@ impl Kind {
             Self::String => b's',
             Self::Hash => b'h',
             Self::Sorted => b'z',
+            Self::Set => b'S',
+        }
+    }
+
+    /// The members under its head, for a kind that has a head: every
+    /// kind but a string.
+    pub(crate) fn members(self, name: &[u8]) -> Option<Members> {
+        match self {
+            Self::String => None,
+            Self::Hash => Some(fields(name)),
+            Self::Sorted => Some(scores(name).members().clone()),
+            Self::Set => Some(set(name)),
         }
     }
 
@@ -57,6 +72,7 @@ impl Kind {
             Self::String => "string",
             Self::Hash => "hash",
             Self::Sorted => "zset",
+            Self::Set => "set",
         }
     }
 
@@ -66,6 +82,7 @@ impl Kind {
             b's' => Some(Self::String),
             b'h' => Some(Self::Hash),
             b'z' => Some(Self::Sorted),
+            b'S' => Some(Self::Set),
             _ => None,
         }
     }
@@ -96,8 +113,13 @@ pub(crate) fn scores(name: &[u8]) -> Scores {
     Scores::new(board(name))
 }
 
-/// The keys that tell what `name` holds, a string, a hash or a sorted
-/// set: the string and the heads, in the order of [`Kind::ALL`].
+/// The members of the set `name` names, under its head.
+pub(crate) fn set(name: &[u8]) -> Members {
+    Members::new(group::key(name, &[Kind::Set.tag()]))
+}
+
+/// The keys that tell what `name` holds, a string, a hash, a sorted set
+/// or a set: the string and the heads, in the order of [`Kind::ALL`].
 pub(crate) fn kinds(name: &[u8]) -> [Vec<u8>; KINDS] {
     Kind::ALL.map(|kind| group::key(name, &[kind.tag()]))
 }
@@ -112,7 +134,7 @@ pub(crate) fn others(name: &[u8], kind: Kind) -> impl Iterator<Item = Vec<u8>> {
 }
 
 /// How many kinds of value a Redis key may hold.
-pub(crate) const KINDS: usize = 3;
+pub(crate) const KINDS: usize = 4;
 
 /// The Redis key `key` tells of, and what it holds; `None` for a key
 /// that tells of none, as one the gateway did not write.
@@ -141,10 +163,14 @@ mod tests {
         assert_eq!(Kind::Hash.name(), "hash");
         let field = fields(b"h").member(b"gold");
         assert_eq!(named(field.key()), None, "a field is no key of its own");
-        assert_eq!(kinds(b"h"), [string(b"h"), head(b"h"), board(b"h")]);
+        let set_head = set(b"h").head().to_vec();
+        assert_eq!(
+            kinds(b"h"),
+            [string(b"h"), head(b"h"), board(b"h"), set_head.clone()]
+        );
         assert_eq!(
             others(b"h", Kind::Hash).collect::<Vec<_>>(),
-            [string(b"h"), board(b"h")]
+            [string(b"h"), board(b"h"), set_head]
         );
     }
 
@@ -167,6 +193,21 @@ mod tests {
         let read = vec![None, Some(b"2".to_vec()), None];
         assert_eq!(Kind::Hash.of(read.clone()), Some(b"2".to_vec()));
         assert_eq!(Kind::Sorted.of(read), None);
+    }
+
+    #[test]
+    fn a_set_comes_back_by_its_head_alone() {
+        let members = set(b"s");
+        assert_eq!(named(members.head()), Some((b"s".to_vec(), Kind::Set)));
+        assert_eq!(Kind::Set.name(), "set");
+        assert_eq!(named(members.member(b"ann").key()), None);
+        assert_eq!(Kind::Set.members(b"s"), Some(members));
+        assert_eq!(Kind::Hash.members(b"s"), Some(fields(b"s")));
+        assert_eq!(
+            Kind::Sorted.members(b"s"),
+            Some(scores(b"s").members().clone())
+        );
+        assert_eq!(Kind::String.members(b"s"), None);
     }
 
     #[test]
