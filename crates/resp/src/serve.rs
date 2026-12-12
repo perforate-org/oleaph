@@ -25,9 +25,13 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 const READ_SIZE: usize = 16 << 10;
 
 /// Answers each client that connects to `listener` with the keys of
-/// `keyspace`, until the task that runs it is dropped.
-pub async fn serve<K: Keyspace + Send + 'static>(listener: TcpListener, keyspace: Arc<K>) {
-    let server = Arc::new(Server::default());
+/// `keyspace`, as a connection of `server`, until the task that runs it
+/// is dropped.
+pub async fn serve<K: Keyspace + Send + 'static>(
+    listener: TcpListener,
+    keyspace: Arc<K>,
+    server: Arc<Server>,
+) {
     let mut last = 0_u64;
     loop {
         let Ok((stream, _)) = listener.accept().await else {

@@ -255,6 +255,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().gateways.clone()
     }
 
+    /// Where node `node` listens, as this client last learned the nodes.
+    #[must_use]
+    pub fn peer(&self, node: NodeId) -> Option<Peer> {
+        self.known.lock().peers.get(&node).cloned()
+    }
+
     /// Leave for one transaction to span `one` and `other`, as this client
     /// last learned the leaves the registry gives; see
     /// [`Across::admit`](crate::Across::admit).
