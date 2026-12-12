@@ -99,6 +99,10 @@ pub enum Refusal {
     /// `EXEC` after a command of the transaction was refused.
     #[error("EXECABORT Transaction discarded because of previous errors.")]
     ExecAbort,
+    /// What a command read kept changing under it, so its write never
+    /// stood: the client may try again.
+    #[error("TRYAGAIN the keys changed while the command ran")]
+    TryAgain,
     /// The keys a transaction or `WATCH` touches lie on several shards.
     #[error("CROSSSLOT Keys in request don't hash to the same slot")]
     CrossSlot,
