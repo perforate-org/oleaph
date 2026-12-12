@@ -10,10 +10,11 @@
 //! requests, each counting how many later requests fell wholly before
 //! it, wholly from it on, or across it.
 
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use oleaph_storage::{Reach, group};
+use oleaph_storage::{Reach, Span, group};
 use parking_lot::Mutex;
 
 /// How many seconds a rate is averaged over, and how long a sample of
@@ -373,6 +374,64 @@ impl Busy {
     #[must_use]
     pub const fn split(&self) -> Option<&Candidate> {
         self.split.as_ref()
+    }
+
+    /// Where the shard, which holds `span`, should split now: at its
+    /// candidate, once it is busier than `heat` lets it be, and no more
+    /// than four in five of the sampled requests would fall on one side. A
+    /// shard whose requests stay on one side, a hot key, gains nothing
+    /// from a split there. A candidate sampled before an earlier split may
+    /// fall outside `span`, or at its start, where it splits nothing.
+    #[must_use]
+    pub fn split_at(&self, heat: Heat, span: &Span) -> Option<&[u8]> {
+        let hot = self.rate.writes >= heat.writes.get() || self.rate.reads >= heat.reads.get();
+        let candidate = self.split.as_ref().filter(|_| hot)?;
+        let all = candidate
+            .before
+            .saturating_add(candidate.after)
+            .saturating_add(candidate.across);
+        let side = candidate.before.max(candidate.after);
+        let at = candidate.key.as_slice();
+        let inside = span.contains(at) && at != span.start();
+        (inside && side.saturating_mul(LOPSIDED_OF) <= all.saturating_mul(LOPSIDED)).then_some(at)
+    }
+}
+
+/// At most [`LOPSIDED`] in [`LOPSIDED_OF`] of a split's requests on one
+/// side.
+const LOPSIDED: u64 = 4;
+const LOPSIDED_OF: u64 = 5;
+
+/// How busy a shard may be before it splits: writes or reads a second,
+/// over the ten seconds its [`Load`] averages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Heat {
+    writes: NonZeroU64,
+    reads: NonZeroU64,
+}
+
+impl Heat {
+    /// 5000 writes or 20 000 reads a second: a leader applies about 50 000
+    /// writes a second, so a shard this busy takes a tenth of what one
+    /// leader can, and splitting it lets another leader take half.
+    pub const DEFAULT: Self = match (NonZeroU64::new(5000), NonZeroU64::new(20_000)) {
+        (Some(writes), Some(reads)) => Self { writes, reads },
+        _ => Self {
+            writes: NonZeroU64::MIN,
+            reads: NonZeroU64::MIN,
+        },
+    };
+
+    /// A shard splits at `writes` or `reads` a second.
+    #[must_use]
+    pub const fn new(writes: NonZeroU64, reads: NonZeroU64) -> Self {
+        Self { writes, reads }
+    }
+}
+
+impl Default for Heat {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 

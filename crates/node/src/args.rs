@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph key <dir> [--consensus | --caller | --caller-key]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--metrics <addr>] [--redis <addr> | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--bft <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--metrics <addr>] [--redis <addr> | --redis-cluster <addr>] [--awake <µs>] [--found | --restore <backup>]
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] ((get <key> | put <key> <value> | del <key>) [in <name>])...
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --registry <charter>) [--peer ...]... [--namespace <name>] [--listen <addr>]
 //! ```
@@ -27,7 +27,10 @@
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
 //! shard that keeps its keys in pages, `--split-above-in-pages` bytes,
-//! [`Ceiling::PAGED`] unless given.
+//! [`Ceiling::PAGED`] unless given. It also splits one busier than
+//! `--split-busier` writes or reads a second over ten seconds,
+//! [`Heat::DEFAULT`] unless given, where its requests would fall on both
+//! sides.
 //!
 //! `oleaph key` prints the node's transport key, or with `--consensus`
 //! the key it signs BFT votes with, or with `--caller` the principal it
@@ -64,7 +67,7 @@ use std::time::Duration;
 use oleaph_crypto::{KeyPurpose, VerifyingKey};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer, Waiting};
-use oleaph_shard::Ceiling;
+use oleaph_shard::{Ceiling, Heat};
 use oleaph_storage::{End, Keeping, KvStateOn, Medium, Span};
 
 /// What the process was asked to do.
@@ -421,6 +424,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut clients = Vec::new();
     let mut charters = Vec::new();
     let (mut memory, mut pages) = (Ceiling::DEFAULT, Ceiling::PAGED);
+    let mut heat = Heat::DEFAULT;
     let mut metrics = None;
     let mut redis = None;
     let mut waiting = Waiting::Asleep;
@@ -441,6 +445,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 let option = "--split-above-in-pages";
                 pages = read(option, &value(option)?, bytes)?;
             }
+            "--split-busier" => heat = read("--split-busier", &value("--split-busier")?, busier)?,
             "--metrics" => metrics = Some(read("--metrics", &value("--metrics")?, addr)?),
             "--redis" => redis = Some(Redis::Alone(read("--redis", &value("--redis")?, addr)?)),
             "--redis-cluster" => {
@@ -460,7 +465,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         clients,
         charters,
-        ceilings: Ceilings::new(memory, pages),
+        ceilings: Ceilings::new(memory, pages).heated(heat),
         metrics,
         redis,
         waiting,
@@ -556,6 +561,12 @@ fn awake(text: &str) -> Option<Waiting> {
         .map(|micros| Waiting::Awake(Duration::from_micros(micros)))
 }
 
+/// `<writes>,<reads>`: a shard's heat, in requests a second.
+fn busier(text: &str) -> Option<Heat> {
+    let (writes, reads) = text.split_once(',')?;
+    Some(Heat::new(writes.parse().ok()?, reads.parse().ok()?))
+}
+
 fn bytes(text: &str) -> Option<Ceiling> {
     text.parse().ok().map(Ceiling::new)
 }
@@ -584,26 +595,46 @@ pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
     text.parse().ok()
 }
 
-/// The ceilings of CFT shards: one for those that keep their keys in
-/// memory, one for those that keep them in pages.
+/// The ceilings of CFT shards: how large one grows, by where it keeps
+/// its keys, in memory or in pages, and how busy, before it splits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ceilings {
     memory: Ceiling,
     pages: Ceiling,
+    heat: Heat,
 }
 
 impl Ceilings {
-    /// [`Ceiling::DEFAULT`] in memory, [`Ceiling::PAGED`] in pages.
+    /// [`Ceiling::DEFAULT`] in memory, [`Ceiling::PAGED`] in pages, and
+    /// [`Heat::DEFAULT`].
     pub const DEFAULT: Self = Self {
         memory: Ceiling::DEFAULT,
         pages: Ceiling::PAGED,
+        heat: Heat::DEFAULT,
     };
 
     /// `memory` for shards that keep their keys in memory, `pages` for
     /// those that keep them in pages.
     #[must_use]
     pub const fn new(memory: Ceiling, pages: Ceiling) -> Self {
-        Self { memory, pages }
+        Self {
+            memory,
+            pages,
+            heat: Heat::DEFAULT,
+        }
+    }
+
+    /// These ceilings, with a shard splitting once it is busier than
+    /// `heat`.
+    #[must_use]
+    pub const fn heated(self, heat: Heat) -> Self {
+        Self { heat, ..self }
+    }
+
+    /// How busy a shard gets before it splits.
+    #[must_use]
+    pub const fn heat(self) -> Heat {
+        self.heat
     }
 
     /// The ceiling of a shard that keeps its keys as `keeping` says.
@@ -644,7 +675,7 @@ mod tests {
 
     use std::num::NonZeroU64;
 
-    use oleaph_shard::Ceiling;
+    use oleaph_shard::{Ceiling, Heat};
     use oleaph_storage::{Command, Keeping, KvState, Sure as _, Version, WriteBatch};
     use oleaph_storage::{End, Span};
 
@@ -712,7 +743,7 @@ mod tests {
         let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
         let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let line = format!(
-            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
+            "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --bft s40 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --metrics 127.0.0.1:9100 --redis 127.0.0.1:6379 --awake 100 --found"
         );
         let Ok(Invocation::Run(settings)) = parse(args(&line)) else {
             panic!("parses");
@@ -735,7 +766,10 @@ mod tests {
         );
         assert_eq!(
             settings.ceilings(),
-            Ceilings::new(ceiling(4096), ceiling(8192)),
+            Ceilings::new(ceiling(4096), ceiling(8192)).heated(Heat::new(
+                NonZeroU64::new(10).unwrap(),
+                NonZeroU64::new(20).unwrap()
+            )),
             "ceilings"
         );
         assert_eq!(
@@ -980,6 +1014,20 @@ mod tests {
                 UsageError::Value {
                     option: "--peer",
                     value: "2=127.0.0.1:1".to_owned(),
+                },
+            ),
+            (
+                "run --split-busier 5000",
+                UsageError::Value {
+                    option: "--split-busier",
+                    value: "5000".to_owned(),
+                },
+            ),
+            (
+                "run --split-busier 0,1",
+                UsageError::Value {
+                    option: "--split-busier",
+                    value: "0,1".to_owned(),
                 },
             ),
             (
