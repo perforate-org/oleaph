@@ -94,11 +94,17 @@ if runs inductive; then
     proposeStep receiveStep waitStep rouseStep advanceStep finalizeStep crashStep
     faultyProposeStep faultyNotarizeStep faultyFinalizeStep faultyFastStep
   )
-  # The steps that take longest, over two hours with every part of `kept`,
-  # are checked a third of its parts at a time: `proposeStep/1` checks the
-  # first, the fourth, and so on.
-  split=(proposeStep receiveStep waitStep advanceStep)
-  thirds=3
+  # The steps that take longest, two hours and more with every part of
+  # `kept`, are checked a share of its parts at a time, so that each CI job
+  # stays well within its limit: `proposeStep/1` of six checks the first,
+  # the seventh, and so on.
+  shares() {
+    case "$1" in
+      proposeStep | receiveStep | waitStep | faultyProposeStep) echo 6 ;;
+      advanceStep) echo 3 ;;
+      *) echo 1 ;;
+    esac
+  }
   # The actions a region of the spec calls, but on the lines that define
   # them: names followed by `(` that name an action of the spec.
   called() {
@@ -133,13 +139,13 @@ if runs inductive; then
         quint verify --main n4f1r2 --init assumed --step stepping --invariant safety --max-steps 0 --verbosity 1 "$spec"
         ;;
       */*)
-        local kind="${1%/*}" third="${1#*/}" dir
-        step "inductive invariant of n4f1r2: $kind keeps the parts of it in third $third"
+        local kind="${1%/*}" share="${1#*/}" dir
+        step "inductive invariant of n4f1r2: $kind keeps the parts of it in share $share of $(shares "$kind")"
         dir="$(mktemp -d)"
-        awk -v third="$third" -v thirds="$thirds" '
+        awk -v share="$share" -v shares="$(shares "$kind")" '
           /^  val kept: bool = and \{/ { inside = 1; print; next }
           inside && /^  \}/ { inside = 0 }
-          inside { if (n++ % thirds != third - 1) next }
+          inside { if (n++ % shares != share - 1) next }
           { print }
         ' "$spec" > "$dir/rounds.qnt"
         quint verify --main n4f1r2 --init assumed --step "$kind" --invariant kept --max-steps 1 \
@@ -152,12 +158,12 @@ if runs inductive; then
         ;;
     esac
   }
-  # Each check, the steps of `split` a third at a time.
+  # Each check, the steps of more than one share a share at a time.
   checks() {
     printf '%s\n' init safety
     for kind in "${kinds[@]}"; do
-      if printf '%s\n' "${split[@]}" | grep -qx "$kind"; then
-        for third in $(seq 1 "$thirds"); do echo "$kind/$third"; done
+      if [ "$(shares "$kind")" -gt 1 ]; then
+        for share in $(seq 1 "$(shares "$kind")"); do echo "$kind/$share"; done
       else
         echo "$kind"
       fi
