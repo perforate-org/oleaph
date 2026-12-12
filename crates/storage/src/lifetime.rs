@@ -14,6 +14,8 @@
 //! not there: reads leave it out, and commands that read it find nothing.
 //! The leader removes such values later, by a command of its own.
 
+use std::borrow::Cow;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::across::Deadline;
@@ -122,6 +124,17 @@ impl<'a> Stored<'a> {
         self.lifetime.encode(&mut out);
         out.extend_from_slice(self.value);
         out
+    }
+}
+
+/// The value `stored` holds, if it is there at `moment`, lent when
+/// `stored` is. A value that does not read as stored is not there.
+pub(crate) fn alive(stored: Cow<'_, [u8]>, moment: Deadline) -> Option<Cow<'_, [u8]>> {
+    match stored {
+        Cow::Borrowed(stored) => Stored::read(stored)?.at(moment).map(Cow::Borrowed),
+        Cow::Owned(stored) => Stored::read(&stored)?
+            .at(moment)
+            .map(|value| Cow::Owned(value.to_vec())),
     }
 }
 

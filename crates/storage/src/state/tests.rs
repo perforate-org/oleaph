@@ -1701,3 +1701,64 @@ fn pages_count_and_rank_as_memory_does() {
         Some(Cow::Borrowed(&b"d"[..]))
     );
 }
+
+proptest! {
+    /// A history's load is what its versions encode to, however it was
+    /// written and forgotten.
+    #[test]
+    fn a_history_keeps_what_its_versions_take(
+        steps in proptest::collection::vec(
+            (0_u64..3, proptest::option::of(proptest::collection::vec(any::<u8>(), 0..40)), 0_u64..4),
+            1..60,
+        ),
+    ) {
+        use super::footprint::Footprint;
+        let mut history = Versions::default();
+        let mut version = 1_u64;
+        for (gap, value, behind) in steps {
+            version = version.saturating_add(gap);
+            history.write(Version::new(version), value);
+            let _forgot = history.forget(Version::new(version.saturating_sub(behind)));
+            prop_assert_eq!(history.1, Footprint::of_versions(&history.0));
+        }
+        let mut encoded = Vec::new();
+        history.encode(&mut encoded).unwrap();
+        let encoded = u64::try_from(encoded.len()).unwrap();
+        prop_assert_eq!(history.1.checked_add(4), Some(encoded), "the count, then the versions");
+        prop_assert_eq!(Footprint::of(b"", &history).bytes().checked_sub(history.1), Some(8));
+    }
+}
+
+#[test]
+fn a_key_written_on_every_version_is_swept_in_steps_alike_after_a_restore() {
+    let mut state = KvState::new(retention(64));
+    let put = |state: &mut KvState, version: u64| {
+        let batch = WriteBatch::new().put("hot", version.to_string());
+        let _put = state
+            .apply(Version::new(version), Command::Kv(batch))
+            .sure();
+    };
+    let mut longest = 0;
+    for version in 1..=300 {
+        put(&mut state, version);
+        let kept = state.versions(b"hot").sure().unwrap().0.len();
+        longest = longest.max(kept);
+    }
+    assert!((64..=73).contains(&longest), "an eighth late: {longest}");
+    let mut encoded = Vec::new();
+    state.encode(&mut encoded).unwrap();
+    let mut restored = KvState::decode(&mut Reader::new(&encoded)).unwrap();
+    for version in 301..=400 {
+        put(&mut state, version);
+        put(&mut restored, version);
+        assert_eq!(
+            state.versions(b"hot").sure(),
+            restored.versions(b"hot").sure(),
+            "at {version}"
+        );
+    }
+    assert!(
+        state.view(Version::new(400 - 65)).is_err(),
+        "behind the horizon, kept or not"
+    );
+}

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::mem;
+use std::num::NonZeroU64;
 
 use crate::version::Version;
 
@@ -97,6 +98,46 @@ impl Due {
     }
 }
 
+/// Where a state forgets versions: behind its horizon, once a key's
+/// versions are due at or behind a lax horizon a little further back.
+///
+/// A key written on every version is due on every version. Forgetting its
+/// oldest version each time would move every version it keeps, thousands,
+/// on each write; waiting until it is due an eighth of the retention back
+/// forgets that many at once. Each state of a shard waits alike, so they
+/// keep the same versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::state) struct Forgetting {
+    horizon: Version,
+    lax: Version,
+}
+
+impl Forgetting {
+    /// Forgetting behind `horizon`, for a state that keeps `kept` versions.
+    pub(in crate::state) const fn new(horizon: Version, kept: NonZeroU64) -> Self {
+        let slack = kept.get() >> 3;
+        Self {
+            horizon,
+            lax: Version::new(horizon.get().saturating_sub(slack)),
+        }
+    }
+
+    /// The horizon behind which it forgets.
+    pub(in crate::state) const fn horizon(self) -> Version {
+        self.horizon
+    }
+
+    /// The horizon a key must be due at or behind to be visited.
+    pub(in crate::state) const fn lax(self) -> Version {
+        self.lax
+    }
+
+    /// Whether a key due at `due` is to be visited now.
+    pub(in crate::state) fn reaches(self, due: Option<Version>) -> bool {
+        due.is_some_and(|due| due <= self.lax)
+    }
+}
+
 /// The keys a horizon reached: see [`Due::reached`].
 #[derive(Debug)]
 pub(in crate::state) enum Reached {
@@ -131,6 +172,25 @@ mod tests {
         );
         assert!(keys(due.reached(Version::new(4))).is_empty(), "taken");
         assert_eq!(keys(due.reached(Version::new(9))), [b"b".to_vec()]);
+    }
+
+    #[test]
+    fn a_key_is_visited_an_eighth_of_the_retention_late() {
+        let kept = NonZeroU64::new(4096).unwrap();
+        let forgetting = Forgetting::new(Version::new(10_000), kept);
+        assert_eq!(forgetting.horizon(), Version::new(10_000));
+        assert_eq!(forgetting.lax(), Version::new(9488));
+        assert!(forgetting.reaches(Some(Version::new(9488))));
+        assert!(!forgetting.reaches(Some(Version::new(9489))));
+        assert!(!forgetting.reaches(None));
+        let few = Forgetting::new(Version::new(3), NonZeroU64::new(7).unwrap());
+        assert_eq!(
+            few.lax(),
+            Version::new(3),
+            "a short retention waits not at all"
+        );
+        let early = Forgetting::new(Version::new(100), kept);
+        assert_eq!(early.lax(), Version::ZERO, "not behind the first version");
     }
 
     #[test]

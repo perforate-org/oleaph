@@ -34,16 +34,32 @@ impl Footprint {
     /// The footprint of one key and its history, as it is encoded: the
     /// length prefixed key, the count of versions, and each version with
     /// its tag and, unless it is a removal, its length prefixed value.
+    ///
+    /// The history keeps what its versions take as they change, so this
+    /// does not walk them: a key written often keeps thousands.
     pub(super) fn of(key: &[u8], history: &Versions) -> Self {
-        let versions = history.0.iter().map(|(_, value)| {
-            let value = value.as_ref().map_or(0, |value| prefixed(value.len()));
-            VERSION.saturating_add(TAG).saturating_add(value)
-        });
         Self(
-            versions
-                .fold(prefixed(key.len()), u64::saturating_add)
+            prefixed(key.len())
+                .saturating_add(history.1)
                 .saturating_add(COUNT),
         )
+    }
+
+    /// The bytes of one version holding `value`, or a removal: the
+    /// version, its tag and the length prefixed value.
+    pub(super) fn of_version(value: Option<&Vec<u8>>) -> u64 {
+        let value = value.map_or(0, |value| prefixed(value.len()));
+        VERSION.saturating_add(TAG).saturating_add(value)
+    }
+
+    /// The bytes of `versions`, as [`Footprint::of_version`] counts each.
+    pub(super) fn of_versions<'a>(
+        versions: impl IntoIterator<Item = &'a (crate::Version, Option<Vec<u8>>)>,
+    ) -> u64 {
+        versions
+            .into_iter()
+            .map(|(_, value)| Self::of_version(value.as_ref()))
+            .fold(0, u64::saturating_add)
     }
 
     /// The footprint of one key and its value as a parcel holds them: the
