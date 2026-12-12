@@ -10,7 +10,7 @@
 //! requests, each counting how many later requests fell wholly before
 //! it, wholly from it on, or across it.
 
-use std::num::NonZeroU64;
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -78,8 +78,8 @@ impl Rate {
     }
 
     /// How much work it makes a leader do, in reads a second: a write
-    /// counts as four, as [`Heat::DEFAULT`] lets a shard take four times
-    /// as many reads as writes before it splits.
+    /// counts as four, as a node lets a shard take four times as many
+    /// reads as writes before it splits by default.
     #[must_use]
     pub const fn weight(self) -> u64 {
         self.writes.saturating_mul(4).saturating_add(self.reads)
@@ -112,6 +112,20 @@ pub struct Candidate {
     before: u64,
     after: u64,
     across: u64,
+}
+
+/// `split at <key> (<before> before, <after> after, <across> across)`.
+impl fmt::Display for Candidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "split at {} ({} before, {} after, {} across)",
+            self.key.escape_ascii(),
+            self.before,
+            self.after,
+            self.across
+        )
+    }
 }
 
 impl Candidate {
@@ -388,22 +402,22 @@ impl Busy {
         self.rate
     }
 
-    /// Where it would split, as [`Load::split`] tells.
+    /// Where it would split: the candidate whose sides came closest to
+    /// even with the fewest requests across.
     #[must_use]
     pub const fn split(&self) -> Option<&Candidate> {
         self.split.as_ref()
     }
 
-    /// Where the shard, which holds `span`, should split now: at its
-    /// candidate, once it is busier than `heat` lets it be, and no more
-    /// than four in five of the sampled requests would fall on one side. A
-    /// shard whose requests stay on one side, a hot key, gains nothing
-    /// from a split there. A candidate sampled before an earlier split may
-    /// fall outside `span`, or at its start, where it splits nothing.
+    /// Where the shard, which holds `span`, would split so that its
+    /// requests fall about evenly: at its candidate, if no more than four
+    /// in five of the sampled requests would fall on one side. A shard
+    /// whose requests stay on one side, a hot key, gains nothing from a
+    /// split there. A candidate sampled before an earlier split may fall
+    /// outside `span`, or at its start, where it splits nothing.
     #[must_use]
-    pub fn split_at(&self, heat: Heat, span: &Span) -> Option<&[u8]> {
-        let hot = self.rate.writes >= heat.writes.get() || self.rate.reads >= heat.reads.get();
-        let candidate = self.split.as_ref().filter(|_| hot)?;
+    pub fn even(&self, span: &Span) -> Option<&[u8]> {
+        let candidate = self.split.as_ref()?;
         let all = candidate
             .before
             .saturating_add(candidate.after)
@@ -419,39 +433,6 @@ impl Busy {
 /// side.
 const LOPSIDED: u64 = 4;
 const LOPSIDED_OF: u64 = 5;
-
-/// How busy a shard may be before it splits: writes or reads a second,
-/// over the ten seconds its [`Load`] averages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Heat {
-    writes: NonZeroU64,
-    reads: NonZeroU64,
-}
-
-impl Heat {
-    /// 5000 writes or 20 000 reads a second: a leader applies about 50 000
-    /// writes a second, so a shard this busy takes a tenth of what one
-    /// leader can, and splitting it lets another leader take half.
-    pub const DEFAULT: Self = match (NonZeroU64::new(5000), NonZeroU64::new(20_000)) {
-        (Some(writes), Some(reads)) => Self { writes, reads },
-        _ => Self {
-            writes: NonZeroU64::MIN,
-            reads: NonZeroU64::MIN,
-        },
-    };
-
-    /// A shard splits at `writes` or `reads` a second.
-    #[must_use]
-    pub const fn new(writes: NonZeroU64, reads: NonZeroU64) -> Self {
-        Self { writes, reads }
-    }
-}
-
-impl Default for Heat {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
 
 #[cfg(test)]
 mod tests;

@@ -1,9 +1,8 @@
-use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use oleaph_storage::{End, Reach, Span, group};
 
-use super::{CANDIDATES, Heat, Load, Rate, SAMPLED, WINDOW};
+use super::{CANDIDATES, Load, Rate, SAMPLED, WINDOW};
 
 fn at(started: Instant, millis: u64) -> Instant {
     started.checked_add(Duration::from_millis(millis)).unwrap()
@@ -82,29 +81,21 @@ fn a_shard_splits_where_its_requests_fall_evenly() {
     let split = load.split().unwrap();
     assert_eq!(split.key(), b"n", "as many requests before it as after");
     assert_eq!((split.before(), split.after(), split.across()), (13, 13, 0));
+    assert_eq!(
+        split.to_string(),
+        "split at n (13 before, 13 after, 0 across)"
+    );
     // 320 writes over the ten seconds before: 32 a second.
     let busy = load.busy(at(started, WINDOW * 1000));
     let all = Span::FULL;
-    assert_eq!(busy.split_at(heat(32, 1000), &all), Some(b"n".as_slice()));
-    assert_eq!(busy.split_at(heat(33, 1000), &all), None, "not busy enough");
-    assert_eq!(busy.split_at(heat(1000, 1), &all), None, "it read nothing");
+    assert_eq!(busy.even(&all), Some(b"n".as_slice()));
+    assert_eq!((busy.rate().writes(), busy.rate().reads()), (32, 0));
     let left = Span::new("", End::Before(b"n".to_vec())).unwrap();
-    assert_eq!(
-        busy.split_at(heat(1, 1), &left),
-        None,
-        "split there already"
-    );
+    assert_eq!(busy.even(&left), None, "split there already");
     let right = Span::new("n", End::Unbounded).unwrap();
-    assert_eq!(busy.split_at(heat(1, 1), &right), None, "where it starts");
+    assert_eq!(busy.even(&right), None, "where it starts");
     let wide = Span::new("m", End::Unbounded).unwrap();
-    assert_eq!(busy.split_at(heat(1, 1), &wide), Some(b"n".as_slice()));
-}
-
-fn heat(writes: u64, reads: u64) -> Heat {
-    Heat::new(
-        NonZeroU64::new(writes).unwrap(),
-        NonZeroU64::new(reads).unwrap(),
-    )
+    assert_eq!(busy.even(&wide), Some(b"n".as_slice()));
 }
 
 /// The load of `b` taking a place first, then `before` requests on `a`
@@ -132,18 +123,14 @@ fn a_shard_splits_on_load_with_at_most_four_in_five_requests_on_one_side() {
     let even = leaning(4);
     let split = even.split().unwrap();
     assert_eq!((split.before(), split.after(), split.across()), (4, 1, 0));
-    assert_eq!(
-        now(&even).split_at(heat(1, 1), &Span::FULL),
-        Some(b"b".as_slice())
-    );
+    assert_eq!(now(&even).even(&Span::FULL), Some(b"b".as_slice()));
     let lopsided = leaning(5);
     assert!(lopsided.split().is_some(), "a candidate with both sides");
     assert_eq!(
-        now(&lopsided).split_at(heat(1, 1), &Span::FULL),
+        now(&lopsided).even(&Span::FULL),
         None,
         "five in six on one side"
     );
-    assert_eq!(Heat::default(), heat(5000, 20_000));
 }
 
 #[test]

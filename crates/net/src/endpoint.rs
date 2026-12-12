@@ -411,6 +411,10 @@ async fn steered(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
             },
             None => Steered::Failed(format!("this node holds no replica of {shard}")),
         },
+        Ok(Steer::Split(shard, at, right)) => match inbox.split(shard, &at, right).await {
+            Ok(_) => Steered::Halved,
+            Err(error) => Steered::Failed(error.to_string()),
+        },
         Err(error) => Steered::Failed(format!("the steer does not decode: {error}")),
     };
     steered.encode().unwrap_or_default()

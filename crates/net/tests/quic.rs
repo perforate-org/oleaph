@@ -706,4 +706,27 @@ async fn steering() {
         leader(&nodes).is_some_and(|replica| replica.id() == NodeId::new(other))
     })
     .await;
+    // The node that leads now splits the shard when asked; the one that
+    // handed its lead over cannot.
+    let third = (1..=3).find(|id| *id != leading && *id != other).unwrap();
+    let third = &nodes[&third].quic;
+    let right = ShardId::new(50);
+    let split = Steer::Split(ShardId::FIRST, b"m".to_vec(), right);
+    let unled = third.steer(node, peer, &split).await.unwrap();
+    assert!(matches!(unled, Steered::Failed(_)), "{unled:?}");
+    let halved = third.steer(follower, follower_peer, &split).await.unwrap();
+    assert_eq!(halved, Steered::Halved, "the shard split");
+    let elsewhere = Steer::Split(ShardId::new(99), b"m".to_vec(), ShardId::new(51));
+    let unsplit = third
+        .steer(follower, follower_peer, &elsewhere)
+        .await
+        .unwrap();
+    assert!(matches!(unsplit, Steered::Failed(_)), "{unsplit:?}");
+    eventually("the new half opened", || {
+        nodes[&other]
+            .store
+            .replica(right)
+            .is_ok_and(|replica| replica.is_some())
+    })
+    .await;
 }

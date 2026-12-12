@@ -812,63 +812,6 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-#[test]
-fn a_node_splits_a_busy_shard_where_its_requests_fall_evenly() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut console = Console::start(
-        &[
-            "--id",
-            "1",
-            "--listen",
-            "127.0.0.1:0",
-            "--split-busier",
-            "1,1000000",
-            "--found",
-        ],
-        dir.path(),
-    );
-    drop(ask_until(&mut console, "put a 1", 1, "ok at"));
-    // Writes spread over twenty keys, more than one a second: once a
-    // sampled window is judged and the next check comes, the node splits
-    // between them.
-    let started = Instant::now();
-    let keys: Vec<char> = ('a'..='t').collect();
-    for round in 0_usize.. {
-        for key in &keys {
-            // Right after a split, the new half may not have a leader yet.
-            drop(ask_until(&mut console, &format!("put {key} 1"), 1, "ok at"));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        if round % 5 != 0 {
-            continue;
-        }
-        let shards = console.ask("shards", 1);
-        if shards.starts_with("s1 [, ") && !shards.starts_with("s1 [, ..)") {
-            // It splits at one of the keys written, past the first.
-            let at = shards
-                .strip_prefix("s1 [, ")
-                .and_then(|rest| rest.split_once(')'))
-                .map(|(at, _)| at.to_owned())
-                .unwrap();
-            assert!(
-                at.len() == 1 && ("b".."u").contains(&at.as_str()),
-                "{shards}"
-            );
-            let right = console.read(1);
-            assert!(
-                right.starts_with(&format!("s2 [{at}, ..)")),
-                "{shards} | {right}"
-            );
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "never split: {shards}"
-        );
-    }
-    assert!(console.quit().is_empty(), "nothing more");
-}
-
 /// Asks `line` until the answer starts with `expected`, for up to 20
 /// seconds: until a shard elects its leader, say. Returns the answer.
 fn ask_until(console: &mut Console, line: &str, lines: usize, expected: &str) -> String {

@@ -1061,18 +1061,9 @@ fn by_shard(store: &Store, show: impl Fn(&Replica) -> String) -> String {
 /// and where it would split.
 fn busy(busy: &Busy) -> String {
     let rate = busy.rate();
-    let split = busy.split().map_or_else(
-        || "no even split".to_owned(),
-        |candidate| {
-            format!(
-                "split at {} ({} before, {} after, {} across)",
-                candidate.key().escape_ascii(),
-                candidate.before(),
-                candidate.after(),
-                candidate.across()
-            )
-        },
-    );
+    let split = busy
+        .split()
+        .map_or_else(|| "no even split".to_owned(), ToString::to_string);
     format!(
         ": {} reads/s, {} writes/s, {} bytes/s; {split}",
         rate.reads(),

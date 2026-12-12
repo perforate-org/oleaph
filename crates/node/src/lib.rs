@@ -199,9 +199,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             _ = checks.tick() => {
                 // A shard left too large is split on the next check.
                 drop(split::grow(&store, &quic, settings.ceilings()).await);
-                // A lead left where it is moves on a later check, if it
-                // still should.
-                let _moved = balancing.next(&store, &quic, settings.id()).await;
+                // A lead or shard left as it is moves on a later check.
+                let _stepped = balancing.next(&store, &quic, &settings).await;
                 continue;
             }
             Some(birth) = born.recv() => {
