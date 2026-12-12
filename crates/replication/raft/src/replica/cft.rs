@@ -608,9 +608,11 @@ impl<C: Config> Replica<C> {
         settled.then(|| Replicated::members(self))
     }
 
-    /// Where `id` is reached, if its node knows.
+    /// Where `id` is reached, if its node knows, or else as the shard
+    /// names it: a replica that joined after the shard named its members
+    /// learns where they are only as it applies what named them.
     pub(crate) fn peer(&self, id: NodeId) -> Option<Peer> {
-        self.directory.find(id)
+        self.directory.reach(id, &self.machine)
     }
 
     /// Syncs what it queued, when the runtime drives it: its own threads

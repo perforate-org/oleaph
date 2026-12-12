@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 mod hub;
 mod indexed;
@@ -57,11 +59,92 @@ const REDIS_VERSION: &str = "7.4.0";
 const MOST_HEARD: usize = 64 << 10;
 
 /// What a server holds for all its connections: where each scan stands,
-/// and who listens on which channel.
+/// who listens on which channel, and where else what is published goes.
 #[derive(Debug, Default)]
 pub struct Server {
     cursors: Cursors,
     hub: Hub,
+    relay: Option<Arc<dyn Relay>>,
+}
+
+/// Where a server hands on what its clients publish, beyond them: to the
+/// other servers of a cluster, which hand it to their own listeners.
+pub trait Relay: Send + Sync + fmt::Debug {
+    /// Hands on `message`, published on `channel` here.
+    fn relay(&self, channel: &[u8], message: &[u8]);
+}
+
+impl Server {
+    /// A server that hands on what its clients publish through `relay`.
+    #[must_use]
+    pub fn relaying(relay: Arc<dyn Relay>) -> Self {
+        Self {
+            relay: Some(relay),
+            ..Self::default()
+        }
+    }
+
+    /// Hands `message`, published on `channel` at another server, to the
+    /// connections that listen on it here.
+    pub fn hear(&self, channel: &[u8], message: &[u8]) {
+        let _reached = self.hub.publish(channel, message);
+    }
+
+    /// A cursor for a scan that goes on at `start`.
+    fn cursor(&self, start: Vec<u8>) -> u64 {
+        self.cursors.keep(start)
+    }
+
+    /// Where the scan `cursor` names goes on, if this server gave it and
+    /// still holds it.
+    fn resumed(&self, cursor: u64) -> Option<Vec<u8>> {
+        self.cursors.start(cursor)
+    }
+
+    /// Stops connection `id`, which listens on `listens`, listening on
+    /// anything.
+    fn quiet(&self, listens: &mut Listens, id: u64) {
+        listens.quiet(&self.hub, id);
+    }
+
+    /// Runs `channel`, a command about channels, for connection `id`,
+    /// which listens on `listens`.
+    fn channel(&self, listens: &mut Listens, id: u64, channel: Channel) -> Reply {
+        let hub = &self.hub;
+        match channel {
+            Channel::Subscribe(listened, names) => listens.subscribe((hub, id), listened, names),
+            Channel::Unsubscribe(listened, names) => {
+                listens.unsubscribe((hub, id), listened, names)
+            }
+            Channel::Publish(channel, message) => Reply::count(self.publish(&channel, &message)),
+            Channel::Channels(pattern) => Reply::Array(
+                hub.channels(pattern.as_ref())
+                    .into_iter()
+                    .map(Reply::Bulk)
+                    .collect(),
+            ),
+            Channel::NumSub(channels) => Reply::Map(
+                channels
+                    .into_iter()
+                    .map(|name| {
+                        let count = hub.listening(&name);
+                        (Reply::Bulk(name), Reply::count(count))
+                    })
+                    .collect(),
+            ),
+            Channel::NumPat => Reply::count(hub.patterns()),
+        }
+    }
+
+    /// Hands `message`, published on `channel` by a client, to the
+    /// connections that listen on it here, and on through the relay: how
+    /// many it reached here.
+    fn publish(&self, channel: &[u8], message: &[u8]) -> usize {
+        if let Some(relay) = &self.relay {
+            relay.relay(channel, message);
+        }
+        self.hub.publish(channel, message)
+    }
 }
 
 /// Where each `SCAN` a server answered stands: the key the next page
@@ -519,7 +602,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
             Alone::Keys(pattern) => self.keys(&pattern).await,
             Alone::Read(read) => Ok(self.read(read).await),
-            Alone::Channel(channel) => Ok(self.channel(channel)),
+            Alone::Channel(channel) => Ok(self.server.channel(&mut self.listens, self.id, channel)),
             Alone::Store(destination, names, combine) => {
                 let every = std::iter::once(&destination).chain(&names);
                 let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
@@ -581,36 +664,6 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
     }
 
-    /// Runs a command about channels.
-    fn channel(&mut self, channel: Channel) -> Reply {
-        let hub = &self.server.hub;
-        match channel {
-            Channel::Subscribe(listened, names) => {
-                self.listens.subscribe((hub, self.id), listened, names)
-            }
-            Channel::Unsubscribe(listened, names) => {
-                self.listens.unsubscribe((hub, self.id), listened, names)
-            }
-            Channel::Publish(channel, message) => Reply::count(hub.publish(&channel, &message)),
-            Channel::Channels(pattern) => Reply::Array(
-                hub.channels(pattern.as_ref())
-                    .into_iter()
-                    .map(Reply::Bulk)
-                    .collect(),
-            ),
-            Channel::NumSub(channels) => Reply::Map(
-                channels
-                    .into_iter()
-                    .map(|name| {
-                        let count = hub.listening(&name);
-                        (Reply::Bulk(name), Reply::count(count))
-                    })
-                    .collect(),
-            ),
-            Channel::NumPat => Reply::count(hub.patterns()),
-        }
-    }
-
     /// Runs a command about the connection or the server, which touches
     /// no key.
     fn control(&mut self, control: Control) -> Reply {
@@ -630,7 +683,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Select(0) | Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
             Control::Select(_) => Refusal::Database.into(),
             Control::Reset => {
-                self.listens.quiet(&self.server.hub, self.id);
+                self.server.quiet(&mut self.listens, self.id);
                 self.protocol = Protocol::Resp2;
                 self.name = None;
                 self.queued = None;
@@ -707,7 +760,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         pattern: Option<&Pattern>,
         kind: Option<&[u8]>,
     ) -> Result<Reply, Refusal> {
-        let start = self.server.cursors.start(cursor).ok_or(Refusal::Cursor)?;
+        let start = self.server.resumed(cursor).ok_or(Refusal::Cursor)?;
         let (entries, next) = self.keyspace.page(&start).await?.into_parts();
         let keys = names(entries)
             .filter(|(name, held)| {
@@ -716,7 +769,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             })
             .map(|(name, _)| Reply::Bulk(name))
             .collect();
-        let next = next.map_or(0, |next| self.server.cursors.keep(next));
+        let next = next.map_or(0, |next| self.server.cursor(next));
         Ok(Reply::Array(vec![
             Reply::text(&next.to_string()),
             Reply::Array(keys),
@@ -865,7 +918,7 @@ fn unexpected(answer: Option<&Said>) -> Refusal {
 
 impl<K> Drop for Connection<'_, K> {
     fn drop(&mut self) {
-        self.listens.quiet(&self.server.hub, self.id);
+        self.server.quiet(&mut self.listens, self.id);
     }
 }
 

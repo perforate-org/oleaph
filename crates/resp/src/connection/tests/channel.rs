@@ -1,9 +1,12 @@
 //! Channels: messages reach those who listen when they are published,
 //! by name or by pattern, and no one else.
 
-use futures_util::FutureExt as _;
+use std::sync::Arc;
 
-use super::{After, Connection, MOST_HEARD, Server, check, one};
+use futures_util::FutureExt as _;
+use parking_lot::Mutex;
+
+use super::{After, Connection, MOST_HEARD, Relay, Server, check, one};
 use crate::keyspace::memory::Memory;
 use crate::reply::Reply;
 
@@ -229,4 +232,43 @@ fn what_was_heard_is_sent_at_most_so_much_at_once() {
     assert_eq!(first.len(), MOST_HEARD, "the first alone");
     let (second, _) = heard(&mut listener).unwrap();
     assert!(second.ends_with("$4\r\nnext\r\n"), "then the next");
+}
+
+/// A relay that keeps what it is handed.
+#[derive(Debug, Default)]
+struct Kept(Mutex<Vec<(Vec<u8>, Vec<u8>)>>);
+
+impl Relay for Kept {
+    fn relay(&self, channel: &[u8], message: &[u8]) {
+        self.0.lock().push((channel.to_vec(), message.to_vec()));
+    }
+}
+
+#[test]
+fn what_is_published_goes_on_and_what_is_heard_comes_in() {
+    let memory = Memory::default();
+    let kept = Arc::new(Kept::default());
+    let relay: Arc<dyn Relay> = Arc::<Kept>::clone(&kept);
+    let server = Server::relaying(relay);
+    let mut listener = Connection::new(&memory, &server, 1);
+    let mut publisher = Connection::new(&memory, &server, 2);
+    ran(&mut listener, &["SUBSCRIBE c"]);
+    assert_eq!(said(&mut publisher, "PUBLISH c here"), ":1\r\n", "here");
+    assert_eq!(
+        said(&mut publisher, "PUBLISH d none"),
+        ":0\r\n",
+        "none here"
+    );
+    assert_eq!(
+        *kept.0.lock(),
+        vec![
+            (b"c".to_vec(), b"here".to_vec()),
+            (b"d".to_vec(), b"none".to_vec())
+        ],
+        "handed on, listened on or not"
+    );
+    server.hear(b"c", b"there");
+    let (heard, _) = heard(&mut listener).unwrap();
+    assert!(heard.ends_with("$5\r\nthere\r\n"), "{heard:?}");
+    assert_eq!(kept.0.lock().len(), 2, "what is heard goes no further");
 }

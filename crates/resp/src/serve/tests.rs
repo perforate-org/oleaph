@@ -86,7 +86,7 @@ fn clients_are_answered_over_tcp_until_they_quit() {
         tokio::time::timeout(Duration::from_secs(2), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
-            let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
+            let server = tokio::spawn(serve(listener, Arc::new(Memory::default()), Arc::default()));
             let mut first = TcpStream::connect(addr).await.expect("connect");
             first
                 .write_all(b"SET k v\r\nGET k\r\n")
@@ -142,7 +142,7 @@ fn listeners_hear_what_is_published_as_it_is() {
         tokio::time::timeout(Duration::from_secs(5), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let addr = listener.local_addr().expect("addr");
-            let server = tokio::spawn(serve(listener, Arc::new(Memory::default())));
+            let server = tokio::spawn(serve(listener, Arc::new(Memory::default()), Arc::default()));
             let mut hearer = TcpStream::connect(addr).await.expect("connect");
             hearer
                 .write_all(b"SUBSCRIBE news\r\n")

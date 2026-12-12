@@ -44,6 +44,9 @@ pub(crate) enum Channel {
     Bft,
     /// A [`Steer`] on the shards a node leads, answered by a [`Steered`].
     Steer,
+    /// Messages published on channels at another node, posted one after
+    /// another and answered by nothing.
+    Publish,
 }
 
 impl Channel {
@@ -52,6 +55,7 @@ impl Channel {
     const CLIENT: u8 = 3;
     const BFT: u8 = 4;
     const STEER: u8 = 5;
+    const PUBLISH: u8 = 6;
 
     const fn tag(self) -> u8 {
         match self {
@@ -60,6 +64,7 @@ impl Channel {
             Self::Client => Self::CLIENT,
             Self::Bft => Self::BFT,
             Self::Steer => Self::STEER,
+            Self::Publish => Self::PUBLISH,
         }
     }
 
@@ -72,6 +77,7 @@ impl Channel {
             Self::CLIENT => Self::Client,
             Self::BFT => Self::Bft,
             Self::STEER => Self::Steer,
+            Self::PUBLISH => Self::Publish,
             _ => return None,
         };
         Some((channel, rest))
@@ -233,14 +239,15 @@ impl QuicLink {
             .map_err(io::Error::other)
     }
 
-    /// Writes `message` to the stream it posts on, opening one first.
-    async fn write_posted(&mut self, message: &[u8]) -> io::Result<()> {
+    /// Writes `message` to the stream it posts on, opening one on
+    /// `channel` first.
+    async fn write_posted(&mut self, channel: Channel, message: &[u8]) -> io::Result<()> {
         let frame = frame::framed(message)?;
         if self.posting.is_none() {
             let connection = self.connection().await?;
             let mut opened = connection.open_uni().await.map_err(io::Error::other)?;
             opened
-                .write_all(&[Channel::Raft.tag()])
+                .write_all(&[channel.tag()])
                 .await
                 .map_err(io::Error::other)?;
             self.posting = Some(opened);
@@ -250,6 +257,41 @@ impl QuicLink {
             .as_mut()
             .ok_or_else(|| io::Error::other("no stream to post on"))?;
         posting.write_all(&frame).await.map_err(io::Error::other)
+    }
+
+    /// Writes `message` after those posted on `channel` before it, within
+    /// `deadline`. One it could not write in time breaks the stream, and
+    /// the connection with it: the next opens new ones, as a peer may have
+    /// gone away or come back. A link posts on one channel only.
+    async fn posted(
+        &mut self,
+        channel: Channel,
+        message: &[u8],
+        deadline: Duration,
+    ) -> io::Result<()> {
+        let written = tokio::time::timeout(deadline, self.write_posted(channel, message)).await;
+        match written {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                self.posting = None;
+                self.connection = None;
+                Err(error)
+            }
+            Err(_) => {
+                self.posting = None;
+                self.connection = None;
+                Err(io::Error::from(io::ErrorKind::TimedOut))
+            }
+        }
+    }
+
+    /// Writes a message published on a channel after those before it.
+    pub(crate) async fn post_published(
+        &mut self,
+        published: &[u8],
+        deadline: Duration,
+    ) -> io::Result<()> {
+        self.posted(Channel::Publish, published, deadline).await
     }
 
     /// Sends `request` on `channel` and reads the answer within
@@ -291,11 +333,7 @@ impl Connection for QuicLink {
         let Ok(bytes) = message.encode() else {
             return;
         };
-        let written = tokio::time::timeout(deadline, self.write_posted(&bytes)).await;
-        if !matches!(written, Ok(Ok(()))) {
-            self.posting = None;
-            self.connection = None;
-        }
+        let _broken = self.posted(Channel::Raft, &bytes, deadline).await;
     }
 }
 

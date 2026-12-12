@@ -1879,3 +1879,88 @@ fn mixing_needs_leave(console: &mut Console, dir: &Path, client_dir: &str, peer:
         "and the pair"
     );
 }
+
+/// A port no one listens on over UDP, for a node's QUIC endpoint.
+fn free_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Where the node `console` started serves Redis clients.
+fn serving(console: &Console) -> String {
+    let serving = console.read(1);
+    serving
+        .strip_prefix("serving default to Redis clients at ")
+        .unwrap_or_else(|| panic!("serving: {serving:?}"))
+        .to_owned()
+}
+
+/// A connection to the Redis server at `addr` that listens on `channel`.
+fn subscribed(addr: &str, channel: &str) -> std::net::TcpStream {
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    write!(stream, "SUBSCRIBE {channel}\r\n").unwrap();
+    let confirmed = format!(
+        "*3\r\n$9\r\nsubscribe\r\n${}\r\n{channel}\r\n:1\r\n",
+        channel.len()
+    );
+    let mut read = vec![0_u8; confirmed.len()];
+    std::io::Read::read_exact(&mut stream, &mut read).unwrap();
+    assert_eq!(String::from_utf8(read).unwrap(), confirmed, "subscribed");
+    stream
+}
+
+#[test]
+fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let keys: Vec<String> = dirs.iter().map(|dir| key_of(dir.path())).collect();
+    let ports: Vec<u16> = (0..3).map(|_| free_port()).collect();
+    let peer = |i: usize| format!("{}=127.0.0.1:{},{}", i + 1, ports[i], keys[i]);
+    let start = |i: usize, founds: bool| {
+        let (id, listen) = ((i + 1).to_string(), format!("127.0.0.1:{}", ports[i]));
+        let others: Vec<String> = (0..3).filter(|j| *j != i).map(peer).collect();
+        let mut args = vec!["--id", &id, "--listen", &listen, "--redis", "127.0.0.1:0"];
+        for other in &others {
+            args.extend(["--peer", other.as_str()]);
+        }
+        if founds {
+            args.push("--found");
+        }
+        Console::start(&args, dirs[i].path())
+    };
+    let (second, third) = (start(1, false), start(2, false));
+    let first = start(0, true);
+    let addrs: Vec<String> = [&first, &second, &third].map(serving).into();
+    // The two that joined follow the first: neither leads a shard.
+    let mut listener = subscribed(&addrs[2], "news");
+    let mut publisher = std::net::TcpStream::connect(&addrs[1]).unwrap();
+    publisher.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    let message = "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n";
+    listener
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let started = Instant::now();
+    let mut heard = Vec::new();
+    // A node spreads to the others once the cluster has a leader, and it
+    // learned where they serve.
+    while !String::from_utf8_lossy(&heard).contains(message) {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "heard {heard:?}"
+        );
+        publisher.write_all(b"PUBLISH news hi\r\n").unwrap();
+        let mut replied = [0_u8; 4];
+        std::io::Read::read_exact(&mut publisher, &mut replied).unwrap();
+        assert_eq!(&replied, b":0\r\n", "none listens at the second");
+        let mut buffer = [0_u8; 256];
+        if let Ok(length) = std::io::Read::read(&mut listener, &mut buffer) {
+            heard.extend_from_slice(buffer.get(..length).unwrap());
+        }
+    }
+    for console in [first, second, third] {
+        drop(console.quit());
+    }
+}
