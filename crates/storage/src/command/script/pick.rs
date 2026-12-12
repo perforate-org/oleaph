@@ -104,6 +104,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_draw_is_splitmix64() {
+        // The first numbers SplitMix64 draws from seed 0.
+        let mut draw = Draw::new(0);
+        assert_eq!(draw.next(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(draw.next(), 0x6E78_9E6A_A1B9_65F4);
+    }
+
+    #[test]
     fn a_draw_picks_distinct_places_within_the_count() {
         for seed in 0..200 {
             let places = Draw::new(seed).places(10, 3);

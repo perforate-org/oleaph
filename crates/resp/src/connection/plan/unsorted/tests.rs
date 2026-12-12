@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use oleaph_storage::{Answer as Said, Draw};
 
-use super::{Membered, combined, reply_gathered, reply_popped, sampled};
+use super::{Membered, combined, reply_gathered, reply_popped, sampled, seed};
 use crate::command::{Combine, Gathered, Many, Sample};
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
@@ -167,4 +167,10 @@ fn a_pop_replies_what_its_pick_took() {
     );
     assert!(reply_popped(Many::One, &[Said::Integer(1)]).is_err());
     assert!(reply_popped(Many::One, &[]).is_err());
+}
+
+#[test]
+fn seeds_differ_from_draw_to_draw() {
+    let seeds: BTreeSet<u64> = (0..8).map(|_| seed()).collect();
+    assert!(seeds.len() > 1, "{seeds:?}");
 }
