@@ -164,6 +164,16 @@ fn a_single_node_cluster_takes_writes_and_reads_them_back() {
         "a stranger cannot be promoted"
     );
     assert_eq!(
+        ask("lead 1 1", 1),
+        "error on s1: Raft refused the request: n1 is no other voter",
+        "a lone voter has none to hand its lead to"
+    );
+    assert_eq!(
+        ask("lead 9 2", 1),
+        "error: this node holds no replica of s9",
+        "nor a shard it does not hold"
+    );
+    assert_eq!(
         ask("split m", 1),
         "ok: s1 [, m) at e1 in ns0 | s2 [m, ..) at e1 in ns0",
         "split"

@@ -780,15 +780,16 @@ fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
         .filter(|replica| replica.is_initialized())
 }
 
-/// Has this node's replica of `shard`, which leads it, hand its lead to
+/// Has this node's replica of `asked`, which leads it, hand its lead to
 /// `to`.
-async fn lead(store: &Store, shard: ShardId, to: NodeId) -> String {
-    let Some(replica) = held(store).find(|replica| replica.shard_id() == shard) else {
-        return format!("error: this node holds no replica of {shard}");
+async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
+    let Some(replica) = held(store).find(|replica| replica.shard_id() == asked) else {
+        return format!("error: this node holds no replica of {asked}");
     };
+    let shard = replica.shard_id();
     match replica.hand_over(to).await {
         Ok(()) => format!("ok: {shard} hands its lead to {to}"),
-        Err(error) => format!("error: {error}"),
+        Err(error) => format!("error on {shard}: {error}"),
     }
 }
 

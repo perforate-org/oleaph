@@ -531,7 +531,7 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             // candidate the lead was handed to asked once, in its request.
             let revives = match plea {
                 Plea::Handed => &Plea::Vote,
-                plea => plea,
+                plea @ (Plea::Vote | Plea::Revive) => plea,
             };
             check(
                 "plea",
