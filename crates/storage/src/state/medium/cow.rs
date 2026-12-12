@@ -84,6 +84,22 @@ struct Wrote<V> {
     split: Option<Split<V>>,
 }
 
+/// Whether a key stays after [`CowMap::prune`] changed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Keep {
+    Kept,
+    Dropped,
+}
+
+/// What pruning a key did below a node.
+#[derive(Debug, Clone, Copy)]
+enum Pruned {
+    /// It stayed, changed by this shift.
+    Kept(Shift),
+    /// It went, and weighed this much.
+    Dropped(u64),
+}
+
 impl Shift {
     /// `weight` with the key's weight changed.
     const fn applied(self, weight: u64) -> u64 {
@@ -133,6 +149,17 @@ impl<V: Clone + Weigh> CowMap<V> {
         if let Some((low, right)) = split {
             let left = mem::replace(&mut self.root, Arc::new(Node::Leaf(Vec::new())));
             self.root = Arc::new(Node::Branch(Branch::new(vec![low], vec![left, right])));
+        }
+    }
+
+    /// Changes the value of `key` by `prune`, if it holds it, and takes
+    /// it out if `prune` says so: one walk down the map, where a change
+    /// and then a removal would take two.
+    pub(super) fn prune(&mut self, key: &[u8], prune: impl FnOnce(&mut V) -> Keep) {
+        let pruned = Arc::make_mut(&mut self.root).prune(key, prune);
+        if let Some(Pruned::Dropped(_)) = pruned {
+            self.len = self.len.saturating_sub(1);
+            self.lower();
         }
     }
 
@@ -327,6 +354,39 @@ impl<V: Clone + Weigh> Node<V> {
                     shift,
                     split: branch.split(),
                 }
+            }
+        }
+    }
+
+    fn prune(&mut self, key: &[u8], prune: impl FnOnce(&mut V) -> Keep) -> Option<Pruned> {
+        match self {
+            Self::Leaf(entries) => {
+                let at = find(entries, key).ok()?;
+                let (_, value) = entries.get_mut(at)?;
+                let was = value.weight();
+                match prune(value) {
+                    Keep::Kept => Some(Pruned::Kept(Shift {
+                        was,
+                        now: value.weight(),
+                    })),
+                    Keep::Dropped => {
+                        drop(entries.remove(at));
+                        Some(Pruned::Dropped(was))
+                    }
+                }
+            }
+            Self::Branch(branch) => {
+                let at = branch.child_for(key);
+                let pruned = Arc::make_mut(branch.children.get_mut(at)?).prune(key, prune)?;
+                match pruned {
+                    Pruned::Kept(shift) => branch.weight = shift.applied(branch.weight),
+                    Pruned::Dropped(was) => {
+                        // Merging children moves keys, but keeps what they weigh.
+                        branch.mend(at);
+                        branch.weight = branch.weight.saturating_sub(was);
+                    }
+                }
+                Some(pruned)
             }
         }
     }

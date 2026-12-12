@@ -3,7 +3,7 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
 use proptest::prelude::*;
 
-use super::{CowMap, FEWEST, FILL, MOST, Weigh};
+use super::{CowMap, FEWEST, FILL, Keep, MOST, Weigh};
 
 /// An odd value weighs one, an even one nothing.
 impl Weigh for u32 {
@@ -29,6 +29,9 @@ enum Op {
     Put(Vec<u8>, u32),
     Add(Vec<u8>),
     Remove(Vec<u8>),
+    /// Adds one to the key's value if it holds the key, and drops it if
+    /// the value is then a multiple of this.
+    Prune(Vec<u8>, u32),
     /// Keeps the keys whose value is not a multiple of this, and adds one
     /// to those it keeps.
     Retain(u32),
@@ -47,6 +50,7 @@ fn op() -> impl Strategy<Value = Op> {
         8 => (key(), any::<u32>()).prop_map(|(key, value)| Op::Put(key, value)),
         2 => key().prop_map(Op::Add),
         4 => key().prop_map(Op::Remove),
+        4 => (key(), 1_u32..4).prop_map(|(key, by)| Op::Prune(key, by)),
         1 => (2_u32..6).prop_map(Op::Retain),
         1 => key().prop_map(Op::SplitOff),
         1 => Just(Op::Fork),
@@ -109,6 +113,18 @@ proptest! {
                     *kept = kept.wrapping_add(1);
                 }
                 Op::Remove(key) => prop_assert_eq!(map.remove(&key), expected.remove(&key)),
+                Op::Prune(key, by) => {
+                    let prune = |value: &mut u32| {
+                        *value = value.wrapping_add(1);
+                        if value.is_multiple_of(by) { Keep::Dropped } else { Keep::Kept }
+                    };
+                    map.prune(&key, prune);
+                    if let Some(value) = expected.get_mut(&key)
+                        && prune(value) == Keep::Dropped
+                    {
+                        let _dropped = expected.remove(&key);
+                    }
+                }
                 Op::Retain(by) => {
                     let keep = |value: &mut u32| {
                         let kept = !value.is_multiple_of(by);
