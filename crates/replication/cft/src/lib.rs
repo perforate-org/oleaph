@@ -55,9 +55,9 @@ mod node;
 mod position;
 
 pub use crate::core::{
-    ChangeError, CompactError, Config, Core, Event, FoundError, Hard, Keeping, NotLeader, Outgoing,
-    Parts, Patience, Proposed, ReadError, Recall, Request, Snapshot, Standing, Step, Time,
-    Witnessed, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, FoundError, HandError, Hard, Keeping,
+    NotLeader, Outgoing, Parts, Patience, Proposed, ReadError, Recall, Request, Snapshot, Standing,
+    Step, Time, Witnessed, Write, WriteId,
 };
 pub use crate::image::{Image, Imaged, Imaging, Manifest, Ready, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Record, Recovered};

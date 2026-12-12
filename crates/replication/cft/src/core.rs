@@ -180,6 +180,26 @@ pub enum NotLeader {
     /// It knows no leader of its term.
     #[error("not the leader, and no leader is known")]
     Unknown,
+    /// It hands its lead to this replica, which leads the next term once
+    /// elected.
+    #[error("hands the lead to {0}")]
+    Handing(NodeId),
+}
+
+/// Why a leader hands its lead to no one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HandError {
+    /// It does not lead its term, or hands its lead over already.
+    #[error(transparent)]
+    NotLeader(#[from] NotLeader),
+    /// The replica is itself, or no voter.
+    #[error("{0} is no other voter")]
+    NoVoter(NodeId),
+    /// Its last change, or an entry of its own term, is not committed
+    /// yet.
+    #[error("the last change of members, or an entry of this term, is not committed yet")]
+    Unsettled,
 }
 
 /// Why a replica cannot answer a read from its own state.
@@ -286,6 +306,14 @@ enum Prompt {
     Growth,
 }
 
+/// A leader's handing of its lead to another voter, which it does once the
+/// voter's log holds all of its own, unless `until` passes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Handing {
+    to: NodeId,
+    until: Time,
+}
+
 /// Whether a follower still waits for its leader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
@@ -334,6 +362,9 @@ enum Role {
         /// Where its blank entry, which follows the writes on the fast path
         /// it took back, sits: it reads nothing before it commits.
         taken: Index,
+        /// Whom it hands its lead to, if it does: meanwhile it takes no
+        /// write and answers no read.
+        handing: Option<Handing>,
     },
 }
 
@@ -997,6 +1028,80 @@ impl Core {
         step.close(before, self.hard, self.commit)
     }
 
+    /// As the leader, hands its lead to the voter `to`: it takes no write
+    /// and answers no read from now on, and once `to`'s log holds all of
+    /// its own, tells `to` to stand in the next term at once and steps
+    /// down. Unless `to` catches up within the longest patience, it goes
+    /// on leading.
+    ///
+    /// # Errors
+    ///
+    /// [`HandError`] if it does not lead, hands its lead over already, if
+    /// `to` is itself or no voter, or if its last change or an entry of
+    /// its term is not committed yet.
+    pub fn hand_over(&mut self, to: NodeId) -> Result<Step, HandError> {
+        self.leads()?;
+        if to == self.config.me || !self.members.votes(to) {
+            return Err(HandError::NoVoter(to));
+        }
+        if !self.settled() || self.members.is_joint() {
+            return Err(HandError::Unsettled);
+        }
+        let before = (self.hard, self.commit);
+        let mut step = Step::default();
+        let until = self.now.after(self.config.patience.max);
+        if let Role::Leader { handing, .. } = &mut self.role {
+            *handing = Some(Handing { to, until });
+        }
+        self.replicate(to, &mut step);
+        self.hand(&mut step);
+        Ok(step.close(before, self.hard, self.commit))
+    }
+
+    /// As a leader that hands its lead over, steps down and tells the
+    /// voter it hands it to, once the voter's log holds all of its own.
+    fn hand(&mut self, step: &mut Step) {
+        let last = self.log.last_index();
+        let Role::Leader {
+            peers,
+            handing: Some(Handing { to, .. }),
+            ..
+        } = &self.role
+        else {
+            return;
+        };
+        let to = *to;
+        if peers
+            .get(&to)
+            .is_none_or(|progress| progress.matched < last)
+        {
+            return;
+        }
+        step.send(
+            to,
+            Message::Handover {
+                term: self.hard.term(),
+            },
+        );
+        self.role = Role::follower(None, Wait::Over);
+        self.wait();
+    }
+
+    /// Stands at once, if `from` leads its term and handed it the lead.
+    fn handed(&mut self, from: NodeId, term: Term, step: &mut Step) {
+        let follows = matches!(
+            self.role,
+            Role::Follower { leader: Some(leader), .. } if leader == from
+        );
+        if term == self.hard.term()
+            && follows
+            && self.eligible()
+            && self.hard.recall() == Recall::Whole
+        {
+            self.stand(Plea::Handed, step);
+        }
+    }
+
     /// As the leader, how far the machine must have applied the log to
     /// answer a read: no other leader can have committed anything since,
     /// for a quorum echoed a stamp of its own term recently enough that
@@ -1046,17 +1151,22 @@ impl Core {
 
     /// `Ok` if it leads its term.
     fn leads(&self) -> Result<(), NotLeader> {
-        if matches!(self.role, Role::Leader { .. }) {
-            Ok(())
-        } else {
-            Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows))
+        match self.role {
+            Role::Leader { handing: None, .. } => Ok(()),
+            Role::Leader {
+                handing: Some(Handing { to, .. }),
+                ..
+            } => Err(NotLeader::Handing(to)),
+            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Candidate { .. } => {
+                Err(self.leader().map_or(NotLeader::Unknown, NotLeader::Follows))
+            }
         }
     }
 
     /// Whether, as the leader, it has committed its last change and an
     /// entry of its own term.
     fn settled(&self) -> bool {
-        matches!(self.role, Role::Leader { .. })
+        matches!(self.role, Role::Leader { handing: None, .. })
             && self.changed <= self.commit
             && self.log.term_at(self.commit) == Some(self.hard.term())
     }
@@ -1143,7 +1253,13 @@ impl Core {
         if self.now < self.deadline {
             return;
         }
-        if let Role::Leader { since, .. } = self.role {
+        if let Role::Leader { since, handing, .. } = &mut self.role {
+            // A voter that did not catch up in time is given up on: the
+            // leader goes on leading.
+            if handing.is_some_and(|handing| self.now >= handing.until) {
+                *handing = None;
+            }
+            let since = *since;
             // A leader no quorum heard from for as long as a follower may
             // wait steps down: the others may have elected another.
             let max = self.config.patience.max;
@@ -1321,7 +1437,7 @@ impl Core {
             return;
         };
         let elected = match plea {
-            Plea::Vote => self.members.quorum(granted),
+            Plea::Vote | Plea::Handed => self.members.quorum(granted),
             Plea::Revive => self.everyone(|voter| granted.contains(voter)),
         };
         if !elected {
@@ -1336,6 +1452,7 @@ impl Core {
                 since: self.now,
                 first,
                 taken: first,
+                handing: None,
             },
         );
         let back = match role {
@@ -1388,7 +1505,7 @@ impl Core {
         let free = self.hard.vote().is_none_or(|voted| voted == from);
         let pleads = match (self.hard.recall(), plea) {
             (Recall::Whole, _) | (Recall::Forgetful, Plea::Revive) => true,
-            (Recall::Forgetful, Plea::Vote) => false,
+            (Recall::Forgetful, Plea::Vote | Plea::Handed) => false,
         };
         let grant = term == self.hard.term() && free && pleads && last.covers(self.log.last());
         let (verdict, testimony) = if grant {
@@ -1442,8 +1559,8 @@ impl Core {
             Message::PreVote { term, last } => self.pre_vote(from, term, last, step),
             Message::PreVoted { term, verdict } => self.pre_voted(from, term, verdict, step),
             // A follower that waits for its leader reads no request for
-            // votes, but for a revival when it forgot: no voter holds a
-            // lease then.
+            // votes, but for a revival when it forgot, or for the replica
+            // its leader handed its lead to: no voter holds a lease then.
             Message::RequestVote { plea, .. }
                 if matches!(
                     self.role,
@@ -1451,7 +1568,9 @@ impl Core {
                         wait: Wait::Waiting,
                         ..
                     }
-                ) && (plea, self.hard.recall()) != (Plea::Revive, Recall::Forgetful) => {}
+                ) && plea != Plea::Handed
+                    && (plea, self.hard.recall()) != (Plea::Revive, Recall::Forgetful) => {}
+            Message::Handover { term } => self.handed(from, term, step),
             message @ (Message::RequestVote { .. }
             | Message::Vote { .. }
             | Message::Append(_)
@@ -1494,7 +1613,7 @@ impl Core {
             ),
             Message::Unheard { term, writes } => self.drop_unheard(term, writes, step),
             Message::Snapshot { term, base } => return self.install(from, term, base, step),
-            Message::PreVote { .. } | Message::PreVoted { .. } => {}
+            Message::PreVote { .. } | Message::PreVoted { .. } | Message::Handover { .. } => {}
         }
         None
     }
@@ -1765,6 +1884,7 @@ impl Core {
                 progress.matched = progress.matched.max(index);
                 progress.next = progress.next.max(index.next().unwrap_or(index));
                 self.advance();
+                self.hand(step);
             }
             Answer::Lacks(end) => {
                 progress.next = progress

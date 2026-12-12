@@ -314,7 +314,9 @@ impl Cluster {
                     *self.led.lock().unwrap() = Some(to);
                     return index;
                 }
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
+                    to = leader;
+                }
                 Some(Outcome::Refused(NotLeader::Unknown) | Outcome::Lost | Outcome::Unknown)
                 | None => {
                     std::thread::sleep(Duration::from_millis(5));
@@ -346,7 +348,9 @@ impl Cluster {
             };
             match handle.read().settle() {
                 Some(Outcome::Readable(index)) => return (to, index),
-                Some(Outcome::Refused(NotLeader::Follows(leader))) => to = leader,
+                Some(Outcome::Refused(NotLeader::Follows(leader) | NotLeader::Handing(leader))) => {
+                    to = leader;
+                }
                 Some(Outcome::Refused(NotLeader::Unknown)) | None => {
                     std::thread::sleep(Duration::from_millis(5));
                     to = after(to);
