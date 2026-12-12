@@ -220,5 +220,11 @@ fn half_of_a_load_goes_where_it_evens_the_nodes_most() {
         Some((50, node(3)))
     );
     assert_eq!(closest(&loads, node(1), 150, None), None, "no holders");
+    // Of two that leave them as far apart, the first.
+    let idle = BTreeMap::from([(node(1), 300), (node(2), 0), (node(3), 0)]);
+    assert_eq!(
+        closest(&idle, node(1), 150, Some(&all)),
+        Some((150, node(2)))
+    );
     assert_eq!(closest(&loads, node(9), 150, Some(&all)), None, "unknown");
 }
