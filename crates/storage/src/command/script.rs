@@ -21,6 +21,7 @@
 
 mod holding;
 mod members;
+mod pick;
 mod scores;
 
 use std::collections::BTreeSet;
@@ -32,6 +33,7 @@ pub use self::holding::Holding;
 use self::holding::Overlay;
 pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
+pub use self::pick::Draw;
 pub use self::scores::{Beat, Mark, Score, Scored, Scores};
 
 use crate::across::Deadline;
@@ -56,6 +58,7 @@ const OP_CLEAR: u8 = 10;
 const OP_REFUSE: u8 = 11;
 const OP_EXPIRE_MEMBERS: u8 = 12;
 const OP_SCORE: u8 = 13;
+const OP_PICK: u8 = 14;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -385,6 +388,19 @@ pub enum Op {
         /// What it does to its score.
         mark: Mark,
     },
+    /// Removes `count` members of `members`, or every one if there are
+    /// fewer, chosen as `seed` draws them, keeping the count their head
+    /// holds as [`Op::Member`] does: answers their names
+    /// ([`Answer::Values`]), in key order. Every replica draws the same
+    /// members from the same seed: whoever sends the script picks it.
+    Pick {
+        /// The members.
+        members: Members,
+        /// What the draw starts from.
+        seed: u64,
+        /// How many to take.
+        count: u64,
+    },
 }
 
 impl Op {
@@ -403,7 +419,9 @@ impl Op {
             | Self::Refuse { key } => key,
             Self::Member { member, .. } => member.key(),
             Self::Score { scored, .. } => scored.key(),
-            Self::Clear { members } | Self::ExpireMembers { members, .. } => members.head(),
+            Self::Clear { members }
+            | Self::ExpireMembers { members, .. }
+            | Self::Pick { members, .. } => members.head(),
         }
     }
 
@@ -413,7 +431,9 @@ impl Op {
         let members = match self {
             Self::Member { member, .. } => Some(member.members()),
             Self::Score { scored, .. } => Some(scored.members()),
-            Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
+            Self::Clear { members }
+            | Self::ExpireMembers { members, .. }
+            | Self::Pick { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -434,7 +454,9 @@ impl Op {
         match self {
             Self::Member { member, .. } => Some(member.members()),
             Self::Score { scored, .. } => Some(scored.members()),
-            Self::Clear { members } | Self::ExpireMembers { members, .. } => Some(members),
+            Self::Clear { members }
+            | Self::ExpireMembers { members, .. }
+            | Self::Pick { members, .. } => Some(members),
             Self::Get { .. }
             | Self::Put { .. }
             | Self::Take { .. }
@@ -658,7 +680,8 @@ impl Script {
     /// reap 8; member 9 with `head | prefix | name | act u8 | rest`
     /// (get 1, put 2 with `when u8 | value`, take 3, add 4 as add's
     /// rest), keyed by the member's key; clear 10 with `head | prefix`,
-    /// keyed by the head; refuse 11. Keys and values are length
+    /// keyed by the head; refuse 11; expire members 12; score 13; pick 14
+    /// with `seed u64 | count u64`, keyed by the head. Keys and values are length
     /// prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
@@ -718,6 +741,15 @@ impl Script {
                     put_key(out, OP_EXPIRE_MEMBERS, members.head())?;
                     out.push(renew_tag(*when));
                     ends.encode(out);
+                }
+                Op::Pick {
+                    members,
+                    seed,
+                    count: take,
+                } => {
+                    put_key(out, OP_PICK, members.head())?;
+                    out.extend_from_slice(&seed.to_le_bytes());
+                    out.extend_from_slice(&take.to_le_bytes());
                 }
             }
         }
@@ -792,6 +824,11 @@ impl Script {
                 OP_SCORE => Op::Score {
                     scored: Scored::decode(reader, &key)?,
                     mark: Mark::decode(reader)?,
+                },
+                OP_PICK => Op::Pick {
+                    members: Members::new(key),
+                    seed: reader.read()?,
+                    count: reader.read()?,
                 },
                 other => return Err(DecodeError::Tag(other)),
             });
@@ -984,6 +1021,11 @@ fn ran<H: Holding>(
     let answer = match op {
         Op::Member { member, act } => return member_ran(member, act, keys, now),
         Op::Score { scored, mark } => return scores::ran(scored, *mark, keys, now),
+        Op::Pick {
+            members,
+            seed,
+            count,
+        } => return pick::ran(members, Draw::new(*seed), *count, keys, now),
         Op::Clear { members } => {
             let head = keys.held(members.head())?;
             let alive = head.is_some_and(|(_, lifetime)| lifetime.lives_at(now));

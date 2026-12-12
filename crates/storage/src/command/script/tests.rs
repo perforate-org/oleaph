@@ -5,6 +5,7 @@ use oleaph_codec::{DecodeError, Reader};
 use proptest::prelude::*;
 
 mod members;
+mod pick;
 mod scores;
 
 use super::{
@@ -362,7 +363,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 14), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 15), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -443,6 +444,11 @@ fn op() -> impl Strategy<Value = Op> {
         (key(), key(), mark()).prop_map(|(head, name, mark)| Op::Score {
             scored: Scores::new(head).scored(&name),
             mark,
+        }),
+        (key(), any::<u64>(), any::<u64>()).prop_map(|(head, seed, count)| Op::Pick {
+            members: Members::new(head),
+            seed,
+            count,
         }),
     ]
 }

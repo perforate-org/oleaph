@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::{Membered, combined, reply_gathered};
-use crate::command::{Combine, Gathered};
+use oleaph_storage::{Answer as Said, Draw};
+
+use super::{Membered, combined, reply_gathered, reply_popped, sampled};
+use crate::command::{Combine, Gathered, Many, Sample};
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -106,4 +108,63 @@ fn a_member_counts_only_while_its_set_is_there() {
     assert_eq!(Membered::Count.reply(kinds(None)), Ok(Reply::Integer(0)));
     let string = vec![Some(b"v".to_vec()), None, None, None];
     assert_eq!(Membered::Count.reply(string), Err(Refusal::WrongType));
+}
+
+fn members(names: &[&str]) -> Vec<Vec<u8>> {
+    names.iter().map(|name| name.as_bytes().to_vec()).collect()
+}
+
+fn bulk(name: &str) -> Reply {
+    Reply::Bulk(name.as_bytes().to_vec())
+}
+
+#[test]
+fn a_sample_draws_as_its_count_says() {
+    let abc = members(&["a", "b", "c"]);
+    let at = |place: u64| Reply::Bulk(abc[usize::try_from(place).unwrap()].clone());
+    let draw = Draw::new(11);
+    let mut again = draw;
+    assert_eq!(sampled(&abc, Sample::One, draw), at(again.upto(2)), "one");
+    assert_eq!(sampled(&[], Sample::One, draw), Reply::Nil);
+    let distinct = draw.places(3, 2).into_iter().map(at).collect();
+    assert_eq!(
+        sampled(&abc, Sample::Distinct(2), draw),
+        Reply::Array(distinct)
+    );
+    assert_eq!(
+        sampled(&abc, Sample::Distinct(9), draw),
+        Reply::Array(vec![bulk("a"), bulk("b"), bulk("c")])
+    );
+    let mut repeated = draw;
+    let drawn = (0..5).map(|_| at(repeated.upto(2))).collect();
+    assert_eq!(
+        sampled(&abc, Sample::Repeated(5), draw),
+        Reply::Array(drawn)
+    );
+    assert_eq!(
+        sampled(&members(&["a"]), Sample::Repeated(2), draw),
+        Reply::Array(vec![bulk("a"), bulk("a")])
+    );
+    assert_eq!(
+        sampled(&[], Sample::Repeated(2), draw),
+        Reply::Array(Vec::new())
+    );
+}
+
+#[test]
+fn a_pop_replies_what_its_pick_took() {
+    let took = [Said::Values(members(&["a", "b"])), Said::Integer(0)];
+    assert_eq!(reply_popped(Many::One, &took), Ok(bulk("a")));
+    assert_eq!(
+        reply_popped(Many::Many, &took),
+        Ok(Reply::Array(vec![bulk("a"), bulk("b")]))
+    );
+    let none = [Said::Values(Vec::new())];
+    assert_eq!(reply_popped(Many::One, &none), Ok(Reply::Nil));
+    assert_eq!(
+        reply_popped(Many::Many, &none),
+        Ok(Reply::Array(Vec::new()))
+    );
+    assert!(reply_popped(Many::One, &[Said::Integer(1)]).is_err());
+    assert!(reply_popped(Many::One, &[]).is_err());
 }

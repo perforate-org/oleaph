@@ -49,6 +49,9 @@ pub enum Refusal {
     /// A count of keys that is not positive, or more than the keys given.
     #[error("ERR numkeys should be greater than 0")]
     NumKeys,
+    /// A negative count where it must not be: `SPOP`.
+    #[error("ERR value is out of range, must be positive")]
+    Positive,
     /// A negative `LIMIT`.
     #[error("ERR LIMIT can't be negative")]
     Limit,
