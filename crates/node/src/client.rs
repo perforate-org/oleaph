@@ -439,7 +439,7 @@ impl Spread {
     /// to no other.
     fn aim(&self, nodes: BTreeMap<NodeId, Peer>) {
         let mut queues = self.queues.lock().unwrap_or_else(PoisonError::into_inner);
-        queues.retain(|node, (peer, _)| nodes.get(node) == Some(peer));
+        queues.retain(|node, (peer, _)| stays(peer, nodes.get(node)));
         for (node, peer) in nodes {
             if queues.contains_key(&node) {
                 continue;
@@ -450,6 +450,12 @@ impl Spread {
             let _new = queues.insert(node, (peer, sender));
         }
     }
+}
+
+/// Whether the queue to a node reached as `peer` stays, when the node is
+/// now `aimed` at as it says: only if it is still reached the same way.
+fn stays(peer: &Peer, aimed: Option<&Peer>) -> bool {
+    aimed == Some(peer)
 }
 
 impl Relay for Spread {
@@ -493,7 +499,22 @@ mod tests {
     use oleaph_storage::group::{Slot, Slots};
     use oleaph_storage::{End, Span};
 
-    use super::{Inside, local, origin, seen};
+    use super::{Inside, local, origin, seen, stays};
+
+    #[test]
+    fn a_queue_stays_while_its_node_is_reached_the_same_way() {
+        let peer = |seed: u8, port: u16| {
+            let key =
+                oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [seed; 32])
+                    .verifying_key();
+            oleaph_consensus::Peer::new(SocketAddr::from(([127, 0, 0, 1], port)), key)
+        };
+        let here = peer(1, 7001);
+        assert!(stays(&here, Some(&peer(1, 7001))), "the same");
+        assert!(!stays(&here, Some(&peer(1, 7002))), "moved");
+        assert!(!stays(&here, Some(&peer(2, 7001))), "another key");
+        assert!(!stays(&here, None), "no longer aimed at");
+    }
 
     #[test]
     fn a_gateway_sees_the_slots_of_its_namespace_s_shards_led_by_their_leaders() {
