@@ -1,8 +1,9 @@
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
-use oleaph_storage::{Reach, group};
+use oleaph_storage::{End, Reach, Span, group};
 
-use super::{CANDIDATES, Load, Rate, SAMPLED, WINDOW};
+use super::{CANDIDATES, Heat, Load, Rate, SAMPLED, WINDOW};
 
 fn at(started: Instant, millis: u64) -> Instant {
     started.checked_add(Duration::from_millis(millis)).unwrap()
@@ -81,6 +82,68 @@ fn a_shard_splits_where_its_requests_fall_evenly() {
     let split = load.split().unwrap();
     assert_eq!(split.key(), b"n", "as many requests before it as after");
     assert_eq!((split.before(), split.after(), split.across()), (13, 13, 0));
+    // 320 writes over the ten seconds before: 32 a second.
+    let busy = load.busy(at(started, WINDOW * 1000));
+    let all = Span::FULL;
+    assert_eq!(busy.split_at(heat(32, 1000), &all), Some(b"n".as_slice()));
+    assert_eq!(busy.split_at(heat(33, 1000), &all), None, "not busy enough");
+    assert_eq!(busy.split_at(heat(1000, 1), &all), None, "it read nothing");
+    let left = Span::new("", End::Before(b"n".to_vec())).unwrap();
+    assert_eq!(
+        busy.split_at(heat(1, 1), &left),
+        None,
+        "split there already"
+    );
+    let right = Span::new("n", End::Unbounded).unwrap();
+    assert_eq!(busy.split_at(heat(1, 1), &right), None, "where it starts");
+    let wide = Span::new("m", End::Unbounded).unwrap();
+    assert_eq!(busy.split_at(heat(1, 1), &wide), Some(b"n".as_slice()));
+}
+
+fn heat(writes: u64, reads: u64) -> Heat {
+    Heat::new(
+        NonZeroU64::new(writes).unwrap(),
+        NonZeroU64::new(reads).unwrap(),
+    )
+}
+
+/// The load of `b` taking a place first, then `before` requests on `a`
+/// and one on `c`, judged ten seconds on.
+fn leaning(before: usize) -> Load {
+    let started = Instant::now();
+    let load = Load::new(started);
+    let mut keys = vec![b"b".as_slice()];
+    keys.extend(std::iter::repeat_n(b"a".as_slice(), before));
+    keys.push(b"c");
+    offer(&load, started, 0, &keys);
+    offer(&load, started, WINDOW * 1000, &[b"a"]);
+    load
+}
+
+#[test]
+fn a_shard_splits_on_load_with_at_most_four_in_five_requests_on_one_side() {
+    let now = |load: &Load| {
+        load.busy(
+            load.started
+                .checked_add(Duration::from_secs(WINDOW))
+                .unwrap(),
+        )
+    };
+    let even = leaning(4);
+    let split = even.split().unwrap();
+    assert_eq!((split.before(), split.after(), split.across()), (4, 1, 0));
+    assert_eq!(
+        now(&even).split_at(heat(1, 1), &Span::FULL),
+        Some(b"b".as_slice())
+    );
+    let lopsided = leaning(5);
+    assert!(lopsided.split().is_some(), "a candidate with both sides");
+    assert_eq!(
+        now(&lopsided).split_at(heat(1, 1), &Span::FULL),
+        None,
+        "five in six on one side"
+    );
+    assert_eq!(Heat::default(), heat(5000, 20_000));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Splits: by hand from the console, or on their own when a shard this
-//! node leads grows past its ceiling of [`Ceilings`].
+//! node leads grows past its ceiling of [`Ceilings`], or gets busier than
+//! its heat, where its requests would fall evenly.
 //!
 //! A split takes its new shard's id from the meta shard, splits through
 //! the shard's leader on this node, and reports both halves to the meta
@@ -11,12 +12,12 @@
 //! region in `TiKV` does, so one node checks each shard. Its halves are
 //! checked again on the next round, once they have leaders of their own.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::{Meta, MetaError, Placement};
-use oleaph_net::{Quic, Store};
-use oleaph_shard::{Halves, ShardId};
+use oleaph_net::{Quic, Replica, Store};
+use oleaph_shard::{Halves, Heat, ShardId};
 
 use crate::args::Ceilings;
 
@@ -74,7 +75,8 @@ pub async fn split(
 }
 
 /// Splits each shard but the meta shard that `store` leads and that grew
-/// past its ceiling of `ceilings`, at the key that halves it.
+/// past its ceiling of `ceilings`, at the key that halves it, or that got
+/// busier than their heat, where its load would fall evenly.
 ///
 /// Returns the splits made; the first failure ends the round.
 ///
@@ -89,10 +91,23 @@ pub async fn grow(store: &Store, ask: &Quic, ceilings: Ceilings) -> Result<Vec<H
     let mut made = Vec::new();
     for replica in shards {
         // A replica that does not lead refuses the read: its leader checks.
-        let Ok(Ok(Some(at))) = replica.read(|kv| ceilings.split_point(kv)).await else {
-            continue;
+        let at = match replica.read(|kv| ceilings.split_point(kv)).await {
+            Ok(Ok(Some(at))) => at,
+            Ok(Ok(None)) => match busy_at(&replica, ceilings.heat()) {
+                Some(at) => at,
+                None => continue,
+            },
+            Ok(Err(_)) | Err(_) => continue,
         };
         made.push(split(store, ask, replica.shard_id(), &at).await?);
     }
     Ok(made)
+}
+
+/// Where `replica`, which leads its shard, should split as it is busier
+/// than `heat`.
+fn busy_at(replica: &Replica, heat: Heat) -> Option<Vec<u8>> {
+    let busy = replica.busy(Instant::now());
+    busy.split_at(heat, replica.shard().span())
+        .map(<[u8]>::to_vec)
 }
