@@ -441,6 +441,21 @@ pub enum Gathered {
     /// A page of members, and the cursor of the next: `SSCAN`. A set is
     /// read whole, so the next cursor is 0.
     Page(Option<Pattern>),
+    /// Members drawn at random: `SRANDMEMBER`.
+    Sample(Sample),
+}
+
+/// How many members `SRANDMEMBER` draws, and whether one may come twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sample {
+    /// One, as a value, or nil from an empty set: no count.
+    One,
+    /// As many different ones, or every one if there are fewer: a
+    /// count of 0 or more.
+    Distinct(u64),
+    /// As many, each drawn anew: a negative count.
+    Repeated(u64),
 }
 
 /// A command on a set: a key that holds members, each at most once, in
@@ -473,6 +488,15 @@ pub enum Unsorted {
     },
     /// `SCARD key`.
     Card(Vec<u8>),
+    /// `SPOP key [count]`: members removed at random.
+    Pop {
+        /// The key.
+        key: Vec<u8>,
+        /// One, answered as a value: or this many, answered as an array.
+        count: Many,
+        /// How many to remove.
+        take: u64,
+    },
     /// `SMEMBERS`, `SSCAN`, `SINTER`, `SUNION`, `SDIFF` and `SINTERCARD`:
     /// the sets `keys` name, read whole, and combined.
     Read {

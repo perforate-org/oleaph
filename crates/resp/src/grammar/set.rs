@@ -1,7 +1,7 @@
 //! Reading the commands on sets.
 
 use super::{Words, integer, is};
-use crate::command::{Combine, Command, Gathered, Many, Unsorted};
+use crate::command::{Combine, Command, Gathered, Many, Sample, Unsorted};
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 
@@ -81,6 +81,52 @@ pub(super) fn scan(mut words: Words) -> Result<Command, Refusal> {
         }
     }
     Ok(read(vec![key], Combine::Union, Gathered::Page(pattern)))
+}
+
+/// The most members `SRANDMEMBER` draws with a negative count, which
+/// may draw one many times: a reply is held whole before it is sent.
+pub(super) const MOST_SAMPLES: u64 = 1 << 20;
+
+/// `SPOP key [count]`.
+pub(super) fn pop(mut words: Words) -> Result<Command, Refusal> {
+    let key = words.next()?;
+    let (count, take) = match counted(&mut words)? {
+        None => (Many::One, 1),
+        Some(count) => (
+            Many::Many,
+            u64::try_from(count).map_err(|_| Refusal::Positive)?,
+        ),
+    };
+    Ok(Command::Unsorted(Unsorted::Pop { key, count, take }))
+}
+
+/// `SRANDMEMBER key [count]`.
+pub(super) fn sample(mut words: Words) -> Result<Command, Refusal> {
+    let key = words.next()?;
+    let sample = match counted(&mut words)? {
+        None => Sample::One,
+        Some(count) => match u64::try_from(count) {
+            Ok(distinct) => Sample::Distinct(distinct),
+            Err(_) => Sample::Repeated(
+                Some(count.unsigned_abs())
+                    .filter(|repeated| *repeated <= MOST_SAMPLES)
+                    .ok_or(Refusal::NotInteger)?,
+            ),
+        },
+    };
+    Ok(read(vec![key], Combine::Union, Gathered::Sample(sample)))
+}
+
+/// The count that may follow the key, and nothing after it.
+fn counted(words: &mut Words) -> Result<Option<i64>, Refusal> {
+    let Some(count) = words.words.next() else {
+        return Ok(None);
+    };
+    let count = integer(&count)?;
+    if words.words.next().is_some() {
+        return Err(Refusal::Syntax);
+    }
+    Ok(Some(count))
 }
 
 /// A read of the sets `keys` name, combined as `combine` says.

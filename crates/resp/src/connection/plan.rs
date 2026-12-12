@@ -22,8 +22,8 @@ use self::unsorted::Membered;
 pub(super) use self::unsorted::{combined, reply_gathered};
 use super::{telling, unexpected};
 use crate::command::{
-    Answer, Ask, Combine, Command, Control, Ends, Gathered, Lives, Multi, Reading, Renew, Told,
-    When, Whole,
+    Answer, Ask, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi, Reading, Renew,
+    Told, When, Whole,
 };
 use crate::part;
 use crate::pattern::Pattern;
@@ -128,6 +128,8 @@ enum Shape {
     /// From a set's members, read after its kinds: `SISMEMBER` and its
     /// kin.
     Members(Membered),
+    /// The members a pick took, one or many: `SPOP`.
+    Popped(Many),
 }
 
 impl Plan {
@@ -277,7 +279,8 @@ impl Plan {
             | Shape::First
             | Shape::Added
             | Shape::Taken
-            | Shape::Ranked(_) => return Err(unexpected(None)),
+            | Shape::Ranked(_)
+            | Shape::Popped(_) => return Err(unexpected(None)),
         })
     }
 
@@ -298,6 +301,7 @@ impl Plan {
             | Shape::Scores(_)
             | Shape::Members(_) => self.reply_read(values_of(answers)?)?,
             Shape::Ranked(ranked) => ranked.reply(answers)?,
+            Shape::Popped(count) => unsorted::reply_popped(count, answers)?,
             Shape::Written => Reply::OK,
             Shape::Set(when, Answer::Done) if when.admits(old()?.as_deref()) => Reply::OK,
             Shape::Set(_, Answer::Done) => Reply::Nil,

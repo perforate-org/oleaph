@@ -36,6 +36,22 @@ pub trait Holding {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<Vec<u8>>, Self::Error>;
+
+    /// The key at `index`, from zero, among those [`Holding::keys_between`]
+    /// finds between `start` and `end`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Self::Error> {
+        let skip = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.keys_between(start, end)?.into_iter().nth(skip))
+    }
 }
 
 /// Keys in a map, as tests and models hold them.
@@ -108,6 +124,34 @@ impl<'held, H: Holding> Overlay<'held, H> {
             }
         }
         Ok(keys.into_iter().collect())
+    }
+
+    /// The keys in `range` that hold a value now at each of `indices`,
+    /// counted from zero in key order: found down the keys as they were
+    /// unless the script wrote one in `range`.
+    pub(super) fn nths(
+        &mut self,
+        range: &KeyRange,
+        indices: impl IntoIterator<Item = u64>,
+    ) -> Result<Vec<Vec<u8>>, H::Error> {
+        if self.written.keys().any(|key| range.contains(key)) {
+            let keys = self.keys_between(range)?;
+            return Ok(indices
+                .into_iter()
+                .filter_map(|index| {
+                    let index = usize::try_from(index).ok()?;
+                    keys.get(index).cloned()
+                })
+                .collect());
+        }
+        let mut found = Vec::new();
+        for index in indices {
+            found.extend(
+                self.holding
+                    .nth_between(range.start(), range.end(), index)?,
+            );
+        }
+        Ok(found)
     }
 
     /// Removes every key in `range` that holds a value now.

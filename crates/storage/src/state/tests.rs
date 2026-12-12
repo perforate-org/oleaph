@@ -814,6 +814,57 @@ fn a_script_runs_on_the_newest_values_and_answers() {
     );
 }
 
+/// A pick finds its members down the state's tally as a map of the same
+/// keys finds them by walking.
+#[test]
+fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
+    use crate::command::script::{Act, Members, Op};
+    use crate::lifetime::Lifetime;
+
+    let members = Members::new("s");
+    let adds = (0..40_u32).fold(Script::new(), |script, name| {
+        script.then(Op::Member {
+            member: members.member(format!("m{name:02}").as_bytes()),
+            act: Act::Put {
+                value: Vec::new(),
+                when: When::Always,
+            },
+        })
+    });
+    let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
+    let Ok(ran) = adds.run(Deadline::new(0), &mut map);
+    let (batch, _) = ran.unwrap();
+    for op in batch.into_ops() {
+        if let crate::command::batch::KvOp::Put {
+            key,
+            value,
+            lifetime,
+        } = op
+        {
+            let _old = map.insert(key, (value, lifetime));
+        }
+    }
+    for seed in 0..8_u64 {
+        let mut state = state();
+        let _added = state.apply(Version::new(3), Command::Script(adds.clone()));
+        let pick = Script::new().then(Op::Pick {
+            members: members.clone(),
+            seed,
+            count: 3,
+        });
+        let Ok(ran) = pick.run(Deadline::new(0), &mut map.clone());
+        let (_, expected) = ran.unwrap();
+        assert_eq!(
+            state.apply(Version::new(4), Command::Script(pick)).sure(),
+            Outcome::Ran {
+                at: Version::new(4),
+                answers: expected,
+            },
+            "seed {seed}"
+        );
+    }
+}
+
 #[test]
 fn a_script_that_fails_writes_nothing() {
     let mut state = state();
