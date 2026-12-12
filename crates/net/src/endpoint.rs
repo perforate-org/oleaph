@@ -480,7 +480,11 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 if let Some(reach) = call.reads() {
                     replica.served(reach);
                 }
-                oleaph_client::answer(&replica, call).await
+                if let oleaph_client::Call::Await { keys, within } = call {
+                    awaited(&replica, keys, within).await
+                } else {
+                    oleaph_client::answer(&replica, call).await
+                }
             }
             #[cfg(feature = "bft")]
             None => serving
@@ -494,6 +498,28 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
         _ => Reply::Failed("a request this node does not know".to_owned()),
     }
 }
+
+/// The answer to [`oleaph_client::Call::Await`] of `keys` on `replica`:
+/// what they hold once one holds a value, as writes to them wake it, or
+/// once `within` passed. Each look counts from before it reads, so no
+/// write between the read and the wait goes unseen.
+async fn awaited(replica: &crate::Replica, keys: Vec<Vec<u8>>, within: Duration) -> Reply {
+    let now = tokio::time::Instant::now();
+    let until = now.checked_add(within.min(MOST_AWAIT)).unwrap_or(now);
+    loop {
+        let written = replica.written(&keys);
+        let reply = oleaph_client::answer(replica, oleaph_client::Call::Latest(keys.clone())).await;
+        let empty =
+            matches!(&reply, Reply::Values(_, values) if values.iter().all(Option::is_none));
+        if !empty || tokio::time::timeout_at(until, written).await.is_err() {
+            return reply;
+        }
+    }
+}
+
+/// The longest a node keeps a caller of [`oleaph_client::Call::Await`]
+/// waiting: one that waits longer asks again.
+const MOST_AWAIT: Duration = Duration::from_secs(10);
 
 /// The registry, from the meta shard's leader wherever it is, and the
 /// nodes this node knows of.

@@ -1,7 +1,9 @@
 //! Reading the commands on lists.
 
 use super::{Words, integer, is};
-use crate::command::{Command, List, Many, Seek, Side, When};
+use std::time::Duration;
+
+use crate::command::{Blocking, Command, List, Many, Seek, Side, Taking, When};
 use crate::refusal::Refusal;
 
 /// `LPUSH`, `RPUSH`, `LPUSHX` and `RPUSHX key value ...`.
@@ -129,6 +131,61 @@ pub(super) fn pop_push(mut words: Words) -> Result<Command, Refusal> {
         from: Side::Back,
         to: Side::Front,
     }))
+}
+
+/// `BLPOP` and `BRPOP key [key ...] timeout`.
+pub(super) fn blocking_pop(mut words: Words, side: Side) -> Result<Command, Refusal> {
+    let first = words.next()?;
+    let mut keys = words.rest()?;
+    let timeout = timeout(&keys.pop().unwrap_or_default())?;
+    keys.insert(0, first);
+    Ok(Command::Blocking(Blocking {
+        taking: Taking::Pop { keys, side },
+        timeout,
+    }))
+}
+
+/// `BLMOVE source destination LEFT | RIGHT LEFT | RIGHT timeout`, and
+/// `BRPOPLPUSH source destination timeout`, which moves from the right
+/// to the left, when `sides` are given.
+pub(super) fn blocking_move(
+    mut words: Words,
+    sides: Option<(Side, Side)>,
+) -> Result<Command, Refusal> {
+    let source = words.next()?;
+    let destination = words.next()?;
+    let (from, to) = match sides {
+        Some(sides) => sides,
+        None => (side(&words.next()?)?, side(&words.next()?)?),
+    };
+    let timeout = timeout(&words.last()?)?;
+    Ok(Command::Blocking(Blocking {
+        taking: Taking::Move {
+            source,
+            destination,
+            from,
+            to,
+        },
+        timeout,
+    }))
+}
+
+/// A blocking pop's timeout, in seconds: none when 0.
+fn timeout(word: &[u8]) -> Result<Option<Duration>, Refusal> {
+    let seconds: f64 = std::str::from_utf8(word)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .filter(|seconds: &f64| seconds.is_finite())
+        .ok_or(Refusal::Timeout)?;
+    if seconds < 0.0 {
+        return Err(Refusal::NegativeTimeout);
+    }
+    if seconds == 0.0 {
+        return Ok(None);
+    }
+    Duration::try_from_secs_f64(seconds)
+        .map(Some)
+        .map_err(|_| Refusal::Timeout)
 }
 
 /// `LPOS key value [RANK rank] [COUNT count] [MAXLEN len]`.

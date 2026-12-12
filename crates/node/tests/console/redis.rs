@@ -242,3 +242,45 @@ fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
         drop(console.quit());
     }
 }
+
+#[test]
+fn a_blocked_pop_wakes_as_soon_as_another_client_pushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut console = Console::start(
+        &[
+            "--id",
+            "1",
+            "--listen",
+            "127.0.0.1:0",
+            "--redis",
+            "127.0.0.1:0",
+            "--found",
+        ],
+        dir.path(),
+    );
+    let addr = serving(&console);
+    drop(ask_until(
+        &mut console,
+        "gateways",
+        1,
+        &format!("n1 {addr}"),
+    ));
+    talk(&addr, "BLPOP none 0.2\r\n", "*-1\r\n");
+    let mut blocked = std::net::TcpStream::connect(&addr).unwrap();
+    blocked.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    blocked.write_all(b"BLPOP jobs 20\r\n").unwrap();
+    // Long enough for the pop to find the list empty and wait.
+    std::thread::sleep(Duration::from_millis(300));
+    let pushed = Instant::now();
+    talk(&addr, "RPUSH jobs one\r\n", ":1\r\n");
+    let expected = "*2\r\n$4\r\njobs\r\n$3\r\none\r\n";
+    let mut read = vec![0_u8; expected.len()];
+    std::io::Read::read_exact(&mut blocked, &mut read).unwrap();
+    assert_eq!(String::from_utf8(read).unwrap(), expected, "popped");
+    // The write woke it: it did not wait out the two seconds it waits
+    // before it tries again.
+    let woke = pushed.elapsed();
+    assert!(woke < Duration::from_secs(1), "woke after {woke:?}");
+    talk(&addr, "LLEN jobs\r\n", ":0\r\n");
+    assert!(console.quit().is_empty(), "nothing more");
+}

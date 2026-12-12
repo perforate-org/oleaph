@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use std::convert::Infallible;
+use std::time::Duration;
 
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking};
 use oleaph_storage::{
@@ -198,6 +199,13 @@ impl Keyspace for Memory {
         self.round();
         self.one_side(keys.iter().map(Vec::as_slice))?;
         Ok(Version::new(self.written.lock().0))
+    }
+
+    /// Returns at once: nothing writes while a test's one task waits.
+    async fn blocked(&self, keys: &[Vec<u8>], _within: Duration) -> Result<(), Error> {
+        self.round();
+        self.one_side(keys.iter().map(Vec::as_slice))?;
+        Ok(())
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {

@@ -6,6 +6,7 @@ pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
+use std::time::Duration;
 
 /// What `SET` answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,9 +418,48 @@ pub enum Command {
     Unsorted(Unsorted),
     /// A command on a list.
     List(List),
+    /// A pop from lists that waits while they are empty.
+    Blocking(Blocking),
     /// A command about channels, which carry messages to whoever
     /// listens and keep none.
     Channel(Channel),
+}
+
+/// A pop from lists that waits, up to its timeout, while they are empty:
+/// `BLPOP`, `BRPOP`, `BLMOVE` and `BRPOPLPUSH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Blocking {
+    /// What it takes.
+    pub taking: Taking,
+    /// How long it waits at most: for ever when `None`.
+    pub timeout: Option<Duration>,
+}
+
+/// What a [`Blocking`] pop takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Taking {
+    /// `BLPOP` and `BRPOP key [key ...] timeout`: a value from the end
+    /// `side` of the first list that holds one, answered with its key.
+    Pop {
+        /// The keys, tried in order.
+        keys: Vec<Vec<u8>>,
+        /// The end to take from.
+        side: Side,
+    },
+    /// `BLMOVE source destination LEFT | RIGHT LEFT | RIGHT timeout` and
+    /// `BRPOPLPUSH source destination timeout`: as `LMOVE`.
+    Move {
+        /// The list it takes from.
+        source: Vec<u8>,
+        /// The list it puts the value in.
+        destination: Vec<u8>,
+        /// The end of `source` to take from.
+        from: Side,
+        /// The end of `destination` to put it at.
+        to: Side,
+    },
 }
 
 /// What a connection listens on: a channel by name, or every channel a
