@@ -149,3 +149,49 @@ fn a_pop_takes_what_it_answers() {
         );
     }
 }
+
+#[test]
+fn sets_store_what_they_combine() {
+    let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+    check(&[
+        ("SADD {p}a 1 2 3", ":3\r\n"),
+        ("SADD {p}b 2 3 4", ":3\r\n"),
+        ("SET {p}d v", "+OK\r\n"),
+        ("EXPIRE {p}d 100", ":1\r\n"),
+        ("SINTERSTORE {p}d {p}a {p}b", ":2\r\n"),
+        ("TYPE {p}d", "+set\r\n"),
+        ("TTL {p}d", ":-1\r\n"),
+        ("SMEMBERS {p}d", "*2\r\n$1\r\n2\r\n$1\r\n3\r\n"),
+        ("SUNIONSTORE {p}d {p}a {p}b", ":4\r\n"),
+        ("SCARD {p}d", ":4\r\n"),
+        ("SDIFFSTORE {p}d {p}d {p}a", ":1\r\n"),
+        ("SMEMBERS {p}d", "*1\r\n$1\r\n4\r\n"),
+        ("SINTERSTORE {p}d {p}a {p}none", ":0\r\n"),
+        ("EXISTS {p}d", ":0\r\n"),
+        ("SET {p}s v", "+OK\r\n"),
+        ("SUNIONSTORE {p}d {p}a {p}s", wrong),
+        ("EXISTS {p}d", ":0\r\n"),
+    ]);
+}
+
+#[test]
+fn smove_moves_a_member_it_finds() {
+    let wrong = "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n";
+    check(&[
+        ("SADD {p}a x y", ":2\r\n"),
+        ("SMOVE {p}a {p}b x", ":1\r\n"),
+        ("SMEMBERS {p}a", "*1\r\n$1\r\ny\r\n"),
+        ("SMEMBERS {p}b", "*1\r\n$1\r\nx\r\n"),
+        ("SMOVE {p}a {p}b x", ":0\r\n"),
+        ("SMOVE {p}none {p}b x", ":0\r\n"),
+        ("SMOVE {p}a {p}a y", ":1\r\n"),
+        ("SMOVE {p}a {p}a x", ":0\r\n"),
+        ("SMOVE {p}a {p}b y", ":1\r\n"),
+        ("EXISTS {p}a", ":0\r\n"),
+        ("SCARD {p}b", ":2\r\n"),
+        ("SET {p}s v", "+OK\r\n"),
+        ("SMOVE {p}b {p}s x", wrong),
+        ("SMOVE {p}s {p}b x", wrong),
+        ("SCARD {p}b", ":2\r\n"),
+    ]);
+}

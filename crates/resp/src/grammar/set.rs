@@ -39,6 +39,29 @@ pub(super) fn combined(words: Words, combine: Combine) -> Result<Command, Refusa
     Ok(read(words.rest()?, combine, Gathered::Members))
 }
 
+/// `SINTERSTORE`, `SUNIONSTORE` and `SDIFFSTORE destination key ...`.
+pub(super) fn store(mut words: Words, combine: Combine) -> Result<Command, Refusal> {
+    let destination = words.next()?;
+    let keys = words.rest()?;
+    Ok(Command::Unsorted(Unsorted::Store {
+        destination,
+        keys,
+        combine,
+    }))
+}
+
+/// `SMOVE source destination member`.
+pub(super) fn moved(mut words: Words) -> Result<Command, Refusal> {
+    let source = words.next()?;
+    let destination = words.next()?;
+    let member = words.last()?;
+    Ok(Command::Unsorted(Unsorted::Move {
+        source,
+        destination,
+        member,
+    }))
+}
+
 /// `SINTERCARD numkeys key ... [LIMIT limit]`.
 pub(super) fn inter_card(mut words: Words) -> Result<Command, Refusal> {
     let count = usize::try_from(integer(&words.next()?)?)

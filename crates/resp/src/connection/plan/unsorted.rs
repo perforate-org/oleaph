@@ -9,7 +9,7 @@ use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
 use oleaph_storage::{Act, Answer as Said, Draw, Op};
 
-use super::{Alone, How, KINDS, Shape, When, refusing};
+use super::{Alone, How, KINDS, Shape, When, refusing, removals};
 use crate::command::{Combine, Gathered, Many, Sample, Unsorted};
 use crate::connection::unexpected;
 use crate::part::{self, Kind};
@@ -96,6 +96,16 @@ pub(super) fn plan(command: Unsorted) -> Result<(How, Shape), Alone> {
             combine,
             gathered,
         } => return Err(Alone::Gather(keys, combine, gathered)),
+        Unsorted::Store {
+            destination,
+            keys,
+            combine,
+        } => return Err(Alone::Store(destination, keys, combine)),
+        Unsorted::Move {
+            source,
+            destination,
+            member,
+        } => return Err(Alone::Move(source, destination, member)),
     })
 }
 
@@ -111,6 +121,38 @@ pub(super) fn reply_popped(count: Many, answers: &[Said]) -> Result<Reply, Refus
         Many::One => names.next().unwrap_or(Reply::Nil),
         Many::Many => Reply::Array(names.collect()),
     })
+}
+
+/// What `SINTERSTORE` and its kin write: `members` in the set
+/// `destination` names, in place of whatever it held.
+pub(in crate::connection) fn stored(destination: &[u8], members: &BTreeSet<Vec<u8>>) -> Vec<Op> {
+    let puts = members.iter().map(|member| {
+        act(
+            destination,
+            member,
+            Act::Put {
+                value: Vec::new(),
+                when: When::Always,
+            },
+        )
+    });
+    removals(destination).chain(puts).collect()
+}
+
+/// What `SMOVE` writes: `member` taken from the set `source` names and
+/// put in the one `destination` names, which refuses the other kinds.
+pub(in crate::connection) fn moving(source: &[u8], destination: &[u8], member: &[u8]) -> Vec<Op> {
+    let put = Act::Put {
+        value: Vec::new(),
+        when: When::Always,
+    };
+    [
+        act(source, member, Act::Take),
+        act(destination, member, put),
+    ]
+    .into_iter()
+    .chain(refusing(destination, Kind::Set))
+    .collect()
 }
 
 /// A seed no one can foresee, for a draw of members.

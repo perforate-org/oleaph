@@ -314,6 +314,10 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("sdiff", |words| set::combined(words, Combine::Diff)),
     ("sintercard", set::inter_card),
     ("spop", set::pop),
+    ("smove", set::moved),
+    ("sinterstore", |words| set::store(words, Combine::Inter)),
+    ("sunionstore", |words| set::store(words, Combine::Union)),
+    ("sdiffstore", |words| set::store(words, Combine::Diff)),
     ("srandmember", set::sample),
 ];
 

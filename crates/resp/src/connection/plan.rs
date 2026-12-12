@@ -19,7 +19,7 @@ pub(super) use self::hash::Fielded;
 pub(super) use self::sorted::reply_found;
 use self::sorted::{Ranked as RankedShape, Scored};
 use self::unsorted::Membered;
-pub(super) use self::unsorted::{combined, reply_gathered};
+pub(super) use self::unsorted::{combined, moving, reply_gathered, stored};
 use super::{telling, unexpected};
 use crate::command::{
     Answer, Ask, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi, Reading, Renew,
@@ -68,6 +68,13 @@ pub(super) enum Alone {
     /// `SMEMBERS` and its kin: the sets of these names read whole, and
     /// combined.
     Gather(Vec<Vec<u8>>, Combine, Gathered),
+    /// `SINTERSTORE` and its kin: the sets of these names read whole,
+    /// combined, and written to the first name, as long as what was read
+    /// stands.
+    Store(Vec<u8>, Vec<Vec<u8>>, Combine),
+    /// `SMOVE`: a member read, then moved from the first set to the
+    /// second, as long as what was read stands.
+    Move(Vec<u8>, Vec<u8>, Vec<u8>),
 }
 
 /// What a plan does with the keys.
@@ -479,12 +486,15 @@ fn headed(name: &[u8]) -> impl Iterator<Item = Members> {
 /// Removals of what each of `names` holds, a part for each name: its
 /// string, and each kind with a head, with its members.
 fn removing(names: &[Vec<u8>]) -> How {
-    let removals = names.iter().flat_map(|name| {
-        let key = part::string(name);
-        let cleared = headed(name).map(|members| Op::Clear { members });
-        std::iter::once(Op::Take { key }).chain(cleared)
-    });
-    How::Run(removals.collect())
+    How::Run(names.iter().flat_map(|name| removals(name)).collect())
+}
+
+/// Removals of what `name` holds: its string, and each kind with a head,
+/// with its members.
+fn removals(name: &[u8]) -> impl Iterator<Item = Op> {
+    let key = part::string(name);
+    let cleared = headed(name).map(|members| Op::Clear { members });
+    std::iter::once(Op::Take { key }).chain(cleared)
 }
 
 /// A new lifetime, ending as `ends` says, for what `name` holds, when

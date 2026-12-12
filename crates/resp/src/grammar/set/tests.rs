@@ -181,3 +181,42 @@ fn srandmember_draws_one_distinct_or_repeated() {
     assert_eq!(read("SRANDMEMBER s 1 2"), Err(Refusal::Syntax));
     assert_eq!(read("SRANDMEMBER"), Err(Refusal::Arity("srandmember")));
 }
+
+#[test]
+fn stores_and_moves_name_their_keys() {
+    assert_eq!(
+        read("SINTERSTORE d a b"),
+        Ok(Command::Unsorted(Unsorted::Store {
+            destination: bytes("d"),
+            keys: all(&["a", "b"]),
+            combine: Combine::Inter,
+        }))
+    );
+    assert_eq!(
+        read("sunionstore d a"),
+        Ok(Command::Unsorted(Unsorted::Store {
+            destination: bytes("d"),
+            keys: all(&["a"]),
+            combine: Combine::Union,
+        }))
+    );
+    assert_eq!(
+        read("SDIFFSTORE d a"),
+        Ok(Command::Unsorted(Unsorted::Store {
+            destination: bytes("d"),
+            keys: all(&["a"]),
+            combine: Combine::Diff,
+        }))
+    );
+    assert_eq!(read("SDIFFSTORE d"), Err(Refusal::Arity("sdiffstore")));
+    assert_eq!(
+        read("SMOVE a b m"),
+        Ok(Command::Unsorted(Unsorted::Move {
+            source: bytes("a"),
+            destination: bytes("b"),
+            member: bytes("m"),
+        }))
+    );
+    assert_eq!(read("SMOVE a b"), Err(Refusal::Arity("smove")));
+    assert_eq!(read("SMOVE a b m n"), Err(Refusal::Arity("smove")));
+}
