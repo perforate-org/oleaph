@@ -81,6 +81,10 @@ fn a_shard_splits_where_its_requests_fall_evenly() {
     let split = load.split().unwrap();
     assert_eq!(split.key(), b"n", "as many requests before it as after");
     assert_eq!((split.before(), split.after(), split.across()), (13, 13, 0));
+    assert_eq!(
+        split.to_string(),
+        "split at n (13 before, 13 after, 0 across)"
+    );
     // 320 writes over the ten seconds before: 32 a second.
     let busy = load.busy(at(started, WINDOW * 1000));
     let all = Span::FULL;
