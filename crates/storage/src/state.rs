@@ -976,8 +976,8 @@ impl<M: Keys> KvStateOn<M> {
         self.iter().next().transpose().map(|first| first.is_none())
     }
 
-    /// The bytes the keys take, every kept version included: in pages, a
-    /// tally the pages keep; in memory, it walks every key.
+    /// The bytes the keys take, every kept version included: a tally the
+    /// pages, or the tree in memory, keep.
     ///
     /// # Errors
     ///
@@ -998,8 +998,8 @@ impl<M: Keys> KvStateOn<M> {
     /// It is the first key past the first whose keys before it take at
     /// least half, or the last key when the last key alone takes more
     /// than half. `None` when the state keeps fewer than two keys, so that
-    /// no split leaves both sides with a key. In pages, it goes down the
-    /// tree by the tallies of its branches; in memory, it walks every key.
+    /// no split leaves both sides with a key. It goes down the tree, in
+    /// pages or in memory, by the tallies of its branches.
     ///
     /// A key of a [`group`](crate::group) moves the split to where its
     /// slot begins, so that the slot stays whole: `None` when no key lies

@@ -15,7 +15,7 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Direct, Next, TRIES};
+use super::{Direct, MOST_PAUSE, Next, TRIES};
 use crate::remote::{Ask, Call, Indexed, Indexing, Order, Place, Ranked, Ranking, Reply};
 use crate::shards::{Ended, Error, Shards, Witnesses};
 
@@ -246,7 +246,7 @@ fn an_empty_batch_is_refused() {
 }
 
 #[test]
-fn a_change_gives_up_after_its_tries_with_doubling_pauses() {
+fn a_change_gives_up_after_its_tries_with_doubling_pauses_up_to_the_most() {
     let script = (0..TRIES).flat_map(|_| [begun(), Reply::Value(None), conflict()]);
     let shards = Scripted::new(script);
     let changed = Direct::new(&shards)
@@ -257,8 +257,12 @@ fn a_change_gives_up_after_its_tries_with_doubling_pauses() {
         .expect("ready");
     assert_eq!(changed, Err(Error::Contended), "contended");
     let expected: Vec<Duration> = (0..TRIES.saturating_sub(1))
-        .map(|tried| Duration::from_millis(1 << tried))
+        .map(|tried| {
+            let doubled = 1_u64.checked_shl(u32::try_from(tried).unwrap());
+            Duration::from_millis(doubled.unwrap_or(u64::MAX)).min(MOST_PAUSE)
+        })
         .collect();
+    assert_eq!(expected.get(7), Some(&MOST_PAUSE), "the eighth reaches it");
     assert_eq!(*shards.pauses.lock(), expected, "a pause between tries");
     assert!(shards.replies.lock().is_empty(), "every try made");
 }

@@ -32,9 +32,11 @@ use crate::snapshot::{Pieces, SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 use self::gates::Gates;
+pub(crate) use self::nursery::{Ground, Nursery};
 use super::order::Order;
 
 mod gates;
+mod nursery;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log, where the shard's members are reached and, for the first state of
@@ -135,6 +137,8 @@ struct Inner {
     held: Held,
     /// Where the replica lives, and where its splits sow.
     home: Home,
+    /// Where its splits keep the first states of the shards they make.
+    nursery: Nursery,
     /// Its encoded image, when it keeps its keys in memory. An image is
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
@@ -185,17 +189,15 @@ impl ShardMachine {
     /// # Errors
     ///
     /// When the image is damaged or cannot be read.
-    pub(crate) fn open(home: Home, shard: ShardId) -> Result<Self> {
+    pub(crate) fn open(ground: Ground, shard: ShardId) -> Result<Self> {
+        let (home, nursery) = ground.into_parts();
         home.settle_pages()?;
         let snapshots = SnapshotDir::open(&home.snapshot())?;
-        let start = match snapshots.load()? {
-            Some(bytes) => bytes
-                .decode::<Held>()
-                .map_err(|damage| snapshots.damaged(damage))?,
-            None => (Held::default(), empty(shard)),
+        let nursed = nursery.take(shard).filter(|_| !home.pages().is_dir());
+        let (held, state) = match nursed {
+            Some(start) => start,
+            None => stored(&home, &snapshots, shard)?,
         };
-        let (held, state, _) = ShardStateOn::open(keys_at(&home)?, start, Held::read, checkpointed)
-            .map_err(Error::from)?;
         let snapshots = Arc::new(Mutex::new(Stored {
             dir: snapshots,
             at: held.applied,
@@ -204,6 +206,7 @@ impl ShardMachine {
             state,
             held,
             home,
+            nursery,
             snapshots,
         }))))
     }
@@ -293,7 +296,8 @@ impl Inner {
 
     /// Splits the shard at `index` and sows the right half: its state as
     /// of that entry, whose log starts there with `members`, reached at
-    /// this shard's peers.
+    /// this shard's peers. A right half in memory waits in the nursery
+    /// too, for its replica to take as it is.
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
         let seed = Held::founding(index, members, self.held.peers.clone());
         let layout = self.home.layout().clone();
@@ -316,8 +320,9 @@ impl Inner {
             sow_pages(right, &seed)?;
             layout.sow_pages(halves.right().id())?;
         } else {
-            self.home
-                .sow(halves.right().id(), &SnapshotBytes::encode(&seed, &right)?)?;
+            let id = halves.right().id();
+            self.home.sow(id, &SnapshotBytes::encode(&seed, &right)?)?;
+            self.nursery.keep(id, (seed, right));
         }
         Ok(Applied::Split(halves))
     }
@@ -361,6 +366,25 @@ impl Inner {
         self.state = installed;
         Ok(())
     }
+}
+
+/// The state of the replica of `shard` at `home` as it stored it: its
+/// pages' checkpoint, when it keeps its keys in pages that have one, or
+/// else its image in `snapshots`, or else the whole shard, empty.
+fn stored(
+    home: &Home,
+    snapshots: &SnapshotDir,
+    shard: ShardId,
+) -> Result<(Held, ShardStateOn<AnyMedium>)> {
+    let start = match snapshots.load()? {
+        Some(bytes) => bytes
+            .decode::<Held>()
+            .map_err(|damage| snapshots.damaged(damage))?,
+        None => (Held::default(), empty(shard)),
+    };
+    let (held, state, _) =
+        ShardStateOn::open(keys_at(home)?, start, Held::read, checkpointed).map_err(Error::from)?;
+    Ok((held, state))
 }
 
 impl Machine for ShardMachine {
