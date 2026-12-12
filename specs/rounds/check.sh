@@ -44,14 +44,14 @@ if runs mutants; then
     "shares in a round it left|s/      roundOf\(b\) == s\.round,\n      s\.seen\.contains\(b\)/      roundOf(b) <= s.round,\n      s.seen.contains(b)/"
     "extends an unnotarized block|s/      block\.justified,\n//"
     "unlocks at F + P fast votes|s/Unlockers\.exists\(u => u\.subseteq\(backers\)\)/Unlockers.exists(u => u.exists(w => u.exclude(Set(w)).subseteq(backers)))/"
-    "unlocks a round past any one top block|s/Ids\.forall\(m => \(roundOf\(m\) == round and rankOf\(m\) == 0\) implies/Ids.exists(m => (roundOf(m) == round and rankOf(m) == 0) and/"
+    "unlocks a round past any one top block|s/Slots\.forall\(slot => backed/Slots.exists(slot => backed/"
     "unlocks with the block's own votes alone|s/backed\(round, c => c == b or rankOf\(c\) > 0\)/backed(round, c => c == b)/"
     "leaves on a locked block|s/    notarized\(b\),\n    unlocked\(b\),\n/    notarized(b),\n/"
     "a fast vote after the first share|s/if \(notedIn\(s, s\.round\) == Set\(\) and fresh != Set\(\)\)/if (fresh != Set())/"
     "a top proposal after a share|s/        rank > 0 or notedIn\(s, s\.round\) == Set\(\),\n//"
-    "a top proposal is no fast vote|s/fasts\.get\(c\)\.contains\(v\) or \(rankOf\(c\) == 0 and has\(c\) and proposerOf\(roundOf\(c\), 0\) == v\)/fasts.get(c).contains(v)/"
+    "a top proposal is no fast vote|s/          rank == 0 and proposerOf\(round, 0\) == v,\n//"
     "the fast path below the top|s/b != Genesis and rankOf\(b\) == 0 and FastQuorums/b != Genesis and FastQuorums/"
-    "extends a locked block|s/justified: notarized\(parent\) and unlocked\(parent\)/justified: notarized(parent)/"
+    "extends a locked block|s/justified: justifying\.contains\(parent\)/justified: notarized(parent)/"
     "extends an older round|s/      blocks\.get\(block\.parent\)\.round \+ 1 == block\.round,/      blocks.get(block.parent).round < block.round,/"
   )
   check_mutants "$spec" n4f1

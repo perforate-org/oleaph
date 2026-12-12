@@ -278,19 +278,21 @@ module rounds {
   /// Whether `b` is final: finalized on either path.
   def final(b: BlockId): bool = finalized(b) or fastFinalized(b)
 
-  /// Whether `v` cast a fast vote for `c`: a marked share, or at the top
-  /// rank its proposal.
-  def backs(v: str, c: BlockId): bool =
-    fasts.get(c).contains(v) or (rankOf(c) == 0 and has(c) and proposerOf(roundOf(c), 0) == v)
-
   /// Whether `v` cast a fast vote for a block of `round` for which
-  /// `counts` holds.
+  /// `counts` holds. It looks at the ids a block of the round may have,
+  /// not at every id: Apalache checks far fewer cases.
   def backsIn(v: str, round: int, counts: BlockId => bool): bool =
-    Ids.exists(c => and {
-      roundOf(c) == round,
-      counts(c),
-      backs(v, c),
-    })
+    RankValues.exists(rank => Slots.exists(slot => {
+      val c = blockId(round, rank, slot)
+      and {
+        has(c),
+        counts(c),
+        or {
+          fasts.get(c).contains(v),
+          rank == 0 and proposerOf(round, 0) == v,
+        },
+      }
+    }))
 
   /// Whether more than `F + P` replicas cast a fast vote for blocks of
   /// `round` for which `counts` holds: whether some set of `Unlockers`
@@ -310,7 +312,7 @@ module rounds {
     or {
       b == Genesis,
       backed(round, c => c == b or rankOf(c) > 0),
-      Ids.forall(m => (roundOf(m) == round and rankOf(m) == 0) implies backed(round, c => c != m)),
+      Slots.forall(slot => backed(round, c => c != blockId(round, 0, slot))),
     }
   }
 
@@ -322,6 +324,16 @@ module rounds {
     notarized(b),
     unlocked(b),
   }
+  /// The blocks a replica may leave its round on. Actions test membership
+  /// here rather than call `leavable` on the block they pick: Apalache
+  /// then checks `unlocked` of each named block, which is far cheaper than
+  /// of a symbolic one.
+  def leavables: Set[BlockId] = Ids.filter(b => leavable(b))
+
+  /// The blocks a proposal may extend as justified: notarized and
+  /// unlocked (the genesis block is both).
+  def justifying: Set[BlockId] = Ids.filter(p => notarized(p) and unlocked(p)).union(Set(Genesis))
+
 
   /// Whether `r` holds a rank in `round`, and which: its ranks there.
   pure def ranksOf(r: str, round: int): Set[int] =
@@ -541,7 +553,7 @@ module rounds {
       s.decided.forall(d => roundOf(d) < round),
     }
     all {
-      leavable(b),
+      leavables.contains(b),
       fasts' = fasts,
       if (round >= s.round) all {
         replicas' = replicas.set(r, {
@@ -644,7 +656,7 @@ module rounds {
           rank: rank,
           proposer: f,
           parent: parent,
-          justified: notarized(parent) and unlocked(parent),
+          justified: justifying.contains(parent),
         }),
         replicas' = replicas,
         notes' = notes,
@@ -714,8 +726,8 @@ module rounds {
     nondet luck = 0.to(9).oneOf()
     val s = replicas.get(r)
     val arrived = Ids.filter(b => has(b) and roundOf(b) == s.round and not(s.seen.contains(b)) and valid(b))
-    val ahead = Ids.filter(b =>
-      leavable(b) and or {
+    val ahead = leavables.filter(b =>
+      or {
         roundOf(b) >= s.round,
         roundOf(b) + 1 == s.round and s.entered == Forgotten,
       }

@@ -9,9 +9,10 @@ use super::{
     at, core, notarization, notarized_by, proposal, ranked, receive, second, top, votes_in,
 };
 use crate::core::Event;
+use crate::fixture::{DOMAIN, key};
 use crate::message::Message;
 use crate::view::{Rank, View};
-use crate::vote::{Justify, Stage};
+use crate::vote::{Justify, Mark, Stage, Vote};
 
 /// A replica in view 1 that neither proposes in it nor ranks second.
 fn bystander() -> NodeId {
@@ -155,4 +156,33 @@ fn a_held_notarization_is_kept_for_the_view_after_its_own() {
     let _again = receive(&mut replica, Message::Certificate(two));
     assert_eq!(replica.view(), View::new(3), "on again");
     assert!(replica.locked.is_empty(), "let go two views on");
+}
+
+#[test]
+fn a_fast_vote_alone_may_unlock_a_held_notarization() {
+    let proposer = top(1);
+    let [a, b, c] = others(proposer)[..] else {
+        panic!("three others");
+    };
+    let mut replica = core(a);
+    let _start = replica.handle(Event::Start).persisted();
+    let later = ranked(1, second(), Justify::Genesis, b"later");
+    let _held = receive(&mut replica, Message::Proposal(later.clone()));
+    let locked = notarized_by(
+        (1, second()),
+        later.block().id(),
+        &BTreeSet::from([a, b, c]),
+        &BTreeSet::from([b, c]),
+    );
+    let _locked = receive(&mut replica, Message::Certificate(locked));
+    assert_eq!(replica.view(), View::new(1), "two fast votes");
+    let fast = Vote::sign(
+        &key(proposer.get()),
+        DOMAIN,
+        proposer,
+        (View::new(1), Stage::Notarize(second()), Mark::Fast),
+        later.block().id(),
+    );
+    let _fast = receive(&mut replica, Message::Vote(fast));
+    assert_eq!(replica.view(), View::new(2), "a third");
 }
