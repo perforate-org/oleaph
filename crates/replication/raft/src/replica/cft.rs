@@ -37,7 +37,6 @@ use parking_lot::Mutex;
 
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
-use crate::layout::Home;
 use crate::network::Transport;
 use crate::network::rpc::Card;
 use crate::proposal::{Body, Proposal};
@@ -45,7 +44,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::ShardMachine;
+use self::machine::{Ground, ShardMachine};
 use self::order::Order;
 use self::post::{Directory, Post, Sender};
 
@@ -111,7 +110,7 @@ pub struct Replica<C: Config> {
 struct Committed;
 
 impl<C: Config> Replica<C> {
-    /// Opens `member`'s replica of `shard` at `home`, as `settings` time
+    /// Opens `member`'s replica of `shard` on `ground`, as `settings` time
     /// it, and starts it. It reaches the others as `reach` says.
     ///
     /// # Errors
@@ -121,7 +120,7 @@ impl<C: Config> Replica<C> {
     pub(crate) fn open<T: Transport>(
         member: &Member,
         shard: ShardId,
-        home: &Home,
+        ground: &Ground,
         settings: &Settings,
         reach: Reach<T>,
     ) -> Result<Self> {
@@ -136,8 +135,8 @@ impl<C: Config> Replica<C> {
         // Checksummed until its namespace asks for signatures (see
         // `Replica::protect`); a log signed before goes on signed till then.
         options.integrity = Integrity::Keyed(member.secret().signing_key(KeyPurpose::WalSigning));
-        let journal = Journal::open(home.log(), options);
-        let machine = ShardMachine::open(home.clone(), shard)?;
+        let journal = Journal::open(ground.home().log(), options);
+        let machine = ShardMachine::open(ground.clone(), shard)?;
         for (peer_id, peer) in machine.peers() {
             directory.learn(peer_id, &peer);
         }

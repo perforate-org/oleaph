@@ -7,7 +7,7 @@ use oleaph_cft::{Image as _, Index, Machine as _, Members, Position, Stage as _,
 use oleaph_shard::{Applied, Epoch, NamespaceId, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Abort, Command, Deadline, Outcome, WriteBatch};
 
-use super::{Held, ShardMachine};
+use super::{Ground, Held, Nursery, ShardMachine};
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -27,6 +27,7 @@ enum Keys {
 struct Replica {
     _root: tempfile::TempDir,
     layout: Layout,
+    nursery: Nursery,
 }
 
 impl Replica {
@@ -40,11 +41,21 @@ impl Replica {
         Self {
             _root: root,
             layout,
+            nursery: Nursery::default(),
         }
     }
 
     fn open(&self) -> ShardMachine {
-        ShardMachine::open(self.layout.home(SHARD), SHARD).unwrap()
+        self.open_shard(SHARD)
+    }
+
+    fn open_shard(&self, shard: ShardId) -> ShardMachine {
+        std::fs::create_dir_all(self.layout.home(shard).log()).unwrap();
+        ShardMachine::open(
+            Ground::new(self.layout.home(shard), self.nursery.clone()),
+            shard,
+        )
+        .unwrap()
     }
 }
 
@@ -144,6 +155,43 @@ fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     );
     assert_eq!(right.kv().len(), Ok(2), "the keys from 2 on");
     assert_eq!(keys(&machine).kv().len(), Ok(2), "and this shard the rest");
+}
+
+#[test]
+fn the_right_half_opens_as_the_split_left_it() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    let seeds = replica.layout.seeds().unwrap();
+    let [(_, Seed::Encoded(seed))] = seeds.as_slice() else {
+        panic!("one encoded seed: {seeds:?}")
+    };
+    let (held, sown) = seed.decode::<Held>().unwrap();
+    // Its home holds no snapshot: what it opens on is what the split kept.
+    let right = replica.open_shard(ShardId::new(9));
+    assert_eq!(right.applied(), held.applied);
+    assert_eq!(right.peers(), held.peers);
+    assert_eq!(keys(&right), sown, "the state the seed holds");
+    assert!(replica.nursery.take(ShardId::new(9)).is_none(), "taken");
+    // Opened again, it has only its home to open on: nothing yet.
+    let again = replica.open_shard(ShardId::new(9));
+    assert_eq!(keys(&again).kv().len(), Ok(0));
+}
+
+#[test]
+fn a_right_half_in_pages_is_not_kept_in_memory() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 4);
+    assert!(
+        machine
+            .apply(Index::new(7), &split(9).encode().unwrap())
+            .is_ok()
+    );
+    assert!(replica.nursery.take(ShardId::new(9)).is_none());
 }
 
 /// Sends `from`'s image at its applied index to `to`, chunk by chunk.

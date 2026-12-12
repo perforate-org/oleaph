@@ -26,12 +26,71 @@ const _: () = assert!(
     "the bounds of a node leave room between merging and splitting"
 );
 
-/// What a value adds to a count of the keys of a [`CowMap`]: each branch
-/// keeps the sum of what its keys weigh, so the weight of the keys before
-/// any key is summed down one path.
+/// What a value, under its key, adds to the tallies of a [`CowMap`]:
+/// each branch keeps the sum of what its keys weigh, so the weight of the
+/// keys before any key is summed down one path.
 pub(super) trait Weigh {
-    /// Its weight.
-    fn weight(&self) -> u64;
+    /// Its weight under `key`.
+    fn weight(&self, key: &[u8]) -> Weight;
+}
+
+/// What keys weigh together: how many there are, how many of them
+/// count, and how many bytes they take.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Weight {
+    keys: u64,
+    counted: u64,
+    bytes: u64,
+}
+
+/// Which part of a [`Weight`] to go by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Counted,
+    Bytes,
+}
+
+impl Weight {
+    const ZERO: Self = Self {
+        keys: 0,
+        counted: 0,
+        bytes: 0,
+    };
+
+    /// One key, that counts as `counted` and takes `bytes`.
+    pub(super) const fn new(counted: u64, bytes: u64) -> Self {
+        Self {
+            keys: 1,
+            counted,
+            bytes,
+        }
+    }
+
+    const fn plus(self, other: Self) -> Self {
+        Self {
+            keys: self.keys.saturating_add(other.keys),
+            counted: self.counted.saturating_add(other.counted),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
+
+    const fn minus(self, other: Self) -> Self {
+        Self {
+            keys: self.keys.saturating_sub(other.keys),
+            counted: self.counted.saturating_sub(other.counted),
+            bytes: self.bytes.saturating_sub(other.bytes),
+        }
+    }
+}
+
+impl Part {
+    /// This part of `weight`.
+    const fn of(self, weight: Weight) -> u64 {
+        match self {
+            Self::Counted => weight.counted,
+            Self::Bytes => weight.bytes,
+        }
+    }
 }
 
 /// Byte keys in order, each with a value.
@@ -56,7 +115,7 @@ struct Branch<V> {
     lows: Vec<Vec<u8>>,
     children: Vec<Arc<Node<V>>>,
     /// What its keys weigh together.
-    weight: u64,
+    weight: Weight,
 }
 
 /// Whether a write added a key.
@@ -73,8 +132,8 @@ type Split<V> = (Vec<u8>, Arc<Node<V>>);
 /// What the key a write changed weighed before it and after.
 #[derive(Debug, Clone, Copy)]
 struct Shift {
-    was: u64,
-    now: u64,
+    was: Weight,
+    now: Weight,
 }
 
 /// What a write did below a node.
@@ -97,13 +156,13 @@ enum Pruned {
     /// It stayed, changed by this shift.
     Kept(Shift),
     /// It went, and weighed this much.
-    Dropped(u64),
+    Dropped(Weight),
 }
 
 impl Shift {
     /// `weight` with the key's weight changed.
-    const fn applied(self, weight: u64) -> u64 {
-        weight.saturating_sub(self.was).saturating_add(self.now)
+    const fn applied(self, weight: Weight) -> Weight {
+        weight.minus(self.was).plus(self.now)
     }
 }
 
@@ -177,12 +236,21 @@ impl<V: Clone + Weigh> CowMap<V> {
         self.lower();
     }
 
-    /// Moves every key at or after `at` into a map of its own.
+    /// Moves every key at or after `at` into a map of its own: the
+    /// nodes on the path to `at` are cut in two, and those on either side
+    /// of it are shared, not copied.
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
-        let mut entries = mem::take(self).into_entries();
-        let right = entries.split_off(entries.partition_point(|(key, _)| key.as_slice() < at));
-        *self = Self::build(entries);
-        Self::build(right)
+        let (left, right) = Node::cut(mem::replace(&mut self.root, empty()), at);
+        *self = Self::rooted(left);
+        Self::rooted(right)
+    }
+
+    /// The map whose root is `root`.
+    fn rooted(root: Arc<Node<V>>) -> Self {
+        let len = usize::try_from(root.weight().keys).unwrap_or(usize::MAX);
+        let mut map = Self { root, len };
+        map.lower();
+        map
     }
 
     /// Its keys and values in key order, taken out where no clone shares
@@ -206,6 +274,7 @@ impl<V: Clone + Weigh> CowMap<V> {
     }
 
     /// The map of `entries`, which are in key order, each key once.
+    #[cfg(test)]
     fn build(entries: Vec<(Vec<u8>, V)>) -> Self {
         let len = entries.len();
         let mut level: Vec<(Vec<u8>, Arc<Node<V>>)> = Vec::new();
@@ -236,13 +305,24 @@ impl<V: Clone + Weigh> CowMap<V> {
     /// What its keys from `start` to `end` weigh together, summed down
     /// two paths.
     pub(super) fn weigh(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> u64 {
-        let through = match end {
+        let through = Part::Counted.of(match end {
             // The keys before the end, or at it if it is included.
             Bound::Included(end) => self.root.before(Bound::Excluded(end)),
             Bound::Excluded(end) => self.root.before(Bound::Included(end)),
             Bound::Unbounded => self.root.weight(),
-        };
-        through.saturating_sub(self.root.before(start))
+        });
+        through.saturating_sub(Part::Counted.of(self.root.before(start)))
+    }
+
+    /// The bytes its keys take together, as their values weigh them.
+    pub(super) fn bytes(&self) -> u64 {
+        Part::Bytes.of(self.root.weight())
+    }
+
+    /// The first key at which the bytes of the keys up to it, itself
+    /// included, pass `bytes`. Found down one path.
+    pub(super) fn reaching(&self, bytes: u64) -> Option<&[u8]> {
+        self.find(Part::Bytes, bytes)
     }
 
     /// The key from `start` on before which the keys from `start` weigh
@@ -250,17 +330,24 @@ impl<V: Clone + Weigh> CowMap<V> {
     /// one or nothing, the key of rank `index` among those that weigh
     /// one. Found down one path.
     pub(super) fn nth(&self, start: Bound<&[u8]>, index: u64) -> Option<&[u8]> {
-        let mut next = Some((&*self.root, self.root.before(start).saturating_add(index)));
+        let skipped = Part::Counted.of(self.root.before(start));
+        self.find(Part::Counted, skipped.saturating_add(index))
+    }
+
+    /// The key before which the keys weigh `index` or less by `part`, and
+    /// with which they weigh more. Found down one path.
+    fn find(&self, part: Part, index: u64) -> Option<&[u8]> {
+        let mut next = Some((&*self.root, index));
         while let Some((node, left)) = next {
             match node {
                 Node::Leaf(entries) => {
-                    return pick(entries, |(_, value)| value.weight(), left)
+                    return pick(entries, |(key, value)| part.of(value.weight(key)), left)
                         .map(|((key, _), _)| key.as_slice());
                 }
                 Node::Branch(branch) => {
                     next = pick(
                         branch.children.iter().map(|child| &**child),
-                        |child| child.weight(),
+                        |child| part.of(child.weight()),
                         left,
                     );
                 }
@@ -285,29 +372,29 @@ impl<V: Clone + Weigh> CowMap<V> {
 
 impl<V: Clone + Weigh> Node<V> {
     /// What its keys weigh together.
-    fn weight(&self) -> u64 {
+    fn weight(&self) -> Weight {
         match self {
-            Self::Leaf(entries) => entries
-                .iter()
-                .fold(0, |sum, (_, value)| sum.saturating_add(value.weight())),
+            Self::Leaf(entries) => entries.iter().fold(Weight::ZERO, |sum, (key, value)| {
+                sum.plus(value.weight(key))
+            }),
             Self::Branch(branch) => branch.weight,
         }
     }
 
     /// What its keys before `bound` weigh together.
-    fn before(&self, bound: Bound<&[u8]>) -> u64 {
-        let mut sum = 0_u64;
+    fn before(&self, bound: Bound<&[u8]>) -> Weight {
+        let mut sum = Weight::ZERO;
         let mut next = Some(self);
         while let Some(node) = next {
             next = match node {
                 Self::Leaf(entries) => {
                     let passed = entries.iter().take_while(|(key, _)| before(key, bound));
-                    sum = passed.fold(sum, |sum, (_, value)| sum.saturating_add(value.weight()));
+                    sum = passed.fold(sum, |sum, (key, value)| sum.plus(value.weight(key)));
                     None
                 }
                 Self::Branch(branch) => {
                     let (passed, child) = branch.before(bound);
-                    sum = sum.saturating_add(passed);
+                    sum = sum.plus(passed);
                     child
                 }
             };
@@ -334,7 +421,10 @@ impl<V: Clone + Weigh> Node<V> {
                 let Some(child) = branch.children.get_mut(at) else {
                     return Wrote {
                         added: Added::Nothing,
-                        shift: Shift { was: 0, now: 0 },
+                        shift: Shift {
+                            was: Weight::ZERO,
+                            now: Weight::ZERO,
+                        },
                         split: None,
                     };
                 };
@@ -362,12 +452,12 @@ impl<V: Clone + Weigh> Node<V> {
         match self {
             Self::Leaf(entries) => {
                 let at = find(entries, key).ok()?;
-                let (_, value) = entries.get_mut(at)?;
-                let was = value.weight();
+                let (kept, value) = entries.get_mut(at)?;
+                let was = value.weight(kept);
                 match prune(value) {
                     Keep::Kept => Some(Pruned::Kept(Shift {
                         was,
-                        now: value.weight(),
+                        now: value.weight(kept),
                     })),
                     Keep::Dropped => {
                         drop(entries.remove(at));
@@ -383,7 +473,7 @@ impl<V: Clone + Weigh> Node<V> {
                     Pruned::Dropped(was) => {
                         // Merging children moves keys, but keeps what they weigh.
                         branch.mend(at);
-                        branch.weight = branch.weight.saturating_sub(was);
+                        branch.weight = branch.weight.minus(was);
                     }
                 }
                 Some(pruned)
@@ -402,7 +492,7 @@ impl<V: Clone + Weigh> Node<V> {
                 let removed = Arc::make_mut(branch.children.get_mut(at)?).remove(key)?;
                 // Merging children moves keys, but keeps what they weigh.
                 branch.mend(at);
-                branch.weight = branch.weight.saturating_sub(removed.weight());
+                branch.weight = branch.weight.minus(removed.weight(key));
                 Some(removed)
             }
         }
@@ -427,6 +517,42 @@ impl<V: Clone + Weigh> Node<V> {
         }
     }
 
+    /// Its keys before `at`, and those at or after it: the nodes on the
+    /// path to `at` are cut, the others shared. Each half keeps its depth,
+    /// and leaves out the nodes the cut left empty.
+    fn cut(node: Arc<Self>, at: &[u8]) -> (Arc<Self>, Arc<Self>) {
+        match Arc::unwrap_or_clone(node) {
+            Self::Leaf(mut entries) => {
+                let right =
+                    entries.split_off(entries.partition_point(|(key, _)| key.as_slice() < at));
+                (Arc::new(Self::Leaf(entries)), Arc::new(Self::Leaf(right)))
+            }
+            Self::Branch(branch) => {
+                let at_child = branch.child_for(at);
+                let Branch {
+                    mut lows,
+                    mut children,
+                    ..
+                } = branch;
+                let mut after = children.split_off(at_child.min(children.len())).into_iter();
+                let lows_after = lows.split_off(at_child.min(lows.len()));
+                let Some(path) = after.next() else {
+                    return (
+                        Arc::new(Self::Branch(Branch::trimmed(lows, children))),
+                        empty(),
+                    );
+                };
+                let (left, right) = Self::cut(path, at);
+                children.push(left);
+                let after = std::iter::once(right).chain(after).collect();
+                (
+                    Arc::new(Self::Branch(Branch::trimmed(lows, children))),
+                    Arc::new(Self::Branch(Branch::trimmed(lows_after, after))),
+                )
+            }
+        }
+    }
+
     /// Takes the entries or children of `right`, the node after it,
     /// whose lowest key is `low`.
     fn absorb(&mut self, low: Vec<u8>, right: Self) {
@@ -436,7 +562,7 @@ impl<V: Clone + Weigh> Node<V> {
                 branch.lows.push(low);
                 branch.lows.extend(more.lows);
                 branch.children.extend(more.children);
-                branch.weight = branch.weight.saturating_add(more.weight);
+                branch.weight = branch.weight.plus(more.weight);
             }
             // Neighbours are at the same depth, so of the same kind.
             (Self::Leaf(_) | Self::Branch(_), _) => {}
@@ -466,11 +592,14 @@ fn update_leaf<V: Clone + Default + Weigh>(
 ) -> Wrote<V> {
     let now = match find(entries, &key) {
         Ok(at) => {
-            let mut shift = Shift { was: 0, now: 0 };
-            if let Some((_, value)) = entries.get_mut(at) {
-                shift.was = value.weight();
+            let mut shift = Shift {
+                was: Weight::ZERO,
+                now: Weight::ZERO,
+            };
+            if let Some((kept, value)) = entries.get_mut(at) {
+                shift.was = value.weight(kept);
                 change(value);
-                shift.now = value.weight();
+                shift.now = value.weight(kept);
             }
             return Wrote {
                 added: Added::Nothing,
@@ -481,12 +610,15 @@ fn update_leaf<V: Clone + Default + Weigh>(
         Err(at) => {
             let mut value = V::default();
             change(&mut value);
-            let now = value.weight();
+            let now = value.weight(&key);
             entries.insert(at, (key, value));
             now
         }
     };
-    let shift = Shift { was: 0, now };
+    let shift = Shift {
+        was: Weight::ZERO,
+        now,
+    };
     if entries.len() <= MOST {
         return Wrote {
             added: Added::Key,
@@ -520,15 +652,28 @@ impl<V: Clone + Weigh> Branch<V> {
         let mut branch = Self {
             lows,
             children,
-            weight: 0,
+            weight: Weight::ZERO,
         };
+        branch.reweigh();
+        branch
+    }
+
+    /// The branch of `children`, after the keys `lows`, less the children
+    /// that hold nothing.
+    fn trimmed(lows: Vec<Vec<u8>>, children: Vec<Arc<Node<V>>>) -> Self {
+        let mut branch = Self {
+            lows,
+            children,
+            weight: Weight::ZERO,
+        };
+        branch.drop_empty();
         branch.reweigh();
         branch
     }
 
     /// What its children wholly before `bound` weigh, and the child
     /// that holds the first key at or past it, if any.
-    fn before(&self, bound: Bound<&[u8]>) -> (u64, Option<&Node<V>>) {
+    fn before(&self, bound: Bound<&[u8]>) -> (Weight, Option<&Node<V>>) {
         let at = match bound {
             Bound::Included(key) | Bound::Excluded(key) => self.child_for(key),
             Bound::Unbounded => 0,
@@ -537,7 +682,7 @@ impl<V: Clone + Weigh> Branch<V> {
             .children
             .iter()
             .take(at)
-            .fold(0_u64, |sum, child| sum.saturating_add(child.weight()));
+            .fold(Weight::ZERO, |sum, child| sum.plus(child.weight()));
         (passed, self.children.get(at).map(|child| &**child))
     }
 
@@ -546,7 +691,7 @@ impl<V: Clone + Weigh> Branch<V> {
         self.weight = self
             .children
             .iter()
-            .fold(0, |sum, child| sum.saturating_add(child.weight()));
+            .fold(Weight::ZERO, |sum, child| sum.plus(child.weight()));
     }
 
     /// Splits off its right half if it has too many children.
@@ -560,7 +705,7 @@ impl<V: Clone + Weigh> Branch<V> {
         let mut lows = self.lows.split_off(half.checked_sub(1)?).into_iter();
         let low = lows.next()?;
         let right = Self::new(lows.collect(), children);
-        self.weight = self.weight.saturating_sub(right.weight);
+        self.weight = self.weight.minus(right.weight);
         Some((low, Arc::new(Node::Branch(right))))
     }
 
@@ -615,6 +760,11 @@ impl<V: Clone + Weigh> Branch<V> {
             self.children.push(child);
         }
     }
+}
+
+/// A node that holds nothing.
+fn empty<V>() -> Arc<Node<V>> {
+    Arc::new(Node::Leaf(Vec::new()))
 }
 
 /// Where `key` is among `entries`, or where it would go: a scan from the
