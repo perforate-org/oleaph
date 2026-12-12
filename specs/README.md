@@ -758,12 +758,14 @@ specs/check.sh
 
 `specs/check.sh` は CI と同じものを走らせる。引数 `run` は Apalache 以外で、次の 3 つを合わせたもの:
 `mutants` は型検査・シナリオ・感度分析、`simulate` はランダムシミュレーションと目撃条件、`replay` はトレースの再生
-(CI の `quint` ジョブは仕様ごと・この 3 つごとに別のジョブ)。
+(CI の `quint` ジョブは仕様ごと・この 3 つごとに別のジョブ。PR では変えた仕様の `mutants`・`simulate` と、
+仕様か再生先の crate(とその依存先)を変えた仕様の `replay` だけを `specs/parts.sh` が選び、main への push では全部)。
 `verify` は Apalache による有界モデル検査だけ(`quint-verify.yml`。PR では変えた仕様だけを
 深さ 2 で、main への push と夜間は全部を深さ 3 で走らせる)、
 `replay` は夜間にも(`quint-verify.yml` が、`traces/` を持つ仕様を
 `QUINT_TRACES=1000 QUINT_TRACE_STEPS=80` で走らせ、失敗したら再生した実行を成果物に残す)、
-`inductive` は帰納的不変条件の検査(`rounds`、`quint-verify.yml` が1検査1ジョブで走らせる)、
+`inductive` は帰納的不変条件の検査(`rounds`、`quint-verify.yml` が1検査1ジョブで、main への push・夜間・手動実行のときだけ
+同時に5つまで走らせる。PR では走らせない)、
 省略すると `inductive` 以外のすべて。仕様ごとのディレクトリの
 `check.sh`(`rounds/check.sh` など)を順に呼ぶだけで、各 `check.sh` は `specs/common.sh` の
 回数・評価器・感度分析(`check_mutants`)・シミュレーション(`simulate`)を使う。変異体と

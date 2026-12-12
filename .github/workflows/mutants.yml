@@ -36,6 +36,10 @@ jobs:
     # and run the tests, some 40 seconds each at two jobs a runner.
     strategy:
       fail-fast: false
+      # The nightly run, often started hours late by GitHub, ran in the day
+      # and held all twenty runners for most of an hour: eight at a time
+      # leave the rest to pull requests.
+      max-parallel: ${{ github.event_name == 'pull_request' && 10 || 8 }}
       matrix:
         shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0,1,2,3,4,5,6,7,8,9]' || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]') }}
     steps:

@@ -2,10 +2,11 @@ name: quint model checking
 
 # Apalache's bounded model checking reads only the specs, and some take
 # long at depth 3, so it runs when the specs change, once a night, and on
-# demand, as do Apalache's checks of the inductive invariant of rounds.
-# The rest of the Quint checks, trace validation against the code among them, run in
-# ci.yml on every change; each night, trace validation runs again here
-# with many more and longer runs.
+# demand. Apalache's checks of the inductive invariant of rounds, which
+# take hours, run after the merge, once a night, and on demand. The rest
+# of the Quint checks, trace validation against the code among them, run
+# in ci.yml, on a pull request those its change concerns; each night,
+# trace validation runs again here with many more and longer runs.
 on:
   pull_request:
     paths:
@@ -85,17 +86,22 @@ jobs:
       # A pull request explores every run of 2 steps; a push to main and
       # the nightly run explore every run of 3, so a violation that needs 3
       # turns up within the hour after the merge. Random simulations of 40
-      # steps run on every pull request, in ci.yml.
+      # steps run on every pull request that changes the spec, in ci.yml.
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
           QUINT_DEPTH: ${{ github.event_name == 'pull_request' && 2 || 3 }}
 
   # The checks of the inductive invariant of rounds (specs/rounds/check.sh
   # inductive), each in a job of its own: the slowest take minutes.
+  # They run after the merge, each night and on demand, not on pull
+  # requests: a pull request that changed rounds held most of the twenty
+  # jobs that run at once, across the organization, for an hour or two,
+  # and every other pull request's checks queued behind it. On demand,
+  # `workflow_dispatch` runs them on a pull request's branch.
   inductive-checks:
     name: list the checks of the inductive invariant
     needs: quint-specs
-    if: contains(fromJSON(needs.quint-specs.outputs.specs), 'rounds')
+    if: github.event_name != 'pull_request' && contains(fromJSON(needs.quint-specs.outputs.specs), 'rounds')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -114,6 +120,8 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # A few at a time, so that pull requests' checks still find runners.
+      max-parallel: 5
       matrix:
         check: ${{ fromJSON(needs.inductive-checks.outputs.checks) }}
     steps:
@@ -139,7 +147,7 @@ jobs:
           # Apalache's default of 4 GiB runs out; the runner has 16.
           JVM_ARGS: -Xmx12g
 
-  # Trace validation runs on every change in ci.yml, with 100 runs of 40
+  # Trace validation runs in ci.yml, with 100 runs of 40
   # steps of each instance. Each night, and on demand, it replays ten times
   # as many runs, twice as long, against the code, for each spec that has
   # traces to replay (a `traces` directory).
