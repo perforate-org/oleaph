@@ -1041,6 +1041,8 @@ mod tests {
         }
         // No namespace signs its logs.
         out.extend_from_slice(&0_u32.to_le_bytes());
+        // No node serves Redis clients.
+        out.extend_from_slice(&0_u32.to_le_bytes());
         Registry::decode(&mut Reader::new(&out)).unwrap()
     }
 
