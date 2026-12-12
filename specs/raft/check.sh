@@ -40,7 +40,7 @@ if runs mutants; then
     "commits an earlier term's entry by counting|s/    s\.log\[n - 1\]\.term == s\.term,\n//"
     "votes for an out-of-date log|s/      upToDate\(s, m\.lastTerm, m\.lastIndex\),\n      not\(s\.forgetful\) or m\.revive,/      true,\n      not(s.forgetful) or m.revive,/"
     "would vote for an out-of-date log|s/val behind = upToDate\(s, m\.lastTerm, m\.lastIndex\) and /val behind = /"
-    "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\) or \(m\.revive and replicas\.get\(r\)\.forgetful\),\n//"
+    "a follower that waits reads a request for votes|s/      not\(replicas\.get\(r\)\.role == Follower and replicas\.get\(r\)\.waits\) or \(m\.revive and replicas\.get\(r\)\.forgetful\) or m\.handed,\n//"
     "a follower that waits would vote|s/      s\.role != Leader and not\(s\.role == Follower and s\.waits\),/      s.role != Leader,/"
     "a later term stops a follower waiting|s/waits: s\.role == Follower and s\.waits,/waits: false,/"
     "a crash stops a follower waiting|s/    leader: Nobody,\n    waits: true,\n    deadline: t \+ Patience,/    leader: Nobody,\n    waits: false,\n    deadline: t + Patience,/"
