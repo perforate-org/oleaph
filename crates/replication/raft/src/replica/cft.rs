@@ -47,11 +47,13 @@ use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 use self::machine::{Ground, ShardMachine};
 use self::order::Order;
 use self::post::{Directory, Post, Sender};
+use self::waiters::{Touched, Waiters};
 
 pub(crate) mod machine;
 mod order;
 mod post;
 pub(crate) mod store;
+mod waiters;
 
 /// How a node's replicas reach the others: through `transport`, at the
 /// peers `directory` knows, telling them that they are reached at `me`.
@@ -102,6 +104,8 @@ pub struct Replica<C: Config> {
     /// The writes it proposed and the reads it served, as the leader: how
     /// busy the shard is, and where it would split evenly.
     load: Load,
+    /// The callers that wait for keys to be written, as the leader.
+    waiters: Waiters,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -187,6 +191,7 @@ impl<C: Config> Replica<C> {
             commits: Histogram::default(),
             committed: OnceLock::new(),
             load: Load::new(Instant::now()),
+            waiters: Waiters::default(),
             config: std::marker::PhantomData,
         })
     }
@@ -221,8 +226,11 @@ impl<C: Config> Replica<C> {
     /// learned whether it commits.
     pub(crate) async fn replicate(&self, command: Command) -> Result<(Index, Applied)> {
         let effect = Effect::of(&command);
+        let touched = Touched::of(command.reach());
         let order = Order::Command(self.proposal(command)?);
-        self.order(&order, effect).await
+        let ordered = self.order(&order, effect).await?;
+        self.waiters.wrote(&touched);
+        Ok(ordered)
     }
 
     /// Replicates `batch` and applies it. Returns once a quorum holds it
@@ -254,19 +262,22 @@ impl<C: Config> Replica<C> {
     /// applied it up to `checked`, and returns once the leader appended
     /// it, or, if something since may change that, once it applied it.
     async fn append(&self, command: Command, checked: Index) -> Result<u64> {
+        let touched = Touched::of(command.reach());
         let order = Order::Command(self.proposal(command)?);
         let started = Instant::now();
         let ticket = self.handle.append(order.encode()?, checked);
         self.synced();
-        match ticket.await {
-            Some(Outcome::Appended(at)) => Ok(at.index().get()),
+        let index = match ticket.await {
+            Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
                 let _version = version(applied?)?;
-                Ok(index.get())
+                index
             }
-            other => Err(self.failed(other.as_ref())),
-        }
+            other => return Err(self.failed(other.as_ref())),
+        };
+        self.waiters.wrote(&touched);
+        Ok(index.get())
     }
 
     /// `command` as a proposal stamped now, counted as a write in its
@@ -287,6 +298,14 @@ impl<C: Config> Replica<C> {
     /// its last.
     pub fn served(&self, reach: oleaph_storage::Reach<'_>) {
         self.load.read(Instant::now(), Some(reach));
+    }
+
+    /// Waits until a write to one of `keys` applied here, as the leader,
+    /// counting from the call, not from the first poll: a caller may read
+    /// the keys after it asks and miss no write between. A replica that
+    /// stops leading wakes no one; its callers wait out their time.
+    pub fn written(&self, keys: &[Vec<u8>]) -> impl Future<Output = ()> + Send + 'static {
+        self.waiters.wait(keys)
     }
 
     /// How busy the shard is at `now`, as this replica led it: the writes
@@ -789,17 +808,21 @@ impl<C: Config> Replicated for Replica<C> {
     ) -> oleaph_consensus::Result<Accepted> {
         let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
         let keys = keys(&batch);
+        let touched = Touched::of(oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice)));
         let fast = ordered(id, keys, self.proposal(Command::Kv(batch))?)?.giving_up(given_up);
         let early = wait == Wait::Appended && admission == Admission::Applies;
         if early && let Some(appended) = self.appended(fast.clone(), checked).await {
+            self.waiters.wrote(&touched);
             return Ok(appended);
         }
         let ticket = self.handle.settle(fast);
         self.synced();
-        match ticket.await {
-            Some(Outcome::Applied(_, applied)) => Ok(Accepted::Applied(data(applied?)?)),
-            other => Err(self.failed(other.as_ref()).into()),
-        }
+        let accepted = match ticket.await {
+            Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied?)?),
+            other => return Err(self.failed(other.as_ref()).into()),
+        };
+        self.waiters.wrote(&touched);
+        Ok(accepted)
     }
 
     /// Records `batch` as a witness. A batch that is not quick to apply,

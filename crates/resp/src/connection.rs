@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 mod hub;
 mod indexed;
@@ -24,7 +25,8 @@ use self::hub::Hub;
 use self::listen::Listens;
 use self::plan::{Alone, Plan, Read};
 use crate::command::{
-    Ask, Catalog, Channel, Combine, Command, Control, Gathered, Multi, Reading, Told, Whole,
+    Ask, Blocking, Catalog, Channel, Combine, Command, Control, Gathered, List, Many, Multi,
+    Reading, Taking, Told, Whole,
 };
 use crate::keyspace::Keyspace;
 use crate::part;
@@ -281,6 +283,88 @@ impl<'server, K> Selectable<'server, K> {
         match *self {
             Self::Only(keyspace) => (number == 0).then_some(keyspace),
             Self::Among(databases) => databases.get(number),
+        }
+    }
+}
+
+/// How long a blocked client waits for a write before it tries its pop
+/// again, at most: less than its gateway waits for a node to answer.
+const MOST_WAIT: Duration = Duration::from_secs(2);
+
+/// The pops a blocking pop tries in turn, and how it answers.
+#[derive(Debug)]
+struct Tries {
+    /// The lists it takes from, in order.
+    sources: Vec<Vec<u8>>,
+    /// The pop from each.
+    commands: Vec<Command>,
+    /// How it answers.
+    answer: Took,
+}
+
+/// How a blocking pop answers.
+#[derive(Debug, Clone, Copy)]
+enum Took {
+    /// With the key a value came from and the value, or a nil array:
+    /// `BLPOP`.
+    Keyed,
+    /// With the value, or nil: `BLMOVE`.
+    Value,
+}
+
+impl Took {
+    /// What it answers once a pop from `source` replied `reply`.
+    fn took(self, source: &[u8], reply: Reply) -> Reply {
+        match (self, reply) {
+            (Self::Keyed, Reply::Bulk(value)) => {
+                Reply::Array(vec![Reply::Bulk(source.to_vec()), Reply::Bulk(value)])
+            }
+            (Self::Keyed | Self::Value, reply) => reply,
+        }
+    }
+
+    /// What it answers once its timeout passed.
+    const fn timed_out(self) -> Reply {
+        match self {
+            Self::Keyed => Reply::NilArray,
+            Self::Value => Reply::Nil,
+        }
+    }
+}
+
+impl Tries {
+    fn of(taking: Taking) -> Self {
+        match taking {
+            Taking::Pop { keys, side } => Self {
+                commands: keys
+                    .iter()
+                    .map(|key| {
+                        Command::List(List::Pop {
+                            key: key.clone(),
+                            side,
+                            count: Many::One,
+                            take: 1,
+                        })
+                    })
+                    .collect(),
+                sources: keys,
+                answer: Took::Keyed,
+            },
+            Taking::Move {
+                source,
+                destination,
+                from,
+                to,
+            } => Self {
+                commands: vec![Command::List(List::Move {
+                    source: source.clone(),
+                    destination,
+                    from,
+                    to,
+                })],
+                sources: vec![source],
+                answer: Took::Value,
+            },
         }
     }
 }
@@ -687,6 +771,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Alone::Keys(pattern) => self.keys(&pattern).await,
             Alone::Read(read) => Ok(self.read(read).await),
             Alone::Channel(channel) => Ok(self.server.channel(&mut self.listens, self.id, channel)),
+            Alone::Blocking(blocking) => self.block(blocking).await,
             Alone::Store(destination, names, combine) => {
                 let every = std::iter::once(&destination).chain(&names);
                 let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
@@ -704,6 +789,58 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             }
         };
         (reply.unwrap_or_else(Reply::from), After::Open)
+    }
+
+    /// Runs `blocking`: tries its pop, and while the lists are empty waits
+    /// for a write to them and tries again, until it takes a value or its
+    /// timeout passes.
+    async fn block(&self, blocking: Blocking) -> Result<Reply, Refusal> {
+        let tries = Tries::of(blocking.taking);
+        let prefixes: Vec<_> = tries
+            .sources
+            .iter()
+            .map(|name| group::prefix(name))
+            .collect();
+        self.routed(prefixes.iter().map(Vec::as_slice))?;
+        // Each write that changes a list writes its head, which counts its
+        // values.
+        let heads: Vec<_> = tries
+            .sources
+            .iter()
+            .map(|name| part::list(name).head().to_vec())
+            .collect();
+        let now = Instant::now();
+        let until = blocking
+            .timeout
+            .map(|timeout| now.checked_add(timeout).unwrap_or(now));
+        loop {
+            if let Some(reply) = self.try_pops(&tries).await {
+                return Ok(reply);
+            }
+            let within = match until {
+                None => MOST_WAIT,
+                Some(until) => match until.saturating_duration_since(Instant::now()) {
+                    Duration::ZERO => return Ok(tries.answer.timed_out()),
+                    left => left.min(MOST_WAIT),
+                },
+            };
+            self.keyspace.blocked(&heads, within).await?;
+        }
+    }
+
+    /// Tries each pop of `tries` in turn: the reply of the first that took
+    /// a value or failed, or `None` when every list was empty.
+    async fn try_pops(&self, tries: &Tries) -> Option<Reply> {
+        for (source, command) in tries.sources.iter().zip(&tries.commands) {
+            let reply = match Plan::of(command.clone()) {
+                Ok(plan) => self.run_one(&plan).await,
+                Err(_) => Refusal::Unqueued.into(),
+            };
+            if reply != Reply::Nil {
+                return Some(tries.answer.took(source, reply));
+            }
+        }
+        None
     }
 
     /// Runs `read`, in a round trip of its own.

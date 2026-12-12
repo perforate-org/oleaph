@@ -396,6 +396,71 @@ fn keys_are_watched_at_the_version_their_leader_read_them_at() {
 }
 
 #[test]
+fn a_wait_asks_the_leader_to_hold_it_until_the_keys_are_written() {
+    let shards = Scripted::new([
+        Reply::Misrouted(shard()),
+        Reply::Values(Version::new(7), vec![Some(b"1".to_vec())]),
+    ]);
+    let keys = [b"a".to_vec()];
+    let within = Duration::from_secs(2);
+    let waited = Direct::new(&shards)
+        .wait(NamespaceId::DEFAULT, &keys, within)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(waited, Ok(()), "a value came");
+    let awaited = Call::Await {
+        keys: keys.to_vec(),
+        within,
+    };
+    assert_eq!(
+        *shards.calls.lock(),
+        [awaited.clone(), awaited],
+        "asked again once it learned the shard anew"
+    );
+    assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
+    let scattered = Scripted {
+        second: Some(b"m"),
+        ..Scripted::default()
+    };
+    let both = [b"a".to_vec(), b"z".to_vec()];
+    let refused = Direct::new(&scattered)
+        .wait(NamespaceId::DEFAULT, &both, within)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(refused, Err(Error::Scattered), "keys on two shards");
+}
+
+#[test]
+fn a_wait_on_a_byzantine_shard_looks_again_soon() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::default()
+    };
+    let waited = Direct::new(&shards)
+        .wait(
+            NamespaceId::DEFAULT,
+            &[b"a".to_vec()],
+            Duration::from_secs(2),
+        )
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(waited, Ok(()), "it looks again");
+    assert!(shards.calls.lock().is_empty(), "no leader holds it");
+    assert_eq!(*shards.pauses.lock(), [super::LOOK_AGAIN], "a short pause");
+    let shorter = Duration::from_millis(10);
+    let again = Direct::new(&shards)
+        .wait(NamespaceId::DEFAULT, &[b"a".to_vec()], shorter)
+        .now_or_never()
+        .expect("ready");
+    assert_eq!(again, Ok(()), "it looks again");
+    assert_eq!(
+        *shards.pauses.lock(),
+        [super::LOOK_AGAIN, shorter],
+        "no longer than asked"
+    );
+}
+
+#[test]
 fn keys_on_a_byzantine_shard_are_watched_at_the_version_begun() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),

@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::ops::Bound;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{Accepted, FastId, GivenUp, NodeId, Peer, Replicated, Wait, Witnessed};
@@ -82,6 +82,7 @@ const WITNESS: u8 = 18;
 const LATEST_RANGE: u8 = 19;
 const LATEST_RANKING: u8 = 20;
 const LATEST_INDEXING: u8 = 21;
+const AWAIT: u8 = 22;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -201,6 +202,17 @@ pub enum Call {
     /// [`Call::LatestRanking`] reads a sorted set. A [`Reply::Indexed`].
     /// A crash fault tolerant shard's leader answers it.
     LatestIndexing(Indexing),
+    /// What [`Call::Latest`] reads of `keys`, once one of them holds a
+    /// value, or once `within` passed: a [`Reply::Values`]. The leader
+    /// keeps the caller waiting outside the shard's history, so a new
+    /// leader knows nothing of it, and the caller asks again. A crash
+    /// fault tolerant shard's leader answers it.
+    Await {
+        /// The keys, at most [`MOST_LATEST`].
+        keys: Vec<Vec<u8>>,
+        /// How long the leader waits, at most.
+        within: Duration,
+    },
     /// The entries in a span at a version, in key order.
     Scan {
         /// The version to read.
@@ -457,7 +469,9 @@ impl Call {
     pub fn reads(&self) -> Option<oleaph_storage::Reach<'_>> {
         match self {
             Self::Get { key, .. } => oleaph_storage::Reach::of([key.as_slice()]),
-            Self::Latest(keys) => oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice)),
+            Self::Latest(keys) | Self::Await { keys, .. } => {
+                oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
+            }
             Self::LatestRange(span) | Self::Scan { span, .. } => {
                 let end = match span.end() {
                     End::Before(end) => Some(end.as_slice()),
@@ -493,10 +507,11 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 put_bytes(out, key)?;
             }
-            Self::Latest(keys) => {
-                out.push(LATEST);
-                put_count(out, keys.len())?;
-                keys.iter().try_for_each(|key| put_bytes(out, key))?;
+            Self::Latest(keys) => put_keys(out, LATEST, keys)?,
+            Self::Await { keys, within } => {
+                put_keys(out, AWAIT, keys)?;
+                let millis = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+                out.extend_from_slice(&millis.to_le_bytes());
             }
             Self::LatestRange(span) => {
                 out.push(LATEST_RANGE);
@@ -602,17 +617,11 @@ impl Call {
                 at: Version::new(reader.read()?),
                 key: reader.bytes()?.to_vec(),
             }),
-            LATEST => {
-                let count = reader.read::<u32>()?;
-                if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
-                    return Err(DecodeError::Invalid);
-                }
-                let mut keys = Vec::new();
-                for _ in 0..count {
-                    keys.push(reader.bytes()?.to_vec());
-                }
-                Ok(Self::Latest(keys))
-            }
+            LATEST => Ok(Self::Latest(read_keys(reader)?)),
+            AWAIT => Ok(Self::Await {
+                keys: read_keys(reader)?,
+                within: Duration::from_millis(reader.read()?),
+            }),
             LATEST_RANGE => Ok(Self::LatestRange(Span::decode(reader)?)),
             LATEST_RANKING => Ok(Self::LatestRanking(Ranking::decode(reader)?)),
             LATEST_INDEXING => Ok(Self::LatestIndexing(Indexing::decode(reader)?)),
@@ -1105,6 +1114,27 @@ fn put_value(out: &mut Vec<u8>, value: Option<&[u8]>) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes `tag`, then `keys`, at most [`MOST_LATEST`] of them, as
+/// [`read_keys`] reads them.
+fn put_keys(out: &mut Vec<u8>, tag: u8, keys: &[Vec<u8>]) -> io::Result<()> {
+    out.push(tag);
+    put_count(out, keys.len())?;
+    keys.iter().try_for_each(|key| put_bytes(out, key))
+}
+
+/// Reads keys [`put_keys`] wrote, refusing more than [`MOST_LATEST`].
+fn read_keys(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut keys = Vec::new();
+    for _ in 0..count {
+        keys.push(reader.bytes()?.to_vec());
+    }
+    Ok(keys)
+}
+
 /// Reads a value that may be absent.
 fn read_value(reader: &mut Reader<'_>) -> Result<Option<Vec<u8>>, DecodeError> {
     match reader.read::<u8>()? {
@@ -1170,7 +1200,9 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
                 .await;
             held(replica, |span| span.contains(&key), read, Reply::Value)
         }
-        Call::Latest(keys) => latest(replica, &keys).await,
+        // Here the leader looks once; a node that serves clients keeps
+        // the caller waiting, and looks again as the shard is written.
+        Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
         Call::LatestRange(span) => latest_range(replica, &span).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,

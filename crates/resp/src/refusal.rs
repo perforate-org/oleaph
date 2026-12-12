@@ -32,6 +32,12 @@ pub enum Refusal {
     /// A score is not a float, or is NaN.
     #[error("ERR value is not a valid float")]
     NotFloat,
+    /// The timeout of a blocking pop, which is no number of seconds.
+    #[error("ERR timeout is not a float or out of range")]
+    Timeout,
+    /// The timeout of a blocking pop, below zero.
+    #[error("ERR timeout is negative")]
+    NegativeTimeout,
     /// A bound on scores, as `ZCOUNT` and `ZRANGEBYSCORE` take, that is
     /// not a float.
     #[error("ERR min or max is not a float")]

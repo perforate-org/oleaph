@@ -600,6 +600,51 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(Err(Error::Misrouted(Box::new(held))))
     }
 
+    /// Returns once one of `keys` of `namespace` holds a value, or once
+    /// about `within` passed, whichever comes first: what a caller blocked
+    /// on empty keys waits for before it looks again. The leader of a
+    /// crash fault tolerant shard keeps it waiting until a write to the
+    /// keys; on another it waits a tenth of a second at most.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Scattered`] when the keys lie on several shards, and as
+    /// [`Direct::get`].
+    pub async fn wait(
+        self,
+        namespace: NamespaceId,
+        keys: &[Vec<u8>],
+        within: Duration,
+    ) -> Result<(), Error> {
+        match self.shards.assurance(namespace) {
+            Some(Assurance::Cft) => {}
+            Some(Assurance::Bft | _) => {
+                self.shards.pause(within.min(LOOK_AGAIN)).await;
+                return Ok(());
+            }
+            None => return Err(Error::Unmapped(namespace)),
+        }
+        let mut pauses = pauses();
+        loop {
+            let Some(shard) = self.one_shard(namespace, keys.iter().map(Vec::as_slice))? else {
+                return Err(Error::Scattered);
+            };
+            let call = Call::Await {
+                keys: keys.to_vec(),
+                within,
+            };
+            let reply = self.call(shard, call).await?;
+            if let Reply::Values(..) = reply {
+                return Ok(());
+            }
+            let error = misrouted(Error::of(reply))?;
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
     /// Runs `script` on `namespace`, on the shard that holds all its keys,
     /// as one command: the shard runs its operations as it applies it, on
     /// the values the keys hold then, so it takes one round trip and one
@@ -901,6 +946,11 @@ fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
 type Pauses = Take<Successors<Duration, fn(&Duration) -> Option<Duration>>>;
 
 /// The pauses of a new command.
+/// How long a caller blocked on keys of a Byzantine fault tolerant
+/// shard, whose replicas keep no callers waiting, waits before it looks
+/// again.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
 fn pauses() -> Pauses {
     let doubled: fn(&Duration) -> Option<Duration> =
         |pause| Some(pause.saturating_mul(2).min(MOST_PAUSE));

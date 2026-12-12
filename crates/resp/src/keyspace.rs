@@ -3,6 +3,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
 use oleaph_shard::NamespaceId;
@@ -41,6 +42,17 @@ pub trait Keyspace: Sync {
     ///
     /// [`Error::Scattered`] when they are not all on one shard.
     fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Version, Error>> + Send;
+
+    /// Returns once one of `keys` holds a value, or once about `within`
+    /// passed: what a client blocked on empty lists waits for before it
+    /// tries again.
+    ///
+    /// [`Error::Scattered`] when they are not all on one shard.
+    fn blocked(
+        &self,
+        keys: &[Vec<u8>],
+        within: Duration,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// The entries from `start` on, a page of them, and where the next
     /// page starts.
@@ -130,6 +142,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {
         self.direct().watch(self.namespace, keys).await
+    }
+
+    async fn blocked(&self, keys: &[Vec<u8>], within: Duration) -> Result<(), Error> {
+        self.direct().wait(self.namespace, keys, within).await
     }
 
     async fn page(&self, start: &[u8]) -> Result<Page, Error> {

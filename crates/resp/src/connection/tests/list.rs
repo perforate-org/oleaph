@@ -185,3 +185,20 @@ fn a_long_list_is_read_a_window_at_a_time() {
     assert_eq!(replies[3], format!(":{}\r\n", most + 2));
     assert_eq!(replies[4], ":0\r\n");
 }
+
+#[test]
+fn blocking_pops_take_what_is_there_or_time_out() {
+    check(&[
+        ("RPUSH b x y", ":2\r\n"),
+        ("BLPOP a b 0", "*2\r\n$1\r\nb\r\n$1\r\nx\r\n"),
+        ("BRPOP b 0.01", "*2\r\n$1\r\nb\r\n$1\r\ny\r\n"),
+        ("BLPOP a b 0.01", "*-1\r\n"),
+        ("RPUSH a 1 2", ":2\r\n"),
+        ("BLMOVE a c RIGHT LEFT 0", "$1\r\n2\r\n"),
+        ("BRPOPLPUSH a c 0", "$1\r\n1\r\n"),
+        ("LRANGE c 0 -1", "*2\r\n$1\r\n1\r\n$1\r\n2\r\n"),
+        ("BRPOPLPUSH a c 0.01", "$-1\r\n"),
+        ("SET s v", "+OK\r\n"),
+        ("BLPOP s 0", WRONG),
+    ]);
+}
