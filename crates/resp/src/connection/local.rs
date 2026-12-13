@@ -155,6 +155,12 @@ where
     fn shard(&self, _key: &[u8]) -> Option<ShardId> {
         None
     }
+
+    /// The moment the shard applies the script at: the stamp of its
+    /// leader, which every replica reads alike.
+    fn time(&self) -> Duration {
+        Duration::from_millis(self.session.lock().now().millis())
+    }
 }
 
 /// A session read as a sorted set or a list is read.

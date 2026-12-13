@@ -158,6 +158,9 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("reset", |words| {
         words.end().map(|()| Command::Control(Control::Reset))
     }),
+    ("time", |words| {
+        words.end().map(|()| Command::Control(Control::Time))
+    }),
     ("client", client),
     ("command", catalog),
     ("config", |mut words| {
@@ -901,6 +904,7 @@ mod tests {
             ("INCR", "incr"),
             ("ECHO", "echo"),
             ("RESET x", "reset"),
+            ("TIME x", "time"),
         ];
         for (line, name) in cases {
             assert_eq!(read(line), Err(Refusal::Arity(name)), "{line}");
