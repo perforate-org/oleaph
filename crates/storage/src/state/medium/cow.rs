@@ -649,7 +649,8 @@ impl<V: Clone> Leaf<V> {
 
     /// Takes the entry at `at` out.
     fn remove(&mut self, at: usize) -> Option<(Vec<u8>, Arc<V>)> {
-        let value = (at < self.values.len()).then(|| self.values.remove(at))?;
+        let _held = self.values.get(at)?;
+        let value = self.values.remove(at);
         Some((self.keys.remove(at)?, value))
     }
 

@@ -1,7 +1,5 @@
 //! Byte strings kept back to back in one buffer.
 
-use std::fmt;
-
 /// Byte strings in a row, kept back to back in one buffer with where each
 /// ends: a copy costs two allocations however many it holds, and a scan
 /// through them reads memory in order.
@@ -40,10 +38,11 @@ impl Packed {
     }
 
     /// Them all, in order.
-    pub(super) const fn iter(&self) -> Iter<'_> {
+    pub(super) fn iter(&self) -> Iter<'_> {
         Iter {
-            packed: self,
-            at: 0,
+            bytes: &self.bytes,
+            ends: self.ends.iter(),
+            start: 0,
         }
     }
 
@@ -101,7 +100,10 @@ impl Packed {
 
     /// How many of the first in a row `before` holds for.
     pub(super) fn count_while(&self, before: impl Fn(&[u8]) -> bool) -> usize {
-        self.iter().take_while(|item| before(item)).count()
+        self.iter()
+            .take(self.len())
+            .take_while(|item| before(item))
+            .count()
     }
 }
 
@@ -115,31 +117,28 @@ impl<'a> FromIterator<&'a [u8]> for Packed {
     }
 }
 
-impl fmt::Debug for Packed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.iter()).finish()
-    }
-}
-
-/// The byte strings of a [`Packed`], in order.
+/// The byte strings of a [`Packed`], in order: each starts where the one
+/// before it ended.
 #[derive(Debug, Clone)]
 pub(super) struct Iter<'a> {
-    packed: &'a Packed,
-    at: usize,
+    bytes: &'a [u8],
+    ends: std::slice::Iter<'a, usize>,
+    /// Where the next one starts.
+    start: usize,
 }
 
 impl<'a> Iterator for Iter<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        let item = self.packed.get(self.at)?;
-        self.at = self.at.saturating_add(1);
+        let end = *self.ends.next()?;
+        let item = self.bytes.get(self.start..end)?;
+        self.start = end;
         Some(item)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.packed.len().saturating_sub(self.at);
-        (left, Some(left))
+        self.ends.size_hint()
     }
 }
 
