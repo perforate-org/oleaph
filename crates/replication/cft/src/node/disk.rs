@@ -2,6 +2,7 @@
 //! whatever queued up meanwhile, or, for a replica that something else
 //! paces, a queue its pace syncs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
@@ -41,18 +42,33 @@ pub(super) struct Queue {
 /// one: it joins the next sync, and a thread woken for each costs the
 /// replica's other threads a switch of the core per write.
 #[derive(Default)]
-struct Rouse(OnceLock<Thread>);
+struct Rouse {
+    thread: OnceLock<Thread>,
+    /// Set once the replica let the way go: a wake can be spent on a job
+    /// still queued, so the thread must not sleep again after it.
+    gone: AtomicBool,
+}
 
 impl Rouse {
     /// Names the calling thread as the one to wake.
     fn here(&self) {
-        let _named = self.0.set(std::thread::current());
+        let _named = self.thread.set(std::thread::current());
     }
 
     fn wake(&self) {
-        if let Some(thread) = self.0.get() {
+        if let Some(thread) = self.thread.get() {
             thread.unpark();
         }
+    }
+
+    /// Tells the thread, for good, that the replica let the way go.
+    fn leave(&self) {
+        self.gone.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    fn left(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
     }
 }
 
@@ -87,7 +103,7 @@ impl Drop for Jobs {
     fn drop(&mut self) {
         let (gone, _) = mpsc::channel();
         drop(std::mem::replace(&mut self.queue, gone));
-        self.rouse.wake();
+        self.rouse.leave();
     }
 }
 
@@ -109,6 +125,13 @@ impl Queue {
     pub(super) fn sleeping(&self, wait: Duration) -> Result<Job, RecvTimeoutError> {
         let since = Instant::now();
         loop {
+            if self.rouse.left() {
+                // What is left queued, then the end: nothing wakes it now.
+                return self
+                    .jobs
+                    .try_recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected);
+            }
             std::thread::park_timeout(wait.saturating_sub(since.elapsed()));
             match self.jobs.try_recv() {
                 Ok(job) => return Ok(job),

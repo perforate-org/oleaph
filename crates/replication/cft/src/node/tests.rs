@@ -1280,6 +1280,35 @@ fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
 }
 
 #[test]
+fn a_disk_let_go_with_jobs_queued_takes_them_and_sleeps_no_more() {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    queue.here();
+    let restart = Restart::new(
+        crate::core::Hard::default(),
+        (crate::log::Base::default(), Vec::new()),
+        Vec::new(),
+        Until::Queued,
+    );
+    assert!(
+        disk.write(None, Some(restart), (Vec::new(), Vec::new()))
+            .is_ok()
+    );
+    assert!(disk.close().is_ok());
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
+        let first = queue.sleeping(PATIENCE).map(|job| job.restarts());
+        let then = queue.sleeping(PATIENCE).map(|job| job.restarts());
+        let _told = slept.send((first, then));
+    });
+    assert_eq!(
+        woke.recv_timeout(PATIENCE),
+        Ok((Ok(true), Err(mpsc::RecvTimeoutError::Disconnected))),
+        "it takes what was queued, then learns the way is gone"
+    );
+}
+
+#[test]
 fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
     // The disk's thread takes one itself, once a sync lets it commit.
     let (jobs, queue) = disk::way();
