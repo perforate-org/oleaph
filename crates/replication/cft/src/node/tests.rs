@@ -1244,14 +1244,19 @@ fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
 #[test]
 fn a_sleeping_disk_wakes_once_its_period_is_up() {
     let (jobs, queue) = disk::way();
-    queue.here();
     let period = Duration::from_millis(30);
-    let since = Instant::now();
-    assert!(
-        matches!(queue.sleeping(period), Err(mpsc::RecvTimeoutError::Timeout)),
-        "with nothing queued, it syncs what it owes"
-    );
-    assert!(since.elapsed() >= period, "once the period is up");
+    let (slept, woke) = mpsc::channel();
+    let _sleeper = std::thread::spawn(move || {
+        queue.here();
+        let since = Instant::now();
+        let timed_out = matches!(queue.sleeping(period), Err(mpsc::RecvTimeoutError::Timeout));
+        let _told = slept.send((timed_out, since.elapsed()));
+    });
+    let (timed_out, elapsed) = woke
+        .recv_timeout(PATIENCE)
+        .expect("it wakes once its period is up");
+    assert!(timed_out, "with nothing queued, it syncs what it owes");
+    assert!(elapsed >= period, "not before its period is up");
     drop(jobs);
 }
 
