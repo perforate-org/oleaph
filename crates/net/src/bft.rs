@@ -34,7 +34,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
-use crate::connection::{Channel, Quic, QuicLink};
+use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
 
 /// A BFT replica whose host is QUIC.
@@ -176,8 +176,10 @@ impl Wiring {
 /// closes with its replica.
 async fn carry(mut link: QuicLink, mut waiting: mpsc::Receiver<Vec<u8>>) {
     while let Some(frame) = waiting.recv().await {
+        // Posted, not asked: waiting for each answer would hold every
+        // later message a round trip and the peer's handling behind it.
         // A message lost is asked for again.
-        let _sent = link.call_on(Channel::Bft, &frame, SEND_TIMEOUT).await;
+        let _sent = link.post_bft(&frame, SEND_TIMEOUT).await;
     }
 }
 

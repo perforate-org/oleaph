@@ -317,6 +317,8 @@ async fn posted(posting: Posting, mut recv: quinn::RecvStream, serving: Serving)
     match Channel::split(&tag) {
         Some((Channel::Raft, [])) => mail(posting, recv, serving).await,
         Some((Channel::Publish, [])) => heard(posting, recv, serving).await,
+        #[cfg(feature = "bft")]
+        Some((Channel::Bft, [])) => committee_mail(posting, recv, serving).await,
         // Nothing else is posted.
         Some(_) | None => {}
     }
@@ -339,6 +341,22 @@ async fn mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
             }
             // Only nodes take part in replication.
             Some(Caller::Client | Caller::Member(_)) => return,
+            None => return cut_off(&posting.connection),
+        }
+    }
+}
+
+/// Delivers the BFT frames a member posts on `recv`, one after another,
+/// for as long as it stays a node or member. Nothing answers them: a
+/// replica asks again for what it missed.
+#[cfg(feature = "bft")]
+async fn committee_mail(posting: Posting, mut recv: quinn::RecvStream, serving: Serving) {
+    while let Ok(Some(frame)) = frame::next(&mut recv).await {
+        match posting.roster.identify(&posting.key) {
+            Some(Caller::Node(sender) | Caller::Member(sender)) => {
+                serving.committees.deliver(sender, &frame).await;
+            }
+            Some(Caller::Client) => return,
             None => return cut_off(&posting.connection),
         }
     }
@@ -393,21 +411,14 @@ async fn stream(
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
-        #[cfg(feature = "bft")]
-        (Some((Channel::Bft, frame)), Caller::Node(sender) | Caller::Member(sender)) => {
-            serving.committees.deliver(sender, frame).await;
-            Vec::new()
-        }
-        // A build without BFT holds no BFT replica to hand a message to.
-        #[cfg(not(feature = "bft"))]
-        (Some((Channel::Bft, _)), Caller::Node(_) | Caller::Member(_)) => Vec::new(),
         (
             Some((Channel::Raft | Channel::Meta | Channel::Steer, _)),
             Caller::Client | Caller::Member(_),
-        )
-        | (Some((Channel::Bft, _)), Caller::Client) => Response::Refused(Refusal::Forged).encode(),
-        // Published messages are posted, never asked.
-        (Some((Channel::Publish, _)) | None, _) => Response::Refused(Refusal::Malformed).encode(),
+        ) => Response::Refused(Refusal::Forged).encode(),
+        // Published and BFT messages are posted, never asked.
+        (Some((Channel::Publish | Channel::Bft, _)) | None, _) => {
+            Response::Refused(Refusal::Malformed).encode()
+        }
     };
     if send.write_all(&answer).await.is_ok() {
         drop(send.finish());
