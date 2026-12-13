@@ -1014,6 +1014,7 @@ dependencies = [
 name = "oleaph-client"
 version = "0.0.1"
 dependencies = [
+ "futures-channel",
  "futures-util",
  "oleaph-bft",
  "oleaph-codec",

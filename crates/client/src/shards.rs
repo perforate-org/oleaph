@@ -236,6 +236,7 @@ impl Error {
             | Reply::Discarded(_)
             | Reply::NoReplica
             | Reply::Status(_)
+            | Reply::Statuses(_)
             | Reply::Certified(_)
             | Reply::Uncertified
             | Reply::Vouchers(_)
