@@ -48,6 +48,21 @@ fn block(held: &mut Tree, keys: u64, round: u64) -> Digest {
     held.root()
 }
 
+/// As [`block`], with the block's writes made in one batch.
+fn batched(held: &mut Tree, keys: u64, round: u64) -> Digest {
+    let mut batch = held.batch();
+    for write in 0..100 {
+        let index = round
+            .wrapping_mul(100)
+            .wrapping_add(write)
+            .checked_rem(keys)
+            .unwrap_or(0);
+        let _old = batch.insert(&key(index), Digest::of(&round.to_le_bytes()));
+    }
+    drop(batch);
+    held.root()
+}
+
 fn trees(c: &mut Criterion) {
     let mut group = c.benchmark_group("merkle");
     for keys in [10_000_u64, 100_000, 1_000_000] {
@@ -60,6 +75,17 @@ fn trees(c: &mut Criterion) {
                 bench.iter(|| {
                     round = round.wrapping_add(1);
                     black_box(block(&mut held, *keys, round))
+                });
+            },
+        );
+        let _: &mut _ = group.bench_with_input(
+            BenchmarkId::new("block of 100 writes in a batch", keys),
+            &keys,
+            |bench, keys| {
+                let mut round = 0_u64;
+                bench.iter(|| {
+                    round = round.wrapping_add(1);
+                    black_box(batched(&mut held, *keys, round))
                 });
             },
         );

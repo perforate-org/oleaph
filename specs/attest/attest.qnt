@@ -19,7 +19,8 @@
 /// - Each correct replica's clock runs on its own, never back. It attests
 ///   when its ledger reaches a height the blocks' times pick
 ///   (`Event::Stated` with `Attesting::Now`, the first block of each
-///   `Attesting::WINDOW`, or any height once its view is idle), and again
+///   `Attesting::WINDOW`, or the height it is at once its view goes
+///   idle, `Core::handle`), and again
 ///   whenever a view times out (`Core::expire`), by its clock. Which
 ///   heights it attests on reaching them is left open: a ledger may move
 ///   up a height without attesting it, and `expire` attests the height it

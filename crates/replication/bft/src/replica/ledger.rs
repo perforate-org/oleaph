@@ -3,6 +3,7 @@
 use oleaph_storage::Sure;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
+use std::mem;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -16,7 +17,7 @@ use oleaph_storage::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
-use super::certified::{Claim, Proof, StateTree, Summary};
+use super::certified::{Claim, Proof, StateTree, Summary, Touched};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
@@ -192,6 +193,9 @@ pub struct Ledger {
     /// The chunks of keys at its last checkpoint, and the keys written
     /// since.
     recut: Recut,
+    /// The leaves of the tree the block it applies changed: empty but
+    /// while it applies one.
+    touched: Touched,
 }
 
 /// Where a ledger's state comes from, which says where its checkpoints
@@ -241,6 +245,7 @@ impl Ledger {
             directing: Directing::Unread,
             origin: Origin::Chartered,
             recut: Recut::default(),
+            touched: Touched::default(),
         }
     }
 
@@ -397,7 +402,7 @@ impl Ledger {
         let mut forgotten = Vec::new();
         self.receipts.advance(block.time(), |id| forgotten.push(id));
         for id in forgotten {
-            self.tree.receipt(&self.receipts, id);
+            self.touched.receipt(id);
         }
         let mut dropped = Vec::new();
         let held = (self.state.shard(), self.state.kv());
@@ -409,13 +414,19 @@ impl Ledger {
             let _aborted: Option<Applied> = self.write(Command::Decide(abort));
         }
         for id in dropped {
-            self.tree.import(&self.imports, id);
+            self.touched.import(id);
         }
-        block
+        let settled = block
             .commands()
             .iter()
             .map(|command| self.settle(command, block.time(), vouchers))
-            .collect()
+            .collect();
+        self.tree.update(
+            mem::take(&mut self.touched),
+            self.state.kv(),
+            (&self.receipts, &self.imports),
+        );
+        settled
     }
 
     /// The state, with `annals`, what the decided blocks record there, when a
@@ -655,7 +666,7 @@ impl Ledger {
         let listing = listing::check(&self.terms, self.state.shard().id(), listed, directory)?;
         let Self {
             state,
-            tree,
+            touched,
             terms,
             imports,
             recut,
@@ -670,7 +681,7 @@ impl Ledger {
             if !imports.is_empty() {
                 return Err(Unlisted::Importing);
             }
-            part(state, (tree, recut), split)
+            part(state, (touched, recut), split)
                 .map(|made| parted.extend(made.map(|right| Parted::new(right, born))))
         })?;
         Ok((version, parted))
@@ -862,7 +873,7 @@ impl Ledger {
         };
         let (import, command, then) = match taken {
             Ok(Taken::Kept(import)) => {
-                self.tree.import(&self.imports, import);
+                self.touched.import(import);
                 self.keep(id, expiry, Receipt::Imported);
                 return Settled::Imported(import);
             }
@@ -871,7 +882,7 @@ impl Ledger {
                 return Settled::Asked(at);
             }
             Ok(Taken::Drafted(import, digest)) => {
-                self.tree.import(&self.imports, import);
+                self.touched.import(import);
                 self.keep(id, expiry, Receipt::Drafted(digest));
                 return Settled::Drafted(import, digest);
             }
@@ -894,7 +905,7 @@ impl Ledger {
             Applied::Split(_) | Applied::Misrouted(_) | Applied::Locked | _ => None,
         };
         self.imports.wrote(sender, import, then, outcome);
-        self.tree.import(&self.imports, import);
+        self.touched.import(import);
         self.keep(id, expiry, Receipt::of(&applied));
         Settled::Applied(applied)
     }
@@ -917,14 +928,14 @@ impl Ledger {
             })
             .sure();
         for version in moments {
-            self.tree.moment(self.state.kv(), version);
+            self.touched.moment(version);
         }
         for key in &keys {
-            self.tree.key(self.state.kv(), key);
+            self.touched.key(key);
             self.recut.write(key);
         }
         for txn in txns {
-            self.tree.txn(self.state.kv(), txn);
+            self.touched.txn(txn);
         }
         Some(applied)
     }
@@ -932,7 +943,7 @@ impl Ledger {
     /// Keeps the receipt of ingress `id`, and its leaf in the tree.
     fn keep(&mut self, id: IngressId, expiry: Time, receipt: Receipt) {
         self.receipts.keep(id, expiry, receipt);
-        self.tree.receipt(&self.receipts, id);
+        self.touched.receipt(id);
     }
 
     /// The shard it holds the state of.
@@ -1021,17 +1032,17 @@ impl Parted {
 }
 
 /// Splits `state` as `split` says, if its span is in the split's epoch,
-/// with `tree` and `recut` kept to match, and returns the keys it hands on; a split
+/// with the leaves it changes in `touched` and `recut` kept to match, and returns the keys it hands on; a split
 /// made already, or not of this shard, changes nothing.
 fn part(
     state: &mut ShardState,
-    (tree, recut): (&mut StateTree, &mut Recut),
+    (touched, recut): (&mut Touched, &mut Recut),
     split: &Split,
 ) -> Result<Option<ShardState>, Unlisted> {
     match state.split(split, Memory::default()).sure() {
         Ok((_halves, right)) => {
             for (key, _) in right.kv().all_versions().map(Sure::sure) {
-                tree.key(state.kv(), &key);
+                touched.key(&key);
                 recut.write(&key);
             }
             Ok(Some(right))

@@ -237,9 +237,7 @@ pub struct Core {
     tally: Tally,
     /// The last checkpoint share it signed.
     shared: Option<Share>,
-    /// The height its state is at, and that state's attested root.
-    stated: Option<(Height, Digest)>,
-    /// The attestations it collects.
+    /// The attestations it collects, and the state it is at.
     attestations: Attestations,
     /// The change it decided, which ends the epoch at the last decided
     /// block.
@@ -352,7 +350,6 @@ impl Core {
             base: certified.clone(),
             tally: Tally::since(certified),
             shared: None,
-            stated: None,
             attestations: Attestations::default(),
             ending: None,
             handed: BTreeSet::new(),
@@ -909,10 +906,10 @@ impl Core {
                 Ok(())
             }
             Event::Stated(height, root, attesting) => {
-                self.stated = Some((height, root));
-                // A block after the first in its window is attested once
-                // nothing follows it: the state stays there for a while.
-                if attesting == Attesting::Now || self.idle() {
+                self.attestations.state(height, root);
+                // One after the first in its window is attested once
+                // nothing follows it, below: it stays there a while.
+                if attesting == Attesting::Now {
                     self.attest();
                 }
                 Ok(())
@@ -923,6 +920,10 @@ impl Core {
             }
         };
         self.restock();
+        // Whatever made its view idle leaves the state where it is.
+        if self.attestations.owed() && self.idle() {
+            self.attest();
+        }
         if let Err(rejection) = handled {
             // Signed by its sender, but not in this epoch's domain.
             if let (Some(from), Rejection::Forged(signer) | Rejection::Stranger(signer)) =
@@ -1095,16 +1096,11 @@ impl Core {
     /// Attests the state the replica is at, by its clock now, to every
     /// replica.
     fn attest(&mut self) {
-        let Some(stated) = self.stated else {
+        let signing = (&self.config.key, self.config.domain);
+        let node = self.node();
+        let Some(attestation) = self.attestations.sign(signing, node, self.now) else {
             return;
         };
-        let attestation = Attestation::sign(
-            &self.config.key,
-            self.config.domain,
-            self.node(),
-            stated,
-            self.now,
-        );
         self.effects
             .send(To::Others, Message::Attestation(attestation.clone()));
         self.count_attestation(attestation);
@@ -1113,13 +1109,10 @@ impl Core {
     /// Counts a valid attestation, and has the driver take in the
     /// certificate of its own state it completes or freshens.
     fn count_attestation(&mut self, attestation: Attestation) {
-        let Some(stated) = self.stated else {
-            return;
-        };
         let need = self.config.committee.tolerance().one_honest();
-        if let Some(certificate) =
-            self.attestations
-                .count(attestation, stated, (self.config.domain, need))
+        if let Some(certificate) = self
+            .attestations
+            .take(attestation, (self.config.domain, need))
         {
             self.effects.attest(certificate);
         }

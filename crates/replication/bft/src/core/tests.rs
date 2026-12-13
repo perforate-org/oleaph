@@ -1181,6 +1181,27 @@ fn a_state_attested_later_waits_for_a_stall() {
 }
 
 #[test]
+fn a_state_attested_later_is_attested_once_the_view_goes_idle() {
+    let state = (Height::new(4), Digest::new([6; 32]));
+    let mut ours = core(NodeId::new(1));
+    ours.tick(Time::new(10));
+    let stated = ours
+        .handle(Event::Stated(state.0, state.1, Attesting::Later))
+        .persisted();
+    let attests = |step: &Effects| {
+        step.messages()
+            .iter()
+            .filter(|outgoing| matches!(outgoing.message(), Message::Attestation(_)))
+            .count()
+    };
+    assert_eq!(attests(&stated), 0, "in no view yet");
+    let opened = ours.handle(Event::Start).persisted();
+    assert_eq!(attests(&opened), 1, "idle in its first view");
+    let again = ours.handle(Event::Start).persisted();
+    assert_eq!(attests(&again), 0, "attested once");
+}
+
+#[test]
 fn an_idle_replica_attests_a_state_later_in_its_window_at_once() {
     let state = (Height::new(4), Digest::new([6; 32]));
     let mut idle = core(NodeId::new(1));

@@ -30,11 +30,12 @@
 //! that the committee signed.
 
 use oleaph_storage::Sure;
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::merkle::{Digest, Invalid, Tree, Witness};
+use oleaph_crypto::merkle::{Batch, Digest, Invalid, Tree, Witness};
 use oleaph_shard::{Shard, ShardId, ShardState};
 use oleaph_storage::{
     Deadline, End, KvState, Retention, Span, Standing, Stored, TxnId, Unreadable, Version, Versions,
@@ -232,6 +233,54 @@ impl Summary {
     }
 }
 
+/// The leaves a block's changes reach, as it applies: brought up to date
+/// together once it applied, each once however often it changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Touched {
+    keys: BTreeSet<Vec<u8>>,
+    receipts: BTreeSet<IngressId>,
+    txns: BTreeSet<TxnId>,
+    moments: BTreeSet<Version>,
+    imports: BTreeSet<ImportId>,
+}
+
+impl Touched {
+    /// `key`'s leaf.
+    pub(crate) fn key(&mut self, key: &[u8]) {
+        if !self.keys.contains(key) {
+            let _new = self.keys.insert(key.to_vec());
+        }
+    }
+
+    /// The leaf of ingress `id`'s receipt.
+    pub(crate) fn receipt(&mut self, id: IngressId) {
+        let _new = self.receipts.insert(id);
+    }
+
+    /// The leaf of the transaction across shards `id`.
+    pub(crate) fn txn(&mut self, id: TxnId) {
+        let _new = self.txns.insert(id);
+    }
+
+    /// The leaf of the moment of `version`.
+    pub(crate) fn moment(&mut self, version: Version) {
+        let _new = self.moments.insert(version);
+    }
+
+    /// The leaf of import `id`.
+    pub(crate) fn import(&mut self, id: ImportId) {
+        let _new = self.imports.insert(id);
+    }
+}
+
+/// Sets `label`'s leaf to the digest of `content`, or takes it out.
+fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<Vec<u8>>) {
+    let _old = match content {
+        Some(content) => batch.insert(label, Digest::of(&content)),
+        None => batch.remove(label),
+    };
+}
+
 /// The tree a ledger keeps over its keys and receipts, as they change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StateTree {
@@ -251,81 +300,73 @@ impl StateTree {
     /// The tree of everything `kv`, `receipts` and `imports` hold.
     pub(crate) fn of(kv: &KvState, receipts: &Receipts, imports: &Imports) -> Self {
         let mut tree = Tree::new();
+        let mut batch = tree.batch();
         for (key, versions) in kv.all_versions().map(Sure::sure) {
-            let _new = tree.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
+            let _new = batch.insert(&key_label(&key), Digest::of(&versions_content(&versions)));
         }
         for (id, expiry, receipt) in receipts.iter() {
-            let _new = tree.insert(
+            let _new = batch.insert(
                 &receipt_label(id),
                 Digest::of(&receipt_content(expiry, receipt)),
             );
         }
         for (id, standing) in kv.standings() {
-            let _new = tree.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
+            let _new = batch.insert(&txn_label(id), Digest::of(&standing_content(&standing)));
         }
         for (version, made) in kv.moments() {
-            let _new = tree.insert(&moment_label(version), Digest::of(&moment_content(made)));
+            let _new = batch.insert(&moment_label(version), Digest::of(&moment_content(made)));
         }
-        let mut made = Self { tree };
         for id in imports.ids() {
-            made.import(imports, id);
+            set(&mut batch, &import_label(id), imports.content(id));
         }
-        made
+        drop(batch);
+        Self { tree }
     }
 
-    /// Brings the leaf of import `id` up to date with `imports`.
-    pub(crate) fn import(&mut self, imports: &Imports, id: ImportId) {
-        let label = import_label(id);
-        let _old = match imports.content(id) {
-            Some(content) => self.tree.insert(&label, Digest::of(&content)),
-            None => self.tree.remove(&label),
-        };
-    }
-
-    /// Brings the leaf of the transaction across shards `id` up to date
-    /// with `kv`.
-    pub(crate) fn txn(&mut self, kv: &KvState, id: TxnId) {
-        let label = txn_label(id);
-        let _old = match kv.standing(id) {
-            Some(standing) => self
-                .tree
-                .insert(&label, Digest::of(&standing_content(&standing))),
-            None => self.tree.remove(&label),
-        };
-    }
-
-    /// Brings the leaf of the moment of `version` up to date with `kv`.
-    pub(crate) fn moment(&mut self, kv: &KvState, version: Version) {
-        let label = moment_label(version);
-        let _old = match kv.moment_of(version) {
-            Some(moment) => self
-                .tree
-                .insert(&label, Digest::of(&moment_content(moment))),
-            None => self.tree.remove(&label),
-        };
-    }
-
-    /// Brings `key`'s leaf up to date with `kv`.
-    pub(crate) fn key(&mut self, kv: &KvState, key: &[u8]) {
-        let label = key_label(key);
-        let _old = match kv.versions(key).sure() {
-            Some(versions) => self
-                .tree
-                .insert(&label, Digest::of(&versions_content(&versions))),
-            None => self.tree.remove(&label),
-        };
-    }
-
-    /// Brings the leaf of ingress `id`'s receipt up to date with
-    /// `receipts`.
-    pub(crate) fn receipt(&mut self, receipts: &Receipts, id: IngressId) {
-        let label = receipt_label(id);
-        let _old = match receipts.get(id) {
-            Some((expiry, receipt)) => self
-                .tree
-                .insert(&label, Digest::of(&receipt_content(expiry, receipt))),
-            None => self.tree.remove(&label),
-        };
+    /// Brings every leaf `touched` names up to date with `kv`, `receipts`
+    /// and `imports`, all together: a branch above many of them is hashed
+    /// once.
+    pub(crate) fn update(
+        &mut self,
+        touched: Touched,
+        kv: &KvState,
+        (receipts, imports): (&Receipts, &Imports),
+    ) {
+        let Touched {
+            keys,
+            receipts: ids,
+            txns,
+            moments,
+            imports: opened,
+        } = touched;
+        let mut batch = self.tree.batch();
+        for key in keys {
+            let content = kv
+                .versions(&key)
+                .sure()
+                .map(|versions| versions_content(&versions));
+            set(&mut batch, &key_label(&key), content);
+        }
+        for id in ids {
+            let content = receipts
+                .get(id)
+                .map(|(expiry, receipt)| receipt_content(expiry, receipt));
+            set(&mut batch, &receipt_label(id), content);
+        }
+        for id in txns {
+            let content = kv.standing(id).map(|standing| standing_content(&standing));
+            set(&mut batch, &txn_label(id), content);
+        }
+        for version in moments {
+            set(
+                &mut batch,
+                &moment_label(version),
+                kv.moment_of(version).map(moment_content),
+            );
+        }
+        for id in opened {
+            set(&mut batch, &import_label(id), imports.content(id));
+        }
     }
 
     /// The attested root of the state with `summary`.
