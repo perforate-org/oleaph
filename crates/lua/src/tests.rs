@@ -283,3 +283,175 @@ fn a_refused_allocation_cannot_be_caught() {
         );
     }
 }
+
+fn texts(texts: &[&str]) -> Reply {
+    Reply::Array(texts.iter().copied().map(bulk).collect())
+}
+
+#[test]
+fn cjson_writes_and_reads_json_as_redis_does() {
+    let encoded = |value: &str| format!("cjson.encode({value})");
+    let body = [
+        "{1, 2, 3}",
+        "{a = 1}",
+        "{}",
+        "'a/b\\n\\127\\1'",
+        "0.1",
+        "1/3",
+        "1e20",
+        "123456789012345",
+        "-0.00001",
+        "{[1] = 1, [3] = 2}",
+        "{true, false, cjson.null}",
+        "{[2.5] = 'x'}",
+    ]
+    .map(encoded)
+    .join(", ");
+    assert_eq!(
+        run(&format!("return {{{body}}}"), &[], &[]),
+        replied(
+            1,
+            &texts(&[
+                "[1,2,3]",
+                r#"{"a":1}"#,
+                "{}",
+                r#""a\/b\n\u007f\u0001""#,
+                "0.1",
+                "0.33333333333333",
+                "1e+20",
+                "1.2345678901234e+14",
+                "-1e-05",
+                "[1,null,2]",
+                "[true,false,null]",
+                r#"{"2.5":"x"}"#,
+            ])
+        )
+    );
+    for refused in [
+        "{[1] = 1, [20] = 2}",
+        "0/0",
+        "{f = print or type}",
+        "{[true] = 1}",
+    ] {
+        let Outcome::Called { reply, .. } = run(&format!("return {}", encoded(refused)), &[], &[])
+        else {
+            panic!("replies");
+        };
+        assert!(reply.starts_with(b"-"), "{refused}");
+    }
+    let decoded = "local t = cjson.decode('{\"a\":[1,2.5,{\"b\":null}],\"s\":\"x\\/y\"}') \
+                   return {type(t.a), tostring(t.a[2]), tostring(t.a[3].b == cjson.null), t.s}";
+    assert_eq!(
+        run(decoded, &[], &[]),
+        replied(1, &texts(&["table", "2.5", "true", "x/y"]))
+    );
+    let Outcome::Called { reply, .. } = run("return cjson.decode('[1,')", &[], &[]) else {
+        panic!("replies");
+    };
+    assert!(reply.starts_with(b"-"), "bad JSON fails");
+}
+
+#[test]
+fn cmsgpack_packs_and_unpacks_as_redis_does() {
+    let packed = |values: &str| {
+        let Outcome::Called { reply, .. } =
+            run(&format!("return cmsgpack.pack({values})"), &[], &[])
+        else {
+            panic!("replies");
+        };
+        reply
+    };
+    let bulk_of = |bytes: &[u8]| {
+        let mut out = Vec::new();
+        Reply::Bulk(bytes.to_vec()).encode(Protocol::Resp3, &mut out);
+        out
+    };
+    assert_eq!(
+        packed("1, 'a', {1, 2}, {x = 1}, true, -1, -33, 300, 1.5, {}"),
+        bulk_of(&[
+            0x01, 0xa1, b'a', 0x92, 0x01, 0x02, 0x81, 0xa1, b'x', 0x01, 0xc3, 0xff, 0xd0, 0xdf,
+            0xcd, 0x01, 0x2c, 0xca, 0x3f, 0xc0, 0x00, 0x00, 0x90
+        ])
+    );
+    assert_eq!(
+        packed("0.1"),
+        bulk_of(&[0xcb, 0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a])
+    );
+    let round = "local a, b, c, d = cmsgpack.unpack(cmsgpack.pack(70000, 'x', {5, 6}, -2^40)) \
+                 local next, one = cmsgpack.unpack_one(cmsgpack.pack(7, 8)) \
+                 local past, two = cmsgpack.unpack_one(cmsgpack.pack(7, 8), next) \
+                 return {a, b, c[2], tostring(d), next, one, past, two}";
+    assert_eq!(
+        run(round, &[], &[]),
+        replied(
+            1,
+            &Reply::Array(vec![
+                Reply::Integer(70_000),
+                bulk("x"),
+                Reply::Integer(6),
+                bulk("-1099511627776"),
+                Reply::Integer(1),
+                Reply::Integer(7),
+                Reply::Integer(-1),
+                Reply::Integer(8),
+            ])
+        )
+    );
+    for bad in [
+        "cmsgpack.unpack('\\205')",
+        "cmsgpack.unpack('\\193')",
+        "cmsgpack.pack()",
+    ] {
+        let Outcome::Called { reply, .. } = run(&format!("return {bad}"), &[], &[]) else {
+            panic!("replies");
+        };
+        assert!(reply.starts_with(b"-"), "{bad}");
+    }
+}
+
+#[test]
+fn bit_works_on_32_bit_integers() {
+    let body = "return {bit.band(255, 15), bit.bor(1, 2, 4), bit.bxor(5, 1), bit.bnot(0), \
+                bit.lshift(1, 31), bit.rshift(-1, 28), bit.arshift(-16, 2), bit.tobit(2^32 + 5), \
+                bit.rol(1, 33), bit.ror(1, 1), bit.bswap(1), bit.tohex(255), bit.tohex(255, -2), \
+                bit.tobit(2.5), bit.tobit(3.5)}";
+    let integers = |numbers: &[i64]| {
+        numbers
+            .iter()
+            .copied()
+            .map(Reply::Integer)
+            .collect::<Vec<_>>()
+    };
+    let mut expected: Vec<Reply> = integers(&[
+        15,
+        7,
+        4,
+        -1,
+        -2_147_483_648,
+        15,
+        -4,
+        5,
+        2,
+        -2_147_483_648,
+        16_777_216,
+    ]);
+    expected.extend([bulk("000000ff"), bulk("FF")]);
+    expected.extend(integers(&[2, 4]));
+    assert_eq!(run(body, &[], &[]), replied(1, &Reply::Array(expected)));
+}
+
+#[test]
+fn a_long_list_crosses_whole() {
+    let Outcome::Called { reply, .. } = run(
+        "local t = {} for i = 1, 100000 do t[i] = i end return t",
+        &[],
+        &[],
+    ) else {
+        panic!("replies");
+    };
+    assert!(
+        reply.starts_with(b"*100000\r\n:1\r\n"),
+        "{:?}",
+        reply.get(..20)
+    );
+}

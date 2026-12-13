@@ -138,15 +138,41 @@ fn whole(number: f64) -> Option<i64> {
     (number.fract() == 0.0 && number.abs() <= BOUND).then_some(number as i64)
 }
 
+/// `number` as a float, if one holds it exactly.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a float holds the double exactly or it is refused, and no conversion but a cast tries"
+)]
+pub(crate) fn narrow(number: f64) -> Option<f32> {
+    let narrow = number as f32;
+    (f64::from(narrow).to_bits() == number.to_bits()).then_some(narrow)
+}
+
+/// `number` as the nearest double, as Lua 5.1 holds it.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "Lua 5.1 holds every number as a double, and no conversion but a cast rounds to one"
+)]
+pub(crate) const fn wide(number: u64) -> f64 {
+    number as f64
+}
+
 /// `number`, which Lua 5.1 held as a double, as an argument of a
 /// command: as [`number_text`] writes the double.
+pub(crate) fn integer_text(number: i64) -> String {
+    number_text(double(number))
+}
+
+/// `number`, which Lua 5.1 held as a double, as that double.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "Lua 5.1 holds every number as a double, so the integer came from one exactly"
 )]
-pub(crate) fn integer_text(number: i64) -> String {
-    number_text(number as f64)
+pub(crate) const fn double(number: i64) -> f64 {
+    number as f64
 }
 
 /// `digits`, the first of them at ten to the `exponent`, as

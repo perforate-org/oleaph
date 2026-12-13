@@ -31,6 +31,7 @@ use mlua::{
 use oleaph_resp::{Local, Reply};
 use oleaph_storage::{Call, Digest};
 
+use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
 
 /// How many instructions run between counts.
@@ -45,9 +46,6 @@ const SLACK: usize = 256 << 10;
 /// a new state would allocate again, and room its tables and stacks
 /// grew to), and as much again for what else it grew.
 const DOUBT: usize = 4 * SLACK;
-
-/// What a refused allocation raises in Lua.
-pub(crate) const STARVED: &str = "not enough memory";
 
 /// Lua that seals a new state: it hides the string metatable, makes
 /// `pcall` and `xpcall` pass a refused allocation on, and returns what
@@ -110,7 +108,8 @@ const UNSEEN: [&str; 12] = [
     "setfenv",
 ];
 
-/// The libraries a script sees through a view of its own.
+/// Lua's libraries a script sees through a view of its own, as it sees
+/// those of [`crate::library`].
 const LIBRARIES: [&str; 5] = ["string", "table", "math", "coroutine", "redis"];
 
 /// A Lua state that runs scripts one after another, within `limits`.
@@ -123,25 +122,6 @@ pub(crate) struct Ground {
     open: RegistryKey,
     /// What the state holds with no garbage, as last collected.
     floor: Cell<usize>,
-}
-
-/// Whether a script running was refused an allocation, so far.
-struct Hunger(Cell<Starved>);
-
-impl Hunger {
-    const fn new() -> Self {
-        Self(Cell::new(Starved::Never))
-    }
-
-    /// `result`, noted if it is a refused allocation.
-    fn noted<T>(&self, result: mlua::Result<T>) -> mlua::Result<T> {
-        if let Err(error) = &result
-            && crate::starved(error)
-        {
-            self.0.set(Starved::Once);
-        }
-        result
-    }
 }
 
 /// A script to run: its body, the call that names it, and the moment,
@@ -166,13 +146,6 @@ pub(crate) struct Run {
     allocated: usize,
     /// Whether an allocation was refused.
     starved: Starved,
-}
-
-/// Whether an allocation a script asked for was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Starved {
-    Never,
-    Once,
 }
 
 impl Run {
@@ -238,36 +211,34 @@ impl Ground {
         task: Task<'_>,
         local: &Local<'_, '_, impl HoldingBound + ?Sized>,
     ) -> Run {
-        let hunger = Hunger::new();
+        hunger::watch(&self.lua);
         let before = self.lua.used_memory();
         self.left.set(self.limits.instructions());
         self.lua.gc_stop();
         let ran = self
             .lua
             .set_memory_limit(before.saturating_add(self.limits.memory()))
-            .and_then(|_unlimited| self.script(task, local, &hunger));
+            .and_then(|_unlimited| self.script(task, local));
         let allocated = self.lua.used_memory().saturating_sub(before);
         let _limit = self.lua.set_memory_limit(0);
         self.lua.gc_restart();
-        let reply = hunger
-            .noted(ran)
+        let reply = noted(&self.lua, ran)
             .map(|value| convert::from_lua(&value))
             .map_err(|error| crate::failed(&error));
+        let starved = hunger::watched(&self.lua);
         self.tidy(SLACK);
         Run {
             reply,
             allocated,
-            starved: hunger.0.get(),
+            starved,
         }
     }
 
-    /// Runs `task` in an environment of its own, noting in `hunger` a
-    /// refused allocation its commands meet.
+    /// Runs `task` in an environment of its own.
     fn script(
         &self,
         task: Task<'_>,
         local: &Local<'_, '_, impl HoldingBound + ?Sized>,
-        hunger: &Hunger,
     ) -> mlua::Result<Value> {
         let Task { body, call, now } = task;
         let lua = &self.lua;
@@ -275,12 +246,14 @@ impl Ground {
         let seed = random::seed(call, now);
         lua.scope(|scope| {
             let call_ = scope.create_function(move |state, args: Variadic<Value>| {
-                hunger.noted(
+                noted(
+                    state,
                     crate::command(local, &args).and_then(|reply| crate::raised(state, reply)),
                 )
             })?;
             let pcall_ = scope.create_function(move |state, args: Variadic<Value>| {
-                hunger.noted(
+                noted(
+                    state,
                     crate::command(local, &args).and_then(|reply| convert::to_lua(state, reply)),
                 )
             })?;
@@ -331,8 +304,9 @@ fn seal(lua: &Lua) -> mlua::Result<Function> {
         globals.raw_remove(name)?;
     }
     globals.set("redis", helpers(lua)?)?;
+    crate::library::install(lua, &globals)?;
     let libraries = lua.create_table()?;
-    for name in LIBRARIES {
+    for name in LIBRARIES.into_iter().chain(crate::library::NAMES) {
         libraries.raw_set(name, globals.raw_get::<Table>(name)?)?;
         globals.raw_remove(name)?;
     }

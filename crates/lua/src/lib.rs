@@ -3,7 +3,8 @@
 //! A shard runs a script as it applies the call that names it, on every
 //! replica, in the order of its log ([`oleaph_storage::Command::Call`]).
 //! So every replica must come to the same: the script sees Lua 5.1 with
-//! its base, `string`, `table` and `math` libraries, without what reads
+//! its base, `string`, `table` and `math` libraries, and Redis's `bit`,
+//! `cjson` and `cmsgpack`, without what reads
 //! files, clocks or the process (`os`, `io`, `debug`, `dofile`, `load*`,
 //! `print`, `collectgarbage`), and `math.random` draws from a generator
 //! seeded by the call. It runs at most so many instructions and
@@ -17,6 +18,8 @@
 
 mod convert;
 mod ground;
+mod hunger;
+mod library;
 mod random;
 
 use std::cell::RefCell;
@@ -196,19 +199,9 @@ fn untraced(message: &str) -> &str {
         .map_or(message, |(message, _traceback)| message)
 }
 
-/// Whether `error` is a refused allocation.
-fn starved(error: &mlua::Error) -> bool {
-    match error {
-        mlua::Error::MemoryError(_) => true,
-        mlua::Error::RuntimeError(message) => untraced(message) == ground::STARVED,
-        mlua::Error::CallbackError { cause, .. } => starved(cause),
-        mlua::Error::SyntaxError { .. } | _ => false,
-    }
-}
-
 /// What `error` says, its code first.
 fn message(error: &mlua::Error) -> String {
-    if starved(error) {
+    if hunger::starved(error) {
         return "ERR script ran past its memory limit".to_owned();
     }
     let message = match error {
