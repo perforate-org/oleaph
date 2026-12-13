@@ -1,5 +1,11 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # Keeping the undo log of a run that ended well only keeps it longer:
+    # the next run starts a new one, and nothing reads it in between.
+    "replace Overlay<'held, H>::keep with \\(\\)",
+    # A local keyspace watches at version zero, which is the default: no
+    # other write races a script's, so any version stands.
+    "replace <impl crate::keyspace::Keyspace for Local<'_, '_, H>>::watch -> Result<Version, Error> with Ok\\(Default::default\\(\\)\\)",
     # A row on one shard is one group, the whole row, which runs as one
     # either way: only a copy of the plans more.
     "replace > with >= in by_shard",

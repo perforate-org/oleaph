@@ -156,3 +156,27 @@ fn commands_reply_as_at_a_gateway() {
         assert_eq!(reply, gateway, "{words:?}");
     }
 }
+
+/// What the commands of a script never ask still answers as a session
+/// holds it, or fails where only a gateway serves it.
+#[test]
+fn the_keyspace_answers_from_the_session() {
+    use crate::keyspace::Keyspace as _;
+
+    let mut held = Living::new();
+    let _old = held.insert(b"k".to_vec(), (b"v".to_vec(), Lifetime::Lasting));
+    let mut session = Session::new(Deadline::new(0), &mut held);
+    let local = Local::new(&mut session);
+    let found = local.get(b"k").now_or_never().unwrap();
+    assert_eq!(found.unwrap(), Some(b"v".to_vec()));
+    let missing = local.get(b"x").now_or_never().unwrap();
+    assert_eq!(missing.unwrap(), None);
+    let waits = local
+        .blocked(&[b"k".to_vec()], std::time::Duration::ZERO)
+        .now_or_never()
+        .unwrap();
+    assert!(waits.is_err(), "no pop waits in a script");
+    let paged = local.page(b"").now_or_never().unwrap();
+    assert!(paged.is_err(), "no script reads every key");
+    assert!(format!("{local:?}").starts_with("Local"));
+}

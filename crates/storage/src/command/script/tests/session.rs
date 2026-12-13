@@ -139,3 +139,14 @@ fn reads_see_writes_and_batches_applied_to_the_session() {
     let keys: Result<_, Infallible> = session.keys(all.0, all.1, 2);
     assert_eq!(keys, Ok(vec![b"a".to_vec(), b"ab".to_vec()]));
 }
+
+#[test]
+fn a_session_shows_its_moment() {
+    let mut held = living();
+    let session = Session::new(Deadline::new(7), &mut held);
+    let shown = format!("{session:?}");
+    assert!(
+        shown.starts_with("Session") && shown.contains('7'),
+        "{shown}"
+    );
+}
