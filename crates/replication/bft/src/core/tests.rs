@@ -1846,6 +1846,12 @@ fn a_replica_forwards_no_command_the_block_it_entered_on_holds() {
     let node = follower(&[1, 2]);
     let mut replica = started(node);
     let first = proposal(1, Justify::Genesis);
+    // It holds the block's commands too, and a later one.
+    for command in first.block().commands() {
+        let _held = replica
+            .handle(Event::Submitted(command.clone()))
+            .persisted();
+    }
     let _noted = receive(&mut replica, Message::Proposal(first.clone()));
     let later = b"later".to_vec();
     let _held = replica.handle(Event::Submitted(later.clone())).persisted();
@@ -1853,7 +1859,11 @@ fn a_replica_forwards_no_command_the_block_it_entered_on_holds() {
     let effects = receive(&mut replica, Message::Certificate(slow(&first)));
     assert_eq!(effects.rejected(), None, "valid");
     assert_eq!(replica.view(), View::new(2), "moved on");
-    let forwarded = forwards(&effects);
+    // Each went to the proposers as it was submitted, and goes once.
+    assert_eq!(forwards(&effects), [], "nothing again");
+    // A stall sends again what may have been lost: what no block holds.
+    let stalled = stall(&mut replica);
+    let forwarded = forwards(&stalled);
     assert!(!forwarded.is_empty(), "offers what it holds");
     for (_, commands) in forwarded {
         assert_eq!(

@@ -35,6 +35,7 @@ use crate::view::{Rank, Time, View};
 use crate::vote::{
     Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Seal, Stage, Vote,
 };
+use forwarded::Forwarded;
 use lately::Lately;
 
 /// How far past its own clock a replica lets the time of a block it votes
@@ -223,6 +224,8 @@ pub struct Core {
     locked: BTreeMap<(View, BlockId), Certificate>,
     /// Commands submitted and not yet decided.
     pending: Vec<Vec<u8>>,
+    /// The proposers each pending command went to.
+    forwarded: Forwarded,
     /// Proofs that proposers equivocated, not yet decided, encoded as
     /// orders. A block it proposes carries them, but they make it propose
     /// none: the chain counts them whenever it moves on.
@@ -345,6 +348,7 @@ impl Core {
             votes: BTreeMap::new(),
             locked: BTreeMap::new(),
             pending: Vec::new(),
+            forwarded: Forwarded::default(),
             exposures: Vec::new(),
             lately: Lately::default(),
             base: certified.clone(),
@@ -533,6 +537,7 @@ impl Core {
         self.shared = None;
         self.ending = None;
         self.handed.clear();
+        self.forwarded.forget();
         self.annals = Annals::default();
         self.reknow();
         // Views start over: a key of the epoch before would sign in a
@@ -1198,21 +1203,20 @@ impl Core {
         }
         self.propose();
         let proposed = self.proposed(self.entered.block());
-        let commands: Vec<Vec<u8>> = self
+        let commands: Vec<(Digest, &Vec<u8>)> = self
             .pending
             .iter()
             .filter(|command| picked(command) && !proposed.contains(command))
-            .cloned()
+            .map(|command| (Digest::of(command), command))
             .collect();
         drop(proposed);
-        if commands.is_empty() {
-            return;
-        }
         let me = self.node();
-        for (_, proposer) in self.ranking().proposers() {
-            if proposer != me {
+        let ranking = self.ranking();
+        for (_, proposer) in ranking.proposers().filter(|(_, them)| *them != me) {
+            let unsent = self.forwarded.unsent(proposer, &commands);
+            if !unsent.is_empty() {
                 self.effects
-                    .send(To::One(proposer), Message::Forward(commands.clone()));
+                    .send(To::One(proposer), Message::Forward(unsent));
             }
         }
     }
@@ -1255,8 +1259,10 @@ impl Core {
     /// again, now to propose even an empty block, to finalize those before.
     fn stall(&mut self, last: Option<Rank>) {
         // A handoff may have been lost, and a committee that needs the
-        // replica it went to stays in its view.
+        // replica it went to stays in its view. So may a command it
+        // forwarded: it forwards each again.
         self.handed.clear();
+        self.forwarded.forget();
         // So may a key it asked for: its driver may have had no
         // randomness, or no replica yet to hand the key to. It asks
         // again, here for the keys it lost, and for a new one as it
@@ -1297,7 +1303,7 @@ impl Core {
         }
         self.stalls = self.stalls.saturating_add(1);
         self.turn = Rank::TOP;
-        self.propose();
+        self.offer();
         self.notarize_any();
         self.wait_after(Rank::TOP, last);
         // A committee that decides nothing makes no blocks: attesting
@@ -1644,6 +1650,7 @@ impl Core {
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
+            self.forwarded.decided(&block);
             self.lately.note(&block);
             self.exposures
                 .retain(|proof| !block.commands().contains(proof));
@@ -1977,6 +1984,7 @@ impl Core {
 }
 
 mod annals;
+mod forwarded;
 mod lately;
 mod leaves;
 mod schedule;
