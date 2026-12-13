@@ -96,3 +96,46 @@ fn entries_are_the_keys_living_now_as_the_session_left_them() {
     let Ok(entries) = entries;
     assert_eq!(entries, [(b"bb".to_vec(), b"2".to_vec())], "within bounds");
 }
+
+#[test]
+fn a_run_of_ops_that_fails_undoes_its_own_writes_and_no_others() {
+    let mut held = living();
+    let mut session = Session::new(Deadline::new(0), &mut held);
+    assert!(ran(&mut session, &set("k", "1")).is_ok());
+    let failing = [set("k", "2"), set("m", "x"), add("m", 1)];
+    let all: Result<_, Infallible> = session.run_all(&failing);
+    assert_eq!(all, Ok(Err(Failure::NotInteger(b"m".to_vec()))));
+    let cleared = Op::Clear {
+        members: crate::command::script::Members::new("x"),
+    };
+    let fine: Result<_, Infallible> = session.run_all(&[add("k", 1), cleared]);
+    assert!(matches!(fine, Ok(Ok(answers)) if answers.len() == 2));
+    let ops: Vec<KvOp> = session.into_batch().into_ops().collect();
+    assert_eq!(
+        ops,
+        [put("k", "2"), KvOp::Delete { key: b"x".to_vec() }],
+        "the failed run left k as it was, and wrote no m"
+    );
+}
+
+#[test]
+fn reads_see_writes_and_batches_applied_to_the_session() {
+    let mut held = living();
+    let mut session = Session::new(Deadline::new(7), &mut held);
+    session.write(
+        crate::command::batch::WriteBatch::new()
+            .put("ab", "w")
+            .delete("b"),
+    );
+    let value: Result<_, Infallible> = session.value(b"ab");
+    assert_eq!(value, Ok(Some(b"w".to_vec())));
+    let expired: Result<_, Infallible> = session.value(b"c");
+    assert_eq!(expired, Ok(None), "c died at 5");
+    let all = (Bound::Unbounded, Bound::Unbounded);
+    let count: Result<_, Infallible> = session.count(all.0, all.1);
+    assert_eq!(count, Ok(3), "a, ab and c, which a holding counts as held");
+    let nth: Result<_, Infallible> = session.nth(all.0, all.1, 1);
+    assert_eq!(nth, Ok(Some(b"ab".to_vec())));
+    let keys: Result<_, Infallible> = session.keys(all.0, all.1, 2);
+    assert_eq!(keys, Ok(vec![b"a".to_vec(), b"ab".to_vec()]));
+}

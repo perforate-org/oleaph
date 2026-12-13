@@ -662,14 +662,9 @@ impl Script {
     /// When `holding` fails.
     pub fn run<H: Holding>(&self, now: Deadline, holding: &mut H) -> Result<Ran, H::Error> {
         let mut session = Session::new(now, holding);
-        let mut answers = Vec::with_capacity(self.ops.len());
-        for op in &self.ops {
-            match session.run(op)? {
-                Ok(answer) => answers.push(answer),
-                Err(failure) => return Ok(Err(failure)),
-            }
-        }
-        Ok(Ok((session.into_batch(), answers)))
+        Ok(session
+            .steps(&self.ops)?
+            .map(|answers| (session.into_batch(), answers)))
     }
 
     /// Appends `count u32 | (op u8 | key | rest)*`: get 1; put 2 with
