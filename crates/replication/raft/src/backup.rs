@@ -47,7 +47,6 @@ use crate::layout::Layout;
 use crate::network::Transport;
 use crate::replica::cft::machine::Held as Seed;
 use crate::replica::cft::store::Store;
-use crate::snapshot::SnapshotBytes;
 use crate::types::{NodeId, Peer};
 
 const FORMAT: Format = Format::new(*b"OLBK", 1);
@@ -200,7 +199,7 @@ impl Backup {
             // After every entry of the old log, and after every version.
             let last = held.applied.max(held.state.kv().version().get());
             let seed = Seed::founding(Index::new(last), members.clone(), peers.clone());
-            layout.sow(*id, &SnapshotBytes::encode(&seed, &held.state)?)?;
+            layout.sow_state(*id, &seed, &held.state)?;
         }
         Ok(())
     }
@@ -270,23 +269,14 @@ mod tests {
 
     use super::Backup;
     use crate::error::{Error, SnapshotDamage};
-    use crate::layout::{Layout, Seed};
+    use crate::layout::Layout;
     use crate::replica::cft::machine::Held as Founding;
-    use crate::snapshot::SnapshotBytes;
     use crate::types::NodeId;
     use crate::types::testing::peer;
 
     /// `a` of the default namespace, as a primary.
     fn primary() -> Primary {
         Primary::new(NamespaceId::DEFAULT, "a")
-    }
-
-    /// The snapshot a backup sows: a backup never forks pages.
-    fn encoded(seed: &Seed) -> &SnapshotBytes {
-        match seed {
-            Seed::Encoded(bytes) => bytes,
-            Seed::Paged => panic!("a backup sows snapshots"),
-        }
     }
 
     /// The first shard split at `m`: `a` on the left, `z` on the right.
@@ -431,10 +421,18 @@ mod tests {
                 [(NodeId::new(5), peer(5))].into(),
             )
         };
-        let (meta, state) = encoded(&seeds[1].1).decode::<Founding>().unwrap();
+        let (meta, state) = layout
+            .seed_snapshot(seeds[1].0)
+            .unwrap()
+            .decode::<Founding>()
+            .unwrap();
         assert_eq!(state.shard(), &shard, "the shard");
         assert_eq!(meta, only(4), "after the old log, with the node alone");
-        let (first, _) = encoded(&seeds[0].1).decode::<Founding>().unwrap();
+        let (first, _) = layout
+            .seed_snapshot(seeds[0].0)
+            .unwrap()
+            .decode::<Founding>()
+            .unwrap();
         assert_eq!(first, only(1), "after the version");
         assert!(
             matches!(

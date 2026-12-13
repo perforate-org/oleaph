@@ -18,11 +18,10 @@ use super::{Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::keys::empty;
-use crate::layout::{Layout, Seed};
+use crate::layout::{Layout, Planted, Seed};
 use crate::network::Transport;
 use crate::network::rpc::{Message, Refusal, Request, Response};
 use crate::replica::{Member, Stop};
-use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 #[cfg(test)]
@@ -319,8 +318,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
         }
         let members = Members::new(voters.keys().copied().collect(), BTreeSet::new());
         let held = Held::founding(Index::new(1), members, voters.clone());
-        self.layout
-            .sow(state.shard().id(), &SnapshotBytes::encode(&held, state)?)
+        self.layout.sow_state(state.shard().id(), &held, state)
     }
 
     /// Plants every seed sown since the last call. It takes them while it
@@ -329,7 +327,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
     fn plant(&self) -> Result<()> {
         let _opening = self.opening.lock();
         for (shard, seed) in self.layout.seeds()? {
-            self.plant_one(shard, &seed)?;
+            self.plant_one(shard, seed)?;
         }
         Ok(())
     }
@@ -339,7 +337,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
     /// mail opened is stopped first, and opened again on the seed. It
     /// opens on the state the split kept in the nursery, if it kept one
     /// and the seed is the replica's snapshot. The caller holds `opening`.
-    fn plant_one(&self, shard: ShardId, seed: &Seed) -> Result<()> {
+    fn plant_one(&self, shard: ShardId, seed: Seed) -> Result<()> {
         let open = self.replicas.lock().get(&shard).cloned();
         if let Some(replica) = open {
             if replica.is_initialized() {
@@ -350,11 +348,8 @@ impl<C: Config, T: Transport> Shared<C, T> {
             replica.shutdown(Stop::Cleanly)?;
         }
         match seed {
-            Seed::Encoded(bytes) => {
-                let snapshots = SnapshotDir::open(&self.layout.home(shard).snapshot())?;
-                if snapshots.load()?.is_none() {
-                    snapshots.store(bytes)?;
-                } else {
+            Seed::Encoded => {
+                if self.layout.plant_snapshot(shard)? == Planted::Held {
                     self.nursery.forget(shard);
                 }
             }

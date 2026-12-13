@@ -26,7 +26,9 @@ use std::path::Path;
 use oleaph_consensus::NodeId;
 use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
 
-use super::{Config, Core, Event, Hard, Keeping, Patience, Recall, Role, Snapshot, Time, Write};
+use super::{
+    Config, Core, Event, Hard, Keeping, Patience, Recall, Role, Snapshot, Sprout, Time, Write,
+};
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
 use crate::message::{Answer, Append, Message, Plea, Verdict};
@@ -399,6 +401,7 @@ impl Driven {
         self.base = Base::new(last, Some((first, members.clone())));
         self.disk = vec![Entry::new(Term::ZERO, Payload::Change(members))];
         self.crash();
+        self.core.sprout(Sprout::Votes);
     }
 
     fn crash(&mut self) {

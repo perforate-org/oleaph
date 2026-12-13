@@ -211,6 +211,11 @@ impl ShardMachine {
         }))))
     }
 
+    /// Where its splits keep the first states of the shards they make.
+    pub(crate) fn nursery(&self) -> Nursery {
+        self.0.read().nursery.clone()
+    }
+
     /// Runs `read` against the state as this replica has applied it.
     pub(crate) fn read<R>(&self, read: impl FnOnce(&ShardStateOn<AnyMedium>) -> R) -> R {
         read(&self.0.read().state)
@@ -568,7 +573,7 @@ impl Imaging for ShardImaging {
         let (held, taken) = cut.map_err(|error| Error::from(error).into_io())?;
         // The log this image stands in for sows the seeds of its splits
         // again when it applies again: they must be in place first.
-        let nursery = machine.0.read().nursery.clone();
+        let nursery = machine.nursery();
         nursery.sown_through(held.applied)?;
         let mut meta = Vec::new();
         held.put(&mut meta);

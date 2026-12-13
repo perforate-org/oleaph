@@ -13,7 +13,7 @@
 //! one. It goes to other replicas in chunks, as `crate::network` sends it.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, BufWriter, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +31,8 @@ pub(crate) mod staging;
 /// Version 2 added peers to the membership, version 3 the readable
 /// versions of each key, version 4 the shard.
 const FORMAT: Format = Format::new(*b"OLRS", 1);
-const FILE: &str = "snapshot";
+/// The file that holds a snapshot, in its directory.
+pub(crate) const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
 
 /// A snapshot's state by its chunks, as [`ShardState::chunks`] cuts it,
@@ -178,6 +179,7 @@ impl SnapshotBytes {
     }
 
     /// Encodes `state` with `meta`.
+    #[cfg(test)]
     pub(crate) fn encode<T: Meta, M: Medium>(
         meta: &T,
         state: &ShardStateOn<M>,
@@ -188,13 +190,7 @@ impl SnapshotBytes {
     /// Encodes the state in `chunks`, as [`ShardState::chunks`] cuts it,
     /// with `meta`.
     pub(crate) fn of_chunks<T: Meta>(meta: &T, chunks: &[Vec<u8>]) -> io::Result<Self> {
-        let mut head = Vec::new();
-        meta.put(&mut head);
-        let framed = FORMAT.write(Vec::new(), |out| {
-            out.write_all(&head)?;
-            put_state(out, chunks)
-        })?;
-        Ok(Self::from_vec(framed))
+        frame(Vec::new(), meta, chunks).map(Self::from_vec)
     }
 
     /// The metadata and the state.
@@ -211,6 +207,16 @@ impl SnapshotBytes {
         reader.finish()?;
         Ok((meta, chunks))
     }
+}
+
+/// Writes the snapshot of the state in `chunks` with `meta` to `out`.
+fn frame<W: io::Write, T: Meta>(out: W, meta: &T, chunks: &[Vec<u8>]) -> io::Result<W> {
+    let mut head = Vec::new();
+    meta.put(&mut head);
+    FORMAT.write(out, |out| {
+        out.write_all(&head)?;
+        put_state(out, chunks)
+    })
 }
 
 fn decode<T: Meta>(framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
@@ -260,6 +266,23 @@ impl SnapshotDir {
     pub(crate) fn store(&self, snapshot: &SnapshotBytes) -> Result<()> {
         disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
             file.write_all(snapshot.as_slice())
+        })?;
+        Ok(())
+    }
+
+    /// Replaces the stored snapshot with that of `state` with `meta`,
+    /// durably, encoded straight into its file.
+    pub(crate) fn store_state<T: Meta, M: Medium>(
+        &self,
+        meta: &T,
+        state: &ShardStateOn<M>,
+    ) -> Result<()> {
+        let chunks = state.chunks()?;
+        disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
+            frame(BufWriter::new(file), meta, &chunks)?
+                .into_inner()
+                .map_err(io::IntoInnerError::into_error)
+                .map(drop)
         })?;
         Ok(())
     }

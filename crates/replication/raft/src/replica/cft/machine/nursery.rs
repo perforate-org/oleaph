@@ -2,13 +2,13 @@
 //! memory beside the seeds sown for them until their replicas open, and
 //! the seeds being written meanwhile.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use oleaph_cft::Index;
+use oleaph_cft::{Index, Sprout};
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::AnyMedium;
 use parking_lot::{Condvar, Mutex};
@@ -16,7 +16,6 @@ use parking_lot::{Condvar, Mutex};
 use super::Held;
 use crate::config::Drive;
 use crate::layout::Home;
-use crate::snapshot::SnapshotBytes;
 
 /// The first state of a shard a split made, as of the split: what the
 /// seed sown for it decodes to.
@@ -33,6 +32,9 @@ pub(super) type Start = (Held, ShardStateOn<AnyMedium>);
 #[derive(Debug, Clone)]
 pub(crate) struct Nursery {
     starts: Arc<Mutex<BTreeMap<ShardId, Start>>>,
+    /// The new shards whose replicas here stand for election as soon as
+    /// they first open: this node led the splits that make them.
+    standing: Arc<Mutex<BTreeSet<ShardId>>>,
     sowing: Arc<Sowing>,
     planting: Arc<OnceLock<Planting>>,
     drive: Drive,
@@ -53,9 +55,31 @@ impl Nursery {
     pub(crate) fn driven(drive: Drive) -> Self {
         Self {
             starts: Arc::default(),
+            standing: Arc::default(),
             sowing: Arc::default(),
             planting: Arc::default(),
             drive,
+        }
+    }
+
+    /// Has the replica here of `shard`, which a split this node leads
+    /// makes, stand for election as soon as it first opens.
+    pub(crate) fn stand(&self, shard: ShardId) {
+        let _new: bool = self.standing.lock().insert(shard);
+    }
+
+    /// Takes back [`Nursery::stand`]: the split did not happen.
+    pub(crate) fn sit(&self, shard: ShardId) {
+        let _was: bool = self.standing.lock().remove(&shard);
+    }
+
+    /// What the replica of `shard` does at once when it first opens on its
+    /// seed: it stands if [`Nursery::stand`] said so, and votes anyway.
+    pub(crate) fn sprout(&self, shard: ShardId) -> Sprout {
+        if self.standing.lock().remove(&shard) {
+            Sprout::Stands
+        } else {
+            Sprout::Votes
         }
     }
 
@@ -81,7 +105,7 @@ impl Nursery {
             Drive::Runtime => None,
         };
         let Some(copy) = aside else {
-            home.sow(shard, &SnapshotBytes::encode(held, state)?)
+            home.sow_state(shard, held, state)
                 .map_err(crate::Error::into_io)?;
             self.keep(shard, start);
             return Ok(());
@@ -105,8 +129,7 @@ impl Nursery {
     /// went.
     fn write_seed(&self, home: &Home, shard: ShardId, start: &Start) {
         let (held, state) = start;
-        let written = SnapshotBytes::encode(held, state)
-            .and_then(|seed| home.sow(shard, &seed).map_err(crate::Error::into_io));
+        let written = home.sow_state(shard, held, state);
         match written {
             Ok(()) => {
                 self.sowing.ended(shard, Fate::Written);
@@ -271,6 +294,12 @@ impl Ground {
         &self.home
     }
 
+    /// What the replica of `shard` does at once when it first opens on its
+    /// seed (see [`Nursery::sprout`]).
+    pub(crate) fn sprout(&self, shard: ShardId) -> Sprout {
+        self.nursery.sprout(shard)
+    }
+
     /// Its home and nursery.
     pub(super) fn into_parts(self) -> (Home, Nursery) {
         (self.home, self.nursery)
@@ -309,6 +338,23 @@ mod tests {
         nursery.sown_through(Index::new(3)).unwrap();
         wrote.join().unwrap();
         assert!(!nursery.sowing(shard));
+    }
+
+    #[test]
+    fn only_the_shard_a_split_here_stands_for_sprouts_to_stand_and_once() {
+        let nursery = Nursery::default();
+        let (led, other, unsplit) = (ShardId::new(5), ShardId::new(6), ShardId::new(7));
+        nursery.stand(led);
+        nursery.stand(unsplit);
+        nursery.sit(unsplit);
+        assert_eq!(nursery.sprout(other), Sprout::Votes, "led elsewhere");
+        assert_eq!(nursery.sprout(unsplit), Sprout::Votes, "the split failed");
+        assert_eq!(nursery.sprout(led), Sprout::Stands, "led here");
+        assert_eq!(
+            nursery.sprout(led),
+            Sprout::Votes,
+            "only when it first opens"
+        );
     }
 
     #[test]
