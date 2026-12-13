@@ -63,10 +63,11 @@ impl Default for Limits {
     }
 }
 
-/// Runs scripts in Lua 5.1, in a state each thread keeps: each script
-/// in an environment of its own, so that what one leaves no other sees,
-/// and every replica comes to what a state opened for the script alone
-/// would.
+/// Runs scripts in Lua 5.1, in a state each thread keeps.
+///
+/// Each script runs in an environment of its own, so that what one
+/// leaves no other sees, and every replica comes to what a state opened
+/// for the script alone would.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lua51 {
     limits: Limits,
