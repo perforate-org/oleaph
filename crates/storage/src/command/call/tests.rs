@@ -177,11 +177,13 @@ proptest! {
         args in prop::collection::vec(bytes(), 0..4),
         body in prop::option::of(bytes()),
         function in prop::option::of(bytes()),
+        read_only: bool,
     ) {
         let call = match function {
             Some(name) => Call::function(Digest::new(bytes_of), name, keys, args),
             None => Call::new(Digest::new(bytes_of), keys, args),
         };
+        let call = call.with_access(if read_only { super::Access::Read } else { super::Access::Write });
         let call = match body {
             Some(body) => call.with_body(body),
             None => call,

@@ -30,7 +30,8 @@ impl Interpret for Words {
                 let mut words = vec![b"SET".to_vec()];
                 words.extend(call.keys().first().cloned());
                 words.extend(call.args().first().cloned());
-                Local::new(session).command(crate::read(Request::new(words)).unwrap())
+                Local::with_access(session, call.access())
+                    .command(crate::read(Request::new(words)).unwrap())
             }
             b"echo" => Reply::Array(
                 call.keys()
@@ -178,4 +179,32 @@ fn a_failed_script_replies_its_error_and_bad_counts_are_refused() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn a_read_only_script_writes_nothing() {
+    let memory = Memory::default();
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 0);
+    let refused = Reply::from(crate::refusal::Refusal::Scripted(
+        crate::refusal::Refusal::ReadOnlyScript.to_string(),
+    ));
+    assert_eq!(run(&mut connection, "EVAL_RO set 1 k v"), refused);
+    let sha = Digest::of(b"set").hex();
+    assert_eq!(
+        run(&mut connection, &format!("EVALSHA_RO {sha} 1 k v")),
+        refused
+    );
+    assert_eq!(run(&mut connection, "GET k"), Reply::Nil);
+    assert_eq!(
+        run(&mut connection, "EVAL_RO echo 1 a"),
+        Reply::Array(vec![bulk("a")])
+    );
+    assert_eq!(run(&mut connection, "FUNCTION LOAD lib=set~"), bulk("lib"));
+    assert_eq!(
+        run(&mut connection, "FCALL set 1 k v"),
+        refused,
+        "a function that says it never writes must not"
+    );
+    assert_eq!(run(&mut connection, "GET k"), Reply::Nil);
 }

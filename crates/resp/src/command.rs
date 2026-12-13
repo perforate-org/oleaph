@@ -4,6 +4,8 @@
 pub use oleaph_client::{Ask, Order, Place};
 pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
+pub use oleaph_storage::Access;
+
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
 use std::time::Duration;
@@ -507,6 +509,8 @@ pub enum Eval {
         keys: Vec<Vec<u8>>,
         /// What it is given.
         args: Vec<Vec<u8>>,
+        /// Whether it may write: not by `EVAL_RO`.
+        access: Access,
     },
     /// `EVALSHA sha1 numkeys [key ...] [arg ...]` and `EVALSHA_RO`: run
     /// the script of that digest, `None` when the words name no digest.
@@ -517,6 +521,8 @@ pub enum Eval {
         keys: Vec<Vec<u8>>,
         /// What it is given.
         args: Vec<Vec<u8>>,
+        /// Whether it may write: not by `EVALSHA_RO`.
+        access: Access,
     },
     /// `SCRIPT LOAD script`: keep the script, and answer its digest.
     Load(Vec<u8>),
@@ -565,16 +571,6 @@ pub enum Function {
     },
     /// `FUNCTION FLUSH [ASYNC | SYNC]`: keep no library.
     Flush,
-}
-
-/// Whether a function may write: `FCALL` or `FCALL_RO`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Access {
-    /// It may: `FCALL`.
-    Write,
-    /// It must say it never writes: `FCALL_RO`.
-    Read,
 }
 
 /// What becomes of a library of the name of one `FUNCTION LOAD` loads.

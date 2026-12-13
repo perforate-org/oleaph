@@ -99,7 +99,10 @@ impl Lua51 {
                 *kept = Ground::new(self.limits).ok();
             }
             let ground = kept.as_ref()?;
-            let run = ground.run(Task::new(body, call, now), &Local::new(session));
+            let run = ground.run(
+                Task::new(body, call, now),
+                &Local::with_access(session, call.access()),
+            );
             run.settles(self.limits).then(|| run.into_reply())
         });
         if let Some(reply) = kept {
@@ -108,7 +111,10 @@ impl Lua51 {
         session.forget();
         let ground = Ground::new(self.limits).map_err(|error| failed(&error))?;
         ground
-            .run(Task::new(body, call, now), &Local::new(session))
+            .run(
+                Task::new(body, call, now),
+                &Local::with_access(session, call.access()),
+            )
             .into_reply()
     }
 }

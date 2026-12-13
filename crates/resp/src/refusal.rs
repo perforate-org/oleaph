@@ -182,6 +182,9 @@ pub enum Refusal {
     /// library registers.
     #[error("ERR Function {0} already exists")]
     FunctionExists(String),
+    /// A script that must write nothing wrote.
+    #[error("ERR Write commands are not allowed from read-only scripts.")]
+    ReadOnlyScript,
     /// `FCALL_RO` of a function without the flag `no-writes`.
     #[error("ERR Can not execute a script with write flag using *_ro command.")]
     WritingFunction,

@@ -49,20 +49,27 @@ impl Scripts {
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
         match eval {
-            Eval::Body { body, keys, args } => {
+            Eval::Body {
+                body,
+                keys,
+                args,
+                access,
+            } => {
                 routed(&keys)?;
                 let digest = self.keep(&body);
-                call(
-                    keyspace,
-                    Call::new(digest, keys, args),
-                    Some(Arc::from(body)),
-                )
-                .await
+                let made = Call::new(digest, keys, args).with_access(access);
+                call(keyspace, made, Some(Arc::from(body))).await
             }
-            Eval::Digest { digest, keys, args } => {
+            Eval::Digest {
+                digest,
+                keys,
+                args,
+                access,
+            } => {
                 let digest = digest.ok_or(Refusal::NoScript)?;
                 routed(&keys)?;
-                call(keyspace, Call::new(digest, keys, args), self.body(digest)).await
+                let made = Call::new(digest, keys, args).with_access(access);
+                call(keyspace, made, self.body(digest)).await
             }
             Eval::Load(body) => Ok(Reply::Bulk(self.keep(&body).hex().into_bytes())),
             Eval::Exists(digests) => Ok(Reply::Array(

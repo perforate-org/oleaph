@@ -69,12 +69,15 @@ impl Libraries {
                     return Err(Refusal::WritingFunction);
                 }
                 let code = library.code().into();
-                call(
-                    keyspace,
-                    Call::function(Digest::of(library.code()), name, keys, args),
-                    Some(code),
-                )
-                .await
+                // A function that says it never writes runs as one that
+                // must not, as `FCALL_RO` runs it.
+                let runs = match writes {
+                    Some(Writes::Never) => Access::Read,
+                    Some(Writes::May | _) | None => Access::Write,
+                };
+                let made =
+                    Call::function(Digest::of(library.code()), name, keys, args).with_access(runs);
+                call(keyspace, made, Some(code)).await
             }
             Function::Load { code, kept } => {
                 let library = match oleaph_storage::register(&code) {

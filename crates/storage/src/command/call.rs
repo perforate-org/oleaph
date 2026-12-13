@@ -75,6 +75,7 @@ pub struct Call {
     args: Vec<Vec<u8>>,
     body: Option<Vec<u8>>,
     callee: Callee,
+    access: Access,
     /// The first key of its names and the first past them all: what
     /// [`Call::reach`] tells, kept as it borrows.
     reach: Option<(Vec<u8>, Vec<u8>)>,
@@ -98,6 +99,7 @@ impl Call {
             args,
             body: None,
             callee: Callee::Script,
+            access: Access::Write,
             reach,
         }
     }
@@ -156,6 +158,20 @@ impl Call {
     #[must_use]
     pub const fn callee(&self) -> &Callee {
         &self.callee
+    }
+
+    /// The call, which may write only if `access` lets it: its script
+    /// fails if it writes where it may not.
+    #[must_use]
+    pub const fn with_access(mut self, access: Access) -> Self {
+        self.access = access;
+        self
+    }
+
+    /// Whether it may write.
+    #[must_use]
+    pub const fn access(&self) -> Access {
+        self.access
     }
 
     /// The slot it runs in: its first name's, or its digest's when it
@@ -283,8 +299,9 @@ impl Call {
 
     /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
-    /// `0` for a script, or `1 | name` for a library's function: each
-    /// key, arg, body and name length prefixed.
+    /// `0` for a script, or `1 | name` for a library's function, then `0`
+    /// when it may write or `1` when it must not: each key, arg, body and
+    /// name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(self.digest.bytes());
         for list in [&self.keys, &self.args] {
@@ -308,6 +325,10 @@ impl Call {
                 put_bytes(out, name).map_err(Error::too_large)?;
             }
         }
+        out.push(match self.access {
+            Access::Write => WRITE,
+            Access::Read => READ,
+        });
         Ok(())
     }
 
@@ -331,9 +352,15 @@ impl Call {
             FUNCTION => Callee::Function(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
+        let access = match reader.read::<u8>()? {
+            WRITE => Access::Write,
+            READ => Access::Read,
+            other => return Err(DecodeError::Tag(other)),
+        };
         Ok(Self {
             body,
             callee,
+            access,
             ..Self::new(digest, keys, args)
         })
     }
@@ -360,6 +387,19 @@ const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
+const WRITE: u8 = 0;
+const READ: u8 = 1;
+
+/// Whether a call may write: `EVAL_RO`, `FCALL_RO` and a call of a
+/// function flagged `no-writes` must not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Access {
+    /// It may.
+    Write,
+    /// It must not: its script fails if it tries.
+    Read,
+}
 
 /// What of its body a call runs.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

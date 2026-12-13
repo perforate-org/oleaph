@@ -1,7 +1,7 @@
 use oleaph_resp::Reply;
-use oleaph_storage::{Call, Digest, KvState, Library, Registered, Writes, register};
+use oleaph_storage::{Access, Call, Digest, KvState, Library, Registered, Writes, register};
 
-use super::{apply, bulk, error, interpreting, replied};
+use super::{apply, bulk, call, error, interpreting, replied};
 
 const LIBRARY: &str = "#!lua name=counters
 local function bump(keys, args)
@@ -218,4 +218,38 @@ fn registering_checks_what_it_is_given() {
 #[test]
 fn a_library_without_metadata_is_refused() {
     assert_eq!(refused("return 1"), "ERR Missing library metadata");
+}
+
+#[test]
+fn a_read_only_call_writes_nothing() {
+    let mut state = KvState::default();
+    let set = call("redis.call('SET', KEYS[1], 'x') return 1", &["k"], &[]);
+    assert_eq!(
+        apply(&mut state, 1, set.with_access(Access::Read)),
+        replied(
+            1,
+            &error("ERR Write commands are not allowed from read-only scripts.")
+        )
+    );
+    let caught = call(
+        "local r = redis.pcall('SET', KEYS[1], 'x') return {r.err, redis.call('GET', KEYS[1])}",
+        &["k"],
+        &[],
+    );
+    assert_eq!(
+        apply(&mut state, 2, caught.with_access(Access::Read)),
+        replied(
+            2,
+            &Reply::Array(vec![
+                bulk("ERR Write commands are not allowed from read-only scripts."),
+                Reply::Nil,
+            ])
+        ),
+        "the refused write left nothing"
+    );
+    let get = call("return redis.call('GET', KEYS[1])", &["k"], &[]);
+    assert_eq!(
+        apply(&mut state, 3, get.with_access(Access::Read)),
+        replied(3, &Reply::Nil)
+    );
 }

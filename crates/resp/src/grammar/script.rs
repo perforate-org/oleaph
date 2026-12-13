@@ -7,18 +7,30 @@ use crate::command::{Access, Command, Eval, Function, Kept, Listed};
 use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 
-/// `EVAL script numkeys [key ...] [arg ...]`.
-pub(super) fn eval(mut words: Words) -> Result<Command, Refusal> {
+/// `EVAL script numkeys [key ...] [arg ...]`, and `EVAL_RO` as `access`
+/// says.
+pub(super) fn eval(mut words: Words, access: Access) -> Result<Command, Refusal> {
     let body = words.next()?;
     let (keys, args) = keyed(words)?;
-    Ok(Command::Eval(Eval::Body { body, keys, args }))
+    Ok(Command::Eval(Eval::Body {
+        body,
+        keys,
+        args,
+        access,
+    }))
 }
 
-/// `EVALSHA sha1 numkeys [key ...] [arg ...]`.
-pub(super) fn eval_sha(mut words: Words) -> Result<Command, Refusal> {
+/// `EVALSHA sha1 numkeys [key ...] [arg ...]`, and `EVALSHA_RO` as
+/// `access` says.
+pub(super) fn eval_sha(mut words: Words, access: Access) -> Result<Command, Refusal> {
     let digest = digest(&words.next()?);
     let (keys, args) = keyed(words)?;
-    Ok(Command::Eval(Eval::Digest { digest, keys, args }))
+    Ok(Command::Eval(Eval::Digest {
+        digest,
+        keys,
+        args,
+        access,
+    }))
 }
 
 /// `SCRIPT LOAD script`, `SCRIPT EXISTS sha1 ...` and `SCRIPT FLUSH
