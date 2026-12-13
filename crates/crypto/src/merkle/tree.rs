@@ -7,6 +7,7 @@
 //! and every walk keeps its own path.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::ops::Bound;
 
 use crate::merkle::bits::{Position, Side, side, split};
@@ -99,86 +100,22 @@ impl Tree {
 
     /// Sets `key`'s digest to `digest`, and gives the one it replaced.
     pub fn insert(&mut self, key: &[u8], digest: Digest) -> Option<Digest> {
-        let Some((found, mut path)) = self.descend(key) else {
-            let added = self.put(Node::Leaf {
-                key: key.to_vec(),
-                digest,
-                hash: leaf(key, digest),
-            });
-            self.root = Some(added);
-            self.len = 1;
-            return None;
-        };
-        let Node::Leaf {
-            key: held,
-            digest: old,
-            hash,
-        } = self.slot(found)?
-        else {
-            return None;
-        };
-        let Some(at) = split(key, held) else {
-            let replaced = *old;
-            *old = digest;
-            *hash = leaf(key, digest);
-            self.refresh_all(&path);
-            return Some(replaced);
-        };
-        // The new branch goes above the first one on the path that splits
-        // a later bit: every key under it shares the bits before that.
-        let depth = path
-            .iter()
-            .position(|(index, _)| {
-                matches!(self.node(*index), Some(Node::Fork { at: later, .. }) if *later > at)
-            })
-            .unwrap_or(path.len());
-        let below = path.get(depth).map_or(found, |(index, _)| *index);
-        path.truncate(depth);
-        let added = self.put(Node::Leaf {
-            key: key.to_vec(),
-            digest,
-            hash: leaf(key, digest),
-        });
-        let (left, right) = match side(key, at) {
-            Side::Left => (added, below),
-            Side::Right => (below, added),
-        };
-        let branch = self.put(Node::Fork {
-            at,
-            left,
-            right,
-            hash: digest,
-            first: left,
-            last: right,
-        });
-        self.refresh(branch);
-        self.link(path.last().copied(), branch);
-        self.refresh_all(&path);
-        self.len = self.len.saturating_add(1);
-        None
+        self.batch().insert(key, digest)
     }
 
     /// Takes `key` out, and gives its digest, if it held `key`.
     pub fn remove(&mut self, key: &[u8]) -> Option<Digest> {
-        let (found, mut path) = self.descend(key)?;
-        let removed = match self.node(found)? {
-            Node::Leaf {
-                key: held, digest, ..
-            } if held == key => *digest,
-            Node::Leaf { .. } | Node::Fork { .. } => return None,
-        };
-        self.free(found);
-        match path.pop() {
-            None => self.root = None,
-            Some((parent, went)) => {
-                let sibling = self.child(parent, went.other())?;
-                self.free(parent);
-                self.link(path.last().copied(), sibling);
-                self.refresh_all(&path);
-            }
+        self.batch().remove(key)
+    }
+
+    /// Changes to make together: the hashes they touch are brought up to
+    /// date once, as the [`Batch`] drops, so that a branch many of them
+    /// pass is hashed once rather than once for each.
+    pub fn batch(&mut self) -> Batch<'_> {
+        Batch {
+            tree: self,
+            stale: HashSet::new(),
         }
-        self.len = self.len.saturating_sub(1);
-        Some(removed)
     }
 
     /// The tree cut down to what shows every key it holds in `range` and
@@ -337,10 +274,28 @@ impl Tree {
         }
     }
 
-    /// Brings the branches on `path` up to date, the deepest first.
-    fn refresh_all(&mut self, path: &[(Index, Side)]) {
-        for (index, _) in path.iter().rev() {
-            self.refresh(*index);
+    /// Brings the `stale` branches up to date, each after those below it.
+    /// Every branch above a stale one is stale too, so a walk from the
+    /// root that goes only into stale branches meets them all.
+    fn settle(&mut self, stale: &HashSet<Index>) {
+        let mut walk: Vec<(Index, Visit)> = self
+            .root
+            .map(|root| (root, Visit::Enter))
+            .into_iter()
+            .collect();
+        while let Some((index, visit)) = walk.pop() {
+            match visit {
+                Visit::Leave => self.refresh(index),
+                Visit::Enter if stale.contains(&index) => {
+                    walk.push((index, Visit::Leave));
+                    let below = self
+                        .child(index, Side::Left)
+                        .into_iter()
+                        .chain(self.child(index, Side::Right));
+                    walk.extend(below.map(|child| (child, Visit::Enter)));
+                }
+                Visit::Enter => {}
+            }
         }
     }
 
@@ -393,6 +348,120 @@ impl Tree {
     }
 }
 
+/// Changes to a [`Tree`] whose hashes are brought up to date when it
+/// drops: until then the tree holds the keys, but not yet their hashes.
+#[derive(Debug)]
+pub struct Batch<'tree> {
+    tree: &'tree mut Tree,
+    /// The branches whose hashes the changes made out of date: with each,
+    /// every branch above it.
+    stale: HashSet<Index>,
+}
+
+impl Batch<'_> {
+    /// Sets `key`'s digest to `digest`, and gives the one it replaced.
+    pub fn insert(&mut self, key: &[u8], digest: Digest) -> Option<Digest> {
+        let Some((found, mut path)) = self.tree.descend(key) else {
+            let added = self.tree.put(Node::Leaf {
+                key: key.to_vec(),
+                digest,
+                hash: leaf(key, digest),
+            });
+            self.tree.root = Some(added);
+            self.tree.len = 1;
+            return None;
+        };
+        let Node::Leaf {
+            key: held,
+            digest: old,
+            hash,
+        } = self.tree.slot(found)?
+        else {
+            return None;
+        };
+        let Some(at) = split(key, held) else {
+            let replaced = *old;
+            *old = digest;
+            *hash = leaf(key, digest);
+            self.mark(&path);
+            return Some(replaced);
+        };
+        // The new branch goes above the first one on the path that splits
+        // a later bit: every key under it shares the bits before that.
+        let depth = path
+            .iter()
+            .position(|(index, _)| {
+                matches!(self.tree.node(*index), Some(Node::Fork { at: later, .. }) if *later > at)
+            })
+            .unwrap_or(path.len());
+        let below = path.get(depth).map_or(found, |(index, _)| *index);
+        path.truncate(depth);
+        let added = self.tree.put(Node::Leaf {
+            key: key.to_vec(),
+            digest,
+            hash: leaf(key, digest),
+        });
+        let (left, right) = match side(key, at) {
+            Side::Left => (added, below),
+            Side::Right => (below, added),
+        };
+        let branch = self.tree.put(Node::Fork {
+            at,
+            left,
+            right,
+            hash: digest,
+            first: left,
+            last: right,
+        });
+        let _new = self.stale.insert(branch);
+        self.tree.link(path.last().copied(), branch);
+        self.mark(&path);
+        self.tree.len = self.tree.len.saturating_add(1);
+        None
+    }
+
+    /// Takes `key` out, and gives its digest, if it held `key`.
+    pub fn remove(&mut self, key: &[u8]) -> Option<Digest> {
+        let (found, mut path) = self.tree.descend(key)?;
+        let removed = match self.tree.node(found)? {
+            Node::Leaf {
+                key: held, digest, ..
+            } if held == key => *digest,
+            Node::Leaf { .. } | Node::Fork { .. } => return None,
+        };
+        self.tree.free(found);
+        match path.pop() {
+            None => self.tree.root = None,
+            Some((parent, went)) => {
+                let sibling = self.tree.child(parent, went.other())?;
+                self.tree.free(parent);
+                self.tree.link(path.last().copied(), sibling);
+                self.mark(&path);
+            }
+        }
+        self.tree.len = self.tree.len.saturating_sub(1);
+        Some(removed)
+    }
+
+    /// Marks the branches on `path` out of date.
+    fn mark(&mut self, path: &[(Index, Side)]) {
+        self.stale.extend(path.iter().map(|(index, _)| *index));
+    }
+}
+
+impl Drop for Batch<'_> {
+    fn drop(&mut self) {
+        self.tree.settle(&self.stale);
+    }
+}
+
+/// Whether a walk comes to a branch, or leaves it once below it is done.
+#[derive(Debug, Clone, Copy)]
+enum Visit {
+    Enter,
+    Leave,
+}
+
 /// The keys a witness shows: those between the nearest keys outside the
 /// range on either side, or without end where there is none.
 struct Shown<'a> {
@@ -415,6 +484,7 @@ impl Shown<'_> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::ops::Bound;
 
     use proptest::prelude::*;
 
@@ -488,6 +558,55 @@ mod tests {
     }
 
     proptest! {
+        /// Writes made in a batch, on a tree that held some keys, leave
+        /// it as the same writes made one by one would: the same root,
+        /// and witnesses that show what it holds.
+        #[test]
+        fn a_batch_writes_what_writes_one_by_one_would(
+            before in writes(),
+            batched in writes(),
+            low in proptest::collection::vec(0u8..3, 0..3),
+        ) {
+            let mut tree = Tree::new();
+            let mut model = BTreeMap::new();
+            for (key, content) in before {
+                if let Some(content) = content {
+                    let _old = tree.insert(&key, digest(content));
+                    let _held = model.insert(key, digest(content));
+                } else {
+                    let _old = tree.remove(&key);
+                    let _held = model.remove(&key);
+                }
+            }
+            {
+                let mut batch = tree.batch();
+                for (key, content) in batched {
+                    let (held, expected) = if let Some(content) = content {
+                        (
+                            batch.insert(&key, digest(content)),
+                            model.insert(key.clone(), digest(content)),
+                        )
+                    } else {
+                        (batch.remove(&key), model.remove(&key))
+                    };
+                    prop_assert_eq!(held, expected);
+                }
+            }
+            prop_assert_eq!(tree.len(), model.len());
+            prop_assert_eq!(tree.root(), rebuilt(&model).root());
+            let range = (Bound::Included(low.as_slice()), Bound::Unbounded);
+            let witness = tree.witness(range);
+            let shown = witness.verify(tree.root(), range);
+            let expected: Vec<(Vec<u8>, Digest)> = model
+                .range::<[u8], _>(range)
+                .map(|(key, held)| (key.clone(), *held))
+                .collect();
+            prop_assert_eq!(
+                shown.map(|shown| shown.into_iter().map(|(key, held)| (key.to_vec(), held)).collect::<Vec<_>>()),
+                Ok(expected)
+            );
+        }
+
         /// A tree holds what a map holds, and its root follows from what
         /// it holds alone, not from the order of the writes.
         #[test]
