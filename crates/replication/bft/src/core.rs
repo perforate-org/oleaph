@@ -239,6 +239,9 @@ pub struct Core {
     shared: Option<Share>,
     /// The height its state is at, and that state's attested root.
     stated: Option<(Height, Digest)>,
+    /// The last state it attested: one behind `stated` it attests once
+    /// its view is idle, or on a stall.
+    vouched: Option<(Height, Digest)>,
     /// The attestations it collects.
     attestations: Attestations,
     /// The change it decided, which ends the epoch at the last decided
@@ -353,6 +356,7 @@ impl Core {
             tally: Tally::since(certified),
             shared: None,
             stated: None,
+            vouched: None,
             attestations: Attestations::default(),
             ending: None,
             handed: BTreeSet::new(),
@@ -911,8 +915,9 @@ impl Core {
             Event::Stated(height, root, attesting) => {
                 self.stated = Some((height, root));
                 // A block after the first in its window is attested once
-                // nothing follows it: the state stays there for a while.
-                if attesting == Attesting::Now || self.idle() {
+                // nothing follows it, below: the state stays there for a
+                // while.
+                if attesting == Attesting::Now {
                     self.attest();
                 }
                 Ok(())
@@ -923,6 +928,10 @@ impl Core {
             }
         };
         self.restock();
+        // Whatever made its view idle leaves the state where it is.
+        if self.stated != self.vouched && self.idle() {
+            self.attest();
+        }
         if let Err(rejection) = handled {
             // Signed by its sender, but not in this epoch's domain.
             if let (Some(from), Rejection::Forged(signer) | Rejection::Stranger(signer)) =
@@ -1098,6 +1107,7 @@ impl Core {
         let Some(stated) = self.stated else {
             return;
         };
+        self.vouched = Some(stated);
         let attestation = Attestation::sign(
             &self.config.key,
             self.config.domain,
