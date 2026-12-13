@@ -1786,6 +1786,10 @@ fn a_replica_forwards_no_command_the_block_it_entered_on_holds() {
     let forwarded = forwards(&effects);
     assert!(!forwarded.is_empty(), "offers what it holds");
     for (_, commands) in forwarded {
-        assert_eq!(commands, [later.clone()], "only what no block holds");
+        assert_eq!(
+            commands,
+            std::slice::from_ref(&later),
+            "only what no block holds"
+        );
     }
 }
