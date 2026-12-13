@@ -15,13 +15,16 @@
 //! and `redis.sha1hex`. Values cross as Redis converts them.
 
 mod convert;
+mod ground;
 mod random;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
-use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, Variadic, VmState};
+use mlua::{Lua, Value};
 use oleaph_resp::{Local, Protocol, Refusal, Reply, frame::Request};
-use oleaph_storage::{Call, Calling, Digest, Interpret, Interpreted};
+use oleaph_storage::{Call, Calling, Interpret, Interpreted};
+
+use ground::{Ground, Task};
 
 /// How much a script may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,13 +35,23 @@ pub struct Limits {
 
 impl Limits {
     /// At most `instructions` Lua instructions, counted a thousand at a
-    /// time, and `memory` bytes.
+    /// time, and `memory` bytes allocated, collected or not.
     #[must_use]
     pub const fn new(instructions: u64, memory: usize) -> Self {
         Self {
             instructions,
             memory,
         }
+    }
+
+    /// How many instructions a script may run.
+    const fn instructions(self) -> u64 {
+        self.instructions
+    }
+
+    /// How many bytes a script may allocate.
+    const fn memory(self) -> usize {
+        self.memory
     }
 }
 
@@ -49,10 +62,8 @@ impl Default for Limits {
     }
 }
 
-/// How many instructions run between counts.
-const STRIDE: u32 = 1_000;
-
-/// Runs scripts in Lua 5.1, each in a state of its own.
+/// Runs scripts in Lua 5.1, in a state each thread keeps
+/// ([`ground`] says how every replica still comes to the same).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lua51 {
     limits: Limits,
@@ -65,52 +76,38 @@ impl Lua51 {
         Self { limits }
     }
 
-    /// Runs `body` as `call` names it, on `local`: its reply, or the
-    /// error it ended with.
-    fn run(
-        &self,
-        body: &[u8],
-        call: &Call,
-        local: &Local<'_, '_, impl HoldingBound + ?Sized>,
-        now: u64,
-    ) -> Result<Reply, Reply> {
-        let lua = sandbox(self.limits).map_err(|error| failed(&error))?;
-        random::install(&lua, random::seed(call, now)).map_err(|error| failed(&error))?;
-        lua.scope(|scope| {
-            let globals = lua.globals();
-            globals.set("KEYS", strings(&lua, call.keys())?)?;
-            globals.set("ARGV", strings(&lua, call.args())?)?;
-            let redis: Table = globals.get("redis")?;
-            redis.set(
-                "call",
-                scope.create_function(|state, args: Variadic<Value>| {
-                    raised(state, command(local, &args)?)
-                })?,
-            )?;
-            redis.set(
-                "pcall",
-                scope.create_function(|state, args: Variadic<Value>| {
-                    convert::to_lua(state, command(local, &args)?)
-                })?,
-            )?;
-            let chunk: Function = lua
-                .load(body)
-                .set_name(format!("@user_script:{}", call.digest().hex()))
-                .into_function()?;
-            chunk.call::<Value>(())
-        })
-        .map(|value| convert::from_lua(&value))
-        .map_err(|error| failed(&error))
+    /// Runs `body` as `call` names it, on `session`: its reply, or the
+    /// error it ended with. It runs in the state this thread keeps, and
+    /// again in a new one, its writes forgotten, when the kept one's
+    /// run may not stand for a new one's.
+    fn run(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Result<Reply, Reply> {
+        let now = session.now().millis();
+        let kept = KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            if kept
+                .as_ref()
+                .is_none_or(|ground| ground.limits() != self.limits)
+            {
+                *kept = Ground::new(self.limits).ok();
+            }
+            let ground = kept.as_ref()?;
+            let run = ground.run(Task::new(body, call, now), &Local::new(session));
+            run.settles(self.limits).then(|| run.into_reply())
+        });
+        if let Some(reply) = kept {
+            return reply;
+        }
+        session.forget();
+        let ground = Ground::new(self.limits).map_err(|error| failed(&error))?;
+        ground
+            .run(Task::new(body, call, now), &Local::new(session))
+            .into_reply()
     }
 }
 
-/// `words` as a Lua sequence of strings.
-fn strings(lua: &Lua, words: &[Vec<u8>]) -> mlua::Result<Table> {
-    let table = lua.create_table_with_capacity(words.len(), 0)?;
-    for word in words {
-        table.raw_push(lua.create_string(word)?)?;
-    }
-    Ok(table)
+thread_local! {
+    /// The state this thread runs scripts in.
+    static KEPT: RefCell<Option<Ground>> = const { RefCell::new(None) };
 }
 
 /// `reply` as `redis.call` gives it: a refusal raised as an error.
@@ -131,10 +128,8 @@ impl<H: oleaph_storage::Holding<Error = oleaph_storage::Unread> + Send + ?Sized>
 
 impl Interpret for Lua51 {
     fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let now = session.now().millis();
-        let local = Local::new(session);
         let mut out = Vec::new();
-        match self.run(body, call, &local, now) {
+        match self.run(body, call, session) {
             Ok(reply) => {
                 reply.encode(Protocol::Resp3, &mut out);
                 Interpreted::Replied(out)
@@ -147,71 +142,6 @@ impl Interpret for Lua51 {
     }
 }
 
-/// A state with only what a script may use, within `limits`.
-fn sandbox(limits: Limits) -> mlua::Result<Lua> {
-    let lua = Lua::new_with(
-        StdLib::TABLE | StdLib::STRING | StdLib::MATH,
-        LuaOptions::default(),
-    )?;
-    let _before = lua.set_memory_limit(limits.memory)?;
-    let left = Cell::new(limits.instructions);
-    lua.set_hook(
-        HookTriggers::new().every_nth_instruction(STRIDE),
-        move |_lua, _debug| {
-            let now = left.get().saturating_sub(u64::from(STRIDE));
-            left.set(now);
-            if now == 0 {
-                return Err(mlua::Error::RuntimeError(
-                    "ERR script ran past its instruction limit".to_owned(),
-                ));
-            }
-            Ok(VmState::Continue)
-        },
-    )?;
-    let globals = lua.globals();
-    for name in [
-        "dofile",
-        "loadfile",
-        "load",
-        "loadstring",
-        "print",
-        "collectgarbage",
-        "module",
-        "require",
-        "newproxy",
-        "gcinfo",
-    ] {
-        globals.raw_remove(name)?;
-    }
-    let redis = lua.create_table()?;
-    redis.set(
-        "error_reply",
-        lua.create_function(|lua, message: mlua::LuaString| {
-            let table = lua.create_table()?;
-            table.set("err", message)?;
-            Ok(table)
-        })?,
-    )?;
-    redis.set(
-        "status_reply",
-        lua.create_function(|lua, message: mlua::LuaString| {
-            let table = lua.create_table()?;
-            table.set("ok", message)?;
-            Ok(table)
-        })?,
-    )?;
-    redis.set(
-        "sha1hex",
-        lua.create_function(|_, text: mlua::LuaString| Ok(Digest::of(&text.as_bytes()).hex()))?,
-    )?;
-    redis.set(
-        "log",
-        lua.create_function(|_, _args: Variadic<Value>| Ok(()))?,
-    )?;
-    globals.set("redis", redis)?;
-    Ok(lua)
-}
-
 /// Runs the command `args` name on `local`: its reply, a refusal among
 /// them.
 fn command(
@@ -222,7 +152,7 @@ fn command(
     for arg in args {
         words.push(match arg {
             Value::String(text) => text.as_bytes().to_vec(),
-            Value::Integer(number) => number.to_string().into_bytes(),
+            Value::Integer(number) => convert::integer_text(*number).into_bytes(),
             Value::Number(number) => convert::number_text(*number).into_bytes(),
             Value::Nil
             | Value::Boolean(_)
@@ -255,12 +185,31 @@ fn failed(error: &mlua::Error) -> Reply {
     Reply::Refused(Refusal::Scripted(message(error)))
 }
 
+/// `message` without the traceback Lua gives it.
+fn untraced(message: &str) -> &str {
+    message
+        .split_once("\nstack traceback:")
+        .map_or(message, |(message, _traceback)| message)
+}
+
+/// Whether `error` is a refused allocation.
+fn starved(error: &mlua::Error) -> bool {
+    match error {
+        mlua::Error::MemoryError(_) => true,
+        mlua::Error::RuntimeError(message) => untraced(message) == ground::STARVED,
+        mlua::Error::CallbackError { cause, .. } => starved(cause),
+        mlua::Error::SyntaxError { .. } | _ => false,
+    }
+}
+
 /// What `error` says, its code first.
 fn message(error: &mlua::Error) -> String {
+    if starved(error) {
+        return "ERR script ran past its memory limit".to_owned();
+    }
     let message = match error {
-        mlua::Error::RuntimeError(message) => message.clone(),
+        mlua::Error::RuntimeError(message) => untraced(message).to_owned(),
         mlua::Error::CallbackError { cause, .. } => return message(cause),
-        mlua::Error::MemoryError(_) => "ERR script ran past its memory limit".to_owned(),
         other @ (mlua::Error::SyntaxError { .. } | _) => {
             format!("ERR Error running script: {other}")
         }

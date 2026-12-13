@@ -111,10 +111,11 @@ fn an_error_reply_keeps_the_writes_and_a_failure_drops_them() {
         replied(1, &error("MINE went wrong"))
     );
     let failing = call("redis.call('SET', KEYS[1], '2') error('boom')", &["k"], &[]);
-    let Outcome::Called { reply, .. } = apply(&mut state, 2, failing) else {
-        panic!("a failure replies");
-    };
-    assert!(reply.starts_with(b"-ERR") && reply.windows(4).any(|w| w == b"boom"));
+    assert_eq!(
+        apply(&mut state, 2, failing),
+        replied(2, &error("ERR user_script:1: boom")),
+        "named as Redis names it, without the traceback"
+    );
     let reading = call("return redis.call('GET', KEYS[1])", &["k"], &[]);
     assert_eq!(
         apply(&mut state, 3, reading),
@@ -188,6 +189,11 @@ fn draws_are_the_same_for_the_same_call_at_the_same_moment() {
 
 #[test]
 fn a_script_stops_at_its_instruction_limit() {
+    assert_eq!(
+        run("for i = 1, 20000 do end return 1", &[], &[]),
+        replied(1, &Reply::Integer(1)),
+        "within the limit"
+    );
     let Outcome::Called { reply, .. } = run("while true do end", &[], &[]) else {
         panic!("a script that never ends fails");
     };
@@ -208,4 +214,72 @@ fn scripts_are_named_as_redis_names_them() {
         run("return redis.sha1hex('')", &[], &[]),
         replied(1, &bulk("da39a3ee5e6b4b0d3255bfef95601890afd80709"))
     );
+}
+
+#[test]
+fn numbers_reach_commands_as_redis_writes_them() {
+    let body = "redis.call('SET', KEYS[1], ARGV[1] + 0) return redis.call('GET', KEYS[1])";
+    for (given, written) in [
+        ("3", "3"),
+        ("1.5", "1.5"),
+        ("-2", "-2"),
+        ("0", "0"),
+        ("1e7", "10000000"),
+        ("1e8", "100000000"),
+        ("-0", "0"),
+        ("4611686018427387904", "4611686018427387904"),
+        ("9223372036854775808", "9223372036854776000"),
+        ("1e23", "1e+23"),
+        ("1.234567890123e19", "12345678901230000000"),
+        ("1.234567890123e20", "1.234567890123e+20"),
+        ("0.5", "0.5"),
+        ("0.0001234", "1.234e-4"),
+        ("0.0012345", "0.0012345"),
+        ("1e20", "1e+20"),
+        ("-1.25e20", "-1.25e+20"),
+        ("0.0001", "0.0001"),
+        ("0.00000012", "1.2e-7"),
+        ("123.456", "123.456"),
+        ("1e-300", "1e-300"),
+    ] {
+        assert_eq!(
+            run(body, &["k"], &[given]),
+            replied(1, &bulk(written)),
+            "{given}"
+        );
+    }
+}
+
+#[test]
+fn no_script_leaves_anything_for_the_next() {
+    let mut state = KvState::default();
+    let meddle = "x = 1; string.x = 1; rawset(string, 'y', 1); math.floor = nil; \
+                  KEYS.z = 1; return type(getmetatable('')) .. type(getfenv) .. type(setfenv)";
+    assert_eq!(
+        apply(&mut state, 1, call(meddle, &[], &[])),
+        replied(1, &bulk("booleannilnil")),
+        "the string metatable is hidden, environments out of reach"
+    );
+    let look = "return {type(x), type(string.x), type(string.y), type(math.floor), \
+                type(KEYS.z), type(_G.x)}";
+    let types = |names: &[&str]| Reply::Array(names.iter().copied().map(bulk).collect());
+    assert_eq!(
+        apply(&mut state, 2, call(look, &[], &[])),
+        replied(2, &types(&["nil", "nil", "nil", "function", "nil", "nil"])),
+    );
+}
+
+#[test]
+fn a_refused_allocation_cannot_be_caught() {
+    for body in [
+        "return pcall(string.rep, 'x', 1e9)",
+        "return xpcall(function() return string.rep('x', 1e9) end, function(e) return 'caught' end)",
+        "local s = 'x' while true do s = s .. s end",
+    ] {
+        assert_eq!(
+            run(body, &[], &[]),
+            replied(1, &error("ERR script ran past its memory limit")),
+            "{body}"
+        );
+    }
 }

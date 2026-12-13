@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # The fraction's bits stop twelve short of the exponent's, so or-ing
+    # them in and xor-ing them in are the same.
+    "replace \\| with \\^ in fraction",
     # Keeping the undo log of a run that ended well only keeps it longer:
     # the next run starts a new one, and nothing reads it in between.
     "replace Overlay<'held, H>::keep with \\(\\)",

@@ -186,6 +186,12 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.now
     }
 
+    /// Undoes what the operations run so far wrote: those run next see
+    /// the keys as the session began with them.
+    pub fn forget(&mut self) {
+        self.keys.forget();
+    }
+
     /// What the operations run so far wrote.
     #[must_use]
     pub fn into_batch(self) -> WriteBatch {

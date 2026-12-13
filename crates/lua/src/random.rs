@@ -24,19 +24,17 @@ pub(crate) fn seed(call: &Call, now: u64) -> u64 {
     state | 1
 }
 
-/// Gives `lua` a `math.random` that draws from `seed`, and a
-/// `math.randomseed` that changes nothing.
-pub(crate) fn install(lua: &mlua::Lua, seed: u64) -> mlua::Result<()> {
-    let math: mlua::Table = lua.globals().get("math")?;
+/// A `math.random` that draws from `seed`, and a `math.randomseed`
+/// that changes nothing.
+pub(crate) fn functions(
+    lua: &mlua::Lua,
+    seed: u64,
+) -> mlua::Result<(mlua::Function, mlua::Function)> {
     let state = Cell::new(seed);
-    math.set(
-        "random",
+    Ok((
         lua.create_function(move |_, bounds: mlua::Variadic<i64>| draw(&state, &bounds))?,
-    )?;
-    math.set(
-        "randomseed",
         lua.create_function(|_, _seed: mlua::Value| Ok(()))?,
-    )
+    ))
 }
 
 /// The next draw from `state`, as Lua's `math.random` takes `bounds`:
@@ -82,3 +80,6 @@ fn step(state: &Cell<u64>) -> u64 {
 fn fraction(bits: u64) -> f64 {
     f64::from_bits(0x3FF0_0000_0000_0000 | (bits >> 12)) - 1.0
 }
+
+#[cfg(test)]
+mod tests;

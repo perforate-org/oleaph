@@ -156,6 +156,12 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
         self.undo = None;
     }
 
+    /// Undoes every write, as if none had run.
+    pub(super) fn forget(&mut self) {
+        self.written.clear();
+        self.undo = None;
+    }
+
     /// Undoes the writes since [`Overlay::save`].
     pub(super) fn undo(&mut self) {
         for (key, before) in self.undo.take().into_iter().flatten().rev() {

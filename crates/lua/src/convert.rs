@@ -104,12 +104,81 @@ fn truncated(number: f64) -> i64 {
     whole
 }
 
-/// `number` as an argument of a command: an integer without its point
-/// when it is one, as Redis writes it with `%.17g`.
+/// `number` as an argument of a command, as Redis writes it: an
+/// integer when it is one within 2^62, and otherwise as `fpconv_dtoa`
+/// does, its shortest digits, plain unless the point falls far from
+/// them, and then `d.ddde+x`.
 pub(crate) fn number_text(number: f64) -> String {
-    if number.fract() == 0.0 && number.abs() < 1e17 {
-        format!("{number:.0}")
-    } else {
-        format!("{number}")
+    if let Some(whole) = whole(number) {
+        return whole.to_string();
     }
+    let sign = if number.is_sign_negative() { "-" } else { "" };
+    if number.is_nan() {
+        return format!("{sign}nan");
+    }
+    if number.is_infinite() {
+        return format!("{sign}inf");
+    }
+    let scientific = format!("{:e}", number.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    format!("{sign}{}", placed(&digits, exponent))
+}
+
+/// `number` as an integer, when it is one within 2^62 (`double2ll`).
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "within 2^62 an integral double converts exactly, and no conversion but a cast does"
+)]
+fn whole(number: f64) -> Option<i64> {
+    // 2^62.
+    const BOUND: f64 = f64::from_bits(0x43D0_0000_0000_0000);
+    (number.fract() == 0.0 && number.abs() <= BOUND).then_some(number as i64)
+}
+
+/// `number`, which Lua 5.1 held as a double, as an argument of a
+/// command: as [`number_text`] writes the double.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "Lua 5.1 holds every number as a double, so the integer came from one exactly"
+)]
+pub(crate) fn integer_text(number: i64) -> String {
+    number_text(number as f64)
+}
+
+/// `digits`, the first of them at ten to the `exponent`, as
+/// `fpconv_dtoa` places its point.
+fn placed(digits: &str, exponent: i32) -> String {
+    let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    // Ten to the power of the last digit.
+    let last = exponent.saturating_sub(count.saturating_sub(1));
+    let far = exponent.saturating_abs();
+    if last >= 0 {
+        if far < count.saturating_add(7) {
+            let zeros = usize::try_from(last).unwrap_or(0);
+            return format!("{digits}{}", "0".repeat(zeros));
+        }
+    } else if last > -7 || far < 4 {
+        let whole = count.saturating_add(last);
+        return usize::try_from(whole)
+            .ok()
+            .filter(|&whole| whole > 0)
+            .map_or_else(
+                || {
+                    let zeros = usize::try_from(whole.saturating_neg()).unwrap_or(0);
+                    format!("0.{}{digits}", "0".repeat(zeros))
+                },
+                |whole| {
+                    let (whole, fraction) = digits.split_at_checked(whole).unwrap_or((digits, ""));
+                    format!("{whole}.{fraction}")
+                },
+            );
+    }
+    let (first, rest) = digits.split_at_checked(1).unwrap_or((digits, ""));
+    let point = if rest.is_empty() { "" } else { "." };
+    let sign = if exponent.is_negative() { '-' } else { '+' };
+    format!("{first}{point}{rest}e{sign}{far}")
 }
