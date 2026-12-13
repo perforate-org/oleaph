@@ -341,6 +341,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_shard_a_split_here_stands_for_sprouts_to_stand_and_once() {
+        let nursery = Nursery::default();
+        let (led, other, unsplit) = (ShardId::new(5), ShardId::new(6), ShardId::new(7));
+        nursery.stand(led);
+        nursery.stand(unsplit);
+        nursery.sit(unsplit);
+        assert_eq!(nursery.sprout(other), Sprout::Votes, "led elsewhere");
+        assert_eq!(nursery.sprout(unsplit), Sprout::Votes, "the split failed");
+        assert_eq!(nursery.sprout(led), Sprout::Stands, "led here");
+        assert_eq!(
+            nursery.sprout(led),
+            Sprout::Votes,
+            "only when it first opens"
+        );
+    }
+
+    #[test]
     fn a_nursery_shows_whom_it_tells_of_seeds() {
         let nursery = Nursery::default();
         nursery.planting(|| ());

@@ -505,6 +505,15 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
         assert_eq!(keys(&leader).len(), 2, "the left half kept the rest");
         assert_eq!(leader.shard_id(), SHARD);
         assert_eq!(leads.shard_id(), right);
+        // A split that does not apply leaves no replica here to stand.
+        let unsplit = ShardId::new(3);
+        let refused = leader.split(b"x", unsplit).await;
+        assert!(
+            matches!(refused, Err(Error::Misrouted { .. })),
+            "{refused:?}"
+        );
+        let sprout = leader.machine.nursery().sprout(unsplit);
+        assert_eq!(sprout, oleaph_cft::Sprout::Votes);
     });
 }
 
