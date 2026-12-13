@@ -396,9 +396,7 @@ impl Keys for Memory {
             .0
             .range(Bound::Excluded(reached), Bound::Unbounded)
             .next();
-        Ok(Some(Cow::Borrowed(
-            after.map_or(reached, |(key, _)| key.as_slice()),
-        )))
+        Ok(Some(Cow::Borrowed(after.map_or(reached, |(key, _)| key))))
     }
 }
 
@@ -469,7 +467,7 @@ impl<'a> Iterator for MemoryRange<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let (key, versions) = self.0.next()?;
-        Some(Ok((Cow::Borrowed(key.as_slice()), Cow::Borrowed(versions))))
+        Some(Ok((Cow::Borrowed(key), Cow::Borrowed(versions))))
     }
 }
 
