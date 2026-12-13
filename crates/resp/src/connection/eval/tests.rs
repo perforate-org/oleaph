@@ -134,4 +134,17 @@ fn a_failed_script_replies_its_error_and_bad_counts_are_refused() {
         run(&mut connection, "SCRIPT KILL"),
         Reply::from(crate::refusal::Refusal::Syntax)
     );
+    for how in ["ASYNC", "sync"] {
+        assert_eq!(
+            run(&mut connection, &format!("SCRIPT FLUSH {how}")),
+            Reply::OK,
+            "{how}"
+        );
+    }
+    for line in ["SCRIPT FLUSH LATER", "SCRIPT FLUSH SYNC more"] {
+        assert!(
+            matches!(run(&mut connection, line), Reply::Refused(_)),
+            "{line}"
+        );
+    }
 }

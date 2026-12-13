@@ -90,6 +90,7 @@ fn what_only_a_gateway_runs_is_refused() {
             &["BLPOP", "l", "0"],
             &["KEYS", "*"],
             &["SUBSCRIBE", "c"],
+            &["EVAL", "return 1", "0"],
         ],
     );
     for reply in replies {
@@ -178,5 +179,8 @@ fn the_keyspace_answers_from_the_session() {
     assert!(waits.is_err(), "no pop waits in a script");
     let paged = local.page(b"").now_or_never().unwrap();
     assert!(paged.is_err(), "no script reads every key");
+    let call = oleaph_storage::Call::new(oleaph_storage::Digest::of(b""), Vec::new(), Vec::new());
+    let called = local.call(call).now_or_never().unwrap();
+    assert!(called.is_err(), "no script calls another");
     assert!(format!("{local:?}").starts_with("Local"));
 }

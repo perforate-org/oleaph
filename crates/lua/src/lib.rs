@@ -6,8 +6,9 @@
 //! its base, `string`, `table` and `math` libraries, without what reads
 //! files, clocks or the process (`os`, `io`, `debug`, `dofile`, `load*`,
 //! `print`, `collectgarbage`), and `math.random` draws from a generator
-//! seeded by the call. It runs at most so many instructions
-//! and holds at most so much memory ([`Limits`]).
+//! seeded by the call. It runs at most so many instructions and
+//! allocates at most so much memory, collected or not ([`Limits`]); a
+//! refused allocation ends it, uncaught by `pcall`.
 //!
 //! It sees `KEYS` and `ARGV`, and `redis.call` and `redis.pcall`, which
 //! run a Redis command on the keys as the commands before left them
@@ -62,8 +63,10 @@ impl Default for Limits {
     }
 }
 
-/// Runs scripts in Lua 5.1, in a state each thread keeps
-/// ([`ground`] says how every replica still comes to the same).
+/// Runs scripts in Lua 5.1, in a state each thread keeps: each script
+/// in an environment of its own, so that what one leaves no other sees,
+/// and every replica comes to what a state opened for the script alone
+/// would.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Lua51 {
     limits: Limits,

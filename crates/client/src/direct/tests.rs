@@ -162,6 +162,52 @@ fn a_script_on_one_shard_is_one_command() {
     );
 }
 
+fn script_call() -> oleaph_storage::Call {
+    oleaph_storage::Call::new(
+        oleaph_storage::Digest::of(b"return 1"),
+        vec![b"k".to_vec()],
+        Vec::new(),
+    )
+}
+
+fn run_call(shards: &Scripted) -> Result<Vec<u8>, Error> {
+    Direct::new(shards)
+        .run_call(NamespaceId::DEFAULT, &script_call())
+        .now_or_never()
+        .expect("ready")
+}
+
+#[test]
+fn a_call_is_one_command_and_gives_its_reply() {
+    let shards = Scripted::new([Reply::Applied(Outcome::Called {
+        at: Version::new(5),
+        reply: b":1\r\n".to_vec(),
+    })]);
+    assert_eq!(run_call(&shards), Ok(b":1\r\n".to_vec()));
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Propose(Command::Call(script_call()))],
+        "one call"
+    );
+}
+
+#[test]
+fn a_call_refused_is_not_tried_again() {
+    let shards = Scripted::new([Reply::Applied(Outcome::Aborted(Abort::Unscripted))]);
+    assert_eq!(run_call(&shards), Err(Error::Refused(Abort::Unscripted)));
+    assert_eq!(shards.calls.lock().len(), 1);
+}
+
+#[test]
+fn a_call_on_a_byzantine_namespace_is_refused_unsent() {
+    let shards = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::default()
+    };
+    assert!(matches!(run_call(&shards), Err(Error::Failed(_))));
+    assert!(shards.calls.lock().is_empty(), "nothing sent");
+}
+
 #[test]
 fn a_script_across_shards_is_refused() {
     let shards = Scripted {
