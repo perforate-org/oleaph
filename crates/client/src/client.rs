@@ -17,7 +17,7 @@ use oleaph_storage::{Deadline, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::batch::{Batching, Joined, Turn};
+use self::batch::Batching;
 #[cfg(feature = "bft")]
 use self::find::{Following, Global};
 use crate::across::Mixed;
@@ -27,11 +27,11 @@ use crate::proved::{self, Provers};
 use crate::remote::{Call, Reach, Reply, Request};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, STATUS_POLLS, Signer, moment, settled};
+use crate::signed::{Signer, moment};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
-use oleaph_bft::{Listed, SignedBatch, Succession};
+use oleaph_bft::{Listed, Succession};
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
@@ -746,37 +746,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             return self.settle(committee, shard, calls).await;
         }
         let bytes = command.encode().ok()?.payload().to_vec();
-        let mine = match self.batching.join(shard, bytes) {
-            Joined::Lead(mine) => mine,
-            Joined::Wait(turn) => match turn.await.ok()? {
-                Turn::Lead(mine) => mine,
-                Turn::Told(reply) => return reply,
-            },
-        };
-        // The writes ready at the same moment join it first.
-        batch::yielded().await;
-        let (lead, others) = self.batching.lead(shard, SignedBatch::MAX - 1);
-        let commands = std::iter::once(mine)
-            .chain(others.iter().map(|other| other.command().to_vec()))
-            .collect();
-        let calls = signer.sign_batch(&target, commands, self.time.now());
-        // Signed: the writes that came meanwhile sign theirs.
-        drop(lead);
-        let Some((submit, asks)) = calls else {
-            for other in others {
-                other.tell(None);
-            }
-            return None;
-        };
-        let mut replies = self
-            .settle_each(committee, shard, submit, asks)
-            .await
-            .into_iter();
-        let reply = replies.next().flatten();
-        for (other, told) in others.into_iter().zip(replies) {
-            other.tell(told);
-        }
-        reply
+        batch::batched(self, committee, &target, signer, bytes).await
     }
 
     /// The Byzantine fault tolerant shard `shard`, as the client knows it.
@@ -799,56 +769,11 @@ impl<R: Reach, T: Time> Client<R, T> {
         shard: ShardId,
         [submit, ask]: [Call; 2],
     ) -> Option<Reply> {
-        self.settle_each(committee, shard, submit, vec![ask])
+        batch::settle_each(self, committee, shard, submit, vec![ask])
             .await
             .into_iter()
             .next()
             .flatten()
-    }
-
-    /// Hands `submit`, one or a batch of signed ingresses, to the shard
-    /// `shard` that `committee` keeps, then asks with each of `asks` what
-    /// became of its ingress until one member proves, or enough agree, it
-    /// settled: the reply each stands for, in order, `None` where that is
-    /// unknown.
-    #[cfg(feature = "bft")]
-    async fn settle_each(
-        &self,
-        committee: &BTreeSet<NodeId>,
-        shard: ShardId,
-        submit: Call,
-        asks: Vec<Call>,
-    ) -> Vec<Option<Reply>> {
-        // Members that take longer to settle an ingress than the client
-        // waits still hand it on: the client asks what became of it, as
-        // one member proves or enough agree, until it settled, or until
-        // it expired on every member's clock.
-        let mut told = match self.agree(committee, submit, shard).await {
-            Some(Reply::Statuses(statuses)) if statuses.len() == asks.len() => {
-                statuses.into_iter().map(settled).collect()
-            }
-            Some(Reply::Status(status)) => vec![settled(status); asks.len()],
-            Some(Reply::Statuses(_)) | None => vec![None; asks.len()],
-            Some(other) => vec![Some(other); asks.len()],
-        };
-        for _ in 0..STATUS_POLLS {
-            if told.iter().all(Option::is_some) {
-                break;
-            }
-            self.time.pause(STATUS_PAUSE).await;
-            let unsettled = told
-                .iter_mut()
-                .zip(&asks)
-                .filter(|(told, _)| told.is_none());
-            let asked = unsettled.map(|(slot, ask)| async move {
-                *slot = match self.read(committee, ask.clone(), shard).await {
-                    Some(Reply::Status(status)) => settled(status),
-                    other => other,
-                };
-            });
-            let _all: Vec<()> = futures_util::future::join_all(asked).await;
-        }
-        told
     }
 
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
@@ -1866,8 +1791,9 @@ mod tests {
         let keys = oleaph_crypto::Trust::keys_only();
         assert_eq!(
             batch
-                .verify(&ledger(), oleaph_bft::Time::new(0), &keys)
-                .map(<[_]>::len),
+                .clone()
+                .verified(&ledger(), oleaph_bft::Time::new(0), &keys)
+                .map(|ingresses| ingresses.len()),
             Ok(3),
             "signed together for the shard"
         );

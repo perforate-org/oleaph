@@ -726,12 +726,12 @@ impl Ledger {
     /// as of a command each: its signature is checked once for them all,
     /// and a forgery forges them all.
     fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Settled {
-        if let Err(forgery) = batch.verify(self.state.shard(), time, &self.trust) {
-            return Settled::Forged(forgery);
-        }
+        let ingresses = match batch.verified(self.state.shard(), time, &self.trust) {
+            Ok(ingresses) => ingresses,
+            Err(forgery) => return Settled::Forged(forgery),
+        };
         Settled::Batch(
-            batch
-                .into_ingresses()
+            ingresses
                 .into_iter()
                 .map(|ingress| {
                     self.fresh(ingress)
