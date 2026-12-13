@@ -1052,6 +1052,15 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         Call::Propose(Command::Call(script_call("set", &["2"]))),
     );
     assert!(applied(&replica) > kept, "a write goes through the log");
+    let tried = applied(&replica);
+    let _again = ask(
+        &replica,
+        Call::Propose(Command::Call(script_call("set", &["3"]))),
+    );
+    assert!(
+        applied(&replica) > tried,
+        "a script that wrote goes through the log at once"
+    );
     assert!(
         matches!(
             ask(

@@ -1,0 +1,5 @@
+cargo:rerun-if-changed=build
+cargo:rustc-link-search=native=/home/user/oleaph/target-old/release/build/mlua-sys-9f7756165e4bca8b/out/lib
+cargo:rustc-link-lib=static=lua5.1
+cargo:include=/home/user/oleaph/target-old/release/build/mlua-sys-9f7756165e4bca8b/out/include
+cargo:lib=/home/user/oleaph/target-old/release/build/mlua-sys-9f7756165e4bca8b/out/lib

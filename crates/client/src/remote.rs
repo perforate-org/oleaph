@@ -54,6 +54,12 @@ use oleaph_storage::{
 
 mod indexing;
 mod ranking;
+mod writers;
+
+/// The scripts whose calls wrote when this process's leaders last tried
+/// them as reads.
+static WRITERS: std::sync::LazyLock<writers::Writers> =
+    std::sync::LazyLock::new(writers::Writers::default);
 
 pub use self::indexing::{Indexed, Indexing};
 pub use self::ranking::{Ask, MOST_RANKED, Order, Place, Ranked, Ranking, Sorted, Standing};
@@ -1359,15 +1365,27 @@ fn unwritten<M: Medium>(
 /// nothing on the newest values, as [`scripted`] answers a script. A
 /// call that carries its body writes it, so goes through the log; one
 /// whose body the shard lacks is answered so at once, and its gateway
-/// sends the body.
+/// sends the body. A call of a script that wrote when last tried goes
+/// through the log without a try, for a while ([`writers`]).
 async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
+    if !WRITERS.tries(&call) {
+        return propose(replica, Command::Call(call)).await;
+    }
     let moment = Deadline::of(SystemTime::now());
     let read = replica.read(|kv| unwritten_call(kv, &call, moment)).await;
     match read {
         Ok(Ok(Some(outcome))) if holds_call(replica.shard().span(), &call) => {
             Reply::Applied(outcome)
         }
-        Ok(Ok(_)) => propose(replica, Command::Call(call)).await,
+        Ok(Ok(None)) => {
+            // A call that carries its body writes the body, whatever the
+            // script does.
+            if call.body().is_none() {
+                WRITERS.wrote(&call);
+            }
+            propose(replica, Command::Call(call)).await
+        }
+        Ok(Ok(Some(_))) => propose(replica, Command::Call(call)).await,
         Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
         Err(error) => failed(error),
     }

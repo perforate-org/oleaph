@@ -362,7 +362,7 @@ const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 
 /// What of its body a call runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Callee {
     /// The body itself, as `EVAL` runs a script.
