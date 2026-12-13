@@ -13,6 +13,7 @@ use oleaph_shard::Shard;
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking,
 };
+use crate::evidence::Equivocation;
 use crate::rejection::Rejection;
 use crate::view::{Rank, Time, View};
 use crate::vote::{BlockId, Introduction, Introductions, Justify, Seal, Sign};
@@ -193,6 +194,9 @@ pub enum Order {
     /// and proposals with, once a decided block holds it
     /// ([`Ballot`](crate::Ballot)).
     Introduce(Introduction),
+    /// Proof that a member sealed two blocks in one view, which counts
+    /// its turn there missed once a decided block holds it.
+    Equivocate(Equivocation),
 }
 
 const COMMAND: u8 = 0;
@@ -204,6 +208,7 @@ const ENDORSE: u8 = 5;
 const DIVIDE: u8 = 6;
 const IMPORT: u8 = 7;
 const INTRODUCE: u8 = 8;
+const EQUIVOCATE: u8 = 9;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -246,6 +251,12 @@ impl Order {
                 let mut out = vec![INTRODUCE];
                 // Writing to a vector does not fail.
                 let _introduction = introduction.encode(&mut out);
+                out
+            }
+            Self::Equivocate(equivocation) => {
+                let mut out = vec![EQUIVOCATE];
+                // Writing to a vector does not fail.
+                let _equivocation = equivocation.encode(&mut out);
                 out
             }
         }
@@ -304,6 +315,11 @@ impl Order {
                 let introduction = Introduction::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Introduce(introduction))
+            }
+            EQUIVOCATE => {
+                let equivocation = Equivocation::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Equivocate(equivocation))
             }
             other => Err(DecodeError::Tag(other)),
         }
@@ -764,8 +780,11 @@ mod orders {
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
     use crate::committee::Endorsement;
+    use crate::evidence::Equivocation;
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
+    use crate::view::View;
+    use crate::vote::{BlockId, Seal};
 
     /// When the tests' blocks are made: before every delegation ends.
     const NOW: Time = Time::ZERO;
@@ -969,6 +988,29 @@ mod orders {
     }
 
     #[test]
+    fn a_proof_of_equivocation_round_trips_as_an_order() {
+        let sealed = |id: u8| {
+            let block = BlockId::new([id; 32]);
+            let seal = Seal::sign(&key(2), DOMAIN, NodeId::new(2), (View::new(3), block));
+            (block, seal)
+        };
+        let proof = Equivocation::new(View::new(3), sealed(1), sealed(2)).unwrap();
+        let order = Order::Equivocate(proof);
+        assert_eq!(
+            Order::decode(&order.encode()),
+            Ok(order.clone()),
+            "round trip"
+        );
+        let mut longer = order.encode();
+        longer.push(0);
+        assert_eq!(
+            Order::decode(&longer),
+            Err(DecodeError::Trailing),
+            "trailing"
+        );
+    }
+
+    #[test]
     fn an_order_is_a_command_or_a_change() {
         let change = Order::Change(change_to(1, &[1, 2, 3]));
         assert_eq!(
@@ -983,7 +1025,11 @@ mod orders {
             Err(DecodeError::Trailing),
             "trailing"
         );
-        assert_eq!(Order::decode(&[9, 1]), Err(DecodeError::Tag(9)), "unknown");
+        assert_eq!(
+            Order::decode(&[10, 1]),
+            Err(DecodeError::Tag(10)),
+            "unknown"
+        );
         assert!(Order::decode(&[]).is_err(), "empty");
         let certificate = change_to(1, &[1, 2, 3]);
         let endorsement = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());

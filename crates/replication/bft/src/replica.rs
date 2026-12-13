@@ -1020,7 +1020,7 @@ impl<H: Host> Replica<H> {
     /// decided block holds it.
     async fn endorsed(&self, endorsement: Order) -> Result<()> {
         match self.submit(endorsement).await? {
-            Settled::Endorsed | Settled::Introduced => Ok(()),
+            Settled::Endorsed | Settled::Introduced | Settled::Exposed => Ok(()),
             other @ (Settled::Applied(_)
             | Settled::Garbled
             | Settled::Exhausted
@@ -1063,6 +1063,7 @@ impl<H: Host> Replica<H> {
             | Settled::Garbled
             | Settled::Endorsed
             | Settled::Introduced
+            | Settled::Exposed
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Repeated(_)
@@ -1149,6 +1150,7 @@ impl<H: Host> Replica<H> {
             | Settled::Garbled
             | Settled::Endorsed
             | Settled::Introduced
+            | Settled::Exposed
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Untimely
@@ -1187,6 +1189,7 @@ impl<H: Host> Replica<H> {
             | Settled::Garbled
             | Settled::Endorsed
             | Settled::Introduced
+            | Settled::Exposed
             | Settled::Exhausted
             | Settled::Change(_)
             | Settled::Refused(_)
@@ -1361,6 +1364,7 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Garbled
             | Settled::Endorsed
             | Settled::Introduced
+            | Settled::Exposed
             | Settled::Exhausted
             | Settled::Untimely
             | Settled::Change(_)
