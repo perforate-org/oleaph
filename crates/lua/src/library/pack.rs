@@ -245,8 +245,11 @@ fn unpack(lua: &Lua, text: &[u8], taking: Taking) -> mlua::Result<MultiValue> {
         text,
         at: offset,
     };
+    // Every value takes at least a byte, so the text holds no more
+    // values than bytes after the offset.
+    let most = limit.min(text.len().saturating_sub(offset));
     let mut values = Vec::new();
-    while cursor.at < text.len() && values.len() < limit {
+    while cursor.at < text.len() && values.len() < most {
         values.push(cursor.value()?);
     }
     if let Taking::Some { .. } = taking {
