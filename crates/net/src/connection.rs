@@ -294,6 +294,12 @@ impl QuicLink {
         self.posted(Channel::Publish, published, deadline).await
     }
 
+    /// Writes a BFT frame after those before it, within `deadline`.
+    #[cfg(feature = "bft")]
+    pub(crate) async fn post_bft(&mut self, frame: &[u8], deadline: Duration) -> io::Result<()> {
+        self.posted(Channel::Bft, frame, deadline).await
+    }
+
     /// Sends `request` on `channel` and reads the answer within
     /// `deadline`. A connection that failed is dropped, so the next
     /// request opens a new one.
