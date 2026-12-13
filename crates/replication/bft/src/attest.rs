@@ -1,11 +1,19 @@
 //! Attestations: each member's word for the state the shard's blocks
 //! made, and the certificate enough of them make.
 //!
-//! After each block it applies, and again each time a view stalls, a
-//! member signs an [`Attestation`]: at this time by its clock, it had
-//! applied the blocks up to this [`Height`], and its state's attested
-//! root (see [`Proof`](crate::Proof)) is this. A committee that decides
-//! nothing makes no blocks, so the stalls keep the attestations fresh.
+//! After the first block it applies in each [`Attesting::WINDOW`] of block
+//! time, after any block once its view is idle, and again each time a
+//! view stalls, a member signs an
+//! [`Attestation`]: at this time by its clock, it had applied the blocks
+//! up to this [`Height`], and its state's attested root (see
+//! [`Proof`](crate::Proof)) is this. A committee that decides nothing
+//! makes no blocks, so the stalls keep the attestations fresh.
+//!
+//! Signing and checking an attestation costs as much as a write: a
+//! committee that decides a block every few milliseconds would spend a
+//! good share of its time attesting each. The blocks' times are the
+//! committee's, so every member attests the same heights, and `f + 1`
+//! still attest each alike.
 //!
 //! Every honest member that reached a height holds the same state there,
 //! so `f + 1` members that attest the same root at the same height are a
@@ -17,6 +25,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
@@ -28,6 +37,36 @@ use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::Time;
 use crate::wire::{put_count, put_node, put_signature, read_count, read_node, read_signature};
+
+/// Whether a member attests the state a block made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Attesting {
+    /// It does: the first block of its window.
+    Now,
+    /// It does not: a block before in the same window was attested.
+    Later,
+}
+
+impl Attesting {
+    /// How long a window of block time is: a committee under load attests
+    /// once each.
+    pub const WINDOW: Duration = Duration::from_millis(50);
+
+    /// Whether a member attests the state a block made at `time`, after
+    /// the one before it made at `prior`, zero for none: when the two fall
+    /// in different windows, or none came before.
+    #[must_use]
+    pub fn after(prior: Time, time: Time) -> Self {
+        let window = u64::try_from(Self::WINDOW.as_nanos()).unwrap_or(u64::MAX);
+        let alike = prior.get().checked_div(window) == time.get().checked_div(window);
+        if alike && prior != Time::ZERO {
+            Self::Later
+        } else {
+            Self::Now
+        }
+    }
+}
 
 /// What an attestation's signature is over, after the domain.
 const ATTESTATION: &[u8] = b"oleaph-bft attestation";
@@ -326,7 +365,7 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
 
     use super::Height;
-    use super::{Attestation, Attestations, StateCertificate};
+    use super::{Attestation, Attestations, Attesting, StateCertificate};
     use crate::committee::Domain;
     use crate::fixture::{committee, key};
     use crate::rejection::Rejection;
@@ -355,6 +394,32 @@ mod tests {
         let read = StateCertificate::decode(&mut reader).unwrap();
         reader.finish().unwrap();
         read
+    }
+
+    #[test]
+    fn the_first_block_of_each_window_is_attested() {
+        let ms = |ms: u64| Time::new(ms * 1_000_000);
+        assert_eq!(
+            Attesting::after(ms(1), ms(49)),
+            Attesting::Later,
+            "the same window"
+        );
+        assert_eq!(
+            Attesting::after(Time::ZERO, ms(1)),
+            Attesting::Now,
+            "the first"
+        );
+        assert_eq!(Attesting::after(ms(49), ms(50)), Attesting::Now, "the next");
+        assert_eq!(
+            Attesting::after(ms(10), ms(170)),
+            Attesting::Now,
+            "windows apart"
+        );
+        assert_eq!(
+            Attesting::after(ms(100), ms(100)),
+            Attesting::Later,
+            "the same time"
+        );
     }
 
     #[test]

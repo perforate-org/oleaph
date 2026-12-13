@@ -29,7 +29,7 @@ use parking_lot::Mutex;
 
 pub(crate) use self::receipts::Receipts;
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
-use crate::attest::StateCertificate;
+use crate::attest::{Attesting, StateCertificate};
 use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
@@ -186,6 +186,9 @@ struct Inner {
     stated: Option<(Height, Digest)>,
     /// The freshest certificate of the state the ledger is at.
     attested: Option<StateCertificate>,
+    /// Whether the committee attests the state the last decided block
+    /// made.
+    attesting: Attesting,
     /// The state at it, as the replica takes it from the others when the
     /// blocks up to it are gone.
     catchup: Option<Catchup>,
@@ -554,6 +557,7 @@ struct Acting<'replica, H> {
 impl<H: Host> Act for Acting<'_, H> {
     fn decide(&mut self, block: &Block, annals: &Annals) {
         let vouchers = self.inner.core.vouchers();
+        self.inner.attesting = Attesting::after(self.inner.ledger.now(), block.time());
         let outcomes = self.inner.ledger.apply(block, &vouchers);
         for (command, settled) in block.commands().iter().zip(outcomes) {
             for each in settled.parted() {
@@ -648,6 +652,7 @@ impl<H: Host> Replica<H> {
                 certified: None,
                 stated: None,
                 attested: None,
+                attesting: Attesting::Now,
                 catchup: None,
                 leap: None,
                 peers,
@@ -814,7 +819,8 @@ impl<H: Host> Replica<H> {
             let stated = (height, inner.ledger.attested());
             inner.stated = Some(stated);
             inner.attested = None;
-            self.handle(inner, Event::Stated(stated.0, stated.1));
+            let attesting = inner.attesting;
+            self.handle(inner, Event::Stated(stated.0, stated.1, attesting));
         }
         // A new epoch starts in its first view.
         if inner.core.view() == View::GENESIS {

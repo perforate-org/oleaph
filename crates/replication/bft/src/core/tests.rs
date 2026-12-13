@@ -7,7 +7,7 @@ use oleaph_crypto::merkle::Digest;
 
 use super::{Annals, Config, Core, DRIFT, Event, Following, Wait};
 use super::{Forge, Forged, Recipe};
-use crate::attest::Attestation;
+use crate::attest::{Attestation, Attesting};
 use crate::block::{Block, Order, Proposal};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Part, Share, StateRoot, Succession,
@@ -1091,7 +1091,9 @@ fn more_than_f_attestations_certify_a_state_and_stalls_renew_them() {
     let state = (Height::new(3), root);
     let mut ours = started(NodeId::new(1));
     ours.tick(Time::new(10));
-    let stated = ours.handle(Event::Stated(state.0, state.1)).persisted();
+    let stated = ours
+        .handle(Event::Stated(state.0, state.1, Attesting::Now))
+        .persisted();
     let [sent] = stated.messages() else {
         panic!("one attestation: {:?}", stated.messages());
     };
@@ -1148,6 +1150,53 @@ fn more_than_f_attestations_certify_a_state_and_stalls_renew_them() {
     );
     let fresher = expired.attested().expect("freshened");
     assert_eq!(fresher.time(), Time::new(12), "now as fresh as the other's");
+}
+
+#[test]
+fn a_state_attested_later_waits_for_a_stall() {
+    let state = (Height::new(4), Digest::new([6; 32]));
+    let mut ours = started(NodeId::new(1));
+    ours.tick(Time::new(10));
+    let later = ours
+        .handle(Event::Stated(state.0, state.1, Attesting::Later))
+        .persisted();
+    assert!(
+        !later
+            .messages()
+            .iter()
+            .any(|outgoing| matches!(outgoing.message(), Message::Attestation(_))),
+        "not yet: {:?}",
+        later.messages()
+    );
+    ours.tick(Time::new(50));
+    let expired = stall(&mut ours);
+    let attested = expired.messages().iter().find_map(|outgoing| {
+        if let Message::Attestation(attestation) = outgoing.message() {
+            Some((attestation.height(), attestation.root()))
+        } else {
+            None
+        }
+    });
+    assert_eq!(attested, Some(state), "the state it holds, once stalled");
+}
+
+#[test]
+fn an_idle_replica_attests_a_state_later_in_its_window_at_once() {
+    let state = (Height::new(4), Digest::new([6; 32]));
+    let mut idle = core(NodeId::new(1));
+    let _start = idle.handle(Event::Start).persisted();
+    idle.tick(Time::new(10));
+    let stated = idle
+        .handle(Event::Stated(state.0, state.1, Attesting::Later))
+        .persisted();
+    assert!(
+        stated
+            .messages()
+            .iter()
+            .any(|outgoing| matches!(outgoing.message(), Message::Attestation(_))),
+        "nothing follows it: {:?}",
+        stated.messages()
+    );
 }
 
 #[test]
