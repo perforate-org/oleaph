@@ -4,9 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The merge queue runs the checks main requires, on the pull request
-  # merged into the queue ahead of it, and nothing else: the pull request
-  # ran the rest, and main runs them all again after the merge.
+  # The merge queue runs `check` and `ael`, on the pull request merged into
+  # the queue ahead of it, and nothing else: the pull request passed the
+  # rest (`all checks`), and main runs them again after the merge.
   merge_group:
 
 concurrency:
@@ -227,3 +227,84 @@ jobs:
       - run: cargo test -p oleaph-sim --release --locked --test byzantine
         env:
           OLEAPH_SIM_SEEDS: 200
+
+  # Which of the slower workflows a pull request's change concerns: each
+  # runs from here, so that `all checks` waits for it, and the merge queue
+  # takes no pull request before they pass.
+  changes:
+    name: what the change concerns
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mutants: ${{ steps.paths.outputs.mutants }}
+      verus: ${{ steps.paths.outputs.verus }}
+      specs: ${{ steps.paths.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed="$(git diff --name-only "origin/$BASE_REF...HEAD")"
+          # Whether a changed path matches the extended regular expression.
+          any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
+          {
+            # Mutants come from Rust code.
+            echo "mutants=$(any '\.rs$|(^|/)Cargo\.toml$|^Cargo\.lock$|^\.cargo/|^\.github/workflows/mutants\.yml$')"
+            # The crates with proofs, the proofs' setup, the dependencies.
+            echo "verus=$(any '^crates/(consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
+            echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
+          } >> "$GITHUB_OUTPUT"
+
+  mutants:
+    name: mutants
+    needs: changes
+    if: needs.changes.outputs.mutants == 'true'
+    uses: ./.github/workflows/mutants.yml
+
+  verus:
+    name: verus
+    needs: changes
+    if: needs.changes.outputs.verus == 'true'
+    uses: ./.github/workflows/verus.yml
+
+  quint-verify:
+    name: quint model checking
+    needs: changes
+    if: needs.changes.outputs.specs == 'true'
+    uses: ./.github/workflows/quint-verify.yml
+
+  # The one check main requires: every job above passed or did not need to
+  # run. In the merge queue only `check` and `ael` run; the pull request
+  # passed the rest.
+  all:
+    name: all checks
+    if: always()
+    needs:
+      - check
+      - deslop
+      - qlty
+      - ael
+      - kani
+      - quint-parts
+      - quint
+      - simulation
+      - byzantine
+      - changes
+      - mutants
+      - verus
+      - quint-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          [ "$FAILED" = false ]

@@ -1,17 +1,13 @@
 name: verus proofs
 
 # Verus proves a few small, pure functions for every input (verus/README.md).
-# It needs a toolchain of its own, so it runs apart from ci.yml, and only
-# when a crate with proofs, the proofs' setup, or the dependencies change.
+# It needs a toolchain of its own, so it runs in a workflow of its own,
+# and only when a crate with proofs, the proofs' setup, or the
+# dependencies change: on a pull request, ci.yml decides that.
 on:
-  pull_request:
-    paths:
-      - "crates/consensus/**"
-      - "crates/crypto/**"
-      - "crates/storage/**"
-      - "verus/**"
-      - "Cargo.lock"
-      - ".github/workflows/verus.yml"
+  # Pull requests run this from ci.yml, when their change concerns it, so
+  # that ci.yml's `all checks` waits for it before the merge queue.
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -24,7 +20,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Not github.workflow, which names the caller's when ci.yml calls this.
+  group: verus-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

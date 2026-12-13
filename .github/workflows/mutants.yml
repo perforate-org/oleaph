@@ -6,15 +6,9 @@ name: mutants
 # test the mutants in their diff; all of them run once a night, and on
 # demand.
 on:
-  pull_request:
-    # Mutants come from Rust code: a pull request that changes none starts
-    # no runners.
-    paths:
-      - "**.rs"
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - ".github/workflows/mutants.yml"
+  # Pull requests run this from ci.yml, when their change concerns it, so
+  # that ci.yml's `all checks` waits for it before the merge queue.
+  workflow_call:
   schedule:
     # Off the top of the hour, when GitHub drops scheduled runs under load:
     # the run at 18:00 UTC never started.
@@ -22,7 +16,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Not github.workflow, which names the caller's when ci.yml calls this.
+  group: mutants-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
