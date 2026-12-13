@@ -34,8 +34,6 @@ const FORMAT: Format = Format::new(*b"OLRS", 1);
 /// The file that holds a snapshot, in its directory.
 pub(crate) const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
-/// The bytes a snapshot is written to its file in at a time.
-const WRITE_BUFFER: usize = 1 << 20;
 
 /// A snapshot's state by its chunks, as [`ShardState::chunks`] cuts it,
 /// each taken when it is asked for.
@@ -281,7 +279,7 @@ impl SnapshotDir {
     ) -> Result<()> {
         let chunks = state.chunks()?;
         disk::replace(&self.dir, &self.path(), TEMP_PREFIX, |file| {
-            frame(BufWriter::with_capacity(WRITE_BUFFER, file), meta, &chunks)?
+            frame(BufWriter::new(file), meta, &chunks)?
                 .into_inner()
                 .map_err(io::IntoInnerError::into_error)
                 .map(drop)
