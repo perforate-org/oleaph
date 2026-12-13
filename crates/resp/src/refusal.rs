@@ -157,6 +157,10 @@ pub enum Refusal {
     /// pop, where the keys are.
     #[error("ERR This Redis command is not allowed from script")]
     NotFromScript,
+    /// A script failed, or replied an error of its own: the whole error,
+    /// its code first.
+    #[error("{0}")]
+    Scripted(String),
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),

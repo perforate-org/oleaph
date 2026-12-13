@@ -26,11 +26,11 @@ use crate::reply::Reply;
 /// writes the keys while it runs, so what a command watches always
 /// stands. What only a gateway can do, as wait on lists or page through
 /// the whole keyspace, fails.
-pub struct Local<'session, 'held, H> {
+pub struct Local<'session, 'held, H: ?Sized> {
     session: Mutex<&'session mut Session<'held, H>>,
 }
 
-impl<H> std::fmt::Debug for Local<'_, '_, H> {
+impl<H: ?Sized> std::fmt::Debug for Local<'_, '_, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Local").finish_non_exhaustive()
     }
@@ -38,7 +38,7 @@ impl<H> std::fmt::Debug for Local<'_, '_, H> {
 
 impl<'session, 'held, H> Local<'session, 'held, H>
 where
-    H: Holding + Send,
+    H: Holding + Send + ?Sized,
     H::Error: Display,
 {
     /// The keys `session` runs on.
@@ -80,7 +80,7 @@ fn unlocal(what: &str) -> Error {
 
 impl<H> crate::keyspace::Keyspace for Local<'_, '_, H>
 where
-    H: Holding + Send,
+    H: Holding + Send + ?Sized,
     H::Error: Display,
 {
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
@@ -135,11 +135,11 @@ where
 }
 
 /// A session read as a sorted set or a list is read.
-struct Read<'session, 'held, H> {
+struct Read<'session, 'held, H: ?Sized> {
     session: RefCell<&'session mut Session<'held, H>>,
 }
 
-impl<'session, 'held, H> Read<'session, 'held, H> {
+impl<'session, 'held, H: ?Sized> Read<'session, 'held, H> {
     const fn new(session: &'session mut Session<'held, H>) -> Self {
         Self {
             session: RefCell::new(session),
@@ -152,7 +152,7 @@ fn between<'a>(start: &'a [u8], end: &'a [u8]) -> (Bound<&'a [u8]>, Bound<&'a [u
     (Bound::Included(start), Bound::Excluded(end.max(start)))
 }
 
-impl<H: Holding> Sorted for Read<'_, '_, H> {
+impl<H: Holding + ?Sized> Sorted for Read<'_, '_, H> {
     type Error = H::Error;
 
     fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, H::Error> {
