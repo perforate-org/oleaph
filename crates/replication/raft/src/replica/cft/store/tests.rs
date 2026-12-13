@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
-use oleaph_shard::{NamespaceId, Shard, ShardId};
-use oleaph_storage::WriteBatch;
+use oleaph_shard::{NamespaceId, Shard, ShardId, ShardState};
+use oleaph_storage::{KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -22,6 +22,8 @@ use crate::error::Error;
 use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::Member;
+use crate::replica::cft::machine::Held;
+use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Recall};
 
@@ -376,5 +378,41 @@ fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
         );
         drop(back);
         again.shutdown().unwrap();
+    });
+}
+
+#[test]
+fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
+    SimRuntime::with_seed(8).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = open(&root, &posts, &[1]);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let first = leader(&stores, ShardId::FIRST).await;
+        let _written = first
+            .write(WriteBatch::new().put("a", "1").put("z", "2"))
+            .await
+            .unwrap();
+        // The replica splits, not its store, which would plant the seed
+        // at once: it keeps the new shard's first state in the nursery.
+        let right = ShardId::new(7);
+        let _halves = first.split(b"m", right).await.unwrap();
+        let shared = &stores[0].shared;
+        let seed = shared.layout.seed_snapshot(right).unwrap();
+        let (held, sown) = seed.decode::<Held>().unwrap();
+        assert!(sown.kv().get(b"z").unwrap().is_some(), "the seed holds z");
+        // Its home holds a snapshot of its own already, without z.
+        let own = ShardState::new(sown.shard().clone(), KvState::default());
+        SnapshotDir::open(&shared.layout.home(right).snapshot())
+            .unwrap()
+            .store(&SnapshotBytes::encode(&held, &own).unwrap())
+            .unwrap();
+        shared.plant().unwrap();
+        let planted = stores[0].inbox().replica(right).unwrap();
+        let state = planted.copied().unwrap();
+        assert_eq!(state.kv().get(b"z").unwrap(), None, "its own, not the seed");
+        for store in stores {
+            store.shutdown().unwrap();
+        }
     });
 }
