@@ -120,7 +120,7 @@ proptest! {
     ) {
         let mut map = CowMap::<u32>::default();
         let mut expected = BTreeMap::new();
-        let mut held: Option<(CowMap<u32>, Vec<(Vec<u8>, u32)>)> = None;
+        let mut held = None;
         for op in ops {
             match op {
                 Op::Put(key, value) => {
