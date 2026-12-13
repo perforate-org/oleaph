@@ -47,6 +47,17 @@ impl Proposal {
         Self::fitting(Body::Command(now, command.encode()?))
     }
 
+    /// A command that changes nothing ([`Command::nothing`]), stamped
+    /// with `now`: what a write on the fast path that only names the
+    /// writes its gateway gave up on carries.
+    ///
+    /// # Errors
+    ///
+    /// As [`Proposal::new`].
+    pub fn nothing(now: Deadline) -> Result<Self> {
+        Self::fitting(Body::Command(now, Command::nothing()?))
+    }
+
     /// Encodes `split` for the log.
     ///
     /// # Errors
