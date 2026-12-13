@@ -992,6 +992,10 @@ impl oleaph_storage::Interpret for Words {
             _ => oleaph_storage::Interpreted::Failed(b"-ERR\r\n".to_vec()),
         }
     }
+
+    fn register(&self, _code: &[u8]) -> Result<oleaph_storage::Library, String> {
+        Err("ERR no libraries".to_owned())
+    }
 }
 
 fn script_call(body: &str, args: &[&str]) -> oleaph_storage::Call {

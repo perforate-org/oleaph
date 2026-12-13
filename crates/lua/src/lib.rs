@@ -17,6 +17,7 @@
 //! and `redis.sha1hex`. Values cross as Redis converts them.
 
 mod convert;
+mod function;
 mod ground;
 mod hunger;
 mod library;
@@ -26,7 +27,7 @@ use std::cell::RefCell;
 
 use mlua::{Lua, Value};
 use oleaph_resp::{Local, Protocol, Refusal, Reply, frame::Request};
-use oleaph_storage::{Call, Calling, Interpret, Interpreted};
+use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
 
 use ground::{Ground, Task};
 
@@ -146,6 +147,12 @@ impl Interpret for Lua51 {
                 Interpreted::Failed(out)
             }
         }
+    }
+
+    fn register(&self, code: &[u8]) -> Result<Library, String> {
+        let name = function::name(code)?;
+        let ground = Ground::new(self.limits).map_err(|error| message(&error))?;
+        Ok(Library::new(name, code.to_vec(), ground.register(code)?))
     }
 }
 

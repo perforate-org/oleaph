@@ -20,6 +20,7 @@ use std::sync::{Arc, OnceLock};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::batch::{KvOp, WriteBatch};
+use super::library::Library;
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
@@ -73,6 +74,7 @@ pub struct Call {
     keys: Vec<Vec<u8>>,
     args: Vec<Vec<u8>>,
     body: Option<Vec<u8>>,
+    callee: Callee,
     /// The first key of its names and the first past them all: what
     /// [`Call::reach`] tells, kept as it borrows.
     reach: Option<(Vec<u8>, Vec<u8>)>,
@@ -95,7 +97,18 @@ impl Call {
             keys,
             args,
             body: None,
+            callee: Callee::Script,
             reach,
+        }
+    }
+
+    /// The call of the function `name` of the library of `digest`, which
+    /// touches the keys of the names `keys` and is given `args`.
+    #[must_use]
+    pub fn function(digest: Digest, name: Vec<u8>, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+        Self {
+            callee: Callee::Function(name),
+            ..Self::new(digest, keys, args)
         }
     }
 
@@ -137,6 +150,12 @@ impl Call {
     #[must_use]
     pub fn body(&self) -> Option<&[u8]> {
         self.body.as_deref()
+    }
+
+    /// What of its body it runs.
+    #[must_use]
+    pub const fn callee(&self) -> &Callee {
+        &self.callee
     }
 
     /// The slot it runs in: its first name's, or its digest's when it
@@ -263,8 +282,9 @@ impl Call {
     }
 
     /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
-    /// or `1 | body` in place of the last 0 when it carries its body:
-    /// each key, arg and body length prefixed.
+    /// or `1 | body` in place of that 0 when it carries its body, then
+    /// `0` for a script, or `1 | name` for a library's function: each
+    /// key, arg, body and name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(self.digest.bytes());
         for list in [&self.keys, &self.args] {
@@ -281,6 +301,13 @@ impl Call {
                 put_bytes(out, body).map_err(Error::too_large)?;
             }
         }
+        match &self.callee {
+            Callee::Script => out.push(SCRIPT),
+            Callee::Function(name) => {
+                out.push(FUNCTION);
+                put_bytes(out, name).map_err(Error::too_large)?;
+            }
+        }
         Ok(())
     }
 
@@ -294,11 +321,20 @@ impl Call {
             }
         }
         let [keys, args] = lists;
-        let call = Self::new(digest, keys, args);
-        Ok(match reader.read::<u8>()? {
-            WITHOUT_BODY => call,
-            WITH_BODY => call.with_body(reader.bytes()?.to_vec()),
+        let body = match reader.read::<u8>()? {
+            WITHOUT_BODY => None,
+            WITH_BODY => Some(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
+        };
+        let callee = match reader.read::<u8>()? {
+            SCRIPT => Callee::Script,
+            FUNCTION => Callee::Function(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self {
+            body,
+            callee,
+            ..Self::new(digest, keys, args)
         })
     }
 }
@@ -322,6 +358,19 @@ impl Ran {
 
 const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
+const SCRIPT: u8 = 0;
+const FUNCTION: u8 = 1;
+
+/// What of its body a call runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Callee {
+    /// The body itself, as `EVAL` runs a script.
+    Script,
+    /// The function of this name the body, a library, registers, as
+    /// `FCALL` runs one.
+    Function(Vec<u8>),
+}
 
 /// What a node runs scripts of another language with.
 pub trait Interpret: Send + Sync {
@@ -331,6 +380,14 @@ pub trait Interpret: Send + Sync {
     /// so it must come to the same: it reads no clock, file or random
     /// source but the session and the call.
     fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted;
+
+    /// Reads `code` as a library, as `FUNCTION LOAD` does: its name and
+    /// the functions it registers, or the error that refuses it.
+    ///
+    /// # Errors
+    ///
+    /// When `code` is no library: what it says, its code first.
+    fn register(&self, code: &[u8]) -> Result<Library, String>;
 }
 
 /// The session a script runs on.
@@ -372,6 +429,31 @@ static INTERPRETER: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
 /// `interpreter` back when the process has one already.
 pub fn interpret_with(interpreter: Arc<dyn Interpret>) -> Result<(), Arc<dyn Interpret>> {
     INTERPRETER.set(interpreter)
+}
+
+/// Reads `code` as a library with the process's interpreter: its name
+/// and the functions it registers.
+///
+/// # Errors
+///
+/// When the process has no interpreter, or `code` is no library.
+pub fn register(code: &[u8]) -> Result<Library, Unregistered> {
+    interpreter()
+        .ok_or(Unregistered::Uninterpreted)?
+        .register(code)
+        .map_err(Unregistered::Refused)
+}
+
+/// Why code could not be read as a library.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unregistered {
+    /// The process has no interpreter.
+    #[error("the process runs no scripts")]
+    Uninterpreted,
+    /// The interpreter refused it, and said this.
+    #[error("{0}")]
+    Refused(String),
 }
 
 /// The interpreter of this process, if it has one.

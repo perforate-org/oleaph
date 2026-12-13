@@ -648,11 +648,14 @@ fn redis_clients_read_and_write(dir: &str, peer: &str) {
             "ZADD z 2 a 1 b\r\nZREVRANGE z 0 0\r\nZRANK z a\r\n",
             "EVAL return(redis.call('INCR',KEYS[1])) 1 n\r\n",
             "EVAL return(redis.call('INCR',KEYS[1])) 1 n\r\n",
+            "*3\r\n$8\r\nFUNCTION\r\n$4\r\nLOAD\r\n$105\r\n#!lua name=t\nredis.register_function('bump', function(keys) return redis.call('INCRBY', keys[1], 10) end)\r\n",
+            "FCALL bump 1 n\r\n",
         ),
         concat!(
             "$-1\r\n+OK\r\n$1\r\nv\r\n+OK\r\n:-1\r\n:1\r\n*2\r\n$1\r\nf\r\n$1\r\nx\r\n",
             ":2\r\n*1\r\n$1\r\na\r\n:1\r\n",
             ":1\r\n:2\r\n",
+            "$1\r\nt\r\n:12\r\n",
         ),
     );
     gateway.kill().unwrap();

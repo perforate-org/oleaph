@@ -101,6 +101,8 @@ pub async fn join(joining: &Joining) -> Result<(Endpoint, Client<Quic, Wall>), N
 /// When the gateway cannot join the cluster, the cluster has no such
 /// namespace, or it cannot listen where it is asked to.
 pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
+    // It reads the libraries `FUNCTION LOAD` loads.
+    crate::speak_lua();
     let joining = gateway.joining();
     let (_endpoint, client) = join(joining).await?;
     let namespace = id(&client, joining, joining.namespace()).await?;

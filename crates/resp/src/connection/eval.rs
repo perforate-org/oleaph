@@ -20,21 +20,24 @@ use crate::refusal::Refusal;
 use crate::reply::Reply;
 
 /// The scripts a server keeps, by digest, to send a shard that holds
-/// none of them.
+/// none of them, and the libraries of functions it read last.
 #[derive(Debug, Default)]
-pub(super) struct Scripts(Mutex<HashMap<Digest, Arc<[u8]>>>);
+pub(super) struct Scripts {
+    bodies: Mutex<HashMap<Digest, Arc<[u8]>>>,
+    libraries: function::Libraries,
+}
 
 impl Scripts {
     /// Keeps `body`: its digest.
     fn keep(&self, body: &[u8]) -> Digest {
         let digest = Digest::of(body);
-        let _before = self.0.lock().insert(digest, Arc::from(body));
+        let _before = self.bodies.lock().insert(digest, Arc::from(body));
         digest
     }
 
     /// The body of `digest`, if it is kept.
     fn body(&self, digest: Digest) -> Option<Arc<[u8]>> {
-        self.0.lock().get(&digest).cloned()
+        self.bodies.lock().get(&digest).cloned()
     }
 
     /// Runs `eval` on `keyspace`, once `routed` finds the keys of a
@@ -72,9 +75,10 @@ impl Scripts {
                     .collect(),
             )),
             Eval::Flush => {
-                self.0.lock().clear();
+                self.bodies.lock().clear();
                 Ok(Reply::OK)
             }
+            Eval::Function(function) => self.libraries.run(keyspace, function, routed).await,
         }
     }
 }
@@ -101,6 +105,8 @@ async fn call(
         Err(error) => Err(error.into()),
     }
 }
+
+mod function;
 
 #[cfg(test)]
 mod tests;

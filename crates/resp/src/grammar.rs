@@ -12,8 +12,8 @@ mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List, Listened,
-    Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
+    Access, Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List,
+    Listened, Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -211,6 +211,9 @@ const COMMANDS: &[(&str, Reader)] = &[
     ("evalsha", script::eval_sha),
     ("evalsha_ro", script::eval_sha),
     ("script", script::script),
+    ("fcall", |words| script::fcall(words, Access::Write)),
+    ("fcall_ro", |words| script::fcall(words, Access::Read)),
+    ("function", script::function),
     ("pubsub", channel::pubsub),
     ("get", |words| Ok(Command::Get(words.last()?))),
     ("set", set),
