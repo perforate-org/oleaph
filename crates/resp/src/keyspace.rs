@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
-use oleaph_shard::NamespaceId;
+use oleaph_shard::{NamespaceId, ShardId};
 use oleaph_storage::{Answer, KeyValue, Script, Span, Version, WriteBatch};
 
 mod cluster;
@@ -69,6 +69,11 @@ pub trait Keyspace: Sync {
     /// What `indexing` finds in its list, as of one version of the shard
     /// that holds it.
     fn index(&self, indexing: &Indexing) -> impl Future<Output = Result<Indexed, Error>> + Send;
+
+    /// The shard that holds `key`, as far as the keyspace knows, or
+    /// `None` when it cannot tell: commands of a pipeline that lie on
+    /// different shards may go to them at once.
+    fn shard(&self, key: &[u8]) -> Option<ShardId>;
 
     /// The cluster its gateway is a node of, as Redis Cluster clients see
     /// it: `None` when the gateway serves the keys as one Redis server.
@@ -162,6 +167,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
         self.direct().index(self.namespace, indexing).await
+    }
+
+    fn shard(&self, key: &[u8]) -> Option<ShardId> {
+        self.shards.locate(self.namespace, key)
     }
 
     fn cluster(&self) -> Option<Arc<Cluster>> {

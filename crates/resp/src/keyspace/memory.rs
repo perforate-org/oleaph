@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking};
+use oleaph_shard::ShardId;
 use oleaph_storage::{
     Abort, Answer, Deadline, KeyValue, KvOp, Lifetime, Script, Span, Stale, Version, Watch,
     WriteBatch,
@@ -123,13 +124,17 @@ impl Memory {
 
     /// [`Error::Scattered`] unless `keys` all lie on one side of the split.
     fn one_side<'key>(&self, keys: impl Iterator<Item = &'key [u8]>) -> Result<(), Error> {
-        let sides: BTreeSet<bool> = keys
-            .map(|key| self.split.as_deref().is_some_and(|at| key >= at))
-            .collect();
+        let sides: BTreeSet<ShardId> = keys.map(|key| self.side(key)).collect();
         if sides.len() > 1 {
             return Err(Error::Scattered);
         }
         Ok(())
+    }
+
+    /// The shard `key` lies on: the first, or the second past the split.
+    fn side(&self, key: &[u8]) -> ShardId {
+        let past = self.split.as_deref().is_some_and(|at| key >= at);
+        ShardId::new(if past { 2 } else { 1 })
     }
 
     /// Every Redis key that holds a string, and the string, as they are
@@ -154,6 +159,10 @@ impl Memory {
 }
 
 impl Keyspace for Memory {
+    fn shard(&self, key: &[u8]) -> Option<ShardId> {
+        Some(self.side(key))
+    }
+
     fn cluster(&self) -> Option<std::sync::Arc<Cluster>> {
         self.cluster.clone()
     }
