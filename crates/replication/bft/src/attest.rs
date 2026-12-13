@@ -304,16 +304,54 @@ impl StateCertificate {
 }
 
 /// The valid attestations a replica collects, the newest of each member
-/// for each height from its own on.
+/// for each height from its own on, and the state it is at itself.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Attestations {
     /// The domain they were signed in: those of another epoch's do not
     /// mix with them.
     domain: Option<Domain>,
     by_height: BTreeMap<Height, BTreeMap<NodeId, Attestation>>,
+    /// The height its state is at, and that state's attested root.
+    stated: Option<(Height, Digest)>,
+    /// The last state it attested itself.
+    vouched: Option<(Height, Digest)>,
 }
 
 impl Attestations {
+    /// Its state is now at `height`, with attested root `root`.
+    pub(crate) const fn state(&mut self, height: Height, root: Digest) {
+        self.stated = Some((height, root));
+    }
+
+    /// Whether it is at a state it has not attested yet.
+    pub(crate) fn owed(&self) -> bool {
+        self.stated.is_some() && self.stated != self.vouched
+    }
+
+    /// Its own attestation, as `signer`, of the state it is at, by its
+    /// clock `time`: if it is at one.
+    pub(crate) fn sign(
+        &mut self,
+        (key, domain): (&SigningKey, Domain),
+        signer: NodeId,
+        time: Time,
+    ) -> Option<Attestation> {
+        let stated = self.stated?;
+        self.vouched = Some(stated);
+        Some(Attestation::sign(key, domain, signer, stated, time))
+    }
+
+    /// Counts `attestation` against the state it is at, as
+    /// [`Attestations::count`] does.
+    pub(crate) fn take(
+        &mut self,
+        attestation: Attestation,
+        needed: (Domain, usize),
+    ) -> Option<StateCertificate> {
+        let own = self.stated?;
+        self.count(attestation, own, needed)
+    }
+
     /// Counts `attestation`, one a member signed in `domain`, while the
     /// replica's own state is at `own`, and gives the certificate of
     /// `own`'s state it completes or freshens, if `need` members now
