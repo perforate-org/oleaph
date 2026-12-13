@@ -34,6 +34,10 @@ use oleaph_storage::{Call, Callee, Digest, Registered, Writes};
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
 
+use compiled::{Compiled, Source};
+
+mod compiled;
+
 /// How many instructions run between counts.
 const STRIDE: u32 = 1_000;
 
@@ -240,6 +244,8 @@ pub(crate) struct Ground {
     library: RegistryKey,
     /// What the state holds with no garbage, as last collected.
     floor: Cell<usize>,
+    /// The chunks it compiled before.
+    compiled: Compiled,
 }
 
 /// Code to compile: a script's body, or a library's.
@@ -321,6 +327,7 @@ impl Ground {
             limits,
             left,
             floor: Cell::new(0),
+            compiled: Compiled::default(),
         };
         ground.tidy(0);
         Ok(ground)
@@ -340,12 +347,17 @@ impl Ground {
         hunger::watch(&self.lua);
         let before = self.lua.used_memory();
         self.left.set(self.limits.instructions());
+        self.compiled.begin();
         self.lua.gc_stop();
         let ran = self
             .lua
             .set_memory_limit(before.saturating_add(self.limits.memory()))
             .and_then(|_unlimited| self.script(task, local));
-        let allocated = self.lua.used_memory().saturating_sub(before);
+        let allocated = self
+            .lua
+            .used_memory()
+            .saturating_sub(before)
+            .saturating_add(self.compiled.spared());
         let _limit = self.lua.set_memory_limit(0);
         self.lua.gc_restart();
         let reply = noted(&self.lua, ran)
@@ -390,14 +402,17 @@ impl Ground {
                 randomseed,
             )?;
             if let Callee::Function(name) = call.callee() {
-                let chunk = self.chunk(Code::Library(body), env.clone())?;
+                let source = Source::Library(call.digest());
+                let chunk = self.kept_chunk(Code::Library(body), source, env.clone())?;
                 let library: Function = lua.registry_value(&self.library)?;
                 return library.call((env, chunk, call_, pcall_, lua.create_string(name)?));
             }
             let redis: Table = env.raw_get("redis")?;
             redis.raw_set("call", call_)?;
             redis.raw_set("pcall", pcall_)?;
-            self.chunk(Code::Script(body), env)?.call::<Value>(())
+            let source = Source::Script(call.digest());
+            self.kept_chunk(Code::Script(body), source, env)?
+                .call::<Value>(())
         })
     }
 
@@ -450,6 +465,16 @@ impl Ground {
     ) -> mlua::Result<Table> {
         let open: Function = self.lua.registry_value(&self.open)?;
         open.call((keys, argv, random, randomseed))
+    }
+
+    /// `code`, which `source` names, to run in `env`: compiled before
+    /// when it was, else now.
+    fn kept_chunk(&self, code: Code<'_>, source: Source, env: Table) -> mlua::Result<Function> {
+        self.compiled.chunk(source, env, |env| {
+            let before = self.lua.used_memory();
+            let function = self.chunk(code, env)?;
+            Ok((function, self.lua.used_memory().saturating_sub(before)))
+        })
     }
 
     /// `code` compiled to run in `env`.

@@ -457,3 +457,18 @@ fn a_long_list_crosses_whole() {
 }
 
 mod functions;
+
+#[test]
+fn a_script_run_again_starts_from_globals_of_its_own() {
+    let body = "local seen = counted
+        counted = (counted or 0) + 1
+        return seen == nil";
+    let mut state = KvState::default();
+    for version in 1..=3 {
+        assert_eq!(
+            apply(&mut state, version, call(body, &[], &[])),
+            replied(version, &Reply::Integer(1)),
+            "the chunk compiled once runs in a new environment each time"
+        );
+    }
+}

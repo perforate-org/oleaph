@@ -1163,6 +1163,7 @@ dependencies = [
 name = "oleaph-lua"
 version = "0.0.1"
 dependencies = [
+ "criterion",
  "mlua",
  "oleaph-resp",
  "oleaph-storage",
