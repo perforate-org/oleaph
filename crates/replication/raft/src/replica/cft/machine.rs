@@ -321,8 +321,9 @@ impl Inner {
             layout.sow_pages(halves.right().id())?;
         } else {
             let id = halves.right().id();
-            self.home.sow(id, &SnapshotBytes::encode(&seed, &right)?)?;
-            self.nursery.keep(id, (seed, right));
+            self.nursery
+                .sow(&self.home, id, index, (seed, right))
+                .map_err(Error::from)?;
         }
         Ok(Applied::Split(halves))
     }
@@ -565,6 +566,10 @@ impl Imaging for ShardImaging {
             },
         );
         let (held, taken) = cut.map_err(|error| Error::from(error).into_io())?;
+        // The log this image stands in for sows the seeds of its splits
+        // again when it applies again: they must be in place first.
+        let nursery = machine.0.read().nursery.clone();
+        nursery.sown_through(held.applied)?;
         let mut meta = Vec::new();
         held.put(&mut meta);
         let pieces = match taken {
