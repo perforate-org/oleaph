@@ -26,10 +26,7 @@ pub(crate) fn to_lua(lua: &Lua, reply: Reply) -> mlua::Result<Value> {
         }
         Reply::Map(pairs) => sequence(
             lua,
-            pairs
-                .into_iter()
-                .flat_map(<[Reply; 2]>::from)
-                .collect(),
+            pairs.into_iter().flat_map(<[Reply; 2]>::from).collect(),
         )?,
         Reply::Nil | Reply::NilArray | _ => Value::Boolean(false),
     })

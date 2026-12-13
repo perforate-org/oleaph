@@ -17,9 +17,16 @@ use crate::version::Version;
 struct Lines;
 
 impl Interpret for Lines {
-    fn interpret(&self, body: &[u8], _call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let mut reply = Vec::new();
         for line in body.split(|&byte| byte == b'\n') {
+            if line == b"echo" {
+                call.keys()
+                    .iter()
+                    .chain(call.args())
+                    .for_each(|word| reply.extend_from_slice(word));
+                continue;
+            }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
             let op = match words.as_slice() {
                 [b"set", name, value] => Op::Put {
@@ -178,4 +185,114 @@ proptest! {
         prop_assert_eq!(Call::decode(&mut reader).unwrap(), call);
         prop_assert!(reader.finish().is_ok());
     }
+}
+
+#[test]
+fn a_script_is_given_its_names_and_arguments() {
+    interpreting();
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call(&["k", "m"], Some("echo"))),
+        called(1, "kmarg")
+    );
+}
+
+type Living = std::collections::BTreeMap<Vec<u8>, (Vec<u8>, crate::lifetime::Lifetime)>;
+
+fn living() -> Living {
+    [
+        (b"a".as_slice(), b"x".as_slice()),
+        (b"a", b"y"),
+        (b"b", b"z"),
+    ]
+    .iter()
+    .map(|(name, rest)| {
+        (
+            group::key(name, rest),
+            (b"v".to_vec(), crate::lifetime::Lifetime::Lasting),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    use crate::command::script::Holding as _;
+
+    let declaring = call(&["a"], None);
+    let mut held = living();
+    let mut keys = super::Declared::new(&declaring, &mut held);
+    let (first, past) = (group::prefix(b"a"), group::end(b"a"));
+    let x = group::key(b"a", b"x");
+    assert_eq!(
+        keys.held(&x).unwrap().map(|(value, _)| value),
+        Some(b"v".to_vec())
+    );
+    assert_eq!(
+        keys.keys_between(Included(&first), Excluded(&past))
+            .unwrap(),
+        vec![x.clone(), group::key(b"a", b"y")]
+    );
+    assert_eq!(
+        keys.keys_between(Excluded(&x), Included(&x)).unwrap(),
+        Vec::<Vec<u8>>::new()
+    );
+    assert_eq!(
+        keys.count_between(Included(&first), Excluded(&past))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        keys.nth_between(Included(&first), Excluded(&past), 1)
+            .unwrap(),
+        Some(group::key(b"a", b"y"))
+    );
+    let (ok, strayed) = keys.into_parts();
+    assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
+
+    let (below, under) = (group::prefix(b"b"), group::end(b"b"));
+    for (start, end) in [
+        (Included(first.as_slice()), Included(past.as_slice())),
+        (Included(first.as_slice()), Unbounded),
+        (Unbounded, Excluded(past.as_slice())),
+        (Included(below.as_slice()), Excluded(under.as_slice())),
+    ] {
+        let mut outside = super::Declared::new(&declaring, &mut held);
+        assert!(
+            outside.keys_between(start, end).is_err(),
+            "{start:?}..{end:?}"
+        );
+        assert!(outside.count_between(start, end).is_err());
+        assert!(outside.nth_between(start, end, 0).is_err());
+        assert!(outside.into_parts().1.is_some(), "strayed");
+    }
+    let mut past_it = super::Declared::new(&declaring, &mut held);
+    assert!(
+        past_it.held(&past).is_err(),
+        "the first key past the name's"
+    );
+    assert_eq!(past_it.into_parts().1, Some(past.clone()));
+    assert!(!declaring.declares(&past));
+    assert!(declaring.declares(&first));
+}
+
+#[test]
+fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
+    let declaring = call(&["a", "b"], None);
+    let reads = declaring.reads();
+    assert!(reads.keys().contains(&declaring.body_key()), "its body");
+    assert_eq!(reads.ranges().len(), 2, "each name");
+    assert!(
+        reads
+            .ranges()
+            .iter()
+            .any(|range| range.contains(&group::key(b"b", b"x")))
+    );
+    let slot = Slot::of(b"a");
+    let with_body = Span::new(slot.start(), End::Before(group::end(b"a"))).unwrap();
+    assert!(with_body.contains(&declaring.body_key()));
+    assert!(!declaring.fits(&with_body), "b lies outside");
+    assert!(call(&["a"], None).fits(&with_body));
 }
