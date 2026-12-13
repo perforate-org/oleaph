@@ -24,7 +24,7 @@ use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
-use oleaph_resp::{Connection, Namespaced, Protocol, Server};
+use oleaph_resp::{Connection, Keyspace as _, Namespaced, Protocol, Server};
 use oleaph_shard::NamespaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, each_seed};
 use oleaph_storage::{Script, WriteBatch, group};
@@ -274,6 +274,13 @@ fn redis_commands_reach_keys_on_both_shards() {
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let keyspace = Namespaced::new(cluster, NamespaceId::DEFAULT);
+        // Commands of a pipeline go to the shard of their keys at once.
+        let left = keyspace.shard(&group::prefix(&counter(0)));
+        let right = keyspace.shard(&group::prefix(&counter(SPLIT_AT)));
+        assert!(
+            left.is_some() && left != right,
+            "two shards: {left:?}, {right:?}"
+        );
         let server = Server::default();
         let mut connection = Connection::new(&keyspace, &server, 1);
         let lines = [

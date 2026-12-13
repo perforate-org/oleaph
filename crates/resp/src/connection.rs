@@ -561,9 +561,33 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
     }
 
+    /// Runs `plans`, two or more: on each shard they lie on at once, as
+    /// a pipeline asks nothing more of them, rather than as one
+    /// transaction across the shards.
+    async fn run_together(&self, plans: &[Plan]) -> Vec<Reply> {
+        let Some(places) = plan::by_shard(plans, |key| self.keyspace.shard(key)) else {
+            return self.run_as_one(plans).await;
+        };
+        let ran = join_all(places.into_values().map(|on_shard| async move {
+            let group: Vec<Plan> = on_shard
+                .iter()
+                .filter_map(|&place| plans.get(place).cloned())
+                .collect();
+            let replies = match group.as_slice() {
+                [plan] => vec![self.run_one(plan).await],
+                [..] => self.run_as_one(&group).await,
+            };
+            on_shard.into_iter().zip(replies)
+        }))
+        .await;
+        let mut answered: Vec<(usize, Reply)> = ran.into_iter().flatten().collect();
+        answered.sort_by_key(|&(place, _)| place);
+        answered.into_iter().map(|(_, reply)| reply).collect()
+    }
+
     /// Runs `plans`, two or more, as one: each on its own when they
     /// cannot.
-    async fn run_together(&self, plans: &[Plan]) -> Vec<Reply> {
+    async fn run_as_one(&self, plans: &[Plan]) -> Vec<Reply> {
         let ran = if let Some(keys) = plan::reads(plans) {
             self.keyspace
                 .get_all(&keys)

@@ -13,7 +13,9 @@ mod sorted;
 mod unsorted;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
+use oleaph_shard::ShardId;
 use oleaph_storage::{Answer as Said, Deadline, Lifetime, Members, Op, WriteBatch};
 
 pub(super) use self::hash::Fielded;
@@ -411,6 +413,25 @@ fn lifetime_of(answers: &[Said]) -> Result<(Option<Lifetime>, Deadline), Refusal
 /// it took, or 1.
 const fn held(answer: &Said) -> bool {
     matches!(answer, Said::Value(Some(_)) | Said::Integer(1))
+}
+
+/// Where each of `plans` lies, by the shard `shard` says holds its keys:
+/// the places of the plans on each shard, in order, when they lie on more
+/// than one shard and each plan on one alone.
+pub(super) fn by_shard(
+    plans: &[Plan],
+    shard: impl Fn(&[u8]) -> Option<ShardId>,
+) -> Option<BTreeMap<ShardId, Vec<usize>>> {
+    let mut places: BTreeMap<ShardId, Vec<usize>> = BTreeMap::new();
+    for (place, plan) in plans.iter().enumerate() {
+        let mut shards = plan.keys().map(&shard);
+        let first = shards.next()??;
+        if shards.any(|other| other != Some(first)) {
+            return None;
+        }
+        places.entry(first).or_default().push(place);
+    }
+    (places.len() > 1).then_some(places)
 }
 
 /// The keys `plans` read in turn, if all they do is read.

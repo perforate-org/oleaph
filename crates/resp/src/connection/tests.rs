@@ -506,11 +506,31 @@ fn a_set_that_answers_ok_is_a_write_not_a_script() {
 }
 
 #[test]
-fn a_row_of_sets_across_shards_is_one_write() {
+fn a_row_of_sets_across_shards_is_a_write_on_each() {
     let memory = Memory::split(b"d");
     let rounds = check_row(&memory, &[("SET a 1", "+OK\r\n"), ("SET z 2", "+OK\r\n")]);
-    assert_eq!(rounds, 1, "one write");
+    assert_eq!(rounds, 2, "a write on each shard, not one across them");
     assert_eq!(memory.keys().len(), 2, "a and z: {:?}", memory.keys());
+}
+
+#[test]
+fn a_row_across_shards_runs_together_on_each_and_answers_in_order() {
+    let memory = Memory::split(b"d");
+    let rounds = check_row(
+        &memory,
+        &[
+            ("SET a 1", "+OK\r\n"),
+            ("INCR z", ":1\r\n"),
+            ("INCR a", ":2\r\n"),
+            ("SET y 5", "+OK\r\n"),
+            ("INCR z", ":2\r\n"),
+            ("GET a", "$1\r\n2\r\n"),
+            ("INCR b", ":1\r\n"),
+            ("GET y", "$1\r\n5\r\n"),
+        ],
+    );
+    assert_eq!(rounds, 2, "one script on each shard");
+    assert_eq!(memory.keys().len(), 4, "a, b, y and z: {:?}", memory.keys());
 }
 
 #[test]

@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A row on one shard is one group, the whole row, which runs as one
+    # either way: only a copy of the plans more.
+    "replace > with >= in by_shard",
     # A BFT replica keeps the newest finalization it heard; another of the
     # same view finalizes the same block, as safety holds, so taking it
     # instead changes nothing.
