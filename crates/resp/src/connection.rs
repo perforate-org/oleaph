@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 mod hub;
 mod indexed;
 mod listen;
+mod local;
 mod plan;
 mod settle;
 
+pub use self::local::Local;
 use futures_util::future::join_all;
 use oleaph_client::{Error, Ranking};
 use oleaph_storage::{
@@ -376,6 +378,24 @@ enum Queue {
     Sound(Vec<Plan>),
     /// One was refused: `EXEC` discards the transaction.
     Spoiled,
+}
+
+/// Refuses `command` unless a script may run it where the keys are: a
+/// command that touches keys, or reads a value whole. What waits, pages
+/// through every key, speaks of the connection or listens on channels
+/// runs only at a gateway.
+fn scripted(command: &Command) -> Result<(), Refusal> {
+    match Plan::of(command.clone()) {
+        Ok(_) | Err(Alone::Read(_) | Alone::Store(..) | Alone::Move(..)) => Ok(()),
+        Err(
+            Alone::Control(_)
+            | Alone::Multi(_)
+            | Alone::Scan { .. }
+            | Alone::Keys(_)
+            | Alone::Channel(_)
+            | Alone::Blocking(_),
+        ) => Err(Refusal::NotFromScript),
+    }
 }
 
 impl<'server, K: Keyspace> Connection<'server, K> {
