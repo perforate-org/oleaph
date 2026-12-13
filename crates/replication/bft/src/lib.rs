@@ -65,6 +65,7 @@ mod block;
 mod checkpoint;
 mod committee;
 mod core;
+mod evidence;
 mod message;
 mod rejection;
 mod replica;
@@ -86,6 +87,7 @@ pub use core::{
     Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Pace, Recipe,
     Recovered, SPAN, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
 };
+pub use evidence::Equivocation;
 pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{

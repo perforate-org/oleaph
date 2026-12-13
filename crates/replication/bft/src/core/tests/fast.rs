@@ -8,7 +8,9 @@ use oleaph_consensus::NodeId;
 use super::{
     at, core, notarization, notarized_by, proposal, ranked, receive, second, top, votes_in,
 };
+use crate::block::Order;
 use crate::core::Event;
+use crate::evidence::Equivocation;
 use crate::fixture::{DOMAIN, key};
 use crate::message::Message;
 use crate::view::{Rank, View};
@@ -185,4 +187,76 @@ fn a_fast_vote_alone_may_unlock_a_held_notarization() {
     );
     let _fast = receive(&mut replica, Message::Vote(fast));
     assert_eq!(replica.view(), View::new(2), "a third");
+}
+
+#[test]
+fn a_replica_that_hears_a_proposer_seal_two_blocks_of_a_view_holds_the_proof() {
+    let mut replica = core(bystander());
+    let _start = replica.handle(Event::Start).persisted();
+    let first = proposal(1, Justify::Genesis);
+    let _first = receive(&mut replica, Message::Proposal(first));
+    assert!(proofs(&replica).is_empty(), "one block is no proof");
+    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
+    let _twin = receive(&mut replica, Message::Proposal(twin.clone()));
+    let held = proofs(&replica);
+    let [proof] = &held[..] else {
+        panic!("one proof: {held:?}");
+    };
+    assert_eq!(
+        (proof.view(), proof.proposer()),
+        (View::new(1), top(1)),
+        "of the top proposer in view 1"
+    );
+    let committee = crate::fixture::committee();
+    assert_eq!(
+        proof.verify(&committee, &replica.known, DOMAIN),
+        Ok(()),
+        "that verifies"
+    );
+    let _again = receive(&mut replica, Message::Proposal(twin));
+    assert_eq!(proofs(&replica).len(), 1, "held once");
+}
+
+/// The proofs of equivocation `replica` holds to propose.
+fn proofs(replica: &crate::core::Core) -> Vec<Equivocation> {
+    replica
+        .exposures
+        .iter()
+        .filter_map(|command| match Order::decode(command) {
+            Ok(Order::Equivocate(proof)) => Some(proof),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_block_carries_the_proofs_held_but_they_make_no_proposal_alone() {
+    let proposer = top(2);
+    assert_ne!(proposer, top(1), "the tests' committee");
+    let mut replica = core(proposer);
+    let _start = replica.handle(Event::Start).persisted();
+    let first = proposal(1, Justify::Genesis);
+    let _first = receive(&mut replica, Message::Proposal(first.clone()));
+    let twin = ranked(1, Rank::TOP, Justify::Genesis, b"twin");
+    let _twin = receive(&mut replica, Message::Proposal(twin));
+    let one = notarization(1, Rank::TOP, first.block().id());
+    let entered = receive(&mut replica, Message::Certificate(one));
+    assert_eq!(replica.view(), View::new(2), "on the top block");
+    assert!(
+        super::proposal_in(&entered).is_none(),
+        "a proof alone: {entered:?}"
+    );
+    let submitted = replica
+        .handle(Event::Submitted(b"cmd".to_vec()))
+        .persisted();
+    let made = super::proposal_in(&submitted).expect("a proposal");
+    let held = proofs(&replica);
+    let [proof] = &held[..] else {
+        panic!("one proof: {held:?}");
+    };
+    assert_eq!(
+        made.block().commands(),
+        [b"cmd".to_vec(), Order::Equivocate(proof.clone()).encode()],
+        "the command, then the proof"
+    );
 }

@@ -10,6 +10,11 @@
 //! again: if it is still silent, it misses once more. A turn drops off
 //! once [`SPAN`] views came after the window's end.
 //!
+//! A top proposer that sealed two blocks in its view may still see one
+//! of them decided, and so keep its turn by the chain alone. Proof that
+//! it equivocated, once a decided block holds it, counts its turn of
+//! that view missed all the same ([`Schedule::expose`]).
+//!
 //! The record is part of the decided state: every replica that applied
 //! the same blocks, or took the same checkpoint, draws the same
 //! proposers. It looks only at the turns of the [`SPAN`] views that end
@@ -19,6 +24,7 @@
 //! take for its rank's, which costs it shares, never safety.
 
 use std::cmp;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 
@@ -123,6 +129,12 @@ enum Kept {
     Missed,
 }
 
+/// Whether a turn of `view` is too old for any ranking once `at` is
+/// decided: [`SPAN`] + [`LAG`] views or more before it.
+const fn forgotten(view: View, at: View) -> bool {
+    view.get().saturating_add(SPAN).saturating_add(LAG) <= at.get()
+}
+
 /// One turn: the view, its leader, and whether the leader kept it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Turn {
@@ -139,6 +151,13 @@ pub struct Schedule {
     turns: VecDeque<Turn>,
     /// Each member's own last turns, since the committee began.
     tracks: BTreeMap<NodeId, Track>,
+    /// The views members equivocated in, by proof a decided block holds,
+    /// each counted once, with the view of the block that held it, of the
+    /// last [`SPAN`] + [`LAG`] views. A ranking counts the turn missed as
+    /// of the block's view, not the view the member equivocated in: a
+    /// replica that decided only up to [`LAG`] views before a view it
+    /// ranks still knows every proof the ranking counts.
+    exposed: BTreeMap<(View, NodeId), View>,
 }
 
 impl Schedule {
@@ -158,6 +177,23 @@ impl Schedule {
             .filter(|turn| (since..before).contains(&turn.view.get()));
         for turn in window {
             let _older = last.insert(turn.leader, *turn);
+        }
+        // A proof that a member equivocated counts a turn missed, as of
+        // the view of the block that held it, even where the member kept
+        // its turn by the chain.
+        let exposed = self
+            .exposed
+            .iter()
+            .filter(|(_, at)| (since..before).contains(&at.get()));
+        for ((_, leader), at) in exposed {
+            if last.get(leader).is_none_or(|turn| turn.view <= *at) {
+                let missed = Turn {
+                    view: *at,
+                    leader: *leader,
+                    kept: Kept::Missed,
+                };
+                let _kept = last.insert(*leader, missed);
+            }
         }
         let mut missed: Vec<Turn> = last
             .into_values()
@@ -191,6 +227,23 @@ impl Schedule {
         if let Some(proposer) = proposer {
             self.take(view, proposer, Kept::Kept);
         }
+        self.exposed.retain(|_, at| !forgotten(*at, view));
+    }
+
+    /// Records that `member` equivocated in `view`, as a block of the view
+    /// `at`, the last decided, proves: a turn of `at` counts missed, on
+    /// its track too, once for each view it equivocated in. It takes no proof of a view of [`SPAN`] +
+    /// [`LAG`] views or more before `at`, which no ranking looks at any
+    /// more, nor of a view not before it, nor of one who is not a member.
+    pub fn expose(&mut self, committee: &Committee, at: View, (view, member): (View, NodeId)) {
+        if view >= at || forgotten(view, at) || committee.key(member).is_none() {
+            return;
+        }
+        if let Entry::Vacant(entry) = self.exposed.entry((view, member)) {
+            let _at = entry.insert(at);
+            let track = self.tracks.entry(member).or_default();
+            *track = track.after(Kept::Missed);
+        }
     }
 
     /// Records a turn of `view`: `leader`'s, kept or missed.
@@ -202,7 +255,8 @@ impl Schedule {
         let _oldest = self.turns.drain(..excess);
     }
 
-    /// Writes the record: the turns, then each member's track.
+    /// Writes the record: the turns, each member's track, then the views
+    /// members equivocated in.
     ///
     /// # Errors
     ///
@@ -222,6 +276,12 @@ impl Schedule {
             put_node(out, *member)?;
             out.write_all(&track.turns.to_le_bytes())?;
             out.write_all(&track.missed.to_le_bytes())?;
+        }
+        put_count(out, self.exposed.len())?;
+        for ((view, member), at) in &self.exposed {
+            put_view(out, *view)?;
+            put_node(out, *member)?;
+            put_view(out, *at)?;
         }
         Ok(())
     }
@@ -262,7 +322,25 @@ impl Schedule {
             }
             let _first = tracks.insert(member, track);
         }
-        Ok(Self { turns, tracks })
+        let exposures = read_count(reader)?;
+        let mut exposed = BTreeMap::new();
+        for _ in 0..exposures {
+            let entry = (read_view(reader)?, read_node(reader)?);
+            let at = read_view(reader)?;
+            // Each once, in order, proved by a later block.
+            let ordered = exposed
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < entry);
+            if !ordered || entry.0 >= at {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = exposed.insert(entry, at);
+        }
+        Ok(Self {
+            turns,
+            tracks,
+            exposed,
+        })
     }
 }
 
@@ -480,6 +558,7 @@ mod tests {
             Schedule::default(),
             recorded(&[(1, Rank::TOP), (2, second()), (3, Rank::TOP)]),
             recorded(&(1..100).map(|view| (view, second())).collect::<Vec<_>>()),
+            exposed(),
         ] {
             let mut bytes = Vec::new();
             schedule.encode(&mut bytes).unwrap();
@@ -491,9 +570,9 @@ mod tests {
         let schedule = recorded(&[(1, Rank::TOP), (2, second())]);
         let mut bytes = Vec::new();
         schedule.encode(&mut bytes).unwrap();
-        // The last turn's kept, before the tracks: a count, then each
-        // member, its turns and its misses.
-        let kept_at = bytes.len() - 1 - (4 + 20 * schedule.tracks().len());
+        // The last turn's kept, before the tracks (a count, then each
+        // member, its turns and its misses) and the count of exposures.
+        let kept_at = bytes.len() - 1 - (4 + 20 * schedule.tracks().len()) - 4;
         let mut damaged = bytes.clone();
         if let Some(byte) = damaged.get_mut(kept_at) {
             *byte = 7;
@@ -518,6 +597,7 @@ mod tests {
             for entry in entries {
                 encoded.extend_from_slice(entry);
             }
+            crate::wire::put_count(&mut encoded, 0).unwrap();
             decode(&encoded)
         };
         assert!(
@@ -531,6 +611,102 @@ mod tests {
             (vec![track(1, 1, 0), track(1, 1, 0)], "twice"),
         ] {
             assert_eq!(tracks(&bad), Err(DecodeError::Invalid), "{why}");
+        }
+    }
+
+    /// A schedule that recorded top blocks of views 1 to 4, the last
+    /// holding proof that view 2's top proposer equivocated there.
+    fn exposed() -> Schedule {
+        let mut schedule = recorded(&[1, 2, 3, 4].map(|view| (view, Rank::TOP)));
+        schedule.expose(&committee(), View::new(4), (View::new(2), top(2)));
+        schedule
+    }
+
+    #[test]
+    fn a_proposer_proved_to_equivocate_is_drawn_no_more_though_it_kept_its_turn() {
+        let cheat = top(2);
+        let schedule = exposed();
+        assert!(
+            schedule.turns.iter().all(|turn| turn.kept == Kept::Kept),
+            "every top kept its turn by the chain"
+        );
+        let counted = 4 + LAG + 1;
+        assert!(
+            (0..counted).all(|view| {
+                let view = View::new(view);
+                schedule.ranking(&committee(), view) == committee().ranking(view)
+            }),
+            "not before the block that holds the proof is old enough"
+        );
+        let mut others = everyone();
+        let _cheat = others.remove(&cheat);
+        assert_eq!(drawn(&schedule, counted), others, "all but the cheat");
+        let back = 4 + LAG + SPAN + 1;
+        assert_eq!(drawn(&schedule, back), everyone(), "until the proof is old");
+        let track = schedule.tracks()[&cheat];
+        assert_eq!(track.missed(), 1, "a missed turn on its track");
+        assert!(track.missed_last(1), "the last");
+    }
+
+    #[test]
+    fn a_proof_counts_once_and_only_of_a_recent_view_of_a_member() {
+        let cheat = top(2);
+        let mut schedule = exposed();
+        let once = schedule.clone();
+        schedule.expose(&committee(), View::new(5), (View::new(2), cheat));
+        assert_eq!(schedule, once, "the same view again");
+        let late = View::new(2 + SPAN + LAG);
+        schedule.expose(&committee(), late, (View::new(2), cheat));
+        schedule.expose(&committee(), late, (View::new(1), cheat));
+        assert_eq!(schedule, once, "too old to count");
+        schedule.expose(&committee(), View::new(4), (View::new(4), cheat));
+        schedule.expose(&committee(), View::new(4), (View::new(9), cheat));
+        assert_eq!(schedule, once, "not before the block");
+        schedule.expose(&committee(), View::new(4), (View::new(3), NodeId::new(9)));
+        assert_eq!(schedule, once, "not a member");
+        schedule.expose(&committee(), View::new(5), (View::new(3), cheat));
+        assert_eq!(
+            schedule.tracks()[&cheat].missed(),
+            2,
+            "another view counts again"
+        );
+    }
+
+    #[test]
+    fn a_proof_drops_off_once_no_ranking_looks_at_its_block() {
+        let mut schedule = exposed();
+        assert_eq!(schedule.exposed.len(), 1);
+        let last = 4 + SPAN + LAG;
+        for view in 5..last {
+            schedule.record(&committee(), &block(view, Rank::TOP));
+        }
+        assert_eq!(schedule.exposed.len(), 1, "still looked at");
+        schedule.record(&committee(), &block(last, Rank::TOP));
+        assert!(schedule.exposed.is_empty(), "forgotten");
+    }
+
+    #[test]
+    fn exposures_out_of_order_or_proved_too_soon_do_not_decode() {
+        let decode = |exposures: &[(u64, u64, u64)]| {
+            let mut bytes = Vec::new();
+            crate::wire::put_count(&mut bytes, 0).unwrap();
+            crate::wire::put_count(&mut bytes, 0).unwrap();
+            crate::wire::put_count(&mut bytes, exposures.len()).unwrap();
+            for (view, member, at) in exposures {
+                crate::wire::put_view(&mut bytes, View::new(*view)).unwrap();
+                crate::wire::put_node(&mut bytes, NodeId::new(*member)).unwrap();
+                crate::wire::put_view(&mut bytes, View::new(*at)).unwrap();
+            }
+            let mut reader = Reader::new(&bytes);
+            Schedule::decode(&mut reader)
+        };
+        assert!(decode(&[(1, 1, 2), (1, 2, 2), (2, 1, 3)]).is_ok(), "fit");
+        for (bad, why) in [
+            (vec![(1, 2, 2), (1, 1, 2)], "out of order"),
+            (vec![(1, 1, 2), (1, 1, 3)], "twice"),
+            (vec![(2, 1, 2)], "proved in its own view"),
+        ] {
+            assert_eq!(decode(&bad), Err(DecodeError::Invalid), "{why}");
         }
     }
 }

@@ -1146,9 +1146,18 @@ impl Sign for SigningKey {
     }
 }
 
-/// The bytes a proposal of `block` signs.
-fn proposal(domain: Domain, block: BlockId) -> Vec<u8> {
-    [domain.as_bytes().as_slice(), PROPOSAL, block.as_bytes()].concat()
+/// The bytes a proposal of `block` in `view` signs. The view is there,
+/// though the block's id commits to it, so that a seal alone tells the
+/// view under any key: two seals of one proposer in one view prove it
+/// equivocated ([`Equivocation`](crate::Equivocation)).
+fn proposal(domain: Domain, (view, block): (View, BlockId)) -> Vec<u8> {
+    [
+        domain.as_bytes().as_slice(),
+        PROPOSAL,
+        &view.get().to_le_bytes(),
+        block.as_bytes(),
+    ]
+    .concat()
 }
 
 /// What makes a block its proposer's proposal: who proposed it, and
@@ -1168,7 +1177,7 @@ impl Seal {
         proposer: NodeId,
         (view, block): (View, BlockId),
     ) -> Self {
-        let ballot = key.ballot(view, Deed::Propose, &proposal(domain, block));
+        let ballot = key.ballot(view, Deed::Propose, &proposal(domain, (view, block)));
         Self { proposer, ballot }
     }
 
@@ -1196,7 +1205,7 @@ impl Seal {
             committee,
             introductions,
             (self.proposer, view, Deed::Propose),
-            &proposal(domain, block),
+            &proposal(domain, (view, block)),
         )
     }
 

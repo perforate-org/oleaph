@@ -27,12 +27,13 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
     Vouchers,
 };
+use crate::evidence::Equivocation;
 use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Rank, Time, View};
 use crate::vote::{
-    Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Stage, Vote,
+    Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Seal, Stage, Vote,
 };
 
 /// How far past its own clock a replica lets the time of a block it votes
@@ -220,6 +221,10 @@ pub struct Core {
     locked: BTreeMap<(View, BlockId), Certificate>,
     /// Commands submitted and not yet decided.
     pending: Vec<Vec<u8>>,
+    /// Proofs that proposers equivocated, not yet decided, encoded as
+    /// orders. A block it proposes carries them, but they make it propose
+    /// none: the chain counts them whenever it moves on.
+    exposures: Vec<Vec<u8>>,
     /// The certified checkpoint its blocks start after: those before it
     /// it let go, its state kept instead.
     base: Option<CheckpointCertificate>,
@@ -337,6 +342,7 @@ impl Core {
             votes: BTreeMap::new(),
             locked: BTreeMap::new(),
             pending: Vec::new(),
+            exposures: Vec::new(),
             base: certified.clone(),
             tally: Tally::since(certified),
             shared: None,
@@ -684,9 +690,11 @@ impl Core {
             }
             id = block.parent();
         }
-        Ok(self
-            .annals
-            .ranking_after(committee, view, undecided.into_iter().rev()))
+        Ok(self.annals.ranking_after(
+            (committee, self.config.domain, self.epoch()),
+            view,
+            undecided.into_iter().rev(),
+        ))
     }
 
     /// The last block it decided.
@@ -1618,6 +1626,8 @@ impl Core {
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
+            self.exposures
+                .retain(|proof| !block.commands().contains(proof));
             self.take_turns(&block);
             self.effects.decide(block, self.annals.clone());
         }
@@ -1796,7 +1806,7 @@ impl Core {
         {
             return;
         }
-        let commands = self.unproposed(self.entered.block());
+        let mut commands = self.unproposed(self.entered.block());
         // Once its view stalled, it proposes even nothing: the blocks
         // before may have been notarized and not finalized, and a block
         // after them finalizes them.
@@ -1804,6 +1814,7 @@ impl Core {
         if commands.is_empty() && !stalled {
             return;
         }
+        commands.extend(self.unexposed(self.entered.block()));
         self.proposed = view;
         let block = Block::new((view, rank), self.entered.clone(), self.now, commands);
         let proposal = Proposal::sign(&self.signer(), self.config.domain, self.node(), block);
@@ -1818,17 +1829,47 @@ impl Core {
     /// The pending commands that neither `tip` nor its undecided ancestors
     /// hold.
     fn unproposed(&self, tip: BlockId) -> Vec<Vec<u8>> {
+        self.unheld(tip, &self.pending)
+    }
+
+    /// The proofs of equivocation it holds that neither `tip` nor its
+    /// undecided ancestors hold.
+    fn unexposed(&self, tip: BlockId) -> Vec<Vec<u8>> {
+        self.unheld(tip, &self.exposures)
+    }
+
+    /// The orders of `orders` that neither `tip` nor its undecided
+    /// ancestors hold.
+    fn unheld(&self, tip: BlockId, orders: &[Vec<u8>]) -> Vec<Vec<u8>> {
         let mut proposed = BTreeSet::new();
         let mut id = tip;
         while let Some(block) = self.blocks.get(&id).filter(|_| id != self.committed.0) {
             proposed.extend(block.commands().iter());
             id = block.parent();
         }
-        self.pending
+        orders
             .iter()
-            .filter(|command| !proposed.contains(command))
+            .filter(|order| !proposed.contains(order))
             .cloned()
             .collect()
+    }
+
+    /// Holds proof that the proposer of `block`, of `view`, equivocated,
+    /// to propose: if it heard the proposer seal another block there.
+    fn expose(&mut self, (view, block): (View, BlockId), seal: &Seal) {
+        let other = self
+            .heard
+            .range((view, BlockId::GENESIS)..)
+            .take_while(|((heard, _), _)| *heard == view)
+            .find(|((_, id), other)| *id != block && other.proposer() == seal.proposer());
+        let proof = other.and_then(|((_, id), other)| {
+            Equivocation::new(view, (block, seal.clone()), (*id, other.clone()))
+        });
+        if let Some(proof) = proof.map(|proof| Order::Equivocate(proof).encode())
+            && !self.exposures.contains(&proof)
+        {
+            self.exposures.push(proof);
+        }
     }
 
     fn on_proposal(&mut self, proposal: Proposal) -> Result<(), Rejection> {
@@ -1869,8 +1910,11 @@ impl Core {
             self.observe(certificate);
         }
         let id = block.id();
-        if block.view() >= self.view && self.heard.insert((block.view(), id), seal).is_none() {
-            self.sealed.push((block.view(), id));
+        if block.view() >= self.view {
+            self.expose((block.view(), id), &seal);
+            if self.heard.insert((block.view(), id), seal).is_none() {
+                self.sealed.push((block.view(), id));
+            }
         }
         let (view, rank) = (block.view(), block.rank());
         let top = rank == Rank::TOP;

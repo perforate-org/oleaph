@@ -61,21 +61,22 @@ impl Annals {
         self.schedule.ranking(committee, view)
     }
 
-    /// The proposers of `view` in `committee` by rank, once the turns of
+    /// The proposers of `view` in `committee` by rank, once
     /// `undecided`, the blocks after the decided ones in order, are on
-    /// record too.
+    /// record too, as blocks of `epoch` that `committee` decides in
+    /// `domain`.
     #[must_use]
     pub fn ranking_after<'a>(
         &self,
-        committee: &Committee,
+        (committee, domain, epoch): (&Committee, Domain, Epoch),
         view: View,
         undecided: impl IntoIterator<Item = &'a Block>,
     ) -> Ranking {
-        let mut schedule = self.schedule.clone();
+        let mut annals = self.clone();
         for block in undecided {
-            schedule.record(committee, block);
+            annals.record(committee, domain, epoch, block);
         }
-        schedule.ranking(committee, view)
+        annals.ranking(committee, view)
     }
 
     /// Each member's own last turns on record, by member.
@@ -88,7 +89,8 @@ impl Annals {
     /// `committee` decides in `domain`: the turns it shows, and the
     /// endorsements it holds of a change that starts the epoch after, and
     /// of a split, each by a member, in place of the member's last of its
-    /// kind. It takes no other: one that does not verify, a faulty leader
+    /// kind, and the proofs it holds that members equivocated. It takes no
+    /// other: one that does not verify, a faulty leader
     /// proposed.
     pub fn record(&mut self, committee: &Committee, domain: Domain, epoch: Epoch, block: &Block) {
         self.schedule.record(committee, block);
@@ -113,6 +115,14 @@ impl Annals {
                     if introduction.verify(committee, domain).is_ok() =>
                 {
                     self.introduced.decide(&introduction);
+                }
+                Ok(Order::Equivocate(equivocation))
+                    if equivocation
+                        .verify(committee, &self.introduced, domain)
+                        .is_ok() =>
+                {
+                    let exposed = (equivocation.view(), equivocation.proposer());
+                    self.schedule.expose(committee, block.view(), exposed);
                 }
                 Ok(_) | Err(_) => {}
             }
@@ -304,9 +314,11 @@ mod tests {
     use oleaph_storage::{End, NamespaceId, Span};
 
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
+    use crate::core::schedule::LAG;
+    use crate::evidence::Equivocation;
     use crate::fixture::{DOMAIN, change_to, committee, key, mint};
     use crate::view::{Epoch, View};
-    use crate::vote::{Introduction, Justify};
+    use crate::vote::{BlockId, Introduction, Justify, Seal};
 
     /// The change to a committee of `members` in `epoch`.
     fn change(epoch: u64, members: &[u64]) -> Change {
@@ -487,6 +499,53 @@ mod tests {
         assert!(
             annals.introduces(NodeId::new(2), View::new(4), &root),
             "its own"
+        );
+    }
+
+    #[test]
+    fn a_decided_proof_of_equivocation_counts_only_if_it_verifies() {
+        let proof = |signer: u64, domain: Domain| {
+            let sealed = |id: u8| {
+                let block = BlockId::new([id; 32]);
+                let seal = Seal::sign(&key(signer), domain, NodeId::new(2), (View::new(1), block));
+                (block, seal)
+            };
+            let proof = Equivocation::new(View::new(1), sealed(1), sealed(2)).unwrap();
+            Order::Equivocate(proof).encode()
+        };
+        let misses = |annals: &Annals| {
+            annals
+                .tracks()
+                .get(&NodeId::new(2))
+                .map_or(0, |track| track.missed())
+        };
+        let mut annals = Annals::default();
+        recorded(&mut annals, 2, vec![]);
+        let before = misses(&annals);
+        let other = Domain::new([9; 32]);
+        recorded(&mut annals, 3, vec![proof(3, DOMAIN), proof(2, other)]);
+        assert_eq!(misses(&annals), before, "signed by another, or elsewhere");
+        let undecided = Block::untimed(View::new(4), Justify::Genesis, vec![proof(2, DOMAIN)]);
+        let later = View::new(4 + LAG + 1);
+        let ranked =
+            annals.ranking_after((&committee(), DOMAIN, Epoch::FIRST), later, [&undecided]);
+        assert_eq!(
+            ranked.of(NodeId::new(2)),
+            None,
+            "an undecided block counts too"
+        );
+        assert!(
+            annals
+                .ranking(&committee(), later)
+                .of(NodeId::new(2))
+                .is_some()
+        );
+        annals.record(&committee(), DOMAIN, Epoch::FIRST, &undecided);
+        assert_eq!(misses(&annals), before + 1, "its own");
+        assert_eq!(
+            annals.ranking(&committee(), later),
+            ranked,
+            "alike once decided"
         );
     }
 
