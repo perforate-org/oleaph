@@ -488,7 +488,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::Tree;
+    use super::{Node, Tree};
     use crate::merkle::Digest;
 
     /// Writes to a tree: a key and its new digest, or none to remove it.
@@ -543,6 +543,28 @@ mod tests {
             assert_eq!(tree.remove(key), Some(digest(0)), "removed");
         }
         assert!(tree.is_empty(), "empty");
+    }
+
+    #[test]
+    fn a_batch_hashes_only_the_branches_it_touched() {
+        let mut tree = Tree::new();
+        for key in [b"aa", b"ab", b"ba", b"bb"] {
+            assert_eq!(tree.insert(key, digest(0)), None, "new");
+        }
+        // The branch over the keys that start with `b`, which a write to
+        // `aa` leaves as it was: marked, so a hash of it would show.
+        let (_, path) = tree.descend(b"ba").unwrap();
+        let (branch, _) = path[1];
+        let marked = digest(9);
+        if let Some(Node::Fork { hash, .. }) = tree.slot(branch) {
+            *hash = marked;
+        }
+        let _old = tree.batch().insert(b"aa", digest(1));
+        assert_eq!(
+            tree.node(branch).map(Node::hash),
+            Some(marked),
+            "left as it was"
+        );
     }
 
     #[test]
