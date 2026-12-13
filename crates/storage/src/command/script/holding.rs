@@ -151,6 +151,11 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
         self.undo = Some(Vec::new());
     }
 
+    /// Whether the script wrote any key.
+    pub(super) fn has_written(&self) -> bool {
+        !self.written.is_empty()
+    }
+
     /// Keeps the writes since [`Overlay::save`].
     pub(super) fn keep(&mut self) {
         self.undo = None;

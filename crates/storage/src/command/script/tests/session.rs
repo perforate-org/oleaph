@@ -155,8 +155,11 @@ fn a_session_shows_its_moment() {
 fn a_forgotten_session_sees_the_keys_as_it_began() {
     let mut held = living();
     let mut session = Session::new(Deadline::new(0), &mut held);
+    assert!(!session.has_written());
     assert!(ran(&mut session, &set("n", "5")).is_ok());
+    assert!(session.has_written());
     session.forget();
+    assert!(!session.has_written(), "forgotten");
     assert_eq!(
         ran(&mut session, &add("n", 2)),
         Ok(Answer::Integer(2)),

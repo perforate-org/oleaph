@@ -29,7 +29,7 @@ use mlua::{
     Function, HookTriggers, Lua, LuaOptions, RegistryKey, StdLib, Table, Value, Variadic, VmState,
 };
 use oleaph_resp::{Local, Reply};
-use oleaph_storage::{Call, Digest};
+use oleaph_storage::{Call, Callee, Digest, Registered, Writes};
 
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
@@ -49,11 +49,11 @@ const DOUBT: usize = 4 * SLACK;
 
 /// Lua that seals a new state: it hides the string metatable, makes
 /// `pcall` and `xpcall` pass a refused allocation on, and returns what
-/// opens the environment of each script.
+/// opens the environment of each script, and what runs a library in one.
 const SEAL: &str = r#"
 local base, libraries, starved = ...
 local pcall, xpcall, error = base.pcall, base.xpcall, base.error
-local setmetatable, pairs, rawset = base.setmetatable, base.pairs, base.rawset
+local setmetatable, pairs, rawset, rawget = base.setmetatable, base.pairs, base.rawset, base.rawget
 getmetatable("").__metatable = false
 local function settle(ok, ...)
     if not ok and (...) == starved then
@@ -77,19 +77,134 @@ local views = {}
 for name, library in pairs(libraries) do
     views[name] = { __index = library, __metatable = false }
 end
-return function(keys, argv, call, pcall_, random, randomseed)
+local open = function(keys, argv, random, randomseed)
     local env = { KEYS = keys, ARGV = argv }
     for name, view in pairs(views) do
         env[name] = setmetatable({}, view)
     end
-    local redis, math = env.redis, env.math
-    rawset(redis, "call", call)
-    rawset(redis, "pcall", pcall_)
+    local math = env.math
     rawset(math, "random", random)
     rawset(math, "randomseed", randomseed)
     env._G = env
     return setmetatable(env, hidden)
 end
+local type, select, tostring = base.type, base.select, base.tostring
+local flags_known = {
+    ["no-writes"] = true,
+    ["allow-oom"] = true,
+    ["allow-stale"] = true,
+    ["no-cluster"] = true,
+    ["allow-cross-slot-keys"] = true,
+}
+local function named(name)
+    return name:find("^[A-Za-z0-9_]+$") ~= nil
+end
+local function registering(names, writes, found)
+    return function(...)
+        local count = select('#', ...)
+        local name, callback, flags
+        if count == 1 then
+            local given = ...
+            if type(given) ~= "table" then
+                error("calling redis.register_function with a single argument is only applicable to Lua table (representing named arguments).", 2)
+            end
+            for key, value in pairs(given) do
+                if type(key) ~= "string" then
+                    error("named argument key given to register_function is not a string", 2)
+                elseif key == "function_name" then
+                    if type(value) ~= "string" then
+                        error("function_name argument given to register_function must be a string", 2)
+                    end
+                    name = value
+                elseif key == "callback" then
+                    if type(value) ~= "function" then
+                        error("callback argument given to register_function must be a function", 2)
+                    end
+                    callback = value
+                elseif key == "flags" then
+                    if type(value) ~= "table" then
+                        error("flags argument to redis.register_function must be a table representing function flags", 2)
+                    end
+                    flags = value
+                elseif key == "description" then
+                    if type(value) ~= "string" then
+                        error("description argument given to register_function must be a string", 2)
+                    end
+                else
+                    error("unknown argument given to register_function", 2)
+                end
+            end
+            if name == nil then
+                error("redis.register_function must get a function name argument", 2)
+            end
+            if callback == nil then
+                error("redis.register_function must get a callback argument", 2)
+            end
+        elseif count == 2 then
+            name, callback = ...
+            if type(name) ~= "string" then
+                error("first argument to redis.register_function must be a string", 2)
+            end
+            if type(callback) ~= "function" then
+                error("second argument to redis.register_function must be a function", 2)
+            end
+        else
+            error("wrong number of arguments to redis.register_function", 2)
+        end
+        local never = false
+        for _, flag in pairs(flags or {}) do
+            if type(flag) ~= "string" or not flags_known[flag] then
+                error("unknown flag given", 2)
+            end
+            never = never or flag == "no-writes"
+        end
+        if not named(name) then
+            error("Function names can only contain letters, numbers, or underscores(_) and must be at least one character long", 2)
+        end
+        if found[name] then
+            error("Function already exists in the library", 2)
+        end
+        found[name] = callback
+        names[#names + 1] = name
+        writes[#writes + 1] = never
+    end
+end
+local function unregistering()
+    error("redis.register_function can only be called on FUNCTION LOAD command", 2)
+end
+-- Runs a library's chunk in env, which then holds no KEYS or ARGV: the
+-- names of the functions it registers and whether each never writes;
+-- or, given wanted, what the function of that name replies.
+local library = function(env, chunk, call, pcall_, wanted)
+    local keys, argv = rawget(env, "KEYS"), rawget(env, "ARGV")
+    rawset(env, "KEYS", nil)
+    rawset(env, "ARGV", nil)
+    local redis = env.redis
+    local names, writes, found = {}, {}, {}
+    rawset(redis, "register_function", registering(names, writes, found))
+    local ok, fault = pcall(chunk)
+    if not ok then
+        if fault == starved then
+            error(starved, 0)
+        end
+        error("ERR Error registering functions: " .. tostring(fault), 0)
+    end
+    if #names == 0 then
+        error("ERR No functions registered", 0)
+    end
+    rawset(redis, "register_function", unregistering)
+    if wanted == nil then
+        return names, writes
+    end
+    local callback = found[wanted]
+    if callback == nil then
+        error("ERR Function not found", 0)
+    end
+    rawset(redis, "call", call)
+    rawset(redis, "pcall", pcall_)
+    return callback(keys, argv)
+end
+return open, library
 "#;
 
 /// The globals a script never sees.
@@ -120,8 +235,18 @@ pub(crate) struct Ground {
     left: Rc<Cell<u64>>,
     /// Opens the environment of a script.
     open: RegistryKey,
+    /// Runs a library in an environment: registers its functions, and
+    /// calls one.
+    library: RegistryKey,
     /// What the state holds with no garbage, as last collected.
     floor: Cell<usize>,
+}
+
+/// Code to compile: a script's body, or a library's.
+#[derive(Clone, Copy)]
+enum Code<'code> {
+    Script(&'code [u8]),
+    Library(&'code [u8]),
 }
 
 /// A script to run: its body, the call that names it, and the moment,
@@ -188,9 +313,10 @@ impl Ground {
                 Ok(VmState::Continue)
             },
         )?;
-        let open = seal(&lua)?;
+        let (open, library) = seal(&lua)?;
         let ground = Self {
             open: lua.create_registry_value(open)?,
+            library: lua.create_registry_value(library)?,
             lua,
             limits,
             left,
@@ -242,7 +368,6 @@ impl Ground {
     ) -> mlua::Result<Value> {
         let Task { body, call, now } = task;
         let lua = &self.lua;
-        let open: Function = lua.registry_value(&self.open)?;
         let seed = random::seed(call, now);
         lua.scope(|scope| {
             let call_ = scope.create_function(move |state, args: Variadic<Value>| {
@@ -258,21 +383,86 @@ impl Ground {
                 )
             })?;
             let (random, randomseed) = random::functions(lua, seed)?;
-            let env: Table = open.call((
+            let env = self.open(
                 strings(lua, call.keys())?,
                 strings(lua, call.args())?,
-                call_,
-                pcall_,
                 random,
                 randomseed,
-            ))?;
-            let chunk: Function = lua
-                .load(body)
-                .set_name("@user_script")
-                .set_environment(env)
-                .into_function()?;
-            chunk.call::<Value>(())
+            )?;
+            if let Callee::Function(name) = call.callee() {
+                let chunk = self.chunk(Code::Library(body), env.clone())?;
+                let library: Function = lua.registry_value(&self.library)?;
+                return library.call((env, chunk, call_, pcall_, lua.create_string(name)?));
+            }
+            let redis: Table = env.raw_get("redis")?;
+            redis.raw_set("call", call_)?;
+            redis.raw_set("pcall", pcall_)?;
+            self.chunk(Code::Script(body), env)?.call::<Value>(())
         })
+    }
+
+    /// Reads `code` as a library, within the limits: the functions it
+    /// registers, and whether each never writes.
+    pub(crate) fn register(&self, code: &[u8]) -> Result<Vec<Registered>, String> {
+        let lua = &self.lua;
+        hunger::watch(lua);
+        self.left.set(self.limits.instructions());
+        let before = lua.used_memory();
+        let registered = lua
+            .set_memory_limit(before.saturating_add(self.limits.memory()))
+            .and_then(|_unlimited| {
+                let (random, randomseed) = random::functions(lua, 1)?;
+                let empty = || lua.create_table();
+                let env = self.open(empty()?, empty()?, random, randomseed)?;
+                let chunk = self.chunk(Code::Library(code), env.clone())?;
+                let library: Function = lua.registry_value(&self.library)?;
+                library.call::<(Vec<mlua::LuaString>, Vec<bool>)>((env, chunk))
+            });
+        let _limit = lua.set_memory_limit(0);
+        let _starved = hunger::watched(lua);
+        let (names, never) = registered.map_err(|error| match error {
+            syntax @ mlua::Error::SyntaxError { .. } => {
+                format!(
+                    "ERR Error compiling function: {}",
+                    crate::untraced(&syntax.to_string())
+                )
+            }
+            other @ (mlua::Error::RuntimeError(_) | _) => crate::message(&other),
+        })?;
+        Ok(names
+            .iter()
+            .zip(never)
+            .map(|(name, never)| {
+                let writes = if never { Writes::Never } else { Writes::May };
+                Registered::new(name.as_bytes().to_vec(), writes)
+            })
+            .collect())
+    }
+
+    /// A new environment of `keys` and `argv`, whose `math.random` is
+    /// `random`.
+    fn open(
+        &self,
+        keys: Table,
+        argv: Table,
+        random: Function,
+        randomseed: Function,
+    ) -> mlua::Result<Table> {
+        let open: Function = self.lua.registry_value(&self.open)?;
+        open.call((keys, argv, random, randomseed))
+    }
+
+    /// `code` compiled to run in `env`.
+    fn chunk(&self, code: Code<'_>, env: Table) -> mlua::Result<Function> {
+        let (text, name) = match code {
+            Code::Script(body) => (body, "@user_script"),
+            Code::Library(library) => (crate::function::code(library), "@user_function"),
+        };
+        self.lua
+            .load(text)
+            .set_name(name)
+            .set_environment(env)
+            .into_function()
     }
 
     /// Collects the garbage when the state holds more than `slack` over
@@ -297,8 +487,8 @@ impl Ground {
 }
 
 /// Seals `lua` as the module documentation says: the function that
-/// opens each script's environment.
-fn seal(lua: &Lua) -> mlua::Result<Function> {
+/// opens each script's environment, and the one that runs a library.
+fn seal(lua: &Lua) -> mlua::Result<(Function, Function)> {
     let globals = lua.globals();
     for name in UNSEEN {
         globals.raw_remove(name)?;
@@ -312,7 +502,7 @@ fn seal(lua: &Lua) -> mlua::Result<Function> {
     }
     lua.load(SEAL)
         .set_name("=seal")
-        .call::<Function>((globals, libraries, STARVED))
+        .call::<(Function, Function)>((globals, libraries, STARVED))
 }
 
 /// The `redis` library but `call` and `pcall`.

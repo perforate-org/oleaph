@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use oleaph_storage::{Call, Calling, Digest, Interpret, Interpreted, interpret_with};
+use oleaph_storage::{
+    Call, Callee, Calling, Digest, Interpret, Interpreted, Library, Registered, Writes,
+    interpret_with,
+};
 
 use crate::connection::{Connection, Local, Server};
 use crate::frame::Request;
@@ -15,18 +18,26 @@ struct Words;
 
 impl Interpret for Words {
     fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let reply = match body {
+        let word = match call.callee() {
+            Callee::Function(name) => match self.register(body) {
+                Ok(library) if library.function(name).is_some() => name.as_slice(),
+                _ => b"missing",
+            },
+            Callee::Script | _ => body,
+        };
+        let reply = match word {
             b"set" => {
                 let mut words = vec![b"SET".to_vec()];
                 words.extend(call.keys().first().cloned());
                 words.extend(call.args().first().cloned());
-                Local::new(session).command(crate::read(Request::new(words)).unwrap())
+                Local::with_access(session, call.access())
+                    .command(crate::read(Request::new(words)).unwrap())
             }
             b"echo" => Reply::Array(
                 call.keys()
                     .iter()
                     .chain(call.args())
-                    .map(|word| Reply::Bulk(word.clone()))
+                    .map(|said| Reply::Bulk(said.clone()))
                     .collect(),
             ),
             _ => {
@@ -40,9 +51,30 @@ impl Interpret for Words {
         reply.encode(Protocol::Resp3, &mut out);
         Interpreted::Replied(out)
     }
+
+    /// A library of `NAME=f,g~`: the library `NAME`, of the functions
+    /// `f` and `g`, which never writes.
+    fn register(&self, code: &[u8]) -> Result<Library, String> {
+        let text = std::str::from_utf8(code).map_err(|_| "ERR bad library".to_owned())?;
+        let (name, functions) = text.split_once('=').ok_or("ERR bad library")?;
+        let functions = functions
+            .split(',')
+            .map(|function| {
+                let (named, writes) = function
+                    .strip_suffix('~')
+                    .map_or((function, Writes::May), |never| (never, Writes::Never));
+                Registered::new(named.as_bytes().to_vec(), writes)
+            })
+            .collect();
+        Ok(Library::new(
+            name.as_bytes().to_vec(),
+            code.to_vec(),
+            functions,
+        ))
+    }
 }
 
-fn run(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
+pub(super) fn run(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
     let _given = interpret_with(Arc::new(Words));
     let words = line
         .split(' ')
@@ -54,7 +86,7 @@ fn run(connection: &mut Connection<'_, Memory>, line: &str) -> Reply {
     }
 }
 
-fn bulk(text: &str) -> Reply {
+pub(super) fn bulk(text: &str) -> Reply {
     Reply::Bulk(text.as_bytes().to_vec())
 }
 
@@ -147,4 +179,32 @@ fn a_failed_script_replies_its_error_and_bad_counts_are_refused() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn a_read_only_script_writes_nothing() {
+    let memory = Memory::default();
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 0);
+    let refused = Reply::from(crate::refusal::Refusal::Scripted(
+        crate::refusal::Refusal::ReadOnlyScript.to_string(),
+    ));
+    assert_eq!(run(&mut connection, "EVAL_RO set 1 k v"), refused);
+    let sha = Digest::of(b"set").hex();
+    assert_eq!(
+        run(&mut connection, &format!("EVALSHA_RO {sha} 1 k v")),
+        refused
+    );
+    assert_eq!(run(&mut connection, "GET k"), Reply::Nil);
+    assert_eq!(
+        run(&mut connection, "EVAL_RO echo 1 a"),
+        Reply::Array(vec![bulk("a")])
+    );
+    assert_eq!(run(&mut connection, "FUNCTION LOAD lib=set~"), bulk("lib"));
+    assert_eq!(
+        run(&mut connection, "FCALL set 1 k v"),
+        refused,
+        "a function that says it never writes must not"
+    );
+    assert_eq!(run(&mut connection, "GET k"), Reply::Nil);
 }

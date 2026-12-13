@@ -52,7 +52,11 @@ mod version;
 
 pub use across::{Deadline, Primary, TxnId};
 pub use command::batch::{KvOp, WriteBatch};
-pub use command::call::{Call, Calling, Digest, Interpret, Interpreted, Unread, interpret_with};
+pub use command::call::{
+    Access, Call, Callee, Calling, Digest, Interpret, Interpreted, Unread, Unregistered,
+    interpret_with, register,
+};
+pub use command::library::{Library, Registered, Writes};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Holding, Lives, Mark, Member, Members, Op, Ran, Renew,
     Score, Scored, Scores, Script, Session, Side, Watch, When, integer,

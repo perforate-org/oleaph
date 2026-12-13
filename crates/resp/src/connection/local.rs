@@ -16,7 +16,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 use super::{Connection, Server};
-use crate::command::Command;
+use crate::command::{Access, Command};
 use crate::refusal::Refusal;
 use crate::reply::Reply;
 
@@ -28,6 +28,7 @@ use crate::reply::Reply;
 /// the whole keyspace, fails.
 pub struct Local<'session, 'held, H: ?Sized> {
     session: Mutex<&'session mut Session<'held, H>>,
+    access: Access,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Local<'_, '_, H> {
@@ -43,8 +44,16 @@ where
 {
     /// The keys `session` runs on.
     pub const fn new(session: &'session mut Session<'held, H>) -> Self {
+        Self::with_access(session, Access::Write)
+    }
+
+    /// The keys `session` runs on, which the commands may write only if
+    /// `access` lets them: a command that writes where it may not fails
+    /// ([`Refusal::ReadOnlyScript`]), and writes nothing.
+    pub const fn with_access(session: &'session mut Session<'held, H>, access: Access) -> Self {
         Self {
             session: Mutex::new(session),
+            access,
         }
     }
 
@@ -57,10 +66,20 @@ where
         }
         let server = Server::default();
         let mut connection = Connection::new(self, &server, 0);
-        connection.run(command).now_or_never().map_or_else(
+        let reply = connection.run(command).now_or_never().map_or_else(
             || Reply::from(Refusal::Store(unlocal("a command that waits"))),
             |(reply, _after)| reply,
-        )
+        );
+        if self.access == Access::Read {
+            let mut session = self.session.lock();
+            if session.has_written() {
+                // It wrote nothing before, so forgetting forgets this alone.
+                session.forget();
+                drop(session);
+                return Refusal::ReadOnlyScript.into();
+            }
+        }
+        reply
     }
 
     /// Runs `read` on the session, locked.

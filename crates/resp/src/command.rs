@@ -4,6 +4,8 @@
 pub use oleaph_client::{Ask, Order, Place};
 pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
+pub use oleaph_storage::Access;
+
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
 use std::time::Duration;
@@ -507,6 +509,8 @@ pub enum Eval {
         keys: Vec<Vec<u8>>,
         /// What it is given.
         args: Vec<Vec<u8>>,
+        /// Whether it may write: not by `EVAL_RO`.
+        access: Access,
     },
     /// `EVALSHA sha1 numkeys [key ...] [arg ...]` and `EVALSHA_RO`: run
     /// the script of that digest, `None` when the words name no digest.
@@ -517,6 +521,8 @@ pub enum Eval {
         keys: Vec<Vec<u8>>,
         /// What it is given.
         args: Vec<Vec<u8>>,
+        /// Whether it may write: not by `EVALSHA_RO`.
+        access: Access,
     },
     /// `SCRIPT LOAD script`: keep the script, and answer its digest.
     Load(Vec<u8>),
@@ -524,6 +530,67 @@ pub enum Eval {
     Exists(Vec<Option<oleaph_storage::Digest>>),
     /// `SCRIPT FLUSH [ASYNC | SYNC]`: keep none.
     Flush,
+    /// A command about libraries of functions.
+    Function(Function),
+}
+
+/// A command about libraries of functions, as Redis 7 keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Function {
+    /// `FCALL function numkeys [key ...] [arg ...]` and `FCALL_RO`: run
+    /// the function a library registers on the keys, given the
+    /// arguments.
+    Call {
+        /// The function's name.
+        name: Vec<u8>,
+        /// The names of the keys it touches.
+        keys: Vec<Vec<u8>>,
+        /// What it is given.
+        args: Vec<Vec<u8>>,
+        /// Whether it may write.
+        access: Access,
+    },
+    /// `FUNCTION LOAD [REPLACE] code`: keep the library, and answer its
+    /// name.
+    Load {
+        /// The library's code.
+        code: Vec<u8>,
+        /// What becomes of a library of the same name.
+        kept: Kept,
+    },
+    /// `FUNCTION DELETE library`: keep the library no more.
+    Delete(Vec<u8>),
+    /// `FUNCTION LIST [LIBRARYNAME pattern] [WITHCODE]`: the libraries
+    /// whose names match, and their functions.
+    List {
+        /// What their names match, or all.
+        matching: Option<Pattern>,
+        /// Whether their code shows.
+        code: Listed,
+    },
+    /// `FUNCTION FLUSH [ASYNC | SYNC]`: keep no library.
+    Flush,
+}
+
+/// What becomes of a library of the name of one `FUNCTION LOAD` loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kept {
+    /// It stays, and the load fails.
+    Stays,
+    /// The load replaces it: `REPLACE`.
+    Replaced,
+}
+
+/// Whether `FUNCTION LIST` shows each library's code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Listed {
+    /// It does not.
+    Bare,
+    /// It does: `WITHCODE`.
+    WithCode,
 }
 
 /// How a command on several sets combines them.

@@ -3,6 +3,7 @@
 
 pub(crate) mod batch;
 pub(crate) mod call;
+pub(crate) mod library;
 pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;

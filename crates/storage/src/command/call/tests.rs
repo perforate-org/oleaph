@@ -3,8 +3,9 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use proptest::prelude::*;
 
-use super::{Call, Calling, Digest, Interpret, Interpreted, interpret_with};
+use super::{Call, Callee, Calling, Digest, Interpret, Interpreted, interpret_with};
 use crate::command::Command;
+use crate::command::library::{Library, Registered, Writes};
 use crate::command::script::{Lives, Op, When};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Outcome};
@@ -51,6 +52,10 @@ impl Interpret for Lines {
             }
         }
         Interpreted::Replied(reply)
+    }
+
+    fn register(&self, _code: &[u8]) -> Result<Library, String> {
+        Err("ERR no libraries".to_owned())
     }
 }
 
@@ -171,8 +176,14 @@ proptest! {
         keys in prop::collection::vec(bytes(), 0..4),
         args in prop::collection::vec(bytes(), 0..4),
         body in prop::option::of(bytes()),
+        function in prop::option::of(bytes()),
+        read_only: bool,
     ) {
-        let call = Call::new(Digest::new(bytes_of), keys, args);
+        let call = match function {
+            Some(name) => Call::function(Digest::new(bytes_of), name, keys, args),
+            None => Call::new(Digest::new(bytes_of), keys, args),
+        };
+        let call = call.with_access(if read_only { super::Access::Read } else { super::Access::Write });
         let call = match body {
             Some(body) => call.with_body(body),
             None => call,
@@ -185,6 +196,71 @@ proptest! {
         prop_assert_eq!(Call::decode(&mut reader).unwrap(), call);
         prop_assert!(reader.finish().is_ok());
     }
+
+    #[test]
+    fn libraries_round_trip(
+        name in bytes(),
+        code in bytes(),
+        functions in prop::collection::vec((bytes(), any::<bool>()), 0..4),
+        copies in 0_usize..3,
+    ) {
+        let functions = functions
+            .into_iter()
+            .map(|(function, never)| {
+                Registered::new(function, if never { Writes::Never } else { Writes::May })
+            })
+            .collect();
+        let libraries = vec![Library::new(name, code, functions); copies];
+        let out = Library::encode_all(&libraries).unwrap();
+        prop_assert_eq!(Library::decode_all(&out).unwrap(), libraries);
+        let mut longer = out.clone();
+        longer.push(0);
+        prop_assert!(Library::decode_all(&longer).is_err());
+        if let Some((_, cut)) = out.split_last().filter(|_| out.len() > 4) {
+            prop_assert!(Library::decode_all(cut).is_err());
+        }
+    }
+}
+
+#[test]
+fn a_library_finds_its_functions_by_name() {
+    let library = Library::new(
+        b"lib".to_vec(),
+        b"code".to_vec(),
+        vec![
+            Registered::new(b"one".to_vec(), Writes::May),
+            Registered::new(b"two".to_vec(), Writes::Never),
+        ],
+    );
+    assert_eq!(library.name(), b"lib");
+    assert_eq!(library.code(), b"code");
+    assert_eq!(
+        library.function(b"two").map(Registered::writes),
+        Some(Writes::Never)
+    );
+    assert_eq!(library.function(b"three"), None);
+    let names: Vec<&[u8]> = library.functions().iter().map(Registered::name).collect();
+    assert_eq!(names, [b"one".as_slice(), b"two"]);
+}
+
+#[test]
+fn a_call_of_a_function_names_it() {
+    let call = Call::function(digest(3), b"f".to_vec(), vec![b"k".to_vec()], Vec::new());
+    assert_eq!(call.callee(), &Callee::Function(b"f".to_vec()));
+    assert_eq!(call.slot(), Slot::of(b"k"));
+    assert_eq!(
+        Call::new(digest(3), Vec::new(), Vec::new()).callee(),
+        &Callee::Script
+    );
+}
+
+#[test]
+fn a_process_with_lines_registers_no_library() {
+    interpreting();
+    assert_eq!(
+        super::register(b"code"),
+        Err(super::Unregistered::Refused("ERR no libraries".to_owned()))
+    );
 }
 
 #[test]

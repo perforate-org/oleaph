@@ -1,5 +1,9 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # A server reads the libraries again once FRESH passed; reading them
+    # again at the very instant FRESH passes is the same, as no clock
+    # tells the two apart.
+    'replace < with <= in Libraries::of',
     # serde_json words its errors without asking the visitor what it
     # expected, so what it says is never seen.
     "replace <impl Visitor<'de> for Into<'_>>::expecting",

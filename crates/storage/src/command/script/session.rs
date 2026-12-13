@@ -186,6 +186,12 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.now
     }
 
+    /// Whether the operations run so far wrote any key.
+    #[must_use]
+    pub fn has_written(&self) -> bool {
+        self.keys.has_written()
+    }
+
     /// Undoes what the operations run so far wrote: those run next see
     /// the keys as the session began with them.
     pub fn forget(&mut self) {

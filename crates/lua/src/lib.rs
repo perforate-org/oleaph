@@ -17,6 +17,7 @@
 //! and `redis.sha1hex`. Values cross as Redis converts them.
 
 mod convert;
+mod function;
 mod ground;
 mod hunger;
 mod library;
@@ -26,7 +27,7 @@ use std::cell::RefCell;
 
 use mlua::{Lua, Value};
 use oleaph_resp::{Local, Protocol, Refusal, Reply, frame::Request};
-use oleaph_storage::{Call, Calling, Interpret, Interpreted};
+use oleaph_storage::{Call, Calling, Interpret, Interpreted, Library};
 
 use ground::{Ground, Task};
 
@@ -98,7 +99,10 @@ impl Lua51 {
                 *kept = Ground::new(self.limits).ok();
             }
             let ground = kept.as_ref()?;
-            let run = ground.run(Task::new(body, call, now), &Local::new(session));
+            let run = ground.run(
+                Task::new(body, call, now),
+                &Local::with_access(session, call.access()),
+            );
             run.settles(self.limits).then(|| run.into_reply())
         });
         if let Some(reply) = kept {
@@ -107,7 +111,10 @@ impl Lua51 {
         session.forget();
         let ground = Ground::new(self.limits).map_err(|error| failed(&error))?;
         ground
-            .run(Task::new(body, call, now), &Local::new(session))
+            .run(
+                Task::new(body, call, now),
+                &Local::with_access(session, call.access()),
+            )
             .into_reply()
     }
 }
@@ -146,6 +153,12 @@ impl Interpret for Lua51 {
                 Interpreted::Failed(out)
             }
         }
+    }
+
+    fn register(&self, code: &[u8]) -> Result<Library, String> {
+        let name = function::name(code)?;
+        let ground = Ground::new(self.limits).map_err(|error| message(&error))?;
+        Ok(Library::new(name, code.to_vec(), ground.register(code)?))
     }
 }
 
