@@ -545,6 +545,7 @@ fn reply() -> impl Strategy<Value = Reply> {
         Just(Reply::NoReplica),
         ".{0,8}".prop_map(Reply::Failed),
         status().prop_map(Reply::Status),
+        proptest::collection::vec(status(), 0..4).prop_map(Reply::Statuses),
         bytes().prop_map(Reply::Certified),
         Just(Reply::Uncertified),
         bytes().prop_map(Reply::Vouchers),
