@@ -54,8 +54,9 @@ enum Op {
     /// to those it keeps.
     Retain(u32),
     SplitOff(Vec<u8>),
-    /// Clones it, goes on with the clone, and checks the original did not
-    /// change.
+    /// Clones it and holds the clone until the next fork or the end, so
+    /// that the ops between run on shared nodes, then checks the clone did
+    /// not change.
     Fork,
 }
 
@@ -119,6 +120,7 @@ proptest! {
     ) {
         let mut map = CowMap::<u32>::default();
         let mut expected = BTreeMap::new();
+        let mut held: Option<(CowMap<u32>, Vec<(Vec<u8>, u32)>)> = None;
         for op in ops {
             match op {
                 Op::Put(key, value) => {
@@ -162,11 +164,10 @@ proptest! {
                     sound(&right);
                 }
                 Op::Fork => {
-                    let original = map.clone();
-                    let before = all(&original);
-                    map.update(&[9], |kept| *kept = 9);
-                    let _former = expected.insert(vec![9], 9);
-                    prop_assert_eq!(all(&original), before);
+                    if let Some((original, before)) = held.take() {
+                        prop_assert_eq!(all(&original), before);
+                    }
+                    held = Some((map.clone(), all(&map)));
                 }
             }
             prop_assert_eq!(map.len(), expected.len());
@@ -174,6 +175,9 @@ proptest! {
             prop_assert_eq!(map.weigh(Unbounded, Unbounded), odd(&expected, &Unbounded, &Unbounded));
             let total: u64 = expected.iter().map(|(key, value)| bytes(key, *value)).sum();
             prop_assert_eq!(map.bytes(), total);
+        }
+        if let Some((original, before)) = held {
+            prop_assert_eq!(all(&original), before);
         }
         let total = map.bytes();
         for left in (0..=total).step_by(3).chain([total.saturating_sub(1)]) {
