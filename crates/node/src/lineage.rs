@@ -65,7 +65,7 @@ impl Lineage {
         let journal = self.dir.join(shard.get().to_string());
         let replica = kin.start(birth, &journal, peers)?;
         drop(self.kin.insert(shard, kin));
-        Ok(replicas.insert(shard, replica))
+        Ok(replicas.insert(shard, replica)?)
     }
 
     /// Starts a blank replica of the shard `adoption` names among
@@ -85,7 +85,7 @@ impl Lineage {
         let journal = self.dir.join(shard.get().to_string());
         let replica = kin.adopt(shard, &adoption.vouchers, &journal, peers)?;
         drop(self.kin.insert(shard, kin));
-        Ok(replicas.insert(shard, replica))
+        Ok(replicas.insert(shard, replica)?)
     }
 
     /// What the replica of `shard`, which split from `from`, starts like,

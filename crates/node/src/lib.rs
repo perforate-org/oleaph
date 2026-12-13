@@ -407,7 +407,7 @@ async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeErr
             &births,
         )?;
         let (shard, replica, family, namespace) = started;
-        let _taken = replicas.insert(shard, replica);
+        let _taken = replicas.insert(shard, replica)?;
         drop(kin.insert(shard, family));
         chartered.extend(namespace);
     }

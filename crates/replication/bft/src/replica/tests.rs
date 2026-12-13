@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use futures_util::task::noop_waker_ref;
@@ -208,13 +209,18 @@ impl Cluster {
         }
     }
 
-    /// Delivers messages and fires timers until `done` holds.
+    /// Delivers messages and fires timers until `done` holds. With none
+    /// in flight it waits a moment too: a state written behind is written
+    /// on a thread of its own, which a busy machine may run late.
     fn until(&self, done: impl Fn(&Self) -> bool) {
         for _ in 0..100 {
             if done(self) {
                 return;
             }
             self.pump(2000);
+            if self.wire.lock().is_empty() {
+                thread::sleep(Duration::from_millis(5));
+            }
             self.expire();
         }
         panic!("never got there");

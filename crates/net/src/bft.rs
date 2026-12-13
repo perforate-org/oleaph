@@ -13,9 +13,8 @@
 //! wire hands it on to the node as a [`Birth`], to start a replica of.
 //!
 //! The server hands what a committee's member sends to the shard's
-//! replica, and answers once the replica took it in. Taking a message in
-//! writes the replica's journal, so it runs on a blocking thread, as a
-//! timer that expires does.
+//! replica's [`Inlet`], a thread of its own: taking a message in writes
+//! the replica's journal. A timer that expires runs on a blocking thread.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -34,8 +33,11 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
+use self::inlet::Inlet;
 use crate::connection::{Quic, QuicLink};
 use crate::roster::Members;
+
+mod inlet;
 
 /// A BFT replica whose host is QUIC.
 pub type BftReplica = oleaph_bft::Replica<Wire>;
@@ -284,31 +286,52 @@ fn unframe(frame: &[u8]) -> Option<(ShardId, Message)> {
 /// growing as the node starts replicas of the shards splits make.
 #[derive(Debug, Clone, Default)]
 pub struct Replicas {
-    replicas: Arc<RwLock<BTreeMap<ShardId, Arc<BftReplica>>>>,
+    replicas: Arc<RwLock<BTreeMap<ShardId, Served>>>,
+}
+
+/// A replica a node serves, and the inlet that takes in what its
+/// committee sends it.
+#[derive(Debug, Clone)]
+struct Served {
+    replica: Arc<BftReplica>,
+    inlet: Arc<Inlet>,
 }
 
 impl Replicas {
     /// Serves `replica` as the replica of `shard`, unless it serves one
     /// already: returns whether it took it.
-    pub fn insert(&self, shard: ShardId, replica: Arc<BftReplica>) -> Taken {
+    ///
+    /// # Errors
+    ///
+    /// When the thread that takes in its messages does not start.
+    pub fn insert(&self, shard: ShardId, replica: Arc<BftReplica>) -> io::Result<Taken> {
         let mut replicas = self.replicas.write();
         if replicas.contains_key(&shard) {
-            return Taken::Held;
+            return Ok(Taken::Held);
         }
-        drop(replicas.insert(shard, replica));
-        Taken::New
+        let inlet = Arc::new(Inlet::open(shard, Arc::clone(&replica))?);
+        drop(replicas.insert(shard, Served { replica, inlet }));
+        drop(replicas);
+        Ok(Taken::New)
     }
 
     /// The replica of `shard`, if it serves one.
     #[must_use]
     pub fn get(&self, shard: ShardId) -> Option<Arc<BftReplica>> {
-        self.replicas.read().get(&shard).cloned()
+        self.replicas
+            .read()
+            .get(&shard)
+            .map(|served| Arc::clone(&served.replica))
     }
 
     /// Every replica it serves now, by shard.
     #[must_use]
     pub fn all(&self) -> BTreeMap<ShardId, Arc<BftReplica>> {
-        self.replicas.read().clone()
+        self.replicas
+            .read()
+            .iter()
+            .map(|(shard, served)| (*shard, Arc::clone(&served.replica)))
+            .collect()
     }
 
     /// Hands the message `frame` holds to its shard's replica, when
@@ -320,14 +343,16 @@ impl Replicas {
         };
         // A member of any committee it knows, which may be behind or
         // ahead of this one's.
-        let Some(replica) = self
-            .get(shard)
-            .filter(|replica| replica.members().peer(sender).is_some())
+        let Some(inlet) = self
+            .replicas
+            .read()
+            .get(&shard)
+            .filter(|served| served.replica.members().peer(sender).is_some())
+            .map(|served| Arc::clone(&served.inlet))
         else {
             return;
         };
-        // A replica that panicked takes nothing more in.
-        let _received = tokio::task::spawn_blocking(move || replica.receive(sender, message)).await;
+        inlet.send(sender, message).await;
     }
 
     /// Answers `call` from the replica of `shard`, if this node holds one.
@@ -356,8 +381,9 @@ impl Members for Replicas {
         self.replicas
             .read()
             .values()
-            .flat_map(|replica| {
-                replica
+            .flat_map(|served| {
+                served
+                    .replica
                     .members()
                     .peers()
                     .map(|(node, peer)| (node, peer.key().clone()))

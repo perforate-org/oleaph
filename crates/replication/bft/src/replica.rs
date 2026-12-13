@@ -686,6 +686,15 @@ impl<H: Host> Replica<H> {
         self.take_in(&mut self.inner.lock(), from, message);
     }
 
+    /// Takes in each of `messages`, in order, under one hold of its
+    /// state: what a transport gathered while the replica was busy.
+    pub fn receive_all(&self, messages: impl IntoIterator<Item = (NodeId, Message)>) {
+        let inner = &mut self.inner.lock();
+        for (from, message) in messages {
+            self.take_in(inner, from, message);
+        }
+    }
+
     /// Takes `forged`, the LMS key [`Host::forge`] made.
     pub fn forged(&self, forged: Forged) {
         let inner = &mut self.inner.lock();

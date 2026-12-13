@@ -155,7 +155,7 @@ fn start(dir: &TempDir, id: u64, endpoint: Endpoint, peers: &BTreeMap<NodeId, Pe
         .forging(secret(id).mint(), oleaph_crypto::lms::Height::H5)
         .start(core, journal, ledger, charter);
     let replicas = Replicas::default();
-    let taken = replicas.insert(SHARD, Arc::clone(&replica));
+    let taken = replicas.insert(SHARD, Arc::clone(&replica)).unwrap();
     assert_eq!(taken, Taken::New, "a replica of a shard it served none of");
     let member = oleaph_raft::Member::new(node, secret(id)).at(endpoint.local_addr().unwrap());
     let store = Store::open(
@@ -447,7 +447,10 @@ async fn splits() {
     let version = nodes[&1].replica.list(&listed).await.unwrap();
     assert_eq!(version, 1, "one key");
     for (id, node) in &mut nodes {
-        let taken = node.replicas.insert(SHARD, Arc::clone(&node.replica));
+        let taken = node
+            .replicas
+            .insert(SHARD, Arc::clone(&node.replica))
+            .unwrap();
         assert_eq!(taken, Taken::Held, "member {id} serves one already");
         assert_eq!(
             node.replicas.all().keys().collect::<Vec<_>>(),
