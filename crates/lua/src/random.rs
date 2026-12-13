@@ -24,17 +24,31 @@ pub(crate) fn seed(call: &Call, now: u64) -> u64 {
     state | 1
 }
 
-/// A `math.random` that draws from `seed`, and a `math.randomseed`
-/// that changes nothing.
-pub(crate) fn functions(
-    lua: &mlua::Lua,
-    seed: u64,
-) -> mlua::Result<(mlua::Function, mlua::Function)> {
-    let state = Cell::new(seed);
-    Ok((
-        lua.create_function(move |_, bounds: mlua::Variadic<i64>| draw(&state, &bounds))?,
+/// Where the draws of the running script stand: the state's
+/// application data while it runs.
+struct Drawing(Cell<u64>);
+
+/// Seeds the draws of the script about to run in `lua`.
+pub(crate) fn begin(lua: &mlua::Lua, seed: u64) {
+    let _before = lua.set_app_data(Drawing(Cell::new(seed)));
+}
+
+/// Puts into `math` a `random` that draws from the seed of the running
+/// script, and a `randomseed` that changes nothing.
+pub(crate) fn install(lua: &mlua::Lua, math: &mlua::Table) -> mlua::Result<()> {
+    math.raw_set(
+        "random",
+        lua.create_function(|lua, bounds: mlua::Variadic<i64>| {
+            let drawing = lua.app_data_ref::<Drawing>().ok_or_else(|| {
+                mlua::Error::RuntimeError("ERR math.random outside a script".to_owned())
+            })?;
+            draw(&drawing.0, &bounds)
+        })?,
+    )?;
+    math.raw_set(
+        "randomseed",
         lua.create_function(|_, _seed: mlua::Value| Ok(()))?,
-    ))
+    )
 }
 
 /// The next draw from `state`, as Lua's `math.random` takes `bounds`:

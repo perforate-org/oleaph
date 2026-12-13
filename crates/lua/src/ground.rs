@@ -34,6 +34,10 @@ use oleaph_storage::{Call, Callee, Digest, Registered, Writes};
 use crate::hunger::{self, STARVED, Starved, noted};
 use crate::{HoldingBound, Limits, convert, random};
 
+use compiled::{Compiled, Source};
+
+mod compiled;
+
 /// How many instructions run between counts.
 const STRIDE: u32 = 1_000;
 
@@ -72,20 +76,36 @@ base.xpcall = function(f, handler)
         return handler(fault)
     end))
 end
-local hidden = { __index = base, __metatable = false }
 local views = {}
 for name, library in pairs(libraries) do
     views[name] = { __index = library, __metatable = false }
 end
-local open = function(keys, argv, random, randomseed)
-    local env = { KEYS = keys, ARGV = argv }
-    for name, view in pairs(views) do
-        env[name] = setmetatable({}, view)
+-- A script's view of a library is made when it first reads the name,
+-- in the environment of the script running, current: unless it set the
+-- name before, so that a name it set to nil reads nil. own holds the
+-- library names it read or set.
+local current, own = nil, {}
+setmetatable(base, { __index = function(_, name)
+    local view = views[name]
+    if view == nil or own[name] ~= nil then
+        return nil
     end
-    local math = env.math
-    rawset(math, "random", random)
-    rawset(math, "randomseed", randomseed)
+    local made = setmetatable({}, view)
+    own[name] = made
+    rawset(current, name, made)
+    return made
+end })
+local hidden = { __index = base, __metatable = false }
+hidden.__newindex = function(env, name, value)
+    if views[name] ~= nil and own[name] == nil then
+        own[name] = true
+    end
+    rawset(env, name, value)
+end
+local open = function(keys, argv)
+    local env = { KEYS = keys, ARGV = argv }
     env._G = env
+    current, own = env, {}
     return setmetatable(env, hidden)
 end
 local type, select, tostring = base.type, base.select, base.tostring
@@ -240,6 +260,8 @@ pub(crate) struct Ground {
     library: RegistryKey,
     /// What the state holds with no garbage, as last collected.
     floor: Cell<usize>,
+    /// The chunks it compiled before.
+    compiled: Compiled,
 }
 
 /// Code to compile: a script's body, or a library's.
@@ -321,6 +343,7 @@ impl Ground {
             limits,
             left,
             floor: Cell::new(0),
+            compiled: Compiled::default(),
         };
         ground.tidy(0);
         Ok(ground)
@@ -340,12 +363,17 @@ impl Ground {
         hunger::watch(&self.lua);
         let before = self.lua.used_memory();
         self.left.set(self.limits.instructions());
+        self.compiled.begin();
         self.lua.gc_stop();
         let ran = self
             .lua
             .set_memory_limit(before.saturating_add(self.limits.memory()))
             .and_then(|_unlimited| self.script(task, local));
-        let allocated = self.lua.used_memory().saturating_sub(before);
+        let allocated = self
+            .lua
+            .used_memory()
+            .saturating_sub(before)
+            .saturating_add(self.compiled.spared());
         let _limit = self.lua.set_memory_limit(0);
         self.lua.gc_restart();
         let reply = noted(&self.lua, ran)
@@ -368,7 +396,7 @@ impl Ground {
     ) -> mlua::Result<Value> {
         let Task { body, call, now } = task;
         let lua = &self.lua;
-        let seed = random::seed(call, now);
+        random::begin(lua, random::seed(call, now));
         lua.scope(|scope| {
             let call_ = scope.create_function(move |state, args: Variadic<Value>| {
                 noted(
@@ -382,22 +410,19 @@ impl Ground {
                     crate::command(local, &args).and_then(|reply| convert::to_lua(state, reply)),
                 )
             })?;
-            let (random, randomseed) = random::functions(lua, seed)?;
-            let env = self.open(
-                strings(lua, call.keys())?,
-                strings(lua, call.args())?,
-                random,
-                randomseed,
-            )?;
+            let env = self.open(strings(lua, call.keys())?, strings(lua, call.args())?)?;
             if let Callee::Function(name) = call.callee() {
-                let chunk = self.chunk(Code::Library(body), env.clone())?;
+                let source = Source::Library(call.digest());
+                let chunk = self.kept_chunk(Code::Library(body), source, env.clone())?;
                 let library: Function = lua.registry_value(&self.library)?;
                 return library.call((env, chunk, call_, pcall_, lua.create_string(name)?));
             }
-            let redis: Table = env.raw_get("redis")?;
+            let redis: Table = env.get("redis")?;
             redis.raw_set("call", call_)?;
             redis.raw_set("pcall", pcall_)?;
-            self.chunk(Code::Script(body), env)?.call::<Value>(())
+            let source = Source::Script(call.digest());
+            self.kept_chunk(Code::Script(body), source, env)?
+                .call::<Value>(())
         })
     }
 
@@ -411,9 +436,9 @@ impl Ground {
         let registered = lua
             .set_memory_limit(before.saturating_add(self.limits.memory()))
             .and_then(|_unlimited| {
-                let (random, randomseed) = random::functions(lua, 1)?;
+                random::begin(lua, 1);
                 let empty = || lua.create_table();
-                let env = self.open(empty()?, empty()?, random, randomseed)?;
+                let env = self.open(empty()?, empty()?)?;
                 let chunk = self.chunk(Code::Library(code), env.clone())?;
                 let library: Function = lua.registry_value(&self.library)?;
                 library.call::<(Vec<mlua::LuaString>, Vec<bool>)>((env, chunk))
@@ -439,17 +464,20 @@ impl Ground {
             .collect())
     }
 
-    /// A new environment of `keys` and `argv`, whose `math.random` is
-    /// `random`.
-    fn open(
-        &self,
-        keys: Table,
-        argv: Table,
-        random: Function,
-        randomseed: Function,
-    ) -> mlua::Result<Table> {
+    /// A new environment of `keys` and `argv`.
+    fn open(&self, keys: Table, argv: Table) -> mlua::Result<Table> {
         let open: Function = self.lua.registry_value(&self.open)?;
-        open.call((keys, argv, random, randomseed))
+        open.call((keys, argv))
+    }
+
+    /// `code`, which `source` names, to run in `env`: compiled before
+    /// when it was, else now.
+    fn kept_chunk(&self, code: Code<'_>, source: Source, env: Table) -> mlua::Result<Function> {
+        self.compiled.chunk(source, env, |env| {
+            let before = self.lua.used_memory();
+            let function = self.chunk(code, env)?;
+            Ok((function, self.lua.used_memory().saturating_sub(before)))
+        })
     }
 
     /// `code` compiled to run in `env`.
@@ -495,6 +523,7 @@ fn seal(lua: &Lua) -> mlua::Result<(Function, Function)> {
     }
     globals.set("redis", helpers(lua)?)?;
     crate::library::install(lua, &globals)?;
+    random::install(lua, &globals.raw_get::<Table>("math")?)?;
     let libraries = lua.create_table()?;
     for name in LIBRARIES.into_iter().chain(crate::library::NAMES) {
         libraries.raw_set(name, globals.raw_get::<Table>(name)?)?;
