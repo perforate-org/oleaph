@@ -84,7 +84,7 @@ fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
 
 fn all(map: &CowMap<u32>) -> Vec<(Vec<u8>, u32)> {
     map.range(Unbounded, Unbounded)
-        .map(|(key, value)| (key.clone(), *value))
+        .map(|(key, value)| (key.to_vec(), *value))
         .collect()
 }
 
@@ -182,7 +182,7 @@ proptest! {
         }
         prop_assert_eq!(map.get(&[7, 7, 7, 7, 7]), None);
         for (start, end) in &ranges {
-            let read: Vec<_> = map.range(as_ref(start), as_ref(end)).map(|(key, value)| (key.clone(), *value)).collect();
+            let read: Vec<_> = map.range(as_ref(start), as_ref(end)).map(|(key, value)| (key.to_vec(), *value)).collect();
             let wanted: Vec<_> = if ordered(start, end) {
                 expected.range::<Vec<u8>, _>((start.clone(), end.clone())).map(|(key, value)| (key.clone(), *value)).collect()
             } else {
@@ -323,11 +323,12 @@ fn shaped(
     depths: &mut std::collections::BTreeSet<usize>,
 ) {
     match node {
-        super::Node::Leaf(entries) => {
+        super::Node::Leaf(leaf) => {
             let _new = depths.insert(depth);
-            for (key, _) in entries {
+            assert_eq!(leaf.keys.len(), leaf.values.len());
+            for key in leaf.keys.iter() {
                 assert!(
-                    std::ops::RangeBounds::contains(&(low, high), &key.as_slice()),
+                    std::ops::RangeBounds::contains(&(low, high), &key),
                     "a key out of its node"
                 );
             }
@@ -339,7 +340,7 @@ fn shaped(
                 sum.plus(child.weight())
             });
             assert_eq!(branch.weight, weight);
-            let lows = branch.lows.iter().map(Vec::as_slice);
+            let lows = branch.lows.iter();
             let starts = std::iter::once(low).chain(lows.clone().map(Included));
             let ends = lows.map(Excluded).chain(std::iter::once(high));
             for ((child, start), end) in branch.children.iter().zip(starts).zip(ends) {
@@ -367,7 +368,7 @@ fn a_split_cuts_one_path_and_shares_the_rest() {
         );
         assert_eq!(
             right.range(Unbounded, Unbounded).next().map(|(key, _)| key),
-            Some(&keys[at])
+            Some(keys[at].as_slice())
         );
         assert_eq!(
             left.weigh(Unbounded, Unbounded)
@@ -420,7 +421,7 @@ fn depth(map: &CowMap<u32>) -> usize {
 /// The fewest entries or children of `node` and the nodes below it.
 fn narrowest(node: &super::Node<u32>) -> usize {
     match node {
-        super::Node::Leaf(entries) => entries.len(),
+        super::Node::Leaf(leaf) => leaf.len(),
         super::Node::Branch(branch) => branch
             .children
             .iter()
@@ -433,7 +434,7 @@ fn narrowest(node: &super::Node<u32>) -> usize {
 
 fn widest(node: &super::Node<u32>) -> usize {
     match node {
-        super::Node::Leaf(entries) => entries.len(),
+        super::Node::Leaf(leaf) => leaf.len(),
         super::Node::Branch(branch) => branch
             .children
             .iter()
@@ -442,4 +443,20 @@ fn widest(node: &super::Node<u32>) -> usize {
             .unwrap_or(0)
             .max(branch.children.len()),
     }
+}
+
+#[test]
+fn a_write_to_a_shared_leaf_shares_the_values_it_leaves() {
+    let key = |n: usize| n.to_be_bytes().to_vec();
+    let mut map = CowMap::build((0..FILL).map(|n| (key(n), 0_u32)).collect());
+    let clone = map.clone();
+    map.update(key(0), |kept| *kept = 1);
+    let (super::Node::Leaf(now), super::Node::Leaf(was)) = (&*map.root, &*clone.root) else {
+        panic!("one leaf");
+    };
+    assert!(!std::sync::Arc::ptr_eq(&now.values[0], &was.values[0]));
+    for (after, before) in now.values.iter().zip(&was.values).skip(1) {
+        assert!(std::sync::Arc::ptr_eq(after, before), "a value copied");
+    }
+    assert_eq!((map.get(&key(0)), clone.get(&key(0))), (Some(&1), Some(&0)));
 }
