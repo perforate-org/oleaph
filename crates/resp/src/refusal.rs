@@ -153,6 +153,10 @@ pub enum Refusal {
     /// `CLUSTER` of a gateway that serves its keys as one Redis server.
     #[error("ERR This instance has cluster support disabled")]
     NoCluster,
+    /// A command a script may not run, such as `MULTI` or a blocking
+    /// pop, where the keys are.
+    #[error("ERR This Redis command is not allowed from script")]
+    NotFromScript,
     /// The cluster failed the command.
     #[error("ERR {0}")]
     Store(oleaph_client::Error),

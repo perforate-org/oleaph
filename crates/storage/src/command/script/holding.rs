@@ -96,13 +96,21 @@ pub(super) struct Overlay<'held, H> {
     holding: &'held mut H,
     /// What each key the script wrote holds now: a value, or nothing.
     written: BTreeMap<Vec<u8>, Option<Held>>,
+    /// While writes may yet be undone, what each key written since held
+    /// in `written` before, oldest first.
+    undo: Option<Vec<Undo>>,
 }
+
+/// A key a script wrote, and what `written` held for it before: nothing
+/// when the script had not written it.
+type Undo = (Vec<u8>, Option<Option<Held>>);
 
 impl<'held, H: Holding> Overlay<'held, H> {
     pub(super) const fn new(holding: &'held mut H) -> Self {
         Self {
             holding,
             written: BTreeMap::new(),
+            undo: None,
         }
     }
 
@@ -121,7 +129,51 @@ impl<'held, H: Holding> Overlay<'held, H> {
             Left::Set(value, lifetime) => Some((value, lifetime)),
             Left::Removed => None,
         };
-        let _before = self.written.insert(key.to_vec(), now);
+        self.write(key.to_vec(), now);
+    }
+
+    /// Leaves `key` holding `now`, as a write that may be undone.
+    fn write(&mut self, key: Vec<u8>, now: Option<Held>) {
+        match &mut self.undo {
+            Some(undo) => {
+                let before = self.written.insert(key.clone(), now);
+                undo.push((key, before));
+            }
+            None => {
+                let _before = self.written.insert(key, now);
+            }
+        }
+    }
+
+    /// Starts writes that [`Overlay::undo`] may undo, until
+    /// [`Overlay::keep`].
+    pub(super) fn save(&mut self) {
+        self.undo = Some(Vec::new());
+    }
+
+    /// Keeps the writes since [`Overlay::save`].
+    pub(super) fn keep(&mut self) {
+        self.undo = None;
+    }
+
+    /// Undoes the writes since [`Overlay::save`].
+    pub(super) fn undo(&mut self) {
+        for (key, before) in self.undo.take().into_iter().flatten().rev() {
+            let _undone = match before {
+                Some(before) => self.written.insert(key, before),
+                None => self.written.remove(&key),
+            };
+        }
+    }
+
+    /// How many keys in `range` hold a value now: counted down the keys
+    /// as they were unless the script wrote one in `range`.
+    pub(super) fn count(&mut self, range: &KeyRange) -> Result<u64, H::Error> {
+        if self.written.keys().any(|key| range.contains(key)) {
+            let count = self.keys_between(range)?.len();
+            return Ok(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+        self.holding.count_between(range.start(), range.end())
     }
 
     /// The keys in `range` that hold a value now, in order.
@@ -241,16 +293,15 @@ impl<'held, H: Holding> Overlay<'held, H> {
 
     /// Removes every key in `range` that holds a value now.
     pub(super) fn clear(&mut self, range: &KeyRange) -> Result<(), H::Error> {
-        let held = self.holding.keys_between(range.start(), range.end())?;
-        for (_, left) in self
-            .written
-            .iter_mut()
-            .filter(|(key, _)| range.contains(key))
-        {
-            *left = None;
-        }
-        for key in held {
-            let _before = self.written.insert(key, None);
+        let mut gone = self.holding.keys_between(range.start(), range.end())?;
+        gone.extend(
+            self.written
+                .iter()
+                .filter(|(key, left)| left.is_some() && range.contains(key))
+                .map(|(key, _)| key.clone()),
+        );
+        for key in gone {
+            self.write(key, None);
         }
         Ok(())
     }

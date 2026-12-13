@@ -24,6 +24,7 @@ mod list;
 mod members;
 mod pick;
 mod scores;
+mod session;
 
 use std::collections::BTreeSet;
 
@@ -37,6 +38,7 @@ pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
 pub use self::pick::Draw;
 pub use self::scores::{Beat, Mark, Score, Scored, Scores};
+pub use self::session::Session;
 
 use crate::across::Deadline;
 use crate::command::batch::WriteBatch;
@@ -659,15 +661,10 @@ impl Script {
     ///
     /// When `holding` fails.
     pub fn run<H: Holding>(&self, now: Deadline, holding: &mut H) -> Result<Ran, H::Error> {
-        let mut keys = Overlay::new(holding);
-        let mut answers = Vec::with_capacity(self.ops.len());
-        for op in &self.ops {
-            match ran(op, &mut keys, now)? {
-                Ok(answer) => answers.push(answer),
-                Err(failure) => return Ok(Err(failure)),
-            }
-        }
-        Ok(Ok((keys.into_batch(), answers)))
+        let mut session = Session::new(now, holding);
+        Ok(session
+            .steps(&self.ops)?
+            .map(|answers| (session.into_batch(), answers)))
     }
 
     /// Appends `count u32 | (op u8 | key | rest)*`: get 1; put 2 with
