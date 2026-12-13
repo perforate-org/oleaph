@@ -820,7 +820,14 @@ impl<C: Config> Replicated for Replica<C> {
         let (checked, admission) = self.machine.read_applied(|state| state.admits(&batch));
         let keys = keys(&batch);
         let touched = Touched::of(oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice)));
-        let fast = ordered(id, keys, self.proposal(Command::Kv(batch))?)?.giving_up(given_up);
+        // A write of nothing only names the writes given up on, before a
+        // write that goes another way.
+        let proposal = if batch.is_empty() {
+            Proposal::nothing(C::now())?
+        } else {
+            self.proposal(Command::Kv(batch))?
+        };
+        let fast = ordered(id, keys, proposal)?.giving_up(given_up);
         let early = wait == Wait::Appended && admission == Admission::Applies;
         if early && let Some(appended) = self.appended(fast.clone(), checked).await {
             self.waiters.wrote(&touched);

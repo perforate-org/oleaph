@@ -741,6 +741,56 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
 }
 
 #[test]
+fn a_write_of_nothing_withholds_the_writes_given_up_on() {
+    SimRuntime::with_seed(23).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in 1..=3 {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("k")).await.unwrap();
+        // What a gateway sends before a write that goes another way.
+        let given_up = std::iter::once(5).collect::<GivenUp>();
+        let nothing = Replicated::accept(
+            &*leader,
+            FastId::new(9, 6),
+            given_up,
+            WriteBatch::new(),
+            Wait::Applied,
+        )
+        .await;
+        assert!(
+            matches!(
+                nothing,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Committed(_)))
+            ),
+            "it applies, changing nothing: {nothing:?}"
+        );
+        let late = Replicated::accept(
+            &*leader,
+            FastId::new(9, 5),
+            GivenUp::default(),
+            WriteBatch::new().put("b", "1"),
+            Wait::Applied,
+        )
+        .await;
+        assert!(
+            matches!(
+                late,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Aborted(
+                    oleaph_storage::Abort::Withheld
+                )))
+            ),
+            "the write given up on never applies: {late:?}"
+        );
+        assert!(
+            !keys(&leader).iter().any(|(key, _)| key == b"b"),
+            "nothing of it"
+        );
+    });
+}
+
+#[test]
 fn a_witness_declines_a_write_that_clashes_or_expires() {
     SimRuntime::with_seed(22).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);

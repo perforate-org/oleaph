@@ -40,8 +40,9 @@ pub enum Command {
 
 /// A [`Command`] together with its log payload, ready to be committed.
 ///
-/// Only [`Command::encode`] and [`Encoded::decode`] make one, so a payload
-/// always fits one log record and decodes back to its command.
+/// Only [`Command::encode`], [`Command::nothing`] and [`Encoded::decode`]
+/// make one, so a payload always fits one log record and decodes back to
+/// its command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded {
     command: Command,
@@ -127,11 +128,31 @@ impl Command {
     /// nothing or a script does nothing, and [`Error::BatchTooLarge`] when the payload does not fit
     /// one record.
     pub fn encode(self) -> Result<Encoded> {
+        Self::encoding(self, Written::Something)
+    }
+
+    /// A write batch that changes nothing, encoded: what a write on the
+    /// fast path carries that only names the writes its gateway gave up
+    /// on, so that none of them applies after it. [`Command::encode`]
+    /// refuses an empty batch, which no client means to write.
+    ///
+    /// # Errors
+    ///
+    /// None in practice: an empty batch fits a record.
+    pub fn nothing() -> Result<Encoded> {
+        Self::encoding(Self::Kv(WriteBatch::new()), Written::Nothing)
+    }
+
+    fn encoding(self, writes: Written) -> Result<Encoded> {
         let mut payload = vec![VERSION];
         match &self {
             Self::Kv(batch) => {
                 payload.push(KIND_KV);
-                written(batch)?.encode(&mut payload)?;
+                let batch = match writes {
+                    Written::Something => written(batch)?,
+                    Written::Nothing => batch,
+                };
+                batch.encode(&mut payload)?;
             }
             Self::Txn(transaction) => {
                 payload.push(KIND_TXN);
@@ -191,6 +212,15 @@ impl Command {
         reader.finish()?;
         Ok(command)
     }
+}
+
+/// What a write batch an encoding takes may write.
+#[derive(Debug, Clone, Copy)]
+enum Written {
+    /// Something, as every command a client sends.
+    Something,
+    /// Nothing at all: [`Command::nothing`].
+    Nothing,
 }
 
 /// `batch`, if it writes something.
@@ -278,6 +308,14 @@ mod tests {
             ),
             bytes().prop_map(|key| KvOp::Delete { key }),
         ]
+    }
+
+    #[test]
+    fn nothing_is_an_empty_batch_that_decodes_back() {
+        let nothing = Command::nothing().unwrap();
+        assert_eq!(nothing.command(), &Command::Kv(WriteBatch::new()), "empty");
+        let decoded = Encoded::decode(nothing.payload().to_vec()).unwrap();
+        assert_eq!(decoded, nothing, "round trip");
     }
 
     #[test]
