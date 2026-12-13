@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use oleaph_resp::{Protocol, Refusal, Reply};
-use oleaph_storage::{Abort, Call, Command, KvState, Outcome, Version, interpret_with};
+use oleaph_storage::{Abort, Call, Command, Deadline, KvState, Outcome, Version, interpret_with};
 
 use oleaph_storage::Digest;
 
@@ -509,4 +509,23 @@ fn a_library_a_script_erased_stays_erased_and_what_it_added_stays_its_own() {
             "the next script sees the library whole, and not what this one added"
         );
     }
+}
+
+#[test]
+fn time_in_a_script_is_the_moment_its_shard_applies_it_at() {
+    interpreting();
+    let mut state = KvState::default();
+    let moment = Deadline::new(1_700_000_123_456);
+    let outcome = state
+        .apply_at(
+            Version::new(1),
+            moment,
+            Command::Call(call("return redis.call('TIME')", &[], &[])),
+        )
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(
+        outcome,
+        replied(1, &Reply::Array(vec![bulk("1700000123"), bulk("456000")])),
+        "seconds and microseconds of the leader's stamp, alike on every replica"
+    );
 }

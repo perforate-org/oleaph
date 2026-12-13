@@ -373,6 +373,40 @@ fn the_connection_and_server_commands_answer() {
     assert!(info[0].contains("redis_version:"), "{}", info[0]);
 }
 
+#[test]
+fn time_is_the_clock_of_the_machine_in_seconds_and_microseconds() {
+    let memory = Memory::default();
+    let server = Server::default();
+    let mut connection = Connection::new(&memory, &server, 1);
+    let clock = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    let before = clock();
+    let reply = one(&mut connection, "TIME");
+    let after = clock();
+    let Reply::Array(parts) = reply else {
+        panic!("an array: {reply:?}");
+    };
+    let number = |part: &Reply| {
+        let Reply::Bulk(text) = part else {
+            panic!("a bulk string: {part:?}");
+        };
+        String::from_utf8_lossy(text).parse::<u64>().unwrap()
+    };
+    let [seconds, micros] = parts.as_slice() else {
+        panic!("two parts: {parts:?}");
+    };
+    let told = std::time::Duration::from_secs(number(seconds))
+        + std::time::Duration::from_micros(number(micros));
+    assert!(number(micros) < 1_000_000, "{micros:?}");
+    assert!(
+        before.saturating_sub(std::time::Duration::from_micros(1)) <= told && told <= after,
+        "{before:?} <= {told:?} <= {after:?}"
+    );
+}
+
 /// Runs `lines` on one connection as one row, as a client sends them
 /// without waiting for replies: each reply as RESP.
 fn row(memory: &Memory, lines: &[&str]) -> Vec<String> {

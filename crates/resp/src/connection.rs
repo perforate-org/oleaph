@@ -399,7 +399,10 @@ enum Queue {
 /// runs only at a gateway.
 fn scripted(command: &Command) -> Result<(), Refusal> {
     match Plan::of(command.clone()) {
-        Ok(_) | Err(Alone::Read(_) | Alone::Store(..) | Alone::Move(..)) => Ok(()),
+        Ok(_)
+        | Err(
+            Alone::Read(_) | Alone::Store(..) | Alone::Move(..) | Alone::Control(Control::Time),
+        ) => Ok(()),
         Err(
             Alone::Control(_)
             | Alone::Multi(_)
@@ -982,6 +985,13 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Auth => Refusal::Password.into(),
             Control::Select(number) => self.select(number).map_or_else(Reply::from, |()| Reply::OK),
             Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
+            Control::Time => {
+                let now = self.keyspace.time();
+                Reply::Array(vec![
+                    Reply::Bulk(now.as_secs().to_string().into_bytes()),
+                    Reply::Bulk(now.subsec_micros().to_string().into_bytes()),
+                ])
+            }
             Control::Reset => {
                 self.server.quiet(&mut self.listens, self.id);
                 if let Some(first) = self.selectable.get(0) {

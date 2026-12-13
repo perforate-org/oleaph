@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
 use oleaph_shard::{NamespaceId, ShardId};
@@ -88,6 +88,14 @@ pub trait Keyspace: Sync {
     /// it: `None` when the gateway serves the keys as one Redis server.
     fn cluster(&self) -> Option<Arc<Cluster>> {
         None
+    }
+
+    /// The time since the Unix epoch that `TIME` replies: the clock of
+    /// the machine, unless the keyspace runs where its shard applies.
+    fn time(&self) -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
     }
 }
 

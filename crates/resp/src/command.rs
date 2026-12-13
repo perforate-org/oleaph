@@ -107,6 +107,9 @@ pub enum Control {
     /// gateway reads and writes the slots it owns, and none moves a slot
     /// a key at a time.
     Routing,
+    /// `TIME`: the server's clock, or in a script the moment its shard
+    /// applies it at, which every replica reads alike.
+    Time,
 }
 
 /// What `CLUSTER` asks about the cluster.
