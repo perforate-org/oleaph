@@ -21,7 +21,8 @@
 //! goes through the crate's own `ML-DSA.Verify`, so a mistake in that `μ`
 //! would fail every check.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ml_dsa::MlDsa65;
 use sha2::Digest as _;
@@ -162,6 +163,12 @@ impl LatticePublic {
         Some(Self::new(ml_dsa::VerifyingKey::decode(&encoded)))
     }
 
+    /// [`Self::from_bytes`], shared with the other holders of the key if
+    /// it was decoded lately.
+    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
+        recall(&LATTICE_KEYS, bytes, Self::as_bytes, Self::from_bytes)
+    }
+
     pub(crate) const fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
@@ -180,6 +187,42 @@ impl LatticePublic {
                 .verify_with_context(message, context.bytes(), &decoded)
         })
     }
+}
+
+/// How many keys of each kind [`recall`] keeps.
+const RECALLED: usize = 32;
+
+/// The ML-DSA keys decoded lately, latest first.
+static LATTICE_KEYS: Mutex<VecDeque<Arc<LatticePublic>>> = Mutex::new(VecDeque::new());
+
+/// The composite keys decoded lately, latest first.
+static HYBRID_KEYS: Mutex<VecDeque<Arc<HybridPublic>>> = Mutex::new(VecDeque::new());
+
+/// The key encoded as `bytes`, from the ones decoded lately if it is one
+/// of them, or else decoded and kept in their place. A client signs every
+/// request with one key, which each message that carries a request holds,
+/// and expanding its matrix costs several checks of a signature.
+fn recall<K>(
+    recent: &Mutex<VecDeque<Arc<K>>>,
+    bytes: &[u8],
+    encoding: impl Fn(&K) -> &[u8],
+    decode: impl FnOnce(&[u8]) -> Option<K>,
+) -> Option<Arc<K>> {
+    // A thread that panicked holding the keys left them whole: each
+    // change is one call on the queue.
+    let mut keys = recent.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = keys.iter().position(|key| encoding(key) == bytes) {
+        let key = keys.remove(at)?;
+        keys.push_front(Arc::clone(&key));
+        return Some(key);
+    }
+    drop(keys);
+    let key = Arc::new(decode(bytes)?);
+    let mut kept = recent.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.push_front(Arc::clone(&key));
+    kept.truncate(RECALLED);
+    drop(kept);
+    Some(key)
 }
 
 impl PartialEq for LatticePublic {
@@ -274,6 +317,12 @@ impl HybridPublic {
         Some(Self::new(LatticePublic::from_bytes(lattice)?, classic))
     }
 
+    /// [`Self::from_bytes`], shared with the other holders of the key if
+    /// it was decoded lately.
+    pub(crate) fn recalled(bytes: &[u8]) -> Option<Arc<Self>> {
+        recall(&HYBRID_KEYS, bytes, Self::as_bytes, Self::from_bytes)
+    }
+
     pub(crate) const fn as_bytes(&self) -> &[u8] {
         &self.encoded
     }
@@ -324,9 +373,38 @@ fn representative(message: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{
-        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, representative,
+        Context, HybridPublic, HybridSecret, LABEL, LatticePublic, LatticeSecret, RECALLED,
+        representative,
     };
+
+    #[test]
+    fn a_key_decoded_lately_is_shared_until_others_push_it_out() {
+        let (_, one) = LatticeSecret::from_seed([7; 32]);
+        let first = LatticePublic::recalled(one.as_bytes()).unwrap();
+        let again = LatticePublic::recalled(one.as_bytes()).unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "shared");
+        assert!(*first == one, "the key");
+        for seed in 100..=100 + RECALLED {
+            let (_, other) = LatticeSecret::from_seed([u8::try_from(seed).unwrap(); 32]);
+            let _other = LatticePublic::recalled(other.as_bytes()).unwrap();
+        }
+        let later = LatticePublic::recalled(one.as_bytes()).unwrap();
+        assert!(!Arc::ptr_eq(&first, &later), "decoded again");
+        assert!(*later == one, "the same key");
+
+        let hybrid = HybridSecret::from_seed([9; 32]);
+        let bytes = hybrid.public().as_bytes();
+        let composite = HybridPublic::recalled(bytes).unwrap();
+        let shared = HybridPublic::recalled(bytes).unwrap();
+        assert!(
+            Arc::ptr_eq(&composite, &shared),
+            "a composite key is shared"
+        );
+        assert!(HybridPublic::recalled(&bytes[1..]).is_none(), "too short");
+    }
 
     #[test]
     fn contexts_know_their_length() {

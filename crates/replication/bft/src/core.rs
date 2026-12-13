@@ -887,8 +887,10 @@ impl Core {
                 Ok(())
             }
             Event::Submitted(command) => {
-                self.take(vec![command]);
-                self.offer();
+                self.take(vec![command.clone()]);
+                // The proposers hold the commands it forwarded before: it
+                // forwards them again on entering a view.
+                self.offer_of(|unproposed| *unproposed == command);
                 Ok(())
             }
             Event::Reached(checkpoint) => {
@@ -1157,7 +1159,7 @@ impl Core {
         self.hold(commands);
         // The top proposer proposes them at once instead.
         let top = self.ranking().top() == Some(self.node());
-        if idle && !top && !self.unproposed(self.entered.block()).is_empty() {
+        if idle && !top && self.holds_unproposed(self.entered.block()) {
             self.turn = Rank::TOP;
             self.wait(Wait::Rank);
         }
@@ -1168,7 +1170,7 @@ impl Core {
     fn idle(&self) -> bool {
         self.view != View::GENESIS
             && self.ending.is_none()
-            && self.unproposed(self.entered.block()).is_empty()
+            && !self.holds_unproposed(self.entered.block())
             && !self.blocks.values().any(|block| block.view() == self.view)
     }
 
@@ -1183,16 +1185,28 @@ impl Core {
 
     /// Proposes in its view when its turn came, or hands the commands it
     /// holds that no block proposes yet to the view's proposers. It
-    /// offers on entering a view, as turns come and on each command
-    /// submitted.
+    /// offers on entering a view and as turns come; a command submitted
+    /// is forwarded alone.
     fn offer(&mut self) {
+        self.offer_of(|_| true);
+    }
+
+    /// [`Self::offer`], forwarding only the commands `picked` picks.
+    fn offer_of(&mut self, picked: impl Fn(&Vec<u8>) -> bool) {
         if self.view == View::GENESIS || self.ending.is_some() {
             // Not started: it enters its first view, and offers, then. Or
             // ended: the next committee decides the commands.
             return;
         }
         self.propose();
-        let commands = self.unproposed(self.entered.block());
+        let proposed = self.proposed(self.entered.block());
+        let commands: Vec<Vec<u8>> = self
+            .pending
+            .iter()
+            .filter(|command| picked(command) && !proposed.contains(command))
+            .cloned()
+            .collect();
+        drop(proposed);
         if commands.is_empty() {
             return;
         }
@@ -1848,17 +1862,33 @@ impl Core {
     /// The orders of `orders` that neither `tip` nor its undecided
     /// ancestors hold.
     fn unheld(&self, tip: BlockId, orders: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let proposed = self.proposed(tip);
+        orders
+            .iter()
+            .filter(|order| !proposed.contains(order))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether it holds a command that neither `tip` nor its undecided
+    /// ancestors hold: [`Self::unproposed`] is not empty, without the
+    /// copies.
+    fn holds_unproposed(&self, tip: BlockId) -> bool {
+        let proposed = self.proposed(tip);
+        self.pending
+            .iter()
+            .any(|command| !proposed.contains(command))
+    }
+
+    /// The orders of `tip` and its undecided ancestors.
+    fn proposed(&self, tip: BlockId) -> BTreeSet<&Vec<u8>> {
         let mut proposed = BTreeSet::new();
         let mut id = tip;
         while let Some(block) = self.blocks.get(&id).filter(|_| id != self.committed.0) {
             proposed.extend(block.commands().iter());
             id = block.parent();
         }
-        orders
-            .iter()
-            .filter(|order| !proposed.contains(order))
-            .cloned()
-            .collect()
+        proposed
     }
 
     /// Holds proof that the proposer of `block`, of `view`, equivocated,

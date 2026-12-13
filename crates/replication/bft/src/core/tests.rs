@@ -1056,6 +1056,17 @@ fn a_command_goes_to_the_proposers_of_the_view() {
     let other = b"other".to_vec();
     let kept = receive(&mut replica, Message::Forward(vec![other]));
     assert!(kept.messages().is_empty(), "kept for later");
+
+    // A command submitted later goes alone: the proposers hold the rest.
+    let later = b"later".to_vec();
+    let alone = replica.handle(Event::Submitted(later.clone())).persisted();
+    assert!(!forwards(&alone).is_empty(), "forwarded");
+    assert!(
+        forwards(&alone)
+            .iter()
+            .all(|(_, commands)| *commands == [later.clone()]),
+        "alone"
+    );
 }
 
 #[test]
@@ -1758,4 +1769,27 @@ fn a_command_forwarded_once_it_is_decided_is_dropped() {
         [fresh],
         "a lagging replica's copy of a decided command is dropped"
     );
+}
+
+#[test]
+fn a_replica_forwards_no_command_the_block_it_entered_on_holds() {
+    let node = follower(&[1, 2]);
+    let mut replica = started(node);
+    let first = proposal(1, Justify::Genesis);
+    let _noted = receive(&mut replica, Message::Proposal(first.clone()));
+    let later = b"later".to_vec();
+    let _held = replica.handle(Event::Submitted(later.clone())).persisted();
+    // Notarized, not finalized: its commands stay pending.
+    let effects = receive(&mut replica, Message::Certificate(slow(&first)));
+    assert_eq!(effects.rejected(), None, "valid");
+    assert_eq!(replica.view(), View::new(2), "moved on");
+    let forwarded = forwards(&effects);
+    assert!(!forwarded.is_empty(), "offers what it holds");
+    for (_, commands) in forwarded {
+        assert_eq!(
+            commands,
+            std::slice::from_ref(&later),
+            "only what no block holds"
+        );
+    }
 }
