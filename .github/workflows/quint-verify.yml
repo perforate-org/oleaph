@@ -8,10 +8,9 @@ name: quint model checking
 # in ci.yml, on a pull request those its change concerns; each night,
 # trace validation runs again here with many more and longer runs.
 on:
-  pull_request:
-    paths:
-      - "specs/**"
-      - ".github/workflows/quint-verify.yml"
+  # Pull requests run this from ci.yml, when their change concerns it, so
+  # that ci.yml's `all checks` waits for it before the merge queue.
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -24,7 +23,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Not github.workflow, which names the caller's when ci.yml calls this.
+  group: quint-verify-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
