@@ -47,7 +47,7 @@ use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
 };
 use crate::core::Recipe;
-use crate::core::{Effects, Record, Recovered, Safety, Step};
+use crate::core::{Due, Effects, Record, Recovered, Safety, Step};
 use crate::vote::Seal;
 use crate::vote::{BlockId, Vote};
 use crate::wire::{put_view, read_view};
@@ -144,6 +144,16 @@ pub struct Journal {
     /// The state of the last checkpoint reached, being written behind.
     writing: Option<Writing>,
     sweep: Sweep,
+    lag: Lag,
+}
+
+/// Whether the log holds records a crash may still lose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lag {
+    /// Every record is durable.
+    Synced,
+    /// Some were written but not synced yet.
+    Unsynced,
 }
 
 /// Whether chunks may wait in the store that no state kept names: those
@@ -205,6 +215,7 @@ impl Journal {
                 keeping: Keeping::Inline,
                 writing: None,
                 sweep: Sweep::Clean,
+                lag: Lag::Synced,
             },
             recovered,
         ))
@@ -331,8 +342,10 @@ impl Journal {
         Ok(())
     }
 
-    /// Makes `step`'s records durable with one sync, and hands over what
-    /// the replica may now do.
+    /// Writes `step`'s records, and hands over what the replica may now
+    /// do: once they are durable, with one sync, when the effects send a
+    /// message, end the epoch or ask for a key, and else at once, leaving
+    /// the records to the next sync.
     ///
     /// # Errors
     ///
@@ -340,21 +353,43 @@ impl Journal {
     /// replica had crashed before the event.
     pub fn persist(&mut self, step: Step) -> oleaph_wal::Result<Effects> {
         let (records, effects) = step.into_parts();
-        self.append(&records)?;
+        match (effects.due(), self.lag) {
+            (Due::Later, _) => self.write(&records)?,
+            // Nothing a crash could lose: no sync to wait for.
+            (Due::Now, Lag::Synced) if records.is_empty() => {}
+            (Due::Now, _) => self.append(&records)?,
+        }
         Ok(effects)
     }
 
-    /// Appends `records` with one sync.
+    /// Appends `records` with one sync, which makes those written before
+    /// durable too.
     fn append(&mut self, records: &[Record]) -> oleaph_wal::Result<()> {
-        let encoded = records
-            .iter()
-            .map(Record::encode)
-            .collect::<io::Result<Vec<_>>>()?;
-        let _written = self.wal.append_batch(encoded)?;
-        // What a compaction purged goes a step after each write.
+        let _written = self.wal.append_batch(encode(records)?)?;
+        self.lag = Lag::Synced;
+        self.tidy()
+    }
+
+    /// Appends `records`, leaving them to the next sync.
+    fn write(&mut self, records: &[Record]) -> oleaph_wal::Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let _written = self.wal.write_batch(encode(records)?)?;
+        self.lag = Lag::Unsynced;
+        self.tidy()
+    }
+
+    /// Removes what a compaction purged, a step after each write.
+    fn tidy(&mut self) -> oleaph_wal::Result<()> {
         let _left = self.wal.tidy()?;
         Ok(())
     }
+}
+
+/// Each of `records`, encoded.
+fn encode(records: &[Record]) -> io::Result<Vec<Vec<u8>>> {
+    records.iter().map(Record::encode).collect()
 }
 
 #[cfg(test)]
@@ -371,8 +406,9 @@ mod tests {
     use super::{Journal, Keeping};
     use crate::block::{Block, Proposal};
     use crate::checkpoint::Height;
-    use crate::core::{Annals, Record, Recovered, Safety};
+    use crate::core::{Annals, Effects, Record, Recovered, Safety, Step, To};
     use crate::fixture::{DOMAIN, certify, committee, key, ranking, succession_to};
+    use crate::message::Message;
     use crate::replica::terms::Terms;
     use crate::view::{Epoch, Rank, View};
     use crate::vote::{BlockId, Introductions, Justify};
@@ -395,6 +431,57 @@ mod tests {
             annals,
         );
         Snapshot::take(height, last, parts).unwrap()
+    }
+
+    #[test]
+    fn a_step_that_sends_nothing_leaves_its_records_to_the_next_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut journal, _recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        let syncs = journal.wal.syncs();
+        let before = syncs.count();
+        let mut speaking = Effects::default();
+        speaking.send(To::Others, Message::Fetch(BlockId::GENESIS));
+        let committed = |byte| {
+            let committed = (BlockId::new([byte; 32]), View::new(u64::from(byte)));
+            (committed, vec![Record::Committed(committed.0, committed.1)])
+        };
+        let mut persist = |records, effects: &Effects| {
+            let _effects = journal
+                .persist(Step::new(records, effects.clone()))
+                .unwrap();
+            syncs.count() - before
+        };
+        let (_first, first) = committed(1);
+        assert_eq!(
+            persist(first, &speaking),
+            1,
+            "a message waits for its records"
+        );
+        let (second, second_records) = committed(2);
+        let quiet = Effects::default();
+        assert_eq!(
+            persist(second_records, &quiet),
+            1,
+            "applying a decided block waits for none"
+        );
+        assert_eq!(
+            persist(Vec::new(), &speaking),
+            2,
+            "a message waits for those before it"
+        );
+        assert_eq!(persist(Vec::new(), &quiet), 2, "nothing to write");
+        assert_eq!(
+            persist(Vec::new(), &speaking),
+            2,
+            "nothing was left to sync"
+        );
+        drop(journal);
+        let (_journal, recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        assert_eq!(
+            recovered.into_parts().2,
+            second,
+            "the sync covered the record"
+        );
     }
 
     #[test]

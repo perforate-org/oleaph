@@ -18,7 +18,7 @@ pub use self::leaves::{Forge, Forged, Recipe};
 use self::leaves::{Leaves, Signer};
 pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
-pub(crate) use self::step::{Heard, Record};
+pub(crate) use self::step::{Due, Heard, Record};
 use crate::attest::{Attestation, Attestations, Attesting};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,

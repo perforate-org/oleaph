@@ -220,7 +220,30 @@ pub struct Effects {
     rejected: Option<Rejection>,
 }
 
+/// When the records of a step must be durable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Due {
+    /// Before its effects are carried out: they tell others what the
+    /// replica may not take back after a crash, a share above all, or
+    /// start what it must find again on restart.
+    Now,
+    /// With the next sync: its effects promise nothing it alone stands
+    /// behind, as applying a block a quorum finalized, and the log's
+    /// order makes that sync cover them before anything it sends next.
+    Later,
+}
+
 impl Effects {
+    /// When the records of the step that asks for these effects must be
+    /// durable.
+    pub(crate) const fn due(&self) -> Due {
+        if self.messages.is_empty() && self.end.is_none() && self.forges.is_empty() {
+            Due::Later
+        } else {
+            Due::Now
+        }
+    }
+
     pub(crate) fn send(&mut self, to: To, message: Message) {
         self.messages.push(Outgoing::new(to, message));
     }
