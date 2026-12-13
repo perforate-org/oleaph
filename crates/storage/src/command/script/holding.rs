@@ -92,7 +92,7 @@ impl Holding for BTreeMap<Vec<u8>, Held> {
 }
 
 /// The keys a script runs on, with what it wrote so far over them.
-pub(super) struct Overlay<'held, H> {
+pub(super) struct Overlay<'held, H: ?Sized> {
     holding: &'held mut H,
     /// What each key the script wrote holds now: a value, or nothing.
     written: BTreeMap<Vec<u8>, Option<Held>>,
@@ -105,7 +105,7 @@ pub(super) struct Overlay<'held, H> {
 /// when the script had not written it.
 type Undo = (Vec<u8>, Option<Option<Held>>);
 
-impl<'held, H: Holding> Overlay<'held, H> {
+impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
     pub(super) const fn new(holding: &'held mut H) -> Self {
         Self {
             holding,

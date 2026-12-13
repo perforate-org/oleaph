@@ -548,6 +548,12 @@ module txn {
   /// transaction holds a key it touches; then it writes nothing, and its
   /// client tries again later. It needs no `begin` or `read` first.
   ///
+  /// A script of another language (`Command::Call`, run by
+  /// `KvStateOn::call` in `crates/storage/src/state/holding.rs`) is an
+  /// unwatched script here: it reads and writes the keys of the names it
+  /// declares as the shard applies it, and a prepared transaction that
+  /// holds any of them holds it back.
+  ///
   /// A watched script read its keys before, at the version it began at,
   /// and reads nothing as it applies: it runs only if what it read still
   /// stands, as `KvState::validate` checks for a transaction.

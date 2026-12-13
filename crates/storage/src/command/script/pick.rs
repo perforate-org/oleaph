@@ -70,7 +70,7 @@ impl Draw {
 
 /// Runs [`Op::Pick`](super::Op::Pick) at `now`: takes the members at
 /// the places `draw` picks among those the head counts.
-pub(super) fn ran<H: Holding>(
+pub(super) fn ran<H: Holding + ?Sized>(
     members: &Members,
     draw: Draw,
     count: u64,

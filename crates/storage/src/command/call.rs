@@ -1,0 +1,394 @@
+//! Calls of scripts written in another language, run as the shard applies
+//! them, on every replica alike, in the order of the log.
+//!
+//! The log holds the script's digest, never its body: the body lies in a
+//! key of the slot of the script's first key ([`group::reserved`]), which
+//! a call writes the first time it carries the body. A call that names a
+//! body its slot does not hold aborts ([`Abort::Unscripted`]), and its
+//! gateway sends it again with the body.
+//!
+//! A script runs on a [`Session`] of the keys it names, and touches no
+//! other key ([`Abort::Undeclared`]): the keys of each name it declares,
+//! as [`group`] lays them out. What runs it is the node's [`Interpret`].
+//!
+//! [`Abort::Unscripted`]: crate::Abort::Unscripted
+//! [`Abort::Undeclared`]: crate::Abort::Undeclared
+
+use std::ops::Bound;
+use std::sync::{Arc, OnceLock};
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+use super::script::{Holding, Session};
+use super::txn::{KeyRange, ReadSet};
+use crate::error::{Error, Result};
+use crate::group::{self, Slot};
+use crate::lifetime::Lifetime;
+use crate::span::{Reach, Span};
+
+/// A script's digest: SHA-1 of its body, as Redis names scripts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Digest([u8; 20]);
+
+impl Digest {
+    /// The digest of these bytes.
+    #[must_use]
+    pub const fn new(bytes: [u8; 20]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes.
+    #[must_use]
+    pub const fn bytes(&self) -> &[u8; 20] {
+        &self.0
+    }
+
+    /// Its bytes in lower case hexadecimal, as Redis writes it.
+    #[must_use]
+    pub fn hex(&self) -> String {
+        self.0
+            .iter()
+            .fold(String::with_capacity(40), |mut out, byte| {
+                for nibble in [byte >> 4, byte & 0x0F] {
+                    out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
+                }
+                out
+            })
+    }
+}
+
+/// A call of the script of a digest, on keys it names, with arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    digest: Digest,
+    keys: Vec<Vec<u8>>,
+    args: Vec<Vec<u8>>,
+    body: Option<Vec<u8>>,
+    /// The first key of its names and the first past them all: what
+    /// [`Call::reach`] tells, kept as it borrows.
+    reach: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Where a call's body lies among its slot's own keys.
+const BODY: &[u8] = b"script:";
+
+impl Call {
+    /// A call of the script of `digest`, which touches the keys of the
+    /// names `keys` and is given `args`.
+    #[must_use]
+    pub fn new(digest: Digest, keys: Vec<Vec<u8>>, args: Vec<Vec<u8>>) -> Self {
+        let reach = keys
+            .iter()
+            .map(|name| (group::prefix(name), group::end(name)))
+            .reduce(|(first, past), (start, end)| (first.min(start), past.max(end)));
+        Self {
+            digest,
+            keys,
+            args,
+            body: None,
+            reach,
+        }
+    }
+
+    /// The keys it may touch, from the first to past the last, where they
+    /// say where it falls among the shard's keys.
+    #[must_use]
+    pub fn reach(&self) -> Option<Reach<'_>> {
+        let (first, past) = self.reach.as_ref()?;
+        Reach::of([first.as_slice(), past.as_slice()])
+    }
+
+    /// The call carrying the script's body, which its slot keeps once it
+    /// applies. The body's digest is the call's: the caller checks it.
+    #[must_use]
+    pub fn with_body(mut self, body: Vec<u8>) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    /// The script's digest.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// The names of the keys it touches.
+    #[must_use]
+    pub fn keys(&self) -> &[Vec<u8>] {
+        &self.keys
+    }
+
+    /// What it is given.
+    #[must_use]
+    pub fn args(&self) -> &[Vec<u8>] {
+        &self.args
+    }
+
+    /// The body it carries, if it does.
+    #[must_use]
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+
+    /// The slot it runs in: its first name's, or its digest's when it
+    /// names none.
+    #[must_use]
+    pub fn slot(&self) -> Slot {
+        self.keys.first().map_or_else(
+            || Slot::of(self.digest.hex().as_bytes()),
+            |name| Slot::of(name),
+        )
+    }
+
+    /// The key its slot keeps its body in.
+    #[must_use]
+    pub fn body_key(&self) -> Vec<u8> {
+        let mut rest = BODY.to_vec();
+        rest.extend_from_slice(self.digest.bytes());
+        group::reserved(self.slot(), &rest)
+    }
+
+    /// The keys of each name it declares, from first to past the last.
+    fn groups(&self) -> impl Iterator<Item = (Vec<u8>, Vec<u8>)> + '_ {
+        self.keys
+            .iter()
+            .map(|name| (group::prefix(name), group::end(name)))
+    }
+
+    /// Whether `key` is one it may touch.
+    pub(crate) fn declares(&self, key: &[u8]) -> bool {
+        self.groups()
+            .any(|(start, end)| key >= start.as_slice() && key < end.as_slice())
+    }
+
+    /// Whether the keys from `start` to `end` lie within the keys of one
+    /// name it declares.
+    fn declares_between(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
+        self.groups().any(|(first, past)| {
+            let after_first = match start {
+                Bound::Included(start) | Bound::Excluded(start) => start >= first.as_slice(),
+                Bound::Unbounded => false,
+            };
+            let before_past = match end {
+                Bound::Excluded(end) => end <= past.as_slice(),
+                Bound::Included(end) => end < past.as_slice(),
+                Bound::Unbounded => false,
+            };
+            after_first && before_past
+        })
+    }
+
+    /// What it reads, so that a transaction that holds its keys holds it
+    /// back: every key of each name it declares, and its body.
+    pub(crate) fn reads(&self) -> ReadSet {
+        let mut reads = ReadSet::default();
+        reads.add_key(&self.body_key());
+        for (start, end) in self.groups() {
+            reads.add_range(KeyRange::new(
+                Bound::Included(&start),
+                Bound::Excluded(&end),
+            ));
+        }
+        reads
+    }
+
+    /// Whether every key it may touch, and its body, lie in `span`.
+    pub(crate) fn fits(&self, span: &Span) -> bool {
+        span.contains(&self.body_key())
+            && self
+                .groups()
+                .all(|(start, end)| span.holds(Bound::Included(&start), Bound::Excluded(&end)))
+    }
+
+    /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
+    /// or `1 | body` in place of the last 0 when it carries its body:
+    /// each key, arg and body length prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        out.extend_from_slice(self.digest.bytes());
+        for list in [&self.keys, &self.args] {
+            let count = u32::try_from(list.len()).map_err(|_| Error::BatchTooLarge)?;
+            out.extend_from_slice(&count.to_le_bytes());
+            for bytes in list {
+                put_bytes(out, bytes).map_err(Error::too_large)?;
+            }
+        }
+        match &self.body {
+            None => out.push(WITHOUT_BODY),
+            Some(body) => {
+                out.push(WITH_BODY);
+                put_bytes(out, body).map_err(Error::too_large)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Call::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let digest = Digest(reader.read()?);
+        let mut lists = [Vec::new(), Vec::new()];
+        for list in &mut lists {
+            for _ in 0..reader.read::<u32>()? {
+                list.push(reader.bytes()?.to_vec());
+            }
+        }
+        let [keys, args] = lists;
+        let call = Self::new(digest, keys, args);
+        Ok(match reader.read::<u8>()? {
+            WITHOUT_BODY => call,
+            WITH_BODY => call.with_body(reader.bytes()?.to_vec()),
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+}
+
+const WITHOUT_BODY: u8 = 0;
+const WITH_BODY: u8 = 1;
+
+/// What a node runs scripts of another language with.
+pub trait Interpret: Send + Sync {
+    /// Runs `body`, the script `call` names, on `session`, at the moment
+    /// the session runs at: what it replies, in the form its gateway
+    /// reads. Every replica runs it on the same keys at the same moment,
+    /// so it must come to the same: it reads no clock, file or random
+    /// source but the session and the call.
+    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted;
+}
+
+/// The session a script runs on.
+pub type Calling<'session, 'held> = Session<'held, dyn Holding<Error = Unread> + Send + 'session>;
+
+/// What a script came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Interpreted {
+    /// It ended well: its writes apply, and it replies this.
+    Replied(Vec<u8>),
+    /// It failed: none of its writes apply, and it replies this.
+    Failed(Vec<u8>),
+}
+
+/// Why a script could not read a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unread {
+    /// The key is not of a name the script declares.
+    #[error("the script touched a key it does not declare")]
+    Undeclared,
+    /// The shard could not read it: the call fails as a whole.
+    #[error("the shard could not read the key")]
+    Failed,
+}
+
+/// The interpreter of this process, once one is given.
+static INTERPRETER: OnceLock<Arc<dyn Interpret>> = OnceLock::new();
+
+/// Runs scripts of another language with `interpreter` from now on.
+///
+/// It runs them in every state of this process: one language for the
+/// process, as every replica of a shard must run a script alike. A
+/// process given none aborts every call ([`Abort::Uninterpreted`](crate::Abort::Uninterpreted)).
+///
+/// # Errors
+///
+/// `interpreter` back when the process has one already.
+pub fn interpret_with(interpreter: Arc<dyn Interpret>) -> Result<(), Arc<dyn Interpret>> {
+    INTERPRETER.set(interpreter)
+}
+
+/// The interpreter of this process, if it has one.
+pub(crate) fn interpreter() -> Option<&'static dyn Interpret> {
+    INTERPRETER.get().map(AsRef::as_ref)
+}
+
+/// The keys a call may touch, of a holding: a read of any other fails
+/// ([`Unread::Undeclared`]), as does a read the holding fails, whose error
+/// it keeps.
+pub(crate) struct Declared<'call, 'held, H: Holding> {
+    call: &'call Call,
+    holding: &'held mut H,
+    failed: Option<H::Error>,
+    /// The first key it read that it does not declare, or where the
+    /// first such range began.
+    strayed: Option<Vec<u8>>,
+}
+
+impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
+    pub(crate) const fn new(call: &'call Call, holding: &'held mut H) -> Self {
+        Self {
+            call,
+            holding,
+            failed: None,
+            strayed: None,
+        }
+    }
+
+    /// The error a read failed with, if one did, and the first key a
+    /// read strayed to, if one did.
+    pub(crate) fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>) {
+        (self.failed, self.strayed)
+    }
+
+    fn stray<T>(&mut self, key: Bound<&[u8]>) -> Result<T, Unread> {
+        let key = match key {
+            Bound::Included(key) | Bound::Excluded(key) => key.to_vec(),
+            Bound::Unbounded => Vec::new(),
+        };
+        let _first = self.strayed.get_or_insert(key);
+        Err(Unread::Undeclared)
+    }
+
+    fn kept<T>(&mut self, read: Result<T, H::Error>) -> Result<T, Unread> {
+        read.map_err(|error| {
+            let _first = self.failed.get_or_insert(error);
+            Unread::Failed
+        })
+    }
+}
+
+impl<H: Holding> Holding for Declared<'_, '_, H> {
+    type Error = Unread;
+
+    fn held(&mut self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, Unread> {
+        if !self.call.declares(key) {
+            return self.stray(Bound::Included(key));
+        }
+        let read = self.holding.held(key);
+        self.kept(read)
+    }
+
+    fn keys_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<Vec<u8>>, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.keys_between(start, end);
+        self.kept(read)
+    }
+
+    fn nth_between(
+        &mut self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Vec<u8>>, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.nth_between(start, end, index);
+        self.kept(read)
+    }
+
+    fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Unread> {
+        if !self.call.declares_between(start, end) {
+            return self.stray(start);
+        }
+        let read = self.holding.count_between(start, end);
+        self.kept(read)
+    }
+}
+
+#[cfg(test)]
+mod tests;

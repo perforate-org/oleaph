@@ -2,6 +2,7 @@
 //! kind of command.
 
 pub(crate) mod batch;
+pub(crate) mod call;
 pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;
@@ -9,6 +10,7 @@ pub(crate) mod txn;
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::command::batch::WriteBatch;
+use crate::command::call::Call;
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Prepare};
 use crate::command::txn::Transaction;
@@ -36,6 +38,9 @@ pub enum Command {
     /// Operations on keys, run on the values they hold as the command
     /// applies.
     Script(Script),
+    /// A script of another language, run on the keys it names as the
+    /// command applies.
+    Call(Call),
 }
 
 /// A [`Command`] together with its log payload, ready to be committed.
@@ -88,6 +93,7 @@ const KIND_PREPARE: u8 = 3;
 const KIND_DECIDE: u8 = 4;
 const KIND_COLLECT: u8 = 5;
 const KIND_SCRIPT: u8 = 6;
+const KIND_CALL: u8 = 7;
 
 impl Command {
     /// Whether everything the command reads or writes is in `span` of
@@ -101,6 +107,7 @@ impl Command {
             Self::Txn(transaction) => transaction.fits(span),
             Self::Prepare(prepare) => prepare.fits(namespace, span),
             Self::Script(script) => script.fits(span),
+            Self::Call(call) => call.fits(span),
             Self::Decide(_) | Self::Collect(_) => true,
         }
     }
@@ -113,6 +120,7 @@ impl Command {
         match self {
             Self::Kv(batch) => batch.reach(),
             Self::Script(script) => Reach::of(script.keys()),
+            Self::Call(call) => call.reach(),
             Self::Txn(_) | Self::Prepare(_) | Self::Decide(_) | Self::Collect(_) => None,
         }
     }
@@ -120,7 +128,8 @@ impl Command {
     /// Encodes the command as `version u8 | kind u8 | body`: kind 1 is a
     /// write batch, as [`WriteBatch`] encodes it, kind 2 a transaction,
     /// its reads and then its writes, kind 3 a [`Prepare`], kind 4 a
-    /// [`Decide`], kind 5 a step of [`Collect`] and kind 6 a [`Script`].
+    /// [`Decide`], kind 5 a step of [`Collect`], kind 6 a [`Script`] and
+    /// kind 7 a [`Call`].
     ///
     /// # Errors
     ///
@@ -178,6 +187,10 @@ impl Command {
                 payload.push(KIND_SCRIPT);
                 script.encode(&mut payload)?;
             }
+            Self::Call(call) => {
+                payload.push(KIND_CALL);
+                call.encode(&mut payload)?;
+            }
         }
         if payload.len() > oleaph_wal::MAX_PAYLOAD_LEN {
             return Err(Error::BatchTooLarge);
@@ -207,6 +220,7 @@ impl Command {
             KIND_DECIDE => Self::Decide(Decide::decode(&mut reader)?),
             KIND_COLLECT => Self::Collect(Collect::decode(&mut reader)?),
             KIND_SCRIPT => Self::Script(Script::decode(&mut reader)?),
+            KIND_CALL => Self::Call(Call::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;

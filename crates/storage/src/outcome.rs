@@ -5,6 +5,7 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared version | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
+//!         | 5 called version bytes(reply)
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
@@ -12,7 +13,8 @@
 //!         | 5 held txn primary deadline
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
 //!         | 9 expiring bytes(key)
-//!         | 10 withheld | 11 watched stale
+//!         | 10 withheld | 11 watched stale | 12 unscripted
+//!         | 13 undeclared bytes(key) | 14 uninterpreted
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -32,6 +34,7 @@ const COMMITTED: u8 = 1;
 const PREPARED: u8 = 2;
 const ABORTED: u8 = 3;
 const RAN: u8 = 4;
+const CALLED: u8 = 5;
 
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
@@ -51,6 +54,9 @@ const FAILED: u8 = 8;
 const EXPIRING: u8 = 9;
 const WITHHELD: u8 = 10;
 const WATCHED: u8 = 11;
+const UNSCRIPTED: u8 = 12;
+const UNDECLARED: u8 = 13;
+const UNINTERPRETED: u8 = 14;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -83,6 +89,16 @@ pub enum Outcome {
         /// What each operation answered.
         answers: Vec<Answer>,
     },
+    /// A script of another language ran ([`Command::Call`]): its writes,
+    /// if it ended well, applied at `at`, and it replied `reply`.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    Called {
+        /// The version its writes applied at.
+        at: Version,
+        /// What it replied, in the form its interpreter writes.
+        reply: Vec<u8>,
+    },
 }
 
 impl Outcome {
@@ -106,6 +122,10 @@ impl Outcome {
                     put_answer(out, answer)?;
                 }
             }
+            Self::Called { at, reply } => {
+                put_version(out, CALLED, *at);
+                put_bytes(out, reply)?;
+            }
         }
         Ok(())
     }
@@ -127,6 +147,10 @@ impl Outcome {
                     .collect::<Result<_, _>>()?;
                 Ok(Self::Ran { at, answers })
             }
+            CALLED => Ok(Self::Called {
+                at: read_version(reader)?,
+                reply: reader.bytes()?.to_vec(),
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -139,9 +163,10 @@ impl Outcome {
     /// The [`Abort`] when the command aborted.
     pub fn into_result(self) -> Result<Version, Abort> {
         match self {
-            Self::Committed(version) | Self::Prepared(version) | Self::Ran { at: version, .. } => {
-                Ok(version)
-            }
+            Self::Committed(version)
+            | Self::Prepared(version)
+            | Self::Ran { at: version, .. }
+            | Self::Called { at: version, .. } => Ok(version),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -279,6 +304,23 @@ pub enum Abort {
     /// a newer version, may succeed.
     #[error("a watched key does not read as it did: {0}")]
     Watched(Stale),
+    /// A [`Command::Call`] named a script whose body its slot does not
+    /// hold, and carried none: running it again with the body may
+    /// succeed.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    #[error("the shard holds no script of that digest")]
+    Unscripted,
+    /// A [`Command::Call`]'s script touched `key`, of no name it
+    /// declares: it wrote nothing. Running it again fails the same way.
+    ///
+    /// [`Command::Call`]: crate::Command::Call
+    #[error("the script touched {0:?}, of no name it declares")]
+    Undeclared(Vec<u8>),
+    /// The shard's replica runs no scripts of another language: its
+    /// process was given no [`Interpret`](crate::Interpret).
+    #[error("the shard runs no scripts of another language")]
+    Uninterpreted,
 }
 
 /// Why what a read at a version saw does not stand at a later one: a
@@ -374,6 +416,12 @@ impl Abort {
                 put_bytes(out, key)?;
             }
             Self::Withheld => out.push(WITHHELD),
+            Self::Unscripted => out.push(UNSCRIPTED),
+            Self::Uninterpreted => out.push(UNINTERPRETED),
+            Self::Undeclared(key) => {
+                out.push(UNDECLARED);
+                put_bytes(out, key)?;
+            }
             Self::Unreadable(unreadable) => {
                 out.push(UNREADABLE);
                 put_unreadable(out, *unreadable);
@@ -413,6 +461,9 @@ impl Abort {
             UNLISTED => Self::Unlisted(TxnId::decode(reader)?),
             EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
+            UNSCRIPTED => Self::Unscripted,
+            UNINTERPRETED => Self::Uninterpreted,
+            UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
                 by: TxnId::decode(reader)?,
                 primary: Primary::decode(reader)?,

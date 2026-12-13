@@ -241,7 +241,7 @@ impl Edit {
 
 /// Runs `edit` on the list `members` holds at `now`, as
 /// [`Op::List`](super::Op::List) does.
-pub(super) fn ran<H: Holding>(
+pub(super) fn ran<H: Holding + ?Sized>(
     members: &Members,
     edit: &Edit,
     keys: &mut Overlay<'_, H>,
@@ -286,7 +286,7 @@ fn read_side(reader: &mut Reader<'_>) -> Result<Side, DecodeError> {
 }
 
 /// The key at `side` of `range` that holds a value now.
-fn end_of<H: Holding>(
+fn end_of<H: Holding + ?Sized>(
     keys: &mut Overlay<'_, H>,
     range: &KeyRange,
     side: Side,
@@ -336,7 +336,7 @@ impl<'op> Pushing<'op> {
 /// Runs [`Edit::Push`] at `now`: each value pushed in
 /// turn, if the head is there as asked. Answers how many members the list
 /// holds after, or 0 when it pushed nothing.
-fn push<H: Holding>(
+fn push<H: Holding + ?Sized>(
     members: &Members,
     pushing: Pushing<'_>,
     keys: &mut Overlay<'_, H>,
@@ -387,7 +387,7 @@ fn push<H: Holding>(
 /// Runs [`Edit::Pop`] at `now`: takes `count` members from
 /// `side`, or every one if there are fewer. Answers their values, in the
 /// order it took them.
-fn pop<H: Holding>(
+fn pop<H: Holding + ?Sized>(
     members: &Members,
     side: Side,
     count: u64,
@@ -411,7 +411,7 @@ fn pop<H: Holding>(
 
 /// Takes the member at `side` of the list `members` holds: its value,
 /// or nothing when there is none.
-fn take_end<H: Holding>(
+fn take_end<H: Holding + ?Sized>(
     members: &Members,
     side: Side,
     keys: &mut Overlay<'_, H>,
@@ -424,7 +424,7 @@ fn take_end<H: Holding>(
 }
 
 /// Takes the member whose key is `key`: its value.
-fn take<H: Holding>(
+fn take<H: Holding + ?Sized>(
     members: &Members,
     key: &[u8],
     keys: &mut Overlay<'_, H>,
@@ -444,7 +444,7 @@ fn take<H: Holding>(
 
 /// How many members the list `members` holds now: 0 when its head is
 /// not there.
-fn length<H: Holding>(
+fn length<H: Holding + ?Sized>(
     members: &Members,
     keys: &mut Overlay<'_, H>,
     now: Deadline,
@@ -468,7 +468,7 @@ pub(super) fn within(index: i64, length: u64) -> Option<u64> {
 }
 
 /// Runs [`Edit::Overwrite`] at `now`.
-fn overwrite<H: Holding>(
+fn overwrite<H: Holding + ?Sized>(
     members: &Members,
     index: i64,
     value: &[u8],
@@ -502,7 +502,7 @@ type Listed = (Vec<u8>, Vec<u8>);
 
 /// The members of the list `members` holds now, in order: each key and
 /// value.
-fn listed<H: Holding>(
+fn listed<H: Holding + ?Sized>(
     members: &Members,
     keys: &mut Overlay<'_, H>,
 ) -> Result<Vec<Listed>, H::Error> {
@@ -517,7 +517,7 @@ fn listed<H: Holding>(
 
 /// Runs [`Edit::Insert`] at `now`: `value` put at `side`
 /// of the first member that holds `pivot`.
-fn insert<H: Holding>(
+fn insert<H: Holding + ?Sized>(
     members: &Members,
     side: Side,
     (pivot, value): (&[u8], &[u8]),
@@ -562,7 +562,7 @@ enum Between {
 
 /// The place halfway between the first member that holds `pivot` and its
 /// neighbour at `side`, or a [`GAP`] past it at an end.
-fn between<H: Holding>(
+fn between<H: Holding + ?Sized>(
     members: &Members,
     side: Side,
     pivot: &[u8],
@@ -597,7 +597,7 @@ fn between<H: Holding>(
 }
 
 /// Runs [`Edit::Remove`] at `now`.
-fn remove<H: Holding>(
+fn remove<H: Holding + ?Sized>(
     members: &Members,
     count: i64,
     value: &[u8],
@@ -630,7 +630,7 @@ fn remove<H: Holding>(
 }
 
 /// Runs [`Edit::Trim`] at `now`.
-fn trim<H: Holding>(
+fn trim<H: Holding + ?Sized>(
     members: &Members,
     (start, stop): (i64, i64),
     keys: &mut Overlay<'_, H>,
@@ -678,7 +678,7 @@ pub(super) fn trimmed(start: i64, stop: i64, length: u64) -> (u64, u64) {
 }
 
 /// Runs [`Edit::Move`] at `now`.
-fn moved<H: Holding>(
+fn moved<H: Holding + ?Sized>(
     (from, from_side): (&Members, Side),
     (to, to_side): (&Members, Side),
     keys: &mut Overlay<'_, H>,
@@ -699,7 +699,7 @@ fn moved<H: Holding>(
 }
 
 /// How many members the head of `members` counts now.
-fn counted<H: Holding>(
+fn counted<H: Holding + ?Sized>(
     members: &Members,
     keys: &mut Overlay<'_, H>,
     now: Deadline,
@@ -716,7 +716,7 @@ fn counted<H: Holding>(
 
 /// Gives every member of `members` a new place, [`GAP`] apart around
 /// [`MIDDLE`], in the order they are in: their head counts as many.
-pub(super) fn respace<H: Holding>(
+pub(super) fn respace<H: Holding + ?Sized>(
     members: &Members,
     keys: &mut Overlay<'_, H>,
 ) -> Result<(), H::Error> {

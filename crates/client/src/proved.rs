@@ -209,10 +209,16 @@ impl Provers {
     /// floor.
     pub(crate) fn wrote(&mut self, shard: ShardId, reply: &Reply) {
         let (Reply::Applied(
-            Outcome::Committed(at) | Outcome::Prepared(at) | Outcome::Ran { at, .. },
+            Outcome::Committed(at)
+            | Outcome::Prepared(at)
+            | Outcome::Ran { at, .. }
+            | Outcome::Called { at, .. },
         )
         | Reply::Status(Status::Applied(
-            Outcome::Committed(at) | Outcome::Prepared(at) | Outcome::Ran { at, .. },
+            Outcome::Committed(at)
+            | Outcome::Prepared(at)
+            | Outcome::Ran { at, .. }
+            | Outcome::Called { at, .. },
         ))) = reply
         else {
             return;

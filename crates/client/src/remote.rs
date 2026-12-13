@@ -1016,6 +1016,7 @@ fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeErro
         | Command::Decide(_)
         | Command::Collect(_)
         | Command::Script(_)
+        | Command::Call(_)
         | _ => Err(DecodeError::Invalid),
     }
 }
