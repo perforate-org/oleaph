@@ -23,6 +23,9 @@ exclude_re = [
     # same jobs come either way.
     "with .* in next_job",
     "replace > with (==|<|>=) in Load::of",
+    # A wake for no job ends the sleep through a period early: the thread
+    # syncs what it owes a little sooner, the same writes either way.
+    "replace match guard since.elapsed\\(\\) < wait with false in Queue::sleeping",
     # A pile that hands out nothing at once never lets its taker wait: the
     # courier, or the task that starts couriers, spins without yielding and
     # starves its runtime, so every test on it runs out the clock. The

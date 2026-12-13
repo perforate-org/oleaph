@@ -1260,6 +1260,52 @@ fn a_sleeping_disk_wakes_once_its_period_is_up() {
     drop(jobs);
 }
 
+/// How long a disk's thread, asleep for as long as the tests wait, slept
+/// before the job `wake` queues on its disk woke it.
+fn woken_by(wake: impl FnOnce(&mut Disk)) -> Duration {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (ready, named) = mpsc::channel();
+    let sleeper = std::thread::spawn(move || {
+        queue.here();
+        ready.send(()).unwrap();
+        let since = Instant::now();
+        let woken = queue.sleeping(PATIENCE).is_ok();
+        (woken, since.elapsed())
+    });
+    named.recv_timeout(PATIENCE).unwrap();
+    wake(&mut disk);
+    let (woken, slept) = sleeper.join().unwrap();
+    assert!(woken, "a job woke it");
+    drop(disk);
+    slept
+}
+
+#[test]
+fn a_sleeping_disk_wakes_for_a_witness_record() {
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], b"set".to_vec());
+    let slept = woken_by(|disk| {
+        let (answer, _ticket) = channel(&asleep());
+        assert!(
+            disk.witness(
+                crate::log::Testimony::new(fast, Term::new(1)),
+                crate::core::Witnessed::Recorded(Term::new(1)),
+                answer,
+            )
+            .is_ok()
+        );
+    });
+    assert!(slept < PATIENCE, "its writer waits for the record");
+}
+
+#[test]
+fn a_sleeping_disk_wakes_for_a_change_of_protection() {
+    let slept = woken_by(|disk| {
+        assert!(disk.protect(oleaph_wal::Protection::Signature).is_ok());
+    });
+    assert!(slept < PATIENCE, "the records after it are protected anew");
+}
+
 #[test]
 fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let (jobs, queue) = disk::way();
