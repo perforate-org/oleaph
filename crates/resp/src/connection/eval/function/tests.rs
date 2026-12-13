@@ -194,3 +194,38 @@ fn bad_function_commands_are_refused() {
         );
     }
 }
+
+#[test]
+fn a_server_calls_by_the_libraries_it_read_a_moment_ago() {
+    let memory = Memory::default();
+    let loader = Server::default();
+    let caller = Server::default();
+    let mut loading = Connection::new(&memory, &loader, 0);
+    let mut calling = Connection::new(&memory, &caller, 1);
+    assert_eq!(run(&mut loading, "FUNCTION LOAD lib=echo"), bulk("lib"));
+    assert_eq!(
+        run(&mut calling, "FCALL echo 0 x"),
+        Reply::Array(vec![bulk("x")])
+    );
+    assert_eq!(run(&mut loading, "FUNCTION DELETE lib"), Reply::OK);
+    assert_eq!(
+        run(&mut loading, "FCALL echo 0 x"),
+        Reply::from(Refusal::NoFunction),
+        "the server that deleted it knows at once"
+    );
+    assert_eq!(
+        run(&mut calling, "FCALL echo 0 y"),
+        Reply::Array(vec![bulk("y")]),
+        "the other goes by what it read until it reads again"
+    );
+}
+
+#[test]
+fn the_libraries_lie_in_a_key_of_no_name() {
+    let key = super::libraries_key();
+    assert_eq!(
+        oleaph_storage::group::slot(&key),
+        Some(oleaph_storage::group::Slot::of(b"functions"))
+    );
+    assert_eq!(oleaph_storage::group::split(&key), None);
+}
