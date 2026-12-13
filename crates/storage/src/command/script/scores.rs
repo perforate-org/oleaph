@@ -359,7 +359,7 @@ fn read_scored(reader: &mut Reader<'_>) -> Result<(Score, When, Beat), DecodeErr
 
 /// Runs `mark` on `scored` at `now`, as [`Op::Score`](super::Op::Score)
 /// does.
-pub(super) fn ran<H: Holding>(
+pub(super) fn ran<H: Holding + ?Sized>(
     scored: &Scored,
     mark: Mark,
     keys: &mut Overlay<'_, H>,

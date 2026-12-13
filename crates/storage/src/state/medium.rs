@@ -30,7 +30,7 @@ pub enum Keeping {
 
 /// Keys, each with the versions of its value, to read: what a [`Medium`]
 /// keeps, or what a checkpoint of one held.
-pub trait Keys {
+pub trait Keys: Sync {
     /// Why it could not read or keep a key.
     type Error: std::error::Error + Send + Sync + 'static;
 

@@ -6,6 +6,7 @@ use oleaph_storage::Deadline;
 mod channel;
 mod hash;
 mod list;
+mod script;
 mod set;
 mod sorted;
 
@@ -205,6 +206,11 @@ const COMMANDS: &[(&str, Reader)] = &[
         Ok(channel::unsubscribe(words, Listened::Pattern))
     }),
     ("publish", channel::publish),
+    ("eval", script::eval),
+    ("eval_ro", script::eval),
+    ("evalsha", script::eval_sha),
+    ("evalsha_ro", script::eval_sha),
+    ("script", script::script),
     ("pubsub", channel::pubsub),
     ("get", |words| Ok(Command::Get(words.last()?))),
     ("set", set),

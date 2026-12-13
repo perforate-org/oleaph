@@ -110,6 +110,11 @@ ael.Component("resp") {
     statement = "RESP2 and RESP3 and the Redis commands on one namespace's keys."
 }
 
+ael.Component("lua") {
+    title = "Lua scripts"
+    statement = "EVAL and FUNCTION in Lua 5.1, run as a shard applies a call, alike on every replica."
+}
+
 ael.Component("net") {
     title = "QUIC transport"
     statement = "Persistent QUIC connections and binary RPC between nodes."
@@ -200,6 +205,7 @@ impl.Bind(ref.component("bft")) { owns = [impl.glob("crates/replication/bft/**")
 impl.Bind(ref.component("meta")) { owns = [impl.glob("crates/meta/**")] }
 impl.Bind(ref.component("client")) { owns = [impl.glob("crates/client/**")] }
 impl.Bind(ref.component("resp")) { owns = [impl.glob("crates/resp/**")] }
+impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/lua/**")] }
 impl.Bind(ref.component("net")) { owns = [impl.glob("crates/net/**")] }
 impl.Bind(ref.component("node")) { owns = [impl.glob("crates/node/**")] }
 impl.Bind(ref.component("sim")) { owns = [impl.glob("crates/checks/sim/**")] }

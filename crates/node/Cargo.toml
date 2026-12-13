@@ -27,6 +27,7 @@ oleaph-consensus.workspace = true
 # The `ic-root-key` line reads the Internet Computer's root key.
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-lua = { workspace = true, optional = true }
 oleaph-raft.workspace = true
 oleaph-resp.workspace = true
 oleaph-shard.workspace = true
@@ -34,6 +35,12 @@ oleaph-storage.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net"] }
+
+[features]
+default = ["lua"]
+# Lua scripts (`EVAL`, `EVALSHA`): every node of a cluster must run them
+# alike, so build every node with or without this.
+lua = ["dep:oleaph-lua"]
 
 [dev-dependencies]
 tempfile.workspace = true

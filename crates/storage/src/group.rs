@@ -18,6 +18,13 @@
 //! Cluster does, and the parts of a name stay on one shard. A key that
 //! does not start with [`MARK`] belongs to no group.
 //!
+//! ```text
+//! MARK | slot, 2 bytes | 0x00 0x00 | rest
+//! ```
+//!
+//! A slot holds keys of its own too, which belong to no name
+//! ([`reserved`]): they sort before its names, and move with it.
+//!
 //! ```
 //! use oleaph_storage::group::{self, Slot};
 //!
@@ -46,6 +53,10 @@ const ESCAPED: u8 = 0xFF;
 /// Follows the 0x00 that ends the name: below [`ESCAPED`] and every byte
 /// a name goes on with, so a name sorts before the names it starts.
 const ENDED: u8 = 0x01;
+
+/// Follows the 0x00 that starts a key a slot holds of its own: below
+/// [`ENDED`], so such keys sort before every name of the slot.
+const OWN: u8 = 0x00;
 
 /// A slot of Redis Cluster's: where a name falls among the 16384 of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -220,18 +231,28 @@ pub fn key(name: &[u8], rest: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The key `slot` holds of its own, belonging to no name, that holds
+/// `rest`.
+#[must_use]
+pub fn reserved(slot: Slot, rest: &[u8]) -> Vec<u8> {
+    let mut out = slot.start().to_vec();
+    out.extend_from_slice(&[ZERO, OWN]);
+    out.extend_from_slice(rest);
+    out
+}
+
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
 /// which a shard may split; `None` for a key that belongs to no group.
 #[must_use]
 pub fn start(key: &[u8]) -> Option<&[u8]> {
-    let _end = name_end(key)?;
+    slotted(key)?;
     key.get(..SLOTTED)
 }
 
 /// The slot of `key`; `None` for a key that belongs to no group.
 #[must_use]
 pub fn slot(key: &[u8]) -> Option<Slot> {
-    let _end = name_end(key)?;
+    slotted(key)?;
     match key {
         [MARK, high, low, ..] => Some(Slot(u16::from_be_bytes([*high, *low]))),
         _ => None,
@@ -254,6 +275,15 @@ pub fn split(key: &[u8]) -> Option<(Vec<u8>, &[u8])> {
         }
     }
     Some((name, key.get(end.checked_add(2)?..)?))
+}
+
+/// Whether `key` is a slot's: a name's, or the slot's own.
+fn slotted(key: &[u8]) -> Option<()> {
+    if let [MARK, high, low, ZERO, OWN, ..] = key {
+        let _slot = Slot::new(u16::from_be_bytes([*high, *low]))?;
+        return Some(());
+    }
+    name_end(key).map(|_end| ())
 }
 
 /// Where the name of `key` ends: the place of the 0x00 that ends it.
@@ -286,6 +316,21 @@ mod tests {
     /// The mark and the slot of `name`, as its keys start.
     fn slotted(name: &[u8]) -> Vec<u8> {
         Slot::of(name).start().to_vec()
+    }
+
+    #[test]
+    fn a_slot_holds_keys_of_its_own_before_its_names() {
+        let slot = Slot::of(b"k");
+        let own = super::reserved(slot, b"x");
+        assert_eq!(own, [MARK, 0x1D, 0xCD, 0, 0, b'x']);
+        assert_eq!(start(&own), Some(slot.start().as_slice()));
+        assert_eq!(super::slot(&own), Some(slot));
+        assert_eq!(split(&own), None, "no name's");
+        assert!(own < prefix(b"k"), "before the names of the slot");
+        assert!(super::reserved(Slot::FIRST, b"\xFF") < prefix(b""));
+        assert!(own.as_slice() > slot.start().as_slice());
+        let past = [MARK, 0xFF, 0xFF, 0, 0];
+        assert_eq!(start(&past), None, "no slot's");
     }
 
     #[test]

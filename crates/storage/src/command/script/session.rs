@@ -19,12 +19,12 @@ type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 /// Each sees what those before it wrote. [`Script::run`](super::Script::run)
 /// runs its operations on one; a caller that picks them as it goes runs
 /// them on one of its own.
-pub struct Session<'held, H> {
+pub struct Session<'held, H: ?Sized> {
     keys: Overlay<'held, H>,
     now: Deadline,
 }
 
-impl<H> std::fmt::Debug for Session<'_, H> {
+impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
             .field("now", &self.now)
@@ -32,7 +32,7 @@ impl<H> std::fmt::Debug for Session<'_, H> {
     }
 }
 
-impl<'held, H: Holding> Session<'held, H> {
+impl<'held, H: Holding + ?Sized> Session<'held, H> {
     /// Operations at `now` on the keys `holding` holds, as of the version
     /// before them, with their lifetimes.
     pub const fn new(now: Deadline, holding: &'held mut H) -> Self {
@@ -184,6 +184,12 @@ impl<'held, H: Holding> Session<'held, H> {
     #[must_use]
     pub const fn now(&self) -> Deadline {
         self.now
+    }
+
+    /// Undoes what the operations run so far wrote: those run next see
+    /// the keys as the session began with them.
+    pub fn forget(&mut self) {
+        self.keys.forget();
     }
 
     /// What the operations run so far wrote.

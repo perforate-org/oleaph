@@ -660,7 +660,11 @@ impl Script {
     /// # Errors
     ///
     /// When `holding` fails.
-    pub fn run<H: Holding>(&self, now: Deadline, holding: &mut H) -> Result<Ran, H::Error> {
+    pub fn run<H: Holding + ?Sized>(
+        &self,
+        now: Deadline,
+        holding: &mut H,
+    ) -> Result<Ran, H::Error> {
         let mut session = Session::new(now, holding);
         Ok(session
             .steps(&self.ops)?
@@ -1018,7 +1022,7 @@ pub fn integer(bytes: &[u8]) -> Option<i64> {
 
 /// Runs `op` at `now` on `keys`, leaving what it writes there: its
 /// answer, or why it cannot run.
-fn ran<H: Holding>(
+fn ran<H: Holding + ?Sized>(
     op: &Op,
     keys: &mut Overlay<'_, H>,
     now: Deadline,
@@ -1078,7 +1082,7 @@ fn ran<H: Holding>(
 }
 
 /// Runs `op` on `key` at `now`, leaving what it writes in `keys`.
-fn stepped<H: Holding>(
+fn stepped<H: Holding + ?Sized>(
     op: Plain<'_>,
     key: &[u8],
     keys: &mut Overlay<'_, H>,
@@ -1092,7 +1096,7 @@ fn stepped<H: Holding>(
 }
 
 /// Runs `act` on `member` at `now`, as [`Op::Member`] does.
-fn member_ran<H: Holding>(
+fn member_ran<H: Holding + ?Sized>(
     member: &Member,
     act: &Act,
     keys: &mut Overlay<'_, H>,
@@ -1159,7 +1163,7 @@ fn read_renew(reader: &mut Reader<'_>) -> Result<Renew, DecodeError> {
 }
 
 /// Runs [`Op::ExpireMembers`] at `now`.
-fn expire_members<H: Holding>(
+fn expire_members<H: Holding + ?Sized>(
     members: &Members,
     ends: Ends,
     when: Renew,

@@ -1016,6 +1016,7 @@ fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeErro
         | Command::Decide(_)
         | Command::Collect(_)
         | Command::Script(_)
+        | Command::Call(_)
         | _ => Err(DecodeError::Invalid),
     }
 }
@@ -1255,6 +1256,7 @@ pub async fn answer(replica: &impl Replicated, call: Call) -> Reply {
         // Boxed: its read and its proposal would make every call's
         // future larger.
         Call::Propose(Command::Script(script)) => Box::pin(scripted(replica, script)).await,
+        Call::Propose(Command::Call(call)) => Box::pin(called(replica, call)).await,
         Call::Propose(command) => propose(replica, command).await,
         Call::Accept {
             id,
@@ -1350,6 +1352,54 @@ fn unwritten<M: Medium>(
             answers,
         }),
         Err(failure) => Some(Outcome::Aborted(Abort::Failed(failure))),
+    })
+}
+
+/// The answer to a proposal of `call`: as a read, when it would write
+/// nothing on the newest values, as [`scripted`] answers a script. A
+/// call that carries its body writes it, so goes through the log; one
+/// whose body the shard lacks is answered so at once, and its gateway
+/// sends the body.
+async fn called(replica: &impl Replicated, call: oleaph_storage::Call) -> Reply {
+    let moment = Deadline::of(SystemTime::now());
+    let read = replica.read(|kv| unwritten_call(kv, &call, moment)).await;
+    match read {
+        Ok(Ok(Some(outcome))) if holds_call(replica.shard().span(), &call) => {
+            Reply::Applied(outcome)
+        }
+        Ok(Ok(_)) => propose(replica, Command::Call(call)).await,
+        Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
+        Err(error) => failed(error),
+    }
+}
+
+/// Whether `span` holds every key `call` touches, and its body.
+fn holds_call(span: &Span, call: &oleaph_storage::Call) -> bool {
+    span.contains(&call.body_key()) && call.keys().iter().all(|key| span.contains(key))
+}
+
+/// What `call` comes to on `kv`'s newest values, judged at `moment` or
+/// later, if it writes nothing there: `None` when it would write, or
+/// `kv` holds a prepared transaction.
+fn unwritten_call<M: Medium>(
+    kv: &KvStateOn<M>,
+    call: &oleaph_storage::Call,
+    moment: Deadline,
+) -> Result<Option<Outcome>, M::Error> {
+    if kv.is_locked() {
+        return Ok(None);
+    }
+    let mut holding = kv;
+    Ok(match call.run(moment.max(kv.now()), &mut holding)? {
+        Ok(ran) => match ran.into_parts() {
+            (_, _, Some(key)) => Some(Outcome::Aborted(Abort::Undeclared(key))),
+            (reply, writes, None) if writes.is_empty() => Some(Outcome::Called {
+                at: kv.version(),
+                reply,
+            }),
+            (_, _, None) => None,
+        },
+        Err(abort) => Some(Outcome::Aborted(abort)),
     })
 }
 

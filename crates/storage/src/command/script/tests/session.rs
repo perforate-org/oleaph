@@ -150,3 +150,18 @@ fn a_session_shows_its_moment() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_forgotten_session_sees_the_keys_as_it_began() {
+    let mut held = living();
+    let mut session = Session::new(Deadline::new(0), &mut held);
+    assert!(ran(&mut session, &set("n", "5")).is_ok());
+    session.forget();
+    assert_eq!(
+        ran(&mut session, &add("n", 2)),
+        Ok(Answer::Integer(2)),
+        "the forgotten write is not seen"
+    );
+    let ops: Vec<KvOp> = session.into_batch().into_ops().collect();
+    assert_eq!(ops, [put("n", "2")], "only what ran after is written");
+}

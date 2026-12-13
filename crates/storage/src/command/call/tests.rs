@@ -1,0 +1,298 @@
+use std::sync::Arc;
+
+use oleaph_codec::Reader;
+use proptest::prelude::*;
+
+use super::{Call, Calling, Digest, Interpret, Interpreted, interpret_with};
+use crate::command::Command;
+use crate::command::script::{Lives, Op, When};
+use crate::group::{self, Slot};
+use crate::outcome::{Abort, Answer, Outcome};
+use crate::span::{End, Span};
+use crate::state::KvState;
+use crate::version::Version;
+
+/// A script language of lines: `set NAME VALUE`, `get NAME`, `fail` and
+/// `stray`, each on a name's key `group::key(NAME, b"")`.
+struct Lines;
+
+impl Interpret for Lines {
+    fn interpret(&self, body: &[u8], call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let mut reply = Vec::new();
+        for line in body.split(|&byte| byte == b'\n') {
+            if line == b"echo" {
+                call.keys()
+                    .iter()
+                    .chain(call.args())
+                    .for_each(|word| reply.extend_from_slice(word));
+                continue;
+            }
+            let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+            let op = match words.as_slice() {
+                [b"set", name, value] => Op::Put {
+                    key: group::key(name, b""),
+                    value: value.to_vec(),
+                    when: When::Always,
+                    lives: Lives::AsBefore,
+                },
+                [b"get", name] => Op::Get {
+                    key: group::key(name, b""),
+                },
+                [b"stray"] => Op::Get {
+                    key: b"plain".to_vec(),
+                },
+                _ => return Interpreted::Failed(b"failed".to_vec()),
+            };
+            let reads = matches!(op, Op::Get { .. });
+            match session.run(&op) {
+                Ok(Ok(Answer::Value(Some(value)))) if reads => reply.extend(value),
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(_) => return Interpreted::Failed(b"refused".to_vec()),
+            }
+        }
+        Interpreted::Replied(reply)
+    }
+}
+
+fn interpreting() {
+    let _given = interpret_with(Arc::new(Lines));
+}
+
+fn digest(byte: u8) -> Digest {
+    Digest::new([byte; 20])
+}
+
+fn call(keys: &[&str], body: Option<&str>) -> Call {
+    let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+    let call = Call::new(digest(7), keys, vec![b"arg".to_vec()]);
+    match body {
+        Some(body) => call.with_body(body.as_bytes().to_vec()),
+        None => call,
+    }
+}
+
+fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
+    state
+        .apply(Version::new(version), Command::Call(call))
+        .unwrap_or_else(|never| match never {})
+}
+
+fn called(at: u64, reply: &str) -> Outcome {
+    Outcome::Called {
+        at: Version::new(at),
+        reply: reply.as_bytes().to_vec(),
+    }
+}
+
+#[test]
+fn a_call_keeps_its_body_and_later_calls_need_none() {
+    interpreting();
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call(&["k"], None)),
+        Outcome::Aborted(Abort::Unscripted),
+        "no body yet"
+    );
+    assert_eq!(
+        apply(&mut state, 2, call(&["k"], Some("set k 1\nget k"))),
+        called(2, "1")
+    );
+    assert_eq!(apply(&mut state, 3, call(&["k"], None)), called(3, "1"));
+}
+
+#[test]
+fn a_failed_call_writes_its_body_and_nothing_else() {
+    interpreting();
+    let mut state = KvState::default();
+    let failing = call(&["k"], Some("set k 1\nnonsense"));
+    assert_eq!(apply(&mut state, 1, failing), called(1, "failed"));
+    assert_eq!(
+        apply(&mut state, 2, call(&["k"], None)),
+        called(2, "failed"),
+        "the body stayed"
+    );
+    let reading =
+        Call::new(digest(8), vec![b"k".to_vec()], Vec::new()).with_body(b"get k".to_vec());
+    assert_eq!(
+        apply(&mut state, 3, reading),
+        called(3, ""),
+        "k was never set"
+    );
+}
+
+#[test]
+fn a_call_touches_only_the_names_it_declares() {
+    interpreting();
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call(&["k"], Some("set other 1"))),
+        Outcome::Aborted(Abort::Undeclared(group::key(b"other", b""))),
+        "a write"
+    );
+    assert_eq!(
+        apply(&mut state, 2, call(&["k"], Some("stray"))),
+        Outcome::Aborted(Abort::Undeclared(b"plain".to_vec())),
+        "a read"
+    );
+}
+
+#[test]
+fn a_call_runs_in_its_first_names_slot_or_its_digests() {
+    let named = call(&["{user}.a", "{user}.b"], None);
+    assert_eq!(named.slot(), Slot::of(b"user"));
+    assert_eq!(group::slot(&named.body_key()), Some(Slot::of(b"user")));
+    let nameless = call(&[], None);
+    assert_eq!(nameless.slot(), Slot::of(digest(7).hex().as_bytes()));
+    assert_eq!(digest(0xAB).hex(), "ab".repeat(20));
+}
+
+#[test]
+fn a_call_reaches_and_fits_the_keys_of_its_names() {
+    let call = call(&["a", "b"], None);
+    let reach = call.reach().unwrap();
+    assert!(reach.first() <= group::prefix(b"a").as_slice());
+    assert!(reach.last() >= group::end(b"b").as_slice());
+    assert!(call.declares(&group::key(b"a", b"x")));
+    assert!(!call.declares(&group::key(b"c", b"x")));
+    assert!(call.fits(&Span::FULL));
+    let narrow = Span::new(group::prefix(b"a"), End::Before(group::end(b"a"))).unwrap();
+    assert!(!call.fits(&narrow), "b and the body lie outside");
+    assert_eq!(Call::new(digest(1), Vec::new(), Vec::new()).reach(), None);
+}
+
+fn bytes() -> impl Strategy<Value = Vec<u8>> {
+    prop::collection::vec(any::<u8>(), 0..8)
+}
+
+proptest! {
+    #[test]
+    fn calls_round_trip(
+        bytes_of: [u8; 20],
+        keys in prop::collection::vec(bytes(), 0..4),
+        args in prop::collection::vec(bytes(), 0..4),
+        body in prop::option::of(bytes()),
+    ) {
+        let call = Call::new(Digest::new(bytes_of), keys, args);
+        let call = match body {
+            Some(body) => call.with_body(body),
+            None => call,
+        };
+        let encoded = Command::Call(call.clone()).encode().unwrap();
+        prop_assert_eq!(Command::decode(encoded.payload()).unwrap(), Command::Call(call.clone()));
+        let mut out = Vec::new();
+        call.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        prop_assert_eq!(Call::decode(&mut reader).unwrap(), call);
+        prop_assert!(reader.finish().is_ok());
+    }
+}
+
+#[test]
+fn a_script_is_given_its_names_and_arguments() {
+    interpreting();
+    let mut state = KvState::default();
+    assert_eq!(
+        apply(&mut state, 1, call(&["k", "m"], Some("echo"))),
+        called(1, "kmarg")
+    );
+}
+
+type Living = std::collections::BTreeMap<Vec<u8>, (Vec<u8>, crate::lifetime::Lifetime)>;
+
+fn living() -> Living {
+    [
+        (b"a".as_slice(), b"x".as_slice()),
+        (b"a", b"y"),
+        (b"b", b"z"),
+    ]
+    .iter()
+    .map(|(name, rest)| {
+        (
+            group::key(name, rest),
+            (b"v".to_vec(), crate::lifetime::Lifetime::Lasting),
+        )
+    })
+    .collect()
+}
+
+#[test]
+fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    use crate::command::script::Holding as _;
+
+    let declaring = call(&["a"], None);
+    let mut held = living();
+    let mut keys = super::Declared::new(&declaring, &mut held);
+    let (first, past) = (group::prefix(b"a"), group::end(b"a"));
+    let x = group::key(b"a", b"x");
+    assert_eq!(
+        keys.held(&x).unwrap().map(|(value, _)| value),
+        Some(b"v".to_vec())
+    );
+    assert_eq!(
+        keys.keys_between(Included(&first), Excluded(&past))
+            .unwrap(),
+        vec![x.clone(), group::key(b"a", b"y")]
+    );
+    assert_eq!(
+        keys.keys_between(Excluded(&x), Included(&x)).unwrap(),
+        Vec::<Vec<u8>>::new()
+    );
+    assert_eq!(
+        keys.count_between(Included(&first), Excluded(&past))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        keys.nth_between(Included(&first), Excluded(&past), 1)
+            .unwrap(),
+        Some(group::key(b"a", b"y"))
+    );
+    let (ok, strayed) = keys.into_parts();
+    assert!(ok.is_none() && strayed.is_none(), "nothing strayed");
+
+    let (below, under) = (group::prefix(b"b"), group::end(b"b"));
+    for (start, end) in [
+        (Included(first.as_slice()), Included(past.as_slice())),
+        (Included(first.as_slice()), Unbounded),
+        (Unbounded, Excluded(past.as_slice())),
+        (Included(below.as_slice()), Excluded(under.as_slice())),
+    ] {
+        let mut outside = super::Declared::new(&declaring, &mut held);
+        assert!(
+            outside.keys_between(start, end).is_err(),
+            "{start:?}..{end:?}"
+        );
+        assert!(outside.count_between(start, end).is_err());
+        assert!(outside.nth_between(start, end, 0).is_err());
+        assert!(outside.into_parts().1.is_some(), "strayed");
+    }
+    let mut past_it = super::Declared::new(&declaring, &mut held);
+    assert!(
+        past_it.held(&past).is_err(),
+        "the first key past the name's"
+    );
+    assert_eq!(past_it.into_parts().1, Some(past.clone()));
+    assert!(!declaring.declares(&past));
+    assert!(declaring.declares(&first));
+}
+
+#[test]
+fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
+    let declaring = call(&["a", "b"], None);
+    let reads = declaring.reads();
+    assert!(reads.keys().contains(&declaring.body_key()), "its body");
+    assert_eq!(reads.ranges().len(), 2, "each name");
+    assert!(
+        reads
+            .ranges()
+            .iter()
+            .any(|range| range.contains(&group::key(b"b", b"x")))
+    );
+    let slot = Slot::of(b"a");
+    let with_body = Span::new(slot.start(), End::Before(group::end(b"a"))).unwrap();
+    assert!(with_body.contains(&declaring.body_key()));
+    assert!(!declaring.fits(&with_body), "b lies outside");
+    assert!(call(&["a"], None).fits(&with_body));
+}

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards};
 use oleaph_shard::{NamespaceId, ShardId};
-use oleaph_storage::{Answer, KeyValue, Script, Span, Version, WriteBatch};
+use oleaph_storage::{Answer, Call, KeyValue, Script, Span, Version, WriteBatch};
 
 mod cluster;
 #[cfg(test)]
@@ -69,6 +69,15 @@ pub trait Keyspace: Sync {
     /// What `indexing` finds in its list, as of one version of the shard
     /// that holds it.
     fn index(&self, indexing: &Indexing) -> impl Future<Output = Result<Indexed, Error>> + Send;
+
+    /// Runs `call`, a script, where its slot is, as that shard applies
+    /// it: what it replied, as its interpreter writes it.
+    ///
+    /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard
+    /// holds no body of its digest and the call carries none.
+    ///
+    /// [`Abort::Unscripted`]: oleaph_storage::Abort::Unscripted
+    fn call(&self, call: Call) -> impl Future<Output = Result<Vec<u8>, Error>> + Send;
 
     /// The shard that holds `key`, as far as the keyspace knows, or
     /// `None` when it cannot tell: commands of a pipeline that lie on
@@ -167,6 +176,10 @@ impl<S: Shards> Keyspace for Namespaced<S> {
 
     async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
         self.direct().index(self.namespace, indexing).await
+    }
+
+    async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
+        self.direct().run_call(self.namespace, &call).await
     }
 
     fn shard(&self, key: &[u8]) -> Option<ShardId> {

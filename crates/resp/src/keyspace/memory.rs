@@ -9,7 +9,7 @@ use std::time::Duration;
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Answer, Deadline, KeyValue, KvOp, Lifetime, Script, Span, Stale, Version, Watch,
+    Abort, Answer, Call, Deadline, KeyValue, KvOp, Lifetime, Script, Span, Stale, Version, Watch,
     WriteBatch,
 };
 use parking_lot::Mutex;
@@ -202,6 +202,19 @@ impl Keyspace for Memory {
         let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
         self.apply(&batch);
         Ok(answers)
+    }
+
+    async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
+        self.round();
+        let mut held = self.keys.lock().clone();
+        let ran: Result<_, Infallible> = call.run(self.now(), &mut held);
+        let Ok(ran) = ran;
+        let (reply, writes, strayed) = ran.map_err(Error::Refused)?.into_parts();
+        if let Some(key) = strayed {
+            return Err(Error::Refused(Abort::Undeclared(key)));
+        }
+        self.apply(&writes);
+        Ok(reply)
     }
 
     async fn watch(&self, keys: &[Vec<u8>]) -> Result<Version, Error> {

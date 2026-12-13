@@ -23,11 +23,13 @@ use super::STATUSED;
 use super::{Ask, Call, Indexed, Indexing, Place, Ranked, Ranking, Reply, Request, Status, answer};
 use super::{DIGESTED, MAX_DIGESTS};
 
-/// A replica of the keys before `m`, led by node 1 or not.
+/// A replica of the keys before `m`, or of every key, led by node 1 or
+/// not.
 #[derive(Debug)]
 struct Fake {
     state: Mutex<KvState>,
     route: Route,
+    shard: Shard,
 }
 
 /// No transactions: a client builds its own.
@@ -66,6 +68,15 @@ impl Fake {
         Self {
             state: Mutex::new(KvState::default()),
             route,
+            shard: left(),
+        }
+    }
+
+    /// A replica of every key.
+    fn whole(route: Route) -> Self {
+        Self {
+            shard: Shard::whole(NamespaceId::DEFAULT, ShardId::new(5)),
+            ..Self::new(route)
         }
     }
 
@@ -89,7 +100,7 @@ impl Replicated for Fake {
     }
 
     fn shard(&self) -> Shard {
-        left()
+        self.shard.clone()
     }
 
     const READS: Reads = Reads::Linearizable;
@@ -120,9 +131,9 @@ impl Replicated for Fake {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
         self.leads()?;
-        if !command.fits(left().namespace(), left().span()) {
+        if !command.fits(self.shard.namespace(), self.shard.span()) {
             return Err(oleaph_consensus::Error::Misrouted {
-                shard: Box::new(left()),
+                shard: Box::new(self.shard.clone()),
             });
         }
         let mut state = self.state.lock().unwrap();
@@ -951,6 +962,100 @@ fn a_script_meeting_a_prepared_transaction_or_another_shard_is_proposed() {
     assert_eq!(
         ask(&Fake::new(Route::Here), Call::Propose(Command::Script(far))),
         Reply::Misrouted(left()),
+        "not this shard's key"
+    );
+}
+
+/// Scripts of one word on the key of the call's first name: `get` replies its
+/// value, `set` writes its first argument there, `fail` fails.
+struct Words;
+
+impl oleaph_storage::Interpret for Words {
+    fn interpret(
+        &self,
+        body: &[u8],
+        call: &oleaph_storage::Call,
+        session: &mut oleaph_storage::Calling<'_, '_>,
+    ) -> oleaph_storage::Interpreted {
+        let name = call.keys().first().cloned().unwrap_or_default();
+        let key = oleaph_storage::group::key(&name, b"");
+        match body {
+            b"set" => {
+                let value = call.args().first().cloned().unwrap_or_default();
+                session.write(WriteBatch::new().put(key, value));
+                oleaph_storage::Interpreted::Replied(b"+OK\r\n".to_vec())
+            }
+            b"get" => {
+                let value = session.value(&key).ok().flatten().unwrap_or_default();
+                oleaph_storage::Interpreted::Replied(value)
+            }
+            _ => oleaph_storage::Interpreted::Failed(b"-ERR\r\n".to_vec()),
+        }
+    }
+}
+
+fn script_call(body: &str, args: &[&str]) -> oleaph_storage::Call {
+    let _given = oleaph_storage::interpret_with(std::sync::Arc::new(Words));
+    oleaph_storage::Call::new(
+        oleaph_storage::Digest::of(body.as_bytes()),
+        vec![b"k".to_vec()],
+        args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
+    )
+}
+
+#[test]
+fn a_call_that_writes_nothing_is_answered_as_a_read() {
+    let replica = Fake::whole(Route::Here);
+    let unscripted = ask(
+        &replica,
+        Call::Propose(Command::Call(script_call("get", &[]))),
+    );
+    assert_eq!(
+        unscripted,
+        Reply::Applied(Outcome::Aborted(Abort::Unscripted)),
+        "a body the shard lacks is asked for at once"
+    );
+    assert_eq!(
+        applied(&replica),
+        Version::ZERO,
+        "nothing went through the log"
+    );
+    for body in ["get", "set", "fail"] {
+        let carried = script_call(body, &["1"]).with_body(body.as_bytes().to_vec());
+        let _kept = ask(&replica, Call::Propose(Command::Call(carried)));
+    }
+    let kept = applied(&replica);
+    assert!(kept > Version::ZERO, "a body goes through the log");
+    let read = ask(
+        &replica,
+        Call::Propose(Command::Call(script_call("get", &[]))),
+    );
+    assert_eq!(
+        read,
+        Reply::Applied(Outcome::Called {
+            at: kept,
+            reply: b"1".to_vec()
+        })
+    );
+    let failed = ask(
+        &replica,
+        Call::Propose(Command::Call(script_call("fail", &[]))),
+    );
+    assert!(matches!(failed, Reply::Applied(Outcome::Called { .. })));
+    assert_eq!(applied(&replica), kept, "reads and failures write nothing");
+    let _set = ask(
+        &replica,
+        Call::Propose(Command::Call(script_call("set", &["2"]))),
+    );
+    assert!(applied(&replica) > kept, "a write goes through the log");
+    assert!(
+        matches!(
+            ask(
+                &Fake::new(Route::Here),
+                Call::Propose(Command::Call(script_call("get", &[])))
+            ),
+            Reply::Misrouted(_)
+        ),
         "not this shard's key"
     );
 }

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod eval;
 mod hub;
 mod indexed;
 mod listen;
@@ -27,7 +28,7 @@ use self::hub::Hub;
 use self::listen::Listens;
 use self::plan::{Alone, Plan, Read};
 use crate::command::{
-    Ask, Blocking, Catalog, Channel, Combine, Command, Control, Gathered, List, Many, Multi,
+    Ask, Blocking, Catalog, Channel, Combine, Command, Control, Eval, Gathered, List, Many, Multi,
     Reading, Taking, Told, Whole,
 };
 use crate::keyspace::Keyspace;
@@ -69,6 +70,7 @@ const MOST_HEARD: usize = 64 << 10;
 pub struct Server {
     cursors: Cursors,
     hub: Hub,
+    scripts: eval::Scripts,
     relay: Option<Arc<dyn Relay>>,
 }
 
@@ -87,6 +89,17 @@ impl Server {
             relay: Some(relay),
             ..Self::default()
         }
+    }
+
+    /// Runs `eval`, a command about Lua scripts, on `keyspace`, once
+    /// `routed` finds a script's keys on one shard.
+    async fn eval(
+        &self,
+        keyspace: &impl Keyspace,
+        eval: Eval,
+        routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
+    ) -> Result<Reply, Refusal> {
+        self.scripts.eval(keyspace, eval, routed).await
     }
 
     /// Hands `message`, published on `channel` at another server, to the
@@ -393,6 +406,7 @@ fn scripted(command: &Command) -> Result<(), Refusal> {
             | Alone::Scan { .. }
             | Alone::Keys(_)
             | Alone::Channel(_)
+            | Alone::Eval(_)
             | Alone::Blocking(_),
         ) => Err(Refusal::NotFromScript),
     }
@@ -815,6 +829,13 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Alone::Keys(pattern) => self.keys(&pattern).await,
             Alone::Read(read) => Ok(self.read(read).await),
             Alone::Channel(channel) => Ok(self.server.channel(&mut self.listens, self.id, channel)),
+            Alone::Eval(asked) => {
+                let routed = |names: &[Vec<u8>]| {
+                    let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
+                    self.routed(prefixes.iter().map(Vec::as_slice))
+                };
+                self.server.eval(self.keyspace, asked, routed).await
+            }
             Alone::Blocking(blocking) => self.block(blocking).await,
             Alone::Store(destination, names, combine) => {
                 let every = std::iter::once(&destination).chain(&names);
