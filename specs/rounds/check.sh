@@ -81,8 +81,14 @@ if runs replay; then
 fi
 
 if runs verify; then
-  step "model checking of n4f1: safety in every run of $depth steps"
-  quint verify --main n4f1 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  # Two steps at most, after the merge too. A round takes some ten steps,
+  # so a third explores little past the second within round one, which the
+  # inductive invariant below already covers at every depth; since the
+  # fast path's unlocking, three steps outgrew the runner's 16 GiB (the
+  # job ran 73 minutes on main and the runner went down).
+  verify_depth=$((depth < 2 ? depth : 2))
+  step "model checking of n4f1: safety in every run of $verify_depth steps"
+  quint verify --main n4f1 --invariant safety --max-steps "$verify_depth" --verbosity 1 "$spec"
 fi
 
 # The checks of the inductive invariant of n4f1r2 (see the module): `init`
