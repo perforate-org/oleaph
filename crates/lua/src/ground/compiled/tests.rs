@@ -129,9 +129,5 @@ fn chunks_up_to_the_bytes_are_kept() {
             .chunk(source(index), env(&lua, 0), costing(&lua, half))
             .unwrap();
     }
-    assert_eq!(
-        spared(&halves, &lua, source(1)),
-        half,
-        "two make the bytes"
-    );
+    assert_eq!(spared(&halves, &lua, source(1)), half, "two make the bytes");
 }
