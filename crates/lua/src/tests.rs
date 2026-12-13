@@ -472,3 +472,41 @@ fn a_script_run_again_starts_from_globals_of_its_own() {
         );
     }
 }
+
+#[test]
+fn a_library_a_script_erased_stays_erased_and_what_it_added_stays_its_own() {
+    let mut state = KvState::default();
+    let erase = "local read = math.floor(1.5)
+        math = nil
+        string = nil
+        local erased = string == nil and math == nil and read == 1
+        string = { len = function() return 7 end }
+        local set = string.len('ab')
+        string = nil
+        return { erased, set, string == nil }";
+    assert_eq!(
+        apply(&mut state, 1, call(erase, &[], &[])),
+        replied(
+            1,
+            &Reply::Array(vec![
+                Reply::Integer(1),
+                Reply::Integer(7),
+                Reply::Integer(1)
+            ])
+        ),
+        "a name set to nil reads nil, set again reads what it was set to"
+    );
+    let add = "local seen = string.extra
+        string.extra = 1
+        return { seen == nil, string.len('ab') }";
+    for version in 2..=3 {
+        assert_eq!(
+            apply(&mut state, version, call(add, &[], &[])),
+            replied(
+                version,
+                &Reply::Array(vec![Reply::Integer(1), Reply::Integer(2)])
+            ),
+            "the next script sees the library whole, and not what this one added"
+        );
+    }
+}
