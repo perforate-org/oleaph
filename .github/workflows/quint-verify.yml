@@ -85,7 +85,9 @@ jobs:
           key: quint-0.35.0-apalache-0.62.4
       # A pull request explores every run of 2 steps; a push to main and
       # the nightly run explore every run of 3, so a violation that needs 3
-      # turns up within the hour after the merge. Random simulations of 40
+      # turns up within the hour after the merge; rounds stays at 2, which
+      # its inductive invariant makes enough (specs/rounds/check.sh).
+      # Random simulations of 40
       # steps run on every pull request that changes the spec, in ci.yml.
       - run: specs/${{ matrix.spec }}/check.sh verify
         env:
