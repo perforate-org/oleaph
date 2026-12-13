@@ -743,7 +743,7 @@ impl<O: Send + 'static> Node<O> {
     /// snapshot.
     pub fn start<L: Link, M: Machine<Output = O>>(start: Start<L, M>) -> Result<Self, Stopped> {
         let pulse = start.config.pulse();
-        let (jobs, queue) = mpsc::channel();
+        let (jobs, queue) = disk::way();
         let (hand, handed) = mpsc::channel();
         let way = Imager::Thread(Some(hand), Busy::Idle);
         let (journal, shared) = Shared::new(start, Box::new(Wall::new()), way, |journal| {

@@ -2,7 +2,10 @@
 //! whatever queued up meanwhile, or, for a replica that something else
 //! paces, a queue its pace syncs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use oleaph_wal::{Protection, Tidy};
@@ -17,9 +20,152 @@ use super::{Stopped, Syncs};
 /// The way to the journal.
 pub(super) enum Disk {
     /// To the disk's thread, until the replica closes it.
-    Thread(Option<Sender<Job>>),
+    Thread(Option<Jobs>),
     /// To a journal that its pace syncs.
     Paced(Box<Paced>),
+}
+
+/// The replica's end of the way to the disk's thread.
+pub(super) struct Jobs {
+    queue: Sender<Job>,
+    rouse: Arc<Rouse>,
+}
+
+/// The disk's thread's end of the way.
+pub(super) struct Queue {
+    jobs: Receiver<Job>,
+    rouse: Arc<Rouse>,
+}
+
+/// The disk's thread, to wake while it sleeps through its pace's period
+/// for a job that somebody waits for. A write nobody waits for wakes no
+/// one: it joins the next sync, and a thread woken for each costs the
+/// replica's other threads a switch of the core per write.
+#[derive(Default)]
+struct Rouse {
+    thread: OnceLock<Thread>,
+    /// Set once the replica let the way go: a wake can be spent on a job
+    /// still queued, so the thread must not sleep again after it.
+    gone: AtomicBool,
+}
+
+impl Rouse {
+    /// Names the calling thread as the one to wake.
+    fn here(&self) {
+        let _named = self.thread.set(std::thread::current());
+    }
+
+    fn wake(&self) {
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
+    }
+
+    /// Tells the thread, for good, that the replica let the way go.
+    fn leave(&self) {
+        self.gone.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    fn left(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
+    }
+}
+
+/// A way from a replica to the disk's thread.
+pub(super) fn way() -> (Jobs, Queue) {
+    let (queue, jobs) = mpsc::channel();
+    let rouse = Arc::new(Rouse::default());
+    (
+        Jobs {
+            queue,
+            rouse: Arc::clone(&rouse),
+        },
+        Queue { jobs, rouse },
+    )
+}
+
+impl Jobs {
+    /// Queues `job`, waking the disk's thread if somebody waits for it.
+    fn send(&self, job: Job) -> Result<(), Stopped> {
+        let waited_for = job.waited_for();
+        self.queue.send(job).map_err(|_| Stopped::DiskLost)?;
+        if waited_for {
+            self.rouse.wake();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Jobs {
+    /// Lets the disk's thread learn, even while it sleeps, that the
+    /// replica let it go: the queue goes first, then the wake.
+    fn drop(&mut self) {
+        let (gone, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.queue, gone));
+        self.rouse.leave();
+    }
+}
+
+impl Queue {
+    fn try_recv(&self) -> Result<Job, TryRecvError> {
+        self.jobs.try_recv()
+    }
+
+    fn recv(&self) -> Result<Job, RecvTimeoutError> {
+        self.jobs.recv().map_err(|_| RecvTimeoutError::Disconnected)
+    }
+
+    fn try_iter(&self) -> mpsc::TryIter<'_, Job> {
+        self.jobs.try_iter()
+    }
+
+    /// The next job somebody waits for, or whatever queued by then, once
+    /// `wait` is up: the jobs nobody waits for do not wake it.
+    pub(super) fn sleeping(&self, wait: Duration) -> Result<Job, RecvTimeoutError> {
+        let since = Instant::now();
+        loop {
+            if self.rouse.left() {
+                // What is left queued, then the end: nothing wakes it now.
+                return self
+                    .jobs
+                    .try_recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected);
+            }
+            std::thread::park_timeout(wait.saturating_sub(since.elapsed()));
+            match self.jobs.try_recv() {
+                Ok(job) => return Ok(job),
+                Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
+                // Parking may end for no reason.
+                Err(TryRecvError::Empty) if since.elapsed() < wait => {}
+                Err(TryRecvError::Empty) => return Err(RecvTimeoutError::Timeout),
+            }
+        }
+    }
+
+    /// Names the calling thread as the disk's.
+    #[cfg(test)]
+    pub(super) fn here(&self) {
+        self.rouse.here();
+    }
+
+    /// The next job, waiting at most `wait` for it.
+    #[cfg(test)]
+    pub(super) fn recv_timeout(&self, wait: Duration) -> Result<Job, RecvTimeoutError> {
+        self.jobs.recv_timeout(wait)
+    }
+
+    /// The next job, once one comes.
+    #[cfg(test)]
+    pub(super) fn next(&self) -> Option<Job> {
+        self.jobs.recv().ok()
+    }
+
+    /// The next job, if one is queued.
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> Option<Job> {
+        self.jobs.try_recv().ok()
+    }
 }
 
 /// A journal with the writes queued since its last sync.
@@ -149,8 +295,7 @@ impl Disk {
                     syncs: None,
                     protection: None,
                     witnessed: Vec::new(),
-                })
-                .map_err(|_| Stopped::DiskLost)?;
+                })?;
                 if let Some(done) = done {
                     // The disk's thread drops the sender without telling
                     // only when the journal failed, which joining it
@@ -182,20 +327,16 @@ impl Disk {
     /// or vote, or a restart, it syncs at once whatever it says.
     pub(super) fn pace(&mut self, syncs: Syncs) -> Result<(), Stopped> {
         match self {
-            Self::Thread(jobs) => jobs
-                .as_ref()
-                .ok_or(Stopped::DiskLost)?
-                .send(Job {
-                    hard: None,
-                    restart: None,
-                    accepted: Vec::new(),
-                    writes: Vec::new(),
-                    durable: None,
-                    syncs: Some(syncs),
-                    protection: None,
-                    witnessed: Vec::new(),
-                })
-                .map_err(|_| Stopped::DiskLost),
+            Self::Thread(jobs) => jobs.as_ref().ok_or(Stopped::DiskLost)?.send(Job {
+                hard: None,
+                restart: None,
+                accepted: Vec::new(),
+                writes: Vec::new(),
+                durable: None,
+                syncs: Some(syncs),
+                protection: None,
+                witnessed: Vec::new(),
+            }),
             Self::Paced(paced) => {
                 paced.syncs = syncs;
                 Ok(())
@@ -206,20 +347,16 @@ impl Disk {
     /// Protects the records written from now on as `protection` says.
     pub(super) fn protect(&mut self, protection: Protection) -> Result<(), Stopped> {
         match self {
-            Self::Thread(jobs) => jobs
-                .as_ref()
-                .ok_or(Stopped::DiskLost)?
-                .send(Job {
-                    hard: None,
-                    restart: None,
-                    accepted: Vec::new(),
-                    writes: Vec::new(),
-                    durable: None,
-                    syncs: None,
-                    protection: Some(protection),
-                    witnessed: Vec::new(),
-                })
-                .map_err(|_| Stopped::DiskLost),
+            Self::Thread(jobs) => jobs.as_ref().ok_or(Stopped::DiskLost)?.send(Job {
+                hard: None,
+                restart: None,
+                accepted: Vec::new(),
+                writes: Vec::new(),
+                durable: None,
+                syncs: None,
+                protection: Some(protection),
+                witnessed: Vec::new(),
+            }),
             Self::Paced(paced) => {
                 // What it queued is written at its next sync, after this.
                 let journal = paced.journal.as_mut().ok_or(Stopped::DiskLost)?;
@@ -248,11 +385,7 @@ impl Disk {
             witnessed: vec![(testimony, witnessed, answer)],
         };
         match self {
-            Self::Thread(jobs) => jobs
-                .as_ref()
-                .ok_or(Stopped::DiskLost)?
-                .send(job)
-                .map_err(|_| Stopped::DiskLost),
+            Self::Thread(jobs) => jobs.as_ref().ok_or(Stopped::DiskLost)?.send(job),
             Self::Paced(paced) => {
                 paced.queue.push(job);
                 paced.sync()
@@ -339,9 +472,10 @@ impl Paced {
 /// The disk's thread: stops the replica if the journal fails.
 pub(super) fn sync(
     mut journal: Journal,
-    queue: Receiver<Job>,
+    queue: Queue,
     told: &dyn Told,
 ) -> Result<(), JournalError> {
+    queue.rouse.here();
     let served = serve(&mut journal, &queue, told);
     // A core that waits for a new term or vote to be durable learns that
     // it never will once the queue and its jobs are gone.
@@ -391,7 +525,7 @@ const SLOW_YIELDS: u8 = 3;
 /// The next job; while they come one at a time, looked for a while before
 /// it sleeps for it, yielding the core between looks and giving up once
 /// others want it (as `RocksDB`'s write thread waits for its leader).
-fn next_job(queue: &Receiver<Job>, load: Load) -> Result<Job, RecvTimeoutError> {
+fn next_job(queue: &Queue, load: Load) -> Result<Job, RecvTimeoutError> {
     let look = match load {
         Load::Alone => LOOK,
         Load::Crowded => Duration::ZERO,
@@ -410,7 +544,7 @@ fn next_job(queue: &Receiver<Job>, load: Load) -> Result<Job, RecvTimeoutError> 
                 }
             }
             Err(TryRecvError::Empty) => {
-                return queue.recv().map_err(|_| RecvTimeoutError::Disconnected);
+                return queue.recv();
             }
         }
     }
@@ -420,11 +554,7 @@ fn next_job(queue: &Receiver<Job>, load: Load) -> Result<Job, RecvTimeoutError> 
 /// once; or, while it syncs every so often, once that is up or a new term
 /// or vote, or a restart, waits for it. Syncs what it owes once the
 /// replica lets it go.
-fn serve(
-    journal: &mut Journal,
-    queue: &Receiver<Job>,
-    told: &dyn Told,
-) -> Result<(), JournalError> {
+fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), JournalError> {
     let mut syncs = Syncs::EachWrite;
     // The last write it wrote and did not sync, and since when it owes
     // one.
@@ -443,7 +573,7 @@ fn serve(
                 Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
             },
             (Syncs::Every(period), Some((_, since)), _) => {
-                queue.recv_timeout(period.saturating_sub(since.elapsed()))
+                queue.sleeping(period.saturating_sub(since.elapsed()))
             }
             (Syncs::EachWrite | Syncs::Every(_), _, _) => next_job(queue, load),
         };
@@ -523,6 +653,15 @@ impl Job {
     #[cfg(test)]
     pub(super) const fn durable(&self) -> Option<&SyncSender<()>> {
         self.durable.as_ref()
+    }
+
+    /// Whether somebody waits for it, or it changes how the disk's thread
+    /// syncs from now on.
+    const fn waited_for(&self) -> bool {
+        self.durable.is_some()
+            || !self.witnessed.is_empty()
+            || self.syncs.is_some()
+            || self.protection.is_some()
     }
 
     fn records(&self) -> impl Iterator<Item = Record<'_>> {
