@@ -343,8 +343,9 @@ impl Journal {
     }
 
     /// Writes `step`'s records, and hands over what the replica may now
-    /// do: once they are durable, with one sync, when the effects are
-    /// [`Due::Now`], and else at once, leaving them to the next sync.
+    /// do: once they are durable, with one sync, when the effects send a
+    /// message, end the epoch or ask for a key, and else at once, leaving
+    /// the records to the next sync.
     ///
     /// # Errors
     ///
