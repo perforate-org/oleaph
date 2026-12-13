@@ -30,12 +30,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, ShardStateOn};
+use oleaph_storage::Medium;
 use oleaph_wal::{disk, sync_dir};
 use parking_lot::Mutex;
 
+use crate::codec::Meta;
 use crate::error::Result;
-use crate::snapshot::{SnapshotBytes, SnapshotDir};
+#[cfg(test)]
+use crate::snapshot::SnapshotBytes;
+use crate::snapshot::{FILE, SnapshotDir};
 
 const SHARDS: &str = "shards";
 const SEEDS: &str = "seeds";
@@ -59,12 +63,21 @@ pub(crate) struct Layout {
 }
 
 /// The first state of a shard a split made, as it was sown.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
-    /// A snapshot, to store as the shard's own.
-    Encoded(SnapshotBytes),
+    /// A snapshot, to take as the shard's own.
+    Encoded,
     /// Pages checkpointed as of the split, to take as the shard's own.
     Paged,
+}
+
+/// What [`Layout::plant_snapshot`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Planted {
+    /// It moved the seed's snapshot into the home.
+    Moved,
+    /// The home held a snapshot already; the seed's stays, to discard.
+    Held,
 }
 
 /// The directory of one shard's replica.
@@ -118,10 +131,24 @@ impl Layout {
 
     /// Writes `seed` as the first snapshot of shard `id`, durably, for the
     /// store to plant.
+    #[cfg(test)]
     pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
         let dir = self.seed_dir(id);
         // Opening the seed's directory makes it durable in SEEDS.
         SnapshotDir::open(&dir)?.store(seed)?;
+        let _new: bool = self.sown.lock().insert(id);
+        Ok(())
+    }
+
+    /// Writes the snapshot of `state` with `meta` as the first snapshot of
+    /// shard `id`, durably, for the store to plant.
+    pub(crate) fn sow_state<T: Meta, M: Medium>(
+        &self,
+        id: ShardId,
+        meta: &T,
+        state: &ShardStateOn<M>,
+    ) -> Result<()> {
+        SnapshotDir::open(&self.seed_dir(id))?.store_state(meta, state)?;
         let _new: bool = self.sown.lock().insert(id);
         Ok(())
     }
@@ -148,7 +175,9 @@ impl Layout {
         if seeded_pages(&seed.join(PAGES)) {
             return Ok(Some(Seed::Paged));
         }
-        Ok(SnapshotDir::open(&seed)?.load()?.map(Seed::Encoded))
+        // Opening it removes what a crash left of a seed being written.
+        let _snapshot = SnapshotDir::open(&seed)?;
+        Ok(seed.join(FILE).is_file().then_some(Seed::Encoded))
     }
 
     /// Where the split that makes shard `id` puts its pages while it
@@ -178,6 +207,22 @@ impl Layout {
         Ok(())
     }
 
+    /// Moves the snapshot seeded for shard `id` into its home, as its own,
+    /// durably, unless the home holds one already: whether it did.
+    pub(crate) fn plant_snapshot(&self, id: ShardId) -> Result<Planted> {
+        let home = self.home(id).snapshot();
+        // Opening it makes the home's snapshot directory, durably.
+        let _snapshots = SnapshotDir::open(&home)?;
+        if home.join(FILE).is_file() {
+            return Ok(Planted::Held);
+        }
+        let seed = self.seed_dir(id);
+        disk::rename(&seed.join(FILE), &home.join(FILE))?;
+        sync_dir(&home)?;
+        sync_dir(&seed)?;
+        Ok(Planted::Moved)
+    }
+
     /// Moves the pages seeded for shard `id` into its home, as its own,
     /// durably: the home holds none yet.
     pub(crate) fn plant_pages(&self, id: ShardId) -> Result<()> {
@@ -196,6 +241,12 @@ impl Layout {
         remove(&self.seed_dir(id))?;
         sync_dir(&self.root.join(SEEDS))?;
         Ok(())
+    }
+
+    /// The snapshot seeded for shard `id`, if there is one.
+    #[cfg(test)]
+    pub(crate) fn seed_snapshot(&self, id: ShardId) -> Option<SnapshotBytes> {
+        SnapshotDir::open(&self.seed_dir(id)).ok()?.load().ok()?
     }
 
     fn seed_dir(&self, id: ShardId) -> PathBuf {
@@ -259,10 +310,15 @@ impl Home {
         Ok(())
     }
 
-    /// Writes `seed` as the first snapshot of the new shard `id`, durably,
-    /// for the store to plant.
-    pub(crate) fn sow(&self, id: ShardId, seed: &SnapshotBytes) -> Result<()> {
-        self.layout.sow(id, seed)
+    /// Writes the snapshot of `state` with `meta` as the first snapshot of
+    /// the new shard `id`, durably, for the store to plant.
+    pub(crate) fn sow_state<T: Meta, M: Medium>(
+        &self,
+        id: ShardId,
+        meta: &T,
+        state: &ShardStateOn<M>,
+    ) -> Result<()> {
+        self.layout.sow_state(id, meta, state)
     }
 
     /// The layout this home is in.
@@ -328,8 +384,35 @@ fn ids(dir: &Path) -> io::Result<BTreeSet<ShardId>> {
 mod tests {
     use oleaph_shard::ShardId;
 
-    use super::{Layout, Seed};
-    use crate::snapshot::SnapshotBytes;
+    use super::{Layout, Planted};
+    use crate::snapshot::{SnapshotBytes, SnapshotDir};
+
+    /// The seeds `layout` took since the last call, with the snapshots
+    /// they store.
+    fn sown(layout: &Layout) -> Vec<(ShardId, Option<SnapshotBytes>)> {
+        let seeds = layout.seeds().unwrap();
+        seeds
+            .iter()
+            .map(|(id, _)| (*id, layout.seed_snapshot(*id)))
+            .collect()
+    }
+
+    #[test]
+    fn a_seeded_snapshot_moves_into_a_home_that_holds_none() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::open(root.path()).unwrap();
+        let (shard, seed) = (ShardId::new(2), SnapshotBytes::from_vec(vec![1, 2, 3]));
+        layout.sow(shard, &seed).unwrap();
+        assert_eq!(layout.plant_snapshot(shard).unwrap(), Planted::Moved);
+        let home = SnapshotDir::open(&layout.home(shard).snapshot()).unwrap();
+        assert_eq!(home.load().unwrap(), Some(seed.clone()), "the home's own");
+        assert_eq!(layout.seed_snapshot(shard), None, "moved, not copied");
+        layout
+            .sow(shard, &SnapshotBytes::from_vec(vec![4]))
+            .unwrap();
+        assert_eq!(layout.plant_snapshot(shard).unwrap(), Planted::Held);
+        assert_eq!(home.load().unwrap(), Some(seed), "kept");
+    }
 
     /// Incoming pages take the place of a home's own whole; a swap a
     /// crash cut short is finished once the home's own are aside, and
@@ -376,10 +459,10 @@ mod tests {
         let home = layout.home(ShardId::FIRST);
         assert!(home.log().ends_with("shards/1/log"), "log");
         assert!(home.snapshot().ends_with("shards/1/snapshot"), "snapshot");
-        home.sow(ShardId::new(2), &seed).unwrap();
+        layout.sow(ShardId::new(2), &seed).unwrap();
         assert_eq!(
-            layout.seeds().unwrap(),
-            [(ShardId::new(2), Seed::Encoded(seed.clone()))],
+            sown(&layout),
+            [(ShardId::new(2), Some(seed.clone()))],
             "sown"
         );
         assert!(layout.seeds().unwrap().is_empty(), "taken");
@@ -390,8 +473,8 @@ mod tests {
 
         let reopened = Layout::open(root.path()).unwrap();
         assert_eq!(
-            reopened.seeds().unwrap(),
-            [(ShardId::new(2), Seed::Encoded(seed.clone()))],
+            sown(&reopened),
+            [(ShardId::new(2), Some(seed.clone()))],
             "left from before"
         );
         reopened.discard(ShardId::new(2)).unwrap();
@@ -399,7 +482,7 @@ mod tests {
         let again = Layout::open(root.path()).unwrap();
         assert!(again.seeds().unwrap().is_empty(), "gone");
 
-        home.sow(ShardId::new(3), &seed).unwrap();
+        layout.sow(ShardId::new(3), &seed).unwrap();
         layout.discard(ShardId::new(3)).unwrap();
         assert!(
             layout.seeds().unwrap().is_empty(),

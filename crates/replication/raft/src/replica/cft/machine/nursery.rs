@@ -16,7 +16,6 @@ use parking_lot::{Condvar, Mutex};
 use super::Held;
 use crate::config::Drive;
 use crate::layout::Home;
-use crate::snapshot::SnapshotBytes;
 
 /// The first state of a shard a split made, as of the split: what the
 /// seed sown for it decodes to.
@@ -106,7 +105,7 @@ impl Nursery {
             Drive::Runtime => None,
         };
         let Some(copy) = aside else {
-            home.sow(shard, &SnapshotBytes::encode(held, state)?)
+            home.sow_state(shard, held, state)
                 .map_err(crate::Error::into_io)?;
             self.keep(shard, start);
             return Ok(());
@@ -130,8 +129,7 @@ impl Nursery {
     /// went.
     fn write_seed(&self, home: &Home, shard: ShardId, start: &Start) {
         let (held, state) = start;
-        let written = SnapshotBytes::encode(held, state)
-            .and_then(|seed| home.sow(shard, &seed).map_err(crate::Error::into_io));
+        let written = home.sow_state(shard, held, state);
         match written {
             Ok(()) => {
                 self.sowing.ended(shard, Fate::Written);

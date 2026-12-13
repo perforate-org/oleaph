@@ -131,9 +131,10 @@ fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
     replica.nursery.sown(ShardId::new(9)).unwrap();
     let seeds = replica.layout.seeds().unwrap();
-    let [(id, Seed::Encoded(seed))] = seeds.as_slice() else {
+    let [(id, Seed::Encoded)] = seeds.as_slice() else {
         panic!("one encoded seed: {seeds:?}")
     };
+    let seed = &replica.layout.seed_snapshot(*id).unwrap();
     assert_eq!(*id, ShardId::new(9));
     let (held, right) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
@@ -169,9 +170,10 @@ fn the_right_half_opens_as_the_split_left_it() {
     );
     replica.nursery.sown(ShardId::new(9)).unwrap();
     let seeds = replica.layout.seeds().unwrap();
-    let [(_, Seed::Encoded(seed))] = seeds.as_slice() else {
+    let [(sown_id, Seed::Encoded)] = seeds.as_slice() else {
         panic!("one encoded seed: {seeds:?}")
     };
+    let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
     // Its home holds no snapshot: what it opens on is what the split kept.
     let right = replica.open_shard(ShardId::new(9));
@@ -530,9 +532,10 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     assert!(!replica.nursery.sowing(ShardId::new(9)), "written first");
     told.recv().unwrap();
     let seeds = replica.layout.seeds().unwrap();
-    let [(_, Seed::Encoded(seed))] = seeds.as_slice() else {
+    let [(sown_id, Seed::Encoded)] = seeds.as_slice() else {
         panic!("one encoded seed: {seeds:?}")
     };
+    let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
     let (held, sown) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
     let right = replica.open_shard(ShardId::new(9));

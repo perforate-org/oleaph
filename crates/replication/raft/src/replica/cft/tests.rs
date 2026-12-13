@@ -477,9 +477,10 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
             cluster.applied(node, index).await;
             let layout = cluster.layout(node);
             let seeds = layout.seeds().unwrap();
-            let [(sown, crate::layout::Seed::Encoded(seed))] = seeds.as_slice() else {
+            let [(sown, crate::layout::Seed::Encoded)] = seeds.as_slice() else {
                 panic!("n{node} sowed one seed: {seeds:?}");
             };
+            let seed = &layout.seed_snapshot(*sown).unwrap();
             assert_eq!(*sown, right);
             SnapshotDir::open(&layout.home(right).snapshot())
                 .unwrap()
