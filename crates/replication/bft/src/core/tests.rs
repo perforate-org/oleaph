@@ -1736,3 +1736,26 @@ fn a_replica_whose_epoch_ended_finalizes_nothing() {
     let left = receive(&mut replica, Message::Certificate(certificate));
     assert!(votes_in(&left).is_empty(), "{left:?}");
 }
+
+#[test]
+fn a_command_forwarded_once_it_is_decided_is_dropped() {
+    let node = follower(&[1, 2]);
+    let mut replica = started(node);
+    let first = proposal(1, Justify::Genesis);
+    let id = first.block().id();
+    let decided = first.block().commands().to_vec();
+    assert!(!decided.is_empty(), "the block holds commands");
+    let _noted = receive(&mut replica, Message::Proposal(first));
+    for share in two_votes(node, (1, Stage::Notarize(Rank::TOP)), id) {
+        let _counted = receive(&mut replica, share);
+    }
+    assert_eq!(replica.committed(), id, "decided on the fast path");
+    let fresh = b"fresh".to_vec();
+    let forwarded = [decided, vec![fresh.clone()]].concat();
+    let _late = receive(&mut replica, Message::Forward(forwarded));
+    assert_eq!(
+        replica.pending,
+        [fresh],
+        "a lagging replica's copy of a decided command is dropped"
+    );
+}

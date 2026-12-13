@@ -35,6 +35,7 @@ use crate::view::{Rank, Time, View};
 use crate::vote::{
     Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Seal, Stage, Vote,
 };
+use lately::Lately;
 
 /// How far past its own clock a replica lets the time of a block it votes
 /// for run.
@@ -225,6 +226,9 @@ pub struct Core {
     /// orders. A block it proposes carries them, but they make it propose
     /// none: the chain counts them whenever it moves on.
     exposures: Vec<Vec<u8>>,
+    /// The commands it decided lately, which it drops when another
+    /// replica forwards them.
+    lately: Lately,
     /// The certified checkpoint its blocks start after: those before it
     /// it let go, its state kept instead.
     base: Option<CheckpointCertificate>,
@@ -343,6 +347,7 @@ impl Core {
             locked: BTreeMap::new(),
             pending: Vec::new(),
             exposures: Vec::new(),
+            lately: Lately::default(),
             base: certified.clone(),
             tally: Tally::since(certified),
             shared: None,
@@ -1003,7 +1008,8 @@ impl Core {
                 }
                 Ok(())
             }
-            Message::Forward(commands) => {
+            Message::Forward(mut commands) => {
+                commands.retain(|command| !self.lately.holds(command));
                 self.take(commands);
                 // Forwarded no further: the sender may be in another view,
                 // and the two could pass commands back and forth for ever.
@@ -1626,6 +1632,7 @@ impl Core {
         for block in decided {
             self.pending
                 .retain(|command| !block.commands().contains(command));
+            self.lately.note(&block);
             self.exposures
                 .retain(|proof| !block.commands().contains(proof));
             self.take_turns(&block);
@@ -1942,6 +1949,7 @@ impl Core {
 }
 
 mod annals;
+mod lately;
 mod leaves;
 mod schedule;
 #[cfg(test)]
