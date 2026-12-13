@@ -1800,9 +1800,9 @@ mod tests {
         // More than a batch holds go in two.
         let most = oleaph_bft::SignedBatch::MAX;
         let many = (0..most + 2).map(|_| client.call(ledger().id(), write()));
-        let told = ready(futures_util::future::join_all(many)).unwrap();
-        assert!(told.iter().all(Option::is_some), "all applied: {told:?}");
-        assert_eq!(told.last(), Some(&applied(11)), "the second of two");
+        let all = ready(futures_util::future::join_all(many)).unwrap();
+        assert!(all.iter().all(Option::is_some), "all applied: {all:?}");
+        assert_eq!(all.last(), Some(&applied(11)), "the second of two");
         // One alone goes as a command.
         let alone = ready(client.call(ledger().id(), write())).flatten();
         assert_eq!(alone, applied(10), "applied");
