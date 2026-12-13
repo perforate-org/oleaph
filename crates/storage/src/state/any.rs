@@ -66,7 +66,7 @@ impl AnyMedium {
             .map(|record| record.map(|(key, versions)| (key.into_owned(), versions.into_owned())))
             .collect::<Result<_, _>>()?;
         for (key, versions) in moved {
-            into.write(key, newest, |kept| *kept = versions)?;
+            into.write(&key, newest, |kept| *kept = versions)?;
         }
         // What stays is what sweeping keeps: the keys before `at`.
         self.sweep(
@@ -162,7 +162,7 @@ impl Keys for AnyMedium {
 impl Medium for AnyMedium {
     fn write(
         &mut self,
-        key: Vec<u8>,
+        key: &[u8],
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
@@ -189,18 +189,16 @@ impl Medium for AnyMedium {
         }
     }
 
-    fn sweep_key(
+    fn sweep_key<R>(
         &mut self,
         key: &[u8],
         newest: Version,
-        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
-    ) -> Result<(), PagedError> {
+        due: impl Fn(&Versions) -> bool,
+        sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
+    ) -> Result<Option<R>, PagedError> {
         match self {
-            Self::Memory(memory) => {
-                memory.sweep_key(key, newest, sweep).sure();
-                Ok(())
-            }
-            Self::Strata(paged) => paged.sweep_key(key, newest, sweep),
+            Self::Memory(memory) => Ok(memory.sweep_key(key, newest, due, sweep).sure()),
+            Self::Strata(paged) => paged.sweep_key(key, newest, due, sweep),
         }
     }
 
