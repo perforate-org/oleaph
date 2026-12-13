@@ -27,7 +27,9 @@ thiserror.workspace = true
 
 [dev-dependencies]
 openraft-rt-sim.workspace = true
+openraft-rt-tokio.workspace = true
 proptest.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [lints]
 workspace = true
