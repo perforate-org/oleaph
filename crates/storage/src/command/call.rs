@@ -19,11 +19,14 @@ use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use super::batch::{KvOp, WriteBatch};
 use super::script::{Holding, Session};
 use super::txn::{KeyRange, ReadSet};
+use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::lifetime::Lifetime;
+use crate::outcome::Abort;
 use crate::span::{Reach, Span};
 
 /// A script's digest: SHA-1 of its body, as Redis names scripts.
@@ -35,6 +38,12 @@ impl Digest {
     #[must_use]
     pub const fn new(bytes: [u8; 20]) -> Self {
         Self(bytes)
+    }
+
+    /// The digest of `body`.
+    #[must_use]
+    pub fn of(body: &[u8]) -> Self {
+        Self(sha1_smol::Sha1::from(body).digest().bytes())
     }
 
     /// Its bytes.
@@ -200,6 +209,59 @@ impl Call {
                 .all(|(start, end)| span.holds(Bound::Included(&start), Bound::Excluded(&end)))
     }
 
+    /// Runs the call at `now` on the keys `holding` holds, with the
+    /// process's interpreter: what it replied, what it writes, its body
+    /// with them when it carries it, and the first key of no name it
+    /// declares that it touched, if it did; or why it could not run. A
+    /// script that failed writes only its body.
+    ///
+    /// # Errors
+    ///
+    /// When `holding` fails.
+    pub fn run<H>(&self, now: Deadline, holding: &mut H) -> Result<Result<Ran, Abort>, H::Error>
+    where
+        H: Holding + Send,
+        H::Error: Send,
+    {
+        let Some(language) = interpreter() else {
+            return Ok(Err(Abort::Uninterpreted));
+        };
+        let script = match self.body() {
+            Some(carried) => carried.to_vec(),
+            None => match holding.held(&self.body_key())? {
+                Some((kept, _lasting)) => kept,
+                None => return Ok(Err(Abort::Unscripted)),
+            },
+        };
+        let mut declared = Declared::new(self, holding);
+        let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
+        let mut session = Session::new(now, keys);
+        let interpreted = language.interpret(&script, self, &mut session);
+        let batch = session.into_batch();
+        let (failed, strayed) = declared.into_parts();
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        let undeclared = batch
+            .ops()
+            .iter()
+            .map(KvOp::key)
+            .find(|key| !self.declares(key))
+            .map(<[u8]>::to_vec);
+        let (reply, mut writes) = match interpreted {
+            Interpreted::Replied(reply) => (reply, batch),
+            Interpreted::Failed(reply) => (reply, WriteBatch::new()),
+        };
+        if let Some(body) = self.body() {
+            writes = writes.put(self.body_key(), body.to_vec());
+        }
+        Ok(Ok(Ran {
+            reply,
+            writes,
+            strayed: strayed.or(undeclared),
+        }))
+    }
+
     /// Appends `digest [20] | count u32 | key* | count u32 | arg* | 0`,
     /// or `1 | body` in place of the last 0 when it carries its body:
     /// each key, arg and body length prefixed.
@@ -238,6 +300,23 @@ impl Call {
             WITH_BODY => call.with_body(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         })
+    }
+}
+
+/// What a call that ran came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    reply: Vec<u8>,
+    writes: WriteBatch,
+    strayed: Option<Vec<u8>>,
+}
+
+impl Ran {
+    /// What it replied, what it writes, and the first key of no name it
+    /// declares that it touched, if it did: then it may write nothing.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<u8>, WriteBatch, Option<Vec<u8>>) {
+        (self.reply, self.writes, self.strayed)
     }
 }
 
@@ -296,14 +375,14 @@ pub fn interpret_with(interpreter: Arc<dyn Interpret>) -> Result<(), Arc<dyn Int
 }
 
 /// The interpreter of this process, if it has one.
-pub(crate) fn interpreter() -> Option<&'static dyn Interpret> {
+fn interpreter() -> Option<&'static dyn Interpret> {
     INTERPRETER.get().map(AsRef::as_ref)
 }
 
 /// The keys a call may touch, of a holding: a read of any other fails
 /// ([`Unread::Undeclared`]), as does a read the holding fails, whose error
 /// it keeps.
-pub(crate) struct Declared<'call, 'held, H: Holding> {
+struct Declared<'call, 'held, H: Holding> {
     call: &'call Call,
     holding: &'held mut H,
     failed: Option<H::Error>,
@@ -313,7 +392,7 @@ pub(crate) struct Declared<'call, 'held, H: Holding> {
 }
 
 impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
-    pub(crate) const fn new(call: &'call Call, holding: &'held mut H) -> Self {
+    const fn new(call: &'call Call, holding: &'held mut H) -> Self {
         Self {
             call,
             holding,
@@ -324,7 +403,7 @@ impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
 
     /// The error a read failed with, if one did, and the first key a
     /// read strayed to, if one did.
-    pub(crate) fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>) {
+    fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>) {
         (self.failed, self.strayed)
     }
 

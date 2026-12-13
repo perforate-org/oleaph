@@ -3,7 +3,9 @@ use std::sync::Arc;
 use oleaph_resp::{Protocol, Refusal, Reply};
 use oleaph_storage::{Abort, Call, Command, KvState, Outcome, Version, interpret_with};
 
-use super::{Limits, Lua51, digest};
+use oleaph_storage::Digest;
+
+use super::{Limits, Lua51};
 
 /// Every test of this process runs scripts with the same interpreter, of
 /// a small instruction budget so that a loop that never ends ends soon.
@@ -13,7 +15,8 @@ fn interpreting() {
 
 fn call(body: &str, keys: &[&str], args: &[&str]) -> Call {
     let words = |words: &[&str]| words.iter().map(|word| word.as_bytes().to_vec()).collect();
-    Call::new(digest(body.as_bytes()), words(keys), words(args)).with_body(body.as_bytes().to_vec())
+    Call::new(Digest::of(body.as_bytes()), words(keys), words(args))
+        .with_body(body.as_bytes().to_vec())
 }
 
 fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
@@ -198,7 +201,7 @@ fn a_script_stops_at_its_instruction_limit() {
 #[test]
 fn scripts_are_named_as_redis_names_them() {
     assert_eq!(
-        digest(b"").hex(),
+        Digest::of(b"").hex(),
         "da39a3ee5e6b4b0d3255bfef95601890afd80709"
     );
     assert_eq!(

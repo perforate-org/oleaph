@@ -679,6 +679,47 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Runs `call`, a script of another language, on `namespace`, on the
+    /// shard that holds its slot, as one command: every replica runs it
+    /// as it applies it. What it replied, in its interpreter's form.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with [`Abort::Unscripted`] when the shard holds
+    /// no body of its digest and it carries none: send it again with the
+    /// body; with [`Abort::Undeclared`] when it touched a key of no name
+    /// it declares; [`Error::Failed`] on a Byzantine fault tolerant
+    /// namespace, whose shards run no such scripts; and as
+    /// [`Direct::write`].
+    pub async fn run_call(
+        self,
+        namespace: NamespaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Vec<u8>, Error> {
+        if self.shards.assurance(namespace) != Some(Assurance::Cft) {
+            return Err(Error::Failed(
+                "scripts of another language run on crash fault tolerant namespaces".to_owned(),
+            ));
+        }
+        let key = call.body_key();
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(namespace, &key)?;
+            let error = match self
+                .propose(shard, Command::Call(call.clone()), called)
+                .await
+            {
+                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
     /// Changes `key` of `namespace` as `change` says given its value: the
     /// change commits only if no write to the key came between the read
     /// and it, and is tried again on the new value when one did. What
@@ -931,6 +972,13 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
 }
 
 /// What the operations of a script answered.
+fn called(outcome: Outcome) -> Result<Vec<u8>, Outcome> {
+    match outcome {
+        Outcome::Called { reply, .. } => Ok(reply),
+        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
+    }
+}
+
 fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
     match outcome {
         Outcome::Ran { answers, .. } => Ok(answers),

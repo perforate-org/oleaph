@@ -1167,7 +1167,6 @@ dependencies = [
  "oleaph-resp",
  "oleaph-storage",
  "proptest",
- "sha1_smol",
 ]
 
 [[package]]
@@ -1232,6 +1231,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-lua",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
@@ -1342,6 +1342,7 @@ dependencies = [
  "oleaph-wal",
  "parking_lot",
  "proptest",
+ "sha1_smol",
  "tempfile",
  "thiserror",
  "verus_builtin_macros",

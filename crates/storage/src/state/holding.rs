@@ -6,9 +6,9 @@ use std::ops::Bound;
 
 use super::medium::is_ordered;
 use super::{Keys, KvStateOn, Medium, Noted};
-use crate::command::batch::{KvOp, WriteBatch};
-use crate::command::call::{Call, Declared, Interpreted, Unread, interpreter};
-use crate::command::script::{Holding, Script, Session};
+use crate::command::batch::WriteBatch;
+use crate::command::call::Call;
+use crate::command::script::{Holding, Script};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Outcome};
 use crate::version::Version;
@@ -103,43 +103,16 @@ impl<M: Medium> KvStateOn<M> {
         call: &Call,
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        let Some(language) = interpreter() else {
-            return Ok(Outcome::Aborted(Abort::Uninterpreted));
-        };
         let mut holding = &*self;
-        let script = match call.body() {
-            Some(carried) => carried.to_vec(),
-            None => match holding.held(&call.body_key())? {
-                Some((kept, _lasting)) => kept,
-                None => return Ok(Outcome::Aborted(Abort::Unscripted)),
-            },
+        let ran = match call.run(self.clock.now(), &mut holding)? {
+            Ok(ran) => ran,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let mut declared = Declared::new(call, &mut holding);
-        let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
-        let mut session = Session::new(self.clock.now(), keys);
-        let interpreted = language.interpret(&script, call, &mut session);
-        let batch = session.into_batch();
-        let (failed, strayed) = declared.into_parts();
-        if let Some(error) = failed {
-            return Err(error);
-        }
-        let undeclared = batch
-            .ops()
-            .iter()
-            .map(KvOp::key)
-            .find(|key| !call.declares(key))
-            .map(<[u8]>::to_vec);
-        let (reply, mut writes) = match interpreted {
-            Interpreted::Replied(reply) => (reply, batch),
-            Interpreted::Failed(reply) => (reply, WriteBatch::new()),
-        };
-        if let Some(body) = call.body() {
-            writes = writes.put(call.body_key(), body.to_vec());
-        }
+        let (reply, writes, strayed) = ran.into_parts();
         if let Some(abort) = self.locks.conflict(&call.reads(), &writes) {
             return Ok(Outcome::Aborted(abort));
         }
-        if let Some(key) = strayed.or(undeclared) {
+        if let Some(key) = strayed {
             return Ok(Outcome::Aborted(Abort::Undeclared(key)));
         }
         if !writes.is_empty() {

@@ -14,7 +14,6 @@ categories.workspace = true
 mlua.workspace = true
 oleaph-resp.workspace = true
 oleaph-storage.workspace = true
-sha1_smol.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

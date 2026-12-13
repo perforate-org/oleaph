@@ -16,15 +16,12 @@
 
 mod convert;
 mod random;
-mod sha1;
 
 use std::cell::Cell;
 
 use mlua::{Function, HookTriggers, Lua, LuaOptions, StdLib, Table, Value, Variadic, VmState};
 use oleaph_resp::{Local, Protocol, Refusal, Reply, frame::Request};
-use oleaph_storage::{Call, Calling, Interpret, Interpreted};
-
-pub use self::sha1::digest;
+use oleaph_storage::{Call, Calling, Digest, Interpret, Interpreted};
 
 /// How much a script may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,7 +202,7 @@ fn sandbox(limits: Limits) -> mlua::Result<Lua> {
     )?;
     redis.set(
         "sha1hex",
-        lua.create_function(|_, text: mlua::LuaString| Ok(digest(&text.as_bytes()).hex()))?,
+        lua.create_function(|_, text: mlua::LuaString| Ok(Digest::of(&text.as_bytes()).hex()))?,
     )?;
     redis.set(
         "log",
@@ -248,7 +245,7 @@ fn command(
         ));
     }
     Ok(match oleaph_resp::read(Request::new(words)) {
-        Ok(command) => local.call(command),
+        Ok(command) => local.command(command),
         Err(refusal) => Reply::Refused(refusal),
     })
 }
