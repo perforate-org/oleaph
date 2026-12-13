@@ -1242,6 +1242,20 @@ fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
 }
 
 #[test]
+fn a_sleeping_disk_wakes_once_its_period_is_up() {
+    let (jobs, queue) = disk::way();
+    queue.here();
+    let period = Duration::from_millis(30);
+    let since = Instant::now();
+    assert!(
+        matches!(queue.sleeping(period), Err(mpsc::RecvTimeoutError::Timeout)),
+        "with nothing queued, it syncs what it owes"
+    );
+    assert!(since.elapsed() >= period, "once the period is up");
+    drop(jobs);
+}
+
+#[test]
 fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
     let (jobs, queue) = disk::way();
     let (ready, named) = mpsc::channel();
