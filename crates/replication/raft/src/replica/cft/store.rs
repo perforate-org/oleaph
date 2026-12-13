@@ -3,18 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use oleaph_cft::{Index, Members};
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_storage::KvState;
+use openraft_rt::{AsyncRuntime, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Nursery};
 use super::post::Directory;
 use super::{Reach, Replica};
-use crate::config::{Config, Settings};
+use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::keys::empty;
 use crate::layout::{Layout, Seed};
@@ -24,6 +25,8 @@ use crate::replica::{Member, Stop};
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
+#[cfg(test)]
+mod on_threads;
 #[cfg(test)]
 mod tests;
 
@@ -88,10 +91,11 @@ impl<C: Config, T: Transport> Store<C, T> {
                 settings,
                 reach: Reach::new(transport, directory, me),
                 replicas: Arc::default(),
-                nursery: Nursery::default(),
+                nursery: Nursery::driven(C::DRIVE),
                 opening: Mutex::new(()),
             }),
         };
+        store.plant_sown();
         {
             let _opening = store.shared.opening.lock();
             for shard in shards {
@@ -100,6 +104,26 @@ impl<C: Config, T: Transport> Store<C, T> {
         }
         store.shared.plant()?;
         Ok(store)
+    }
+
+    /// Has a task on the runtime plant the seeds the store's splits write
+    /// on threads of their own once they are in place: opening a replica
+    /// starts tasks, which only the runtime can. Replicas driven by the
+    /// runtime write their seeds before the split applies.
+    fn plant_sown(&self) {
+        if C::DRIVE != Drive::Threads {
+            return;
+        }
+        let (tell, sown) = <<C::Runtime as AsyncRuntime>::Watch as Watch>::channel(0_u64);
+        let tell = Mutex::new(tell);
+        self.shared.nursery.planting(move || {
+            let _changed = tell.lock().send_if_modified(|count| {
+                *count = count.wrapping_add(1);
+                true
+            });
+        });
+        let planting = plant_when_sown::<C, T>(Arc::downgrade(&self.shared), sown);
+        drop(C::Runtime::spawn(planting));
     }
 
     /// Starts a new cluster: sows and opens the replicas of
@@ -358,6 +382,22 @@ impl<C: Config, T: Transport> Shared<C, T> {
     }
 }
 
+/// Plants the seeds of `shared`'s splits each time `sown` says that seeds
+/// written on threads of their own are in place, until the store closes.
+/// Should planting fail, the next call that plants seeds tries again: a
+/// message to a shard the node does not hold yet, or a split.
+async fn plant_when_sown<C: Config, T: Transport>(
+    shared: Weak<Shared<C, T>>,
+    mut sown: <<C::Runtime as AsyncRuntime>::Watch as Watch>::Receiver<u64>,
+) {
+    while sown.changed().await.is_ok() {
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let _planted = shared.plant();
+    }
+}
+
 /// Delivers messages from other nodes to the replicas of one store. Clones
 /// deliver to the same store.
 #[derive(Debug)]
@@ -410,6 +450,14 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         let held = self.shared.replicas.lock().get(&shard).cloned();
         let replica = held.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
+        // Its seed may still be written on a thread of its own.
+        if self.shared.nursery.sowing(right) {
+            let nursery = self.shared.nursery.clone();
+            C::Runtime::spawn_blocking(move || nursery.sown(right))
+                .await
+                .and_then(|sown| sown)
+                .map_err(Error::from)?;
+        }
         self.shared.plant()?;
         Ok(halves)
     }

@@ -129,6 +129,7 @@ fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     let mut machine = filled(&replica, 4);
     let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    replica.nursery.sown(ShardId::new(9)).unwrap();
     let seeds = replica.layout.seeds().unwrap();
     let [(id, Seed::Encoded(seed))] = seeds.as_slice() else {
         panic!("one encoded seed: {seeds:?}")
@@ -166,6 +167,7 @@ fn the_right_half_opens_as_the_split_left_it() {
             .apply(Index::new(7), &split(9).encode().unwrap())
             .is_ok()
     );
+    replica.nursery.sown(ShardId::new(9)).unwrap();
     let seeds = replica.layout.seeds().unwrap();
     let [(_, Seed::Encoded(seed))] = seeds.as_slice() else {
         panic!("one encoded seed: {seeds:?}")
@@ -512,4 +514,27 @@ fn a_write_a_leader_dropped_never_applies() {
         ),
         "a write applied before, again"
     );
+}
+
+#[test]
+fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
+    let mut replica = Replica::new(Keys::InMemory);
+    replica.nursery = Nursery::driven(crate::config::Drive::Threads);
+    let (tell, told) = std::sync::mpsc::channel();
+    replica.nursery.planting(move || tell.send(()).unwrap());
+    let mut machine = filled(&replica, 4);
+    let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+    assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    // The image past the split waits for the seed, which its log sows.
+    let _image = machine.image(Index::new(7)).unwrap();
+    assert!(!replica.nursery.sowing(ShardId::new(9)), "written first");
+    told.recv().unwrap();
+    let seeds = replica.layout.seeds().unwrap();
+    let [(_, Seed::Encoded(seed))] = seeds.as_slice() else {
+        panic!("one encoded seed: {seeds:?}")
+    };
+    let (held, sown) = seed.decode::<Held>().unwrap();
+    assert_eq!(held.applied, Index::new(7), "as of the split");
+    let right = replica.open_shard(ShardId::new(9));
+    assert_eq!(keys(&right), sown, "the state the seed holds");
 }
