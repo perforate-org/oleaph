@@ -21,7 +21,7 @@ fn run_all(held: &mut Living, commands: &[&[&str]]) -> (Vec<Reply>, Vec<KvOp>) {
         let local = Local::new(&mut session);
         commands
             .iter()
-            .map(|words| local.call(command(words)))
+            .map(|words| local.command(command(words)))
             .collect()
     };
     (replies, session.into_batch().ops().to_vec())

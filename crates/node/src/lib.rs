@@ -129,6 +129,18 @@ async fn announce(
     Ok(())
 }
 
+/// Runs Lua scripts in this process's states from now on, when the node
+/// is built with them; a process that runs them already goes on so.
+#[cfg(feature = "lua")]
+fn speak_lua() {
+    let lua = Arc::new(oleaph_lua::Lua51::default());
+    let _already = oleaph_storage::interpret_with(lua);
+}
+
+/// Leaves this process's states without Lua: the node is built without it.
+#[cfg(not(feature = "lua"))]
+const fn speak_lua() {}
+
 /// Runs the node `settings` describe until the console says `quit` or
 /// closes.
 ///
@@ -386,6 +398,7 @@ struct Opened {
 }
 
 async fn open(settings: &Settings, secret: NodeSecret) -> Result<Opened, NodeError> {
+    speak_lua();
     let member = Member::new(settings.id(), secret);
     let bootstrap: BTreeMap<_, _> = settings
         .peers()

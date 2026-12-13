@@ -45,8 +45,8 @@ mod serve;
 
 pub use command::{
     Added, Answer, Ask, Asked, Beat, Blocking, Bounds, Catalog, Channel, Combine, Command, Control,
-    Ends, Gathered, Hash, List, Listened, Lives, Many, Order, Place, Reading, Renew, Sample, Score,
-    Seek, Shown, Side, Sorted, Taking, Tally, Told, Unsorted, When, Whole,
+    Ends, Eval, Gathered, Hash, List, Listened, Lives, Many, Order, Place, Reading, Renew, Sample,
+    Score, Seek, Shown, Side, Sorted, Taking, Tally, Told, Unsorted, When, Whole,
 };
 pub use connection::{After, Connection, Databases, Local, Relay, Server};
 pub use grammar::read;

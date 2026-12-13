@@ -26,8 +26,8 @@ use self::unsorted::Membered;
 pub(super) use self::unsorted::{combined, moving, reply_gathered, stored};
 use super::{telling, unexpected};
 use crate::command::{
-    Answer, Ask, Blocking, Channel, Combine, Command, Control, Ends, Gathered, Lives, Many, Multi,
-    Reading, Renew, Seek, Told, When, Whole,
+    Answer, Ask, Blocking, Channel, Combine, Command, Control, Ends, Eval, Gathered, Lives, Many,
+    Multi, Reading, Renew, Seek, Told, When, Whole,
 };
 use crate::part;
 use crate::pattern::Pattern;
@@ -75,6 +75,8 @@ pub(super) enum Alone {
     Move(Vec<u8>, Vec<u8>, Vec<u8>),
     /// About channels.
     Channel(Channel),
+    /// About Lua scripts.
+    Eval(Eval),
     /// A pop that waits while the lists are empty.
     Blocking(Blocking),
 }
@@ -245,6 +247,7 @@ impl Plan {
             Command::Control(control) => return Err(Alone::Control(control)),
             Command::Multi(multi) => return Err(Alone::Multi(multi)),
             Command::Channel(channel) => return Err(Alone::Channel(channel)),
+            Command::Eval(eval) => return Err(Alone::Eval(eval)),
             Command::Blocking(blocking) => return Err(Alone::Blocking(blocking)),
             Command::Scan {
                 cursor,

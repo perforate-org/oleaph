@@ -1,0 +1,106 @@
+//! `EVAL`, `EVALSHA` and `SCRIPT`: Lua scripts, run where their keys are
+//! as the shard applies them.
+//!
+//! A call carries its script's digest alone. When the shard holds no
+//! body of that digest, the gateway sends the call again with the body,
+//! which the shard then keeps: the body of `EVAL`, or one the server
+//! keeps from an `EVAL` or `SCRIPT LOAD` before.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use oleaph_client::Error;
+use oleaph_storage::{Abort, Call, Digest};
+use parking_lot::Mutex;
+
+use super::unexpected;
+use crate::command::Eval;
+use crate::keyspace::Keyspace;
+use crate::refusal::Refusal;
+use crate::reply::Reply;
+
+/// The scripts a server keeps, by digest, to send a shard that holds
+/// none of them.
+#[derive(Debug, Default)]
+pub(super) struct Scripts(Mutex<HashMap<Digest, Arc<[u8]>>>);
+
+impl Scripts {
+    /// Keeps `body`: its digest.
+    fn keep(&self, body: &[u8]) -> Digest {
+        let digest = Digest::of(body);
+        let _before = self.0.lock().insert(digest, Arc::from(body));
+        digest
+    }
+
+    /// The body of `digest`, if it is kept.
+    fn body(&self, digest: Digest) -> Option<Arc<[u8]>> {
+        self.0.lock().get(&digest).cloned()
+    }
+
+    /// Runs `eval` on `keyspace`, once `routed` finds the keys of a
+    /// script's names on one shard.
+    pub(super) async fn eval(
+        &self,
+        keyspace: &impl Keyspace,
+        eval: Eval,
+        routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
+    ) -> Result<Reply, Refusal> {
+        match eval {
+            Eval::Body { body, keys, args } => {
+                routed(&keys)?;
+                let digest = self.keep(&body);
+                call(
+                    keyspace,
+                    Call::new(digest, keys, args),
+                    Some(Arc::from(body)),
+                )
+                .await
+            }
+            Eval::Digest { digest, keys, args } => {
+                let digest = digest.ok_or(Refusal::NoScript)?;
+                routed(&keys)?;
+                call(keyspace, Call::new(digest, keys, args), self.body(digest)).await
+            }
+            Eval::Load(body) => Ok(Reply::Bulk(self.keep(&body).hex().into_bytes())),
+            Eval::Exists(digests) => Ok(Reply::Array(
+                digests
+                    .into_iter()
+                    .map(|digest| {
+                        let kept = digest.and_then(|digest| self.body(digest));
+                        Reply::Integer(i64::from(kept.is_some()))
+                    })
+                    .collect(),
+            )),
+            Eval::Flush => {
+                self.0.lock().clear();
+                Ok(Reply::OK)
+            }
+        }
+    }
+}
+
+/// Runs `call` on `keyspace`, and again with `body` when the shard holds
+/// none of its digest.
+async fn call(
+    keyspace: &impl Keyspace,
+    call: Call,
+    body: Option<Arc<[u8]>>,
+) -> Result<Reply, Refusal> {
+    let replied = match keyspace.call(call.clone()).await {
+        Err(Error::Refused(Abort::Unscripted)) => {
+            let body = body.ok_or(Refusal::NoScript)?;
+            keyspace.call(call.with_body(body.to_vec())).await
+        }
+        other => other,
+    };
+    match replied {
+        Ok(reply) => Reply::decode(&reply).ok_or_else(|| unexpected(None)),
+        Err(Error::Refused(Abort::Unscripted)) => Err(Refusal::NoScript),
+        Err(Error::Refused(Abort::Undeclared(_))) => Err(Refusal::Undeclared),
+        Err(Error::Refused(Abort::Uninterpreted)) => Err(Refusal::NoLua),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

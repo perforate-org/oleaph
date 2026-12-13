@@ -94,6 +94,50 @@ impl Reply {
         Self::Integer(i64::try_from(count).unwrap_or(i64::MAX))
     }
 
+    /// Reads a reply [`Reply::encode`] wrote in RESP3, as a script's
+    /// reply comes from where it ran: a status, error, integer, bulk
+    /// string, nil or array; an error as [`Refusal::Scripted`]. `None`
+    /// when `bytes` hold anything else, or more.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (reply, rest) = Self::decode_one(bytes)?;
+        rest.is_empty().then_some(reply)
+    }
+
+    fn decode_one(bytes: &[u8]) -> Option<(Self, &[u8])> {
+        let (&tag, after) = bytes.split_first()?;
+        let end = after.windows(2).position(|pair| pair == b"\r\n")?;
+        let text = std::str::from_utf8(after.get(..end)?).ok()?;
+        let mut rest = after.get(end.checked_add(2)?..)?;
+        let reply = match tag {
+            b'+' => Self::Status(Cow::Owned(text.to_owned())),
+            b'-' => Self::Refused(Refusal::Scripted(text.to_owned())),
+            b':' => Self::Integer(text.parse().ok()?),
+            b'_' if text.is_empty() => Self::Nil,
+            b'$' => {
+                let length: usize = text.parse().ok()?;
+                let bulk = rest.get(..length)?.to_vec();
+                if rest.get(length..length.checked_add(2)?)? != b"\r\n" {
+                    return None;
+                }
+                rest = rest.get(length.checked_add(2)?..)?;
+                Self::Bulk(bulk)
+            }
+            b'*' => {
+                let count: usize = text.parse().ok()?;
+                let mut items = Vec::with_capacity(count.min(rest.len()));
+                for _ in 0..count {
+                    let (item, after_item) = Self::decode_one(rest)?;
+                    items.push(item);
+                    rest = after_item;
+                }
+                Self::Array(items)
+            }
+            _ => return None,
+        };
+        Some((reply, rest))
+    }
+
     /// Appends the reply as `protocol` writes it.
     pub fn encode(&self, protocol: Protocol, out: &mut Vec<u8>) {
         match self {
@@ -172,6 +216,44 @@ mod tests {
         let mut out = Vec::new();
         reply.encode(protocol, &mut out);
         String::from_utf8(out).unwrap()
+    }
+
+    fn scripted() -> impl proptest::strategy::Strategy<Value = Reply> {
+        use proptest::prelude::*;
+        let leaf = prop_oneof![
+            "[a-z ]{0,8}".prop_map(|text| Reply::Status(text.into())),
+            "[A-Z]{1,4} [a-z ]{0,8}".prop_map(|text| Reply::Refused(Refusal::Scripted(text))),
+            any::<i64>().prop_map(Reply::Integer),
+            proptest::collection::vec(any::<u8>(), 0..12).prop_map(Reply::Bulk),
+            Just(Reply::Nil),
+        ];
+        leaf.prop_recursive(3, 24, 4, |inner| {
+            proptest::collection::vec(inner, 0..4).prop_map(Reply::Array)
+        })
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_scripts_reply_reads_back(reply in scripted()) {
+            let mut out = Vec::new();
+            reply.encode(Protocol::Resp3, &mut out);
+            proptest::prop_assert_eq!(Reply::decode(&out), Some(reply));
+            out.push(b'x');
+            proptest::prop_assert_eq!(Reply::decode(&out), None, "bytes left over");
+        }
+    }
+
+    #[test]
+    fn what_a_script_never_replies_does_not_read_back() {
+        for bytes in [
+            &b"%1\r\n"[..],
+            b"$3\r\nab\r\n",
+            b":x\r\n",
+            b"+ok",
+            b"_x\r\n",
+        ] {
+            assert_eq!(Reply::decode(bytes), None, "{bytes:?}");
+        }
     }
 
     #[test]

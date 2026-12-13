@@ -157,6 +157,18 @@ pub enum Refusal {
     /// pop, where the keys are.
     #[error("ERR This Redis command is not allowed from script")]
     NotFromScript,
+    /// A count of keys of `EVAL` past the words that follow it.
+    #[error("ERR Number of keys can't be greater than number of args")]
+    KeysPastArgs,
+    /// `EVALSHA` of a script the server does not keep.
+    #[error("NOSCRIPT No matching script. Please use EVAL.")]
+    NoScript,
+    /// A script touched a key of a name it did not declare in `KEYS`.
+    #[error("ERR Script attempted to access a key not declared in KEYS")]
+    Undeclared,
+    /// The server runs no Lua scripts: its nodes were built without them.
+    #[error("ERR this server runs no Lua scripts")]
+    NoLua,
     /// A script failed, or replied an error of its own: the whole error,
     /// its code first.
     #[error("{0}")]

@@ -11,7 +11,7 @@ use futures_util::FutureExt as _;
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Sorted};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Answer, End, Holding, KeyValue, Script, Session, Span, Version, WriteBatch,
+    Abort, Answer, Call, End, Holding, KeyValue, Script, Session, Span, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -51,7 +51,7 @@ where
     /// Runs `command` on the session: its reply. Its writes count once it
     /// replies well, and a refused command writes nothing. A command that
     /// only a gateway runs is refused ([`Refusal::NotFromScript`]).
-    pub fn call(&self, command: Command) -> Reply {
+    pub fn command(&self, command: Command) -> Reply {
         if let Err(refusal) = super::scripted(&command) {
             return refusal.into();
         }
@@ -99,6 +99,10 @@ where
     async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
         self.with(|session| session.run_all(script.ops()))?
             .map_err(|failure| Error::Refused(Abort::Failed(failure)))
+    }
+
+    async fn call(&self, _call: Call) -> Result<Vec<u8>, Error> {
+        Err(unlocal("a script within a script"))
     }
 
     async fn watch(&self, _keys: &[Vec<u8>]) -> Result<Version, Error> {

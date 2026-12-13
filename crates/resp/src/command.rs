@@ -423,6 +423,8 @@ pub enum Command {
     /// A command about channels, which carry messages to whoever
     /// listens and keep none.
     Channel(Channel),
+    /// A command about Lua scripts.
+    Eval(Eval),
 }
 
 /// A pop from lists that waits, up to its timeout, while they are empty:
@@ -490,6 +492,38 @@ pub enum Channel {
     NumSub(Vec<Vec<u8>>),
     /// `PUBSUB NUMPAT`: how many patterns are listened on.
     NumPat,
+}
+
+/// A command about Lua scripts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Eval {
+    /// `EVAL script numkeys [key ...] [arg ...]` and `EVAL_RO`: run the
+    /// script on the keys, given the arguments.
+    Body {
+        /// The script.
+        body: Vec<u8>,
+        /// The names of the keys it touches.
+        keys: Vec<Vec<u8>>,
+        /// What it is given.
+        args: Vec<Vec<u8>>,
+    },
+    /// `EVALSHA sha1 numkeys [key ...] [arg ...]` and `EVALSHA_RO`: run
+    /// the script of that digest, `None` when the words name no digest.
+    Digest {
+        /// The script's digest.
+        digest: Option<oleaph_storage::Digest>,
+        /// The names of the keys it touches.
+        keys: Vec<Vec<u8>>,
+        /// What it is given.
+        args: Vec<Vec<u8>>,
+    },
+    /// `SCRIPT LOAD script`: keep the script, and answer its digest.
+    Load(Vec<u8>),
+    /// `SCRIPT EXISTS sha1 ...`: whether each script is kept.
+    Exists(Vec<Option<oleaph_storage::Digest>>),
+    /// `SCRIPT FLUSH [ASYNC | SYNC]`: keep none.
+    Flush,
 }
 
 /// How a command on several sets combines them.
