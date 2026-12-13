@@ -109,3 +109,29 @@ fn chunks_past_the_bytes_let_the_others_go() {
         .unwrap();
     assert_eq!(spared(&compiled, &lua, source(1)), 0, "two pass the bytes");
 }
+
+#[test]
+fn chunks_up_to_the_bytes_are_kept() {
+    let lua = Lua::new();
+    let compiled = Compiled::default();
+    let _whole = compiled
+        .chunk(source(0), env(&lua, 0), costing(&lua, MOST_BYTES))
+        .unwrap();
+    assert_eq!(
+        spared(&compiled, &lua, source(0)),
+        MOST_BYTES,
+        "the bytes alone"
+    );
+    let halves = Compiled::default();
+    let half = MOST_BYTES.div_euclid(2);
+    for index in 1..=2 {
+        let _half = halves
+            .chunk(source(index), env(&lua, 0), costing(&lua, half))
+            .unwrap();
+    }
+    assert_eq!(
+        spared(&halves, &lua, source(1)),
+        half,
+        "two make the bytes"
+    );
+}
