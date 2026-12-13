@@ -605,6 +605,12 @@ impl Ledger {
         self.height
     }
 
+    /// The time of the last block it applied, or zero before the first.
+    #[must_use]
+    pub const fn now(&self) -> Time {
+        self.receipts.now()
+    }
+
     /// What became of `ingress`, as of the last decided block.
     #[must_use]
     pub fn lookup(&self, ingress: &Ingress) -> Lookup {

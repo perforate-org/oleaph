@@ -19,7 +19,7 @@ use self::leaves::{Leaves, Signer};
 pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
 pub(crate) use self::step::{Heard, Record};
-use crate::attest::{Attestation, Attestations};
+use crate::attest::{Attestation, Attestations, Attesting};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
 };
@@ -142,8 +142,9 @@ pub enum Event {
     /// [`Forge`].
     Forged(Forged),
     /// The replica applied the blocks up to a height, and its state there
-    /// has an attested root, for the committee to attest.
-    Stated(Height, Digest),
+    /// has an attested root, for the committee to attest: now, or, unless
+    /// its view is idle, when a view next stalls.
+    Stated(Height, Digest, Attesting),
 }
 
 /// One replica of a shard: rounds of ranked proposers, as the Internet
@@ -907,9 +908,13 @@ impl Core {
                 self.count(share);
                 Ok(())
             }
-            Event::Stated(height, root) => {
+            Event::Stated(height, root, attesting) => {
                 self.stated = Some((height, root));
-                self.attest();
+                // A block after the first in its window is attested once
+                // nothing follows it: the state stays there for a while.
+                if attesting == Attesting::Now || self.idle() {
+                    self.attest();
+                }
                 Ok(())
             }
             Event::Forged(forged) => {

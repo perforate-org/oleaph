@@ -17,8 +17,13 @@
 /// - The network is a pool of every attestation ever signed. Any replica
 ///   may take in any of them, at any time, in any order, or never.
 /// - Each correct replica's clock runs on its own, never back. It attests
-///   when its ledger reaches a height (`Event::Stated`), and again
-///   whenever a view times out (`Core::expire`), by its clock.
+///   when its ledger reaches a height the blocks' times pick
+///   (`Event::Stated` with `Attesting::Now`, the first block of each
+///   `Attesting::WINDOW`, or any height once its view is idle), and again
+///   whenever a view times out (`Core::expire`), by its clock. Which
+///   heights it attests on reaching them is left open: a ledger may move
+///   up a height without attesting it, and `expire` attests the height it
+///   is at, at any time, as an idle view's attestation does too.
 /// - A replica keeps, for each height from its own on, the newest
 ///   attestation of each member (`Attestations::count`); how far ahead it
 ///   keeps them (`AHEAD`) is a matter of memory, not safety, and is left
@@ -157,6 +162,19 @@ module attest {
     },
   }
 
+  /// A correct replica's ledger applies the next height, a block in a
+  /// window that one before it was attested in: it attests when a view
+  /// next times out.
+  action advanceQuietly(r: str): bool = all {
+    Correct.contains(r),
+    height.get(r) < MaxHeight,
+    height' = height.setBy(r, h => h + 1),
+    clock' = clock,
+    pool' = pool,
+    kept' = kept,
+    certified' = certified,
+  }
+
   /// A correct replica's view times out: it attests again, by its clock.
   action expire(r: str): bool = all {
     Correct.contains(r),
@@ -206,7 +224,7 @@ module attest {
 
   action step: bool = any {
     nondet r = oneOf(Correct)
-    any { advance(r), expire(r), tick(r) },
+    any { advance(r), advanceQuietly(r), expire(r), tick(r) },
     nondet r = oneOf(Correct)
     nondet a = oneOf(pool)
     receive(r, a),
@@ -301,6 +319,20 @@ module n4f1 {
         assert(certified.get("n1").exists(c => c.time == 1)),
         assert(safety),
         tick("n3"),
+      })
+
+  /// A height reached quietly is certified once the views time out.
+  run aQuietHeightIsAttestedOnATimeoutTest =
+    init
+      .then(advanceQuietly("n1"))
+      .then(advanceQuietly("n2"))
+      .then(all { assert(pool == Set()), expire("n2") })
+      .then(receive("n1", { signer: "n2", height: 1, root: 1, time: 0 }))
+      .then(all { assert(certified.get("n1") == Set()), expire("n1") })
+      .then(all {
+        assert(certified.get("n1").exists(c => c.height == 1 and c.root == 1)),
+        assert(safety),
+        tick("n1"),
       })
 
   /// The faulty n4 attests the true root: it counts like anyone's.

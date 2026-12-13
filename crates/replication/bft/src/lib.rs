@@ -73,7 +73,7 @@ mod view;
 mod vote;
 mod wire;
 
-pub use attest::{Attestation, StateCertificate};
+pub use attest::{Attestation, Attesting, StateCertificate};
 pub use block::{
     Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedBatch, SignedIngress,
 };
