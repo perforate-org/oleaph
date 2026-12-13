@@ -26,6 +26,8 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
 #[cfg(test)]
+mod on_threads;
+#[cfg(test)]
 mod tests;
 
 /// The replicas a store holds, by shard.

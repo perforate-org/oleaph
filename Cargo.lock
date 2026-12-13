@@ -1195,10 +1195,12 @@ dependencies = [
  "oleaph-wal",
  "openraft-rt",
  "openraft-rt-sim",
+ "openraft-rt-tokio",
  "parking_lot",
  "proptest",
  "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

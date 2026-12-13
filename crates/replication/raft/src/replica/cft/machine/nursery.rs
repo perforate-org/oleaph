@@ -310,4 +310,11 @@ mod tests {
         wrote.join().unwrap();
         assert!(!nursery.sowing(shard));
     }
+
+    #[test]
+    fn a_nursery_shows_whom_it_tells_of_seeds() {
+        let nursery = Nursery::default();
+        nursery.planting(|| ());
+        assert!(format!("{nursery:?}").contains("Planting"), "{nursery:?}");
+    }
 }
