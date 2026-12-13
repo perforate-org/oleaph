@@ -79,7 +79,8 @@ impl Tally {
             | Reply::Misrouted(_)
             | Reply::Refused(_)
             | Reply::Failed(_)
-            | Reply::Status(_)) => self.vote(other),
+            | Reply::Status(_)
+            | Reply::Statuses(_)) => self.vote(other),
         }
     }
 

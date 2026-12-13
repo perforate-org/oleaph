@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use oleaph_bft::{
     DRIFT, Epoch, Grounds, Host, ImportStep, Ingress, IngressId, LIFETIME, Nonce, Order, Replica,
-    SignedIngress, Time,
+    Settled, SignedBatch, SignedIngress, Time,
 };
 use oleaph_crypto::{Chain, SigningKey};
 use oleaph_shard::Shard;
@@ -130,6 +130,38 @@ impl Signer {
         Some([Call::Submit(order.encode()), status])
     }
 
+    /// `commands`, each the bytes of a command, as ingresses for `shard`
+    /// that expire a lifetime after `now`, signed together: the call that
+    /// hands them to a member, and for each the call that asks what became
+    /// of it. One goes alone, as [`Signer::sign`] signs it; `None` when
+    /// there are none or more than a [`SignedBatch`] holds.
+    pub(crate) fn sign_batch(
+        &self,
+        shard: &Shard,
+        commands: Vec<Vec<u8>>,
+        now: Deadline,
+    ) -> Option<(Call, Vec<Call>)> {
+        let (ingresses, statuses): (Vec<Ingress>, Vec<Call>) = commands
+            .into_iter()
+            .map(|command| self.unsigned(command, now))
+            .unzip();
+        let order = match <[Ingress; 1]>::try_from(ingresses) {
+            Ok([ingress]) => Order::Command(SignedIngress::delegated(
+                self.chain.clone(),
+                &self.session,
+                shard,
+                ingress,
+            )),
+            Err(ingresses) => Order::Batch(SignedBatch::delegated(
+                self.chain.clone(),
+                &self.session,
+                shard,
+                ingresses,
+            )?),
+        };
+        Some((Call::Submit(order.encode()), statuses))
+    }
+
     /// `step`, on `grounds`, as [`Signer::sign`] signs a command.
     pub(crate) fn sign_import(
         &self,
@@ -146,6 +178,14 @@ impl Signer {
     /// lifetime after `now`, signed, and the call that asks what became of
     /// it.
     fn ingress(&self, shard: &Shard, command: Vec<u8>, now: Deadline) -> (SignedIngress, Call) {
+        let (ingress, status) = self.unsigned(command, now);
+        let signed = SignedIngress::delegated(self.chain.clone(), &self.session, shard, ingress);
+        (signed, status)
+    }
+
+    /// `command` as an ingress that expires a lifetime after `now`, not
+    /// signed yet, and the call that asks what became of it.
+    fn unsigned(&self, command: Vec<u8>, now: Deadline) -> (Ingress, Call) {
         let ingress = Ingress::new(
             moment(now).after(LIFETIME),
             self.nonces.next(),
@@ -156,8 +196,7 @@ impl Signer {
             ingress: *ingress.id().as_bytes(),
             expiry: ingress.expiry().get(),
         };
-        let signed = SignedIngress::delegated(self.chain.clone(), &self.session, shard, ingress);
-        (signed, status)
+        (ingress, status)
     }
 }
 
@@ -193,11 +232,15 @@ pub async fn answer_bft<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
                     replica.offer_grounded(signed, grounds).await
                 }
                 Ok(Order::Import(signed, grounds)) => replica.offer_import(signed, grounds).await,
+                Ok(Order::Batch(batch)) => replica.offer_batch(batch).await,
                 Ok(Order::Change(_) | _) | Err(_) => {
                     return Reply::Failed("a submission is a signed ingress".to_owned());
                 }
             };
             match settled {
+                Ok(Settled::Batch(settled)) => {
+                    Reply::Statuses(settled.into_iter().map(told).collect())
+                }
                 Ok(settled) => Reply::Status(told(settled)),
                 Err(error) => Reply::Failed(error.to_string()),
             }

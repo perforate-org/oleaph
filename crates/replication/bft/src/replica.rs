@@ -30,7 +30,7 @@ use parking_lot::Mutex;
 pub(crate) use self::receipts::Receipts;
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
 use crate::attest::StateCertificate;
-use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedIngress};
+use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
@@ -1038,7 +1038,8 @@ impl<H: Host> Replica<H> {
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
-            | Settled::Unlisted(_)) => Err(Error::Failed(
+            | Settled::Unlisted(_)
+            | Settled::Batch(_)) => Err(Error::Failed(
                 format!("the endorsement settled as {other:?}").into(),
             )),
         }
@@ -1077,7 +1078,8 @@ impl<H: Host> Replica<H> {
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
-            | Settled::Unlisted(_)) => Err(Error::Failed(
+            | Settled::Unlisted(_)
+            | Settled::Batch(_)) => Err(Error::Failed(
                 format!("the change settled as {other:?}").into(),
             )),
         }
@@ -1164,7 +1166,8 @@ impl<H: Host> Replica<H> {
             | Settled::Drafted(..)
             | Settled::Unimported(_)
             | Settled::Listed(..)
-            | Settled::Unlisted(_)) => Err(Error::Failed(
+            | Settled::Unlisted(_)
+            | Settled::Batch(_)) => Err(Error::Failed(
                 format!("the amendment settled as {other:?}").into(),
             )),
         }
@@ -1203,7 +1206,8 @@ impl<H: Host> Replica<H> {
             | Settled::Imported(_)
             | Settled::Asked(_)
             | Settled::Drafted(..)
-            | Settled::Unimported(_)) => Err(Error::Failed(
+            | Settled::Unimported(_)
+            | Settled::Batch(_)) => Err(Error::Failed(
                 format!("the proofs settled as {other:?}").into(),
             )),
         }
@@ -1243,6 +1247,17 @@ impl<H: Host> Replica<H> {
     /// it waited.
     pub async fn offer(&self, signed: SignedIngress) -> Result<Settled> {
         self.submit(Order::Command(signed)).await
+    }
+
+    /// Offers `batch`, ingresses one key signed together, as
+    /// [`Replica::offer`] offers one: [`Settled::Batch`] tells what became
+    /// of each, unless the batch as a whole was forged or garbled.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn offer_batch(&self, batch: SignedBatch) -> Result<Settled> {
+        self.submit(Order::Batch(batch)).await
     }
 
     /// Offers `signed`, a decision on a transaction across shards, with
@@ -1379,7 +1394,8 @@ impl<H: Host> Replicated for Replica<H> {
             | Settled::Unimported(_)
             | Settled::Amended(_)
             | Settled::Listed(..)
-            | Settled::Unlisted(_)) => Err(Error::Failed(
+            | Settled::Unlisted(_)
+            | Settled::Batch(_)) => Err(Error::Failed(
                 format!("the command settled as {other:?}").into(),
             )),
         }

@@ -109,6 +109,7 @@ const APPENDED: u8 = 22;
 const WITNESSED: u8 = 23;
 const RANKED: u8 = 24;
 const INDEXED: u8 = 25;
+const STATUSES: u8 = 26;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -384,6 +385,9 @@ pub enum Reply {
     Failed(String),
     /// The answer to [`Call::Submit`] and [`Call::Status`].
     Status(Status),
+    /// The answer to [`Call::Submit`] of a batch of ingresses: what became
+    /// of each, in order.
+    Statuses(Vec<Status>),
     /// The answer to [`Call::Certified`]: a proof, and its certificate.
     Certified(Vec<u8>),
     /// The member cannot prove its state yet: not enough members attested
@@ -731,6 +735,7 @@ impl Reply {
             | Self::Refused(_)
             | Self::Failed(_)
             | Self::Status(_)
+            | Self::Statuses(_)
             | Self::Certified(_)
             | Self::Uncertified
             | Self::Vouchers(_)
@@ -809,6 +814,7 @@ impl Reply {
                 out.push(STATUSED);
                 status.encode(&mut out)?;
             }
+            Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Certified(certified) => {
                 out.push(CERTIFIED);
                 put_bytes(&mut out, certified)?;
@@ -893,6 +899,13 @@ impl Reply {
                 String::from_utf8(reader.bytes()?.to_vec()).map_err(|_| DecodeError::Invalid)?,
             ),
             STATUSED => Self::Status(Status::decode(&mut reader)?),
+            STATUSES => {
+                let mut statuses = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    statuses.push(Status::decode(&mut reader)?);
+                }
+                Self::Statuses(statuses)
+            }
             CERTIFIED => Self::Certified(reader.bytes()?.to_vec()),
             UNCERTIFIED => Self::Uncertified,
             VOUCHED => Self::Vouchers(reader.bytes()?.to_vec()),
@@ -916,6 +929,13 @@ impl Reply {
         reader.finish()?;
         Ok(reply)
     }
+}
+
+/// Appends [`Reply::Statuses`] with `statuses`.
+fn put_statuses(out: &mut Vec<u8>, statuses: &[Status]) -> io::Result<()> {
+    out.push(STATUSES);
+    put_count(out, statuses.len())?;
+    statuses.iter().try_for_each(|status| status.encode(out))
 }
 
 impl Status {

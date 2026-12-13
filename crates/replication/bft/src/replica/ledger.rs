@@ -26,7 +26,7 @@ use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::block::{Block, Order};
-use crate::block::{Forgery, Ingress, IngressId, SignedIngress};
+use crate::block::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
 use crate::checkpoint::{CheckpointCertificate, Framed, Height, Interval};
 use crate::committee::Vouchers;
 use crate::core::{Annals, Recovered};
@@ -108,6 +108,9 @@ pub enum Settled {
     /// A step of an import the ledger refused, for the reason given: it
     /// changes nothing.
     Unimported(Unimported),
+    /// What became of each ingress of a [`SignedBatch`], in order, as of
+    /// a command each.
+    Batch(Vec<Self>),
 }
 
 impl Settled {
@@ -682,6 +685,7 @@ impl Ledger {
                     |ingress| self.import(&ingress, &grounded(&grounds)),
                 );
             }
+            Ok(Order::Batch(batch)) => return self.settle_batch(batch, time),
             Ok(Order::Change(change)) => return Settled::Change(change.epoch()),
             Ok(Order::Endorse(..) | Order::Divide(..)) => return Settled::Endorsed,
             Ok(Order::Introduce(_)) => return Settled::Introduced,
@@ -718,13 +722,41 @@ impl Ledger {
             )
     }
 
+    /// What becomes of each ingress of `batch`, in a block made at `time`,
+    /// as of a command each: its signature is checked once for them all,
+    /// and a forgery forges them all.
+    fn settle_batch(&mut self, batch: SignedBatch, time: Time) -> Settled {
+        if let Err(forgery) = batch.verify(self.state.shard(), time, &self.trust) {
+            return Settled::Forged(forgery);
+        }
+        Settled::Batch(
+            batch
+                .into_ingresses()
+                .into_iter()
+                .map(|ingress| {
+                    self.fresh(ingress)
+                        .and_then(|ingress| self.written(ingress))
+                        .map_or_else(
+                            |settled| *settled,
+                            |ingress| self.command(ingress, &Grounds::default()),
+                        )
+                })
+                .collect(),
+        )
+    }
+
     /// The ingress `signed` carries, if it speaks for its sender, comes in
     /// time, for the first time; or what became of it.
     fn admit(&self, signed: SignedIngress, time: Time) -> Result<Ingress, Box<Settled>> {
         if let Err(forgery) = signed.verify(self.state.shard(), time, &self.trust) {
             return Err(Box::new(Settled::Forged(forgery)));
         }
-        let ingress = signed.into_ingress();
+        self.fresh(signed.into_ingress())
+    }
+
+    /// `ingress`, if it comes in time, for the first time; or what became
+    /// of it.
+    fn fresh(&self, ingress: Ingress) -> Result<Ingress, Box<Settled>> {
         let (id, expiry) = (ingress.id(), ingress.expiry());
         match self.receipts.admit(id, expiry) {
             Admission::Fresh => {}
@@ -1023,7 +1055,7 @@ mod tests {
 
     use super::{Admit, Ledger, Settled, Writers};
     use crate::block::{Block, Ingress, Nonce, Order};
-    use crate::block::{Forgery, SignedIngress};
+    use crate::block::{Forgery, SignedBatch, SignedIngress};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
     use crate::core::{Annals, Record, Recovered};
@@ -1082,6 +1114,81 @@ mod tests {
             ledger.kv().get(b"a").sure().as_deref(),
             Some(b"2".as_slice()),
             "the later write wins"
+        );
+    }
+
+    #[test]
+    fn a_batch_settles_each_ingress_as_a_command_and_is_checked_once() {
+        let write = |key: &str, nonce| {
+            let command = Command::Kv(WriteBatch::new().put(key, "1")).encode();
+            ingress(5, nonce, command.unwrap().payload().to_vec())
+        };
+        let alone = write("a", 1);
+        let signed = |ingresses| {
+            let session = caller();
+            let chain = Chain::new(session.verifying_key(), Vec::new());
+            Order::Batch(SignedBatch::delegated(chain, &session, &shard(), ingresses).unwrap())
+                .encode()
+        };
+        // Expired before the block.
+        let late = ingress(0, 3, b"c".to_vec());
+        let batch = signed(vec![
+            write("b", 2),
+            alone.clone(),
+            write("b", 2),
+            late,
+            Ingress::new(
+                Time::new(5),
+                Nonce::new([4; 16]),
+                alone.sender(),
+                b"x".to_vec(),
+            ),
+        ]);
+        let mut forged = batch.clone();
+        if let Some(last) = forged.last_mut() {
+            *last ^= 1;
+        }
+        let block = Block::new(
+            (View::new(1), Rank::TOP),
+            Justify::Genesis,
+            Time::new(1),
+            vec![order(&alone), batch, forged],
+        );
+        let mut ledger = Ledger::new(ShardState::default());
+        let settled = ledger.apply(&block, &vouchers());
+        let committed =
+            |version| Settled::Applied(Applied::Data(Outcome::Committed(Version::new(version))));
+        let repeated = |version| {
+            Settled::Repeated(Receipt::of(&Applied::Data(Outcome::Committed(
+                Version::new(version),
+            ))))
+        };
+        assert_eq!(
+            settled,
+            vec![
+                committed(1),
+                Settled::Batch(vec![
+                    committed(2),
+                    repeated(1),
+                    repeated(2),
+                    Settled::Untimely,
+                    Settled::Garbled,
+                ]),
+                Settled::Forged(Forgery::Signature),
+            ],
+            "each its own"
+        );
+        assert_eq!(
+            ledger.kv().get(b"b").sure().as_deref(),
+            Some(b"1".as_slice()),
+            "applied"
+        );
+        assert_eq!(
+            ledger.lookup(&write("b", 2)),
+            Lookup::Settled(Receipt::of(&Applied::Data(Outcome::Committed(
+                Version::new(2)
+            )))),
+            "a receipt each"
         );
     }
 

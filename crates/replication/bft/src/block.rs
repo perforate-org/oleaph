@@ -10,6 +10,10 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
+mod batch;
+
+pub use batch::SignedBatch;
+
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking,
 };
@@ -197,6 +201,9 @@ pub enum Order {
     /// Proof that a member sealed two blocks in one view, which counts
     /// its turn there missed once a decided block holds it.
     Equivocate(Equivocation),
+    /// Commands for the shard, as one client submitted and signed them
+    /// together; each applies as a [`Order::Command`] does.
+    Batch(SignedBatch),
 }
 
 const COMMAND: u8 = 0;
@@ -209,6 +216,7 @@ const DIVIDE: u8 = 6;
 const IMPORT: u8 = 7;
 const INTRODUCE: u8 = 8;
 const EQUIVOCATE: u8 = 9;
+const BATCH: u8 = 10;
 
 impl Order {
     /// Its bytes, as a block holds them.
@@ -257,6 +265,11 @@ impl Order {
                 let mut out = vec![EQUIVOCATE];
                 // Writing to a vector does not fail.
                 let _equivocation = equivocation.encode(&mut out);
+                out
+            }
+            Self::Batch(batch) => {
+                let mut out = vec![BATCH];
+                batch.encode(&mut out);
                 out
             }
         }
@@ -320,6 +333,11 @@ impl Order {
                 let equivocation = Equivocation::decode(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::Equivocate(equivocation))
+            }
+            BATCH => {
+                let batch = SignedBatch::decode(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::Batch(batch))
             }
             other => Err(DecodeError::Tag(other)),
         }
@@ -1026,8 +1044,8 @@ mod orders {
             "trailing"
         );
         assert_eq!(
-            Order::decode(&[10, 1]),
-            Err(DecodeError::Tag(10)),
+            Order::decode(&[11, 1]),
+            Err(DecodeError::Tag(11)),
             "unknown"
         );
         assert!(Order::decode(&[]).is_err(), "empty");

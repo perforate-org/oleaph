@@ -176,6 +176,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::NoReplica
         | Reply::Failed(_)
         | Reply::Status(_)
+        | Reply::Statuses(_)
         | Reply::Certified(_)
         | Reply::Uncertified
         | Reply::Vouchers(_)

@@ -14,9 +14,15 @@ categories.workspace = true
 # Ingress its client signs, for Byzantine fault tolerant shards, and
 # namespaces found in the global meta shard. Off by default: a Raft-only
 # build does not depend on the BFT crate.
-bft = ["dep:oleaph-bft", "dep:oleaph-crypto", "oleaph-meta/bft"]
+bft = [
+    "dep:futures-channel",
+    "dep:oleaph-bft",
+    "dep:oleaph-crypto",
+    "oleaph-meta/bft",
+]
 
 [dependencies]
+futures-channel = { workspace = true, optional = true }
 futures-util.workspace = true
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true

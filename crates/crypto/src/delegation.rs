@@ -11,6 +11,9 @@
 //! representation-independent hash of the map `{pubkey, expiration}`, so
 //! that a delegation made for it checks out here too.
 
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+
 use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "ic")]
@@ -312,11 +315,78 @@ impl Chain {
             .zip(&self.delegations)
             .try_fold(first, |delegating, (place, signed)| {
                 let delegation = &signed.delegation;
-                if !delegating.verify(&delegation.signed(), &signed.signature) {
+                if !checked(delegating, &delegation.signed(), &signed.signature) {
                     return Err(Broken::Signature(place));
                 }
                 live(delegation, now, place)
             })
+    }
+}
+
+/// How many delegations [`checked`] remembers checking.
+const REMEMBERED: usize = 256;
+
+/// The delegations whose signatures checked out lately.
+static CHECKED: Mutex<Recent> = Mutex::new(Recent::new());
+
+/// Whether `signature` over `message` is `key`'s: remembered for the
+/// delegations checked lately. A client's chain comes with each of its
+/// ingresses, and each replica checks it for each, though it changes
+/// once a session; the Internet Computer remembers so too.
+fn checked(key: &VerifyingKey, message: &[u8], signature: &Signature) -> bool {
+    let mut hasher = Sha256::new();
+    for part in [key.as_bytes(), message, signature.as_bytes()] {
+        hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+        hasher.update(part);
+    }
+    hasher.update([key.algorithm().id(), signature.algorithm().id()]);
+    let digest: [u8; 32] = hasher.finalize().into();
+    let lately = CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .seen(digest);
+    if lately {
+        return true;
+    }
+    if !key.verify(message, signature) {
+        return false;
+    }
+    CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keep(digest);
+    true
+}
+
+/// The digests of what checked out lately, the latest first.
+#[derive(Debug)]
+struct Recent {
+    digests: VecDeque<[u8; 32]>,
+}
+
+impl Recent {
+    const fn new() -> Self {
+        Self {
+            digests: VecDeque::new(),
+        }
+    }
+
+    /// Whether `digest` checked out lately: if so, it is the latest now.
+    fn seen(&mut self, digest: [u8; 32]) -> bool {
+        let Some(place) = self.digests.iter().position(|seen| *seen == digest) else {
+            return false;
+        };
+        if let Some(seen) = self.digests.remove(place) {
+            self.digests.push_front(seen);
+        }
+        true
+    }
+
+    /// Keeps `digest` as the latest, forgetting the earliest past
+    /// [`REMEMBERED`].
+    fn keep(&mut self, digest: [u8; 32]) {
+        self.digests.push_front(digest);
+        self.digests.truncate(REMEMBERED);
     }
 }
 
@@ -390,12 +460,58 @@ fn leb128(number: u64) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Chain, Delegation, SignedDelegation, Trust, Value, leb128, map_hash};
+    use super::{
+        Broken, Chain, Delegation, REMEMBERED, Recent, SignedDelegation, Trust, Value, checked,
+        leb128, map_hash,
+    };
     use crate::key::from_hex;
     use crate::{Algorithm, Principal, SigningKey};
 
     fn key(algorithm: Algorithm, seed: u8) -> SigningKey {
         SigningKey::from_seed(algorithm, [seed; 32])
+    }
+
+    #[test]
+    fn what_checked_out_lately_is_remembered_until_others_push_it_out() {
+        let mut recent = Recent::new();
+        let digest = |n: usize| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&u64::try_from(n).unwrap().to_le_bytes());
+            bytes
+        };
+        assert!(!recent.seen(digest(0)), "not yet");
+        for n in 0..REMEMBERED {
+            recent.keep(digest(n));
+        }
+        assert!(recent.seen(digest(0)), "remembered");
+        // Seen again, the first is the latest: the second goes first.
+        recent.keep(digest(REMEMBERED));
+        assert!(recent.seen(digest(0)), "kept");
+        assert!(!recent.seen(digest(1)), "pushed out");
+        assert!(recent.seen(digest(2)), "the rest stay");
+    }
+
+    #[test]
+    fn a_remembered_signature_vouches_for_nothing_else() {
+        let signer = key(Algorithm::Ed25519, 31);
+        let message = b"remembered delegation";
+        let signature = signer.sign(message);
+        let verifying = signer.verifying_key();
+        assert!(checked(&verifying, message, &signature), "checks out");
+        assert!(checked(&verifying, message, &signature), "remembered");
+        let other = key(Algorithm::Ed25519, 32);
+        assert!(
+            !checked(&other.verifying_key(), message, &signature),
+            "another key"
+        );
+        assert!(
+            !checked(&verifying, b"another message", &signature),
+            "another message"
+        );
+        assert!(
+            !checked(&verifying, message, &signer.sign(b"other")),
+            "another signature"
+        );
     }
 
     #[test]
