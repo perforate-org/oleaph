@@ -11,7 +11,7 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::answer::{Lookout, channel};
-use super::disk::{Disk, Job, Restart, Until};
+use super::disk::{self, Disk, Restart, Until};
 use super::imager::{Busy, Imager};
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Ticket,
@@ -1064,7 +1064,7 @@ fn a_replica_drops_a_snapshot_it_has_no_state_for() {
 
 #[test]
 fn a_restart_is_durable_before_the_write_returns() {
-    let (jobs, queue) = mpsc::channel::<Job>();
+    let (jobs, queue) = disk::way();
     let mut disk = Disk::Thread(Some(jobs));
     let (done, finished) = mpsc::channel();
     let writer = std::thread::spawn(move || {
@@ -1208,9 +1208,62 @@ fn mail_goes_over_the_wire_and_back() {
 }
 
 #[test]
+fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
+    let (jobs, queue) = disk::way();
+    let mut disk = Disk::Thread(Some(jobs));
+    let (ready, named) = mpsc::channel();
+    let sleeper = std::thread::spawn(move || {
+        queue.here();
+        ready.send(()).unwrap();
+        let since = Instant::now();
+        let first = queue.sleeping(PATIENCE).map(|job| job.restarts());
+        (first, since.elapsed(), queue)
+    });
+    named.recv_timeout(PATIENCE).unwrap();
+    let restart = Restart::new(
+        crate::core::Hard::default(),
+        (crate::log::Base::default(), Vec::new()),
+        Vec::new(),
+        Until::Queued,
+    );
+    assert!(
+        disk.write(None, Some(restart), (Vec::new(), Vec::new()))
+            .is_ok()
+    );
+    let unwoken = Duration::from_millis(100);
+    std::thread::sleep(unwoken);
+    assert!(disk.pace(super::Syncs::EachWrite).is_ok());
+    let (first, slept, left) = sleeper.join().unwrap();
+    assert_eq!(first, Ok(true), "it takes the jobs in order");
+    assert!(slept >= unwoken, "a job nobody waits for wakes no one");
+    assert!(slept < PATIENCE, "a change of pace wakes it");
+    assert!(left.queued().is_some(), "the change is queued after it");
+    drop(disk);
+}
+
+#[test]
+fn a_sleeping_disk_wakes_once_the_replica_lets_it_go() {
+    let (jobs, queue) = disk::way();
+    let (ready, named) = mpsc::channel();
+    let sleeper = std::thread::spawn(move || {
+        queue.here();
+        ready.send(()).unwrap();
+        queue.sleeping(PATIENCE).map(|job| job.restarts())
+    });
+    named.recv_timeout(PATIENCE).unwrap();
+    let since = Instant::now();
+    drop(Disk::Thread(Some(jobs)));
+    assert!(
+        sleeper.join().unwrap().is_err(),
+        "it learns the way is gone"
+    );
+    assert!(since.elapsed() < PATIENCE, "without sleeping it out");
+}
+
+#[test]
 fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
     // The disk's thread takes one itself, once a sync lets it commit.
-    let (jobs, queue) = mpsc::channel::<Job>();
+    let (jobs, queue) = disk::way();
     let mut disk = Disk::Thread(Some(jobs));
     let restart = Restart::new(
         crate::core::Hard::default(),
@@ -1222,16 +1275,16 @@ fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
         disk.write(None, Some(restart), (Vec::new(), Vec::new()))
             .is_ok()
     );
-    let job = queue.try_recv().unwrap();
+    let job = queue.queued().unwrap();
     assert!(job.restarts(), "the restart is queued");
     assert!(job.durable().is_none(), "and nobody waits for it");
 }
 
 /// A disk whose every job is durable at once.
 fn instant_disk() -> Disk {
-    let (jobs, queue) = mpsc::channel::<Job>();
+    let (jobs, queue) = disk::way();
     let _disk = std::thread::spawn(move || {
-        for job in queue {
+        while let Some(job) = queue.next() {
             if let Some(durable) = job.durable() {
                 let _told = durable.send(());
             }
