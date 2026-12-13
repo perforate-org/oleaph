@@ -114,6 +114,18 @@ pub enum Event {
     Synced(WriteId),
 }
 
+/// What a replica that starts from the seed of a new shard, for the
+/// first time, does at once (see [`Core::sprout`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sprout {
+    /// It votes at once.
+    Votes,
+    /// It votes, and stands for election, at once: the replica on the
+    /// node that led the shard the new one split from.
+    Stands,
+}
+
 /// Which part a replica plays in its term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -496,6 +508,19 @@ impl Core {
         core.rebase();
         core.wait();
         core
+    }
+
+    /// Starts it, as [`Core::recover`] did from a disk that held nothing
+    /// but the seed of a new shard, as `sprout` says. No leader of the
+    /// shard heard from it, so it echoed no stamp that a lease counts on:
+    /// it need not wait its patience before it votes.
+    pub fn sprout(&mut self, sprout: Sprout) {
+        if let Role::Follower { wait, .. } = &mut self.role {
+            *wait = Wait::Over;
+        }
+        if sprout == Sprout::Stands {
+            self.deadline = self.now;
+        }
     }
 
     /// Its term.

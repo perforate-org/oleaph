@@ -363,11 +363,13 @@ module raft {
   /// `r` starts the shard from a seed: a snapshot whose last entry is
   /// `Founding`, committed, on its disk before it starts again. One replica does
   /// so, once, before any other holds anything; the others take the shard
-  /// from its leader. `Founding` commits in term 0, on one disk.
+  /// from its leader. `Founding` commits in term 0, on one disk. No leader
+  /// heard from it, so it echoed no stamp: it waits for none (the code's
+  /// `Core::sprout`).
   action seed(r: str): bool = all {
     unfounded,
-    // It starts as after a crash, from what its disk holds.
-    replicas' = replicas.set(r, restarted({ ...replicas.get(r), disk: [Founding], base: 1 }, now)),
+    // It starts as after a crash, from what its disk holds, but free.
+    replicas' = replicas.set(r, { ...restarted({ ...replicas.get(r), disk: [Founding], base: 1 }, now), waits: false }),
     messages' = messages,
     elected' = elected,
     decided' = decided.put(1, (Founding, 0)),

@@ -144,7 +144,7 @@ impl<C: Config> Replica<C> {
         for (peer_id, peer) in machine.peers() {
             directory.learn(peer_id, &peer);
         }
-        let opened = founded(journal, &machine)?;
+        let (opened, planted) = founded(journal, &machine)?;
         let election = settings.election();
         let patience = Patience::new(millis(election.start), millis(election.end));
         let config = oleaph_cft::Config::new(
@@ -165,6 +165,10 @@ impl<C: Config> Replica<C> {
         let start = Start::new(config, opened, post, machine.clone())
             .compaction(settings.compaction())
             .waiting(settings.waiting());
+        let start = match planted {
+            Planted::Before => start,
+            Planted::Now => start.sprouting(ground.sprout(shard)),
+        };
         let (node, pace) = match C::DRIVE {
             Drive::Threads => (Node::start(start).map_err(stopped)?, None),
             Drive::Runtime => {
@@ -350,10 +354,17 @@ impl<C: Config> Replica<C> {
         let epoch = self.machine.read(|state| state.shard().epoch());
         let proposal = Proposal::split(Split::new(at, right, epoch))?;
         let members = self.core()?.settling();
-        match self
+        // The new shard's replica here stands at once, before the
+        // others, which vote at once: this one leads the split.
+        let nursery = self.machine.nursery();
+        nursery.stand(right);
+        let ordered = self
             .order(&Order::Split(proposal, members), Effect::Reshapes)
-            .await?
-        {
+            .await;
+        if !matches!(ordered, Ok((_, Applied::Split(_)))) {
+            nursery.sit(right);
+        }
+        match ordered? {
             (_, Applied::Split(halves)) => Ok(halves),
             (_, Applied::Misrouted(shard)) => Err(Error::Misrouted {
                 shard: Box::new(shard),
@@ -914,15 +925,15 @@ fn progress(status: &Status, id: NodeId) -> Progress {
 
 /// The journal `opened`, which starts after the base `machine`'s first
 /// state names, when it holds nothing yet: that base is synced into it
-/// first.
+/// first, and the replica is [`Planted::Now`].
 fn founded(
     opened: std::result::Result<(Journal, oleaph_cft::Recovered), oleaph_cft::JournalError>,
     machine: &ShardMachine,
-) -> Result<(Journal, oleaph_cft::Recovered)> {
+) -> Result<((Journal, oleaph_cft::Recovered), Planted)> {
     let (mut journal, mut recovered) = opened.map_err(journal_failed)?;
     let fresh = recovered == oleaph_cft::Recovered::default();
     let Some(base) = machine.founding().filter(|_| fresh) else {
-        return Ok((journal, recovered));
+        return Ok(((journal, recovered), Planted::Before));
     };
     journal
         .write([Record::Restart {
@@ -934,7 +945,17 @@ fn founded(
         .and_then(|()| journal.sync())
         .map_err(journal_failed)?;
     recovered.base = base;
-    Ok((journal, recovered))
+    Ok(((journal, recovered), Planted::Now))
+}
+
+/// Whether a replica opens on its seed for the first time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Planted {
+    /// It ran before, or opens empty: it may have echoed a leader.
+    Before,
+    /// It opens on the seed its log starts after, and nothing more: no
+    /// leader of the shard heard from it.
+    Now,
 }
 
 /// `duration` in whole milliseconds.

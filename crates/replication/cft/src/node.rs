@@ -49,7 +49,7 @@ use oleaph_wal::Protection;
 
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed,
-    ReadError, Request, Snapshot, Step, Time, Witnessed, Write, WriteId,
+    ReadError, Request, Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -621,6 +621,7 @@ pub struct Start<L, M> {
     machine: M,
     compaction: Compaction,
     waiting: Waiting,
+    sprout: Option<Sprout>,
 }
 
 impl<L, M> Start<L, M> {
@@ -636,7 +637,16 @@ impl<L, M> Start<L, M> {
             machine,
             compaction: Compaction::never(),
             waiting: Waiting::Asleep,
+            sprout: None,
         }
+    }
+
+    /// It starts from the seed of a new shard, for the first time, and
+    /// does as `sprout` says at once (see [`Core::sprout`]).
+    #[must_use]
+    pub const fn sprouting(mut self, sprout: Sprout) -> Self {
+        self.sprout = Some(sprout);
+        self
     }
 
     /// It takes snapshots as `compaction` says.
@@ -898,6 +908,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             machine,
             compaction,
             waiting,
+            sprout,
         } = start;
         let snapshot = recovered.base.last().index();
         let applied = machine.applied();
@@ -909,6 +920,9 @@ impl<L: Link, M: Machine> Shared<L, M> {
         }
         let kept = recovered.hard;
         let mut core = Core::recover(config, kept, recovered.base, recovered.entries);
+        if let Some(sprout) = sprout {
+            core.sprout(sprout);
+        }
         core.remember(recovered.testimony);
         core.sweep(|id| machine.holds(id));
         if core.hard() != kept {

@@ -15,6 +15,7 @@ use crate::message::{Answer, Append, Message, Plea, Verdict};
 use crate::position::{Incarnation, Index, Position, Term};
 
 mod fast;
+mod sprout;
 
 const HEARTBEAT: u64 = 50;
 
