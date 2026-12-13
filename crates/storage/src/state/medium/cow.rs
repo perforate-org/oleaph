@@ -213,7 +213,7 @@ impl<V: Clone + Weigh> CowMap<V> {
 
     /// Changes the value of `key` by `change`, starting from the default
     /// value if it holds none.
-    pub(super) fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V))
+    pub(super) fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V))
     where
         V: Default,
     {
@@ -228,11 +228,27 @@ impl<V: Clone + Weigh> CowMap<V> {
         }
     }
 
-    /// Changes the value of `key` by `prune`, if it holds it, and takes
-    /// it out if `prune` says so: one walk down the map, where a change
-    /// and then a removal would take two.
-    pub(super) fn prune(&mut self, key: &[u8], prune: impl FnOnce(&mut V) -> Keep) {
-        let pruned = Arc::make_mut(&mut self.root).prune(key, prune);
+    /// Changes the value of `key` by `prune`, if it holds it and `due`
+    /// holds for the value, and takes it out if `prune` says so: one walk
+    /// down the map, where a read, a change and then a removal would take
+    /// three. Where a clone shares a node on the path, it reads first, so
+    /// that a value not due costs no copy, and changes it in a second
+    /// walk.
+    pub(super) fn prune(
+        &mut self,
+        key: &[u8],
+        due: impl Fn(&V) -> bool,
+        prune: impl FnOnce(&mut V) -> Keep,
+    ) {
+        let pruned = match Node::prune_owned(&mut self.root, key, &due, prune) {
+            Ok(pruned) => pruned,
+            Err(prune) => {
+                if !self.get(key).is_some_and(&due) {
+                    return;
+                }
+                Arc::make_mut(&mut self.root).prune(key, prune)
+            }
+        };
         if let Some(Pruned::Dropped(_)) = pruned {
             self.len = self.len.saturating_sub(1);
             self.lower();
@@ -427,14 +443,14 @@ impl<V: Clone + Weigh> Node<V> {
         }
     }
 
-    fn update(&mut self, key: Vec<u8>, change: impl FnOnce(&mut V)) -> Wrote<V>
+    fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V)) -> Wrote<V>
     where
         V: Default,
     {
         match self {
-            Self::Leaf(leaf) => leaf.update(&key, change),
+            Self::Leaf(leaf) => leaf.update(key, change),
             Self::Branch(branch) => {
-                let at = branch.child_for(&key);
+                let at = branch.child_for(key);
                 let Some(child) = branch.children.get_mut(at) else {
                     return Wrote {
                         added: Added::Nothing,
@@ -469,31 +485,63 @@ impl<V: Clone + Weigh> Node<V> {
         match self {
             Self::Leaf(leaf) => {
                 let at = leaf.find(key).ok()?;
-                let value = Arc::make_mut(leaf.values.get_mut(at)?);
-                let was = value.weight(key);
-                match prune(value) {
-                    Keep::Kept => Some(Pruned::Kept(Shift {
-                        was,
-                        now: value.weight(key),
-                    })),
-                    Keep::Dropped => {
-                        drop(leaf.remove(at));
-                        Some(Pruned::Dropped(was))
-                    }
+                let pruned = pruned(Arc::make_mut(leaf.values.get_mut(at)?), key, prune);
+                if let Pruned::Dropped(_) = pruned {
+                    drop(leaf.remove(at));
                 }
+                Some(pruned)
             }
             Self::Branch(branch) => {
                 let at = branch.child_for(key);
                 let pruned = Arc::make_mut(branch.children.get_mut(at)?).prune(key, prune)?;
-                match pruned {
-                    Pruned::Kept(shift) => branch.weight = shift.applied(branch.weight),
-                    Pruned::Dropped(was) => {
-                        // Merging children moves keys, but keeps what they weigh.
-                        branch.mend(at);
-                        branch.weight = branch.weight.minus(was);
-                    }
-                }
+                branch.pruned(at, pruned);
                 Some(pruned)
+            }
+        }
+    }
+
+    /// As [`Node::prune`] if `due` holds for the value of `key`, down a
+    /// path that no clone shares, so that nothing is copied: `prune` back,
+    /// unused, where a clone shares a node on it or the value.
+    fn prune_owned<F: FnOnce(&mut V) -> Keep>(
+        node: &mut Arc<Self>,
+        key: &[u8],
+        due: &impl Fn(&V) -> bool,
+        prune: F,
+    ) -> Result<Option<Pruned>, F> {
+        let Some(node) = Arc::get_mut(node) else {
+            return Err(prune);
+        };
+        match node {
+            Self::Leaf(leaf) => {
+                let Some(at) = leaf.find(key).ok() else {
+                    return Ok(None);
+                };
+                let Some(value) = leaf.values.get_mut(at) else {
+                    return Ok(None);
+                };
+                if !due(value) {
+                    return Ok(None);
+                }
+                let Some(value) = Arc::get_mut(value) else {
+                    return Err(prune);
+                };
+                let pruned = pruned(value, key, prune);
+                if let Pruned::Dropped(_) = pruned {
+                    drop(leaf.remove(at));
+                }
+                Ok(Some(pruned))
+            }
+            Self::Branch(branch) => {
+                let at = branch.child_for(key);
+                let Some(child) = branch.children.get_mut(at) else {
+                    return Ok(None);
+                };
+                let pruned = Self::prune_owned(child, key, due, prune)?;
+                if let Some(pruned) = pruned {
+                    branch.pruned(at, pruned);
+                }
+                Ok(pruned)
             }
         }
     }
@@ -791,6 +839,18 @@ impl<V: Clone + Weigh> Branch<V> {
             .fold(Weight::ZERO, |sum, child| sum.plus(child.weight()));
     }
 
+    /// Takes in what pruning a key below child `at` did.
+    fn pruned(&mut self, at: usize, pruned: Pruned) {
+        match pruned {
+            Pruned::Kept(shift) => self.weight = shift.applied(self.weight),
+            Pruned::Dropped(was) => {
+                // Merging children moves keys, but keeps what they weigh.
+                self.mend(at);
+                self.weight = self.weight.minus(was);
+            }
+        }
+    }
+
     /// Splits off its right half if it has too many children.
     fn split(&mut self) -> Option<Split<V>> {
         if self.children.len() <= MOST {
@@ -859,6 +919,18 @@ impl<V: Clone + Weigh> Branch<V> {
             }
             self.children.push(child);
         }
+    }
+}
+
+/// What `prune` does to `value`, the value of `key`.
+fn pruned<V: Weigh>(value: &mut V, key: &[u8], prune: impl FnOnce(&mut V) -> Keep) -> Pruned {
+    let was = value.weight(key);
+    match prune(value) {
+        Keep::Kept => Pruned::Kept(Shift {
+            was,
+            now: value.weight(key),
+        }),
+        Keep::Dropped => Pruned::Dropped(was),
     }
 }
 

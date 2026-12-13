@@ -224,7 +224,7 @@ pub trait Medium: Keys {
     /// old versions or the new ones.
     fn write(
         &mut self,
-        key: Vec<u8>,
+        key: &[u8],
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Self::Error>;
@@ -242,9 +242,12 @@ pub trait Medium: Keys {
         sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Self::Error>;
 
-    /// Passes `key` and its versions, if it keeps the key, to `sweep`,
-    /// which may change them, and keeps what [`Swept`] says: as
-    /// [`Medium::sweep`] does for every key.
+    /// Passes `key` and its versions, if it keeps the key and `due` holds
+    /// for them, to `sweep`, which may change them, and keeps what
+    /// [`Swept`] says: as [`Medium::sweep`] does for every key. `due`
+    /// says whether `sweep` may change them at all: a medium need not ask
+    /// it, but one in memory reads with it first, so that a key not due
+    /// costs no copy of what a clone shares.
     ///
     /// # Errors
     ///
@@ -253,6 +256,7 @@ pub trait Medium: Keys {
         &mut self,
         key: &[u8],
         newest: Version,
+        due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Self::Error>;
 
@@ -275,7 +279,7 @@ pub trait Medium: Keys {
     fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), Self::Error> {
         self.sweep(newest, |_, _| Swept::Gone)?;
         for (key, versions) in keys.0.into_entries() {
-            self.write(key, newest, |kept| *kept = versions)?;
+            self.write(&key, newest, |kept| *kept = versions)?;
         }
         Ok(())
     }
@@ -407,7 +411,7 @@ impl Memory {
     }
 
     /// Keeps `versions` as the versions of `key`.
-    pub(super) fn keep(&mut self, key: Vec<u8>, versions: Versions) {
+    pub(super) fn keep(&mut self, key: &[u8], versions: Versions) {
         self.0.update(key, |kept| *kept = versions);
     }
 }
@@ -415,7 +419,7 @@ impl Memory {
 impl Medium for Memory {
     fn write(
         &mut self,
-        key: Vec<u8>,
+        key: &[u8],
         _: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Infallible> {
@@ -437,14 +441,16 @@ impl Medium for Memory {
         &mut self,
         key: &[u8],
         _: Version,
+        due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Infallible> {
         // Swept where it lies, in one walk down the map: a copy would cost
         // the versions' and, put back, a second walk.
-        self.0.prune(key, |versions| match sweep(key, versions) {
-            Swept::Gone => Keep::Dropped,
-            Swept::Same | Swept::Changed => Keep::Kept,
-        });
+        self.0
+            .prune(key, due, |versions| match sweep(key, versions) {
+                Swept::Gone => Keep::Dropped,
+                Swept::Same | Swept::Changed => Keep::Kept,
+            });
         Ok(())
     }
 

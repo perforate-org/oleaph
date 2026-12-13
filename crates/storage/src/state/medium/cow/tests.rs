@@ -46,8 +46,9 @@ enum Op {
     Put(Vec<u8>, u32),
     Add(Vec<u8>),
     Remove(Vec<u8>),
-    /// Adds one to the key's value if it holds the key, and drops it if
-    /// the value is then a multiple of this.
+    /// Adds one to the key's value if it holds the key and the value is
+    /// not one less than a multiple of five, and drops it if the value is
+    /// then a multiple of this.
     Prune(Vec<u8>, u32),
     /// Keeps the keys whose value is not a multiple of this, and adds one
     /// to those it keeps.
@@ -121,11 +122,11 @@ proptest! {
         for op in ops {
             match op {
                 Op::Put(key, value) => {
-                    map.update(key.clone(), |kept| *kept = value);
+                    map.update(&key, |kept| *kept = value);
                     let _former = expected.insert(key, value);
                 }
                 Op::Add(key) => {
-                    map.update(key.clone(), |kept| *kept = kept.wrapping_add(1));
+                    map.update(&key, |kept| *kept = kept.wrapping_add(1));
                     let kept = expected.entry(key).or_insert(0_u32);
                     *kept = kept.wrapping_add(1);
                 }
@@ -135,8 +136,10 @@ proptest! {
                         *value = value.wrapping_add(1);
                         if value.is_multiple_of(by) { Keep::Dropped } else { Keep::Kept }
                     };
-                    map.prune(&key, prune);
+                    let due = |value: &u32| value % 5 != 4;
+                    map.prune(&key, due, prune);
                     if let Some(value) = expected.get_mut(&key)
+                        && due(value)
                         && prune(value) == Keep::Dropped
                     {
                         let _dropped = expected.remove(&key);
@@ -161,7 +164,7 @@ proptest! {
                 Op::Fork => {
                     let original = map.clone();
                     let before = all(&original);
-                    map.update(vec![9], |kept| *kept = 9);
+                    map.update(&[9], |kept| *kept = 9);
                     let _former = expected.insert(vec![9], 9);
                     prop_assert_eq!(all(&original), before);
                 }
@@ -210,7 +213,7 @@ fn many_keys_grow_and_shrink_the_tree() {
     let keys: Vec<Vec<u8>> = (0..20_000_u32).map(|n| n.to_be_bytes().to_vec()).collect();
     let mut map = CowMap::<u32>::default();
     for (n, key) in (0_u32..).zip(&keys) {
-        map.update(key.clone(), |kept| *kept = n);
+        map.update(key, |kept| *kept = n);
     }
     let shared = map.clone();
     assert!(depth(&map) >= 3, "{} levels", depth(&map));
@@ -246,10 +249,9 @@ fn many_keys_grow_and_shrink_the_tree() {
 fn nodes_stay_within_their_bounds() {
     let mut map = CowMap::<u32>::default();
     for n in 0..5_000_u32 {
-        map.update(
-            n.wrapping_mul(2_654_435_761).to_be_bytes().to_vec(),
-            |kept| *kept = n,
-        );
+        map.update(&n.wrapping_mul(2_654_435_761).to_be_bytes(), |kept| {
+            *kept = n;
+        });
     }
     // A split leaves each half at least half full.
     if let super::Node::Branch(branch) = &*map.root {
@@ -288,14 +290,14 @@ fn a_retain_leaves_no_empty_node() {
     // Emptied, it is one empty leaf again, which takes keys.
     map.retain(|_, _| false);
     assert_eq!((depth(&map), map.len()), (1, 0));
-    map.update(b"a".to_vec(), |kept| *kept = 1);
+    map.update(b"a", |kept| *kept = 1);
     assert_eq!(map.get(b"a"), Some(&1));
 }
 
 #[test]
 fn a_map_shows_as_its_entries() {
     let mut map = CowMap::<u32>::default();
-    map.update(b"a".to_vec(), |kept| *kept = 1);
+    map.update(b"a", |kept| *kept = 1);
     let model = BTreeMap::from([(b"a".to_vec(), 1_u32)]);
     assert_eq!(format!("{map:?}"), format!("{model:?}"));
     let range = map.range(Unbounded, Excluded(&b"b"[..]));
@@ -355,7 +357,7 @@ fn a_split_cuts_one_path_and_shares_the_rest() {
     let keys: Vec<Vec<u8>> = (0..20_000_u32).map(|n| n.to_be_bytes().to_vec()).collect();
     let mut map = CowMap::<u32>::default();
     for (n, key) in (0_u32..).zip(&keys) {
-        map.update(key.clone(), |kept| *kept = n);
+        map.update(key, |kept| *kept = n);
     }
     for at in [0_usize, 1, 7_777, 12_345, 19_999] {
         let mut left = map.clone();
@@ -450,7 +452,7 @@ fn a_write_to_a_shared_leaf_shares_the_values_it_leaves() {
     let key = |n: usize| n.to_be_bytes().to_vec();
     let mut map = CowMap::build((0..FILL).map(|n| (key(n), 0_u32)).collect());
     let clone = map.clone();
-    map.update(key(0), |kept| *kept = 1);
+    map.update(&key(0), |kept| *kept = 1);
     let (super::Node::Leaf(now), super::Node::Leaf(was)) = (&*map.root, &*clone.root) else {
         panic!("one leaf");
     };

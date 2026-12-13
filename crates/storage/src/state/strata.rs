@@ -350,7 +350,7 @@ impl Strata {
         let region = reached(span, last.as_deref());
         self.shadowed = self.shadowed.saturating_add(counted(loading.len()));
         for (key, versions) in loading {
-            self.memory.keep(key, versions);
+            self.memory.keep(&key, versions);
         }
         self.resident.insert(&region);
         Ok(())
@@ -429,14 +429,14 @@ impl Keys for Strata {
 impl Medium for Strata {
     fn write(
         &mut self,
-        key: Vec<u8>,
+        key: &[u8],
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        if !self.resident.contains(&key) {
+        if !self.resident.contains(key) {
             return self.pages.write(key, newest, change);
         }
-        self.unsettled.mark(&key);
+        self.unsettled.mark(key);
         self.memory.write(key, newest, change).sure();
         Ok(())
     }
@@ -470,14 +470,15 @@ impl Medium for Strata {
         &mut self,
         key: &[u8],
         newest: Version,
+        due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
         if !self.resident.contains(key) {
-            return self.pages.sweep_key(key, newest, sweep);
+            return self.pages.sweep_key(key, newest, due, sweep);
         }
         let unsettled = &mut self.unsettled;
         self.memory
-            .sweep_key(key, newest, |key, versions| {
+            .sweep_key(key, newest, due, |key, versions| {
                 let swept = sweep(key, versions);
                 if swept != Swept::Same {
                     unsettled.mark(key);

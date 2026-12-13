@@ -272,11 +272,11 @@ impl Keys for PagedCheckpoint {
 impl Medium for Paged {
     fn write(
         &mut self,
-        key: Vec<u8>,
+        key: &[u8],
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        let _stored = self.tree.update(&key, |bytes| {
+        let _stored = self.tree.update(key, |bytes| {
             let mut versions = match bytes {
                 Some(bytes) => decode(bytes, newest)?,
                 None => Versions::default(),
@@ -307,9 +307,10 @@ impl Medium for Paged {
         &mut self,
         key: &[u8],
         newest: Version,
+        due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
-        let Some(versions) = self.versions(key, newest)? else {
+        let Some(versions) = self.versions(key, newest)?.filter(|versions| due(versions)) else {
             return Ok(());
         };
         let mut versions = versions.into_owned();

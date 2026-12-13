@@ -197,7 +197,7 @@ impl<M: Keys> KvStateOn<M> {
         let mut keys = Memory::default();
         for record in self.all_versions() {
             let (key, versions) = record?;
-            keys.write(key.into_owned(), self.version, |kept| {
+            keys.write(&key, self.version, |kept| {
                 *kept = versions.into_owned();
             })
             .sure();
@@ -462,12 +462,11 @@ impl<M: Keys> KvStateOn<M> {
             };
             noted(Noted::Key(&key));
             let due = &mut self.due;
-            let written = key.clone();
-            self.keys.write(key, version, |history| {
+            self.keys.write(&key, version, |history| {
                 let before = history.due();
                 history.write(version, value);
                 forget_reached(history, forgetting);
-                due.moved(&written, before, history.due());
+                due.moved(&key, before, history.due());
             })?;
         }
         self.forget_due(forgetting, noted)?;
@@ -521,17 +520,21 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        let found = self.keys.versions(&key, self.version)?;
-        if !forgetting.reaches(found.and_then(|history| history.due())) {
-            return Ok(());
-        }
+        // `None` while it did not visit the key.
         let mut next = None;
-        self.keys.sweep_key(&key, self.version, |key, history| {
-            let (swept, due) = sweeping(key, history, forgetting, noted);
-            next = due;
-            swept
-        })?;
-        self.due.add(key, next);
+        self.keys.sweep_key(
+            &key,
+            self.version,
+            |history| forgetting.reaches(history.due()),
+            |key, history| {
+                let (swept, due) = sweeping(key, history, forgetting, noted);
+                next = Some(due);
+                swept
+            },
+        )?;
+        if let Some(due) = next {
+            self.due.add(key, due);
+        }
         Ok(())
     }
 
@@ -1323,9 +1326,9 @@ impl<M: Keys> KvStateOn<M> {
         if last.as_ref().is_some_and(|last| *last >= key) {
             return Ok(Err(DecodeError::Invalid));
         }
-        *last = Some(key.clone());
         self.keys
-            .write(key, self.version, |versions| *versions = history)?;
+            .write(&key, self.version, |versions| *versions = history)?;
+        *last = Some(key);
         Ok(Ok(()))
     }
 }
