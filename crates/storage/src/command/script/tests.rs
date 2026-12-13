@@ -8,6 +8,7 @@ mod list;
 mod members;
 mod pick;
 mod scores;
+mod session;
 
 use super::{
     Act, Beat, Bounds, Edit, Ends, Lives, Mark, Members, Op, Renew, Scores, Script, Side, Watch,
