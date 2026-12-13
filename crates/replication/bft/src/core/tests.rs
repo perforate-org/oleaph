@@ -1056,6 +1056,17 @@ fn a_command_goes_to_the_proposers_of_the_view() {
     let other = b"other".to_vec();
     let kept = receive(&mut replica, Message::Forward(vec![other]));
     assert!(kept.messages().is_empty(), "kept for later");
+
+    // A command submitted later goes alone: the proposers hold the rest.
+    let later = b"later".to_vec();
+    let alone = replica.handle(Event::Submitted(later.clone())).persisted();
+    assert!(!forwards(&alone).is_empty(), "forwarded");
+    assert!(
+        forwards(&alone)
+            .iter()
+            .all(|(_, commands)| *commands == [later.clone()]),
+        "alone"
+    );
 }
 
 #[test]
