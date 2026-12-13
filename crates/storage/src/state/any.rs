@@ -189,18 +189,15 @@ impl Medium for AnyMedium {
         }
     }
 
-    fn sweep_key(
+    fn sweep_key<R>(
         &mut self,
         key: &[u8],
         newest: Version,
         due: impl Fn(&Versions) -> bool,
-        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
-    ) -> Result<(), PagedError> {
+        sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
+    ) -> Result<Option<R>, PagedError> {
         match self {
-            Self::Memory(memory) => {
-                memory.sweep_key(key, newest, due, sweep).sure();
-                Ok(())
-            }
+            Self::Memory(memory) => Ok(memory.sweep_key(key, newest, due, sweep).sure()),
             Self::Strata(paged) => paged.sweep_key(key, newest, due, sweep),
         }
     }

@@ -16,7 +16,7 @@ use crate::command::batch::{KvOp, WriteBatch};
 use crate::command::script::Script;
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare};
 use crate::command::txn::{ReadOnly, ReadSet, Transaction};
-use crate::lifetime::{Lifetime, Stored};
+use crate::lifetime::{Lifetime, Stored, alive};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Span;
 use crate::version::{Retention, Unreadable, Version};
@@ -39,7 +39,6 @@ pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::parcel::{Export, Parcel, ParcelDigest};
 pub use self::standing::{Stage, Standing};
 pub use self::strata::{Budget, Layering, Restrata, Spans, Strata, StrataRange, Stratified};
-pub use self::view::View;
 
 mod any;
 mod chunks;
@@ -52,7 +51,6 @@ mod paged;
 mod parcel;
 mod standing;
 mod strata;
-mod view;
 
 /// What applying a command changed, as
 /// [`KvState::apply_noting`] tells it.
@@ -522,17 +520,11 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        // `None` while it did not visit the key.
-        let mut next = None;
-        self.keys.sweep_key(
+        let next = self.keys.sweep_key(
             &key,
             self.version,
             |history| forgetting.reaches(history.due()),
-            |key, history| {
-                let (swept, due) = sweeping(key, history, forgetting, noted);
-                next = Some(due);
-                swept
-            },
+            |key, history| sweeping(key, history, forgetting, noted),
         )?;
         if let Some(due) = next {
             self.due.add(key, due);
@@ -861,7 +853,11 @@ impl<M: Keys> KvStateOn<M> {
     /// [`KvState::version`].
     pub fn view(&self, at: Version) -> Result<View<'_, M>, Unreadable> {
         self.readable(at)?;
-        Ok(View::new(self, at, self.clock.at(at)))
+        Ok(View {
+            state: self,
+            at,
+            moment: self.clock.at(at),
+        })
     }
 
     /// The state at its newest version, at the moment the last command
@@ -877,7 +873,11 @@ impl<M: Keys> KvStateOn<M> {
     /// the clock it reads by, such as a leader's.
     #[must_use]
     pub fn latest_by(&self, moment: Deadline) -> View<'_, M> {
-        View::new(self, self.version, moment.max(self.clock.now()))
+        View {
+            state: self,
+            at: self.version,
+            moment: moment.max(self.clock.now()),
+        }
     }
 
     /// The moment the last command applied at, on the clock the shard's
@@ -1400,12 +1400,127 @@ impl Held {
     }
 }
 
+/// The state as it was at one version.
+#[derive(Debug)]
+pub struct View<'a, M = Memory> {
+    state: &'a KvStateOn<M>,
+    at: Version,
+    /// The moment it judges deadlines at.
+    moment: Deadline,
+}
+
+impl<M> Clone for View<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for View<'_, M> {}
+
 /// A key and its value.
 pub type Entry<'a> = (Cow<'a, [u8]>, Cow<'a, [u8]>);
 
 /// The keys [`KvStateOn::expired`] found expired, and the key to look on
 /// from.
 pub type Expired = (Vec<Vec<u8>>, Option<Vec<u8>>);
+
+impl<'a, M: Keys> View<'a, M> {
+    /// The version it shows.
+    #[must_use]
+    pub const fn at(self) -> Version {
+        self.at
+    }
+
+    /// The moment it judges deadlines at.
+    #[must_use]
+    pub const fn moment(self) -> Deadline {
+        self.moment
+    }
+
+    /// The value of `key` at this version, if it is there at its moment.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
+        let versions = self.state.keys.versions(key, self.state.version)?;
+        Ok(versions
+            .and_then(|versions| value_at(versions, self.at))
+            .and_then(|stored| alive(stored, self.moment)))
+    }
+
+    /// The entries with keys between `start` and `end` at this version
+    /// whose values are there at its moment, in key order. An empty or
+    /// reversed range yields nothing.
+    pub fn range(
+        self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        let moment = self.moment;
+        self.stored_range(start, end)
+            .filter_map(move |record| match record {
+                Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
+                Err(error) => Some(Err(error)),
+            })
+    }
+
+    /// The entries as [`View::range`] reads them, but with their values
+    /// as the state stores them, lifetime and all: alive or not.
+    fn stored_range(
+        self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a {
+        let at = self.at;
+        self.state
+            .histories(start, end)
+            .filter_map(move |record| match record {
+                Ok((key, history)) => Some(Ok((key, value_at(history, at)?))),
+                Err(error) => Some(Err(error)),
+            })
+    }
+
+    /// How many keys between `start` and `end` hold a value at this
+    /// version, alive or not: as [`View::range`] reads them but for their
+    /// lifetimes. At the newest version from the medium's tally, if it
+    /// keeps one; at older ones by walking them.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn count_stored(self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
+        if self.at == self.state.version {
+            return self.state.keys.holding(start, end, self.at);
+        }
+        self.stored_range(start, end)
+            .try_fold(0_u64, |count, record| {
+                record.map(|_| count.saturating_add(1))
+            })
+    }
+
+    /// The key at `index`, from zero, among those [`View::count_stored`]
+    /// counts between `start` and `end`.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn nth_stored(
+        self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        index: u64,
+    ) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
+        if self.at == self.state.version {
+            let found = self.state.keys.nth_holding(start, index, self.at)?;
+            // Within the end as a range from just past the key would be.
+            return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
+        }
+        let skip = usize::try_from(index).unwrap_or(usize::MAX);
+        let found = self.stored_range(start, end).nth(skip);
+        found.map(|record| record.map(|(key, _)| key)).transpose()
+    }
+}
 
 verus! {
 

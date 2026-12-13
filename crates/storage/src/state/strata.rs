@@ -466,27 +466,25 @@ impl Medium for Strata {
         })
     }
 
-    fn sweep_key(
+    fn sweep_key<R>(
         &mut self,
         key: &[u8],
         newest: Version,
         due: impl Fn(&Versions) -> bool,
-        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
-    ) -> Result<(), PagedError> {
+        sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
+    ) -> Result<Option<R>, PagedError> {
         if !self.resident.contains(key) {
             return self.pages.sweep_key(key, newest, due, sweep);
         }
         let unsettled = &mut self.unsettled;
-        self.memory
-            .sweep_key(key, newest, due, |key, versions| {
-                let swept = sweep(key, versions);
-                if swept != Swept::Same {
-                    unsettled.mark(key);
-                }
-                swept
-            })
-            .sure();
-        Ok(())
+        let told = self.memory.sweep_key(key, newest, due, |key, versions| {
+            let (swept, tells) = sweep(key, versions);
+            if swept != Swept::Same {
+                unsettled.mark(key);
+            }
+            (swept, tells)
+        });
+        Ok(told.sure())
     }
 
     fn split_off(

@@ -247,18 +247,19 @@ pub trait Medium: Keys {
     /// [`Swept`] says: as [`Medium::sweep`] does for every key. `due`
     /// says whether `sweep` may change them at all: a medium need not ask
     /// it, but one in memory reads with it first, so that a key not due
-    /// costs no copy of what a clone shares.
+    /// costs no copy of what a clone shares. Returns what `sweep` told
+    /// beside [`Swept`], or `None` when it did not pass the key to it.
     ///
     /// # Errors
     ///
     /// When it cannot read or keep the key.
-    fn sweep_key(
+    fn sweep_key<R>(
         &mut self,
         key: &[u8],
         newest: Version,
         due: impl Fn(&Versions) -> bool,
-        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
-    ) -> Result<(), Self::Error>;
+        sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
+    ) -> Result<Option<R>, Self::Error>;
 
     /// Moves every key at or after `at` into `into`, which keeps no keys,
     /// and hands it back.
@@ -437,21 +438,25 @@ impl Medium for Memory {
         Ok(())
     }
 
-    fn sweep_key(
+    fn sweep_key<R>(
         &mut self,
         key: &[u8],
         _: Version,
         due: impl Fn(&Versions) -> bool,
-        sweep: impl FnOnce(&[u8], &mut Versions) -> Swept,
-    ) -> Result<(), Infallible> {
+        sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
+    ) -> Result<Option<R>, Infallible> {
         // Swept where it lies, in one walk down the map: a copy would cost
         // the versions' and, put back, a second walk.
-        self.0
-            .prune(key, due, |versions| match sweep(key, versions) {
+        let mut told = None;
+        self.0.prune(key, due, |versions| {
+            let (swept, tells) = sweep(key, versions);
+            told = Some(tells);
+            match swept {
                 Swept::Gone => Keep::Dropped,
                 Swept::Same | Swept::Changed => Keep::Kept,
-            });
-        Ok(())
+            }
+        });
+        Ok(told)
     }
 
     fn split_off(&mut self, at: &[u8], _: Self, _: Version) -> Result<Self, Infallible> {
