@@ -440,7 +440,8 @@ impl Assembly {
             .seats
             .iter()
             .map(Seat::node)
-            .filter(|other| other.ne(&node) && !self.cut.contains(other))
+            .filter(|other| other.ne(&node))
+            .filter(|other| !self.cut.contains(other))
             .collect();
         let Some(to) = whom.or_else(|| self.rng.pick(&others).copied()) else {
             return;

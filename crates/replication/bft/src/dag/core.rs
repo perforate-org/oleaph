@@ -222,6 +222,9 @@ pub struct Core {
     /// The blocks that wait for others: what they refer to, or a quorum's
     /// blocks of the round before them.
     waiting: BTreeMap<BlockId, (Block, Header)>,
+    /// Of those, the ones that claim what it does not see: each with
+    /// its author and the round whose blocks would show the claim.
+    claims: BTreeMap<BlockId, (NodeId, Round)>,
     /// Of the blocks an author made in one round, the one taken in first:
     /// the one this member refers to.
     first: BTreeMap<(Round, NodeId), BlockId>,
@@ -272,6 +275,7 @@ impl Core {
             config,
             blocks: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            claims: BTreeMap::new(),
             first: BTreeMap::new(),
             expired: Round::FIRST,
             open: (Round::new(1), 0),
@@ -390,6 +394,7 @@ impl Core {
         }
         self.advance(&mut step);
         self.decide(&mut step);
+        step.unshown = self.claims.values().copied().collect();
         step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
             let blocks = blocks.iter().filter_map(|id| self.blocks.get(id));
             Certificate::of(applied, blocks)
@@ -405,71 +410,101 @@ impl Core {
             return Err(Unfit::OtherEpoch(epoch));
         }
         // A block it holds is nothing new, however often it comes.
-        if self.blocks.contains_key(&block.header().id()) {
+        let id = block.header().id();
+        if self.blocks.contains_key(&id) {
             return Ok(());
         }
-        let (id, header) = block.verify(
-            self.config.vouchers.committee(),
-            self.config.vouchers.domain(),
-        )?;
-        let _none = self.waiting.insert(id, (block, header));
+        // One that waits was found sound when it first came: it is not
+        // checked again, only asked what it still waits for.
+        if !self.waiting.contains_key(&id) {
+            let (sound, header) = block.verify(
+                self.config.vouchers.committee(),
+                self.config.vouchers.domain(),
+            )?;
+            let _none = self.waiting.insert(sound, (block, header));
+        }
         let fit = self.settle(id, step);
         if fit.is_err() {
             let _unfit = self.waiting.remove(&id);
+            let _claim = self.claims.remove(&id);
         }
         fit
     }
 
-    /// Takes in every block that waits no more, and names what the block
-    /// `new` still lacks.
+    /// Takes the block `new` in if the DAG does, and then every block
+    /// that waited for it; else names what `new` still lacks.
+    ///
+    /// A block that the DAG does not take changes nothing for those
+    /// that wait, so they are offered again only once one is taken.
     fn settle(&mut self, new: BlockId, step: &mut Step) -> Result<(), Unfit> {
-        loop {
-            let taken = self.pass(new, step)?;
-            if taken.is_empty() {
-                return Ok(());
-            }
+        let mut taken = self.offer(new, step)?;
+        while !taken.is_empty() {
             // What the DAG took waits no longer, so each pass has fewer
             // blocks to try.
-            let taken: Vec<_> = taken
+            let kept: Vec<_> = taken
                 .into_iter()
                 .filter_map(|id| Some((id, self.waiting.remove(&id)?)))
                 .collect();
-            for (id, (block, header)) in taken {
+            for (id, (block, header)) in kept {
+                let _shown = self.claims.remove(&id);
                 self.keep(id, block, &header);
             }
+            taken = self.pass();
         }
+        Ok(())
     }
 
-    /// Offers the DAG each block that waits, once: those it took in.
-    fn pass(&mut self, new: BlockId, step: &mut Step) -> Result<Vec<BlockId>, Unfit> {
+    /// Offers the DAG the block `new`, which waits: itself if the DAG
+    /// took it in, and else what it lacks goes to `step`.
+    fn offer(&mut self, new: BlockId, step: &mut Step) -> Result<Vec<BlockId>, Unfit> {
+        let Some((_, header)) = self.waiting.get(&new) else {
+            return Ok(Vec::new());
+        };
+        let tolerance = self.config.tolerance();
+        let fit = self
+            .dag
+            .insert(new, header.clone(), &self.config.rota, tolerance);
+        match fit {
+            Ok(()) => return Ok(vec![new]),
+            // It asks for every block the new one refers to that has
+            // not come, not for the first alone: the others may be what
+            // a block that waits needs.
+            Err(Refusal::Unknown(_)) => step.wanted.extend(self.lacked(header)),
+            // It waits for the blocks that show what it claims, the
+            // votes of the round after the slot's, which its author
+            // held and this member may not yet.
+            Err(Refusal::Unshown(slot)) => {
+                let votes = slot.round().next();
+                self.claims
+                    .extend(votes.map(|round| (new, (header.author(), round))));
+            }
+            // It waits for a quorum's blocks of the round before it.
+            Err(Refusal::Early { .. }) => {}
+            Err(refusal) => return Err(refusal.into()),
+        }
+        Ok(Vec::new())
+    }
+
+    /// Offers the DAG each block that waits, once: those it took in. A
+    /// block that waited was sound when it came, and waits on.
+    fn pass(&mut self) -> Vec<BlockId> {
         let tolerance = self.config.tolerance();
         let mut taken = Vec::new();
         for (id, (_, header)) in &self.waiting {
             let fit = self
                 .dag
                 .insert(*id, header.clone(), &self.config.rota, tolerance);
-            match (fit, *id == new) {
-                (Ok(()), _) => taken.push(*id),
-                // It asks for every block the new one refers to that
-                // has not come, not for the first alone: the others
-                // may be what a block that waits needs.
-                (Err(Refusal::Unknown(_)), true) => step.wanted.extend(self.lacked(header)),
-                // It waits for the blocks that show what it claims, the
-                // votes of the round after the slot's, which its author
-                // held and this member may not yet.
-                (Err(Refusal::Unshown(slot)), _) => {
+            match fit {
+                Ok(()) => taken.push(*id),
+                Err(Refusal::Unshown(slot)) => {
                     let votes = slot.round().next();
-                    step.unshown
-                        .extend(votes.map(|round| (header.author(), round)));
+                    self.claims
+                        .extend(votes.map(|round| (*id, (header.author(), round))));
                 }
-                // It waits for a quorum's blocks of the round before it;
-                // and a block that waited before was sound when it came,
-                // and waits on.
-                (Err(Refusal::Early { .. }), true) | (Err(_), false) => {}
-                (Err(refusal), true) => return Err(refusal.into()),
+                Err(_) => {}
             }
         }
-        Ok(taken)
+        taken
     }
 
     /// The blocks `header` refers to that have not come.

@@ -644,8 +644,34 @@ fn waits_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
         && step.wanted().is_empty()
         && step.unshown().contains(&votes)
         && late.block(last.header().id()).is_none();
+    // Once they come the block is taken in, and claims nothing unseen.
+    let shown = late.handle(Event::Received(Box::new(held.clone())));
+    waits && shown.unshown().is_empty() && late.block(last.header().id()).is_some()
+}
+
+/// The same when `last` comes before a block it refers to: it waits for
+/// that one first, and for the votes once that one came.
+fn waits_twice_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
+    let Some(named) = blocks
+        .iter()
+        .find(|block| last.refs().contains(&block.header().id()))
+    else {
+        return false;
+    };
+    let mut late = Core::new(config(4));
+    let kept = [held.header().id(), named.header().id()];
+    for block in blocks {
+        if !kept.contains(&block.header().id()) {
+            let _step = late.handle(Event::Received(Box::new(block.clone())));
+        }
+    }
+    let first = late.handle(Event::Received(Box::new(last.clone())));
+    let votes = (last.header().author(), held.header().round());
+    let lacks = first.wanted().contains(&named.header().id()) && first.unshown().is_empty();
+    let second = late.handle(Event::Received(Box::new(named.clone())));
+    let waits = second.unshown().contains(&votes) && late.block(last.header().id()).is_none();
     let _step = late.handle(Event::Received(Box::new(held.clone())));
-    waits && late.block(last.header().id()).is_some()
+    lacks && waits && late.block(last.header().id()).is_some()
 }
 
 #[test]
@@ -682,7 +708,9 @@ fn a_block_waits_for_the_blocks_that_show_what_it_claims() {
                     .iter()
                     .filter(|held| held.header().round().next() == Some(round))
                     .filter(|held| !last.refs().contains(&held.header().id()))
-                    .any(|held| waits_for(&earlier, held, last))
+                    .any(|held| {
+                        waits_for(&earlier, held, last) && waits_twice_for(&earlier, held, last)
+                    })
         })
     });
     assert!(found, "no block waited for a vote");

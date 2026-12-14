@@ -423,32 +423,28 @@ impl Reach {
     /// What the block `name` reaches, itself too, as far as `core` holds
     /// the blocks.
     fn reached(&mut self, core: &Core, name: BlockId) -> Held {
+        // The blocks it reaches that were not asked about yet, each
+        // once, the earliest first: a block refers to earlier ones.
+        let mut fresh: BTreeMap<(Round, BlockId), &Block> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
         let mut open = vec![name];
-        while let Some(next) = open.last().copied() {
-            let Some(block) = core
+        while let Some(next) = open.pop() {
+            let new = core
                 .block(next)
                 .filter(|_| !self.reached.contains_key(&next))
-            else {
-                let _done = open.pop();
-                continue;
-            };
-            let lacked: Vec<BlockId> = block
-                .refs()
-                .iter()
-                .filter(|to| core.block(**to).is_some() && !self.reached.contains_key(*to))
-                .copied()
-                .collect();
-            if !lacked.is_empty() {
-                open.extend(lacked);
-                continue;
+                .filter(|_| seen.insert(next));
+            if let Some(block) = new {
+                let _none = fresh.insert((block.header().round(), next), block);
+                open.extend(block.refs().iter().copied());
             }
-            let mut held = Held::from([(block.header().author(), block.header().round())]);
+        }
+        for ((round, id), block) in fresh {
+            let mut held = Held::from([(block.header().author(), round)]);
             let below = block.refs().iter().filter_map(|to| self.reached.get(to));
-            for (author, round) in below.flatten() {
-                raise(&mut held, *author, *round);
+            for (author, reached) in below.flatten() {
+                raise(&mut held, *author, *reached);
             }
-            let _none = self.reached.insert(next, held);
-            let _done = open.pop();
+            let _none = self.reached.insert(id, held);
         }
         self.reached.get(&name).cloned().unwrap_or_default()
     }
