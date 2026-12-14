@@ -17,35 +17,32 @@
 //! these rules is built on them, and runs of the model replay against
 //! them.
 
-mod batch;
 mod block;
 mod clock;
 mod core;
 mod decide;
 mod header;
 mod ledger;
-mod payload;
 mod propose;
-mod rest;
 mod rota;
+mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-pub use self::batch::{Batch, Command, TooLong};
 pub use self::block::{
-    Applied, Attested, Block, BlockHeader, Certificate, Claims, HEADER_LEN, Origin, Unsound,
-    genesis,
+    Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command,
+    HEADER_LEN, Origin, Payload, TooLong, Unsound, genesis,
 };
 pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Step, Unfit};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
 pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns};
-pub use self::payload::{Carried, Payload};
 pub use self::propose::Proposer;
 pub use self::rota::Rota;
+pub use self::sync::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
 use crate::view::Rank;
 
 /// Why a [`Dag`] does not take a block in.

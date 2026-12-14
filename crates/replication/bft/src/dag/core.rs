@@ -23,16 +23,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
 
-use super::batch::{Batch, Command};
-use super::block::{Applied, Attested, Block, BlockHeader, Claims, Origin, Unsound, genesis};
+use self::rest::Drain;
+use super::block::{
+    Applied, Attested, Batch, Block, BlockHeader, Claims, Command, Origin, Unsound, genesis,
+};
 use super::block::{Certificate, Witnesses};
-use super::rest::Drain;
 use super::{
     BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Scores, Slot,
     Subdag, Turns,
 };
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
+
+mod rest;
 
 /// Who a member is, and the committee it sits in.
 #[derive(Debug, Clone)]
@@ -312,6 +315,53 @@ impl Core {
     #[must_use]
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.blocks.get(&id)
+    }
+
+    /// The blocks `author` made in `round` that this member took in:
+    /// more than one if the author made two of a round.
+    pub fn made(&self, author: NodeId, round: Round) -> impl Iterator<Item = &Block> {
+        self.blocks.values().filter(move |block| {
+            block.header().author().eq(&author) && block.header().round().eq(&round)
+        })
+    }
+
+    /// The blocks of `round` that this member took in, whoever made
+    /// them.
+    pub fn of(&self, round: Round) -> impl Iterator<Item = &Block> {
+        self.blocks
+            .values()
+            .filter(move |block| block.header().round().eq(&round))
+    }
+
+    /// The other members it took in no block of in `round`.
+    pub fn absent(&self, round: Round) -> impl Iterator<Item = NodeId> {
+        let members = self.config.vouchers.committee().members();
+        members.into_iter().filter(move |member| {
+            member.ne(&self.config.node) && !self.first.contains_key(&(round, *member))
+        })
+    }
+
+    /// How far it holds each author's blocks: the round of the last it
+    /// took in, of each author it took a block of. A block refers to
+    /// its author's one before, so it holds the author's up to there.
+    #[must_use]
+    pub fn holds(&self) -> BTreeMap<NodeId, Round> {
+        let mut held = BTreeMap::new();
+        for (round, author) in self.first.keys().rev() {
+            let _last = held.entry(*author).or_insert(*round);
+        }
+        held
+    }
+
+    /// The blocks of the rounds after `round` it took in, the earliest
+    /// first: of those an author made in one round, the one that came
+    /// first.
+    pub fn since(&self, round: Round) -> impl Iterator<Item = &Block> {
+        let after = round.next().map(|next| (next, NodeId::new(0)));
+        after
+            .into_iter()
+            .flat_map(|from| self.first.range(from..))
+            .filter_map(|(_, name)| self.blocks.get(name))
     }
 
     /// Learns that its node's clock reads `now`: it dates the blocks it

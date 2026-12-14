@@ -1,0 +1,474 @@
+//! What the members of a committee send each other, so that each holds
+//! the blocks the others made.
+//!
+//! A member shows every other each block it makes, and with it the
+//! blocks it refers to that the other is not known to hold ([`Reach`]):
+//! a member that missed some needs no round trip to take the new one in.
+//! What is still missing a member asks for by name, and the blocks that
+//! would show a claim it cannot check, which nothing names, by their
+//! round, of the member that claims ([`asks`], [`answer`]).
+//!
+//! A block that is lost and that nothing refers to yet, the last of a
+//! member that rests most of all, no name asks for. The member that
+//! waits for it tells by its own clock that it is late, and asks its
+//! author ([`Waits`]); and now and then each member says how far it
+//! holds every author's blocks, and is sent what it has lacked since it
+//! last said so ([`Message::Holds`], [`Reach::told`]).
+//!
+//! Nothing here sends: a [`Message`] goes over whatever carries the
+//! committee's blocks.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::NodeId;
+
+use super::block::Block;
+use super::core::{Core, Step};
+use super::header::{BlockId, Round};
+use crate::Time;
+use crate::wire::{put_count, put_node, read_count, read_node};
+
+/// The most blocks one message carries, and the most it asks for by
+/// name: what is beyond comes with the next.
+pub const BURST: usize = 64;
+
+/// The most authors a message says how far it holds the blocks of.
+pub const AUTHORS: usize = 1024;
+
+const BLOCKS_TAG: u8 = 0;
+const WANT_TAG: u8 = 1;
+const ROUND_TAG: u8 = 2;
+const HOLDS_TAG: u8 = 3;
+const ALL_TAG: u8 = 4;
+
+/// A message between the members of a committee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Message {
+    /// Blocks, each after those it refers to that come with it.
+    Blocks(Vec<Block>),
+    /// Asks for the blocks of these names.
+    Want(BTreeSet<BlockId>),
+    /// Asks for the blocks this member made in this round: every one the
+    /// receiver holds, should the member have made more than one.
+    Round(NodeId, Round),
+    /// Asks for the blocks of this round the receiver holds, whoever
+    /// made them: a burst at most.
+    All(Round),
+    /// How far the sender holds each author's blocks: up to which round.
+    /// The receiver sends what it holds beyond ([`Reach::told`]).
+    Holds(BTreeMap<NodeId, Round>),
+}
+
+impl Message {
+    /// The message that says how far `core`'s member holds each
+    /// author's blocks: what it sends the others now and then, and one
+    /// it has a connection to again, to be sent what it missed.
+    #[must_use]
+    pub fn holds(core: &Core) -> Self {
+        Self::Holds(core.holds())
+    }
+
+    /// The messages that ask for the blocks of `names`, a burst each.
+    #[must_use]
+    pub fn wants(names: impl IntoIterator<Item = BlockId>) -> Vec<Self> {
+        let names: Vec<BlockId> = names.into_iter().collect();
+        names
+            .chunks(BURST)
+            .map(|names| Self::Want(names.iter().copied().collect()))
+            .collect()
+    }
+
+    /// Writes it to `out`: a tag, then for blocks their count, `u32`,
+    /// and each ([`Block::encode`]), for names their count and each, and
+    /// for a member's round the member and the round, a `u64` each, for
+    /// a round the round, and for how far blocks are held the count of
+    /// authors and each with its round.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Blocks(blocks) => {
+                out.write_all(&[BLOCKS_TAG])?;
+                put_count(out, blocks.len())?;
+                blocks.iter().try_for_each(|block| block.encode(out))
+            }
+            Self::Want(names) => {
+                out.write_all(&[WANT_TAG])?;
+                put_count(out, names.len())?;
+                names
+                    .iter()
+                    .try_for_each(|name| out.write_all(name.as_bytes()))
+            }
+            Self::Round(author, round) => {
+                out.write_all(&[ROUND_TAG])?;
+                put_node(out, *author)?;
+                out.write_all(&round.get().to_le_bytes())
+            }
+            Self::All(round) => {
+                out.write_all(&[ALL_TAG])?;
+                out.write_all(&round.get().to_le_bytes())
+            }
+            Self::Holds(held) => {
+                out.write_all(&[HOLDS_TAG])?;
+                put_count(out, held.len())?;
+                held.iter().try_for_each(|(author, round)| {
+                    put_node(out, *author)?;
+                    out.write_all(&round.get().to_le_bytes())
+                })
+            }
+        }
+    }
+
+    /// Reads a message written by [`Message::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or go on, a part is none, it carries or
+    /// asks for more than [`BURST`], or it names more than [`AUTHORS`]
+    /// or not each once, in order.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let tag: u8 = reader.read()?;
+        let message = match tag {
+            BLOCKS_TAG => {
+                let mut blocks = Vec::new();
+                for _ in 0..burst(&mut reader)? {
+                    blocks.push(Block::decode(&mut reader)?);
+                }
+                Self::Blocks(blocks)
+            }
+            WANT_TAG => {
+                let mut names = BTreeSet::new();
+                for _ in 0..burst(&mut reader)? {
+                    let _new = names.insert(BlockId::new(reader.read()?));
+                }
+                Self::Want(names)
+            }
+            ROUND_TAG => Self::Round(read_node(&mut reader)?, Round::new(reader.read()?)),
+            HOLDS_TAG => Self::Holds(held(&mut reader)?),
+            ALL_TAG => Self::All(Round::new(reader.read()?)),
+            _ => return Err(DecodeError::Invalid),
+        };
+        reader.finish()?;
+        Ok(message)
+    }
+}
+
+/// How many items follow in `reader`, a burst at most.
+fn burst(reader: &mut Reader<'_>) -> Result<usize, DecodeError> {
+    counted(reader, BURST)
+}
+
+/// How many items follow in `reader`, `most` at most.
+fn counted(reader: &mut Reader<'_>, most: usize) -> Result<usize, DecodeError> {
+    usize::try_from(read_count(reader)?)
+        .ok()
+        .filter(|count| most.ge(count))
+        .ok_or(DecodeError::Invalid)
+}
+
+/// Reads how far each author's blocks are held: the authors in order,
+/// each once.
+fn held(reader: &mut Reader<'_>) -> Result<Held, DecodeError> {
+    let mut held = Held::new();
+    for _ in 0..counted(reader, AUTHORS)? {
+        let author = read_node(reader)?;
+        if held
+            .last_key_value()
+            .is_some_and(|(last, _)| author.le(last))
+        {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = held.insert(author, Round::new(reader.read()?));
+    }
+    Ok(held)
+}
+
+/// What a step leaves a member to ask the others for, each with the
+/// member to ask if it is one.
+///
+/// The blocks it lacks it asks any member for, by name. Of a member
+/// whose block claims what it cannot check, it asks the blocks of the
+/// round that would show it, all that member holds: nothing names them.
+///
+/// A step says so each time, answered or not: the member asks again no
+/// sooner than an answer could have come.
+#[must_use]
+pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
+    let rounds = step.unshown().iter();
+    Message::wants(step.wanted().iter().copied())
+        .into_iter()
+        .map(|want| (None, want))
+        .chain(rounds.map(|(claimer, round)| (Some(*claimer), Message::All(*round))))
+        .collect()
+}
+
+/// What `core`'s member answers one that sent it `asked`: the blocks
+/// asked for that it holds, if any.
+///
+/// Blocks ask for nothing, and what one that says how far it holds
+/// blocks is sent depends on what it was shown ([`Reach::told`]).
+#[must_use]
+pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
+    let blocks: Vec<Block> = match asked {
+        Message::Blocks(_) | Message::Holds(_) => Vec::new(),
+        Message::Want(names) => names
+            .iter()
+            .filter_map(|name| core.block(*name))
+            .cloned()
+            .collect(),
+        Message::Round(author, round) => core.made(*author, *round).cloned().collect(),
+        Message::All(round) => core.of(*round).take(BURST).cloned().collect(),
+    };
+    (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+}
+
+/// How many times more a member asks for the blocks of a round it
+/// lacks, after the first.
+const AGAIN: u8 = 3;
+
+/// The rounds a member was sent a block of and may lack the others'
+/// blocks of: it asks their authors for those, rather than wait for
+/// what was lost.
+///
+/// The one that waits tells a lost block from a late one, by its own
+/// clock: the others of a round come about when the first does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// When it asks for the blocks of each round, and how many times
+    /// more after that.
+    due: BTreeMap<Round, (Time, u8)>,
+    /// The last round it was sent a block of.
+    last: Option<Round>,
+}
+
+impl Waits {
+    /// Notes that a block of `round` came: if it is the first of a round
+    /// after all those that came, the member asks at `due` for the
+    /// blocks of the round it then lacks.
+    pub fn heard(&mut self, round: Round, due: Time) {
+        if self.last.is_none_or(|last| last.lt(&round)) {
+            self.last = Some(round);
+            let _none = self.due.insert(round, (due, AGAIN));
+        }
+    }
+
+    /// What `core`'s member asks at `now`: of each round due, the
+    /// blocks of the members it holds none of, from each of them.
+    ///
+    /// While it lacks some and has made no block of a later round, it
+    /// asks again at `next`, a few times: after that what tells the
+    /// others how far it holds blocks brings them
+    /// ([`Message::holds`]).
+    pub fn late(&mut self, core: &Core, now: Time, next: Time) -> Vec<(NodeId, Message)> {
+        let mut asks = Vec::new();
+        let mut again = Vec::new();
+        while let Some(first) = self.due.first_entry() {
+            if now.lt(&first.get().0) {
+                break;
+            }
+            let (round, (_, left)) = first.remove_entry();
+            let before = asks.len();
+            asks.extend(
+                core.absent(round)
+                    .map(|author| (author, Message::Round(author, round))),
+            );
+            if let Some(less) = left.checked_sub(1)
+                && asks.len().gt(&before)
+                && core.round().le(&round)
+            {
+                again.push((round, (next, less)));
+            }
+        }
+        self.due.extend(again);
+        asks
+    }
+}
+
+/// How many rounds a member leaves a block to its author to show,
+/// before it shows the block itself to one not known to hold it.
+const HEAD_START: u64 = 4;
+
+/// How far a member's blocks are held, author by author: the round up to
+/// which each author's are.
+type Held = BTreeMap<NodeId, Round>;
+
+/// What each of the others is known to hold: for each author, the round
+/// up to which it holds the author's blocks.
+///
+/// A member holds all that a block it sends reaches, and each block
+/// refers to its author's one before, so it holds each author's blocks
+/// up to the last the block reaches. What it was shown it is taken to
+/// hold for a while: when it says how far it holds blocks and they are
+/// not among them, they are sent again ([`Reach::told`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reach {
+    /// What the blocks each peer sent show it to hold.
+    peers: BTreeMap<NodeId, Held>,
+    /// What each peer was shown.
+    shown: BTreeMap<NodeId, Held>,
+    /// What each peer had been shown when it last said what it holds:
+    /// what should have come by the time it says so again.
+    aged: BTreeMap<NodeId, Held>,
+    /// What each block reaches, of those asked about.
+    reached: BTreeMap<BlockId, Held>,
+}
+
+impl Reach {
+    /// Notes that `peer` sent `block`: it holds the block and all that
+    /// the block reaches, as far as `core` holds them.
+    pub fn heard(&mut self, core: &Core, peer: NodeId, block: &Block) {
+        let header = block.header();
+        let held = self.peers.entry(peer).or_default();
+        raise(held, header.author(), header.round());
+        for name in block.refs() {
+            let reached = self.reached(core, *name);
+            let known = self.peers.entry(peer).or_default();
+            for (author, round) in reached {
+                raise(known, author, round);
+            }
+        }
+    }
+
+    /// What `core`'s member answers `peer`, which sent it `asked`: what
+    /// it missed, to one that says how far it holds blocks
+    /// ([`Reach::told`]), and else the blocks asked for ([`answer`]).
+    pub fn answers(&mut self, core: &Core, peer: NodeId, asked: &Message) -> Option<Message> {
+        if let Message::Holds(held) = asked {
+            return self.told(core, peer, held);
+        }
+        answer(core, asked)
+    }
+
+    /// Notes that `peer` says it holds each author's blocks as far as
+    /// `held` has it, and returns what `core`'s member sends it: the
+    /// blocks beyond that the member held when `peer` last said so, the
+    /// earliest first, a burst at most.
+    ///
+    /// A block that came since then does not go: its author shows it,
+    /// and it may be on its way, or have come after `peer` said so. One
+    /// that `peer` lacks for longer is lost, whoever made it.
+    pub fn told(&mut self, core: &Core, peer: NodeId, held: &Held) -> Option<Message> {
+        let from = |author: NodeId| held.get(&author).copied().unwrap_or(Round::FIRST);
+        let mine = core.holds();
+        let lowest = mine.keys().copied().map(from).min()?;
+        let aged = self.aged.insert(peer, mine).unwrap_or_default();
+        // What it says stands for what its blocks showed: after a
+        // loss of power it holds less than it sent.
+        let _before = self.peers.insert(peer, held.clone());
+        let blocks: Vec<Block> = core
+            .since(lowest)
+            .filter(|block| block.header().round().gt(&from(block.header().author())))
+            .filter(|block| {
+                let reached = aged.get(&block.header().author());
+                reached.is_some_and(|reached| block.header().round().le(reached))
+            })
+            .take(BURST)
+            .cloned()
+            .collect();
+        let shown = self.shown.entry(peer).or_default();
+        for block in &blocks {
+            raise(shown, block.header().author(), block.header().round());
+        }
+        (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+    }
+
+    /// The message that shows `peer` the block `name` of `core`: the
+    /// block, after the blocks it reaches that `peer` is not known to
+    /// hold, the earliest first. `None` when `core` does not hold the
+    /// block, or `peer` is known to hold it.
+    ///
+    /// Another member's block of the last rounds before the block's does
+    /// not come: its author shows it, and `peer` asks for it if that
+    /// fails. When the blocks are more than a burst, the message carries
+    /// the earliest of them and not the block: the rest comes with the
+    /// next.
+    pub fn show(&mut self, core: &Core, peer: NodeId, name: BlockId) -> Option<Message> {
+        let shown = core.block(name)?.header().round();
+        let mut news: BTreeMap<(Round, NodeId, BlockId), &Block> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut open = vec![name];
+        while let Some(next) = open.pop() {
+            let Some(block) = core.block(next).filter(|_| seen.insert(next)) else {
+                continue;
+            };
+            let header = block.header();
+            if self.reaches(peer, header.author(), header.round()) {
+                continue;
+            }
+            open.extend(block.refs().iter().copied());
+            let own = header.author().eq(&core.node());
+            let late = header
+                .round()
+                .get()
+                .saturating_add(HEAD_START)
+                .le(&shown.get());
+            if own || late {
+                let _none = news.insert((header.round(), header.author(), next), block);
+            }
+        }
+        let blocks: Vec<Block> = news.values().take(BURST).copied().cloned().collect();
+        let sent = self.shown.entry(peer).or_default();
+        for block in &blocks {
+            raise(sent, block.header().author(), block.header().round());
+        }
+        (!blocks.is_empty()).then_some(Message::Blocks(blocks))
+    }
+
+    /// What the block `name` reaches, itself too, as far as `core` holds
+    /// the blocks.
+    fn reached(&mut self, core: &Core, name: BlockId) -> Held {
+        let mut open = vec![name];
+        while let Some(next) = open.last().copied() {
+            let Some(block) = core
+                .block(next)
+                .filter(|_| !self.reached.contains_key(&next))
+            else {
+                let _done = open.pop();
+                continue;
+            };
+            let lacked: Vec<BlockId> = block
+                .refs()
+                .iter()
+                .filter(|to| core.block(**to).is_some() && !self.reached.contains_key(*to))
+                .copied()
+                .collect();
+            if !lacked.is_empty() {
+                open.extend(lacked);
+                continue;
+            }
+            let mut held = Held::from([(block.header().author(), block.header().round())]);
+            let below = block.refs().iter().filter_map(|to| self.reached.get(to));
+            for (author, round) in below.flatten() {
+                raise(&mut held, *author, *round);
+            }
+            let _none = self.reached.insert(next, held);
+            let _done = open.pop();
+        }
+        self.reached.get(&name).cloned().unwrap_or_default()
+    }
+
+    /// Whether `peer` is known to hold `author`'s block of `round`, or
+    /// was shown it.
+    fn reaches(&self, peer: NodeId, author: NodeId, round: Round) -> bool {
+        [&self.peers, &self.shown]
+            .into_iter()
+            .filter_map(|held| held.get(&peer)?.get(&author))
+            .any(|reached| round.le(reached))
+    }
+}
+
+/// Notes in `held` that `author`'s blocks are held up to `round`, if
+/// they were not held further.
+fn raise(held: &mut Held, author: NodeId, round: Round) {
+    let reached = held.entry(author).or_insert(round);
+    *reached = round.max(*reached);
+}
+
+#[cfg(test)]
+mod tests;

@@ -37,10 +37,12 @@ fn commits(assembly: &Assembly) -> usize {
 }
 
 /// The seeds of the scenario of resting members under every fault, with
-/// the one where a member lacked the liar's vote that showed a claim, and
-/// no block that named it came once the others rested.
+/// one where a member lacked the liar's vote that showed a claim, and no
+/// block that named it came once the others rested: it has to ask the
+/// member that claims for all the blocks of that round it holds, the
+/// liar's other one among them.
 fn resting_seeds() -> Vec<u64> {
-    oleaph_sim::seeds(DEFAULT_SEEDS, &[154]).unwrap()
+    oleaph_sim::seeds(DEFAULT_SEEDS, &[150]).unwrap()
 }
 
 /// A network of the seed: up to three blocks in ten lost, up to five
@@ -123,6 +125,16 @@ mod dag {
             let decided = assembly.decided();
             assert!(decided.len() > 20, "{members} members decide too little");
             assert_eq!(commits(&assembly), decided.len());
+            // Each block goes to each of the others once, or little
+            // more: with its author's next, and no member shows another
+            // what that one is known to hold.
+            let rounds = assembly.round(NodeId::new(1)).unwrap().get();
+            let once = rounds * members * (members - 1);
+            let carried = assembly.carried();
+            assert!(
+                carried >= once && carried * 2 <= once * 3,
+                "{members} members send {carried} blocks, {once} once to each"
+            );
         }
     }
 
@@ -248,6 +260,43 @@ mod dag {
             );
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_member_back_among_resting_ones_is_sent_what_it_missed() {
+        let mut assembly = Assembly::resting(0, 4, Weather::default()).unwrap();
+        let away = NodeId::new(3);
+        assembly.isolate(away);
+        assembly.submit(NodeId::new(1), command(1)).unwrap();
+        assembly.run(CALM).unwrap();
+        // The three run the command and rest: they make no block more.
+        assert_eq!(ledger(&assembly, 0), [command(1)]);
+        let there = assembly.round(NodeId::new(1)).unwrap();
+        assert!(there > Round::FIRST);
+        assert_eq!(assembly.round(away), Some(Round::FIRST));
+        let done = assembly.given(NodeId::new(1)).unwrap();
+        // Back among them, the member says how far it holds blocks, and
+        // is sent what it missed, though no block is made to bring it.
+        assembly.heal();
+        assembly.run(CALM).unwrap();
+        assert_eq!(assembly.round(NodeId::new(1)), Some(there));
+        assert!(assembly.given(away).unwrap() >= done);
+    }
+
+    #[test]
+    fn members_decide_at_their_pace_whatever_the_network_loses() {
+        // Seven members, three blocks in ten lost, up to six ticks on
+        // the way: a member that waits for a lost block as long as its
+        // timer runs votes for no leader, and nothing is decided. It
+        // asks for the block when the others of the round have come.
+        let decided: usize = (0..3)
+            .map(|seed| {
+                let mut assembly = Assembly::new(seed, 7, Weather::new(300, 5)).unwrap();
+                assembly.run(600).unwrap();
+                commits(&assembly)
+            })
+            .sum();
+        assert!(decided >= 91, "{decided} decided");
     }
 
     #[test]

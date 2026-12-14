@@ -18,10 +18,10 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
+pub use self::batch::{Batch, Command, TooLong};
 pub use self::certificate::Certificate;
 pub(super) use self::certificate::Witnesses;
-use super::batch::Batch;
-use super::payload::Payload;
+pub use self::payload::{Carried, Payload};
 use super::{BlockId, Claim, Header, Round};
 use crate::checkpoint::Height;
 use crate::committee::{Committee, Domain};
@@ -29,7 +29,9 @@ use crate::rejection::Rejection;
 use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
+mod batch;
 mod certificate;
+mod payload;
 
 /// How long a block's name or a hash is.
 const HASH_LEN: usize = 32;

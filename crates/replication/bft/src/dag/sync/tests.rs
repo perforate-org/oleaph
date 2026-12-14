@@ -1,0 +1,517 @@
+//! Four members that show each other their blocks, one of them behind.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use oleaph_consensus::NodeId;
+use proptest::prelude::*;
+
+use super::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
+use crate::dag::{Block, BlockId, Config, Core, Event, Round};
+use crate::fixture::{key, vouchers};
+use crate::view::{Epoch, Time};
+
+/// Four members, each with what it knows the others hold.
+struct Table {
+    cores: Vec<Core>,
+    reach: Vec<Reach>,
+    /// The messages on their way: from whom, to whom.
+    sent: VecDeque<(usize, usize, Message)>,
+    /// How many blocks came with messages, and how many were asked
+    /// for by name.
+    carried: usize,
+    wanted: usize,
+    /// What was asked for: a member asks once.
+    asked: BTreeSet<(usize, Vec<u8>)>,
+}
+
+fn seat_of(member: NodeId) -> usize {
+    usize::try_from(member.get().saturating_sub(1)).unwrap()
+}
+
+fn node(seat: usize) -> NodeId {
+    NodeId::new(u64::try_from(seat).unwrap().saturating_add(1))
+}
+
+impl Table {
+    fn new() -> Self {
+        let cores = (1..=4)
+            .map(|member| {
+                let config =
+                    Config::new(NodeId::new(member), key(member), vouchers(), Epoch::FIRST);
+                Core::new(config.restless())
+            })
+            .collect();
+        Self {
+            cores,
+            reach: vec![Reach::default(); 4],
+            sent: VecDeque::new(),
+            carried: 0,
+            wanted: 0,
+            asked: BTreeSet::new(),
+        }
+    }
+
+    /// Tells the member in `seat` of `event`: it shows the blocks it
+    /// makes to each of `among`, and asks `from` for what it lacks.
+    fn tell(&mut self, seat: usize, from: usize, event: Event, among: &[usize]) {
+        let step = self.cores[seat].handle(event);
+        for block in step.made() {
+            for peer in among.iter().filter(|peer| **peer != seat) {
+                let shown =
+                    self.reach[seat].show(&self.cores[seat], node(*peer), block.header().id());
+                self.sent.extend(shown.map(|shown| (seat, *peer, shown)));
+            }
+        }
+        for (whom, ask) in asks(&step) {
+            let mut bytes = Vec::new();
+            ask.encode(&mut bytes).unwrap();
+            if !self.asked.insert((seat, bytes)) {
+                continue;
+            }
+            if let Message::Want(names) = &ask {
+                self.wanted = self.wanted.saturating_add(names.len());
+            }
+            let to = whom.map_or(from, seat_of);
+            self.sent.push_back((seat, to, ask));
+        }
+    }
+
+    fn take(&mut self, from: usize, to: usize, message: Message, among: &[usize]) {
+        if let Some(reply) = answer(&self.cores[to], &message) {
+            self.sent.push_back((to, from, reply));
+        }
+        if let Message::Blocks(blocks) = message {
+            self.carried = self.carried.saturating_add(blocks.len());
+            for block in blocks {
+                self.reach[to].heard(&self.cores[to], node(from), &block);
+                self.tell(to, from, Event::Received(Box::new(block)), among);
+            }
+        }
+    }
+
+    /// Runs the members `among` until each has made a block of
+    /// `round`: a member that waits with nothing on its way gives up
+    /// waiting for its round's leader.
+    fn run(&mut self, among: &[usize], round: u64) {
+        for seat in among {
+            self.tell(*seat, *seat, Event::Start, among);
+        }
+        for _ in 0..100_000 {
+            let there = |seat: &usize| self.cores[*seat].round() >= Round::new(round);
+            if among.iter().all(there) {
+                return;
+            }
+            self.turn(among);
+        }
+        panic!("the members do not reach round {round}");
+    }
+
+    /// The next message arrives, or with none on its way the members
+    /// `among` give up waiting.
+    fn turn(&mut self, among: &[usize]) {
+        match self.sent.pop_front() {
+            Some((from, to, message)) if among.contains(&to) => {
+                self.take(from, to, message, among);
+            }
+            Some(_) => {}
+            None => among.iter().for_each(|seat| {
+                let waited = self.cores[*seat].round().next().unwrap();
+                self.tell(*seat, *seat, Event::Expired(waited), among);
+            }),
+        }
+    }
+
+    /// Delivers what is on its way: the members `among` take the
+    /// blocks in, and the others answer what they are asked.
+    fn settle(&mut self, among: &[usize]) {
+        while let Some((from, to, message)) = self.sent.pop_front() {
+            if among.contains(&to) {
+                self.take(from, to, message, among);
+            } else if let Some(reply) = answer(&self.cores[to], &message) {
+                self.sent.push_back((to, from, reply));
+            }
+        }
+    }
+}
+
+fn rounds(message: &Message) -> Vec<u64> {
+    let Message::Blocks(blocks) = message else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .map(|block| block.header().round().get())
+        .collect()
+}
+
+#[test]
+fn members_that_hear_each_other_ask_for_nothing() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2, 3], 12);
+    assert_eq!(table.wanted, 0);
+    // Each block goes to each of the others once: a member shows no
+    // block twice, and none that the other showed it.
+    let made: usize = (0..4)
+        .map(|seat| usize::try_from(table.cores[seat].round().get()).unwrap())
+        .sum();
+    assert!(table.carried <= made * 3, "{} of {made}", table.carried);
+}
+
+#[test]
+fn a_member_that_missed_blocks_is_shown_them_with_the_next() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 9);
+    table.sent.clear();
+    let last = table.cores[0]
+        .made(node(0), table.cores[0].round())
+        .next()
+        .unwrap()
+        .header()
+        .id();
+    // The fourth member holds nothing. The first shows it its last
+    // block: the blocks that one reaches come with it, the earliest
+    // first, but for the others' of the last rounds, which are
+    // theirs to show.
+    let mut fresh = Reach::default();
+    let shown = fresh.show(&table.cores[0], node(3), last).unwrap();
+    let came = rounds(&shown);
+    assert!(came.len() > 9, "{} blocks", came.len());
+    assert!(came.is_sorted(), "{came:?}");
+    assert_eq!(came.last().copied(), Some(table.cores[0].round().get()));
+    let Message::Blocks(blocks) = &shown else {
+        panic!("blocks");
+    };
+    let recent = |block: &&Block| block.header().round().get() + 4 > came[came.len() - 1];
+    assert!(blocks.iter().filter(recent).count() >= 4);
+    assert!(
+        blocks
+            .iter()
+            .filter(recent)
+            .all(|block| block.header().author() == node(0))
+    );
+    // The member takes them in, asks for the few that did not come,
+    // and holds the block.
+    table.take(0, 3, shown, &[3]);
+    table.settle(&[3]);
+    assert!(
+        (1..=9).contains(&table.wanted),
+        "{} asked for",
+        table.wanted
+    );
+    assert!(table.cores[3].block(last).is_some());
+    // It is taken to hold what it was shown: nothing is shown again.
+    assert_eq!(fresh.show(&table.cores[0], node(3), last), None);
+    // Of a block the first member does not hold it shows nothing.
+    let none = BlockId::new([7; 32]);
+    assert_eq!(fresh.show(&table.cores[0], node(3), none), None);
+}
+
+#[test]
+fn a_long_way_behind_comes_a_burst_at_a_time() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 40);
+    table.sent.clear();
+    let own = table.cores[0].round();
+    let last = table.cores[0]
+        .made(node(0), own)
+        .next()
+        .unwrap()
+        .header()
+        .id();
+    let mut fresh = Reach::default();
+    let mut bursts = 0;
+    while let Some(shown) = fresh.show(&table.cores[0], node(3), last) {
+        let came = rounds(&shown).len();
+        assert!(came <= BURST, "{came} blocks at once");
+        bursts += 1;
+        table.take(0, 3, shown, &[3]);
+    }
+    // Three members made a block a round, or nearly: more than one
+    // burst and fewer than three.
+    assert_eq!(bursts, 2);
+    table.settle(&[3]);
+    assert!(table.wanted <= 9, "{} asked for", table.wanted);
+    assert!(table.cores[3].block(last).is_some());
+}
+
+#[test]
+fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    table.sent.clear();
+    let own = table.cores[0].round();
+    let last: Block = table.cores[0].made(node(0), own).next().unwrap().clone();
+    // The fourth member is sent the others' last blocks alone, and
+    // asks the sender of each for what it refers to, and for what
+    // those refer to, until it holds them all.
+    table.tell(3, 0, Event::Received(Box::new(last.clone())), &[3]);
+    assert_eq!(table.wanted, last.refs().len());
+    for seat in [1, 2] {
+        let round = table.cores[seat].round();
+        let block = table.cores[seat].made(node(seat), round).next().unwrap();
+        table.tell(3, seat, Event::Received(Box::new(block.clone())), &[3]);
+    }
+    table.settle(&[3]);
+    assert!(table.cores[3].block(last.header().id()).is_some());
+    assert!(table.wanted > last.refs().len());
+    // Blocks ask for nothing, and one who holds none of what is asked
+    // for sends none.
+    let blocks = Message::Blocks(vec![last.clone()]);
+    assert_eq!(answer(&table.cores[0], &blocks), None);
+    let unknown = Message::Want(BTreeSet::from([BlockId::new([7; 32])]));
+    assert_eq!(answer(&table.cores[0], &unknown), None);
+    // The blocks of a round are had by their author and round.
+    let asked = Message::Round(node(0), own);
+    assert_eq!(
+        answer(&table.cores[0], &asked),
+        Some(Message::Blocks(vec![last]))
+    );
+    let later = Message::Round(node(0), Round::new(99));
+    assert_eq!(answer(&table.cores[0], &later), None);
+    let other = Message::Round(node(3), own);
+    assert_eq!(answer(&table.cores[0], &other), None);
+    // And all it holds of a round by the round.
+    let before = own.before().unwrap();
+    let all = answer(&table.cores[0], &Message::All(before)).unwrap();
+    let Message::Blocks(held) = &all else {
+        panic!("blocks");
+    };
+    let authors: BTreeSet<NodeId> = held.iter().map(|block| block.header().author()).collect();
+    assert_eq!(authors, BTreeSet::from([node(0), node(1), node(2)]));
+    assert_eq!(rounds(&all), vec![before.get(); 3]);
+    assert_eq!(answer(&table.cores[0], &Message::All(Round::new(99))), None);
+}
+
+#[test]
+fn a_message_reads_as_it_was_written() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2, 3], 5);
+    let blocks: Vec<Block> = (1..=3)
+        .filter_map(|round| table.cores[0].made(node(1), Round::new(round)).next())
+        .cloned()
+        .collect();
+    assert_eq!(blocks.len(), 3);
+    let names: BTreeSet<BlockId> = blocks.iter().map(|block| block.header().id()).collect();
+    for message in [
+        Message::Blocks(blocks),
+        Message::Blocks(Vec::new()),
+        Message::Want(names),
+        Message::Round(node(2), Round::new(u64::MAX)),
+        Message::holds(&table.cores[0]),
+        Message::All(Round::new(7)),
+        Message::Holds(BTreeMap::new()),
+    ] {
+        let mut bytes = Vec::new();
+        message.encode(&mut bytes).unwrap();
+        assert_eq!(Message::decode(&bytes), Ok(message));
+        // Neither more nor less.
+        bytes.push(0);
+        assert!(Message::decode(&bytes).is_err());
+        bytes.truncate(bytes.len() - 2);
+        assert!(Message::decode(&bytes).is_err());
+    }
+    assert!(Message::decode(&[5]).is_err(), "no such message");
+    // A burst at most.
+    let most = u32::try_from(BURST).unwrap();
+    let mut over = vec![1];
+    over.extend((most + 1).to_le_bytes());
+    over.extend(vec![0; (BURST + 1) * 32]);
+    assert!(Message::decode(&over).is_err());
+    let mut full = vec![1];
+    full.extend(most.to_le_bytes());
+    full.extend((0..BURST).flat_map(|name| [u8::try_from(name).unwrap(); 32]));
+    let Ok(Message::Want(read)) = Message::decode(&full) else {
+        panic!("a full burst of names");
+    };
+    assert_eq!(read.len(), BURST);
+}
+
+/// The bytes that say `authors` hold blocks up to round 1, as written.
+fn holding(authors: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let authors: Vec<u64> = authors.into_iter().collect();
+    let mut bytes = vec![3];
+    bytes.extend(u32::try_from(authors.len()).unwrap().to_le_bytes());
+    for author in authors {
+        bytes.extend(author.to_le_bytes());
+        bytes.extend(1_u64.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn how_far_blocks_are_held_names_each_author_once_in_order() {
+    let most = u64::try_from(AUTHORS).unwrap();
+    let Ok(Message::Holds(full)) = Message::decode(&holding(1..=most)) else {
+        panic!("as many authors as may be");
+    };
+    assert_eq!(full.len(), AUTHORS);
+    assert_eq!(full.get(&node(0)), Some(&Round::new(1)));
+    assert!(Message::decode(&holding(1..=most + 1)).is_err());
+    assert!(Message::decode(&holding([1, 3])).is_ok());
+    assert!(Message::decode(&holding([3, 1])).is_err());
+    assert!(Message::decode(&holding([2, 2])).is_err());
+}
+
+#[test]
+fn a_member_says_how_far_it_holds_blocks_and_is_sent_what_it_missed() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    table.sent.clear();
+    // It holds each member's blocks up to the last that came, and
+    // none of the fourth, which made none.
+    let held = table.cores[0].holds();
+    assert_eq!(held.get(&node(0)), Some(&table.cores[0].round()));
+    assert_eq!(held.get(&node(3)), None);
+    assert_eq!(held.len(), 3);
+    assert_eq!(Message::holds(&table.cores[0]), Message::Holds(held));
+    let after: Vec<u64> = table.cores[0]
+        .since(Round::new(3))
+        .map(|block| block.header().round().get())
+        .collect();
+    assert!(after.len() >= 3 && after.is_sorted(), "{after:?}");
+    assert!(after.iter().all(|round| *round > 3), "{after:?}");
+    assert_eq!(table.cores[0].since(Round::new(u64::MAX)).count(), 0);
+    // The fourth says it holds nothing. What the first held when it
+    // last said so comes, which is nothing the first time: a block
+    // that came since may be on its way.
+    let nothing = table.cores[3].holds();
+    let mut reach = Reach::default();
+    assert_eq!(reach.told(&table.cores[0], node(3), &nothing), None);
+    let sent = reach.told(&table.cores[0], node(3), &nothing).unwrap();
+    let came = rounds(&sent);
+    let all = table.cores[0].since(Round::FIRST).count();
+    assert_eq!(came.len(), all);
+    assert!(came.is_sorted(), "{came:?}");
+    // What it was sent it is shown: the last block brings none of it.
+    let own = table.cores[0].round();
+    let last = table.cores[0].made(node(0), own).next().unwrap().clone();
+    assert_eq!(
+        reach.show(&table.cores[0], node(3), last.header().id()),
+        None
+    );
+    // One that says it holds them all is shown none of them either.
+    let mut other = Reach::default();
+    let whole = table.cores[0].holds();
+    assert_eq!(other.told(&table.cores[0], node(3), &whole), None);
+    assert_eq!(
+        other.show(&table.cores[0], node(3), last.header().id()),
+        None
+    );
+    // It takes them in, says so, and is sent no more.
+    table.take(0, 3, sent, &[3]);
+    let now = table.cores[3].holds();
+    assert_eq!(now.get(&node(0)), Some(&own));
+    let said = Message::Holds(now);
+    assert_eq!(reach.answers(&table.cores[0], node(3), &said), None);
+    // What it asks for by round it is sent whatever it was shown.
+    let asked = Message::Round(node(0), own);
+    assert_eq!(
+        reach.answers(&table.cores[0], node(3), &asked),
+        Some(Message::Blocks(vec![last]))
+    );
+    // One that holds the first member's blocks and lacks another's is
+    // sent those alone.
+    let mut partly = table.cores[0].holds();
+    let _second = partly.insert(node(1), Round::new(2));
+    let rest = reach.told(&table.cores[0], node(3), &partly).unwrap();
+    let Message::Blocks(blocks) = &rest else {
+        panic!("blocks");
+    };
+    assert!(
+        blocks
+            .iter()
+            .all(|block| block.header().author() == node(1))
+    );
+    assert_eq!(rounds(&rest).first(), Some(&3));
+}
+
+#[test]
+fn what_a_member_missed_comes_a_burst_at_a_time() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 40);
+    let nothing = table.cores[3].holds();
+    let mut reach = Reach::default();
+    assert_eq!(reach.told(&table.cores[0], node(3), &nothing), None);
+    let sent = reach.told(&table.cores[0], node(3), &nothing).unwrap();
+    assert_eq!(rounds(&sent).len(), BURST);
+    assert_eq!(rounds(&sent).first(), Some(&1));
+}
+
+#[test]
+fn a_member_asks_for_the_blocks_of_a_round_that_do_not_come() {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], 6);
+    let core = &table.cores[0];
+    let own = core.round();
+    let at = Time::new;
+    // It holds the first three members' blocks of the round before
+    // its last, and none of the fourth.
+    let before = own.before().unwrap();
+    assert_eq!(core.absent(before).collect::<Vec<_>>(), [node(3)]);
+    let mut waits = Waits::default();
+    waits.heard(before, at(10));
+    // An earlier round's block that comes later starts no wait.
+    waits.heard(Round::new(1), at(1));
+    assert_eq!(waits.late(core, at(9), at(19)), []);
+    let ask = (node(3), Message::Round(node(3), before));
+    assert_eq!(waits.late(core, at(10), at(20)), [ask]);
+    // It is past that round: it asks no more.
+    assert_eq!(waits.late(core, at(20), at(30)), []);
+    // Of a round it is not past, it asks again, three times more.
+    let ahead = own.next().unwrap();
+    let all: Vec<NodeId> = core.absent(ahead).collect();
+    assert_eq!(all, [node(1), node(2), node(3)]);
+    waits.heard(ahead, at(40));
+    waits.heard(ahead, at(99));
+    for time in [40, 50, 60, 70] {
+        assert_eq!(waits.late(core, at(time), at(time + 10)).len(), 3);
+        assert_eq!(waits.late(core, at(time + 9), at(time + 19)), []);
+    }
+    assert_eq!(waits.late(core, at(80), at(90)), []);
+    // With none lacking it asks nothing.
+    let mut whole = Table::new();
+    whole.run(&[0, 1, 2, 3], 5);
+    let mut held = Waits::default();
+    held.heard(Round::new(2), at(1));
+    assert_eq!(whole.cores[0].absent(Round::new(2)).count(), 0);
+    assert_eq!(held.late(&whole.cores[0], at(1), at(2)), []);
+}
+
+proptest! {
+    #[test]
+    fn what_a_member_asks_and_says_reads_as_written(
+        names in prop::collection::btree_set(any::<[u8; 32]>(), 0..8),
+        held in prop::collection::btree_map(any::<u64>(), any::<u64>(), 0..8),
+        author in any::<u64>(),
+        round in any::<u64>(),
+    ) {
+        let held = held
+            .into_iter()
+            .map(|(member, reached)| (NodeId::new(member), Round::new(reached)))
+            .collect();
+        for message in [
+            Message::Want(names.into_iter().map(BlockId::new).collect()),
+            Message::Round(NodeId::new(author), Round::new(round)),
+            Message::All(Round::new(round)),
+            Message::Holds(held),
+        ] {
+            let mut bytes = Vec::new();
+            message.encode(&mut bytes).unwrap();
+            prop_assert_eq!(Message::decode(&bytes), Ok(message));
+        }
+    }
+
+    #[test]
+    fn decoding_any_bytes_is_total_and_exact(
+        tag in 0_u8..6,
+        rest in prop::collection::vec(any::<u8>(), 0..64),
+    ) {
+        let mut bytes = vec![tag];
+        bytes.extend(rest);
+        if let Ok(message) = Message::decode(&bytes) {
+            let mut written = Vec::new();
+            message.encode(&mut written).unwrap();
+            prop_assert_eq!(written, bytes);
+        }
+    }
+}
