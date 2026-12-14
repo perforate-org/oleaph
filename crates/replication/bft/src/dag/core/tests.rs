@@ -887,11 +887,13 @@ fn a_member_goes_on_until_it_has_said_what_it_applied() {
     let answer = behind.handle(Event::Received(Box::new(step.made()[0].clone())));
     assert_eq!(answer.made().len(), 1);
     assert_eq!(behind.round(), Round::new(1));
-    // A command it was given, it proposes.
+    // A command it was given wakes it: its first block carries none,
+    // for the blocks before it are as old as its rest was long, and
+    // would date the command.
     let mut given = Core::new(resting(2));
     let proposed = given.handle(Event::Submitted(command(1, 3)));
     assert_eq!(proposed.made().len(), 1);
-    assert_eq!(proposed.made()[0].batch().commands(), [command(1, 3)]);
+    assert_eq!(proposed.made()[0].batch().commands(), []);
 }
 
 #[test]
@@ -902,4 +904,20 @@ fn members_whose_nodes_have_not_applied_what_is_committed_do_not_rest() {
     network.run(12);
     let ordered = network.ordered();
     assert_eq!(ordered.iter().filter_map(Subdag::height).count(), 1);
+}
+
+#[test]
+fn a_height_after_a_rest_is_dated_after_the_rest() {
+    let mut network = Network::of(CALM, &[], resting);
+    // Whoever is given the command, and whoever leads then.
+    for cycle in 0..8_usize {
+        network.clock += 1_000_000;
+        let woken = network.clock;
+        network.act(cycle % 4, Event::Submitted(command(1, 3)));
+        network.rest();
+        let ordered = network.ordered();
+        let last = ordered.iter().filter_map(Subdag::time).next_back().unwrap();
+        assert!(last > Time::new(woken), "cycle {cycle}: {last:?}");
+        assert_eq!(ordered.iter().filter_map(Subdag::height).count(), cycle + 1);
+    }
 }

@@ -186,6 +186,13 @@ impl Step {
     }
 }
 
+/// Whether a member has made a block since it started or last rested.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Rested,
+    Awake,
+}
+
 /// One member's part in the consensus.
 #[derive(Debug)]
 pub struct Core {
@@ -213,6 +220,8 @@ pub struct Core {
     witnesses: Witnesses,
     /// What keeps it from resting.
     drain: Drain,
+    /// Whether it has made a block since it last rested.
+    wake: Wake,
     /// The commands it was given that none of its blocks carries yet, in
     /// the order they came.
     pending: VecDeque<Command>,
@@ -250,6 +259,7 @@ impl Core {
             ledger,
             witnesses,
             drain,
+            wake: Wake::Rested,
             pending: VecDeque::new(),
             attested: Attested::NONE,
             now: Time::ZERO,
@@ -456,6 +466,7 @@ impl Core {
         let tolerance = self.config.tolerance();
         loop {
             if self.idle() {
+                self.wake = Wake::Rested;
                 return;
             }
             let first = &self.first;
@@ -503,7 +514,14 @@ impl Core {
             .get(&self.own)
             .map_or(Time::ZERO, |own| own.header().proposed_at());
         let refs: BTreeSet<BlockId> = rules.refs().collect();
-        let batch = Batch::fill(&mut self.pending);
+        // Its first block after a rest carries none. A height's time is
+        // that of the blocks its leader refers to, of the round before:
+        // those of members at rest are as old as the rest is long, and
+        // would date the commands so.
+        let batch = match std::mem::replace(&mut self.wake, Wake::Awake) {
+            Wake::Rested => Batch::EMPTY,
+            Wake::Awake => Batch::fill(&mut self.pending),
+        };
         let header = BlockHeader::new(
             Origin::new(
                 self.config.node,
