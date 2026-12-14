@@ -33,6 +33,7 @@
 //! # Ok::<(), oleaph_sim::SimError>(())
 //! ```
 
+mod assembly;
 mod clock;
 mod cluster;
 mod committee;
@@ -41,6 +42,7 @@ mod network;
 mod rng;
 mod seeds;
 
+pub use assembly::{Assembly, Discord, Weather};
 pub use clock::SimClock;
 pub use cluster::{Cluster, Outcome, SimError};
 pub use committee::{Carrier, Committee, Lie};
