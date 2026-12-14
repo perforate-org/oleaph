@@ -26,7 +26,7 @@ use std::path::Path;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
-use super::tests::id;
+use super::tests::{BARE, id};
 use super::{BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Rota, Round, Turns};
 use crate::fixture::DOMAIN;
 use crate::view::Rank;
@@ -250,8 +250,8 @@ impl Replay {
     fn committed(&self, state: &State, dag: &Dag, at: &str) {
         let slots = Decider::new(dag, &self.rota, self.tolerance).decided(self.last);
         let decided: Vec<Decision> = slots.iter().map(|(_, decision)| *decision).collect();
-        let subdags: Vec<BTreeSet<BlockId>> = Ledger::new()
-            .commit(dag, &self.turns, &slots)
+        let subdags: Vec<BTreeSet<BlockId>> = Ledger::new(self.turns.clone(), self.tolerance)
+            .commit(dag, &BARE, &slots)
             .iter()
             .map(|subdag| subdag.blocks().iter().copied().collect())
             .collect();

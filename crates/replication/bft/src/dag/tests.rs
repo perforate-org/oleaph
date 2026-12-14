@@ -2,14 +2,35 @@
 //! four members of which one is faulty: `f = 1` and `p = 1`, so three
 //! votes are a quorum and commit on the fast path.
 
+use std::collections::BTreeMap;
+
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot,
-    Turns,
+    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Shelf,
+    Slot, Turns,
 };
+use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
-use crate::view::Rank;
+use crate::view::{Rank, Time};
+
+/// The blocks that carry commands, and when each was made: the others
+/// carry none, and say no time.
+#[derive(Default)]
+pub(super) struct Loads(BTreeMap<BlockId, Time>);
+
+impl Shelf for Loads {
+    fn laden(&self, block: BlockId) -> bool {
+        self.0.contains_key(&block)
+    }
+
+    fn made_at(&self, block: BlockId) -> Option<Time> {
+        self.0.get(&block).copied()
+    }
+}
+
+/// No block carries commands.
+pub(super) const BARE: Loads = Loads(BTreeMap::new());
 
 /// The name of the block of member `author` in `round`: its `version`th,
 /// for a member that makes two.
@@ -504,8 +525,8 @@ fn a_committed_leader_block_commits_what_it_reaches_once_in_order() {
     let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(3));
     assert_eq!(decided.len(), 2);
     let turns = turns();
-    let mut ledger = Ledger::new();
-    let subdags = ledger.commit(&member.dag, &turns, &decided);
+    let mut ledger = Ledger::new(turns.clone(), member.tolerance);
+    let subdags = ledger.commit(&member.dag, &BARE, &decided);
     assert_eq!(subdags.len(), 2);
     // The first leader block reaches the first blocks alone, which are
     // no one's to commit.
@@ -526,8 +547,66 @@ fn a_committed_leader_block_commits_what_it_reaches_once_in_order() {
     assert!(!ledger.holds(of(3, 2)) && !ledger.holds(of(1, 0)));
     // The same decisions commit nothing more, and a skipped or an open
     // slot nothing at all.
-    let again = ledger.commit(&member.dag, &turns, &decided);
+    let again = ledger.commit(&member.dag, &BARE, &decided);
     assert!(again.iter().all(|subdag| subdag.blocks().is_empty()));
     let none = [(slot(3), Decision::Skip), (slot(4), Decision::Undecided)];
-    assert_eq!(Ledger::new().commit(&member.dag, &turns, &none), []);
+    assert_eq!(
+        Ledger::new(turns, member.tolerance).commit(&member.dag, &BARE, &none),
+        []
+    );
+}
+
+#[test]
+fn a_sub_dag_with_commands_is_a_height_at_the_middle_time_of_its_leaders_references() {
+    let mut member = opened(&[of(1, 1)]);
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1), of(1, 1)]);
+    member.take(of(4, 2), &[of(4, 1), of(1, 1)]);
+    member.take(of(3, 3), &[of(3, 2), of(2, 2), of(4, 2), of(1, 1)]);
+    member.take(of(2, 3), &[of(2, 2)]);
+    member.take(of(4, 3), &[of(4, 2), of(2, 2)]);
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(3));
+    let ledger = || Ledger::new(turns(), member.tolerance);
+    let made = |times: &[(BlockId, u64)]| {
+        Loads(
+            times
+                .iter()
+                .map(|(block, at)| (*block, Time::new(*at)))
+                .collect(),
+        )
+    };
+
+    // No commands: no height, and no time.
+    let mut bare = ledger();
+    let none = bare.commit(&member.dag, &BARE, &decided);
+    assert!(none.iter().all(|subdag| subdag.height().is_none()));
+    assert!(none.iter().all(|subdag| subdag.time().is_none()));
+    assert_eq!(bare.height(), Height::ZERO);
+
+    // Commands in the second sub-DAG only: it is the first height. Of
+    // the times of the blocks of round 1 its leader refers to, one
+    // faulty member's may be earlier than the height's: the second.
+    let round_one = [
+        (of(1, 1), 40),
+        (of(2, 1), 10),
+        (of(3, 1), 30),
+        (of(4, 1), 20),
+    ];
+    let mut late = ledger();
+    let loads = made(&round_one[1..]);
+    let subdags = late.commit(&member.dag, &loads, &decided);
+    assert_eq!(subdags[0].height(), None);
+    assert_eq!(subdags[1].height(), Some(Height::new(1)));
+    assert_eq!(subdags[1].time(), Some(Time::new(20)), "of 10, 20 and 30");
+    assert_eq!(late.height(), Height::new(1));
+
+    // Commands in both: two heights. The first leader refers to no
+    // block that says a time, and the ledger's stays where it was.
+    let mut both = ledger();
+    let twice = both.commit(&member.dag, &made(&round_one), &decided);
+    assert_eq!(twice[0].height(), Some(Height::new(1)));
+    assert_eq!(twice[0].time(), Some(Time::ZERO));
+    assert_eq!(twice[1].height(), Some(Height::new(2)));
+    assert_eq!(twice[1].time(), Some(Time::new(20)), "of 10, 20, 30 and 40");
+    assert_eq!(both.height(), Height::new(2));
 }

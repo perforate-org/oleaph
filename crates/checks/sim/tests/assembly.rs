@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Decision, Round};
+use oleaph_bft::dag::{Command, Decision, Round};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -64,6 +64,36 @@ fn fault(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
     }
 }
 
+/// The `count`th command a client gives: no two are the same.
+fn command(count: u64) -> Command {
+    Command::new(count.to_le_bytes().to_vec()).unwrap()
+}
+
+/// Checks that the heights of `assembly` are counted from 1, none left
+/// out, each a sub-DAG with commands at a time no earlier than the one
+/// before, and that no command runs twice: then the commands, sorted.
+fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
+    let entries: Vec<_> = assembly
+        .committed()
+        .iter()
+        .filter_map(|subdag| subdag.height().zip(subdag.time()))
+        .collect();
+    let heights = entries.iter().map(|(height, _)| height.get());
+    assert!(heights.eq((1..).take(entries.len())), "seed {seed}");
+    assert!(entries.is_sorted_by_key(|(_, time)| *time), "seed {seed}");
+    let mut commands = assembly.commands();
+    assert!(commands.len() >= entries.len(), "seed {seed}");
+    commands.sort();
+    let mut once = commands.clone();
+    once.dedup();
+    assert_eq!(
+        once.len(),
+        commands.len(),
+        "seed {seed}: a command runs twice"
+    );
+    commands
+}
+
 /// The scenarios, under a name the other simulations' job leaves out.
 mod dag {
     use super::*;
@@ -90,7 +120,21 @@ mod dag {
             let mut rng = Rng::new(seed);
             let members = *rng.pick(&[4, 7]).unwrap();
             let mut assembly = Assembly::new(seed, members, weather(&mut rng)).unwrap();
+            // Commands to any member, now and then: all of them run.
+            let given: Vec<Command> = (0..30).map(command).collect();
+            for command in &given {
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command.clone()).unwrap();
+                assembly.run(rng.between(0, 4)).unwrap();
+            }
             commits_on(&mut assembly, seed);
+            assert_eq!(ledger(&assembly, seed), given, "seed {seed}");
+            assert!(
+                assembly
+                    .committed()
+                    .iter()
+                    .any(|subdag| subdag.height().is_none())
+            );
         })
         .unwrap();
     }
@@ -163,13 +207,23 @@ mod dag {
             let mut assembly = Assembly::new(seed, members, weather(&mut rng)).unwrap();
             let liar = NodeId::new(rng.between(1, members));
             assembly.two_faced(liar).unwrap();
-            for _ in 0..PHASES {
+            for phase in 0..PHASES {
                 fault(&mut assembly, &mut rng, members);
+                // A member that loses power forgets the commands it was
+                // given, and the liar may leave its out: the others run,
+                // none twice.
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(phase)).unwrap();
                 assembly.run(rng.between(1, PHASE)).unwrap();
             }
             assembly.heal();
             commits_on(&mut assembly, seed);
             assert!(assembly.round(liar).unwrap() > Round::FIRST);
+            let run = ledger(&assembly, seed);
+            assert!(
+                run.iter()
+                    .all(|one| (0..PHASES).any(|phase| *one == command(phase)))
+            );
         })
         .unwrap();
     }

@@ -47,6 +47,11 @@ impl Record {
         self.decided.all()
     }
 
+    /// The sub-DAGs committed so far, in order.
+    pub(super) fn committed(&self) -> &[Subdag] {
+        self.ordered.all()
+    }
+
     /// The decisions.
     pub(super) const fn decided(&mut self) -> &mut Said<(Slot, Decision)> {
         &mut self.decided

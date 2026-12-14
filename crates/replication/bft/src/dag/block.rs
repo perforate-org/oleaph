@@ -1,5 +1,5 @@
 //! A block as it travels: the header its author signs, always as long,
-//! and the blocks it refers to.
+//! the blocks it refers to, and the commands it carries with it.
 //!
 //! The header names what it does not hold by a hash: the references by
 //! [`BlockHeader::parents`], the commands by its [`Payload`]. A header and
@@ -13,11 +13,13 @@
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
+use super::batch::Batch;
+use super::payload::Payload;
 use super::{BlockId, Claim, Header, Round};
 use crate::checkpoint::Height;
 use crate::committee::{Committee, Domain};
@@ -73,82 +75,11 @@ pub fn genesis(domain: Domain, epoch: Epoch, author: NodeId) -> BlockId {
 /// signs starts so.
 const BLOCK: &[u8] = b"oleaph dag block";
 
-/// What a block's claims are encoded as.
+/// What a header's claims are encoded as.
 mod tag {
     pub(super) const NO_CLAIM: u8 = 0;
     pub(super) const COMMIT: u8 = 1;
     pub(super) const SKIP: u8 = 2;
-
-    pub(super) const EMPTY: u8 = 0;
-    pub(super) const INLINE: u8 = 1;
-    pub(super) const EXTERNAL: u8 = 2;
-}
-
-/// The commands a block carries, by their hash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Payload {
-    /// None.
-    Empty,
-    /// Commands that travel with the block.
-    Inline(Carried),
-    /// Commands that travel apart from the block, which is no shorter
-    /// for them.
-    External(Carried),
-}
-
-/// Commands a block carries: how many bytes, and their hash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Carried {
-    len: u32,
-    digest: Digest,
-}
-
-impl Carried {
-    /// `len` bytes of commands with the hash `digest`.
-    #[must_use]
-    pub const fn new(len: u32, digest: Digest) -> Self {
-        Self { len, digest }
-    }
-
-    /// How many bytes the commands are.
-    #[must_use]
-    pub const fn size(self) -> u32 {
-        self.len
-    }
-
-    /// Their hash.
-    #[must_use]
-    pub const fn digest(self) -> Digest {
-        self.digest
-    }
-}
-
-impl Payload {
-    fn encode(self, out: &mut Vec<u8>) {
-        let (tag, len, digest) = match self {
-            Self::Empty => (tag::EMPTY, 0, NO_HASH),
-            Self::Inline(carried) => (tag::INLINE, carried.len, *carried.digest.as_bytes()),
-            Self::External(carried) => (tag::EXTERNAL, carried.len, *carried.digest.as_bytes()),
-        };
-        out.push(tag);
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&digest);
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tag: u8 = reader.read()?;
-        let len: u32 = reader.read()?;
-        let digest: [u8; HASH_LEN] = reader.read()?;
-        let carried = Carried::new(len, Digest::new(digest));
-        match tag {
-            tag::EMPTY if len == 0 && digest == NO_HASH => Ok(Self::Empty),
-            tag::EMPTY => Err(DecodeError::Invalid),
-            tag::INLINE => Ok(Self::Inline(carried)),
-            tag::EXTERNAL => Ok(Self::External(carried)),
-            other => Err(DecodeError::Tag(other)),
-        }
-    }
 }
 
 /// A ledger its author has applied: how many blocks, and the root of the
@@ -484,20 +415,25 @@ pub enum Unsound {
     /// The blocks it refers to are not those its header names.
     #[error("the blocks it refers to are not those its header names")]
     OtherParents,
+    /// The commands with it are not the header's: others, or none where
+    /// the header's travel apart, which no block does yet.
+    #[error("the commands are not the ones the header names")]
+    OtherCommands,
 }
 
-/// A block: its header, its author's signature of it, and the blocks it
-/// refers to.
+/// A block: its header, its author's signature of it, the blocks it
+/// refers to, and the commands it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     header: BlockHeader,
     signature: Signature,
     refs: BTreeSet<BlockId>,
+    batch: Batch,
 }
 
 impl Block {
     /// The block of `header`, which refers to `refs`, signed in `domain`
-    /// with `key`, its author's.
+    /// with `key`, its author's. It carries no commands.
     #[must_use]
     pub fn sign(
         key: &SigningKey,
@@ -509,7 +445,15 @@ impl Block {
             signature: key.sign(&header.signed(domain)),
             header,
             refs,
+            batch: Batch::EMPTY,
         }
+    }
+
+    /// The block with `batch`, the commands its header names.
+    #[must_use]
+    pub fn carrying(mut self, batch: Batch) -> Self {
+        self.batch = batch;
+        self
     }
 
     /// Its header.
@@ -530,14 +474,21 @@ impl Block {
         &self.refs
     }
 
+    /// The commands it carries.
+    #[must_use]
+    pub const fn batch(&self) -> &Batch {
+        &self.batch
+    }
+
     /// Checks that its author, a member of `committee`, signed its header
-    /// in `domain`, and that the header names the blocks it refers to:
-    /// then its name, and what the rules read of it.
+    /// in `domain`, and that the header names the blocks it refers to and
+    /// the commands it carries: then its name, and what the rules read of
+    /// it.
     ///
     /// # Errors
     ///
     /// When the author is no member, the signature is not its, or the
-    /// blocks referred to are others than the header's.
+    /// blocks referred to or the commands are others than the header's.
     pub fn verify(
         &self,
         committee: &Committee,
@@ -545,6 +496,9 @@ impl Block {
     ) -> Result<(BlockId, Header), Unsound> {
         if parents(&self.refs) != self.header.parents {
             return Err(Unsound::OtherParents);
+        }
+        if self.batch.payload() != self.header.payload {
+            return Err(Unsound::OtherCommands);
         }
         committee.check(
             self.header.author(),
@@ -554,8 +508,9 @@ impl Block {
         Ok((self.header.id(), self.header.rules(&self.refs)))
     }
 
-    /// Writes the header, the signature, then the count of the blocks
-    /// referred to, `u32`, and their names in order.
+    /// Writes the header, the signature, the count of the blocks referred
+    /// to, `u32`, and their names in order, then the length of the
+    /// commands, `u32`, and the commands ([`Batch::encode`]).
     ///
     /// # Errors
     ///
@@ -566,15 +521,16 @@ impl Block {
         put_count(out, self.refs.len())?;
         self.refs
             .iter()
-            .try_for_each(|id| out.write_all(id.as_bytes()))
+            .try_for_each(|id| out.write_all(id.as_bytes()))?;
+        put_bytes(out, &self.batch.encode())
     }
 
     /// Reads a block written by [`Block::encode`].
     ///
     /// # Errors
     ///
-    /// When the bytes end early, the header or the signature is none, or
-    /// the names are not in order, each once.
+    /// When the bytes end early, the header, the signature or the
+    /// commands are none, or the names are not in order, each once.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let header = BlockHeader::decode(reader)?;
         let signature = read_signature(reader)?;
@@ -589,17 +545,19 @@ impl Block {
             last = Some(id);
             let _new = refs.insert(id);
         }
+        let batch = Batch::decode(reader.bytes()?)?;
         Ok(Self {
             header,
             signature,
             refs,
+            batch,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, VecDeque};
 
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
@@ -607,13 +565,10 @@ mod tests {
     use oleaph_crypto::{Algorithm, SigningKey};
     use proptest::prelude::*;
 
-    use super::{
-        Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload,
-        Unsound,
-    };
+    use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
     use crate::checkpoint::Height;
     use crate::committee::{Committee, Domain};
-    use crate::dag::{BlockId, Claim, Round};
+    use crate::dag::{Batch, BlockId, Carried, Claim, Command, Payload, Round};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, Rank, Time};
@@ -632,12 +587,22 @@ mod tests {
             ),
             refs,
             Claims::new([(Rank::TOP, Claim::Commit(BlockId::new([7; 32])))]),
-            Payload::Inline(Carried::new(64, Digest::new([8; 32]))),
+            batch(8).payload(),
             Attested::new(
                 Applied::new(Height::new(11), Digest::new([3; 32])),
                 Applied::new(Height::new(10), Digest::new([4; 32])),
             ),
         )
+    }
+
+    /// Two commands, the first of `first` only.
+    fn batch(first: u8) -> Batch {
+        let commands = [vec![first; 60], Vec::new()];
+        let mut waiting: VecDeque<Command> = commands
+            .into_iter()
+            .filter_map(|bytes| Command::new(bytes).ok())
+            .collect();
+        Batch::fill(&mut waiting)
     }
 
     fn decoded(bytes: &[u8]) -> Result<BlockHeader, DecodeError> {
@@ -681,14 +646,11 @@ mod tests {
             [(Rank::TOP, Claim::Commit(BlockId::new([7; 32])))],
             "claims"
         );
+        assert_eq!(header.payload(), batch(8).payload(), "payload");
         let Payload::Inline(carried) = header.payload() else {
             panic!("the payload is inline");
         };
-        assert_eq!(
-            (carried.size(), carried.digest()),
-            (64, Digest::new([8; 32])),
-            "payload"
-        );
+        assert_eq!(carried.size(), 68, "two commands, a length before each");
         let latest = header.latest_applied();
         assert_eq!(
             (latest.height(), latest.root()),
@@ -799,7 +761,7 @@ mod tests {
 
     fn block(author: u64, names: &[u8]) -> Block {
         let refs = refs(names);
-        Block::sign(&key(author), DOMAIN, header(author, &refs), refs)
+        Block::sign(&key(author), DOMAIN, header(author, &refs), refs).carrying(batch(8))
     }
 
     fn rewritten(block: &Block) -> Result<Block, DecodeError> {
@@ -840,24 +802,50 @@ mod tests {
     fn a_block_that_is_not_its_headers_is_unsound() {
         let refs = refs(&[1, 2]);
         let others = self::refs(&[1, 3]);
-        let swapped = Block::sign(&key(2), DOMAIN, header(2, &refs), others);
+        let swapped = Block::sign(&key(2), DOMAIN, header(2, &refs), others).carrying(batch(8));
         assert_eq!(
             swapped.verify(&committee(), DOMAIN),
             Err(Unsound::OtherParents),
             "other references than the header's"
         );
-        let forged = Block::sign(&key(3), DOMAIN, header(2, &refs), refs.clone());
+        let forged =
+            Block::sign(&key(3), DOMAIN, header(2, &refs), refs.clone()).carrying(batch(8));
         assert_eq!(
             forged.verify(&committee(), DOMAIN),
             Err(Unsound::Unsigned(Rejection::Forged(NodeId::new(2)))),
             "another member's key"
         );
-        let stranger = Block::sign(&key(9), DOMAIN, header(9, &refs), refs);
+        let stranger =
+            Block::sign(&key(9), DOMAIN, header(9, &refs), refs.clone()).carrying(batch(8));
         assert_eq!(
             stranger.verify(&committee(), DOMAIN),
             Err(Unsound::Unsigned(Rejection::Stranger(NodeId::new(9)))),
             "no member"
         );
+        let bare = Block::sign(&key(2), DOMAIN, header(2, &refs), refs.clone());
+        assert_eq!(
+            bare.verify(&committee(), DOMAIN),
+            Err(Unsound::OtherCommands),
+            "without the commands the header names"
+        );
+        assert_eq!(
+            bare.carrying(batch(9)).verify(&committee(), DOMAIN),
+            Err(Unsound::OtherCommands),
+            "other commands than the header's"
+        );
+        let Payload::Inline(carried) = batch(8).payload() else {
+            panic!("a batch with commands is carried");
+        };
+        let mut apart = header(2, &refs);
+        apart.payload = Payload::External(carried);
+        for batch in [Batch::EMPTY, batch(8)] {
+            let block = Block::sign(&key(2), DOMAIN, apart, refs.clone()).carrying(batch);
+            assert_eq!(
+                block.verify(&committee(), DOMAIN),
+                Err(Unsound::OtherCommands),
+                "commands that travel apart, which none does yet"
+            );
+        }
     }
 
     #[test]
@@ -865,7 +853,8 @@ mod tests {
         let block = block(1, &[1, 2]);
         let mut bytes = Vec::new();
         block.encode(&mut bytes).unwrap();
-        let names = bytes.len() - 64;
+        let carried = 4 + batch(8).encode().len();
+        let names = bytes.len() - carried - 64;
         let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
         let mut twice = bytes.clone();
         twice.copy_within(names..names + 32, names + 32);
@@ -893,7 +882,7 @@ mod tests {
         let members = [(NodeId::new(1), key.verifying_key())].into();
         let committee = Committee::new(members).unwrap();
         let refs = refs(&[1]);
-        let block = Block::sign(&key, DOMAIN, header(1, &refs), refs);
+        let block = Block::sign(&key, DOMAIN, header(1, &refs), refs).carrying(batch(8));
         assert_eq!(
             block.signature().algorithm(),
             Algorithm::MlDsa65,
@@ -982,7 +971,8 @@ mod tests {
 mod proofs {
     use oleaph_codec::Reader;
 
-    use super::{BlockHeader, HASH_LEN, HEADER_LEN, Payload, put_claim, read_claim};
+    use super::{BlockHeader, HASH_LEN, HEADER_LEN, put_claim, read_claim};
+    use crate::dag::Payload;
 
     /// Reading a header never panics, whatever the bytes and however
     /// many, and one read took a header's bytes.

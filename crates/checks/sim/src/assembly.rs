@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::dag::{Block, BlockId, Config, Decision, Event, Round, Slot};
+use oleaph_bft::dag::{Block, BlockId, Command, Config, Decision, Event, Round, Slot, Subdag};
 use oleaph_bft::{Committee, Domain, Epoch, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::KeyPurpose;
@@ -191,6 +191,39 @@ impl Assembly {
             self.act(seat, Event::Start)?;
         }
         Ok(lost)
+    }
+
+    /// A client gives `member` a command: its next block with room
+    /// carries it, unless it loses power before. Of a member with two
+    /// faces, one is given it.
+    ///
+    /// # Errors
+    ///
+    /// When a member that follows the rules breaks one.
+    pub fn submit(&mut self, member: NodeId, command: Command) -> Result<(), Discord> {
+        self.seated(member)
+            .first()
+            .map_or(Ok(()), |seat| self.act(*seat, Event::Submitted(command)))
+    }
+
+    /// The sub-DAGs the members that follow the rules committed, in
+    /// order: no two of them committed different ones, or at other
+    /// heights or times.
+    #[must_use]
+    pub fn committed(&self) -> &[Subdag] {
+        self.record.committed()
+    }
+
+    /// The commands of the committed sub-DAGs, in the order they run.
+    #[must_use]
+    pub fn commands(&self) -> Vec<Command> {
+        self.record
+            .committed()
+            .iter()
+            .flat_map(Subdag::blocks)
+            .filter_map(|id| self.seats.iter().find_map(|seat| seat.holds(*id)))
+            .flat_map(|block| block.batch().commands().iter().cloned())
+            .collect()
     }
 
     /// The rounds `member` made two blocks of, one with each face.
