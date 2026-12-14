@@ -32,7 +32,9 @@ verify
 # A variant: the file, what the change breaks, and a Perl
 # substitution that makes it. The substitution must change the file.
 variants=(
-  "crates/consensus/src/tolerance.rs|a third rounds to a half|s{\(self\.members - 1\) / 3}{(self.members - 1) / 2}"
+  "crates/consensus/src/tolerance.rs|a third rounds to a half|s{Self::new\(members, \(members - 1\) / 3\)}{Self::new(members, (members - 1) / 2)}"
+  "crates/consensus/src/tolerance.rs|a committee set to tolerate a third|s{faults > \(members - 1\) / 3}{faults > members / 3}"
+  "crates/consensus/src/tolerance.rs|p of the largest committee without faults|s{if f == 0 \{\n\s*return 0;\n\s*\}\n}{}"
   "crates/consensus/src/tolerance.rs|a quorum one short|s{self\.members - self\.faults\(\)}{self.members - self.faults() - 1}"
   "crates/consensus/src/tolerance.rs|f + 1 without the one|s{self\.faults\(\) \+ 1\n}{self.faults()\n}"
   "crates/consensus/src/tolerance.rs|2f + 1 one too many|s{2 \* self\.faults\(\) \+ 1}{2 * self.faults() + 2}"
