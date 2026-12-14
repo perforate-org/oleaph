@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{Block, BlockId, Command, Config, Decision, Event, Round, Slot, Subdag};
-use oleaph_bft::{Committee, Domain, Epoch, Vouchers};
+use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::KeyPurpose;
 use oleaph_shard::ShardId;
@@ -77,6 +77,15 @@ pub enum Discord {
         /// The slot.
         slot: Slot,
     },
+    /// A member got a certificate that too few members signed, or of a
+    /// ledger the members did not commit.
+    #[error("member {member} got an unsound certificate of {height}")]
+    Miscertified {
+        /// The member.
+        member: NodeId,
+        /// The height the certificate is of.
+        height: Height,
+    },
     /// A member that follows the rules made two blocks of a round.
     #[error("member {member} made a second block of {round:?}")]
     TwoBlocks {
@@ -122,14 +131,14 @@ impl Assembly {
             .collect();
         let committee = Committee::new(keys).map_err(|_unfit| Discord::NoCommittee(members))?;
         let vouchers = Vouchers::new(committee.clone(), Domain::of(SHARD, &committee));
-        let seats = ids
+        let seats: Vec<Seat> = ids
             .iter()
             .map(|id| {
                 let key = secret(*id).signing_key(KeyPurpose::Consensus);
                 let config = Config::new(*id, key, vouchers.clone(), Epoch::FIRST);
                 let mut others = ids.clone();
                 let _own = others.remove(id);
-                Seat::new(config, others)
+                Seat::new(config, others, vouchers.clone())
             })
             .collect();
         let mut assembly = Self {
@@ -212,6 +221,14 @@ impl Assembly {
     #[must_use]
     pub fn committed(&self) -> &[Subdag] {
         self.record.committed()
+    }
+
+    /// The height of the highest ledger a member that follows the rules
+    /// got a certificate of: more than `f` members said they applied it,
+    /// each once it had run the commands up to it.
+    #[must_use]
+    pub fn certified(&self) -> Option<Height> {
+        self.seats.iter().filter_map(Seat::certified).max()
     }
 
     /// The commands of the committed sub-DAGs, in the order they run.

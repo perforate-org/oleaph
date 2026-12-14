@@ -2,7 +2,7 @@
 //! the blocks it refers to, and the commands it carries with it.
 //!
 //! The header names what it does not hold by a hash: the references by
-//! [`BlockHeader::parents`], the commands by its [`Payload`]. A header and
+//! a hash in the header, the commands by its [`Payload`]. A header and
 //! its signature are then enough to show what its author says it has
 //! applied, with neither the references nor the commands along.
 //!
@@ -18,6 +18,8 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Signature, SigningKey};
 
+pub use self::certificate::Certificate;
+pub(super) use self::certificate::Witnesses;
 use super::batch::Batch;
 use super::payload::Payload;
 use super::{BlockId, Claim, Header, Round};
@@ -26,6 +28,8 @@ use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Rank, Time};
 use crate::wire::{put_count, put_signature, read_count, read_signature};
+
+mod certificate;
 
 /// How long a block's name or a hash is.
 const HASH_LEN: usize = 32;
@@ -151,7 +155,7 @@ impl Claims {
     }
 
     /// The claims, each with the rank of its slot.
-    pub fn iter(&self) -> impl Iterator<Item = (Rank, Claim)> + '_ {
+    fn iter(&self) -> impl Iterator<Item = (Rank, Claim)> + '_ {
         (0..Rank::COUNT)
             .filter_map(Rank::new)
             .zip(self.0.iter())
@@ -298,18 +302,6 @@ impl BlockHeader {
         self.origin.proposed_at
     }
 
-    /// The hash of the blocks it refers to.
-    #[must_use]
-    pub const fn parents(&self) -> Digest {
-        self.parents
-    }
-
-    /// What it claims of the slots two rounds before it.
-    #[must_use]
-    pub const fn claims(&self) -> &Claims {
-        &self.claims
-    }
-
     /// The commands it carries.
     #[must_use]
     pub const fn payload(&self) -> Payload {
@@ -388,6 +380,21 @@ impl BlockHeader {
             refs.iter().copied(),
             self.claims.iter(),
         )
+    }
+
+    /// Checks that its author, a member of `committee`, signed it in
+    /// `domain` with `signature`.
+    ///
+    /// # Errors
+    ///
+    /// When the author is no member, or the signature is not its.
+    fn check(
+        &self,
+        committee: &Committee,
+        domain: Domain,
+        signature: &Signature,
+    ) -> Result<(), Rejection> {
+        committee.check(self.author(), &self.signed(domain), signature)
     }
 
     /// What its author signs in `domain`.
@@ -500,11 +507,7 @@ impl Block {
         if self.batch.payload() != self.header.payload {
             return Err(Unsound::OtherCommands);
         }
-        committee.check(
-            self.header.author(),
-            &self.header.signed(domain),
-            &self.signature,
-        )?;
+        self.header.check(committee, domain, &self.signature)?;
         Ok((self.header.id(), self.header.rules(&self.refs)))
     }
 
@@ -640,7 +643,7 @@ mod tests {
         assert_eq!(header.epoch(), Epoch::new(2), "epoch");
         assert_eq!(header.round(), Round::new(5), "round");
         assert_eq!(header.proposed_at(), Time::new(1_000), "time");
-        let claims: Vec<_> = header.claims().iter().collect();
+        let claims: Vec<_> = header.claims.iter().collect();
         assert_eq!(
             claims,
             [(Rank::TOP, Claim::Commit(BlockId::new([7; 32])))],
@@ -659,7 +662,7 @@ mod tests {
         );
         assert_eq!(header.pinned_applied().height(), Height::new(10), "pinned");
         assert_ne!(
-            header.parents(),
+            header.parents,
             super::parents(&self::refs(&[1])),
             "other references, another hash"
         );

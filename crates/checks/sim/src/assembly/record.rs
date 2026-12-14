@@ -1,7 +1,8 @@
 //! What the members of an [`Assembly`](super::Assembly) that follow the
 //! rules decided and committed, as the first of them to say so said it.
 
-use oleaph_bft::dag::{Decision, Slot, Subdag};
+use oleaph_bft::dag::{Applied, Decision, Slot, Subdag};
+use oleaph_crypto::merkle::Digest;
 
 /// What members said one after another, each from its own start: all
 /// must say the same.
@@ -24,6 +25,15 @@ impl<T: PartialEq + Clone> Said<T> {
     pub(super) fn all(&self) -> &[T] {
         &self.0
     }
+}
+
+/// The ledger a member has applied once it ran the commands of `subdag`,
+/// if that is a height: its state root stands for the commands run so
+/// far, and here it is the name of the leader block, the same for all
+/// who commit the same.
+pub(super) fn applied(subdag: &Subdag) -> Option<Applied> {
+    let root = Digest::new(*subdag.leader().as_bytes());
+    subdag.height().map(|height| Applied::new(height, root))
 }
 
 /// The decisions and the sub-DAGs they commit, in order.
