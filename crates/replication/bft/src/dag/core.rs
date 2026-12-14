@@ -20,7 +20,10 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
 
 use super::block::{Attested, Block, BlockHeader, Claims, Origin, Payload, Unsound, genesis};
-use super::{BlockId, Dag, Decider, Decision, Header, Proposer, Refusal, Rota, Round, Slot};
+use super::{
+    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot, Subdag,
+    Turns,
+};
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
 
@@ -32,6 +35,7 @@ pub struct Config {
     vouchers: Vouchers,
     epoch: Epoch,
     rota: Rota,
+    turns: Turns,
 }
 
 impl Config {
@@ -40,12 +44,14 @@ impl Config {
     #[must_use]
     pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
+        let turns = Turns::new(vouchers.committee().members(), vouchers.domain());
         Self {
             node,
             key,
             vouchers,
             epoch,
             rota,
+            turns,
         }
     }
 
@@ -97,6 +103,7 @@ pub struct Step {
     made: Vec<Block>,
     wanted: BTreeSet<BlockId>,
     decided: Vec<(Slot, Decision)>,
+    committed: Vec<Subdag>,
     timer: Option<Round>,
     unfit: Option<Unfit>,
 }
@@ -120,6 +127,13 @@ impl Step {
     #[must_use]
     pub fn decided(&self) -> &[(Slot, Decision)] {
         &self.decided
+    }
+
+    /// The sub-DAGs those decisions commit, in order: the blocks whose
+    /// commands run, in the order they run.
+    #[must_use]
+    pub fn committed(&self) -> &[Subdag] {
+        &self.committed
     }
 
     /// The round whose leaders it waits for: to tell it
@@ -157,6 +171,8 @@ pub struct Core {
     /// The first round with a slot it has not given the decision of,
     /// and how many of that round's slots it has given.
     open: (Round, usize),
+    /// The blocks the decisions it gave commit.
+    ledger: Ledger,
     /// What its next blocks say it has applied.
     attested: Attested,
     /// The latest time its node's clock told it.
@@ -183,6 +199,7 @@ impl Core {
             first: BTreeMap::new(),
             expired: Round::FIRST,
             open: (Round::new(1), 0),
+            ledger: Ledger::new(),
             attested: Attested::NONE,
             now: Time::ZERO,
         }
@@ -423,7 +440,10 @@ impl Core {
         let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
             .from(open)
             .decided(self.round());
-        step.decided.extend(decided.iter().skip(given));
+        let fresh = decided.get(given..).unwrap_or_default();
+        step.decided.extend(fresh);
+        step.committed
+            .extend(self.ledger.commit(&self.dag, &self.config.turns, fresh));
         // It decides next from the round of the last slot decided, whose
         // other slots may be open yet.
         if let Some((last, _)) = decided.last() {

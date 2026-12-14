@@ -27,7 +27,8 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
 use super::tests::id;
-use super::{BlockId, Claim, Dag, Decider, Decision, Header, Proposer, Rota, Round};
+use super::{BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Rota, Round, Turns};
+use crate::fixture::DOMAIN;
 use crate::view::Rank;
 
 /// `Block`: the name of a block in the model.
@@ -59,8 +60,9 @@ struct State {
     blocks: BTreeMap<Name, Header>,
     /// What each correct member holds.
     seen: BTreeMap<u64, BTreeSet<Name>>,
-    /// The decisions the members gave out.
-    outputs: Vec<Vec<Decision>>,
+    /// The decisions the members gave out, each with the sub-DAGs it
+    /// commits, without the first blocks of round 0.
+    outputs: Vec<(Vec<Decision>, Vec<BTreeSet<BlockId>>)>,
     action: String,
     member: Option<u64>,
     /// Which block of an author that made two the action refers to.
@@ -86,7 +88,19 @@ impl State {
             outputs: step
                 .var("outputs")?
                 .set()?
-                .map(|output| output.field("decided")?.list()?.map(decision).collect())
+                .map(|output| {
+                    let decided = output
+                        .field("decided")?
+                        .list()?
+                        .map(decision)
+                        .collect::<Result<_>>()?;
+                    let subdags = output
+                        .field("subdags")?
+                        .list()?
+                        .map(made)
+                        .collect::<Result<_>>()?;
+                    Ok((decided, subdags))
+                })
                 .collect::<Result<_>>()?,
             action: step.action()?.to_owned(),
             member: step.pick("v").ok().map(member).transpose()?,
@@ -105,6 +119,15 @@ fn member(name: Term<'_>) -> Result<u64> {
 
 fn names(set: Term<'_>) -> Result<BTreeSet<Name>> {
     set.set()?.map(Name::read).collect()
+}
+
+/// The blocks of `set` that a member made: those of round 0 are given.
+fn made(set: Term<'_>) -> Result<BTreeSet<BlockId>> {
+    Ok(names(set)?
+        .into_iter()
+        .filter(|name| name.round != 0)
+        .map(Name::id)
+        .collect())
 }
 
 /// A number that fits a byte: a block's version, or a rank.
@@ -152,6 +175,7 @@ struct Replay {
     trace: String,
     genesis: Vec<(BlockId, NodeId)>,
     rota: Rota,
+    turns: Turns,
     tolerance: Tolerance,
     /// The last round the model has slots of.
     last: Round,
@@ -170,6 +194,7 @@ impl Replay {
                 .map(|name| (name.id(), NodeId::new(name.author)))
                 .collect(),
             rota: Rota::new(members.iter().copied().map(NodeId::new), Rank::TOP),
+            turns: Turns::new(members.iter().copied().map(NodeId::new), DOMAIN),
             tolerance: Tolerance::of(members.len()).unwrap(),
             last: Round::new(last.round),
         }
@@ -220,16 +245,19 @@ impl Replay {
         }
     }
 
-    /// What the code decides from `dag` is what the model gave out.
+    /// What the code decides from `dag` is what the model gave out, and
+    /// so are the sub-DAGs those decisions commit.
     fn committed(&self, state: &State, dag: &Dag, at: &str) {
-        let decided: Vec<Decision> = Decider::new(dag, &self.rota, self.tolerance)
-            .decided(self.last)
-            .into_iter()
-            .map(|(_, decision)| decision)
+        let slots = Decider::new(dag, &self.rota, self.tolerance).decided(self.last);
+        let decided: Vec<Decision> = slots.iter().map(|(_, decision)| *decision).collect();
+        let subdags: Vec<BTreeSet<BlockId>> = Ledger::new()
+            .commit(dag, &self.turns, &slots)
+            .iter()
+            .map(|subdag| subdag.blocks().iter().copied().collect())
             .collect();
         assert!(
-            state.outputs.contains(&decided),
-            "{at}: the code decides {decided:?}, which the model gave not out: {:?}",
+            state.outputs.contains(&(decided.clone(), subdags.clone())),
+            "{at}: the code decides {decided:?} and commits {subdags:?}, which the model gave not out: {:?}",
             state.outputs
         );
     }

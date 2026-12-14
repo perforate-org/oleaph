@@ -17,10 +17,12 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::KeyPurpose;
 use oleaph_shard::ShardId;
 
+use self::record::Record;
 use self::seat::Seat;
 use crate::Rng;
 use crate::cluster::secret;
 
+mod record;
 mod seat;
 
 /// The shard the committee signs for.
@@ -66,6 +68,15 @@ pub enum Discord {
         /// The slot.
         slot: Slot,
     },
+    /// A member committed other blocks by a slot's leader block than a
+    /// member before it, or in another order.
+    #[error("member {member} commits other blocks by {slot:?}, or in another order")]
+    Disordered {
+        /// The member.
+        member: NodeId,
+        /// The slot.
+        slot: Slot,
+    },
     /// A member that follows the rules made two blocks of a round.
     #[error("member {member} made a second block of {round:?}")]
     TwoBlocks {
@@ -93,7 +104,7 @@ pub struct Assembly {
     /// The members no block goes to or comes from.
     cut: BTreeSet<NodeId>,
     /// The decisions the members that follow the rules gave, in order.
-    agreed: Vec<(Slot, Decision)>,
+    record: Record,
 }
 
 impl Assembly {
@@ -129,7 +140,7 @@ impl Assembly {
             sent: 0,
             clock: 0,
             cut: BTreeSet::new(),
-            agreed: Vec::new(),
+            record: Record::new(),
         };
         for seat in 0..assembly.seats.len() {
             assembly.act(seat, Event::Start)?;
@@ -217,7 +228,7 @@ impl Assembly {
     /// no two of them gave different ones.
     #[must_use]
     pub fn decided(&self) -> &[(Slot, Decision)] {
-        &self.agreed
+        self.record.given()
     }
 
     /// How many slots `member` has given the decisions of since it last
@@ -325,7 +336,7 @@ impl Assembly {
             let Some(found) = self.seats.get_mut(seat) else {
                 continue;
             };
-            let did = found.sent(block, self.clock, self.weather.patience, &mut self.agreed)?;
+            let did = found.sent(block, self.clock, self.weather.patience, &mut self.record)?;
             self.carry(seat, did);
         }
         Ok(())
@@ -336,7 +347,7 @@ impl Assembly {
         let Some(found) = self.seats.get_mut(seat) else {
             return Ok(());
         };
-        let did = found.told(event, self.clock, self.weather.patience, &mut self.agreed)?;
+        let did = found.told(event, self.clock, self.weather.patience, &mut self.record)?;
         self.carry(seat, did);
         Ok(())
     }
