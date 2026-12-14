@@ -116,7 +116,9 @@ impl Assembly {
             .map(|id| {
                 let key = secret(*id).signing_key(KeyPurpose::Consensus);
                 let config = Config::new(*id, key, vouchers.clone(), Epoch::FIRST);
-                Seat::new(config, ids.clone())
+                let mut others = ids.clone();
+                let _own = others.remove(id);
+                Seat::new(config, others)
             })
             .collect();
         let mut assembly = Self {
@@ -163,19 +165,31 @@ impl Assembly {
     }
 
     /// Takes the power from `member`: it starts again with the blocks on
-    /// its disk, which are those it held when it made its last.
+    /// its disk, which are those it held when it made its last. Returns
+    /// how many blocks it lost.
     ///
     /// # Errors
     ///
     /// When a member that follows the rules breaks one.
-    pub fn power_loss(&mut self, member: NodeId) -> Result<(), Discord> {
+    pub fn power_loss(&mut self, member: NodeId) -> Result<usize, Discord> {
+        let mut lost: usize = 0;
         for seat in self.seated(member) {
             if let Some(found) = self.seats.get_mut(seat) {
-                found.restart();
+                lost = lost.saturating_add(found.restart());
             }
             self.act(seat, Event::Start)?;
         }
-        Ok(())
+        Ok(lost)
+    }
+
+    /// The rounds `member` made two blocks of, one with each face.
+    #[must_use]
+    pub fn doubled(&self, member: NodeId) -> usize {
+        let mut faces = self.seats.iter().filter(|seat| seat.node() == member);
+        match (faces.next(), faces.next()) {
+            (Some(one), Some(other)) => one.doubled(other),
+            _ => 0,
+        }
     }
 
     /// Lets `ticks` ticks of the clock pass.
@@ -231,11 +245,11 @@ impl Assembly {
     /// lacks.
     fn tick(&mut self) -> Result<(), Discord> {
         self.clock = self.clock.saturating_add(1);
-        while let Some(flight) = self.flights.first_entry() {
-            if flight.key().0 > self.clock {
-                break;
-            }
-            let (to, block) = flight.remove();
+        // What is sent in this tick arrives in a later one, so the blocks
+        // due are those on their way now.
+        let later = self.flights.split_off(&(self.clock.saturating_add(1), 0));
+        let landing = std::mem::replace(&mut self.flights, later);
+        for (to, block) in landing.into_values() {
             self.deliver(to, &block)?;
         }
         for seat in 0..self.seats.len() {
@@ -247,7 +261,7 @@ impl Assembly {
                 self.act(seat, Event::Expired(round))?;
             }
         }
-        if self.clock.checked_rem(self.weather.patience) == Some(0) {
+        if self.clock.is_multiple_of(self.weather.patience) {
             self.gossip();
         }
         Ok(())
@@ -285,13 +299,14 @@ impl Assembly {
         }
     }
 
-    /// Sends `block` from `from` to each of `audience` but itself, unless
-    /// one of the two is cut off or the network loses it.
+    /// Sends `block` from `from` to each of `audience`, unless one of the
+    /// two is cut off or the network loses it.
     fn send(&mut self, from: NodeId, audience: &BTreeSet<NodeId>, block: &Block) {
-        for to in audience {
-            if *to == from || self.cut.contains(&from) || self.cut.contains(to) {
-                continue;
-            }
+        if self.cut.contains(&from) {
+            return;
+        }
+        let reached: Vec<NodeId> = audience.difference(&self.cut).copied().collect();
+        for to in &reached {
             if self.rng.chance(self.weather.lost) {
                 continue;
             }

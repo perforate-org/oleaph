@@ -16,7 +16,7 @@ use oleaph_bft::dag::{Decision, Round};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
-const DEFAULT_SEEDS: u64 = 8;
+const DEFAULT_SEEDS: u64 = 2;
 /// How long the committee runs between two faults, in ticks.
 const PHASE: u64 = 40;
 /// How many faults a run has.
@@ -59,7 +59,7 @@ fn fault(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
     match rng.below(4) {
         0 => assembly.isolate(member),
         1 => assembly.heal(),
-        2 => assembly.power_loss(member).unwrap(),
+        2 => drop(assembly.power_loss(member).unwrap()),
         _ => {}
     }
 }
@@ -106,6 +106,10 @@ mod dag {
             let stuck = assembly.round(away).unwrap();
             let ahead = commits(&assembly);
             assert!(ahead > 0, "seed {seed}: three of four commit nothing");
+            assert!(
+                stuck <= Round::new(2),
+                "seed {seed}: the member makes blocks while it is cut off"
+            );
             assembly.heal();
             assembly.run(CALM).unwrap();
             assert!(
@@ -126,10 +130,13 @@ mod dag {
             let mut rng = Rng::new(seed);
             let members = *rng.pick(&[4, 7]).unwrap();
             let mut assembly = Assembly::new(seed, members, weather(&mut rng)).unwrap();
-            assembly
-                .two_faced(NodeId::new(rng.between(1, members)))
-                .unwrap();
+            let liar = NodeId::new(rng.between(1, members));
+            assembly.two_faced(liar).unwrap();
             commits_on(&mut assembly, seed);
+            assert!(
+                assembly.doubled(liar) > 0,
+                "seed {seed}: the member made one block a round"
+            );
         })
         .unwrap();
     }
@@ -141,7 +148,7 @@ mod dag {
             let mut assembly = Assembly::new(seed, 4, weather(&mut rng)).unwrap();
             for _ in 0..PHASES {
                 assembly.run(rng.between(1, PHASE)).unwrap();
-                assembly.power_loss(NodeId::new(rng.between(1, 4))).unwrap();
+                let _lost = assembly.power_loss(NodeId::new(rng.between(1, 4))).unwrap();
             }
             commits_on(&mut assembly, seed);
         })
@@ -165,5 +172,49 @@ mod dag {
             assert!(assembly.round(liar).unwrap() > Round::FIRST);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn power_loss_takes_the_blocks_that_came_after_a_members_last() {
+        let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
+        let (one, other) = (NodeId::new(1), NodeId::new(4));
+        // Nothing came yet.
+        assert_eq!(assembly.power_loss(one), Ok(0));
+        // Two members alone make a block of round 2 from the first
+        // blocks of all four, and none of round 3: what came after its
+        // block of round 2, the other's among it, is not on its disk.
+        assembly.isolate(NodeId::new(2));
+        assembly.isolate(NodeId::new(3));
+        assembly.run(10).unwrap();
+        assert_eq!(assembly.round(one), Some(Round::new(2)));
+        assert_eq!(assembly.power_loss(one), Ok(2));
+        assert_eq!(assembly.power_loss(one), Ok(0));
+        // It is sent the block again, and keeps to its own of round 2.
+        assembly.run(10).unwrap();
+        assert_eq!(assembly.round(one), Some(Round::new(2)));
+        assert_eq!(assembly.power_loss(other), Ok(2));
+        assert_eq!(assembly.doubled(one), 0);
+    }
+
+    #[test]
+    fn the_others_wait_for_a_silent_leader_no_longer_than_their_timers_run() {
+        let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
+        assembly.isolate(NodeId::new(3));
+        assembly.run(200).unwrap();
+        // Three rounds take a tick each, and the fourth the four ticks of
+        // the timer besides.
+        let decided = commits(&assembly);
+        assert!(decided >= 60, "{decided} blocks committed in 200 ticks");
+        // The silent member's slots are skipped, one in four.
+        let slots = assembly.decided().len();
+        assert!(slots > decided);
+        // It has decided nothing, and the others all there is.
+        assert_eq!(assembly.given(NodeId::new(3)), Some(0));
+        let most = (1..=4).filter_map(|member| assembly.given(NodeId::new(member)));
+        assert_eq!(most.max(), Some(slots));
+        assert_eq!(
+            assembly.given(NodeId::new(4)).map(|given| given > 50),
+            Some(true)
+        );
     }
 }

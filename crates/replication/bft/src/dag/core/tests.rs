@@ -586,3 +586,37 @@ fn a_block_waits_for_the_blocks_that_show_what_it_claims() {
     });
     assert!(found, "no block waited for a vote");
 }
+
+#[test]
+fn a_member_makes_every_block_it_may_at_once() {
+    let mut network = Network::new(Weather { seed: 5, lost: 0 }, &[]);
+    network.run(4);
+    // A member that comes late is sent the blocks of round 2 before
+    // those of round 1 they refer to, and the leader's of round 1 last.
+    let mut late = Core::new(config(4));
+    let early = [
+        made(&network, 1, 2),
+        made(&network, 2, 2),
+        made(&network, 3, 2),
+        made(&network, 4, 1),
+        made(&network, 2, 1),
+        made(&network, 3, 1),
+    ];
+    let mut before = 0;
+    for block in early {
+        let step = late.handle(Event::Received(Box::new(block)));
+        before += step.made().len();
+    }
+    // It made its block of round 1, and waits for the leader of round 1.
+    assert_eq!(before, 1);
+    assert_eq!(late.round(), Round::new(1));
+    // With the leader's block it holds a quorum's of rounds 1 and 2 and
+    // both leaders': it makes its blocks of rounds 2 and 3.
+    let step = late.handle(Event::Received(Box::new(made(&network, 1, 1))));
+    let rounds: Vec<Round> = step
+        .made()
+        .iter()
+        .map(|block| block.header().round())
+        .collect();
+    assert_eq!(rounds, [Round::new(2), Round::new(3)]);
+}
