@@ -15,6 +15,7 @@
 //! these rules is built on them, and runs of the model replay against
 //! them.
 
+mod block;
 mod decide;
 mod header;
 mod rota;
@@ -23,6 +24,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
+pub use self::block::{
+    Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload, Unsound,
+};
 use self::decide::Decider;
 pub use self::decide::Decision;
 pub use self::header::{BlockId, Claim, Header, Round, Slot};

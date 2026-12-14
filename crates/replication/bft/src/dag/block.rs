@@ -1,0 +1,974 @@
+//! A block as it travels: the header its author signs, always as long,
+//! and the blocks it refers to.
+//!
+//! The header names what it does not hold by a hash: the references by
+//! [`BlockHeader::parents`], the commands by its [`Payload`]. A header and
+//! its signature are then enough to show what its author says it has
+//! applied, with neither the references nor the commands along.
+//!
+//! One encoding to a header: the bytes a value leaves unused are zero, and
+//! other bytes are no header. A block's name, the hash of its header's
+//! bytes, is then the name of one header only.
+
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_consensus::NodeId;
+use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::{Signature, SigningKey};
+
+use super::{BlockId, Claim, Header, Round};
+use crate::checkpoint::Height;
+use crate::committee::{Committee, Domain};
+use crate::rejection::Rejection;
+use crate::view::{Epoch, Rank, Time};
+use crate::wire::{put_count, put_signature, read_count, read_signature};
+
+/// How long a block's name or a hash is.
+const HASH_LEN: usize = 32;
+
+/// How many ranks a round has at most: a claim of each.
+#[expect(
+    clippy::as_conversions,
+    reason = "a constant needs `as` to widen a `u8`, which loses nothing"
+)]
+const RANKS: usize = Rank::COUNT as usize;
+
+/// How long a header's claims are: a tag and a block's name for each rank.
+const CLAIMS_LEN: usize = RANKS * (1 + HASH_LEN);
+
+/// How long every header is, in bytes.
+///
+/// The author, epoch, round and time, eight each; the hash of the
+/// references; the claims; the payload, a tag, its length and its hash;
+/// and two ledgers applied, a height and a root each.
+pub const HEADER_LEN: usize =
+    8 * 4 + HASH_LEN + CLAIMS_LEN + (1 + 4 + HASH_LEN) + 2 * (8 + HASH_LEN);
+
+/// The hash that stands for none.
+const NO_HASH: [u8; HASH_LEN] = [0; HASH_LEN];
+
+/// Derives the name of a block from its header.
+const ID_CONTEXT: &str = "oleaph 2026-12 bft dag block";
+
+/// Derives the hash of the blocks a block refers to.
+const PARENTS_CONTEXT: &str = "oleaph 2026-12 bft dag parents";
+
+/// What a block's author signs, after the domain: nothing else a member
+/// signs starts so.
+const BLOCK: &[u8] = b"oleaph dag block";
+
+/// What a block's claims are encoded as.
+mod tag {
+    pub(super) const NO_CLAIM: u8 = 0;
+    pub(super) const COMMIT: u8 = 1;
+    pub(super) const SKIP: u8 = 2;
+
+    pub(super) const EMPTY: u8 = 0;
+    pub(super) const INLINE: u8 = 1;
+    pub(super) const EXTERNAL: u8 = 2;
+}
+
+/// The commands a block carries, by their hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Payload {
+    /// None.
+    Empty,
+    /// Commands that travel with the block.
+    Inline(Carried),
+    /// Commands that travel apart from the block, which is no shorter
+    /// for them.
+    External(Carried),
+}
+
+/// Commands a block carries: how many bytes, and their hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carried {
+    len: u32,
+    digest: Digest,
+}
+
+impl Carried {
+    /// `len` bytes of commands with the hash `digest`.
+    #[must_use]
+    pub const fn new(len: u32, digest: Digest) -> Self {
+        Self { len, digest }
+    }
+
+    /// How many bytes the commands are.
+    #[must_use]
+    pub const fn size(self) -> u32 {
+        self.len
+    }
+
+    /// Their hash.
+    #[must_use]
+    pub const fn digest(self) -> Digest {
+        self.digest
+    }
+}
+
+impl Payload {
+    fn encode(self, out: &mut Vec<u8>) {
+        let (tag, len, digest) = match self {
+            Self::Empty => (tag::EMPTY, 0, NO_HASH),
+            Self::Inline(carried) => (tag::INLINE, carried.len, *carried.digest.as_bytes()),
+            Self::External(carried) => (tag::EXTERNAL, carried.len, *carried.digest.as_bytes()),
+        };
+        out.push(tag);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&digest);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tag: u8 = reader.read()?;
+        let len: u32 = reader.read()?;
+        let digest: [u8; HASH_LEN] = reader.read()?;
+        let carried = Carried::new(len, Digest::new(digest));
+        match tag {
+            tag::EMPTY if len == 0 && digest == NO_HASH => Ok(Self::Empty),
+            tag::EMPTY => Err(DecodeError::Invalid),
+            tag::INLINE => Ok(Self::Inline(carried)),
+            tag::EXTERNAL => Ok(Self::External(carried)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// A ledger its author has applied: how many blocks, and the root of the
+/// state they make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    height: Height,
+    root: Digest,
+}
+
+impl Applied {
+    /// The ledger of `height` blocks, whose state has the root `root`.
+    #[must_use]
+    pub const fn new(height: Height, root: Digest) -> Self {
+        Self { height, root }
+    }
+
+    /// How many blocks it holds.
+    #[must_use]
+    pub const fn height(self) -> Height {
+        self.height
+    }
+
+    /// The root of its state.
+    #[must_use]
+    pub const fn root(self) -> Digest {
+        self.root
+    }
+
+    fn encode(self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.height.get().to_le_bytes());
+        out.extend_from_slice(self.root.as_bytes());
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            height: Height::new(reader.read()?),
+            root: Digest::new(reader.read()?),
+        })
+    }
+}
+
+/// What a block claims of the slots two rounds before it: of each rank,
+/// one claim or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Claims([Option<Claim>; RANKS]);
+
+impl Claims {
+    /// No claim of any slot.
+    pub const NONE: Self = Self([None; RANKS]);
+
+    /// The claims `claims`, each of the slot of its rank: the last of a
+    /// rank named twice.
+    #[must_use]
+    pub fn new(claims: impl IntoIterator<Item = (Rank, Claim)>) -> Self {
+        let mut made = Self::NONE;
+        for (rank, claim) in claims {
+            if let Some(slot) = made.0.get_mut(usize::from(rank.get())) {
+                *slot = Some(claim);
+            }
+        }
+        made
+    }
+
+    /// The claims, each with the rank of its slot.
+    pub fn iter(&self) -> impl Iterator<Item = (Rank, Claim)> + '_ {
+        (0..Rank::COUNT)
+            .filter_map(Rank::new)
+            .zip(self.0.iter())
+            .filter_map(|(rank, claim)| Some((rank, (*claim)?)))
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        for claim in &self.0 {
+            put_claim(out, *claim);
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut claims = Self::NONE;
+        for slot in &mut claims.0 {
+            *slot = read_claim(reader)?;
+        }
+        Ok(claims)
+    }
+}
+
+/// Appends `claim` as its tag and the block it names, or zeros.
+fn put_claim(out: &mut Vec<u8>, claim: Option<Claim>) {
+    let (tag, block) = match claim {
+        None => (tag::NO_CLAIM, NO_HASH),
+        Some(Claim::Commit(block)) => (tag::COMMIT, *block.as_bytes()),
+        Some(Claim::Skip) => (tag::SKIP, NO_HASH),
+    };
+    out.push(tag);
+    out.extend_from_slice(&block);
+}
+
+/// Reads a claim written by [`put_claim`].
+fn read_claim(reader: &mut Reader<'_>) -> Result<Option<Claim>, DecodeError> {
+    let tag: u8 = reader.read()?;
+    let block: [u8; HASH_LEN] = reader.read()?;
+    match tag {
+        tag::COMMIT => Ok(Some(Claim::Commit(BlockId::new(block)))),
+        tag::NO_CLAIM | tag::SKIP if block != NO_HASH => Err(DecodeError::Invalid),
+        tag::NO_CLAIM => Ok(None),
+        tag::SKIP => Ok(Some(Claim::Skip)),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+/// Whose block it is and where it stands: its author, the epoch of the
+/// committee, its round, and when its author says it made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    author: NodeId,
+    epoch: Epoch,
+    round: Round,
+    proposed_at: Time,
+}
+
+impl Origin {
+    /// `author`'s block of `round` in `epoch`, made at `proposed_at`.
+    #[must_use]
+    pub const fn new(author: NodeId, epoch: Epoch, round: Round, proposed_at: Time) -> Self {
+        Self {
+            author,
+            epoch,
+            round,
+            proposed_at,
+        }
+    }
+}
+
+/// What a block's author says it has applied: the latest ledger, and the
+/// one every member reports at the same height, so that members who apply
+/// at their own pace still name one ledger together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attested {
+    latest: Applied,
+    pinned: Applied,
+}
+
+impl Attested {
+    /// `latest`, the last ledger applied, and `pinned`, the one at the
+    /// height every member reports.
+    #[must_use]
+    pub const fn new(latest: Applied, pinned: Applied) -> Self {
+        Self { latest, pinned }
+    }
+}
+
+/// What a block's author signs: always [`HEADER_LEN`] bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockHeader {
+    origin: Origin,
+    parents: Digest,
+    claims: Claims,
+    payload: Payload,
+    attested: Attested,
+}
+
+impl BlockHeader {
+    /// The header of the block of `origin` that refers to `refs`, claims
+    /// `claims`, carries `payload` and says its author applied `attested`.
+    #[must_use]
+    pub fn new(
+        origin: Origin,
+        refs: &BTreeSet<BlockId>,
+        claims: Claims,
+        payload: Payload,
+        attested: Attested,
+    ) -> Self {
+        Self {
+            origin,
+            parents: parents(refs),
+            claims,
+            payload,
+            attested,
+        }
+    }
+
+    /// Who made the block.
+    #[must_use]
+    pub const fn author(&self) -> NodeId {
+        self.origin.author
+    }
+
+    /// The epoch of the committee it was made in.
+    #[must_use]
+    pub const fn epoch(&self) -> Epoch {
+        self.origin.epoch
+    }
+
+    /// Its round.
+    #[must_use]
+    pub const fn round(&self) -> Round {
+        self.origin.round
+    }
+
+    /// When its author says it made it.
+    #[must_use]
+    pub const fn proposed_at(&self) -> Time {
+        self.origin.proposed_at
+    }
+
+    /// The hash of the blocks it refers to.
+    #[must_use]
+    pub const fn parents(&self) -> Digest {
+        self.parents
+    }
+
+    /// What it claims of the slots two rounds before it.
+    #[must_use]
+    pub const fn claims(&self) -> &Claims {
+        &self.claims
+    }
+
+    /// The commands it carries.
+    #[must_use]
+    pub const fn payload(&self) -> Payload {
+        self.payload
+    }
+
+    /// The last ledger its author applied.
+    #[must_use]
+    pub const fn latest_applied(&self) -> Applied {
+        self.attested.latest
+    }
+
+    /// The ledger its author applied at the height every member reports.
+    #[must_use]
+    pub const fn pinned_applied(&self) -> Applied {
+        self.attested.pinned
+    }
+
+    /// The block's name: the hash of this header.
+    #[must_use]
+    pub fn id(&self) -> BlockId {
+        let mut hasher = blake3::Hasher::new_derive_key(ID_CONTEXT);
+        let _header = hasher.update(&self.encode());
+        BlockId::new(*hasher.finalize().as_bytes())
+    }
+
+    /// The header's [`HEADER_LEN`] bytes: the author, epoch, round and
+    /// time, `u64` each; the hash of the references; for each rank a
+    /// claim's tag and the block it names, or zeros; the payload's tag,
+    /// its length, `u32`, and its hash; the latest and the pinned ledger
+    /// applied, a height, `u64`, and a root each.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEADER_LEN);
+        out.extend_from_slice(&self.origin.author.get().to_le_bytes());
+        out.extend_from_slice(&self.origin.epoch.get().to_le_bytes());
+        out.extend_from_slice(&self.origin.round.get().to_le_bytes());
+        out.extend_from_slice(&self.origin.proposed_at.get().to_le_bytes());
+        out.extend_from_slice(self.parents.as_bytes());
+        self.claims.encode(&mut out);
+        self.payload.encode(&mut out);
+        self.attested.latest.encode(&mut out);
+        self.attested.pinned.encode(&mut out);
+        out
+    }
+
+    /// Reads a header written by [`BlockHeader::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, or are not the one encoding of a header:
+    /// a tag names nothing, or bytes a value leaves unused are not zero.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            origin: Origin {
+                author: NodeId::new(reader.read()?),
+                epoch: Epoch::new(reader.read()?),
+                round: Round::new(reader.read()?),
+                proposed_at: Time::new(reader.read()?),
+            },
+            parents: Digest::new(reader.read()?),
+            claims: Claims::decode(reader)?,
+            payload: Payload::decode(reader)?,
+            attested: Attested {
+                latest: Applied::decode(reader)?,
+                pinned: Applied::decode(reader)?,
+            },
+        })
+    }
+
+    /// What its author signs in `domain`.
+    fn signed(&self, domain: Domain) -> Vec<u8> {
+        [domain.as_bytes().as_slice(), BLOCK, &self.encode()].concat()
+    }
+}
+
+/// The hash of the blocks `refs`, in the order of their names.
+fn parents(refs: &BTreeSet<BlockId>) -> Digest {
+    let mut hasher = blake3::Hasher::new_derive_key(PARENTS_CONTEXT);
+    for id in refs {
+        let _id = hasher.update(id.as_bytes());
+    }
+    Digest::new(*hasher.finalize().as_bytes())
+}
+
+/// Why a block is not what its header and its author's key make it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unsound {
+    /// Its author is no member, or did not sign it.
+    #[error(transparent)]
+    Unsigned(#[from] Rejection),
+    /// The blocks it refers to are not those its header names.
+    #[error("the blocks it refers to are not those its header names")]
+    OtherParents,
+}
+
+/// A block: its header, its author's signature of it, and the blocks it
+/// refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    header: BlockHeader,
+    signature: Signature,
+    refs: BTreeSet<BlockId>,
+}
+
+impl Block {
+    /// The block of `header`, which refers to `refs`, signed in `domain`
+    /// with `key`, its author's.
+    #[must_use]
+    pub fn sign(
+        key: &SigningKey,
+        domain: Domain,
+        header: BlockHeader,
+        refs: BTreeSet<BlockId>,
+    ) -> Self {
+        Self {
+            signature: key.sign(&header.signed(domain)),
+            header,
+            refs,
+        }
+    }
+
+    /// Its header.
+    #[must_use]
+    pub const fn header(&self) -> &BlockHeader {
+        &self.header
+    }
+
+    /// Its author's signature.
+    #[must_use]
+    pub const fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    /// The blocks it refers to.
+    #[must_use]
+    pub const fn refs(&self) -> &BTreeSet<BlockId> {
+        &self.refs
+    }
+
+    /// Checks that its author, a member of `committee`, signed its header
+    /// in `domain`, and that the header names the blocks it refers to:
+    /// then its name, and what the rules read of it.
+    ///
+    /// # Errors
+    ///
+    /// When the author is no member, the signature is not its, or the
+    /// blocks referred to are others than the header's.
+    pub fn verify(
+        &self,
+        committee: &Committee,
+        domain: Domain,
+    ) -> Result<(BlockId, Header), Unsound> {
+        if parents(&self.refs) != self.header.parents {
+            return Err(Unsound::OtherParents);
+        }
+        committee.check(
+            self.header.author(),
+            &self.header.signed(domain),
+            &self.signature,
+        )?;
+        let rules = Header::new(
+            self.header.author(),
+            self.header.round(),
+            self.refs.iter().copied(),
+            self.header.claims.iter(),
+        );
+        Ok((self.header.id(), rules))
+    }
+
+    /// Writes the header, the signature, then the count of the blocks
+    /// referred to, `u32`, and their names in order.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.header.encode())?;
+        put_signature(out, &self.signature)?;
+        put_count(out, self.refs.len())?;
+        self.refs
+            .iter()
+            .try_for_each(|id| out.write_all(id.as_bytes()))
+    }
+
+    /// Reads a block written by [`Block::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, the header or the signature is none, or
+    /// the names are not in order, each once.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let header = BlockHeader::decode(reader)?;
+        let signature = read_signature(reader)?;
+        let count = read_count(reader)?;
+        let mut refs = BTreeSet::new();
+        let mut last = None;
+        for _ in 0..count {
+            let id = BlockId::new(reader.read()?);
+            if last.is_some_and(|last| last >= id) {
+                return Err(DecodeError::Invalid);
+            }
+            last = Some(id);
+            let _new = refs.insert(id);
+        }
+        Ok(Self {
+            header,
+            signature,
+            refs,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use oleaph_codec::{DecodeError, Reader};
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::merkle::Digest;
+    use oleaph_crypto::{Algorithm, SigningKey};
+    use proptest::prelude::*;
+
+    use super::{
+        Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload,
+        Unsound,
+    };
+    use crate::checkpoint::Height;
+    use crate::committee::{Committee, Domain};
+    use crate::dag::{BlockId, Claim, Round};
+    use crate::fixture::{DOMAIN, committee, key};
+    use crate::rejection::Rejection;
+    use crate::view::{Epoch, Rank, Time};
+
+    fn refs(names: &[u8]) -> BTreeSet<BlockId> {
+        names.iter().map(|name| BlockId::new([*name; 32])).collect()
+    }
+
+    fn header(author: u64, refs: &BTreeSet<BlockId>) -> BlockHeader {
+        BlockHeader::new(
+            Origin::new(
+                NodeId::new(author),
+                Epoch::new(2),
+                Round::new(5),
+                Time::new(1_000),
+            ),
+            refs,
+            Claims::new([(Rank::TOP, Claim::Commit(BlockId::new([7; 32])))]),
+            Payload::Inline(Carried::new(64, Digest::new([8; 32]))),
+            Attested::new(
+                Applied::new(Height::new(11), Digest::new([3; 32])),
+                Applied::new(Height::new(10), Digest::new([4; 32])),
+            ),
+        )
+    }
+
+    fn decoded(bytes: &[u8]) -> Result<BlockHeader, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let header = BlockHeader::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(header)
+    }
+
+    #[test]
+    fn a_header_is_always_as_long() {
+        let full = header(1, &refs(&[1, 2, 3]));
+        assert_eq!(full.encode().len(), HEADER_LEN, "with all it may hold");
+        let bare = BlockHeader::new(
+            Origin::new(NodeId::new(1), Epoch::FIRST, Round::new(1), Time::ZERO),
+            &BTreeSet::new(),
+            Claims::NONE,
+            Payload::Empty,
+            Attested::new(
+                Applied::new(Height::ZERO, Digest::new([0; 32])),
+                Applied::new(Height::ZERO, Digest::new([0; 32])),
+            ),
+        );
+        assert_eq!(bare.encode().len(), HEADER_LEN, "with nothing");
+        assert_eq!(HEADER_LEN, 379, "the length the format names");
+        assert_eq!(decoded(&bare.encode()), Ok(bare), "bare");
+        assert_eq!(decoded(&full.encode()), Ok(full), "full");
+    }
+
+    #[test]
+    fn a_header_reads_what_it_was_made_of() {
+        let refs = refs(&[1, 2]);
+        let header = header(3, &refs);
+        assert_eq!(header.author(), NodeId::new(3), "author");
+        assert_eq!(header.epoch(), Epoch::new(2), "epoch");
+        assert_eq!(header.round(), Round::new(5), "round");
+        assert_eq!(header.proposed_at(), Time::new(1_000), "time");
+        let claims: Vec<_> = header.claims().iter().collect();
+        assert_eq!(
+            claims,
+            [(Rank::TOP, Claim::Commit(BlockId::new([7; 32])))],
+            "claims"
+        );
+        let Payload::Inline(carried) = header.payload() else {
+            panic!("the payload is inline");
+        };
+        assert_eq!(
+            (carried.size(), carried.digest()),
+            (64, Digest::new([8; 32])),
+            "payload"
+        );
+        let latest = header.latest_applied();
+        assert_eq!(
+            (latest.height(), latest.root()),
+            (Height::new(11), Digest::new([3; 32])),
+            "latest"
+        );
+        assert_eq!(header.pinned_applied().height(), Height::new(10), "pinned");
+        assert_ne!(
+            header.parents(),
+            super::parents(&self::refs(&[1])),
+            "other references, another hash"
+        );
+        assert_ne!(
+            header.id(),
+            self::header(4, &refs).id(),
+            "another author, another name"
+        );
+    }
+
+    /// Where a header's bytes hold what: the claims after the four
+    /// numbers and the hash of the references, then the payload.
+    const CLAIMS_AT: usize = 8 * 4 + 32;
+    const PAYLOAD_AT: usize = CLAIMS_AT + 6 * 33;
+
+    #[test]
+    fn bytes_that_are_not_the_one_encoding_are_no_header() {
+        let bytes = header(1, &refs(&[1])).encode();
+        let with = |at: usize, byte: u8| {
+            let mut bytes = bytes.clone();
+            bytes[at] = byte;
+            decoded(&bytes)
+        };
+        assert_eq!(
+            with(CLAIMS_AT, 3),
+            Err(DecodeError::Tag(3)),
+            "no such claim"
+        );
+        assert_eq!(
+            with(CLAIMS_AT + 33 + 1, 1),
+            Err(DecodeError::Invalid),
+            "no claim, but a block named"
+        );
+        assert_eq!(
+            with(CLAIMS_AT, 2),
+            Err(DecodeError::Invalid),
+            "a skip that names a block"
+        );
+        assert_eq!(
+            with(PAYLOAD_AT, 9),
+            Err(DecodeError::Tag(9)),
+            "no such payload"
+        );
+        assert_eq!(
+            with(PAYLOAD_AT, 0),
+            Err(DecodeError::Invalid),
+            "an empty payload with a length"
+        );
+        assert_eq!(
+            decoded(&bytes[..HEADER_LEN - 1]),
+            Err(DecodeError::Truncated),
+            "one byte short"
+        );
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(decoded(&long), Err(DecodeError::Trailing), "one byte long");
+        assert!(with(PAYLOAD_AT, 2).is_ok(), "an external payload");
+    }
+
+    #[test]
+    fn claims_keep_one_of_each_rank() {
+        let second = Rank::new(1).unwrap();
+        let claims = Claims::new([
+            (second, Claim::Skip),
+            (Rank::TOP, Claim::Skip),
+            (Rank::TOP, Claim::Commit(BlockId::new([1; 32]))),
+        ]);
+        let held: Vec<_> = claims.iter().collect();
+        assert_eq!(
+            held,
+            [
+                (Rank::TOP, Claim::Commit(BlockId::new([1; 32]))),
+                (second, Claim::Skip)
+            ],
+            "the last of a rank, in the ranks' order"
+        );
+        assert_eq!(Claims::NONE.iter().count(), 0, "none");
+        assert_eq!(Claims::default(), Claims::NONE, "none by default");
+    }
+
+    fn block(author: u64, names: &[u8]) -> Block {
+        let refs = refs(names);
+        Block::sign(&key(author), DOMAIN, header(author, &refs), refs)
+    }
+
+    fn rewritten(block: &Block) -> Result<Block, DecodeError> {
+        let mut bytes = Vec::new();
+        block.encode(&mut bytes).map_err(|_| DecodeError::Invalid)?;
+        let mut reader = Reader::new(&bytes);
+        let read = Block::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(read)
+    }
+
+    #[test]
+    fn a_signed_block_is_its_authors() {
+        let block = block(2, &[1, 2, 3]);
+        let (id, rules) = block.verify(&committee(), DOMAIN).unwrap();
+        assert_eq!(id, block.header().id(), "its name is its header's");
+        assert_eq!(rules.author(), NodeId::new(2), "author");
+        assert_eq!(rules.round(), Round::new(5), "round");
+        assert_eq!(rules.refs(), block.refs(), "references");
+        assert_eq!(
+            rules.claim(Rank::TOP),
+            Some(Claim::Commit(BlockId::new([7; 32]))),
+            "claims"
+        );
+        assert_eq!(rewritten(&block).as_ref(), Ok(&block), "round trip");
+        assert_eq!(
+            block.verify(&committee(), Domain::new([9; 32])),
+            Err(Unsound::Unsigned(Rejection::Forged(NodeId::new(2)))),
+            "another domain"
+        );
+    }
+
+    #[test]
+    fn a_block_that_is_not_its_headers_is_unsound() {
+        let refs = refs(&[1, 2]);
+        let others = self::refs(&[1, 3]);
+        let swapped = Block::sign(&key(2), DOMAIN, header(2, &refs), others);
+        assert_eq!(
+            swapped.verify(&committee(), DOMAIN),
+            Err(Unsound::OtherParents),
+            "other references than the header's"
+        );
+        let forged = Block::sign(&key(3), DOMAIN, header(2, &refs), refs.clone());
+        assert_eq!(
+            forged.verify(&committee(), DOMAIN),
+            Err(Unsound::Unsigned(Rejection::Forged(NodeId::new(2)))),
+            "another member's key"
+        );
+        let stranger = Block::sign(&key(9), DOMAIN, header(9, &refs), refs);
+        assert_eq!(
+            stranger.verify(&committee(), DOMAIN),
+            Err(Unsound::Unsigned(Rejection::Stranger(NodeId::new(9)))),
+            "no member"
+        );
+    }
+
+    #[test]
+    fn references_are_written_in_order_each_once() {
+        let block = block(1, &[1, 2]);
+        let mut bytes = Vec::new();
+        block.encode(&mut bytes).unwrap();
+        let names = bytes.len() - 64;
+        let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
+        let mut twice = bytes.clone();
+        twice.copy_within(names..names + 32, names + 32);
+        assert_eq!(read(&twice), Err(DecodeError::Invalid), "one block twice");
+        let mut unordered = bytes.clone();
+        unordered[names] = 5;
+        assert_eq!(read(&unordered), Err(DecodeError::Invalid), "out of order");
+        assert_eq!(
+            read(&bytes[..bytes.len() - 1]),
+            Err(DecodeError::Truncated),
+            "cut short"
+        );
+        assert_eq!(
+            block.signature(),
+            read(&bytes).unwrap().signature(),
+            "signature"
+        );
+    }
+
+    /// A block signed with ML-DSA-65, the algorithm the members of a
+    /// committee sign their blocks with.
+    #[test]
+    fn a_block_is_signed_with_ml_dsa_65() {
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
+        let members = [(NodeId::new(1), key.verifying_key())].into();
+        let committee = Committee::new(members).unwrap();
+        let refs = refs(&[1]);
+        let block = Block::sign(&key, DOMAIN, header(1, &refs), refs);
+        assert_eq!(
+            block.signature().algorithm(),
+            Algorithm::MlDsa65,
+            "algorithm"
+        );
+        assert!(block.verify(&committee, DOMAIN).is_ok(), "verifies");
+        assert_eq!(rewritten(&block).as_ref(), Ok(&block), "round trip");
+    }
+
+    fn claim() -> impl Strategy<Value = Option<Claim>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(Claim::Skip)),
+            any::<[u8; 32]>().prop_map(|block| Some(Claim::Commit(BlockId::new(block)))),
+        ]
+    }
+
+    fn payload() -> impl Strategy<Value = Payload> {
+        let carried = || {
+            (any::<u32>(), any::<[u8; 32]>()).prop_map(|(len, d)| Carried::new(len, Digest::new(d)))
+        };
+        prop_oneof![
+            Just(Payload::Empty),
+            carried().prop_map(Payload::Inline),
+            carried().prop_map(Payload::External),
+        ]
+    }
+
+    fn applied() -> impl Strategy<Value = Applied> {
+        (any::<u64>(), any::<[u8; 32]>())
+            .prop_map(|(height, root)| Applied::new(Height::new(height), Digest::new(root)))
+    }
+
+    fn any_header() -> impl Strategy<Value = BlockHeader> {
+        (
+            any::<[u64; 4]>(),
+            any::<[u8; 32]>(),
+            proptest::array::uniform6(claim()),
+            payload(),
+            (applied(), applied()),
+        )
+            .prop_map(
+                |([author, epoch, round, time], parents, claims, payload, applied)| BlockHeader {
+                    origin: Origin::new(
+                        NodeId::new(author),
+                        Epoch::new(epoch),
+                        Round::new(round),
+                        Time::new(time),
+                    ),
+                    parents: Digest::new(parents),
+                    claims: Claims(claims),
+                    payload,
+                    attested: Attested::new(applied.0, applied.1),
+                },
+            )
+    }
+
+    proptest! {
+        #[test]
+        fn a_header_survives_its_encoding(header in any_header()) {
+            let bytes = header.encode();
+            prop_assert_eq!(bytes.len(), HEADER_LEN);
+            prop_assert_eq!(decoded(&bytes), Ok(header));
+        }
+
+        #[test]
+        fn bytes_read_as_a_header_are_its_encoding(
+            bytes in proptest::collection::vec(any::<u8>(), HEADER_LEN),
+            tags in proptest::array::uniform7(0_u8..3),
+        ) {
+            // Random tags seldom name anything: set them, and leave the
+            // rest to chance.
+            let mut bytes = bytes;
+            for (claim, tag) in bytes[CLAIMS_AT..PAYLOAD_AT].chunks_mut(33).zip(tags) {
+                claim[0] = tag;
+            }
+            bytes[PAYLOAD_AT] = tags[6];
+            if let Ok(header) = decoded(&bytes) {
+                prop_assert_eq!(header.encode(), bytes);
+            }
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use oleaph_codec::Reader;
+
+    use super::{BlockHeader, HASH_LEN, HEADER_LEN, Payload, put_claim, read_claim};
+
+    /// Reading a header never panics, whatever the bytes and however
+    /// many, and one read took a header's bytes.
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn header_decode_is_total() {
+        let buf: [u8; HEADER_LEN + 1] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= buf.len());
+        let mut reader = Reader::new(&buf[..len]);
+        if BlockHeader::decode(&mut reader).is_ok() {
+            assert!(len >= HEADER_LEN, "a header's bytes at least");
+        }
+    }
+
+    /// Bytes read as a claim are the claim's encoding: no two byte
+    /// strings are one claim. With the payload's, and the other fields
+    /// being numbers and hashes as they are, no two are one header.
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn a_claim_has_one_encoding() {
+        let buf: [u8; 1 + HASH_LEN] = kani::any();
+        if let Ok(claim) = read_claim(&mut Reader::new(&buf)) {
+            let mut out = Vec::new();
+            put_claim(&mut out, claim);
+            assert!(out.len() == buf.len(), "as long");
+            assert!(out.iter().zip(&buf).all(|(a, b)| a == b), "the bytes read");
+        }
+    }
+
+    /// Bytes read as a payload are the payload's encoding.
+    #[kani::proof]
+    #[kani::unwind(38)]
+    fn a_payload_has_one_encoding() {
+        let buf: [u8; 1 + 4 + HASH_LEN] = kani::any();
+        if let Ok(payload) = Payload::decode(&mut Reader::new(&buf)) {
+            let mut out = Vec::new();
+            payload.encode(&mut out);
+            assert!(out.len() == buf.len(), "as long");
+            assert!(out.iter().zip(&buf).all(|(a, b)| a == b), "the bytes read");
+        }
+    }
+}
