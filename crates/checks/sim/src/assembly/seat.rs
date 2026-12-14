@@ -3,14 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::dag::{
-    Applied, Attested, Block, BlockId, Config, Core, Decision, Event, Round, Slot, Step,
-};
+use oleaph_bft::dag::{Applied, Attested, Block, BlockId, Config, Core, Event, Round, Step};
 use oleaph_bft::{Height, Time};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::Discord;
+use super::record::Record;
 
 /// Whether a member follows the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +42,8 @@ pub(super) struct Seat {
     timer: Option<(Round, u64)>,
     /// How many slots it has given the decisions of since it started.
     given: usize,
+    /// How many sub-DAGs it has committed since it started.
+    committed: usize,
 }
 
 impl Seat {
@@ -61,6 +62,7 @@ impl Seat {
             wanted: BTreeSet::new(),
             timer: None,
             given: 0,
+            committed: 0,
         }
     }
 
@@ -146,6 +148,7 @@ impl Seat {
         self.wanted.clear();
         self.timer = None;
         self.given = 0;
+        self.committed = 0;
         lost
     }
 
@@ -155,7 +158,7 @@ impl Seat {
         block: &Block,
         now: u64,
         patience: u64,
-        agreed: &mut Vec<(Slot, Decision)>,
+        record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
         if self.seen.insert(block.header().id()) {
             self.loose.push(block.clone());
@@ -164,13 +167,13 @@ impl Seat {
             Event::Received(Box::new(block.clone())),
             now,
             patience,
-            agreed,
+            record,
         )
     }
 
     /// Tells the member of `event` at `now`, keeps what it makes with all
     /// that came before it, sets its timer to run `patience`, and checks
-    /// what it decides against `agreed`, the decisions of the others.
+    /// what it decides and commits against `record`, what the others did.
     /// Returns the blocks it made, to send, and the blocks it lacks that
     /// it did not ask for yet.
     pub(super) fn told(
@@ -178,7 +181,7 @@ impl Seat {
         event: Event,
         now: u64,
         patience: u64,
-        agreed: &mut Vec<(Slot, Decision)>,
+        record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
         self.core.tick(Time::new(now));
         let step = self.core.handle(event);
@@ -197,7 +200,7 @@ impl Seat {
         {
             self.timer = Some((round, now.saturating_add(patience)));
         }
-        self.agree(&step, agreed)?;
+        self.agree(&step, record)?;
         Ok((step.made().to_vec(), asked))
     }
 
@@ -221,25 +224,29 @@ impl Seat {
         Ok(())
     }
 
-    /// Checks what `step` decides against `agreed`, which it adds to: a
-    /// member with two faces decides nothing that counts.
-    fn agree(&mut self, step: &Step, agreed: &mut Vec<(Slot, Decision)>) -> Result<(), Discord> {
-        let decided = match self.conduct {
-            Conduct::Honest => step.decided(),
-            Conduct::TwoFaced => &[],
+    /// Checks what `step` decides and commits against `record`, which it
+    /// adds to: a member with two faces decides nothing that counts.
+    fn agree(&mut self, step: &Step, record: &mut Record) -> Result<(), Discord> {
+        let Conduct::Honest = self.conduct else {
+            return Ok(());
         };
-        for decision in decided {
-            let known = agreed.get(self.given).copied();
-            if known.is_some_and(|known| known != *decision) {
+        for decision in step.decided() {
+            if !record.decided().agrees(self.given, decision) {
                 return Err(Discord::Disagreed {
                     member: self.node(),
                     slot: decision.0,
                 });
             }
-            if known.is_none() {
-                agreed.push(*decision);
-            }
             self.given = self.given.saturating_add(1);
+        }
+        for subdag in step.committed() {
+            if !record.ordered().agrees(self.committed, subdag) {
+                return Err(Discord::Disordered {
+                    member: self.node(),
+                    slot: subdag.slot(),
+                });
+            }
+            self.committed = self.committed.saturating_add(1);
         }
         Ok(())
     }

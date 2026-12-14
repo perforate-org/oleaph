@@ -4,7 +4,11 @@
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::{BlockId, Claim, Dag, Decider, Decision, Header, Proposer, Refusal, Rota, Round, Slot};
+use super::{
+    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot,
+    Turns,
+};
+use crate::fixture::DOMAIN;
 use crate::view::Rank;
 
 /// The name of the block of member `author` in `round`: its `version`th,
@@ -457,4 +461,73 @@ fn a_claim_of_no_slot_or_of_another_slots_block_is_refused() {
         Ok(()),
         "the block of round 2 a quorum voted for"
     );
+}
+
+fn turns() -> Turns {
+    Turns::new((1..=4).map(NodeId::new), DOMAIN)
+}
+
+#[test]
+fn the_members_take_turns_to_come_first() {
+    let turns = turns();
+    let mut first = std::collections::BTreeSet::new();
+    for round in 1..=40 {
+        let places: Vec<usize> = (1..=4)
+            .map(|member| turns.place(slot(3), Round::new(round), NodeId::new(member)))
+            .collect();
+        // The members keep their order, around from whoever is first.
+        let lead = places.iter().position(|place| *place == 0).unwrap();
+        for (seat, place) in places.iter().enumerate() {
+            assert_eq!(*place, (seat + 4 - lead) % 4, "round {round}: {places:?}");
+        }
+        let _new = first.insert(lead);
+    }
+    assert_eq!(first.len(), 4, "a member never comes first: {first:?}");
+    // Another slot's sub-DAG turns them otherwise in some round.
+    assert!((1..=40).any(|round| {
+        let round = Round::new(round);
+        turns.place(slot(3), round, NodeId::new(1)) != turns.place(slot(4), round, NodeId::new(1))
+    }));
+    // One who is no member comes after them all.
+    assert_eq!(turns.place(slot(3), Round::new(1), NodeId::new(9)), 4);
+}
+
+#[test]
+fn a_committed_leader_block_commits_what_it_reaches_once_in_order() {
+    let mut member = opened(&[of(1, 1)]);
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1), of(1, 1)]);
+    member.take(of(4, 2), &[of(4, 1), of(1, 1)]);
+    member.take(of(3, 3), &[of(3, 2), of(2, 2), of(4, 2), of(1, 1)]);
+    member.take(of(2, 3), &[of(2, 2)]);
+    member.take(of(4, 3), &[of(4, 2), of(2, 2)]);
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(3));
+    assert_eq!(decided.len(), 2);
+    let turns = turns();
+    let mut ledger = Ledger::new();
+    let subdags = ledger.commit(&member.dag, &turns, &decided);
+    assert_eq!(subdags.len(), 2);
+    // The first leader block reaches the first blocks alone, which are
+    // no one's to commit.
+    assert_eq!(subdags[0].slot(), slot(1));
+    assert_eq!(subdags[0].leader(), of(1, 1));
+    assert_eq!(subdags[0].blocks(), [of(1, 1)]);
+    // The second commits the other blocks of round 1, whose authors
+    // take turns, and then itself; not the first again.
+    assert_eq!(subdags[1].leader(), of(2, 2));
+    let mut early = [of(2, 1), of(3, 1), of(4, 1)];
+    early.sort_by_key(|block| {
+        let author = NodeId::new(block.as_bytes()[0].into());
+        turns.place(slot(2), Round::new(1), author)
+    });
+    assert_eq!(subdags[1].blocks()[..3], early);
+    assert_eq!(subdags[1].blocks()[3..], [of(2, 2)]);
+    assert!(ledger.holds(of(3, 1)) && ledger.holds(of(1, 1)));
+    assert!(!ledger.holds(of(3, 2)) && !ledger.holds(of(1, 0)));
+    // The same decisions commit nothing more, and a skipped or an open
+    // slot nothing at all.
+    let again = ledger.commit(&member.dag, &turns, &decided);
+    assert!(again.iter().all(|subdag| subdag.blocks().is_empty()));
+    let none = [(slot(3), Decision::Skip), (slot(4), Decision::Undecided)];
+    assert_eq!(Ledger::new().commit(&member.dag, &turns, &none), []);
 }

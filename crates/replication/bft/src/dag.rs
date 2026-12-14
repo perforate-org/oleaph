@@ -22,6 +22,7 @@ mod clock;
 mod core;
 mod decide;
 mod header;
+mod ledger;
 mod propose;
 mod rota;
 
@@ -37,6 +38,7 @@ pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Step, Unfit};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
+pub use self::ledger::{Ledger, Subdag, Turns};
 pub use self::propose::Proposer;
 pub use self::rota::Rota;
 use crate::view::Rank;

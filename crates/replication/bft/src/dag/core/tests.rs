@@ -8,7 +8,7 @@ use oleaph_crypto::merkle::Digest;
 
 use super::{Config, Core, Event, Step};
 use crate::checkpoint::Height;
-use crate::dag::{Applied, Attested, Block, BlockId, Decision, Round, Slot};
+use crate::dag::{Applied, Attested, Block, BlockId, Decision, Round, Slot, Subdag};
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
 
@@ -34,6 +34,7 @@ struct Seat {
     kept: Vec<Block>,
     timer: Option<Round>,
     decided: Vec<(Slot, Decision)>,
+    committed: Vec<Subdag>,
 }
 
 struct Network {
@@ -199,6 +200,39 @@ impl Network {
                 longest = &seat.decided;
             }
         }
+        let _same = self.ordered();
+        longest.to_vec()
+    }
+
+    /// The sub-DAGs the members committed, checked to be the same in the
+    /// same order, one for each leader block they decided to commit: the
+    /// longest.
+    fn ordered(&self) -> Vec<Subdag> {
+        let mut longest: &[Subdag] = &[];
+        for seat in &self.seats {
+            let shared = longest.len().min(seat.committed.len());
+            assert_eq!(
+                longest[..shared],
+                seat.committed[..shared],
+                "member {} commits otherwise",
+                seat.core.node()
+            );
+            let leaders: Vec<Decision> = seat
+                .committed
+                .iter()
+                .map(|subdag| Decision::Commit(subdag.leader()))
+                .collect();
+            let decided: Vec<Decision> = seat
+                .decided
+                .iter()
+                .map(|(_, decision)| *decision)
+                .filter(|decision| *decision != Decision::Skip)
+                .collect();
+            assert_eq!(leaders, decided, "member {}", seat.core.node());
+            if seat.committed.len() > longest.len() {
+                longest = &seat.committed;
+            }
+        }
         longest.to_vec()
     }
 }
@@ -211,6 +245,7 @@ impl Seat {
             kept: Vec::new(),
             timer: None,
             decided: Vec::new(),
+            committed: Vec::new(),
         }
     }
 
@@ -218,6 +253,7 @@ impl Seat {
         self.kept.extend(step.made().iter().cloned());
         self.timer = step.timer().or(self.timer);
         self.decided.extend(step.decided());
+        self.committed.extend(step.committed().iter().cloned());
     }
 }
 
@@ -240,6 +276,23 @@ fn four_members_commit_every_leaders_block() {
     for seat in &network.seats {
         assert!(seat.decided.len() >= 4, "member {} lags", seat.core.node());
     }
+    // Each block is committed once, by the first leader block that
+    // reaches it, after the blocks of the rounds before it.
+    let ordered = network.ordered();
+    assert_eq!(ordered.len(), decided.len());
+    let mut seen = BTreeSet::new();
+    for subdag in &ordered {
+        assert_eq!(subdag.blocks().last(), Some(&subdag.leader()));
+        let rounds: Vec<Round> = subdag
+            .blocks()
+            .iter()
+            .map(|id| network.seats[0].core.block(*id).unwrap().header().round())
+            .collect();
+        assert!(rounds.is_sorted(), "{rounds:?}");
+        assert!(subdag.blocks().iter().all(|id| seen.insert(*id)));
+    }
+    // The leaders' blocks, and with them most of the others'.
+    assert!(seen.len() > ordered.len() * 3, "{}", seen.len());
 }
 
 #[test]
@@ -314,6 +367,7 @@ fn a_member_that_lost_power_makes_no_second_block_of_a_round() {
         let held: Vec<Block> = network_blocks(&seat.core, &seat.kept);
         seat.core = Core::recover(config(3), held);
         seat.decided.clear();
+        seat.committed.clear();
         network.run(9);
         let mut rounds: BTreeMap<Round, BlockId> = BTreeMap::new();
         for block in &network.seats[2].kept {

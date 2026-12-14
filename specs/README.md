@@ -891,7 +891,9 @@ specs/check.sh
 - `specs/dag/check.sh replay` は `n4f0`・`n4f1`・`n7f2` の実行を記録し、
   `crates/replication/bft/src/dag/trace.rs` が状態ごとに `Dag` と突き合わせる: 正直なメンバーが
   持つブロックはすべて取り込める、取り込めるだけ取り込んだ直後に残ったブロックはすべて断る、
-  提案したブロックは直前に持っていた DAG から作るもの(参照と主張)と同じ、確定の列はモデルが出したものと同じ。
+  提案したブロックは直前に持っていた DAG から作るもの(参照と主張)と同じ、確定の列はモデルが出したものと同じ、
+  確定したリーダーごとのサブ DAG(`Ledger::commit`)はモデルのものと同じブロックの集合。サブ DAG の中の並び
+  (`Turns`)はモデルになく、コードのテストと `oleaph-sim` の `Assembly`(メンバー同士で並びが同じか)で見る。
 - `cargo test -p oleaph-bft` は `specs/dag/traces/n4f1-survivor-commit.itf.json`(リーダーが二重に
   作った枠を、アンカーが残った 1 つで確定する実行)を再生する。モデルを変えて再生できなくなったら、
   `check.sh` の注記のコマンドで作り直す。
