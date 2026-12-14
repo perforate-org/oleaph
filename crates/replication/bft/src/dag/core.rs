@@ -250,9 +250,6 @@ impl Core {
             self.config.vouchers.committee(),
             self.config.vouchers.domain(),
         )?;
-        if self.blocks.contains_key(&id) || self.waiting.contains_key(&id) {
-            return Ok(());
-        }
         let _none = self.waiting.insert(id, (block, header));
         let fit = self.settle(id, step);
         if fit.is_err() {

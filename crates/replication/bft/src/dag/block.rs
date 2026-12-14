@@ -755,6 +755,25 @@ mod tests {
         long.push(0);
         assert_eq!(decoded(&long), Err(DecodeError::Trailing), "one byte long");
         assert!(with(PAYLOAD_AT, 2).is_ok(), "an external payload");
+        let emptied = |len: u32, digest: [u8; 32]| {
+            let refs = refs(&[1]);
+            let mut header = header(1, &refs);
+            header.payload = Payload::Inline(Carried::new(len, Digest::new(digest)));
+            let mut tagged = header.encode();
+            tagged[PAYLOAD_AT] = 0;
+            decoded(&tagged)
+        };
+        assert_eq!(
+            emptied(0, [8; 32]),
+            Err(DecodeError::Invalid),
+            "an empty payload with a hash"
+        );
+        assert_eq!(
+            emptied(5, [0; 32]),
+            Err(DecodeError::Invalid),
+            "an empty payload with a length and no hash"
+        );
+        assert!(emptied(0, [0; 32]).is_ok(), "an empty payload");
     }
 
     #[test]

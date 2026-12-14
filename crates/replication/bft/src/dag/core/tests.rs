@@ -401,3 +401,33 @@ fn a_member_votes_for_the_leaders_block_it_took_in_first() {
         );
     }
 }
+
+#[test]
+fn a_member_keeps_to_its_own_block_when_it_is_sent_another_of_its_round() {
+    let mut member = Core::new(config(1));
+    let own = member.handle(Event::Start).made()[0].clone();
+    let twin = Core::new(config(1)).handle(Event::Applied(other())).made()[0].clone();
+    let again = member.handle(Event::Received(Box::new(own.clone())));
+    assert_eq!(
+        again,
+        Step::default(),
+        "its own block, sent back, is nothing new"
+    );
+    let _twin = member.handle(Event::Received(Box::new(twin.clone())));
+    let mut made = Vec::new();
+    for node in [2, 3] {
+        let block = Core::new(config(node)).handle(Event::Start).made()[0].clone();
+        made.extend(
+            member
+                .handle(Event::Received(Box::new(block)))
+                .made()
+                .to_vec(),
+        );
+    }
+    assert_eq!(made.len(), 1, "its block of round 2");
+    assert!(made[0].refs().contains(&own.header().id()), "after its own");
+    assert!(
+        !made[0].refs().contains(&twin.header().id()),
+        "not the other"
+    );
+}
