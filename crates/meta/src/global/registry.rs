@@ -36,7 +36,7 @@ use std::ops::Bound;
 
 use oleaph_bft::{
     Change, ChangeCertificate, Committee, Directory, Disallowed, Epoch, Feeds, Grant, Granted,
-    Listing, Peers, Rejection, Rules, Vouchers,
+    Height, Listing, Peers, Rejection, Rules, Vouchers,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
@@ -44,6 +44,7 @@ use oleaph_crypto::{Principal, VerifyingKey};
 use oleaph_shard::{NamespaceId, Shard, ShardId, Split};
 use oleaph_storage::{Command, End, KvState, Span, WriteBatch};
 
+use super::anchor::{Anchor, AnchorCertificate};
 use super::division::DivisionCertificate;
 use super::enrolment::{Dissent, Node, NodeCertificate, OperatorCertificate, Unseat, seat};
 use super::feeding::{FeedingCertificate, feed_of, recorded};
@@ -84,6 +85,14 @@ const SPANS: &[u8] = b"registry/span/";
 /// Where each split of each shard is kept, by the epoch of the span it
 /// split.
 const SPLITS: &[u8] = b"registry/split/";
+
+/// Where the last checkpoint anchored of each shard is kept.
+const ANCHORS: &[u8] = b"registry/anchor/";
+
+/// The key of `shard`'s anchor.
+fn anchor_key(shard: ShardId) -> Vec<u8> {
+    [ANCHORS, &shard.get().to_be_bytes()].concat()
+}
 
 /// The key of the record of `version`.
 fn record_key(version: u64) -> Vec<u8> {
@@ -360,6 +369,15 @@ pub enum Refusal {
     /// or of a span in another epoch than the shard's is in.
     #[error("the split does not fit {0}'s span")]
     Astray(ShardId),
+    /// A checkpoint no later than the one the registry anchors of the
+    /// shard: an anchor never goes back.
+    #[error("{shard} is anchored at {height} already")]
+    Anchored {
+        /// The shard.
+        shard: ShardId,
+        /// The height anchored.
+        height: Height,
+    },
     /// A region or requirements no newer than those recorded: each word
     /// says more than the one before it.
     #[error("the serial is not past {held}")]
@@ -598,7 +616,49 @@ impl Registry {
             Mutation::Listen(certificate) => self.listen(kv, certificate),
             Mutation::Split(certificate) => self.split(kv, certificate),
             Mutation::Feed(certificate) => self.feed(kv, certificate),
+            Mutation::Anchor(certificate) => self.anchor_with(kv, certificate),
         }
+    }
+
+    /// The last checkpoint of `shard` that `kv` anchors, if any.
+    ///
+    /// # Errors
+    ///
+    /// When what `kv` holds of it does not read.
+    pub fn anchor(kv: &KvState, shard: ShardId) -> Result<Option<Anchor>, Refusal> {
+        kv.get(&anchor_key(shard))
+            .sure()
+            .map(|bytes| whole(&bytes, Anchor::decode))
+            .transpose()
+            .map_err(Refusal::Unreadable)
+    }
+
+    /// What anchoring the checkpoint of `certificate` writes, if the
+    /// registry in `kv` allows it: a quorum of the shard's committee of
+    /// today certifies it, and it is past the one anchored before.
+    fn anchor_with(
+        &self,
+        kv: &KvState,
+        certificate: &AnchorCertificate,
+    ) -> Result<WriteBatch, Refusal> {
+        let shard = certificate.shard();
+        let today = self.standing(kv, shard)?.ok_or(Refusal::Unknown(shard))?;
+        certificate
+            .consented(today.vouchers())
+            .map_err(|rejection| Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection,
+            })?;
+        let anchor = certificate.anchor(today.epoch());
+        if let Some(held) = Self::anchor(kv, shard)?
+            && !held.before(&anchor)
+        {
+            return Err(Refusal::Anchored {
+                shard,
+                height: held.checkpoint().height(),
+            });
+        }
+        Ok(WriteBatch::new().put(anchor_key(shard), encoded(|out| anchor.encode(out))))
     }
 
     /// The namespace, span and span's epoch of `shard`, if `kv` records
