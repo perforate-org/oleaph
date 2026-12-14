@@ -13,9 +13,10 @@ categories.workspace = true
 [features]
 # The global meta shard, s0, as a BFT shard: its registry. Off by
 # default: a Raft-only build does not depend on the BFT crate.
-bft = ["dep:oleaph-bft"]
+bft = ["dep:blake3", "dep:oleaph-bft"]
 
 [dependencies]
+blake3 = { workspace = true, optional = true }
 oleaph-bft = { workspace = true, optional = true }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true

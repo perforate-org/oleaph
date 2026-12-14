@@ -86,6 +86,27 @@ const SPANS: &[u8] = b"registry/span/";
 /// split.
 const SPLITS: &[u8] = b"registry/split/";
 
+/// The derivation context of which standby node takes a seat.
+const SEAT_CONTEXT: &str = "oleaph 2026-12 registry standby seat";
+
+/// What the seat of `leaving` in `committee` draws lots with.
+fn seed(committee: &Committee, leaving: NodeId) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new_derive_key(SEAT_CONTEXT);
+    for member in committee.members() {
+        let _member = hasher.update(&member.get().to_le_bytes());
+    }
+    let _leaving = hasher.update(&leaving.get().to_le_bytes());
+    hasher
+}
+
+/// The lot of standby node `node` for the seat of `seed`: the node with
+/// the least takes the seat.
+fn drawn(seed: &blake3::Hasher, node: NodeId) -> [u8; 32] {
+    let mut hasher = seed.clone();
+    let _node = hasher.update(&node.get().to_le_bytes());
+    *hasher.finalize().as_bytes()
+}
+
 /// Where the last checkpoint anchored of each shard is kept.
 const ANCHORS: &[u8] = b"registry/anchor/";
 
@@ -749,8 +770,13 @@ impl Registry {
     /// committee of today, and where it listens, if any fits: a standby
     /// node, one recorded that sits neither in `committee` nor in any
     /// committee the registry in `kv` records and whose operator said
-    /// where it listens, of the least id with which the committee fits
-    /// what the registry requires, as a change would have to.
+    /// where it listens, with which the committee fits what the registry
+    /// requires, as a change would have to.
+    ///
+    /// Of those that fit it is the one the committee and `leaving` draw,
+    /// the one with the least hash over them and its id: every member that reads the same standby nodes names
+    /// the same one, and no node is first in line for every seat, as the
+    /// one of the least id would be.
     ///
     /// # Errors
     ///
@@ -765,6 +791,8 @@ impl Registry {
             .flat_map(|standing| standing.vouchers().committee().members())
             .chain(committee.members())
             .collect();
+        let seed = seed(committee, leaving);
+        let mut best: Option<([u8; 32], Successor)> = None;
         for (_, bytes) in kv
             .range(Bound::Included(NODES), Bound::Unbounded)
             .map(Sure::sure)
@@ -774,6 +802,10 @@ impl Registry {
             if seated.contains(&node.id()) {
                 continue;
             }
+            let lot = drawn(&seed, node.id());
+            if best.as_ref().is_some_and(|(least, _)| lot.ge(least)) {
+                continue;
+            }
             let Some(next) = node.replacing(committee, leaving) else {
                 continue;
             };
@@ -781,10 +813,10 @@ impl Registry {
                 continue;
             };
             if fit(kv, &next).is_ok() {
-                return Ok(Some(Successor::new(next, listening)));
+                best = Some((lot, Successor::new(next, listening)));
             }
         }
-        Ok(None)
+        Ok(best.map(|(_, successor)| successor))
     }
 
     /// Where node `node` listens, if its operator said.

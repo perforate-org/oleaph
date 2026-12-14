@@ -983,8 +983,8 @@ fn a_standby_node_that_fits_replaces_a_member() {
     let mut version = 1;
     for (node, replaced, why) in [
         (6, 6, "the only one that said"),
-        (5, 5, "the least that sits nowhere"),
-        (11, 5, "a member is no standby"),
+        (5, 6, "the one the seat draws, not the least"),
+        (11, 6, "a member is no standby"),
     ] {
         version += 1;
         assert_eq!(
@@ -994,6 +994,11 @@ fn a_standby_node_that_fits_replaces_a_member() {
         assert_eq!(replacement(&meta, 12), Ok(Some(replaced)), "{why}");
     }
     assert_eq!(replacement(&meta, 5), Ok(None), "not a member");
+    // Another member's seat draws another node.
+    let drawn: Vec<_> = (11..=14)
+        .map(|leaving| replacement(&meta, leaving))
+        .collect();
+    assert_eq!(drawn, [5, 6, 6, 5].map(|node| Ok(Some(node))));
     // Three of a data center at most: every standby node stands in
     // tokyo/tokyo-1 with three of the members.
     let three = Share::Most(NonZeroU16::new(3).unwrap());
