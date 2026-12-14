@@ -1,7 +1,8 @@
 //! How many members of a Byzantine fault tolerant committee must agree.
 //!
-//! A committee of `n` members tolerates `f`, the most with `3f + 1 <= n`,
-//! that fail in any way. Every rule that counts votes or replies follows
+//! A committee of `n` members tolerates `f` that fail in any way: the most
+//! with `3f + 1 <= n`, or fewer where it is set so, which leaves its fast
+//! path more votes to spare. Every rule that counts votes or replies follows
 //! from `n` and `f`, and lives here once:
 //!
 //! - a quorum, `n - f`: any two share an honest member, and the honest
@@ -22,14 +23,18 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The size of a committee, and what follows from it.
+/// The size of a committee and the faults it is set to tolerate, and what
+/// follows from them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tolerance {
     /// How many members the committee has; never 0.
     members: usize,
+    /// How many of them may fail in any way; `3 * faults + 1 <= members`.
+    faults: usize,
 }
 
-/// How many of `n` members may fail: the most `f` with `3f + 1 <= n`.
+/// How many of `n` members may fail at most: the most `f` with
+/// `3f + 1 <= n`.
 pub open spec fn faulty(n: int) -> int {
     (n - 1) / 3
 }
@@ -40,35 +45,73 @@ impl Tolerance {
         self.members as int
     }
 
-    /// No committee is empty.
-    #[verifier::type_invariant]
-    spec fn inhabited(self) -> bool {
-        self.members >= 1
+    /// How many members may fail, in proofs.
+    pub closed spec fn tolerated(self) -> int {
+        self.faults as int
     }
 
-    /// The tolerance of a committee of `members`, or `None` when there are
-    /// none.
+    /// No committee is empty, and none tolerates a third of its members.
+    #[verifier::type_invariant]
+    spec fn sound(self) -> bool {
+        self.members >= 1 && 3 * self.faults + 1 <= self.members
+    }
+
+    /// The tolerance of a committee of `members` for as many faults as it
+    /// can tolerate, or `None` when there are no members.
     #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        reason = "Verus proves it cannot underflow, and `f` rounds down by definition"
+    )]
     pub const fn of(members: usize) -> (tolerance: Option<Self>)
         ensures
             members == 0 <==> tolerance.is_none(),
-            tolerance matches Some(t) ==> t.size() == members,
+            tolerance matches Some(t) ==> t.size() == members && t.tolerated() == faulty(
+                members as int,
+            ),
     {
         if members == 0 {
             None
         } else {
-            Some(Self::new(members))
+            Some(Self::new(members, (members - 1) / 3))
         }
     }
 
-    /// The tolerance of a committee of `members`, at least one.
-    const fn new(members: usize) -> (tolerance: Self)
+    /// The tolerance of a committee of `members` for `faults` of them, or
+    /// `None` when there are no members or they cannot tolerate as many:
+    /// when `3 * faults + 1 > members`. A committee that tolerates fewer
+    /// than it could has more votes to spare on its fast path
+    /// ([`Tolerance::spare`]).
+    #[must_use]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        clippy::integer_division,
+        reason = "Verus proves it cannot underflow, and the bound rounds down by definition"
+    )]
+    pub const fn with_faults(members: usize, faults: usize) -> (tolerance: Option<Self>)
+        ensures
+            (members == 0 || 3 * faults + 1 > members) <==> tolerance.is_none(),
+            tolerance matches Some(t) ==> t.size() == members && t.tolerated() == faults,
+    {
+        if members == 0 || faults > (members - 1) / 3 {
+            None
+        } else {
+            Some(Self::new(members, faults))
+        }
+    }
+
+    /// The tolerance of a committee of `members`, at least one, for
+    /// `faults`, fewer than a third.
+    const fn new(members: usize, faults: usize) -> (tolerance: Self)
         requires
             members >= 1,
+            3 * faults + 1 <= members,
         ensures
             tolerance.size() == members,
+            tolerance.tolerated() == faults,
     {
-        Self { members }
+        Self { members, faults }
     }
 
     /// How many members the committee has.
@@ -82,22 +125,17 @@ impl Tolerance {
         self.members
     }
 
-    /// How many members may fail in any way: the most `f` with
-    /// `3f + 1 <= n`.
+    /// How many members may fail in any way: fewer than a third, and of
+    /// a committee made by [`Tolerance::of`] the most that are.
     #[must_use]
-    #[expect(
-        clippy::arithmetic_side_effects,
-        clippy::integer_division,
-        reason = "Verus proves it cannot underflow, and `f` rounds down by definition"
-    )]
     pub const fn faults(self) -> (f: usize)
         ensures
-            f == faulty(self.size()),
+            f == self.tolerated(),
             3 * f + 1 <= self.size(),
-            self.size() < 3 * f + 4,
+            f <= faulty(self.size()),
     {
         proof { use_type_invariant(self); }
-        (self.members - 1) / 3
+        self.faults
     }
 
     /// A quorum, `n - f`: any two quorums share at least `f + 1` members,
@@ -110,10 +148,10 @@ impl Tolerance {
     )]
     pub const fn quorum(self) -> (q: usize)
         ensures
-            q == self.size() - faulty(self.size()),
+            q == self.size() - self.tolerated(),
             q <= self.size(),
-            q + q >= self.size() + faulty(self.size()) + 1,
-            q >= 2 * faulty(self.size()) + 1,
+            q + q >= self.size() + self.tolerated() + 1,
+            q >= 2 * self.tolerated() + 1,
     {
         proof { use_type_invariant(self); }
         self.members - self.faults()
@@ -128,8 +166,8 @@ impl Tolerance {
     )]
     pub const fn one_honest(self) -> (v: usize)
         ensures
-            v == faulty(self.size()) + 1,
-            v <= self.size() - faulty(self.size()),
+            v == self.tolerated() + 1,
+            v <= self.size() - self.tolerated(),
     {
         proof { use_type_invariant(self); }
         self.faults() + 1
@@ -144,8 +182,8 @@ impl Tolerance {
     )]
     pub const fn honest_majority(self) -> (v: usize)
         ensures
-            v == 2 * faulty(self.size()) + 1,
-            v <= self.size() - faulty(self.size()),
+            v == 2 * self.tolerated() + 1,
+            v <= self.size() - self.tolerated(),
     {
         proof { use_type_invariant(self); }
         2 * self.faults() + 1
@@ -164,12 +202,16 @@ impl Tolerance {
     pub const fn spare(self) -> (p: usize)
         ensures
             p == self.spare_spec(),
-            p <= faulty(self.size()),
-            3 * faulty(self.size()) + 2 * p <= self.size() + 1,
-            faulty(self.size()) == p || self.size() + 1 < 3 * faulty(self.size()) + 2 * p + 2,
+            p <= self.tolerated(),
+            3 * self.tolerated() + 2 * p <= self.size() + 1,
+            self.tolerated() == p || self.size() + 1 < 3 * self.tolerated() + 2 * p + 2,
     {
         proof { use_type_invariant(self); }
         let f = self.faults();
+        // With no faults the most is 0, and `members + 1` may overflow.
+        if f == 0 {
+            return 0;
+        }
         let most = (self.members - 3 * f + 1) / 2;
         if most < f { most } else { f }
     }
@@ -185,8 +227,8 @@ impl Tolerance {
     pub const fn fast_quorum(self) -> (v: usize)
         ensures
             v == self.size() - self.spare_spec(),
-            v >= self.size() - faulty(self.size()),
-            v >= faulty(self.size()) + self.spare_spec() + 1,
+            v >= self.size() - self.tolerated(),
+            v >= self.tolerated() + self.spare_spec() + 1,
             v <= self.size(),
     {
         proof { use_type_invariant(self); }
@@ -208,11 +250,11 @@ impl Tolerance {
     )]
     pub const fn unlocking(self) -> (v: usize)
         ensures
-            v == faulty(self.size()) + self.spare_spec() + 1,
-            (self.size() - self.spare_spec() - faulty(self.size())) + (v - faulty(self.size()))
-                > self.size() - faulty(self.size()),
-            v <= self.size() - faulty(self.size()),
-            self.size() - faulty(self.size()) + 2 >= 2 * v - 1,
+            v == self.tolerated() + self.spare_spec() + 1,
+            (self.size() - self.spare_spec() - self.tolerated()) + (v - self.tolerated())
+                > self.size() - self.tolerated(),
+            v <= self.size() - self.tolerated(),
+            self.size() - self.tolerated() + 2 >= 2 * v - 1,
     {
         proof { use_type_invariant(self); }
         self.faults() + self.spare() + 1
@@ -220,7 +262,7 @@ impl Tolerance {
 
     /// `p`, in proofs.
     pub open spec fn spare_spec(self) -> int {
-        let f = faulty(self.size());
+        let f = self.tolerated();
         let most = (self.size() - 3 * f + 1) / 2;
         if most < f { most } else { f }
     }
@@ -293,6 +335,48 @@ mod tests {
     #[test]
     fn no_committee_is_empty() {
         assert_eq!(Tolerance::of(0), None);
+        assert_eq!(Tolerance::with_faults(0, 0), None);
+    }
+
+    #[test]
+    fn fewer_faults_spare_more_fast_votes() {
+        // (n, f, p, quorum, n - p, f + p + 1)
+        let cases = [
+            (4, 1, 1, 3, 3, 3),
+            (4, 0, 0, 4, 4, 1),
+            (9, 2, 2, 7, 7, 5),
+            (15, 4, 2, 11, 13, 7),
+            (19, 4, 4, 15, 15, 9),
+            (35, 9, 4, 26, 31, 14),
+            (37, 12, 1, 25, 36, 14),
+            (37, 10, 4, 27, 33, 15),
+        ];
+        for (n, f, p, q, fast, unlocking) in cases {
+            let tolerance = Tolerance::with_faults(n, f).unwrap();
+            assert_eq!(tolerance.members(), n, "members of {n}, {f}");
+            assert_eq!(tolerance.faults(), f, "faults of {n}, {f}");
+            assert_eq!(tolerance.spare(), p, "p of {n}, {f}");
+            assert_eq!(tolerance.quorum(), q, "quorum of {n}, {f}");
+            assert_eq!(tolerance.fast_quorum(), fast, "n - p of {n}, {f}");
+            assert_eq!(tolerance.unlocking(), unlocking, "f + p + 1 of {n}, {f}");
+        }
+    }
+
+    #[test]
+    fn no_committee_tolerates_a_third() {
+        assert_eq!(Tolerance::with_faults(3, 1), None);
+        assert_eq!(Tolerance::with_faults(6, 2), None);
+        assert_eq!(Tolerance::with_faults(usize::MAX, usize::MAX), None);
+        assert_eq!(Tolerance::with_faults(7, 2), Tolerance::of(7));
+        assert_eq!(Tolerance::with_faults(1, 0), Tolerance::of(1));
+    }
+
+    #[test]
+    fn the_largest_committee_without_faults_spares_none() {
+        let largest = Tolerance::with_faults(usize::MAX, 0).unwrap();
+        assert_eq!(largest.spare(), 0, "p");
+        assert_eq!(largest.fast_quorum(), usize::MAX, "n - p");
+        assert_eq!(largest.unlocking(), 1, "f + p + 1");
     }
 
     #[test]
@@ -309,11 +393,18 @@ mod tests {
     proptest! {
         /// What Verus proves, checked on the code as it runs.
         #[test]
-        fn quorums_intersect_in_an_honest_member(n in 1..=usize::MAX) {
-            let tolerance = of(n);
+        fn quorums_intersect_in_an_honest_member(n in 1..=usize::MAX, fewer in 0..=usize::MAX) {
+            let most = of(n);
             let wide = |count: usize| u128::try_from(count).unwrap();
+            prop_assert!(
+                3 * wide(most.faults()) < wide(n) && wide(n) < 3 * wide(most.faults()) + 4,
+                "f is the most with 3f + 1 <= n"
+            );
+            prop_assert_eq!(Tolerance::with_faults(n, most.faults()), Some(most));
+            prop_assert_eq!(Tolerance::with_faults(n, most.faults() + 1), None);
+            let tolerance = Tolerance::with_faults(n, fewer % (most.faults() + 1)).unwrap();
             let (n, f, q) = (wide(n), wide(tolerance.faults()), wide(tolerance.quorum()));
-            prop_assert!(3 * f < n && n < 3 * f + 4, "f is the most with 3f + 1 <= n");
+            prop_assert!(3 * f < n, "f is fewer than a third");
             prop_assert_eq!(q, n - f, "the honest make a quorum");
             prop_assert!(q - (n - q) > f, "two quorums share f + 1");
             prop_assert!(wide(tolerance.one_honest()) > f, "f + 1 hold an honest one");
