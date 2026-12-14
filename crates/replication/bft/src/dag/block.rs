@@ -55,6 +55,20 @@ const ID_CONTEXT: &str = "oleaph 2026-12 bft dag block";
 /// Derives the hash of the blocks a block refers to.
 const PARENTS_CONTEXT: &str = "oleaph 2026-12 bft dag parents";
 
+/// Derives the name of a member's block of round 0, which no one makes.
+const GENESIS_CONTEXT: &str = "oleaph 2026-12 bft dag genesis";
+
+/// The name of `author`'s block of round 0 in `epoch` of `domain`: the
+/// block every member holds from the start, and no one signs.
+#[must_use]
+pub fn genesis(domain: Domain, epoch: Epoch, author: NodeId) -> BlockId {
+    let mut hasher = blake3::Hasher::new_derive_key(GENESIS_CONTEXT);
+    let _domain = hasher.update(domain.as_bytes());
+    let _epoch = hasher.update(&epoch.get().to_le_bytes());
+    let _author = hasher.update(&author.get().to_le_bytes());
+    BlockId::new(*hasher.finalize().as_bytes())
+}
+
 /// What a block's author signs, after the domain: nothing else a member
 /// signs starts so.
 const BLOCK: &[u8] = b"oleaph dag block";
@@ -146,6 +160,12 @@ pub struct Applied {
 }
 
 impl Applied {
+    /// The ledger of no block.
+    pub const NONE: Self = Self {
+        height: Height::ZERO,
+        root: Digest::new(NO_HASH),
+    };
+
     /// The ledger of `height` blocks, whose state has the root `root`.
     #[must_use]
     pub const fn new(height: Height, root: Digest) -> Self {
@@ -279,6 +299,12 @@ pub struct Attested {
 }
 
 impl Attested {
+    /// Nothing applied yet.
+    pub const NONE: Self = Self {
+        latest: Applied::NONE,
+        pinned: Applied::NONE,
+    };
+
     /// `latest`, the last ledger applied, and `pinned`, the one at the
     /// height every member reports.
     #[must_use]

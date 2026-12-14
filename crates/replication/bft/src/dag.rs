@@ -19,6 +19,7 @@
 
 mod block;
 mod clock;
+mod core;
 mod decide;
 mod header;
 mod propose;
@@ -30,8 +31,10 @@ use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::block::{
     Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload, Unsound,
+    genesis,
 };
 pub use self::clock::stamp;
+pub use self::core::{Config, Core, Event, Step, Unfit};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
 pub use self::propose::Proposer;
