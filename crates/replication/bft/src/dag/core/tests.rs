@@ -638,8 +638,11 @@ fn waits_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
         }
     }
     let step = late.handle(Event::Received(Box::new(last.clone())));
+    // It can ask the block's author for the votes it lacks.
+    let votes = (last.header().author(), held.header().round());
     let waits = step.unfit().is_none()
         && step.wanted().is_empty()
+        && step.unshown().contains(&votes)
         && late.block(last.header().id()).is_none();
     let _step = late.handle(Event::Received(Box::new(held.clone())));
     waits && late.block(last.header().id()).is_some()

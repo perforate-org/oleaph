@@ -36,6 +36,13 @@ fn commits(assembly: &Assembly) -> usize {
         .count()
 }
 
+/// The seeds of the scenario of resting members under every fault, with
+/// the one where a member lacked the liar's vote that showed a claim, and
+/// no block that named it came once the others rested.
+fn resting_seeds() -> Vec<u64> {
+    oleaph_sim::seeds(DEFAULT_SEEDS, &[154]).unwrap()
+}
+
 /// A network of the seed: up to three blocks in ten lost, up to five
 /// ticks late.
 fn weather(rng: &mut Rng) -> Weather {
@@ -279,7 +286,7 @@ mod dag {
 
     #[test]
     fn resting_members_run_every_command_under_every_fault_at_once() {
-        let _runs = each_seed(&seeds(), |seed| {
+        let _runs = each_seed(&resting_seeds(), |seed| {
             let mut rng = Rng::new(seed);
             let members = *rng.pick(&[4, 7]).unwrap();
             let mut assembly = Assembly::resting(seed, members, weather(&mut rng)).unwrap();

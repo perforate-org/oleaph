@@ -129,6 +129,7 @@ pub enum Unfit {
 pub struct Step {
     made: Vec<Block>,
     wanted: BTreeSet<BlockId>,
+    unshown: BTreeSet<(NodeId, Round)>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Option<Certificate>,
@@ -149,6 +150,15 @@ impl Step {
     #[must_use]
     pub const fn wanted(&self) -> &BTreeSet<BlockId> {
         &self.wanted
+    }
+
+    /// The members whose blocks claim what this member does not see,
+    /// each with the round whose blocks show it: to ask that member for
+    /// the blocks of that round it holds. Nothing this member holds
+    /// names them, and a member at rest sends no block that would.
+    #[must_use]
+    pub const fn unshown(&self) -> &BTreeSet<(NodeId, Round)> {
+        &self.unshown
     }
 
     /// The slots its blocks newly decide, in order.
@@ -388,12 +398,18 @@ impl Core {
                 // has not come, not for the first alone: the others
                 // may be what a block that waits needs.
                 (Err(Refusal::Unknown(_)), true) => step.wanted.extend(self.lacked(header)),
-                // It waits for a quorum's blocks of the round before it,
-                // or for the blocks that show what it claims, which its
-                // author held and this member may not yet; and a block
-                // that waited before was sound when it came, and waits
-                // on.
-                (Err(Refusal::Early { .. } | Refusal::Unshown(_)), true) | (Err(_), false) => {}
+                // It waits for the blocks that show what it claims, the
+                // votes of the round after the slot's, which its author
+                // held and this member may not yet.
+                (Err(Refusal::Unshown(slot)), _) => {
+                    let votes = slot.round().next();
+                    step.unshown
+                        .extend(votes.map(|round| (header.author(), round)));
+                }
+                // It waits for a quorum's blocks of the round before it;
+                // and a block that waited before was sound when it came,
+                // and waits on.
+                (Err(Refusal::Early { .. }), true) | (Err(_), false) => {}
                 (Err(refusal), true) => return Err(refusal.into()),
             }
         }

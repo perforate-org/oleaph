@@ -352,7 +352,8 @@ impl Assembly {
     }
 
     /// Every member sends its last block again, and is sent each block
-    /// it lacks by a member that holds it.
+    /// it lacks by a member that holds it, and the blocks of a round it
+    /// asks a member for.
     fn gossip(&mut self) {
         for seat in 0..self.seats.len() {
             let Some(found) = self.seats.get(seat) else {
@@ -366,6 +367,10 @@ impl Assembly {
             }
             for id in wanted {
                 self.fetch(node, id);
+            }
+            let unshown = found_unshown(&self.seats, seat);
+            for (author, block) in unshown {
+                self.send(author, &BTreeSet::from([node]), &block);
             }
         }
     }
@@ -441,4 +446,23 @@ impl Assembly {
             self.fetch(node, id);
         }
     }
+}
+
+/// The blocks the member in `seat` asks others for by their round, each
+/// with the member that holds it and is asked.
+fn found_unshown(seats: &[Seat], seat: usize) -> Vec<(NodeId, Block)> {
+    let Some(asking) = seats.get(seat) else {
+        return Vec::new();
+    };
+    asking
+        .unshown()
+        .iter()
+        .flat_map(|(author, round)| {
+            seats
+                .iter()
+                .filter(|asked| asked.node().eq(author))
+                .flat_map(|asked| asked.of_round(*round))
+                .map(|block| (*author, block))
+        })
+        .collect()
 }
