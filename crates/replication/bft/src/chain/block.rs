@@ -10,13 +10,13 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_shard::Shard;
 
+use crate::chain::evidence::Equivocation;
+use crate::chain::vote::{BlockId, Introduction, Introductions, Justify, Seal, Sign};
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking,
 };
-use crate::evidence::Equivocation;
 use crate::rejection::Rejection;
 use crate::view::{Rank, Time, View};
-use crate::vote::{BlockId, Introduction, Introductions, Justify, Seal, Sign};
 use crate::wire::{
     put_chain, put_commands, put_count, put_signature, put_view, read_chain, read_commands,
     read_count, read_signature, read_view,
@@ -928,12 +928,12 @@ mod orders {
     use oleaph_consensus::NodeId;
 
     use super::{Forgery, Ingress, Nonce, Order, SignedIngress};
+    use crate::chain::evidence::Equivocation;
+    use crate::chain::vote::{BlockId, Seal};
     use crate::committee::Endorsement;
-    use crate::evidence::Equivocation;
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::view::Time;
     use crate::view::View;
-    use crate::vote::{BlockId, Seal};
 
     /// When the tests' blocks are made: before every delegation ends.
     const NOW: Time = Time::ZERO;
@@ -1239,16 +1239,16 @@ mod orders {
 
 #[cfg(test)]
 mod tests {
+    use crate::chain::vote::Introductions;
     use crate::fixture::{DOMAIN, committee, key, ranking};
-    use crate::vote::Introductions;
     use std::collections::BTreeMap;
 
     use super::{Block, Proposal, prune};
+    use crate::chain::vote::{BlockId, Certificate, Justify, Stage};
     use crate::committee::Domain;
     use crate::rejection::Rejection;
     use crate::view::Time;
     use crate::view::{Rank, View};
-    use crate::vote::{BlockId, Certificate, Justify, Stage};
 
     fn certified(view: u64, block: u8) -> Justify {
         Justify::Certified(Certificate::new(
@@ -1400,7 +1400,7 @@ mod batches {
     use oleaph_shard::{Shard, ShardId};
 
     use super::SignedBatch;
-    use crate::block::{Forgery, Ingress, Order};
+    use crate::chain::block::{Forgery, Ingress, Order};
     use crate::fixture::{self, key};
     use crate::view::Time;
 
@@ -1443,7 +1443,7 @@ mod batches {
         let mut mixed = ingresses(2);
         mixed.push(Ingress::new(
             Time::new(5),
-            crate::block::Nonce::new([9; 16]),
+            crate::chain::block::Nonce::new([9; 16]),
             oleaph_crypto::Principal::of(&key(1).verifying_key()),
             b"x".to_vec(),
         ));

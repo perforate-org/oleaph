@@ -9,14 +9,14 @@ use super::{
     Forge, Forged, Lossless, Recipe, certified, certify, config, core, proposal, receive, stall,
     started,
 };
-use crate::block::{Block, Order, Proposal};
+use crate::chain::block::{Block, Order, Proposal};
+use crate::chain::vote::{Ballot, BlockId, Justify};
 use crate::checkpoint::{Checkpoint, Height, StateRoot};
+use crate::core::Message;
 use crate::core::{Core, Effects, Event, Record, Recovered};
 use crate::fixture::{DOMAIN, key};
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::{Rank, View};
-use crate::vote::{Ballot, BlockId, Justify};
 
 /// A key of height 5, which lasts 4 views, for `node`, from `nonce`.
 fn forged_for(node: NodeId, forge: Forge, nonce: u8) -> Forged {
@@ -221,7 +221,7 @@ fn a_restarted_replica_knows_the_keys_its_blocks_introduce() {
     let root = crate::fixture::mint(3)
         .secret(&[1; 16], oleaph_crypto::lms::Height::H5)
         .public();
-    let introduction = crate::vote::Introduction::sign(
+    let introduction = crate::chain::vote::Introduction::sign(
         &key(3),
         DOMAIN,
         NodeId::new(3),

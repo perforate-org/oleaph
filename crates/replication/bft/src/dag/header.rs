@@ -151,10 +151,15 @@ impl Header {
         self.round
     }
 
-    /// The blocks it refers to.
+    /// The blocks it refers to, in the order of their names.
+    pub fn refs(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.refs.iter().copied()
+    }
+
+    /// Whether it refers to `block`.
     #[must_use]
-    pub const fn refs(&self) -> &BTreeSet<BlockId> {
-        &self.refs
+    pub fn refers_to(&self, block: BlockId) -> bool {
+        self.refs.contains(&block)
     }
 
     /// What it claims, by the rank of the slot.

@@ -7,17 +7,20 @@
 //! refers to, or to skip the slot if it refers to none, and a block two
 //! rounds after makes a [`Claim`] of what its author's DAG shows of the
 //! slot. A [`Dag`] takes a block in once it holds what the block refers
-//! to and has checked its claims, and decides the slots in order
-//! ([`Dag::decisions`]): on the fast path, on a quorum's claims, or by a
-//! committed leader block of a later round, the anchor.
+//! to and has checked its claims. A [`Decider`] reads off it what the
+//! slots are decided as, in order: on the fast path, on a quorum's
+//! claims, or by a committed leader block of a later round, the anchor.
+//! A [`Proposer`] makes its holder's next block. A [`Block`] is what
+//! travels: a [`BlockHeader`], always as long, that its author signs.
 //!
-//! Nothing here signs, sends or keeps time: the replica that will run on
+//! Nothing here sends or keeps time: the replica that will run on
 //! these rules is built on them, and runs of the model replay against
 //! them.
 
 mod block;
 mod decide;
 mod header;
+mod propose;
 mod rota;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,9 +30,9 @@ use oleaph_consensus::{NodeId, Tolerance};
 pub use self::block::{
     Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload, Unsound,
 };
-use self::decide::Decider;
-pub use self::decide::Decision;
+pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
+pub use self::propose::Proposer;
 pub use self::rota::Rota;
 use crate::view::Rank;
 
@@ -173,7 +176,7 @@ impl Dag {
         let mut seen = BTreeSet::new();
         let mut rooted = false;
         let mut swept = BTreeSet::new();
-        for &id in header.refs() {
+        for id in header.refs() {
             let to = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
             if to.round() >= header.round() {
                 return Err(Refusal::NotEarlier(id));
@@ -232,6 +235,24 @@ impl Dag {
             }
         }
         Ok(())
+    }
+
+    /// The blocks of `round`, by their authors.
+    fn held(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
+        self.rounds
+            .get(&round)
+            .into_iter()
+            .flatten()
+            .map(|(author, ids)| (*author, ids))
+    }
+
+    /// The blocks of the rounds before `round`, by their authors, in the
+    /// order of the rounds.
+    fn earlier(&self, round: Round) -> impl Iterator<Item = (NodeId, &BTreeSet<BlockId>)> {
+        self.rounds
+            .range(..round)
+            .flat_map(|(_, of)| of)
+            .map(|(author, ids)| (*author, ids))
     }
 
     /// The members with a block of `round`.
@@ -294,7 +315,7 @@ impl Dag {
         self.blocks
             .get(&block)
             .map_or_else(BTreeSet::new, |header| {
-                self.voters(header.round(), scope, |vote| vote.refs().contains(&block))
+                self.voters(header.round(), scope, |vote| vote.refers_to(block))
             })
     }
 
@@ -304,14 +325,14 @@ impl Dag {
         self.blocks
             .get(&block)
             .map_or_else(BTreeSet::new, |header| {
-                self.voters(header.round(), scope, |vote| !vote.refs().contains(&block))
+                self.voters(header.round(), scope, |vote| !vote.refers_to(block))
             })
     }
 
     /// The members with a block that votes to skip `slot`.
     fn skippers(&self, slot: Slot, rota: &Rota) -> BTreeSet<NodeId> {
         self.voters(slot.round(), Scope::All, |vote| {
-            !vote.refs().iter().any(|to| self.in_slot(*to, slot, rota))
+            !vote.refs().any(|to| self.in_slot(to, slot, rota))
         })
     }
 
@@ -355,36 +376,9 @@ impl Dag {
         let mut front = vec![block];
         while let Some(id) = front.pop() {
             let refs = self.blocks.get(&id).into_iter().flat_map(Header::refs);
-            front.extend(refs.copied().filter(|to| reached.insert(*to)));
+            front.extend(refs.filter(|to| reached.insert(*to)));
         }
         reached
-    }
-
-    /// What this DAG decides of every slot of the rounds 1 to `last`, in
-    /// their order.
-    ///
-    /// A slot is decided by the votes of the round after it, by the
-    /// claims of the round after that, or else by the first committed
-    /// leader block three rounds after it or later that settles it,
-    /// which is none past an undecided one.
-    #[must_use]
-    pub fn decisions(
-        &self,
-        rota: &Rota,
-        tolerance: Tolerance,
-        last: Round,
-    ) -> BTreeMap<Slot, Decision> {
-        Decider::new(self, rota, tolerance).decisions(last)
-    }
-
-    /// The decisions of the slots up to the first this DAG does not
-    /// decide: what its holder commits, in order.
-    #[must_use]
-    pub fn decided(&self, rota: &Rota, tolerance: Tolerance, last: Round) -> Vec<(Slot, Decision)> {
-        self.decisions(rota, tolerance, last)
-            .into_iter()
-            .take_while(|(_, decision)| *decision != Decision::Undecided)
-            .collect()
     }
 }
 

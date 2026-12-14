@@ -4,7 +4,7 @@
 
 use oleaph_consensus::{NodeId, Tolerance};
 
-use super::{BlockId, Claim, Dag, Decision, Header, Refusal, Rota, Round, Slot};
+use super::{BlockId, Claim, Dag, Decider, Decision, Header, Proposer, Refusal, Rota, Round, Slot};
 use crate::view::Rank;
 
 /// The name of the block of member `author` in `round`: its `version`th,
@@ -70,18 +70,27 @@ impl Member {
 
     /// The decisions of the slots of rounds 1 to `last`.
     fn decisions(&self, last: u64) -> Vec<Decision> {
-        self.dag
-            .decisions(&self.rota, self.tolerance, Round::new(last))
+        Decider::new(&self.dag, &self.rota, self.tolerance)
+            .decisions(Round::new(last))
             .into_values()
             .collect()
     }
 
     fn decided(&self, last: u64) -> Vec<Decision> {
-        self.dag
-            .decided(&self.rota, self.tolerance, Round::new(last))
+        Decider::new(&self.dag, &self.rota, self.tolerance)
+            .decided(Round::new(last))
             .into_iter()
             .map(|(_, decision)| decision)
             .collect()
+    }
+
+    /// The block the member makes after `own`, referring to the first or
+    /// to the last of the blocks an author made in one round.
+    fn proposal(&self, own: BlockId, first: Version) -> Option<Header> {
+        Proposer::new(&self.dag, &self.rota, self.tolerance).after(own, |ids| match first {
+            Version::First => ids.first().copied(),
+            Version::Last => ids.last().copied(),
+        })
     }
 }
 
@@ -278,5 +287,105 @@ fn neither_block_of_an_equivocating_leader_is_picked() {
         late.decided(5),
         [],
         "and commits neither block: not the first, with fewer votes"
+    );
+}
+
+/// Which of the two blocks of a leader a member took in first.
+#[derive(Clone, Copy)]
+enum Version {
+    First,
+    Last,
+}
+
+fn header(author: u64, round: u64, refs: &[BlockId], claim: Option<Claim>) -> Header {
+    Header::new(
+        NodeId::new(author),
+        Round::new(round),
+        refs.iter().copied(),
+        claim.map(|claim| (Rank::TOP, claim)),
+    )
+}
+
+#[test]
+fn a_block_votes_for_the_leader_and_a_leaders_sweeps() {
+    let mut member = opened(&[of(1, 1)]);
+    assert_eq!(
+        member.proposal(of(3, 1), Version::First),
+        Some(header(3, 2, &[of(3, 1), of(1, 1)], None)),
+        "its own block and the leader's"
+    );
+    assert_eq!(
+        member.proposal(of(2, 1), Version::First),
+        Some(header(
+            2,
+            2,
+            &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)],
+            None
+        )),
+        "the leader of round 2 refers to every member's last block"
+    );
+    assert_eq!(
+        member.proposal(of(1, 0), Version::First),
+        Some(header(
+            1,
+            1,
+            &[of(1, 0), of(2, 0), of(3, 0), of(4, 0)],
+            None
+        )),
+        "the leader of round 1 refers to the blocks before it only"
+    );
+    assert_eq!(
+        member.proposal(of(1, 2), Version::First),
+        None,
+        "a block it does not hold"
+    );
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1), of(1, 1)]);
+    assert_eq!(
+        member.proposal(of(3, 2), Version::First),
+        None,
+        "two blocks of its round are no quorum's"
+    );
+    member.take(of(4, 2), &[of(4, 1), of(1, 1)]);
+    assert_eq!(
+        member.proposal(of(3, 2), Version::First),
+        Some(header(
+            3,
+            3,
+            &[of(3, 2), of(1, 1), of(2, 2), of(4, 2)],
+            Some(Claim::Commit(of(1, 1)))
+        )),
+        "the leader of round 3 sweeps, and claims what round 2 shows of round 1"
+    );
+    assert_eq!(
+        member.proposal(of(4, 2), Version::First),
+        Some(header(
+            4,
+            3,
+            &[of(4, 2), of(2, 2)],
+            Some(Claim::Commit(of(1, 1)))
+        )),
+        "another votes for the leader of round 2, and claims the same"
+    );
+}
+
+#[test]
+fn a_block_votes_for_the_leaders_block_its_member_took_in_first() {
+    let twin = id(1, 1, 1);
+    let member = opened(&[of(1, 1), twin]);
+    assert_eq!(
+        member.proposal(of(3, 1), Version::First),
+        Some(header(3, 2, &[of(3, 1), of(1, 1)], None)),
+        "the first"
+    );
+    assert_eq!(
+        member.proposal(of(3, 1), Version::Last),
+        Some(header(3, 2, &[of(3, 1), twin], None)),
+        "the second"
+    );
+    assert_eq!(
+        member.proposal(of(2, 1), Version::Last),
+        Some(header(2, 2, &[of(2, 1), twin, of(3, 1), of(4, 1)], None)),
+        "a leader refers to one of the two"
     );
 }

@@ -10,16 +10,21 @@ use std::{cmp, mem};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey, lms};
 
-use crate::block::{Block, Order, Proposal, prune};
+use crate::chain::block::{Block, Order, Proposal, prune};
 use oleaph_crypto::merkle::Digest;
 
 pub use self::annals::Annals;
 pub use self::leaves::{Forge, Forged, Recipe};
 use self::leaves::{Leaves, Signer};
+pub use self::message::Message;
 pub use self::schedule::{LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
 pub use self::step::{Act, Effects, Recovered, Safety, Step, Timer, To, Wait};
 pub(crate) use self::step::{Due, Heard, Record};
 use crate::attest::{Attestation, Attestations, Attesting};
+use crate::chain::evidence::Equivocation;
+use crate::chain::vote::{
+    Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Seal, Stage, Vote,
+};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Share, Succession, Tally,
 };
@@ -27,14 +32,9 @@ use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
     Vouchers,
 };
-use crate::evidence::Equivocation;
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Rank, Time, View};
-use crate::vote::{
-    Backing, BlockId, Certificate, Introduction, Introductions, Justify, Mark, Seal, Stage, Vote,
-};
 use forwarded::Forwarded;
 use lately::Lately;
 
@@ -1987,6 +1987,7 @@ mod annals;
 mod forwarded;
 mod lately;
 mod leaves;
+mod message;
 mod schedule;
 #[cfg(test)]
 mod sim;

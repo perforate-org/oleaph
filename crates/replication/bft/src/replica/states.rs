@@ -35,10 +35,10 @@ use oleaph_wal::{disk, sync_dir};
 use super::imports::Imports;
 use super::receipts::Receipts;
 use super::terms::Terms;
+use crate::chain::vote::BlockId;
 use crate::checkpoint::{Checkpoint, CheckpointCertificate, ChunkHash, Framed, Height, Manifest};
 use crate::core::Annals;
 use crate::view::View;
-use crate::vote::BlockId;
 
 const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
@@ -553,11 +553,11 @@ mod tests {
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
     use super::{Height, Piece, Snapshot, States, decode, name, parse};
+    use crate::chain::vote::BlockId;
     use crate::checkpoint::{CheckpointCertificate, ChunkHash};
     use crate::core::Annals;
     use crate::replica::terms::Terms;
     use crate::view::View;
-    use crate::vote::BlockId;
 
     const LAST: (BlockId, View) = (BlockId::new([1; 32]), View::new(2));
 

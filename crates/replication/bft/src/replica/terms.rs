@@ -38,7 +38,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{NamespaceId, Span};
 
 use super::feeds::{Feed, Feeds};
-use crate::block::Order;
+use crate::chain::block::Order;
 use crate::committee::{Domain, Signatures, Vouchers};
 use crate::rejection::Rejection;
 use crate::wire::{put_count, read_count};

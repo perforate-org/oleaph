@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use crate::block::Block;
+use crate::chain::block::Block;
 
 /// The proposers each command went to, by the command's digest.
 #[derive(Debug, Clone, Default)]
@@ -50,9 +50,9 @@ mod tests {
     use oleaph_crypto::merkle::Digest;
 
     use super::Forwarded;
-    use crate::block::Block;
+    use crate::chain::block::Block;
+    use crate::chain::vote::Justify;
     use crate::view::View;
-    use crate::vote::Justify;
 
     #[test]
     fn a_command_goes_to_each_proposer_once_until_decided_or_forgotten() {

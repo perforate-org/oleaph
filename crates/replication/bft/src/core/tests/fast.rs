@@ -8,13 +8,13 @@ use oleaph_consensus::NodeId;
 use super::{
     at, core, notarization, notarized_by, proposal, ranked, receive, second, top, votes_in,
 };
-use crate::block::Order;
+use crate::chain::block::Order;
+use crate::chain::evidence::Equivocation;
+use crate::chain::vote::{Justify, Mark, Stage, Vote};
 use crate::core::Event;
-use crate::evidence::Equivocation;
+use crate::core::Message;
 use crate::fixture::{DOMAIN, key};
-use crate::message::Message;
 use crate::view::{Rank, View};
-use crate::vote::{Justify, Mark, Stage, Vote};
 
 /// A replica in view 1 that neither proposes in it nor ranks second.
 fn bystander() -> NodeId {

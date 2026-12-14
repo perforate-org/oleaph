@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_consensus::NodeId;
 
 use crate::checkpoint::{CheckpointCertificate, ChunkHash, Framed, Height, Manifest, Part};
-use crate::message::Message;
+use crate::core::Message;
 
 /// How many chunks it asks for at once.
 const WINDOW: usize = 8;
@@ -145,10 +145,10 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Catchup, WINDOW};
+    use crate::chain::vote::BlockId;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Framed, Height, Manifest, Part};
-    use crate::message::Message;
+    use crate::core::Message;
     use crate::view::View;
-    use crate::vote::BlockId;
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {

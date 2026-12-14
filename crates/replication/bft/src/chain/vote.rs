@@ -1238,7 +1238,7 @@ mod tests {
     use oleaph_crypto::lms::{self, Height};
 
     use super::{Deed, Introduction, Introductions, Stage};
-    use crate::block::Order;
+    use crate::chain::block::Order;
     use crate::core::Recipe;
     use crate::fixture::mint;
     use crate::view::Rank;

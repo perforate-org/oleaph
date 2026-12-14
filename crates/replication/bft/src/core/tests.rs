@@ -8,21 +8,21 @@ use oleaph_crypto::merkle::Digest;
 use super::{Annals, Config, Core, DRIFT, Event, Following, Wait};
 use super::{Forge, Forged, Recipe};
 use crate::attest::{Attestation, Attesting};
-use crate::block::{Block, Order, Proposal};
+use crate::chain::block::{Block, Order, Proposal};
+use crate::chain::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
+use crate::chain::vote::{Ballot, Introductions};
 use crate::checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, Height, Part, Share, StateRoot, Succession,
 };
 use crate::committee::{ChangeCertificate, Domain};
+use crate::core::Message;
 use crate::core::{Effects, Safety, To};
 use crate::core::{Record, Recovered};
 use crate::fixture::{
     DOMAIN, certify_in, change_to, committee, key, ranking, succession_in, succession_to,
 };
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Rank, Time, View};
-use crate::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
-use crate::vote::{Ballot, Introductions};
 
 mod fast;
 mod leaves;

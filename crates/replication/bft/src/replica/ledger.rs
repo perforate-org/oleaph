@@ -26,15 +26,15 @@ use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
 use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
-use crate::block::{Block, Order};
-use crate::block::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
+use crate::chain::block::{Block, Order};
+use crate::chain::block::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
+use crate::chain::vote::BlockId;
 use crate::checkpoint::{CheckpointCertificate, Framed, Height, Interval};
 use crate::committee::Vouchers;
 use crate::core::{Annals, Recovered};
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
-use crate::vote::BlockId;
 
 /// What became of one command of a decided block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1071,8 +1071,9 @@ mod tests {
     use oleaph_crypto::{Broken, CanisterRoot, Chain, Delegation, Principal, Trust};
 
     use super::{Admit, Ledger, Settled, Writers};
-    use crate::block::{Block, Ingress, Nonce, Order};
-    use crate::block::{Forgery, SignedBatch, SignedIngress};
+    use crate::chain::block::{Block, Ingress, Nonce, Order};
+    use crate::chain::block::{Forgery, SignedBatch, SignedIngress};
+    use crate::chain::vote::{BlockId, Justify};
     use crate::checkpoint::Manifest;
     use crate::checkpoint::{Checkpoint, CheckpointCertificate, Height, Interval, StateRoot};
     use crate::core::{Annals, Record, Recovered};
@@ -1082,7 +1083,6 @@ mod tests {
     use crate::view::Epoch;
     use crate::view::Time;
     use crate::view::{Rank, View};
-    use crate::vote::{BlockId, Justify};
 
     use std::num::NonZeroU64;
 

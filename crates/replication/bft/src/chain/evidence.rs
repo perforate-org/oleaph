@@ -14,10 +14,10 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
+use crate::chain::vote::{BlockId, Introductions, Seal};
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
 use crate::view::View;
-use crate::vote::{BlockId, Introductions, Seal};
 use crate::wire::{put_view, read_view};
 
 /// One proposer's seals of two blocks in one view: the block with the
@@ -109,10 +109,10 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Equivocation;
+    use crate::chain::vote::{BlockId, Introductions, Seal};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
     use crate::view::View;
-    use crate::vote::{BlockId, Introductions, Seal};
 
     /// `node`'s seal of the block `id` in view 3.
     fn sealed(node: u64, id: u8) -> (BlockId, Seal) {

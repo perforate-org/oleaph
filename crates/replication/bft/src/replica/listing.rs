@@ -25,7 +25,7 @@ use oleaph_storage::Span;
 use super::certified::{Certified, Keys, Unproved};
 use super::rules::Disallowed;
 use super::terms::{Granted, Peers, Terms};
-use crate::block::Order;
+use crate::chain::block::Order;
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
 use crate::wire::{put_count, read_count};
@@ -383,7 +383,8 @@ mod tests {
 
     use super::{Directory, Listed, Listing, Unlisted};
     use crate::attest::{Attestation, StateCertificate};
-    use crate::block::{Block, Order};
+    use crate::chain::block::{Block, Order};
+    use crate::chain::vote::Justify;
     use crate::committee::Domain;
     use crate::fixture::{DOMAIN, ingress, key, order, vouchers};
     use crate::replica::Parted;
@@ -393,7 +394,6 @@ mod tests {
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Ledger, Settled};
     use crate::view::{Time, View};
-    use crate::vote::Justify;
 
     /// A registry whose keys under `dir/` list, at a version as many as
     /// they are, the namespaces `dir/mix/<n>` name, with `dir/peer`,

@@ -22,16 +22,20 @@ pub enum Decision {
     Undecided,
 }
 
-/// A DAG's decisions under a rota and a committee's sizes.
+/// What a DAG decides of the leader slots, under a rota and a
+/// committee's sizes.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Decider<'a> {
+pub struct Decider<'a> {
     dag: &'a Dag,
     rota: &'a Rota,
     tolerance: Tolerance,
 }
 
 impl<'a> Decider<'a> {
-    pub(super) const fn new(dag: &'a Dag, rota: &'a Rota, tolerance: Tolerance) -> Self {
+    /// What `dag` decides when the leaders are `rota`'s and the committee
+    /// is of `tolerance`.
+    #[must_use]
+    pub const fn new(dag: &'a Dag, rota: &'a Rota, tolerance: Tolerance) -> Self {
         Self {
             dag,
             rota,
@@ -47,9 +51,26 @@ impl<'a> Decider<'a> {
             .saturating_add(self.tolerance.spare())
     }
 
-    /// Every slot's decision in the rounds 1 to `last`, decided the last
-    /// first.
-    pub(super) fn decisions(self, last: Round) -> BTreeMap<Slot, Decision> {
+    /// The decisions of the slots up to the first the DAG does not
+    /// decide, in the rounds 1 to `last`: what its holder commits, in
+    /// order.
+    #[must_use]
+    pub fn decided(self, last: Round) -> Vec<(Slot, Decision)> {
+        self.decisions(last)
+            .into_iter()
+            .take_while(|(_, decision)| *decision != Decision::Undecided)
+            .collect()
+    }
+
+    /// Every slot's decision in the rounds 1 to `last`, the slots in
+    /// their order.
+    ///
+    /// A slot is decided by the votes of the round after it, by the
+    /// claims of the round after that, or else by the first committed
+    /// leader block three rounds after it or later that settles it,
+    /// which is none past an undecided one.
+    #[must_use]
+    pub fn decisions(self, last: Round) -> BTreeMap<Slot, Decision> {
         let ranks: Vec<_> = self.rota.ranks().collect();
         let mut decided = BTreeMap::new();
         let mut round = last;

@@ -28,12 +28,12 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::lms;
 
 use super::schedule::{Schedule, Track};
-use crate::block::{Block, Order};
+use crate::chain::block::{Block, Order};
+use crate::chain::vote::Introductions;
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Ranking, Signatures,
 };
 use crate::view::{Epoch, View};
-use crate::vote::Introductions;
 use crate::wire::{put_count, read_count};
 
 /// What the decided blocks of an epoch record: the turns on record, and
@@ -309,16 +309,16 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Annals;
-    use crate::block::{Block, Order};
+    use crate::chain::block::{Block, Order};
     use oleaph_shard::{Shard, ShardId};
     use oleaph_storage::{End, NamespaceId, Span};
 
+    use crate::chain::evidence::Equivocation;
+    use crate::chain::vote::{BlockId, Introduction, Justify, Seal};
     use crate::committee::{Change, Division, Domain, Endorsement, Signatures};
     use crate::core::schedule::LAG;
-    use crate::evidence::Equivocation;
     use crate::fixture::{DOMAIN, change_to, committee, key, mint};
     use crate::view::{Epoch, View};
-    use crate::vote::{BlockId, Introduction, Justify, Seal};
 
     /// The change to a committee of `members` in `epoch`.
     fn change(epoch: u64, members: &[u64]) -> Change {

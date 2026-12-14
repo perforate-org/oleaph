@@ -13,7 +13,8 @@ use proptest::prelude::*;
 use oleaph_storage::{Outline, PartDigest};
 
 use super::{Asking, ImportId, ImportStep, Imports, Joining, Landing, Opening, Unimported};
-use crate::block::{Block, Ingress, Nonce, Order, SignedIngress};
+use crate::chain::block::{Block, Ingress, Nonce, Order, SignedIngress};
+use crate::chain::vote::Justify;
 use crate::checkpoint::CheckpointCertificate;
 use crate::core::Annals;
 use crate::fixture::{caller, key, vouchers};
@@ -22,7 +23,6 @@ use crate::replica::receipts::{Lookup, Receipt};
 use crate::replica::terms::{Setting, Terms};
 use crate::replica::{Ledger, Settled, Writers};
 use crate::view::{Rank, Time, View};
-use crate::vote::Justify;
 
 /// The deadline of the tests' imports.
 const DEADLINE: Time = Time::new(1_000);

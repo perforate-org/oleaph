@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::block::Block;
+use crate::chain::block::Block;
 use crate::view::View;
 
 /// How many views a replica remembers the commands it decided in.
@@ -40,9 +40,9 @@ impl Lately {
 #[cfg(test)]
 mod tests {
     use super::{FORWARDED, Lately};
-    use crate::block::Block;
+    use crate::chain::block::Block;
+    use crate::chain::vote::Justify;
     use crate::view::View;
-    use crate::vote::Justify;
 
     fn block(view: u64, command: &[u8]) -> Block {
         Block::untimed(View::new(view), Justify::Genesis, vec![command.to_vec()])

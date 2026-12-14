@@ -35,10 +35,10 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Signature, SigningKey};
 use oleaph_shard::ShardState;
 
+use crate::chain::vote::BlockId;
 use crate::committee::{ChangeCertificate, Committee, Domain, Vouchers};
 use crate::rejection::Rejection;
 use crate::view::{Epoch, View};
-use crate::vote::BlockId;
 use crate::wire::{
     put_count, put_node, put_signature, put_view, read_count, read_node, read_signature, read_view,
 };
@@ -931,6 +931,7 @@ mod tests {
         Boundary, Checkpoint, CheckpointCertificate, Framed, Height, Interval, Manifest, Own,
         Share, StateRoot, Succession, Tally, Verdict,
     };
+    use crate::chain::vote::BlockId;
     use crate::committee::{Domain, Vouchers};
     use crate::core::Effects;
     use crate::fixture::{
@@ -938,7 +939,6 @@ mod tests {
     };
     use crate::rejection::Rejection;
     use crate::view::{Epoch, View};
-    use crate::vote::BlockId;
 
     fn checkpoint(height: u64, root: u8) -> Checkpoint {
         Checkpoint::new(

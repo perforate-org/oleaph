@@ -39,7 +39,7 @@ use oleaph_storage::{Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, 
 
 use super::certified::{Certified, Vouched};
 use super::terms::{Peers, Taking, Terms};
-use crate::block::{Order, SignedIngress};
+use crate::chain::block::{Order, SignedIngress};
 
 /// Whether `here`, a shard that holds `prepared` prepared, if anything,
 /// may take `decide` on `grounds`, on its `terms`.
@@ -217,13 +217,13 @@ mod tests {
 
     use super::{Grounds, Ungrounded};
     use crate::attest::{Attestation, StateCertificate};
-    use crate::block::{Block, Order, SignedIngress};
+    use crate::chain::block::{Block, Order, SignedIngress};
+    use crate::chain::vote::Justify;
     use crate::committee::{Domain, Vouchers};
     use crate::fixture::{caller, committee, ingress, key, vouchers};
     use crate::replica::terms::{Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
     use crate::view::{Rank, Time, View};
-    use crate::vote::Justify;
 
     const ID: TxnId = TxnId::new(7);
     const DEADLINE: Deadline = Deadline::new(1_000);

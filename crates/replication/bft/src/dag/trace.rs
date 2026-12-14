@@ -9,8 +9,8 @@
 //!   blocks of the rounds before it;
 //! - when the member has just taken in all it may, that the `Dag` refuses
 //!   every block made that the member did not take in;
-//! - when the member has just proposed, that its block claims what the
-//!   `Dag` of the blocks it held shows;
+//! - when the member has just proposed, that its block is the one the
+//!   `Dag` of the blocks it held makes: the same references and claims;
 //! - when the member has just committed, that what the `Dag` decides is
 //!   what the model gave out.
 //!
@@ -27,7 +27,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
 use super::tests::id;
-use super::{BlockId, Claim, Dag, Decision, Header, Rota, Round, Slot};
+use super::{BlockId, Claim, Dag, Decider, Decision, Header, Proposer, Rota, Round};
 use crate::view::Rank;
 
 /// `Block`: the name of a block in the model.
@@ -63,6 +63,8 @@ struct State {
     outputs: Vec<Vec<Decision>>,
     action: String,
     member: Option<u64>,
+    /// Which block of an author that made two the action refers to.
+    pick: Option<u64>,
 }
 
 impl State {
@@ -88,6 +90,7 @@ impl State {
                 .collect::<Result<_>>()?,
             action: step.action()?.to_owned(),
             member: step.pick("v").ok().map(member).transpose()?,
+            pick: step.pick("pick").ok().map(Term::nat).transpose()?,
         })
     }
 }
@@ -219,8 +222,8 @@ impl Replay {
 
     /// What the code decides from `dag` is what the model gave out.
     fn committed(&self, state: &State, dag: &Dag, at: &str) {
-        let decided: Vec<Decision> = dag
-            .decided(&self.rota, self.tolerance, self.last)
+        let decided: Vec<Decision> = Decider::new(dag, &self.rota, self.tolerance)
+            .decided(self.last)
             .into_iter()
             .map(|(_, decision)| decision)
             .collect();
@@ -248,8 +251,8 @@ impl Replay {
         }
     }
 
-    /// The block the member of the action made from the blocks `held` claims what the
-    /// code shows of them.
+    /// The block the member of the action made from the blocks `held` is
+    /// the one the code makes of them.
     fn claimed(&self, state: &State, held: &BTreeSet<Name>, at: &str) {
         let member = state.member.unwrap();
         let (name, header) = state
@@ -257,21 +260,19 @@ impl Replay {
             .iter()
             .rfind(|(name, _)| name.author == member && name.version == 0)
             .unwrap();
+        let own = Name {
+            round: name.round.saturating_sub(1),
+            ..*name
+        };
+        let first = state.pick == Some(0);
         let dag = self.dag(state, held, at);
-        let mut shown = Vec::new();
-        if let Some(round) = name.round.checked_sub(2).filter(|round| *round > 0) {
-            for rank in self.rota.ranks() {
-                let slot = Slot::new(Round::new(round), rank);
-                shown.extend(
-                    dag.shown(slot, &self.rota, self.tolerance)
-                        .map(|claim| (rank, claim)),
-                );
-            }
-        }
-        let claimed: Vec<(Rank, Claim)> = header.claims().collect();
+        let proposed = Proposer::new(&dag, &self.rota, self.tolerance).after(own.id(), |ids| {
+            if first { ids.first() } else { ids.last() }.copied()
+        });
         assert_eq!(
-            claimed, shown,
-            "{at}: {name:?} claims other than the code shows"
+            proposed.as_ref(),
+            Some(header),
+            "{at}: {name:?} is not the block the code makes"
         );
     }
 }

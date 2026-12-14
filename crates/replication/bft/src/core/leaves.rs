@@ -1,6 +1,6 @@
 //! A replica's own Leighton–Micali keys ([`lms`]): those it signs its
 //! votes and proposals with once a decided block introduces them (see
-//! [`vote`](crate::vote)), how it made each, and what it asks its driver
+//! [`vote`](crate::chain::vote)), how it made each, and what it asks its driver
 //! to make.
 
 use std::collections::BTreeMap;
@@ -12,8 +12,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::SigningKey;
 use oleaph_crypto::lms::{self, Height, Leaf};
 
+use crate::chain::vote::{Ballot, Deed, Sign};
 use crate::view::View;
-use crate::vote::{Ballot, Deed, Sign};
 
 /// What signs a replica's proposals and votes: a leaf of its newest key
 /// that `ready` says a decided block introduces, or its identity key.
@@ -250,10 +250,10 @@ mod tests {
     use oleaph_crypto::lms::{self, Height};
 
     use super::{Forge, Leaves, Recipe, Signer};
+    use crate::chain::vote::{Ballot, Deed, Introduction, Introductions, Sign as _};
     use crate::fixture::{DOMAIN, committee, forged, key, mint};
     use crate::rejection::Rejection;
     use crate::view::{Rank, View};
-    use crate::vote::{Ballot, Deed, Introduction, Introductions, Sign as _};
 
     fn root(node: u64, nonce: u8) -> lms::Public {
         Recipe::new([nonce; 16], Height::H5)

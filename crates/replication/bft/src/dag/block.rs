@@ -423,6 +423,16 @@ impl BlockHeader {
         })
     }
 
+    /// What the rules read of the block, which refers to `refs`.
+    fn rules(&self, refs: &BTreeSet<BlockId>) -> Header {
+        Header::new(
+            self.origin.author,
+            self.origin.round,
+            refs.iter().copied(),
+            self.claims.iter(),
+        )
+    }
+
     /// What its author signs in `domain`.
     fn signed(&self, domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), BLOCK, &self.encode()].concat()
@@ -515,13 +525,7 @@ impl Block {
             &self.header.signed(domain),
             &self.signature,
         )?;
-        let rules = Header::new(
-            self.header.author(),
-            self.header.round(),
-            self.refs.iter().copied(),
-            self.header.claims.iter(),
-        );
-        Ok((self.header.id(), rules))
+        Ok((self.header.id(), self.header.rules(&self.refs)))
     }
 
     /// Writes the header, the signature, then the count of the blocks
@@ -769,7 +773,11 @@ mod tests {
         assert_eq!(id, block.header().id(), "its name is its header's");
         assert_eq!(rules.author(), NodeId::new(2), "author");
         assert_eq!(rules.round(), Round::new(5), "round");
-        assert_eq!(rules.refs(), block.refs(), "references");
+        assert_eq!(
+            &rules.refs().collect::<BTreeSet<_>>(),
+            block.refs(),
+            "references"
+        );
         assert_eq!(
             rules.claim(Rank::TOP),
             Some(Claim::Commit(BlockId::new([7; 32]))),

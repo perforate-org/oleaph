@@ -20,14 +20,14 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Algorithm, SigningKey};
 
 use super::step::Outgoing;
-use crate::block::{Block, Order, Proposal};
+use crate::chain::block::{Block, Order, Proposal};
+use crate::chain::vote::{Ballot, BlockId, Certificate, Justify, Mark, Stage, Vote};
 use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement};
+use crate::core::Message;
 use crate::core::Recovered;
 use crate::core::{Config, Core, Event};
 use crate::core::{Effects, To, Wait};
-use crate::message::Message;
 use crate::view::{Epoch, Rank, Time, View};
-use crate::vote::{Ballot, BlockId, Certificate, Justify, Mark, Stage, Vote};
 
 /// When the network settles: no more drops, delays of a few ticks.
 const SETTLED: u64 = 800;
