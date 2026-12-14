@@ -25,7 +25,7 @@ use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{Outcome, PartDigest};
 
 use super::imports::Unimported;
-use crate::block::IngressId;
+use crate::chain::block::IngressId;
 use crate::view::Time;
 
 /// How long before its expiry an ingress may apply, and how long after it
@@ -297,7 +297,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Admission, LIFETIME, Lookup, Receipt, Receipts, WINDOW};
-    use crate::block::Ingress;
+    use crate::chain::block::Ingress;
     use crate::fixture;
     use crate::view::Time;
 

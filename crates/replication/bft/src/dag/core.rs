@@ -1,0 +1,440 @@
+//! One member's part in the consensus as a deterministic state machine:
+//! events in, a [`Step`] out. It reads no clock, opens no socket and
+//! writes no file: whoever runs it tells it what came and what time it
+//! is, keeps the blocks it makes before sending them on, and sets the
+//! timer it asks for.
+//!
+//! A member takes in the blocks it is sent, once it holds what they refer
+//! to, and makes one block a round: after its own of the round before,
+//! when it holds a quorum's blocks of that round and the block of each of
+//! its leaders, or has waited for the leaders as long as its timer runs.
+//! What its blocks decide it gives out in order, each slot once.
+//!
+//! The blocks carry no commands yet, and the member never stops making
+//! them: the commands, and the rule that lets an idle shard rest, come
+//! with the ledger.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_crypto::SigningKey;
+
+use super::block::{Attested, Block, BlockHeader, Claims, Origin, Payload, Unsound, genesis};
+use super::{BlockId, Dag, Decider, Decision, Header, Proposer, Refusal, Rota, Round, Slot};
+use crate::committee::Vouchers;
+use crate::view::{Epoch, Rank, Time};
+
+/// Who a member is, and the committee it sits in.
+#[derive(Debug, Clone)]
+pub struct Config {
+    node: NodeId,
+    key: SigningKey,
+    vouchers: Vouchers,
+    epoch: Epoch,
+    rota: Rota,
+}
+
+impl Config {
+    /// Member `node`, which signs with `key`, of the committee of
+    /// `vouchers` in `epoch`, whose members lead in turn, one a round.
+    #[must_use]
+    pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
+        let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
+        Self {
+            node,
+            key,
+            vouchers,
+            epoch,
+            rota,
+        }
+    }
+
+    /// The same member, with the leaders `rota` names.
+    #[must_use]
+    pub fn leading(mut self, rota: Rota) -> Self {
+        self.rota = rota;
+        self
+    }
+
+    const fn tolerance(&self) -> Tolerance {
+        self.vouchers.committee().tolerance()
+    }
+}
+
+/// What a member is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// It starts, or starts again.
+    Start,
+    /// A block came, from whomever.
+    Received(Box<Block>),
+    /// It has waited for the leaders of this round as long as its timer
+    /// runs.
+    Expired(Round),
+    /// Its node has applied these ledgers: its next blocks say so.
+    Applied(Attested),
+}
+
+/// Why a member took no notice of a block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unfit {
+    /// It is of another epoch's committee.
+    #[error("a block of {0}, not of this committee's epoch")]
+    OtherEpoch(Epoch),
+    /// It is not its author's, or not its header's.
+    #[error(transparent)]
+    Unsound(#[from] Unsound),
+    /// It breaks the rules of the blocks.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
+}
+
+/// What a member does about an event.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Step {
+    made: Vec<Block>,
+    wanted: BTreeSet<BlockId>,
+    decided: Vec<(Slot, Decision)>,
+    timer: Option<Round>,
+    unfit: Option<Unfit>,
+}
+
+impl Step {
+    /// The blocks it made, in order: to keep, so that a restart finds
+    /// them, and only then to send to every member.
+    #[must_use]
+    pub fn made(&self) -> &[Block] {
+        &self.made
+    }
+
+    /// The blocks it lacks that a block it was sent refers to: to ask
+    /// for.
+    #[must_use]
+    pub const fn wanted(&self) -> &BTreeSet<BlockId> {
+        &self.wanted
+    }
+
+    /// The slots its blocks newly decide, in order.
+    #[must_use]
+    pub fn decided(&self) -> &[(Slot, Decision)] {
+        &self.decided
+    }
+
+    /// The round whose leaders it waits for: to tell it
+    /// [`Event::Expired`] of, once it has waited long enough.
+    #[must_use]
+    pub const fn timer(&self) -> Option<Round> {
+        self.timer
+    }
+
+    /// Why it took no notice of the block it was sent.
+    #[must_use]
+    pub const fn unfit(&self) -> Option<Unfit> {
+        self.unfit
+    }
+}
+
+/// One member's part in the consensus.
+#[derive(Debug)]
+pub struct Core {
+    config: Config,
+    dag: Dag,
+    /// Every block taken in, as it came.
+    blocks: BTreeMap<BlockId, Block>,
+    /// The blocks that wait for others: what they refer to, or a quorum's
+    /// blocks of the round before them.
+    waiting: BTreeMap<BlockId, (Block, Header)>,
+    /// Of the blocks an author made in one round, the one taken in first:
+    /// the one this member refers to.
+    first: BTreeMap<(Round, NodeId), BlockId>,
+    /// Its own last block.
+    own: BlockId,
+    /// The rounds up to this one have waited for their leaders long
+    /// enough.
+    expired: Round,
+    /// The first round with a slot it has not given the decision of,
+    /// and how many of that round's slots it has given.
+    open: (Round, usize),
+    /// What its next blocks say it has applied.
+    attested: Attested,
+    /// The latest time its node's clock told it.
+    now: Time,
+}
+
+impl Core {
+    /// A member that starts with the committee.
+    #[must_use]
+    pub fn new(config: Config) -> Self {
+        let domain = config.vouchers.domain();
+        let first: Vec<(BlockId, NodeId)> = config
+            .vouchers
+            .committee()
+            .members()
+            .map(|member| (genesis(domain, config.epoch, member), member))
+            .collect();
+        Self {
+            own: genesis(domain, config.epoch, config.node),
+            dag: Dag::founded(first),
+            config,
+            blocks: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            first: BTreeMap::new(),
+            expired: Round::FIRST,
+            open: (Round::new(1), 0),
+            attested: Attested::NONE,
+            now: Time::ZERO,
+        }
+    }
+
+    /// A member that starts again with the blocks it kept, its own among
+    /// them: it makes no second block of a round it made one of. It has
+    /// given the decisions of no slot yet.
+    #[must_use]
+    pub fn recover(config: Config, kept: impl IntoIterator<Item = Block>) -> Self {
+        let mut core = Self::new(config);
+        let mut kept: Vec<Block> = kept.into_iter().collect();
+        kept.sort_by_key(|block| block.header().round());
+        for block in kept {
+            let _unfit = core.take(block, &mut Step::default());
+        }
+        core
+    }
+
+    /// The member.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.config.node
+    }
+
+    /// The round of its last block.
+    #[must_use]
+    pub fn round(&self) -> Round {
+        self.dag.get(self.own).map_or(Round::FIRST, Header::round)
+    }
+
+    /// The block `id` as it came, if this member took it in.
+    #[must_use]
+    pub fn block(&self, id: BlockId) -> Option<&Block> {
+        self.blocks.get(&id)
+    }
+
+    /// Learns that its node's clock reads `now`: it dates the blocks it
+    /// makes by it. A clock that runs back changes nothing.
+    pub fn tick(&mut self, now: Time) {
+        self.now = self.now.max(now);
+    }
+
+    /// What the member does about `event`.
+    pub fn handle(&mut self, event: Event) -> Step {
+        let mut step = Step::default();
+        match event {
+            // What it kept may refer to blocks it did not keep.
+            Event::Start => {
+                let lacked: Vec<BlockId> = self
+                    .waiting
+                    .values()
+                    .flat_map(|(_, header)| self.lacked(header))
+                    .collect();
+                step.wanted.extend(lacked);
+            }
+            Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
+            Event::Expired(round) => self.expired = self.expired.max(round),
+            Event::Applied(attested) => self.attested = attested,
+        }
+        self.advance(&mut step);
+        self.decide(&mut step);
+        step
+    }
+
+    /// Takes `block` in, or keeps it until it holds what the block waits
+    /// for, and then the blocks that waited for it.
+    fn take(&mut self, block: Block, step: &mut Step) -> Result<(), Unfit> {
+        let epoch = block.header().epoch();
+        if epoch != self.config.epoch {
+            return Err(Unfit::OtherEpoch(epoch));
+        }
+        let (id, header) = block.verify(
+            self.config.vouchers.committee(),
+            self.config.vouchers.domain(),
+        )?;
+        let _none = self.waiting.insert(id, (block, header));
+        let fit = self.settle(id, step);
+        if fit.is_err() {
+            let _unfit = self.waiting.remove(&id);
+        }
+        fit
+    }
+
+    /// Takes in every block that waits no more, and names what the block
+    /// `new` still lacks.
+    fn settle(&mut self, new: BlockId, step: &mut Step) -> Result<(), Unfit> {
+        loop {
+            let taken = self.pass(new, step)?;
+            if taken.is_empty() {
+                return Ok(());
+            }
+            // What the DAG took waits no longer, so each pass has fewer
+            // blocks to try.
+            let taken: Vec<_> = taken
+                .into_iter()
+                .filter_map(|id| Some((id, self.waiting.remove(&id)?)))
+                .collect();
+            for (id, (block, header)) in taken {
+                self.keep(id, block, &header);
+            }
+        }
+    }
+
+    /// Offers the DAG each block that waits, once: those it took in.
+    fn pass(&mut self, new: BlockId, step: &mut Step) -> Result<Vec<BlockId>, Unfit> {
+        let tolerance = self.config.tolerance();
+        let mut taken = Vec::new();
+        for (id, (_, header)) in &self.waiting {
+            let fit = self
+                .dag
+                .insert(*id, header.clone(), &self.config.rota, tolerance);
+            match (fit, *id == new) {
+                (Ok(()), _) => taken.push(*id),
+                // It asks for every block the new one refers to that
+                // has not come, not for the first alone: the others
+                // may be what a block that waits needs.
+                (Err(Refusal::Unknown(_)), true) => step.wanted.extend(self.lacked(header)),
+                // It waits for a quorum's blocks of the round before it,
+                // or for the blocks that show what it claims, which its
+                // author held and this member may not yet; and a block
+                // that waited before was sound when it came, and waits
+                // on.
+                (Err(Refusal::Early { .. } | Refusal::Unshown(_)), true) | (Err(_), false) => {}
+                (Err(refusal), true) => return Err(refusal.into()),
+            }
+        }
+        Ok(taken)
+    }
+
+    /// The blocks `header` refers to that have not come.
+    fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = BlockId> + 'a {
+        header
+            .refs()
+            .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains_key(to))
+    }
+
+    /// Notes the block `id`, which the DAG took in.
+    fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
+        let _first = self
+            .first
+            .entry((header.round(), header.author()))
+            .or_insert(id);
+        // Its own block, which it kept or which a member sent it back:
+        // it makes no other of that round.
+        if header.author() == self.config.node && header.round() > self.round() {
+            self.own = id;
+        }
+        let _none = self.blocks.insert(id, block);
+    }
+
+    /// Whether it need wait no more for the leaders of `round`: it holds
+    /// a block of each, or has waited long enough.
+    fn led(&self, round: Round) -> bool {
+        round == Round::FIRST
+            || self.expired >= round
+            || self.config.rota.ranks().all(|rank| {
+                self.config
+                    .rota
+                    .leader(Slot::new(round, rank))
+                    .is_none_or(|leader| self.first.contains_key(&(round, leader)))
+            })
+    }
+
+    /// Makes its next blocks, as far as the blocks it holds let it.
+    fn advance(&mut self, step: &mut Step) {
+        let tolerance = self.config.tolerance();
+        loop {
+            let first = &self.first;
+            let next =
+                Proposer::new(&self.dag, &self.config.rota, tolerance).after(self.own, |ids| {
+                    let taken = ids
+                        .iter()
+                        .find(|id| first.values().any(|first| first == *id));
+                    taken.or_else(|| ids.first()).copied()
+                });
+            let Some(rules) = next else { return };
+            let Some(before) = rules.round().before() else {
+                return;
+            };
+            if !self.led(before) {
+                step.timer = Some(before);
+                return;
+            }
+            let block = self.sign(&rules);
+            let id = block.header().id();
+            if self
+                .dag
+                .insert(id, rules.clone(), &self.config.rota, tolerance)
+                .is_err()
+            {
+                // Its own rules refuse no block they made: were they to,
+                // the member makes none.
+                return;
+            }
+            self.keep(id, block.clone(), &rules);
+            step.made.push(block);
+            if self.own != id {
+                // The block it made is its last, or it makes no more.
+                return;
+            }
+        }
+    }
+
+    /// The block of `rules`, dated and signed.
+    fn sign(&self, rules: &Header) -> Block {
+        // No earlier than its last: a member's blocks are dated in order.
+        let last = self
+            .blocks
+            .get(&self.own)
+            .map_or(Time::ZERO, |own| own.header().proposed_at());
+        let refs: BTreeSet<BlockId> = rules.refs().collect();
+        let header = BlockHeader::new(
+            Origin::new(
+                self.config.node,
+                self.config.epoch,
+                rules.round(),
+                self.now.max(last),
+            ),
+            &refs,
+            Claims::new(rules.claims()),
+            Payload::Empty,
+            self.attested,
+        );
+        Block::sign(
+            &self.config.key,
+            self.config.vouchers.domain(),
+            header,
+            refs,
+        )
+    }
+
+    /// Gives out the decisions of the slots it has not given yet.
+    fn decide(&mut self, step: &mut Step) {
+        let (open, given) = self.open;
+        // The slots of the rounds before are decided for good, and no
+        // decision of a later slot looks back at them.
+        let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+            .from(open)
+            .decided(self.round());
+        step.decided.extend(decided.iter().skip(given));
+        // It decides next from the round of the last slot decided, whose
+        // other slots may be open yet.
+        if let Some((last, _)) = decided.last() {
+            let of_round = decided
+                .iter()
+                .filter(|(slot, _)| slot.round() == last.round())
+                .count();
+            self.open = (last.round(), of_round);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

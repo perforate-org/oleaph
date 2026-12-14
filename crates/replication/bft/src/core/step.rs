@@ -6,18 +6,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::annals::Annals;
 use super::leaves::{Forge, Recipe};
 use crate::attest::StateCertificate;
-use crate::block::{Block, prune};
+use crate::chain::block::{Block, prune};
+use crate::chain::vote::Seal;
 use crate::checkpoint::{CheckpointCertificate, Height, Succession};
 use crate::committee::Vouchers;
-use crate::message::Message;
+use crate::core::Message;
 use crate::rejection::Rejection;
-use crate::vote::Seal;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 
+use crate::chain::vote::{BlockId, Vote};
 use crate::view::{Rank, View};
-use crate::vote::{BlockId, Vote};
 use crate::wire::{put_count, put_view, read_count, read_view};
 
 /// What a replica must not forget across a crash, so that it signs with

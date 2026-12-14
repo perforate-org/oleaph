@@ -61,21 +61,24 @@
 //! algorithm as a whole.
 
 mod attest;
-mod block;
+mod chain;
 mod checkpoint;
 mod committee;
 mod core;
-mod evidence;
-mod message;
+pub mod dag;
 mod rejection;
 mod replica;
 mod view;
-mod vote;
 mod wire;
 
 pub use attest::{Attestation, Attesting, StateCertificate};
-pub use block::{
+pub use chain::block::{
     Block, Forgery, Ingress, IngressId, Nonce, Order, Proposal, SignedBatch, SignedIngress,
+};
+pub use chain::evidence::Equivocation;
+pub use chain::vote::{
+    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Seal,
+    Sign, Stage, Support, Vote,
 };
 pub use checkpoint::{
     Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Share,
@@ -86,11 +89,9 @@ pub use committee::{
     Signatures, Unfit, Vouchers,
 };
 pub use core::{
-    Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, OWN_TURNS, Pace, Recipe,
-    Recovered, SPAN, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
+    Act, Annals, Config, Core, DRIFT, Effects, Event, Forge, Forged, LAG, Message, OWN_TURNS, Pace,
+    Recipe, Recovered, SPAN, Safety, Schedule, Step, TURNS, Timer, To, Track, Wait,
 };
-pub use evidence::Equivocation;
-pub use message::Message;
 pub use rejection::Rejection;
 pub use replica::{
     Admit, Certified, Claim, Grounds, Host, Journal, Keeping, Keys, LIFETIME, Ledger, Lookup,
@@ -105,10 +106,6 @@ pub use replica::{
 pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted};
 pub use replica::{Disallowed, Rules};
 pub use view::{Epoch, Rank, Time, View};
-pub use vote::{
-    Backing, Ballot, BlockId, Certificate, Deed, Introduction, Introductions, Justify, Mark, Seal,
-    Sign, Stage, Support, Vote,
-};
 
 /// What the tests share: four members with keys from their ids, in one
 /// domain.
@@ -121,8 +118,9 @@ mod fixture {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Shard, ShardState};
 
-    use crate::block::{Ingress, Nonce, Order, SignedIngress};
+    use crate::chain::block::{Ingress, Nonce, Order, SignedIngress};
 
+    use crate::chain::vote::BlockId;
     use crate::checkpoint::{
         Checkpoint, CheckpointCertificate, Height, Share, StateRoot, Succession, Tally,
     };
@@ -130,7 +128,6 @@ mod fixture {
         Change, ChangeCertificate, Committee, Domain, Endorsement, Ranking, Vouchers,
     };
     use crate::view::{Epoch, Time, View};
-    use crate::vote::BlockId;
 
     /// The domain every test signs in.
     pub(crate) const DOMAIN: Domain = Domain::new([1; 32]);

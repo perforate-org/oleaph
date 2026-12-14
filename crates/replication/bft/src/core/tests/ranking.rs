@@ -3,13 +3,13 @@
 use oleaph_consensus::NodeId;
 
 use super::{core, notarization, ranked, receive, second, slow, top, vote};
-use crate::block::{Block, Proposal};
+use crate::chain::block::{Block, Proposal};
+use crate::chain::vote::{BlockId, Certificate, Justify, Stage};
+use crate::core::Message;
 use crate::core::{Core, Event};
 use crate::fixture::committee;
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::{Rank, View};
-use crate::vote::{BlockId, Certificate, Justify, Stage};
 
 /// The view the replica enters, eleven: its ranking looks at views 1 and
 /// 2.

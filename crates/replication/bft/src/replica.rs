@@ -30,21 +30,21 @@ use parking_lot::Mutex;
 pub(crate) use self::receipts::Receipts;
 pub use self::receipts::{LIFETIME, Lookup, Receipt, WINDOW};
 use crate::attest::{Attesting, StateCertificate};
-use crate::block::{Block, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::chain::block::{Block, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
+use crate::chain::vote::{BlockId, Introductions};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
 };
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
 };
+use crate::core::Message;
 use crate::core::{Act, Record, Timer, To, Wait};
 use crate::core::{Annals, Core, Event, Following, Track};
 use crate::core::{Forge, Forged};
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
-use crate::vote::{BlockId, Introductions};
 
 use self::catchup::Catchup;
 pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};

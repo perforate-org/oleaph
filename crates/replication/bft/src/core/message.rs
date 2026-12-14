@@ -5,9 +5,9 @@ use std::io;
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 
 use crate::attest::Attestation;
-use crate::block::{Block, Proposal};
+use crate::chain::block::{Block, Proposal};
+use crate::chain::vote::{BlockId, Certificate, Vote};
 use crate::checkpoint::{CheckpointCertificate, Height, Manifest, Part, Share, Succession};
-use crate::vote::{BlockId, Certificate, Vote};
 use crate::wire::{put_commands, put_count, read_commands, read_count};
 
 /// Every message: magic `OBFT`, version 1, a tag, the body, a CRC-32C.
@@ -229,10 +229,10 @@ mod tests {
 
     use super::Message;
     use crate::attest::Attestation;
-    use crate::block::{Block, Proposal};
+    use crate::chain::block::{Block, Proposal};
+    use crate::chain::vote::{BlockId, Certificate, Justify, Mark, Stage, Vote};
     use crate::checkpoint::{Checkpoint, Height, Manifest, Part, Share, StateRoot};
     use crate::view::{Rank, Time, View};
-    use crate::vote::{BlockId, Certificate, Justify, Mark, Stage, Vote};
 
     fn stage() -> impl Strategy<Value = Stage> {
         prop_oneof![

@@ -31,7 +31,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
-use crate::block::Block;
+use crate::chain::block::Block;
 use crate::committee::{Committee, Ranking, rank};
 use crate::view::View;
 use crate::wire::{put_count, put_node, put_view, read_count, read_node, read_view};
@@ -352,10 +352,10 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::{Kept, LAG, OWN_TURNS, SPAN, Schedule, TURNS, Track};
-    use crate::block::Block;
+    use crate::chain::block::Block;
+    use crate::chain::vote::{BlockId, Certificate, Justify, Stage};
     use crate::fixture::committee;
     use crate::view::{Rank, Time, View};
-    use crate::vote::{BlockId, Certificate, Justify, Stage};
 
     /// A decided block of `rank` in `view`, on a block of the view before.
     fn block(view: u64, rank: Rank) -> Block {

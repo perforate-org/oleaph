@@ -42,14 +42,14 @@ use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
 use super::states::{Snapshot, States, Writing, annals};
-use crate::block::Block;
+use crate::chain::block::Block;
+use crate::chain::vote::Seal;
+use crate::chain::vote::{BlockId, Vote};
 use crate::checkpoint::{
     Checkpoint, CheckpointCertificate, ChunkHash, Height, Manifest, Succession,
 };
 use crate::core::Recipe;
 use crate::core::{Due, Effects, Record, Recovered, Safety, Step};
-use crate::vote::Seal;
-use crate::vote::{BlockId, Vote};
 use crate::wire::{put_view, read_view};
 
 const FORMAT: Format = Format::new(*b"OBJL", 1);
@@ -404,14 +404,14 @@ mod tests {
     use super::super::states::decode;
     use super::super::states::{Snapshot, Writing};
     use super::{Journal, Keeping};
-    use crate::block::{Block, Proposal};
+    use crate::chain::block::{Block, Proposal};
+    use crate::chain::vote::{BlockId, Introductions, Justify};
     use crate::checkpoint::Height;
+    use crate::core::Message;
     use crate::core::{Annals, Effects, Record, Recovered, Safety, Step, To};
     use crate::fixture::{DOMAIN, certify, committee, key, ranking, succession_to};
-    use crate::message::Message;
     use crate::replica::terms::Terms;
     use crate::view::{Epoch, Rank, View};
-    use crate::vote::{BlockId, Introductions, Justify};
     use oleaph_codec::{DecodeError, Reader};
     use std::collections::BTreeSet;
 

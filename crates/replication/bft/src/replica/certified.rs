@@ -44,7 +44,7 @@ use oleaph_storage::{
 use super::imports::{ImportId, Imports, moment};
 use super::terms::Terms;
 use crate::attest::StateCertificate;
-use crate::block::IngressId;
+use crate::chain::block::IngressId;
 use crate::committee::Vouchers;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Receipt, Receipts};
@@ -915,12 +915,12 @@ mod tests {
     use std::ops::Bound;
 
     use super::{Keys, Proof, StateTree, Unproved, moment_label};
-    use crate::block::Block;
+    use crate::chain::block::Block;
+    use crate::chain::vote::Justify;
     use crate::fixture::{ingress, order, shard, vouchers};
     use crate::replica::imports::Imports;
     use crate::replica::{Ledger, Lookup, Receipt, Receipts};
     use crate::view::{Rank, Time, View};
-    use crate::vote::Justify;
 
     /// `batch` as a block's command, from the tests' client, with nonce
     /// `nonce`.

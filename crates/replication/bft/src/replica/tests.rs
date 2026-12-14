@@ -24,12 +24,12 @@ use super::{
     Certified, Claim, Directory, Disallowed, Host, Journal, Keeping, Ledger, Listed, Listing,
     Parted, Peers, Replica, Settled, Unlisted,
 };
-use crate::block::Order;
+use crate::chain::block::Order;
 use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::{Division, Vouchers};
+use crate::core::Message;
 use crate::core::{Config, Core, Forge, Pace};
 use crate::fixture::{self, DOMAIN, change_to, committee, key, vouchers};
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};

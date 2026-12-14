@@ -31,12 +31,12 @@ use oleaph_consensus::NodeId;
 use oleaph_itf::Trace;
 
 use super::{Config, Core, Event};
-use crate::block::{Block as RealBlock, Proposal};
+use crate::chain::block::{Block as RealBlock, Proposal};
+use crate::chain::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
+use crate::core::Message;
 use crate::core::Recovered;
 use crate::fixture::{DOMAIN, committee, key};
-use crate::message::Message;
 use crate::view::{Rank, Time, View};
-use crate::vote::{Backing, BlockId, Certificate, Justify, Mark, Stage, Vote};
 
 /// A replica's name in the model: `n1` to `n4`, members 1 to 4.
 type Name = String;

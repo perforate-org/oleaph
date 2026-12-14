@@ -4,12 +4,12 @@
 use oleaph_wal::Options;
 
 use super::{config, follower, proposal, proposal_in, receive, slow, stall, top, votes_in};
+use crate::chain::vote::{Justify, Stage};
+use crate::core::Message;
 use crate::core::{Core, Event, Recovered};
-use crate::message::Message;
 use crate::rejection::Rejection;
 use crate::replica::Journal;
 use crate::view::{Rank, View};
-use crate::vote::{Justify, Stage};
 
 #[test]
 fn a_replica_remembers_its_shares_across_a_restart() {
