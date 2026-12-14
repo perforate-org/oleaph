@@ -10,6 +10,7 @@ spec=dag.qnt
 # the others' blocks in, between the faulty ones' and the commits: forty
 # steps seldom reach the fourth round, where the first anchor is.
 steps="${QUINT_STEPS:-100}"
+trace_steps="${QUINT_TRACE_STEPS:-$steps}"
 # The scenarios name each step and leave nothing to chance.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 # The instances whose scenarios hold of the protocol.
@@ -86,6 +87,28 @@ if runs simulate; then
   for witness in noSlowCommit noClaimedCommit; do
     reaches n4f1p0 "$witness"
   done
+fi
+
+if runs replay; then
+  # Trace validation: runs of the model, replayed state by state against
+  # the code (crates/replication/bft/src/dag/trace.rs), which must take in
+  # and refuse the blocks the model's members do, claim what they claim
+  # and decide what they decide. The instances are those whose faults are
+  # the most their members allow, as the code reads them of a trace. The
+  # fixed run in traces/ breaks the witness `noSurvivorCommit`: a faulty
+  # leader makes two blocks of a slot, and an anchor commits the one its
+  # history leaves. A change to the model that it no longer follows needs
+  # a new one, made the same way:
+  #   quint run --main n4f1 --invariant noSurvivorCommit --mbt \
+  #     --max-samples 2000 --max-steps 100 --seed 2 \
+  #     --out-itf traces/n4f1-survivor-commit.itf.json dag.qnt
+  # A run takes ten times those of the other specs to record and a state
+  # holds a whole DAG: half as many runs of each instance.
+  traces=$((traces / 2))
+  record_traces "$spec" n4f0 n4f1 n7f2
+  cp traces/*.itf.json "$replayed/"
+  step "trace validation: $traces runs of $trace_steps steps of n4f0, of n4f1 and of n7f2, and the fixed one, replayed against crates/replication/bft"
+  OLEAPH_DAG_TRACES="$replayed" cargo test --locked -q -p oleaph-bft --lib dag::trace
 fi
 
 if runs verify; then

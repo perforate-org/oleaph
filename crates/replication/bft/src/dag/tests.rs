@@ -9,7 +9,7 @@ use crate::view::Rank;
 
 /// The name of the block of member `author` in `round`: its `version`th,
 /// for a member that makes two.
-fn id(author: u64, round: u64, version: u8) -> BlockId {
+pub(super) fn id(author: u64, round: u64, version: u8) -> BlockId {
     let mut hash = [0; 32];
     hash[0] = u8::try_from(author).unwrap();
     hash[1] = u8::try_from(round).unwrap();

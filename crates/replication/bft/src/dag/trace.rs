@@ -1,0 +1,297 @@
+//! Trace validation: replays runs of the Quint model `specs/dag/dag.qnt`
+//! against [`Dag`], to find where the model and the code part.
+//!
+//! A trace, in the Informal Trace Format, holds every state of one run of
+//! the model and, for each step, the action taken and the member it stood
+//! for. After every step the replay checks, of each correct member:
+//!
+//! - that a [`Dag`] takes in every block the member holds, each from the
+//!   blocks of the rounds before it;
+//! - when the member has just taken in all it may, that the `Dag` refuses
+//!   every block made that the member did not take in;
+//! - when the member has just proposed, that its block claims what the
+//!   `Dag` of the blocks it held shows;
+//! - when the member has just committed, that what the `Dag` decides is
+//!   what the model gave out.
+//!
+//! The members are those of the trace, with the faults [`Tolerance::of`]
+//! allows that many, and one leader a round, in turn: the instances
+//! `n4f0`, `n4f1` and `n7f2`. The traces are
+//! `specs/dag/traces/*.itf.json`, or those in the directory
+//! `OLEAPH_DAG_TRACES` names. `specs/dag/check.sh replay` makes new ones.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_itf::{Error, Result, Step, Term, Trace};
+
+use super::tests::id;
+use super::{BlockId, Claim, Dag, Decision, Header, Rota, Round, Slot};
+use crate::view::Rank;
+
+/// `Block`: the name of a block in the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Name {
+    round: u64,
+    author: u64,
+    version: u8,
+}
+
+impl Name {
+    fn read(block: Term<'_>) -> Result<Self> {
+        Ok(Self {
+            round: block.field("round")?.nat()?,
+            author: member(block.field("author")?)?,
+            version: small(block.field("version")?)?,
+        })
+    }
+
+    fn id(self) -> BlockId {
+        id(self.author, self.round, self.version)
+    }
+}
+
+/// One state of a trace, with the action that led to it and the member
+/// the action stood for.
+struct State {
+    /// Every block made, in the order of the rounds.
+    blocks: BTreeMap<Name, Header>,
+    /// What each correct member holds.
+    seen: BTreeMap<u64, BTreeSet<Name>>,
+    /// The decisions the members gave out.
+    outputs: Vec<Vec<Decision>>,
+    action: String,
+    member: Option<u64>,
+}
+
+impl State {
+    fn read(step: Step<'_>) -> Result<Self> {
+        Ok(Self {
+            blocks: step
+                .var("blocks")?
+                .map()?
+                .map(|(block, content)| {
+                    let name = Name::read(block)?;
+                    Ok((name, header(name, content)?))
+                })
+                .collect::<Result<_>>()?,
+            seen: step
+                .var("replicas")?
+                .map()?
+                .map(|(name, replica)| Ok((member(name)?, names(replica.field("seen")?)?)))
+                .collect::<Result<_>>()?,
+            outputs: step
+                .var("outputs")?
+                .set()?
+                .map(|output| output.field("decided")?.list()?.map(decision).collect())
+                .collect::<Result<_>>()?,
+            action: step.action()?.to_owned(),
+            member: step.pick("v").ok().map(member).transpose()?,
+        })
+    }
+}
+
+/// The member the model names `n1`, `n2` and so on: member 1, 2 and so on.
+fn member(name: Term<'_>) -> Result<u64> {
+    let name = name.text()?;
+    name.strip_prefix('n')
+        .and_then(|number| number.parse().ok())
+        .ok_or_else(|| Error::UnknownTag(name.to_owned()))
+}
+
+fn names(set: Term<'_>) -> Result<BTreeSet<Name>> {
+    set.set()?.map(Name::read).collect()
+}
+
+/// A number that fits a byte: a block's version, or a rank.
+fn small(number: Term<'_>) -> Result<u8> {
+    let number = number.nat()?;
+    u8::try_from(number).map_err(|_| Error::UnknownTag(number.to_string()))
+}
+
+fn rank(rank: Term<'_>) -> Result<Rank> {
+    let rank = small(rank)?;
+    Rank::new(rank).ok_or_else(|| Error::UnknownTag(rank.to_string()))
+}
+
+fn header(name: Name, content: Term<'_>) -> Result<Header> {
+    let mut claims = Vec::new();
+    for (slot, claim) in content.field("claims")?.map()? {
+        let claim = match claim.variant()? {
+            ("NoClaim", _) => continue,
+            ("CertCommit", block) => Claim::Commit(Name::read(block)?.id()),
+            ("CertSkip", _) => Claim::Skip,
+            (other, _) => return Err(Error::UnknownTag(other.to_owned())),
+        };
+        claims.push((rank(slot)?, claim));
+    }
+    let refs = names(content.field("refs")?)?;
+    Ok(Header::new(
+        NodeId::new(name.author),
+        Round::new(name.round),
+        refs.into_iter().map(Name::id),
+        claims,
+    ))
+}
+
+fn decision(decision: Term<'_>) -> Result<Decision> {
+    match decision.variant()? {
+        ("Commit", block) => Ok(Decision::Commit(Name::read(block)?.id())),
+        ("Skip", _) => Ok(Decision::Skip),
+        (other, _) => Err(Error::UnknownTag(other.to_owned())),
+    }
+}
+
+/// The committee of a trace, and the trace's place in the report of a
+/// failure.
+struct Replay {
+    trace: String,
+    genesis: Vec<(BlockId, NodeId)>,
+    rota: Rota,
+    tolerance: Tolerance,
+    /// The last round the model has slots of.
+    last: Round,
+}
+
+impl Replay {
+    fn new(trace: String, states: &[State]) -> Self {
+        let first = states.first().unwrap();
+        let members: Vec<u64> = first.blocks.keys().map(|name| name.author).collect();
+        let last = states.last().unwrap().blocks.keys().next_back().unwrap();
+        Self {
+            trace,
+            genesis: first
+                .blocks
+                .keys()
+                .map(|name| (name.id(), NodeId::new(name.author)))
+                .collect(),
+            rota: Rota::new(members.iter().copied().map(NodeId::new), Rank::TOP),
+            tolerance: Tolerance::of(members.len()).unwrap(),
+            last: Round::new(last.round),
+        }
+    }
+
+    /// The DAG of the blocks `seen`, which it must take in.
+    fn dag(&self, state: &State, seen: &BTreeSet<Name>, at: &str) -> Dag {
+        let mut dag = Dag::founded(self.genesis.iter().copied());
+        for name in seen {
+            let header = state.blocks[name].clone();
+            if let Err(refusal) = dag.insert(name.id(), header, &self.rota, self.tolerance) {
+                panic!("{at}: {name:?}, which the model's member holds, is refused: {refusal:?}");
+            }
+        }
+        dag
+    }
+
+    fn replay(&self, states: &[State]) {
+        let mut before: Option<&State> = None;
+        for (number, state) in states.iter().enumerate() {
+            let at = format!("{} state {number} ({})", self.trace, state.action);
+            for seen in state.seen.values() {
+                let _taken = self.dag(state, seen, &at);
+            }
+            self.acted(state, before, &at);
+            before = Some(state);
+        }
+    }
+
+    /// The correct member of `state`'s action, if it is one's, did what
+    /// the code does: `before` is the state it acted in.
+    fn acted(&self, state: &State, before: Option<&State>, at: &str) {
+        let Some((member, seen)) = state
+            .member
+            .and_then(|member| state.seen.get_key_value(&member))
+        else {
+            return;
+        };
+        let dag = self.dag(state, seen, at);
+        match state.action.as_str() {
+            "take" => self.took_all(state, &dag, at),
+            "propose" => {
+                let held = before.and_then(|before| before.seen.get(member));
+                self.claimed(state, held.unwrap(), at);
+            }
+            "commit" => self.committed(state, &dag, at),
+            _ => {}
+        }
+    }
+
+    /// What the code decides from `dag` is what the model gave out.
+    fn committed(&self, state: &State, dag: &Dag, at: &str) {
+        let decided: Vec<Decision> = dag
+            .decided(&self.rota, self.tolerance, self.last)
+            .into_iter()
+            .map(|(_, decision)| decision)
+            .collect();
+        assert!(
+            state.outputs.contains(&decided),
+            "{at}: the code decides {decided:?}, which the model gave not out: {:?}",
+            state.outputs
+        );
+    }
+
+    /// A member that took in all it may holds `dag`: the code takes in
+    /// none of the other blocks made.
+    fn took_all(&self, state: &State, dag: &Dag, at: &str) {
+        for (name, header) in &state.blocks {
+            if dag.get(name.id()).is_some() {
+                continue;
+            }
+            let taken = dag
+                .clone()
+                .insert(name.id(), header.clone(), &self.rota, self.tolerance);
+            assert!(
+                taken.is_err(),
+                "{at}: {name:?}, which the model's member does not take in, is taken in"
+            );
+        }
+    }
+
+    /// The block the member of the action made from the blocks `held` claims what the
+    /// code shows of them.
+    fn claimed(&self, state: &State, held: &BTreeSet<Name>, at: &str) {
+        let member = state.member.unwrap();
+        let (name, header) = state
+            .blocks
+            .iter()
+            .rfind(|(name, _)| name.author == member && name.version == 0)
+            .unwrap();
+        let dag = self.dag(state, held, at);
+        let mut shown = Vec::new();
+        if let Some(round) = name.round.checked_sub(2).filter(|round| *round > 0) {
+            for rank in self.rota.ranks() {
+                let slot = Slot::new(Round::new(round), rank);
+                shown.extend(
+                    dag.shown(slot, &self.rota, self.tolerance)
+                        .map(|claim| (rank, claim)),
+                );
+            }
+        }
+        let claimed: Vec<(Rank, Claim)> = header.claims().collect();
+        assert_eq!(
+            claimed, shown,
+            "{at}: {name:?} claims other than the code shows"
+        );
+    }
+}
+
+#[test]
+fn the_code_follows_the_model() {
+    let fixed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../specs/dag/traces");
+    let paths = oleaph_itf::traces("OLEAPH_DAG_TRACES", &fixed).unwrap();
+    assert!(!paths.is_empty(), "no traces to replay");
+    for path in paths {
+        let trace = Trace::read(&path).unwrap();
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let states: Vec<State> = trace
+            .steps()
+            .map(State::read)
+            .collect::<Result<_>>()
+            .unwrap();
+        Replay::new(name, &states).replay(&states);
+    }
+}
