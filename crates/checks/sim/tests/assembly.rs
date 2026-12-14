@@ -64,6 +64,13 @@ fn fault(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
     }
 }
 
+/// The round of each member's last block.
+fn rounds(assembly: &Assembly, members: u64) -> Vec<Option<Round>> {
+    (1..=members)
+        .map(|member| assembly.round(NodeId::new(member)))
+        .collect()
+}
+
 /// The `count`th command a client gives: no two are the same.
 fn command(count: u64) -> Command {
     Command::new(count.to_le_bytes().to_vec()).unwrap()
@@ -229,6 +236,70 @@ mod dag {
                 run.iter()
                     .all(|one| (0..PHASES).any(|phase| *one == command(phase)))
             );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn an_idle_committee_rests_and_wakes_for_a_command() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = *rng.pick(&[4, 7]).unwrap();
+            let mut assembly = Assembly::resting(seed, members, weather(&mut rng)).unwrap();
+            // With no command, no member makes a block.
+            assembly.run(PHASE).unwrap();
+            assert_eq!(
+                rounds(&assembly, members),
+                vec![Some(Round::FIRST); rounds(&assembly, members).len()]
+            );
+            for last in 1..=3 {
+                // A command wakes them: it runs, each member says it
+                // applied it and gets a certificate of the ledger.
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(last)).unwrap();
+                assembly.run(CALM).unwrap();
+                assert_eq!(
+                    ledger(&assembly, seed).len(),
+                    usize::try_from(last).unwrap()
+                );
+                let top = assembly.committed().iter().filter_map(Subdag::height).max();
+                assert_eq!(top.map(oleaph_bft::Height::get), Some(last), "seed {seed}");
+                assert_eq!(assembly.certified(), top, "seed {seed}");
+                // Then they rest again.
+                let before = rounds(&assembly, members);
+                assembly.run(CALM).unwrap();
+                assert_eq!(rounds(&assembly, members), before, "seed {seed}");
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn resting_members_run_every_command_under_every_fault_at_once() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = *rng.pick(&[4, 7]).unwrap();
+            let mut assembly = Assembly::resting(seed, members, weather(&mut rng)).unwrap();
+            let liar = NodeId::new(rng.between(1, members));
+            assembly.two_faced(liar).unwrap();
+            for phase in 0..PHASES {
+                fault(&mut assembly, &mut rng, members);
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(phase)).unwrap();
+                assembly.run(rng.between(1, PHASE)).unwrap();
+            }
+            assembly.heal();
+            // A last command, to a member that keeps it: on a whole
+            // network it runs, though the others were at rest.
+            let honest = (1..=members)
+                .map(NodeId::new)
+                .find(|member| *member != liar);
+            assembly.submit(honest.unwrap(), command(PHASES)).unwrap();
+            assembly.run(CALM).unwrap();
+            let run = ledger(&assembly, seed);
+            assert!(run.contains(&command(PHASES)), "seed {seed}");
+            let top = assembly.committed().iter().filter_map(Subdag::height).max();
+            assert_eq!(assembly.certified(), top, "seed {seed}");
         })
         .unwrap();
     }

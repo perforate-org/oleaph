@@ -57,6 +57,7 @@ if runs mutants; then
     "stops holding a command|s/      not\(s\.pending\),\n//"
     "stops holding a command no ledger has|s/      s\.seen\.forall\(b => not\(blocks\.get\(b\)\.load\) or s\.done\.contains\(b\)\),\n//"
     "stops before its own block attests the ledger|s/    blocks\.get\(block\(v, replicas\.get\(v\)\.round\)\)\.ledger == replicas\.get\(v\)\.applied,\n//"
+    "stops a round behind the others|s/    replicas\.get\(v\)\.seen\.forall\(b => b\.round <= replicas\.get\(v\)\.round\),\n//"
     "stops without a certificate|s/      certified\(s\.seen, s\.applied\),\n    \}\n  \}/    }\n  }/"
     "a certificate of the faulty members' blocks|s/attesters\(dag, ledger\)\.size\(\) >= Quorum/attesters(dag, ledger).size() >= F/"
     "a sub-DAG without commands is a height|s/if \(fresh\.exists\(x => blocks\.get\(x\)\.load\)\) acc\.out\.append\(b\) else acc\.out/acc.out.append(b)/"

@@ -118,12 +118,35 @@ pub struct Assembly {
 
 impl Assembly {
     /// Members 1 to `members`, started, on the network `weather` of
-    /// `seed`.
+    /// `seed`. They make every block they may, with commands to commit
+    /// or without.
     ///
     /// # Errors
     ///
     /// When no committee has that many members.
     pub fn new(seed: u64, members: u64, weather: Weather) -> Result<Self, Discord> {
+        Self::of(seed, members, weather, Config::restless)
+    }
+
+    /// The same committee, of members that rest when they want nothing
+    /// more of the DAG, as a shard's do: they make no block until a
+    /// client gives one a command.
+    ///
+    /// # Errors
+    ///
+    /// When no committee has that many members.
+    pub fn resting(seed: u64, members: u64, weather: Weather) -> Result<Self, Discord> {
+        Self::of(seed, members, weather, |config| config)
+    }
+
+    /// Members 1 to `members`, each as `conduct` makes it, started, on
+    /// the network `weather` of `seed`.
+    fn of(
+        seed: u64,
+        members: u64,
+        weather: Weather,
+        conduct: fn(Config) -> Config,
+    ) -> Result<Self, Discord> {
         let ids: BTreeSet<NodeId> = (1..=members).map(NodeId::new).collect();
         let keys = ids
             .iter()
@@ -135,7 +158,7 @@ impl Assembly {
             .iter()
             .map(|id| {
                 let key = secret(*id).signing_key(KeyPurpose::Consensus);
-                let config = Config::new(*id, key, vouchers.clone(), Epoch::FIRST);
+                let config = conduct(Config::new(*id, key, vouchers.clone(), Epoch::FIRST));
                 let mut others = ids.clone();
                 let _own = others.remove(id);
                 Seat::new(config, others, vouchers.clone())

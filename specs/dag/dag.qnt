@@ -467,14 +467,18 @@ module dag {
   }
 
   /// Whether correct member `v` is idle, and proposes no further: it
-  /// wants nothing more (the handover's Idle-Drain rule), and its own
-  /// last block attests the ledger. Without its own attestation, a
-  /// member could stop on a certificate with a faulty member's block that
-  /// others do not hold, who then lack its attestation for theirs and a
-  /// quorum's blocks to propose on.
+  /// wants nothing more (the handover's Idle-Drain rule), its own last
+  /// block attests the ledger, and it holds no block of a later round.
+  /// Without its own attestation, a member could stop on a certificate
+  /// with a faulty member's block that others do not hold, who then lack
+  /// its attestation for theirs and a quorum's blocks to propose on. And
+  /// were the others to stay a round behind a member whose attestation
+  /// came after theirs, it could propose no command it is given then,
+  /// for want of a quorum's blocks of its round.
   def idle(v: str): bool = and {
     served(v),
     blocks.get(block(v, replicas.get(v).round)).ledger == replicas.get(v).applied,
+    replicas.get(v).seen.forall(b => b.round <= replicas.get(v).round),
   }
 
   /// Whether correct member `v` may propose in the round after its last:
@@ -1038,6 +1042,9 @@ module n4f1d {
   /// it, and holds n2's and n3's blocks and one of the faulty n1 that do:
   /// a certificate. n2 does not hold n1's block. n4 does not stop before
   /// a block of its own attests the ledger, which gives n2 a certificate.
+  /// n3 then holds blocks of round 5 and does not stop in round 4: with
+  /// its block of round 5, n2 holds a quorum's and proposes the command
+  /// it is given next.
   run aMemberStopsAfterItAttestsTest = {
     val ledger = List(block("n2", 2))
     val Two = Set("n2", "n3")
@@ -1064,7 +1071,12 @@ module n4f1d {
       .then(propose(Set("n2", "n4"), 0))
       .then(take(Set("n2"), at(5, Set("n4"))))
       .then(take(Set("n3", "n4"), at(5, Set("n2", "n4"))))
+      .expect(idle("n2") and idle("n4") and not(idle("n3")))
+      .then(propose(Set("n3"), 0))
+      .then(take(Set("n2", "n4"), at(5, Set("n3"))))
       .expect(All.forall(v => idle(v)) and calm and safety)
+      .then(submit("n2"))
+      .expect(mayPropose("n2"))
   }
 
   /// The faulty member's blocks attest a ledger that is none: no

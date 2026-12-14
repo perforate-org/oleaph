@@ -14,7 +14,13 @@ use crate::dag::{
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
 
+/// A member that makes every block it may.
 fn config(node: u64) -> Config {
+    resting(node).restless()
+}
+
+/// A member that rests when it wants nothing more, as a shard's do.
+fn resting(node: u64) -> Config {
     Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST)
 }
 
@@ -38,6 +44,8 @@ struct Seat {
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Vec<Certificate>,
+    /// How many of the sub-DAGs it committed its node has applied.
+    applied: usize,
 }
 
 struct Network {
@@ -54,9 +62,15 @@ struct Network {
 impl Network {
     /// Members 1 to 4 but `absent`, each sending to all the others.
     fn new(weather: Weather, absent: &[u64]) -> Self {
+        Self::of(weather, absent, config)
+    }
+
+    /// Members 1 to 4 but `absent`, each as `member` has it, sending to
+    /// all the others.
+    fn of(weather: Weather, absent: &[u64], member: fn(u64) -> Config) -> Self {
         let seats: Vec<Seat> = (1..=4)
             .filter(|node| !absent.contains(node))
-            .map(|node| Seat::new(Core::new(config(node)), (1..=4).collect()))
+            .map(|node| Seat::new(Core::new(member(node)), (1..=4).collect()))
             .collect();
         Self {
             honest: seats.len(),
@@ -157,6 +171,38 @@ impl Network {
         panic!("the members did not reach round {round}");
     }
 
+    /// Runs until every member rests: nothing is on its way, no timer
+    /// runs, and each node has applied what its member committed and
+    /// told it so.
+    fn rest(&mut self) {
+        for _turn in 0_u32..20_000 {
+            self.apply();
+            if self.sent.is_empty() {
+                self.time_out();
+            }
+            if self.sent.is_empty() {
+                return;
+            }
+            let waiting = u64::try_from(self.sent.len()).unwrap();
+            let pick = usize::try_from(self.draw(waiting)).unwrap();
+            let (to, block) = self.sent.swap_remove(pick);
+            self.deliver(to, &block);
+        }
+        panic!("the members do not rest");
+    }
+
+    /// Each node applies what its member committed since it last did,
+    /// and tells the member the ledger it has then.
+    fn apply(&mut self) {
+        for seat in 0..self.seats.len() {
+            let fresh = self.seats[seat].committed[self.seats[seat].applied..].to_vec();
+            self.seats[seat].applied = self.seats[seat].committed.len();
+            if let Some(ledger) = fresh.iter().filter_map(ledger).next_back() {
+                self.act(seat, Event::Applied(Attested::new(ledger, Applied::NONE)));
+            }
+        }
+    }
+
     /// Every timer runs out; and every member is sent again the blocks
     /// the others kept, as a member that hears nothing asks for them.
     fn expire(&mut self) {
@@ -250,6 +296,7 @@ impl Seat {
             decided: Vec::new(),
             committed: Vec::new(),
             certified: Vec::new(),
+            applied: 0,
         }
     }
 
@@ -405,12 +452,8 @@ fn network_blocks(core: &Core, made: &[Block]) -> Vec<Block> {
 #[test]
 fn a_block_of_another_epoch_or_another_hand_is_unfit() {
     let mut member = Core::new(config(2));
-    let mut other_epoch = Core::new(Config::new(
-        NodeId::new(1),
-        key(1),
-        vouchers(),
-        Epoch::new(1),
-    ));
+    let other = Config::new(NodeId::new(1), key(1), vouchers(), Epoch::new(1));
+    let mut other_epoch = Core::new(other.restless());
     let stray = other_epoch.handle(Event::Start).made()[0].clone();
     let step = member.handle(Event::Received(Box::new(stray)));
     assert_eq!(
@@ -418,12 +461,8 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         Some(super::Unfit::OtherEpoch(Epoch::new(1))),
         "another epoch"
     );
-    let mut forger = Core::new(Config::new(
-        NodeId::new(1),
-        key(3),
-        vouchers(),
-        Epoch::FIRST,
-    ));
+    let stolen = Config::new(NodeId::new(1), key(3), vouchers(), Epoch::FIRST);
+    let mut forger = Core::new(stolen.restless());
     let unsigned = forger.handle(Event::Start).made()[0].clone();
     let refused = member.handle(Event::Received(Box::new(unsigned)));
     assert!(
@@ -767,4 +806,100 @@ fn the_members_certify_the_ledger_that_two_of_them_say_they_applied() {
         }
         assert_eq!(seat.certified[0].applied(), ledger(1));
     }
+}
+
+/// The ledger a node has once it applied `subdag`, if that is a height:
+/// its root is the name of the leader block here.
+fn ledger(subdag: &Subdag) -> Option<Applied> {
+    let root = Digest::new(*subdag.leader().as_bytes());
+    subdag.height().map(|height| Applied::new(height, root))
+}
+
+#[test]
+fn a_shard_with_no_command_makes_no_block() {
+    let mut network = Network::of(CALM, &[], resting);
+    network.rest();
+    for seat in &network.seats {
+        assert_eq!(seat.core.round(), Round::FIRST);
+        assert!(seat.kept.is_empty());
+    }
+    // Nor when a timer runs out, or a member starts again.
+    let mut again = Core::recover(resting(1), []);
+    assert!(again.handle(Event::Start).made().is_empty());
+    assert!(
+        again
+            .handle(Event::Expired(Round::new(1)))
+            .made()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_members_rest_once_a_quorum_says_it_applied_the_last_command() {
+    for seed in 1..=20 {
+        rest_twice(seed);
+    }
+}
+
+/// The members are given a command and come to rest, twice, with the
+/// blocks in the order `seed` makes.
+fn rest_twice(seed: u64) {
+    let mut network = Network::of(Weather { seed, lost: 0 }, &[], resting);
+    for last in 1..=2_u64 {
+        // A command wakes the shard: the member it is given to makes
+        // a block, and the others answer it.
+        network.act(0, Event::Submitted(command(1, 3)));
+        network.rest();
+        let ordered = network.ordered();
+        let top = ordered.iter().filter_map(ledger).next_back().unwrap();
+        assert_eq!(top.height(), Height::new(last));
+        // The blocks they hold wake none of them when they come again.
+        network.expire();
+        network.rest();
+        for seat in &mut network.seats {
+            let node = seat.core.node();
+            // Its last block says it applied the command, and it holds
+            // a certificate of that ledger.
+            let own = seat.kept.last().unwrap().header();
+            assert_eq!(own.latest_applied(), top, "seed {seed}, member {node}");
+            let certified = seat.certified.last().unwrap();
+            assert_eq!(certified.applied(), top, "seed {seed}, member {node}");
+            // And it makes no more, whatever runs out.
+            let round = seat.core.round();
+            let step = seat.core.handle(Event::Expired(round));
+            assert!(step.made().is_empty(), "seed {seed}, member {node}");
+        }
+    }
+}
+
+#[test]
+fn a_member_goes_on_until_it_has_said_what_it_applied() {
+    // What its node applied, it says in a block, with nothing else to
+    // say; and then waits for the others' word.
+    let mut alone = Core::new(resting(1));
+    let applied = Applied::new(Height::ZERO, Digest::new([5; 32]));
+    let step = alone.handle(Event::Applied(Attested::new(applied, Applied::NONE)));
+    assert_eq!(step.made().len(), 1);
+    assert_eq!(step.made()[0].header().latest_applied(), applied);
+    // The others do not rest a round behind it: one that was given a
+    // command there would wait for their blocks of its round.
+    let mut behind = Core::new(resting(3));
+    let answer = behind.handle(Event::Received(Box::new(step.made()[0].clone())));
+    assert_eq!(answer.made().len(), 1);
+    assert_eq!(behind.round(), Round::new(1));
+    // A command it was given, it proposes.
+    let mut given = Core::new(resting(2));
+    let proposed = given.handle(Event::Submitted(command(1, 3)));
+    assert_eq!(proposed.made().len(), 1);
+    assert_eq!(proposed.made()[0].batch().commands(), [command(1, 3)]);
+}
+
+#[test]
+fn members_whose_nodes_have_not_applied_what_is_committed_do_not_rest() {
+    let mut network = Network::of(CALM, &[], resting);
+    network.act(0, Event::Submitted(command(1, 3)));
+    // No node tells its member that it applied the command.
+    network.run(12);
+    let ordered = network.ordered();
+    assert_eq!(ordered.iter().filter_map(Subdag::height).count(), 1);
 }

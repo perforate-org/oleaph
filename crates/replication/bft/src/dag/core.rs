@@ -24,8 +24,9 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
 
 use super::batch::{Batch, Command};
-use super::block::{Attested, Block, BlockHeader, Claims, Origin, Unsound, genesis};
+use super::block::{Applied, Attested, Block, BlockHeader, Claims, Origin, Unsound, genesis};
 use super::block::{Certificate, Witnesses};
+use super::rest::Drain;
 use super::{
     BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot, Subdag,
     Turns,
@@ -41,6 +42,18 @@ pub struct Config {
     vouchers: Vouchers,
     epoch: Epoch,
     rota: Rota,
+    rest: Rest,
+}
+
+/// Whether a member stops making blocks when it wants nothing more of
+/// the DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rest {
+    /// It stops, as a shard's members do (`Drains` in
+    /// `specs/dag/dag.qnt`).
+    Idle,
+    /// It makes every block it may.
+    Never,
 }
 
 impl Config {
@@ -55,7 +68,16 @@ impl Config {
             vouchers,
             epoch,
             rota,
+            rest: Rest::Idle,
         }
+    }
+
+    /// The same member, which makes every block it may, with commands to
+    /// commit or without: it never rests.
+    #[must_use]
+    pub const fn restless(mut self) -> Self {
+        self.rest = Rest::Never;
+        self
     }
 
     /// The same member, with the leaders `rota` names.
@@ -189,6 +211,8 @@ pub struct Core {
     ledger: Ledger,
     /// Who says it has applied which ledger.
     witnesses: Witnesses,
+    /// What keeps it from resting.
+    drain: Drain,
     /// The commands it was given that none of its blocks carries yet, in
     /// the order they came.
     pending: VecDeque<Command>,
@@ -212,6 +236,8 @@ impl Core {
         let turns = Turns::new(config.vouchers.committee().members(), domain);
         let ledger = Ledger::new(turns, config.tolerance());
         let witnesses = Witnesses::new(config.tolerance());
+        let members = config.vouchers.committee().members();
+        let drain = Drain::new(members, config.tolerance());
         Self {
             own: genesis(domain, config.epoch, config.node),
             dag: Dag::founded(first),
@@ -223,6 +249,7 @@ impl Core {
             open: (Round::new(1), 0),
             ledger,
             witnesses,
+            drain,
             pending: VecDeque::new(),
             attested: Attested::NONE,
             now: Time::ZERO,
@@ -301,6 +328,10 @@ impl Core {
         if epoch != self.config.epoch {
             return Err(Unfit::OtherEpoch(epoch));
         }
+        // A block it holds is nothing new, however often it comes.
+        if self.blocks.contains_key(&block.header().id()) {
+            return Ok(());
+        }
         let (id, header) = block.verify(
             self.config.vouchers.committee(),
             self.config.vouchers.domain(),
@@ -378,6 +409,7 @@ impl Core {
             self.own = id;
         }
         self.witnesses.note(id, block.header());
+        self.drain.note(id, block.header());
         let _none = self.blocks.insert(id, block);
     }
 
@@ -394,10 +426,38 @@ impl Core {
             })
     }
 
-    /// Makes its next blocks, as far as the blocks it holds let it.
+    /// Whether it rests: it wants nothing more of the DAG, and its own
+    /// last block says so (`idle` in `specs/dag/dag.qnt`). It holds no
+    /// command that is not committed, it has applied all that is, its
+    /// last block and a quorum's say they applied that ledger, and it
+    /// holds no block of a later round than its last. Without its own
+    /// word a member could stop on that of a faulty one whose block
+    /// others lack, and they would miss its word for theirs.
+    fn idle(&self) -> bool {
+        // Its first block says it applied nothing.
+        let (ledger, pinned) = self
+            .blocks
+            .get(&self.own)
+            .map(Block::header)
+            .map_or((Applied::NONE, Applied::NONE), |own| {
+                (own.latest_applied(), own.pinned_applied())
+            });
+        let said = Attested::new(ledger, pinned);
+        self.config.rest == Rest::Idle
+            && self.pending.is_empty()
+            && said == self.attested
+            && ledger.height() == self.ledger.height()
+            && self.drain.drained(ledger, self.round())
+    }
+
+    /// Makes its next blocks, as far as the blocks it holds let it, and
+    /// while it does not rest.
     fn advance(&mut self, step: &mut Step) {
         let tolerance = self.config.tolerance();
         loop {
+            if self.idle() {
+                return;
+            }
             let first = &self.first;
             let next =
                 Proposer::new(&self.dag, &self.config.rota, tolerance).after(self.own, |ids| {
@@ -475,8 +535,11 @@ impl Core {
             .decided(self.round());
         let fresh = decided.get(given..).unwrap_or_default();
         step.decided.extend(fresh);
-        step.committed
-            .extend(self.ledger.commit(&self.dag, &self.blocks, fresh));
+        let committed = self.ledger.commit(&self.dag, &self.blocks, fresh);
+        for subdag in &committed {
+            self.drain.committed(subdag.blocks());
+        }
+        step.committed.extend(committed);
         // It decides next from the round of the last slot decided, whose
         // other slots may be open yet.
         if let Some((last, _)) = decided.last() {
