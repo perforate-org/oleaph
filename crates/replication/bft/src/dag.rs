@@ -42,7 +42,7 @@ pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Step, Unfit};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
-pub use self::ledger::{Ledger, Shelf, Subdag, Turns};
+pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns};
 pub use self::payload::{Carried, Payload};
 pub use self::propose::Proposer;
 pub use self::rota::Rota;

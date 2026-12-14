@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Command, Decision, Round, Subdag};
+use oleaph_bft::dag::{Command, Decision, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -355,6 +355,38 @@ mod dag {
         assert_eq!(
             assembly.given(NodeId::new(4)).map(|given| given > 50),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn the_next_epoch_does_not_wait_for_the_member_that_was_silent() {
+        let silent = NodeId::new(3);
+        let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
+        assembly.isolate(silent);
+        assembly.run(200).unwrap();
+        let mut scores = Scores::default();
+        for subdag in assembly.committed() {
+            scores.count(subdag);
+        }
+        // The silent member voted for no leader block, and the others
+        // for many.
+        assert_eq!(scores.of(silent), 0);
+        for member in [1, 2, 4] {
+            let votes = scores.of(NodeId::new(member));
+            assert!(votes > 30, "member {member} scores {votes}");
+        }
+        // The epoch after has the other three lead, and commits the
+        // block of every slot though the member is silent still: no
+        // round waits for a timer.
+        let mut next = Assembly::led_after(0, 4, Weather::default(), &scores).unwrap();
+        next.isolate(silent);
+        next.run(200).unwrap();
+        assert_eq!(commits(&next), next.decided().len());
+        assert!(
+            commits(&next).saturating_mul(2) > commits(&assembly).saturating_mul(3),
+            "{} blocks committed after {}",
+            commits(&next),
+            commits(&assembly)
         );
     }
 }

@@ -28,8 +28,8 @@ use super::block::{Applied, Attested, Block, BlockHeader, Claims, Origin, Unsoun
 use super::block::{Certificate, Witnesses};
 use super::rest::Drain;
 use super::{
-    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot, Subdag,
-    Turns,
+    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Scores, Slot,
+    Subdag, Turns,
 };
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
@@ -80,10 +80,16 @@ impl Config {
         self
     }
 
-    /// The same member, with the leaders `rota` names.
+    /// The same member, led as the epoch after the one `scores` counts
+    /// is: by the members that helped that epoch's ledger on most, and
+    /// not by as many as may be faulty, those that did least
+    /// ([`Rota::of_the_best`]). Every member counts the epoch's sub-DAGs
+    /// up to its last, and so all hold one order.
     #[must_use]
-    pub fn leading(mut self, rota: Rota) -> Self {
-        self.rota = rota;
+    pub fn led_after(mut self, scores: &Scores) -> Self {
+        let members = self.vouchers.committee().members();
+        let score = |member| scores.of(member);
+        self.rota = Rota::of_the_best(members, score, self.tolerance(), Rank::TOP);
         self
     }
 

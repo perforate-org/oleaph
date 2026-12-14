@@ -25,6 +25,7 @@ pub struct Subdag {
     slot: Slot,
     leader: BlockId,
     blocks: Vec<BlockId>,
+    votes: Vec<NodeId>,
     entry: Option<Entry>,
 }
 
@@ -76,6 +77,15 @@ impl Subdag {
         &self.blocks
     }
 
+    /// The authors of its blocks that vote for a leader block committed
+    /// before it, another member's of the round before: once for each
+    /// such block, in the order of the blocks. What every member counts
+    /// the same, to tell who helped the ledger on.
+    #[must_use]
+    pub fn votes(&self) -> &[NodeId] {
+        &self.votes
+    }
+
     /// Which height of the ledger it is: none when none of its blocks
     /// carries commands, for it changes no state then.
     #[must_use]
@@ -88,6 +98,36 @@ impl Subdag {
     #[must_use]
     pub fn time(&self) -> Option<Time> {
         self.entry.map(|entry| entry.time)
+    }
+}
+
+/// The votes each member gave committed leader blocks, in the sub-DAGs
+/// counted ([`Subdag::votes`]), by which an epoch picks its leaders.
+///
+/// A member that is down, slow or cut off gives few, and one that leads
+/// then stalls the others for its round.
+///
+/// It counts what is committed only, sub-DAG by sub-DAG, so that the
+/// members that count up to the same sub-DAG, an epoch's last, hold the
+/// same scores.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scores {
+    votes: BTreeMap<NodeId, u64>,
+}
+
+impl Scores {
+    /// Counts the votes of `subdag`.
+    pub fn count(&mut self, subdag: &Subdag) {
+        for voter in subdag.votes() {
+            let votes = self.votes.entry(*voter).or_default();
+            *votes = votes.saturating_add(1);
+        }
+    }
+
+    /// The votes counted of `member`.
+    #[must_use]
+    pub fn of(&self, member: NodeId) -> u64 {
+        self.votes.get(&member).copied().unwrap_or(0)
     }
 }
 
@@ -149,6 +189,7 @@ pub struct Ledger {
     turns: Turns,
     tolerance: Tolerance,
     done: BTreeSet<BlockId>,
+    led: BTreeSet<BlockId>,
     height: Height,
     time: Time,
 }
@@ -163,6 +204,7 @@ impl Ledger {
             turns,
             tolerance,
             done: BTreeSet::new(),
+            led: BTreeSet::new(),
             height: Height::ZERO,
             time: Time::ZERO,
         }
@@ -215,6 +257,11 @@ impl Ledger {
         fresh.sort_unstable();
         let blocks: Vec<BlockId> = fresh.into_iter().map(|(.., id)| id).collect();
         self.done.extend(blocks.iter().copied());
+        let votes = blocks
+            .iter()
+            .filter_map(|block| self.voter(dag, *block))
+            .collect();
+        let _fresh = self.led.insert(leader);
         let entry = blocks
             .iter()
             .any(|block| held.laden(*block))
@@ -224,8 +271,24 @@ impl Ledger {
             slot,
             leader,
             blocks,
+            votes,
             entry,
         }
+    }
+
+    /// The author of `block`, if it votes for a leader block committed
+    /// before: refers to one of the round before its own that another
+    /// member made.
+    fn voter(&self, dag: &Dag, block: BlockId) -> Option<NodeId> {
+        let header = dag.get(block)?;
+        let author = header.author();
+        let before = header.round().before()?;
+        header
+            .refs()
+            .filter(|led| self.led.contains(led))
+            .filter_map(|led| dag.get(led))
+            .any(|led| led.round().eq(&before) && led.author().ne(&author))
+            .then_some(author)
     }
 
     /// The next height, which `leader` commits: its time is the middle

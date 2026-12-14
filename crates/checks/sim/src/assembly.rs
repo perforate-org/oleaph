@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::dag::{Block, BlockId, Command, Config, Decision, Event, Round, Slot, Subdag};
+use oleaph_bft::dag::{
+    Block, BlockId, Command, Config, Decision, Event, Round, Scores, Slot, Subdag,
+};
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::KeyPurpose;
@@ -139,13 +141,30 @@ impl Assembly {
         Self::of(seed, members, weather, |config| config)
     }
 
+    /// The committee of [`Assembly::new`] in the epoch after one that
+    /// committed what `scores` counts: those that scored best lead it.
+    ///
+    /// # Errors
+    ///
+    /// When no committee has that many members.
+    pub fn led_after(
+        seed: u64,
+        members: u64,
+        weather: Weather,
+        scores: &Scores,
+    ) -> Result<Self, Discord> {
+        Self::of(seed, members, weather, |config| {
+            config.restless().led_after(scores)
+        })
+    }
+
     /// Members 1 to `members`, each as `conduct` makes it, started, on
     /// the network `weather` of `seed`.
     fn of(
         seed: u64,
         members: u64,
         weather: Weather,
-        conduct: fn(Config) -> Config,
+        conduct: impl Fn(Config) -> Config,
     ) -> Result<Self, Discord> {
         let ids: BTreeSet<NodeId> = (1..=members).map(NodeId::new).collect();
         let keys = ids
