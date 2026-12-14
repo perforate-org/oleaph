@@ -360,6 +360,10 @@ impl Core {
             let _none = self.waiting.insert(id, (block.clone(), rules));
             self.keep(id);
             step.made.push(block);
+            if self.own != id {
+                // The block it made is its last, or it makes no more.
+                return;
+            }
         }
     }
 

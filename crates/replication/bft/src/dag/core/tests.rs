@@ -123,7 +123,7 @@ impl Network {
         for seat in 0..self.seats.len() {
             self.act(seat, Event::Start);
         }
-        for _ in 0..100_000 {
+        for _ in 0..20_000 {
             if self
                 .seats
                 .iter()
@@ -358,4 +358,46 @@ fn a_block_of_another_epoch_or_another_hand_is_unfit() {
         refused.unfit()
     );
     assert_eq!(member.round(), Round::new(1), "it made its own block");
+}
+
+#[test]
+fn a_member_votes_for_the_leaders_block_it_took_in_first() {
+    // Member 1, the leader of round 1, makes two blocks of it.
+    let mut one = Core::new(config(1));
+    let mut other_face = Core::new(config(1));
+    let twins = [
+        one.handle(Event::Start).made()[0].clone(),
+        other_face.handle(Event::Applied(other())).made()[0].clone(),
+    ];
+    assert_ne!(twins[0].header().id(), twins[1].header().id(), "two blocks");
+    for first in 0..2 {
+        let mut member = Core::new(config(3));
+        let _own = member.handle(Event::Start);
+        let _first = member.handle(Event::Received(Box::new(twins[first].clone())));
+        let _second = member.handle(Event::Received(Box::new(twins[1 - first].clone())));
+        let mut made = Vec::new();
+        for node in [2, 4] {
+            let block = Core::new(config(node)).handle(Event::Start).made()[0].clone();
+            made.extend(
+                member
+                    .handle(Event::Received(Box::new(block)))
+                    .made()
+                    .to_vec(),
+            );
+        }
+        assert_eq!(
+            made.len(),
+            1,
+            "its block of round 2, after a quorum's of round 1"
+        );
+        let refs = made[0].refs();
+        assert!(
+            refs.contains(&twins[first].header().id()),
+            "the first it took in"
+        );
+        assert!(
+            !refs.contains(&twins[1 - first].header().id()),
+            "not the other"
+        );
+    }
 }
