@@ -424,16 +424,15 @@ impl Core {
             .from(open)
             .decided(self.round());
         step.decided.extend(decided.iter().skip(given));
-        let last = decided.last().map_or(open, |(slot, _)| slot.round());
-        let of_last = decided
-            .iter()
-            .filter(|(slot, _)| slot.round() == last)
-            .count();
-        self.open = if last == open {
-            (open, given.max(of_last))
-        } else {
-            (last, of_last)
-        };
+        // It decides next from the round of the last slot decided, whose
+        // other slots may be open yet.
+        if let Some((last, _)) = decided.last() {
+            let of_round = decided
+                .iter()
+                .filter(|(slot, _)| slot.round() == last.round())
+                .count();
+            self.open = (last.round(), of_round);
+        }
     }
 }
 
