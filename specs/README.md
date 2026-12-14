@@ -16,7 +16,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、リーダーの移譲(`handOver`)、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 | `curp/curp.qnt` | CFT シャードの速い経路(CURP。核は `crates/replication/cft` の `witness.rs` と `Core::witness`・`Core::accept`・`Core::take_back`・`Core::commit_to`): 書き込みをリーダーと全レプリカへ同時に送り、リーダーの追記と超過半数(f + ⌈f/2⌉ + 1)の証人の記録で1往復で完了する。証人は同じキーの別の記録を持てば断り、記録には自分の任期を付け、書き手はリーダーの任期の記録だけを数える。新しいリーダーは投票した過半数の記録から ⌈f/2⌉ + 1 個以上にある書き込みを取り戻す |
-| `dag/dag.qnt` | BFT の合意を DAG 型に作り直す設計(引き継ぎ仕様 2026-12-14、Bluestreak の疎な参照 × FinWhale の 2δ の速い経路 × Mysticeti の確定規則)。従うコードは `oleaph-bft` の `dag`(DAG・取り込みの検査・提案・主張・決定・確定したサブ DAG と台帳の高さ)で、`rounds/rounds.qnt` の合意を置き換える核になる。止まる規則のコードはまだない |
+| `dag/dag.qnt` | BFT の合意を DAG 型に作り直す設計(引き継ぎ仕様 2026-12-14、Bluestreak の疎な参照 × FinWhale の 2δ の速い経路 × Mysticeti の確定規則)。従うコードは `oleaph-bft` の `dag`(DAG・取り込みの検査・提案・主張・決定・確定したサブ DAG と台帳の高さ・ヘッダの証言から作る状態の証明書)で、`rounds/rounds.qnt` の合意を置き換える核になる。止まる規則のコードはまだない |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。

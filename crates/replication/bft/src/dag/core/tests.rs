@@ -9,7 +9,7 @@ use oleaph_crypto::merkle::Digest;
 use super::{Config, Core, Event, Step};
 use crate::checkpoint::Height;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockId, Command, Decision, Round, Slot, Subdag,
+    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Round, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -37,6 +37,7 @@ struct Seat {
     timer: Option<Round>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
+    certified: Vec<Certificate>,
 }
 
 struct Network {
@@ -248,6 +249,7 @@ impl Seat {
             timer: None,
             decided: Vec::new(),
             committed: Vec::new(),
+            certified: Vec::new(),
         }
     }
 
@@ -256,6 +258,7 @@ impl Seat {
         self.timer = step.timer().or(self.timer);
         self.decided.extend(step.decided());
         self.committed.extend(step.committed().iter().cloned());
+        self.certified.extend(step.certified().cloned());
     }
 }
 
@@ -729,5 +732,39 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
     // No block is longer than a block may be.
     for block in &network.seats[2].kept {
         assert!(block.batch().encode().len() <= Batch::LIMIT);
+    }
+}
+
+#[test]
+fn the_members_certify_the_ledger_that_two_of_them_say_they_applied() {
+    let mut network = Network::new(CALM, &[]);
+    let ledger = |height: u64| Applied::new(Height::new(height), Digest::new([5; 32]));
+    let says = |latest: u64| Attested::new(ledger(latest), Applied::NONE);
+    // One member's word certifies nothing.
+    network.act(0, Event::Applied(says(1)));
+    network.run(3);
+    assert!(network.seats.iter().all(|seat| seat.certified.is_empty()));
+    // A second member's does, and a higher ledger that two say after.
+    network.act(1, Event::Applied(says(1)));
+    network.run(5);
+    network.act(2, Event::Applied(says(2)));
+    network.act(3, Event::Applied(says(2)));
+    network.run(8);
+    let committee = vouchers();
+    for seat in &network.seats {
+        let heights: Vec<u64> = seat
+            .certified
+            .iter()
+            .map(|certificate| certificate.applied().height().get())
+            .collect();
+        assert_eq!(heights, [1, 2], "member {}", seat.core.node());
+        for certificate in &seat.certified {
+            assert!(certificate.weight() >= 2);
+            assert_eq!(
+                certificate.verify(committee.committee(), committee.domain()),
+                Ok(())
+            );
+        }
+        assert_eq!(seat.certified[0].applied(), ledger(1));
     }
 }

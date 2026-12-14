@@ -12,9 +12,11 @@
 //!
 //! Its blocks carry the commands it is given, as many as travel with a
 //! block. The sub-DAGs its decisions commit it gives out in order too,
-//! one with commands a height of the ledger. The member never stops
-//! making blocks yet: the rule that lets an idle shard rest comes with
-//! the state certificates.
+//! one with commands a height of the ledger. Its blocks say what ledger
+//! its node has applied, and once more than `f` members' blocks say the
+//! same it gives out the certificate of that ledger. The member never
+//! stops making blocks yet: the rule that lets an idle shard rest comes
+//! next.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -23,6 +25,7 @@ use oleaph_crypto::SigningKey;
 
 use super::batch::{Batch, Command};
 use super::block::{Attested, Block, BlockHeader, Claims, Origin, Unsound, genesis};
+use super::block::{Certificate, Witnesses};
 use super::{
     BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot, Subdag,
     Turns,
@@ -106,6 +109,7 @@ pub struct Step {
     wanted: BTreeSet<BlockId>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
+    certified: Option<Certificate>,
     timer: Option<Round>,
     unfit: Option<Unfit>,
 }
@@ -136,6 +140,14 @@ impl Step {
     #[must_use]
     pub fn committed(&self) -> &[Subdag] {
         &self.committed
+    }
+
+    /// The highest ledger that more than `f` members' blocks newly say
+    /// they applied, with their headers: the shard's state at that
+    /// height, for whoever reads it.
+    #[must_use]
+    pub const fn certified(&self) -> Option<&Certificate> {
+        self.certified.as_ref()
     }
 
     /// The round whose leaders it waits for: to tell it
@@ -175,6 +187,8 @@ pub struct Core {
     open: (Round, usize),
     /// The blocks the decisions it gave commit.
     ledger: Ledger,
+    /// Who says it has applied which ledger.
+    witnesses: Witnesses,
     /// The commands it was given that none of its blocks carries yet, in
     /// the order they came.
     pending: VecDeque<Command>,
@@ -197,6 +211,7 @@ impl Core {
             .collect();
         let turns = Turns::new(config.vouchers.committee().members(), domain);
         let ledger = Ledger::new(turns, config.tolerance());
+        let witnesses = Witnesses::new(config.tolerance());
         Self {
             own: genesis(domain, config.epoch, config.node),
             dag: Dag::founded(first),
@@ -207,6 +222,7 @@ impl Core {
             expired: Round::FIRST,
             open: (Round::new(1), 0),
             ledger,
+            witnesses,
             pending: VecDeque::new(),
             attested: Attested::NONE,
             now: Time::ZERO,
@@ -271,6 +287,10 @@ impl Core {
         }
         self.advance(&mut step);
         self.decide(&mut step);
+        step.certified = self.witnesses.ripe().map(|(applied, blocks)| {
+            let blocks = blocks.iter().filter_map(|id| self.blocks.get(id));
+            Certificate::of(applied, blocks)
+        });
         step
     }
 
@@ -357,6 +377,7 @@ impl Core {
         if header.author() == self.config.node && header.round() > self.round() {
             self.own = id;
         }
+        self.witnesses.note(id, block.header());
         let _none = self.blocks.insert(id, block);
     }
 

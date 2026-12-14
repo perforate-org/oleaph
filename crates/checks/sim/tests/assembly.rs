@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Command, Decision, Round};
+use oleaph_bft::dag::{Command, Decision, Round, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -129,6 +129,11 @@ mod dag {
             }
             commits_on(&mut assembly, seed);
             assert_eq!(ledger(&assembly, seed), given, "seed {seed}");
+            // The members say what they applied, and on a whole network
+            // their word certifies the ledger up to its last height.
+            let last = assembly.committed().iter().filter_map(Subdag::height).max();
+            assert!(last.is_some(), "seed {seed}");
+            assert_eq!(assembly.certified(), last, "seed {seed}");
             assert!(
                 assembly
                     .committed()

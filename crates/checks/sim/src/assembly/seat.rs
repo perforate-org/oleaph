@@ -3,13 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::dag::{Applied, Attested, Block, BlockId, Config, Core, Event, Round, Step};
-use oleaph_bft::{Height, Time};
+use oleaph_bft::dag::{
+    Applied, Attested, Block, BlockId, Certificate, Config, Core, Event, Round, Step,
+};
+use oleaph_bft::{Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
 use super::Discord;
-use super::record::Record;
+use super::record::{self, Record};
 
 /// Whether a member follows the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,11 +46,18 @@ pub(super) struct Seat {
     given: usize,
     /// How many sub-DAGs it has committed since it started.
     committed: usize,
+    /// The ledger it has applied and not told its member of yet: its
+    /// node runs the commands apart from the consensus.
+    due: Option<Applied>,
+    /// The committee, whose members' word certifies a ledger.
+    vouchers: Vouchers,
+    /// The height of the highest ledger it got a certificate of.
+    certified: Option<Height>,
 }
 
 impl Seat {
     /// The member of `config`, whose blocks go to `audience`, the others.
-    pub(super) fn new(config: Config, audience: BTreeSet<NodeId>) -> Self {
+    pub(super) fn new(config: Config, audience: BTreeSet<NodeId>, vouchers: Vouchers) -> Self {
         Self {
             core: Core::new(config.clone()),
             config,
@@ -63,6 +72,9 @@ impl Seat {
             timer: None,
             given: 0,
             committed: 0,
+            due: None,
+            vouchers,
+            certified: None,
         }
     }
 
@@ -79,7 +91,7 @@ impl Seat {
         let faces = |half: Vec<(usize, NodeId)>| half.into_iter().map(|(_, to)| to).collect();
         self.conduct = Conduct::TwoFaced;
         self.audience = faces(one);
-        let mut face = Self::new(self.config.clone(), faces(other));
+        let mut face = Self::new(self.config.clone(), faces(other), self.vouchers.clone());
         face.conduct = Conduct::TwoFaced;
         // It says it applied a ledger the first does not: its blocks are
         // others from the first on.
@@ -93,6 +105,11 @@ impl Seat {
     /// The member.
     pub(super) const fn node(&self) -> NodeId {
         self.core.node()
+    }
+
+    /// The height of the highest ledger it got a certificate of.
+    pub(super) const fn certified(&self) -> Option<Height> {
+        self.certified
     }
 
     /// The round of its last block.
@@ -149,6 +166,7 @@ impl Seat {
         self.timer = None;
         self.given = 0;
         self.committed = 0;
+        self.due = None;
         lost
     }
 
@@ -184,24 +202,35 @@ impl Seat {
         record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
         self.core.tick(Time::new(now));
-        let step = self.core.handle(event);
-        self.keep(&step)?;
-        self.wanted = self.wanted.difference(&self.seen).copied().collect();
-        let asked: Vec<BlockId> = step
-            .wanted()
-            .iter()
-            .copied()
-            .filter(|id| !self.seen.contains(id))
-            .filter(|id| self.wanted.insert(*id))
-            .collect();
-        // A timer that runs already for the round runs on.
-        if let Some(round) = step.timer()
-            && self.timer.is_none_or(|(waited, _)| waited != round)
-        {
-            self.timer = Some((round, now.saturating_add(patience)));
+        // What its node applied since the last event, it says first.
+        let applied = self
+            .due
+            .take()
+            .map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
+        let mut made = Vec::new();
+        let mut asked = Vec::new();
+        for told in applied.into_iter().chain([event]) {
+            let step = self.core.handle(told);
+            self.keep(&step)?;
+            self.wanted = self.wanted.difference(&self.seen).copied().collect();
+            let lacked: Vec<BlockId> = step
+                .wanted()
+                .iter()
+                .copied()
+                .filter(|id| !self.seen.contains(id))
+                .filter(|id| self.wanted.insert(*id))
+                .collect();
+            // A timer that runs already for the round runs on.
+            if let Some(round) = step.timer()
+                && self.timer.is_none_or(|(waited, _)| waited != round)
+            {
+                self.timer = Some((round, now.saturating_add(patience)));
+            }
+            self.agree(&step, record)?;
+            made.extend(step.made().iter().cloned());
+            asked.extend(lacked);
         }
-        self.agree(&step, record)?;
-        Ok((step.made().to_vec(), asked))
+        Ok((made, asked))
     }
 
     /// Puts the blocks `step` made on its disk, with all that came before
@@ -247,7 +276,30 @@ impl Seat {
                 });
             }
             self.committed = self.committed.saturating_add(1);
+            self.due = record::applied(subdag).or(self.due);
         }
+        step.certified()
+            .map_or(Ok(()), |certificate| self.certify(certificate, record))
+    }
+
+    /// Checks that `certificate` holds the word of enough members for a
+    /// ledger the members committed, as `record` has them: it is the
+    /// highest this member got then, if it got no higher.
+    fn certify(&mut self, certificate: &Certificate, record: &Record) -> Result<(), Discord> {
+        let ledger = certificate.applied();
+        let unsound = Discord::Miscertified {
+            member: self.node(),
+            height: ledger.height(),
+        };
+        let (members, domain) = (self.vouchers.committee(), self.vouchers.domain());
+        if certificate.verify(members, domain).is_err() {
+            return Err(unsound);
+        }
+        let mut ledgers = record.committed().iter().filter_map(record::applied);
+        if !ledgers.any(|one| one.eq(&ledger)) {
+            return Err(unsound);
+        }
+        self.certified = self.certified.max(Some(ledger.height()));
         Ok(())
     }
 }

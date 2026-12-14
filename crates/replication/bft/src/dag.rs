@@ -34,7 +34,8 @@ use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::batch::{Batch, Command, TooLong};
 pub use self::block::{
-    Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound, genesis,
+    Applied, Attested, Block, BlockHeader, Certificate, Claims, HEADER_LEN, Origin, Unsound,
+    genesis,
 };
 pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Step, Unfit};
