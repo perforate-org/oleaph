@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Shelf,
-    Slot, Turns,
+    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Scores,
+    Shelf, Slot, Turns,
 };
 use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
@@ -418,7 +418,13 @@ fn a_block_votes_for_the_leaders_block_its_member_took_in_first() {
 /// Every member's block of `round`, as its rules make it from the blocks
 /// the member holds.
 fn grow(member: &mut Member, round: u64) {
-    for author in 1..=4 {
+    grow_of(member, round, 1..=4);
+}
+
+/// The block of `round` of each of `authors`, as its rules make it from
+/// the blocks the member holds.
+fn grow_of(member: &mut Member, round: u64, authors: impl IntoIterator<Item = u64>) {
+    for author in authors {
         let next = member
             .proposal(of(author, round.saturating_sub(1)), Version::First)
             .unwrap();
@@ -543,6 +549,10 @@ fn a_committed_leader_block_commits_what_it_reaches_once_in_order() {
     });
     assert_eq!(subdags[1].blocks()[..3], early);
     assert_eq!(subdags[1].blocks()[3..], [of(2, 2)]);
+    // Of its blocks, member 2's of round 2 votes for the leader block
+    // committed before. The first blocks vote for none.
+    assert_eq!(subdags[0].votes(), []);
+    assert_eq!(subdags[1].votes(), [NodeId::new(2)]);
     assert!(ledger.holds(of(3, 1)) && ledger.holds(of(1, 1)));
     assert!(!ledger.holds(of(3, 2)) && !ledger.holds(of(1, 0)));
     // The same decisions commit nothing more, and a skipped or an open
@@ -610,4 +620,118 @@ fn a_sub_dag_with_commands_is_a_height_at_the_middle_time_of_its_leaders_referen
     assert_eq!(twice[1].height(), Some(Height::new(2)));
     assert_eq!(twice[1].time(), Some(Time::new(20)), "of 10, 20, 30 and 40");
     assert_eq!(both.height(), Height::new(2));
+}
+
+/// The leaders of the epoch after one with `scores`.
+fn best(scores: &Scores, member: &Member) -> Rota {
+    Rota::of_the_best(
+        (1..=4).map(NodeId::new),
+        |node| scores.of(node),
+        member.tolerance,
+        Rank::TOP,
+    )
+}
+
+/// The scores of what `member`'s DAG commits up to `last`.
+fn scores(member: &Member, last: u64) -> Scores {
+    let decided =
+        Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(last));
+    let mut scores = Scores::default();
+    for subdag in Ledger::new(turns(), member.tolerance).commit(&member.dag, &BARE, &decided) {
+        scores.count(&subdag);
+    }
+    scores
+}
+
+#[test]
+fn a_member_scores_a_vote_for_each_committed_leader_block_of_another() {
+    let mut member = Member::new();
+    for round in 1..=9 {
+        grow(&mut member, round);
+    }
+    let all = scores(&member, 9);
+    // In each round the three members that did not lead the round
+    // before vote for its leader block: the leader's own next block is
+    // no vote. The last rounds are not all committed yet.
+    let votes: Vec<u64> = (1..=4).map(|node| all.of(NodeId::new(node))).collect();
+    assert_eq!(votes, [4, 4, 5, 6]);
+    assert_eq!(all.of(NodeId::new(9)), 0);
+    // The three with the most lead, the earlier of two with one score.
+    let rota = best(&all, &member);
+    assert_eq!(
+        rota.members().collect::<Vec<_>>(),
+        [1, 3, 4].map(NodeId::new)
+    );
+}
+
+#[test]
+fn a_silent_member_scores_least_and_leads_no_round_of_the_next_epoch() {
+    let mut member = Member::new();
+    grow(&mut member, 1);
+    for round in 2..=12 {
+        grow_of(&mut member, round, [1, 2, 4]);
+    }
+    let scores = scores(&member, 12);
+    // Member 3 made a block in round 1 alone, which votes for none.
+    assert_eq!(scores.of(NodeId::new(3)), 0);
+    for node in [1, 2, 4] {
+        assert!(scores.of(NodeId::new(node)) > 0, "member {node}");
+    }
+    let rota = best(&scores, &member);
+    assert_eq!(
+        rota.members().collect::<Vec<_>>(),
+        [1, 2, 4].map(NodeId::new)
+    );
+}
+
+#[test]
+fn a_vote_is_for_a_committed_leader_block_of_the_round_before_and_of_another() {
+    let mut member = opened(&[of(1, 1)]);
+    // Member 2 leads round 2 and sweeps. Member 3 votes for member 1's
+    // block, member 4 does not, and member 1's next block refers to its
+    // own.
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1), of(1, 1)]);
+    member.take(of(4, 2), &[of(4, 1)]);
+    member.take(of(1, 2), &[of(1, 1)]);
+    // Member 3 leads round 3 and sweeps: its block refers to member 2's
+    // leader block, and to member 1's of round 2.
+    member.take(of(3, 3), &[of(3, 2), of(2, 2), of(1, 2), of(4, 2)]);
+    let decided = [
+        (slot(1), Decision::Commit(of(1, 1))),
+        (slot(2), Decision::Commit(of(2, 2))),
+        (slot(3), Decision::Commit(of(3, 3))),
+    ];
+    let subdags = Ledger::new(turns(), member.tolerance).commit(&member.dag, &BARE, &decided);
+    assert_eq!(subdags[1].votes(), [NodeId::new(2)]);
+    // Members 3 and 4 and 1 commit their blocks of round 2 here: member
+    // 3's alone votes for member 1's leader block. Then member 3's of
+    // round 3 votes for member 2's.
+    assert_eq!(subdags[2].votes(), [NodeId::new(3), NodeId::new(3)]);
+    // A leader block that is not committed takes no votes.
+    let skipped = [
+        (slot(1), Decision::Skip),
+        (slot(2), Decision::Commit(of(2, 2))),
+        (slot(3), Decision::Commit(of(3, 3))),
+    ];
+    let fewer = Ledger::new(turns(), member.tolerance).commit(&member.dag, &BARE, &skipped);
+    assert_eq!(fewer[0].votes(), []);
+    assert_eq!(fewer[1].votes(), [NodeId::new(3)]);
+    // Member 2 is silent after it led. Members 4 and 1 vote for its
+    // block in round 3, and member 4's sweep of round 4 refers to it
+    // again, two rounds late, and to no committed block of round 3:
+    // that is no vote.
+    member.take(of(4, 3), &[of(4, 2), of(2, 2)]);
+    member.take(of(1, 3), &[of(1, 2), of(2, 2)]);
+    member.take(of(4, 4), &[of(4, 3), of(3, 3), of(1, 3), of(2, 2)]);
+    let late = [
+        (slot(1), Decision::Commit(of(1, 1))),
+        (slot(2), Decision::Commit(of(2, 2))),
+        (slot(3), Decision::Skip),
+        (slot(4), Decision::Commit(of(4, 4))),
+    ];
+    let swept = Ledger::new(turns(), member.tolerance).commit(&member.dag, &BARE, &late);
+    let mut votes = swept[2].votes().to_vec();
+    votes.sort_unstable();
+    assert_eq!(votes, [1, 3, 3, 4].map(NodeId::new));
 }
