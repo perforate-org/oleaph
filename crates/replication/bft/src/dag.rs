@@ -26,6 +26,7 @@ mod header;
 mod ledger;
 mod payload;
 mod propose;
+mod rest;
 mod rota;
 
 use std::collections::{BTreeMap, BTreeSet};

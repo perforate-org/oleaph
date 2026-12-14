@@ -1,0 +1,194 @@
+//! When a member may rest: the rule that lets an idle shard stop making
+//! blocks, and leaves every member with a certificate of its last
+//! ledger (`served` in `specs/dag/dag.qnt`).
+//!
+//! A member that stopped as soon as it had nothing to propose would
+//! leave the last height without the blocks that say it was applied.
+//! So it goes on until the blocks it holds carry no command that is not
+//! committed, and a quorum's last blocks say they applied its ledger.
+//!
+//! And it does not rest behind a block it holds. A member can come to
+//! rest a round after the others, who had the quorum's word before its
+//! own block gave it: were it given a command then, it would wait for a
+//! quorum's blocks of its round, which members at rest do not make. So
+//! each makes its block of every round it holds a block of.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_consensus::{NodeId, Tolerance};
+
+use super::block::{Applied, BlockHeader};
+use super::header::{BlockId, Round};
+use super::payload::Payload;
+
+/// What a member holds that keeps it from resting, or lets it.
+#[derive(Debug, Clone)]
+pub(super) struct Drain {
+    /// The ledger each member's last block says it applied, and the
+    /// block's round: of one that made none, the ledger of no block.
+    said: BTreeMap<NodeId, (Round, Applied)>,
+    /// The blocks held that carry commands and are not committed.
+    loads: BTreeSet<BlockId>,
+    /// The last round it holds a block of.
+    top: Round,
+    /// How many members are a quorum.
+    quorum: usize,
+}
+
+impl Drain {
+    /// Nothing held yet but the first blocks of `members`, of whom as
+    /// many may be faulty as `tolerance` says.
+    pub(super) fn new(members: impl IntoIterator<Item = NodeId>, tolerance: Tolerance) -> Self {
+        Self {
+            said: members
+                .into_iter()
+                .map(|member| (member, (Round::FIRST, Applied::NONE)))
+                .collect(),
+            loads: BTreeSet::new(),
+            top: Round::FIRST,
+            quorum: tolerance.quorum(),
+        }
+    }
+
+    /// Notes the block `id` it took in, with the header `block`. Of two
+    /// blocks an author made in a round, the one that came last counts.
+    pub(super) fn note(&mut self, id: BlockId, block: &BlockHeader) {
+        self.top = self.top.max(block.round());
+        if block.payload() != Payload::Empty {
+            let _new = self.loads.insert(id);
+        }
+        if let Some(last) = self.said.get_mut(&block.author())
+            && block.round() >= last.0
+        {
+            *last = (block.round(), block.latest_applied());
+        }
+    }
+
+    /// Notes that `blocks` are committed.
+    pub(super) fn committed(&mut self, blocks: &[BlockId]) {
+        for block in blocks {
+            let _held = self.loads.remove(block);
+        }
+    }
+
+    /// Whether a member that applied `ledger`, and made its last block
+    /// in `round`, wants nothing more of the DAG: every command it holds
+    /// is committed, a quorum's last blocks say they applied that ledger
+    /// too, and it holds no block of a later round.
+    pub(super) fn drained(&self, ledger: Applied, round: Round) -> bool {
+        let same = self
+            .said
+            .values()
+            .filter(|(_, applied)| ledger.eq(applied))
+            .count();
+        self.loads.is_empty() && same >= self.quorum && round >= self.top
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeSet, VecDeque};
+
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::merkle::Digest;
+
+    use super::Drain;
+    use crate::checkpoint::Height;
+    use crate::dag::{
+        Applied, Attested, Batch, BlockHeader, BlockId, Claims, Command, Origin, Payload, Round,
+    };
+    use crate::fixture::committee;
+    use crate::view::{Epoch, Time};
+
+    fn applied(height: u64) -> Applied {
+        Applied::new(Height::new(height), Digest::new([7; 32]))
+    }
+
+    /// A header of `author` in `round` that says it applied `latest` and
+    /// names the commands `payload`.
+    fn header(author: u64, round: u64, latest: Applied, payload: Payload) -> BlockHeader {
+        BlockHeader::new(
+            Origin::new(
+                NodeId::new(author),
+                Epoch::FIRST,
+                Round::new(round),
+                Time::ZERO,
+            ),
+            &BTreeSet::new(),
+            Claims::NONE,
+            payload,
+            Attested::new(latest, Applied::NONE),
+        )
+    }
+
+    /// A round no block of the tests is after.
+    const TOP: Round = Round::new(9);
+
+    fn drain() -> Drain {
+        let members = committee();
+        Drain::new(members.members(), members.tolerance())
+    }
+
+    fn note(drain: &mut Drain, header: &BlockHeader) -> BlockId {
+        let id = header.id();
+        drain.note(id, header);
+        id
+    }
+
+    /// Notes a block of `author` in `round` without commands that says
+    /// it applied `latest`.
+    fn bare(drain: &mut Drain, author: u64, round: u64, latest: Applied) {
+        let _id = note(drain, &header(author, round, latest, Payload::Empty));
+    }
+
+    #[test]
+    fn a_quorums_last_blocks_say_which_ledger_is_drained() {
+        let mut drain = drain();
+        // Who made no block applied nothing.
+        assert!(drain.drained(Applied::NONE, TOP));
+        assert!(!drain.drained(applied(1), TOP));
+        for author in 1..=2 {
+            bare(&mut drain, author, 1, applied(1));
+        }
+        // Two of four say either: no quorum.
+        assert!(!drain.drained(Applied::NONE, TOP));
+        assert!(!drain.drained(applied(1), TOP));
+        bare(&mut drain, 3, 1, applied(1));
+        assert!(drain.drained(applied(1), TOP));
+        // A block of no member counts for nothing.
+        bare(&mut drain, 9, 1, applied(2));
+        assert!(drain.drained(applied(1), TOP));
+        // A member's later block says what it applied, whenever its
+        // earlier ones come; and of two of a round, the last to come.
+        bare(&mut drain, 3, 4, applied(2));
+        assert!(!drain.drained(applied(1), TOP));
+        bare(&mut drain, 3, 2, applied(1));
+        assert!(!drain.drained(applied(1), TOP));
+        bare(&mut drain, 3, 4, applied(1));
+        assert!(drain.drained(applied(1), TOP));
+    }
+
+    #[test]
+    fn a_member_does_not_rest_behind_a_block_it_holds() {
+        let mut drain = drain();
+        assert!(drain.drained(Applied::NONE, Round::FIRST));
+        bare(&mut drain, 1, 2, Applied::NONE);
+        bare(&mut drain, 2, 1, Applied::NONE);
+        assert!(!drain.drained(Applied::NONE, Round::new(1)));
+        assert!(drain.drained(Applied::NONE, Round::new(2)));
+    }
+
+    #[test]
+    fn commands_that_are_not_committed_keep_a_member_from_resting() {
+        let mut drain = drain();
+        let command = Command::new(vec![1]).unwrap();
+        let batch = Batch::fill(&mut VecDeque::from([command]));
+        let laden = note(&mut drain, &header(1, 1, Applied::NONE, batch.payload()));
+        let empty = note(&mut drain, &header(2, 1, Applied::NONE, Payload::Empty));
+        assert!(!drain.drained(Applied::NONE, TOP));
+        drain.committed(&[empty]);
+        assert!(!drain.drained(Applied::NONE, TOP));
+        drain.committed(&[laden, empty]);
+        assert!(drain.drained(Applied::NONE, TOP));
+    }
+}
