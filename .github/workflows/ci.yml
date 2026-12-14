@@ -208,7 +208,7 @@ jobs:
       # The Byzantine simulation runs in its own job: a seed of it takes
       # seconds, where a crash fault tolerant one takes a fraction.
       # So does the DAG consensus's, whose members sign every block.
-      - run: cargo test -p oleaph-sim --release --locked -- --skip a_lying_member --skip dag::
+      - run: "cargo test -p oleaph-sim --release --locked -- --skip a_lying_member --skip dag::"
         env:
           OLEAPH_SIM_SEEDS: 500
           OLEAPH_SIM_SHARD: ${{ matrix.shard }}/4
