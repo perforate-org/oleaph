@@ -74,9 +74,10 @@
 ///   safe. A correct member moves to the next round on any quorum of the
 ///   round's blocks, at any time, and votes for a leader's block if it
 ///   holds one.
-/// - The leaders' reputation changes who a slot's leader is, as a
-///   function of the committed sequence that all members agree on; the
-///   model fixes the schedule.
+/// - The leaders' reputation changes who a slot's leader is at the
+///   boundary of an epoch only, as a function of what the epoch before
+///   committed, which all members agree on: within an epoch the
+///   schedule is fixed, as the model's is (`Rota::of_the_best`).
 /// - The payload, the headers' attested state and the rule a member
 ///   stops by when idle are left out here.
 /// - The model runs one epoch; changes of the committee come later.
