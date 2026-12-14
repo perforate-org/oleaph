@@ -65,6 +65,7 @@ mod block;
 mod checkpoint;
 mod committee;
 mod core;
+pub mod dag;
 mod evidence;
 mod message;
 mod rejection;

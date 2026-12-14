@@ -1,0 +1,388 @@
+//! The blocks of the consensus on an uncertified DAG, and what they
+//! decide: the model `specs/dag/dag.qnt` in code.
+//!
+//! Every member makes one block a [`Round`], which refers to earlier
+//! blocks. Each round has leader [`Slot`]s, whose members the [`Rota`]
+//! names. A block of the round after a slot votes for the slot's block it
+//! refers to, or to skip the slot if it refers to none, and a block two
+//! rounds after makes a [`Claim`] of what its author's DAG shows of the
+//! slot. A [`Dag`] takes a block in once it holds what the block refers
+//! to and has checked its claims, and decides the slots in order
+//! ([`Dag::decisions`]): on the fast path, on a quorum's claims, or by a
+//! committed leader block of a later round, the anchor.
+//!
+//! Nothing here signs, sends or keeps time: the replica that will run on
+//! these rules is built on them, and runs of the model replay against
+//! them.
+
+mod decide;
+mod header;
+mod rota;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use oleaph_consensus::{NodeId, Tolerance};
+
+use self::decide::Decider;
+pub use self::decide::Decision;
+pub use self::header::{BlockId, Claim, Header, Round, Slot};
+pub use self::rota::Rota;
+use crate::view::Rank;
+
+/// Why a [`Dag`] does not take a block in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// A block of round 0: those are the DAG's first, which no member
+    /// makes.
+    #[error("a block of round 0")]
+    Unfounded,
+    /// It refers to a block the DAG does not hold.
+    #[error("it refers to a block this DAG does not hold")]
+    Unknown(BlockId),
+    /// It refers to a block of its round or a later one.
+    #[error("it refers to a block that is not of an earlier round")]
+    NotEarlier(BlockId),
+    /// It refers to two blocks of one author and round.
+    #[error("it refers to two blocks of {0} of one round")]
+    Twice(NodeId),
+    /// It does not refer to its author's block of the round before.
+    #[error("it does not refer to its author's block of the round before")]
+    Unrooted,
+    /// It leads no slot, and refers to a block that is neither its
+    /// author's nor a leader's of the round before.
+    #[error("it leads no slot and refers past the leaders of the round before")]
+    Stray(BlockId),
+    /// It leads a slot, and refers to blocks of the round before of fewer
+    /// members than a quorum.
+    #[error(
+        "it leads a slot and refers to the round before of {have} members where {need} are needed"
+    )]
+    Thin {
+        /// The members whose blocks of the round before it refers to.
+        have: usize,
+        /// A quorum.
+        need: usize,
+    },
+    /// The DAG holds blocks of the round before of fewer members than a
+    /// quorum.
+    #[error("this DAG holds the round before of {have} members where {need} are needed")]
+    Early {
+        /// The members whose blocks of the round before the DAG holds.
+        have: usize,
+        /// A quorum.
+        need: usize,
+    },
+    /// It claims of a slot what the DAG does not show.
+    #[error("it claims of {0:?} what this DAG does not show")]
+    Unshown(Slot),
+    /// It claims of a rank the rounds do not have, or before round 3.
+    #[error("it claims of a slot that is none")]
+    NoSlot(Rank),
+}
+
+/// The blocks a member holds, each with what it refers to and claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dag {
+    blocks: BTreeMap<BlockId, Header>,
+    /// The blocks of each round by author: more than one of an author
+    /// that equivocates.
+    rounds: BTreeMap<Round, BTreeMap<NodeId, BTreeSet<BlockId>>>,
+}
+
+/// The blocks a rule looks at: the whole DAG, or an anchor's history.
+#[derive(Debug, Clone, Copy)]
+enum Scope<'a> {
+    All,
+    Within(&'a BTreeSet<BlockId>),
+}
+
+impl Scope<'_> {
+    fn holds(self, id: BlockId) -> bool {
+        match self {
+            Self::All => true,
+            Self::Within(blocks) => blocks.contains(&id),
+        }
+    }
+}
+
+impl Dag {
+    /// The DAG of the blocks `first`, of round 0, one for each member.
+    #[must_use]
+    pub fn founded(first: impl IntoIterator<Item = (BlockId, NodeId)>) -> Self {
+        let mut dag = Self {
+            blocks: BTreeMap::new(),
+            rounds: BTreeMap::new(),
+        };
+        for (id, author) in first {
+            dag.put(id, Header::first(author));
+        }
+        dag
+    }
+
+    /// The block `id`, if the DAG holds it.
+    #[must_use]
+    pub fn get(&self, id: BlockId) -> Option<&Header> {
+        self.blocks.get(&id)
+    }
+
+    /// Takes the block `id` in.
+    ///
+    /// # Errors
+    ///
+    /// When the block is not one a correct member takes in from this DAG:
+    /// see [`Refusal`]. A block it may take in later, once it holds more,
+    /// is refused with [`Refusal::Unknown`] or [`Refusal::Early`].
+    pub fn insert(
+        &mut self,
+        id: BlockId,
+        header: Header,
+        rota: &Rota,
+        tolerance: Tolerance,
+    ) -> Result<(), Refusal> {
+        if self.blocks.contains_key(&id) {
+            return Ok(());
+        }
+        self.check(&header, rota, tolerance)?;
+        self.put(id, header);
+        Ok(())
+    }
+
+    fn put(&mut self, id: BlockId, header: Header) {
+        let _new = self
+            .rounds
+            .entry(header.round())
+            .or_default()
+            .entry(header.author())
+            .or_default()
+            .insert(id);
+        let _old = self.blocks.insert(id, header);
+    }
+
+    /// Whether a correct member with this DAG takes a block with `header`
+    /// in.
+    fn check(&self, header: &Header, rota: &Rota, tolerance: Tolerance) -> Result<(), Refusal> {
+        let Some(before) = header.round().before() else {
+            return Err(Refusal::Unfounded);
+        };
+        let leads = rota.leads(header.author(), header.round());
+        let mut seen = BTreeSet::new();
+        let mut rooted = false;
+        let mut swept = BTreeSet::new();
+        for &id in header.refs() {
+            let to = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
+            if to.round() >= header.round() {
+                return Err(Refusal::NotEarlier(id));
+            }
+            if !seen.insert((to.author(), to.round())) {
+                return Err(Refusal::Twice(to.author()));
+            }
+            let own = to.author() == header.author();
+            if to.round() == before {
+                rooted |= own;
+                let _new = swept.insert(to.author());
+            }
+            if !leads && (to.round() != before || !(own || rota.leads(to.author(), before))) {
+                return Err(Refusal::Stray(id));
+            }
+        }
+        if !rooted {
+            return Err(Refusal::Unrooted);
+        }
+        let need = tolerance.quorum();
+        if leads && before != Round::FIRST && swept.len() < need {
+            return Err(Refusal::Thin {
+                have: swept.len(),
+                need,
+            });
+        }
+        let have = self.authors_of(before);
+        if before != Round::FIRST && have < need {
+            return Err(Refusal::Early { have, need });
+        }
+        self.check_claims(header, rota, tolerance)
+    }
+
+    fn check_claims(
+        &self,
+        header: &Header,
+        rota: &Rota,
+        tolerance: Tolerance,
+    ) -> Result<(), Refusal> {
+        for (rank, claim) in header.claims() {
+            let slot = header
+                .round()
+                .before()
+                .and_then(Round::before)
+                .filter(|round| *round != Round::FIRST && rota.has(rank))
+                .map(|round| Slot::new(round, rank))
+                .ok_or(Refusal::NoSlot(rank))?;
+            let shown = match claim {
+                Claim::Commit(block) => {
+                    self.in_slot(block, slot, rota) && self.backed(block, tolerance)
+                }
+                Claim::Skip => self.passed(slot, rota, tolerance),
+            };
+            if !shown {
+                return Err(Refusal::Unshown(slot));
+            }
+        }
+        Ok(())
+    }
+
+    /// The members with a block of `round`.
+    fn authors_of(&self, round: Round) -> usize {
+        self.rounds.get(&round).map_or(0, BTreeMap::len)
+    }
+
+    /// The blocks of `round` in `scope`, with their authors.
+    fn of_round<'a>(
+        &'a self,
+        round: Round,
+        scope: Scope<'a>,
+    ) -> impl Iterator<Item = (NodeId, BlockId, &'a Header)> + 'a {
+        self.rounds
+            .get(&round)
+            .into_iter()
+            .flatten()
+            .flat_map(|(author, ids)| ids.iter().map(move |id| (*author, *id)))
+            .filter(move |(_, id)| scope.holds(*id))
+            .filter_map(|(author, id)| self.blocks.get(&id).map(|header| (author, id, header)))
+    }
+
+    /// Whether `block` is of the leader of `slot`, in its round.
+    fn in_slot(&self, block: BlockId, slot: Slot, rota: &Rota) -> bool {
+        self.blocks.get(&block).is_some_and(|header| {
+            header.round() == slot.round() && rota.leader(slot) == Some(header.author())
+        })
+    }
+
+    /// The blocks of `slot` in `scope`.
+    fn candidates(&self, slot: Slot, rota: &Rota, scope: Scope<'_>) -> BTreeSet<BlockId> {
+        let Some(leader) = rota.leader(slot) else {
+            return BTreeSet::new();
+        };
+        self.of_round(slot.round(), scope)
+            .filter(|(author, ..)| *author == leader)
+            .map(|(_, id, _)| id)
+            .collect()
+    }
+
+    /// The members with a block in `scope`, of the round after `round`,
+    /// that `votes` holds of.
+    fn voters(
+        &self,
+        round: Round,
+        scope: Scope<'_>,
+        votes: impl Fn(&Header) -> bool,
+    ) -> BTreeSet<NodeId> {
+        round
+            .next()
+            .into_iter()
+            .flat_map(|after| self.of_round(after, scope))
+            .filter(|(.., header)| votes(header))
+            .map(|(author, ..)| author)
+            .collect()
+    }
+
+    /// The members whose blocks in `scope` vote for `block`.
+    fn supporters(&self, block: BlockId, scope: Scope<'_>) -> BTreeSet<NodeId> {
+        self.blocks
+            .get(&block)
+            .map_or_else(BTreeSet::new, |header| {
+                self.voters(header.round(), scope, |vote| vote.refs().contains(&block))
+            })
+    }
+
+    /// The members with a block in `scope`, of the round after `block`'s,
+    /// that does not vote for it.
+    fn opponents(&self, block: BlockId, scope: Scope<'_>) -> BTreeSet<NodeId> {
+        self.blocks
+            .get(&block)
+            .map_or_else(BTreeSet::new, |header| {
+                self.voters(header.round(), scope, |vote| !vote.refs().contains(&block))
+            })
+    }
+
+    /// The members with a block that votes to skip `slot`.
+    fn skippers(&self, slot: Slot, rota: &Rota) -> BTreeSet<NodeId> {
+        self.voters(slot.round(), Scope::All, |vote| {
+            !vote.refs().iter().any(|to| self.in_slot(*to, slot, rota))
+        })
+    }
+
+    /// The members with a block in `scope`, two rounds after `slot`,
+    /// that claims `claim` of it.
+    fn claimers(&self, slot: Slot, claim: Claim, scope: Scope<'_>) -> BTreeSet<NodeId> {
+        slot.round()
+            .next()
+            .and_then(Round::next)
+            .into_iter()
+            .flat_map(|round| self.of_round(round, scope))
+            .filter(|(.., header)| header.claim(slot.rank()) == Some(claim))
+            .map(|(author, ..)| author)
+            .collect()
+    }
+
+    /// Whether a quorum's blocks vote for `block`.
+    fn backed(&self, block: BlockId, tolerance: Tolerance) -> bool {
+        self.supporters(block, Scope::All).len() >= tolerance.quorum()
+    }
+
+    /// Whether a quorum's blocks vote to skip `slot`.
+    fn passed(&self, slot: Slot, rota: &Rota, tolerance: Tolerance) -> bool {
+        self.skippers(slot, rota).len() >= tolerance.quorum()
+    }
+
+    /// What this DAG shows of `slot`: the claim its holder's block makes
+    /// two rounds on, or `None` for none.
+    #[must_use]
+    pub fn shown(&self, slot: Slot, rota: &Rota, tolerance: Tolerance) -> Option<Claim> {
+        self.candidates(slot, rota, Scope::All)
+            .into_iter()
+            .find(|block| self.backed(*block, tolerance))
+            .map(Claim::Commit)
+            .or_else(|| self.passed(slot, rota, tolerance).then_some(Claim::Skip))
+    }
+
+    /// `block` and every block it reaches through references.
+    fn history(&self, block: BlockId) -> BTreeSet<BlockId> {
+        let mut reached = BTreeSet::from([block]);
+        let mut front = vec![block];
+        while let Some(id) = front.pop() {
+            let refs = self.blocks.get(&id).into_iter().flat_map(Header::refs);
+            front.extend(refs.copied().filter(|to| reached.insert(*to)));
+        }
+        reached
+    }
+
+    /// What this DAG decides of every slot of the rounds 1 to `last`, in
+    /// their order.
+    ///
+    /// A slot is decided by the votes of the round after it, by the
+    /// claims of the round after that, or else by the first committed
+    /// leader block three rounds after it or later that settles it,
+    /// which is none past an undecided one.
+    #[must_use]
+    pub fn decisions(
+        &self,
+        rota: &Rota,
+        tolerance: Tolerance,
+        last: Round,
+    ) -> BTreeMap<Slot, Decision> {
+        Decider::new(self, rota, tolerance).decisions(last)
+    }
+
+    /// The decisions of the slots up to the first this DAG does not
+    /// decide: what its holder commits, in order.
+    #[must_use]
+    pub fn decided(&self, rota: &Rota, tolerance: Tolerance, last: Round) -> Vec<(Slot, Decision)> {
+        self.decisions(rota, tolerance, last)
+            .into_iter()
+            .take_while(|(_, decision)| *decision != Decision::Undecided)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;
