@@ -77,7 +77,7 @@ fn command(count: u64) -> Command {
 }
 
 /// Checks that the heights of `assembly` are counted from 1, none left
-/// out, each a sub-DAG with commands at a time no earlier than the one
+/// out, each a sub-DAG with commands at a time after the one
 /// before, and that no command runs twice: then the commands, sorted.
 fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
     let entries: Vec<_> = assembly
@@ -87,7 +87,10 @@ fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
         .collect();
     let heights = entries.iter().map(|(height, _)| height.get());
     assert!(heights.eq((1..).take(entries.len())), "seed {seed}");
-    assert!(entries.is_sorted_by_key(|(_, time)| *time), "seed {seed}");
+    assert!(
+        entries.is_sorted_by(|(_, one), (_, next)| one < next),
+        "seed {seed}"
+    );
     let mut commands = assembly.commands();
     assert!(commands.len() >= entries.len(), "seed {seed}");
     commands.sort();

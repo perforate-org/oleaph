@@ -766,7 +766,7 @@ fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights(
     // ledger's time, the members' clocks', never runs back.
     assert!(heights.len() >= 2, "{heights:?}");
     assert!(heights.iter().copied().eq((1..).take(heights.len())));
-    assert!(times.is_sorted(), "{times:?}");
+    assert!(times.is_sorted_by(|one, next| one < next), "{times:?}");
     assert!(times[0] > Time::ZERO, "{times:?}");
     // No block is longer than a block may be.
     for block in &network.seats[2].kept {

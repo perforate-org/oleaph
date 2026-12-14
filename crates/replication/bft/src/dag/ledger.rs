@@ -230,7 +230,7 @@ impl Ledger {
 
     /// The next height, which `leader` commits: its time is the middle
     /// one of the blocks of the round before that `leader` refers to
-    /// ([`stamp`]), and no earlier than the height's before.
+    /// ([`stamp`]), and after the height's before.
     fn enter(&mut self, dag: &Dag, held: &impl Shelf, leader: BlockId) -> Option<Entry> {
         let header = dag.get(leader)?;
         let before = header.round().before();
