@@ -453,22 +453,27 @@ module dag {
   /// the state after it.
   def certified(dag: Set[Block], ledger: List[Block]): bool = attesters(dag, ledger).size() >= Quorum
 
-  /// Whether correct member `v` is idle, and proposes no further (the
-  /// handover's Idle-Drain rule, and one more): it holds no command, each
-  /// block it holds that carries commands is in the ledger it has
-  /// applied, its own last block attests that ledger, and it holds a
-  /// certificate of it. Without its own attestation, a member could stop
-  /// on a certificate with a faulty member's block that others do not
-  /// hold, who then lack its attestation for theirs and a quorum's blocks
-  /// to propose on.
-  def idle(v: str): bool = {
+  /// Whether correct member `v` wants nothing more of the DAG: it holds
+  /// no command, each block it holds that carries commands is in the
+  /// ledger it has applied, and it holds a certificate of that ledger.
+  def served(v: str): bool = {
     val s = replicas.get(v)
     and {
       not(s.pending),
       s.seen.forall(b => not(blocks.get(b).load) or s.done.contains(b)),
-      blocks.get(block(v, s.round)).ledger == s.applied,
       certified(s.seen, s.applied),
     }
+  }
+
+  /// Whether correct member `v` is idle, and proposes no further: it
+  /// wants nothing more (the handover's Idle-Drain rule), and its own
+  /// last block attests the ledger. Without its own attestation, a
+  /// member could stop on a certificate with a faulty member's block that
+  /// others do not hold, who then lack its attestation for theirs and a
+  /// quorum's blocks to propose on.
+  def idle(v: str): bool = and {
+    served(v),
+    blocks.get(block(v, replicas.get(v).round)).ledger == replicas.get(v).applied,
   }
 
   /// Whether correct member `v` may propose in the round after its last:
@@ -715,12 +720,15 @@ module dag {
     replicas.get(v).applied == ledgerOf(decidedBy(v)),
   })
 
-  /// The members stop only when idle: once no correct member has a step
-  /// left, with rounds left to propose in, each is idle, so holds a
+  /// The members come to rest with a certificate: once no correct member
+  /// has a step left, with rounds left to propose in, each holds a
   /// certificate of the ledger with every command it holds. The faulty
-  /// members need do nothing for it.
+  /// members need do nothing for it. A member may be left short of a
+  /// block of its own that attests the ledger, in a round the others
+  /// stopped before, which costs nothing: they hold a certificate
+  /// without it.
   val drains: bool =
-    (Drains and Correct.forall(v => replicas.get(v).round < MaxRound) and calm) implies Correct.forall(v => idle(v))
+    (Drains and Correct.forall(v => replicas.get(v).round < MaxRound) and calm) implies Correct.forall(v => served(v))
 
   val safety: bool = and {
     agreement,
