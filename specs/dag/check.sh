@@ -13,7 +13,7 @@ steps="${QUINT_STEPS:-100}"
 # The scenarios name each step and leave nothing to chance.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 # The instances whose scenarios hold of the protocol.
-instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f0 n6f1 n7f2 n9f2)
+instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f0 n6f1 n7f2 n9f2)
 
 if runs mutants; then
   step "typecheck"
@@ -53,8 +53,14 @@ if runs mutants; then
     "an anchor of the round after|s/slotOf\(j\)\.round < slot\.round \+ 3/slotOf(j).round < slot.round + 1/"
     "passes over an undecided anchor|s/\| Undecided => \{ \.\.\.search, settled: true \}/| Undecided => search/"
     "gives the decisions past an undecided slot|s/if \(out\.length\(\) == i and each\.get\(i\) != Undecided\)/if (each.get(i) != Undecided)/"
+    "stops holding a command|s/      not\(s\.pending\),\n//"
+    "stops holding a command no ledger has|s/      s\.seen\.forall\(b => not\(blocks\.get\(b\)\.load\) or s\.done\.contains\(b\)\),\n//"
+    "stops before its own block attests the ledger|s/    blocks\.get\(block\(v, replicas\.get\(v\)\.round\)\)\.ledger == replicas\.get\(v\)\.applied,\n//"
+    "stops without a certificate|s/      certified\(s\.seen, s\.applied\),\n    \}\n  \}/    }\n  }/"
+    "a certificate of the faulty members' blocks|s/attesters\(dag, ledger\)\.size\(\) >= Quorum/attesters(dag, ledger).size() >= F/"
+    "a sub-DAG without commands is a height|s/if \(fresh\.exists\(x => blocks\.get\(x\)\.load\)\) acc\.out\.append\(b\) else acc\.out/acc.out.append(b)/"
   )
-  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2
+  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d
 fi
 
 if runs simulate; then
