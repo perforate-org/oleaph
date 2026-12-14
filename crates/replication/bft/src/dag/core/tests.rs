@@ -431,3 +431,25 @@ fn a_member_keeps_to_its_own_block_when_it_is_sent_another_of_its_round() {
         "not the other"
     );
 }
+
+#[test]
+fn a_members_blocks_are_dated_by_its_clock_and_in_order() {
+    let mut member = Core::new(config(2));
+    member.tick(Time::new(50));
+    let first = member.handle(Event::Start).made()[0].clone();
+    assert_eq!(first.header().proposed_at(), Time::new(50), "its clock");
+    // Its clock runs back: it tells the time it told last.
+    member.tick(Time::new(20));
+    let mut made = Vec::new();
+    for node in [1, 3] {
+        let block = Core::new(config(node)).handle(Event::Start).made()[0].clone();
+        made.extend(
+            member
+                .handle(Event::Received(Box::new(block)))
+                .made()
+                .to_vec(),
+        );
+    }
+    assert_eq!(made.len(), 1, "its block of round 2");
+    assert_eq!(made[0].header().proposed_at(), Time::new(50), "no earlier");
+}
