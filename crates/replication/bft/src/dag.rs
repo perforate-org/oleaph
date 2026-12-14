@@ -17,12 +17,14 @@
 //! these rules is built on them, and runs of the model replay against
 //! them.
 
+mod batch;
 mod block;
 mod clock;
 mod core;
 mod decide;
 mod header;
 mod ledger;
+mod payload;
 mod propose;
 mod rota;
 
@@ -30,15 +32,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::{NodeId, Tolerance};
 
+pub use self::batch::{Batch, Command, TooLong};
 pub use self::block::{
-    Applied, Attested, Block, BlockHeader, Carried, Claims, HEADER_LEN, Origin, Payload, Unsound,
-    genesis,
+    Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound, genesis,
 };
 pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Step, Unfit};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
-pub use self::ledger::{Ledger, Subdag, Turns};
+pub use self::ledger::{Ledger, Shelf, Subdag, Turns};
+pub use self::payload::{Carried, Payload};
 pub use self::propose::Proposer;
 pub use self::rota::Rota;
 use crate::view::Rank;

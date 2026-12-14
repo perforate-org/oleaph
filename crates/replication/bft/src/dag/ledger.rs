@@ -1,13 +1,18 @@
 //! The sub-DAGs a DAG's decisions commit, each a height of the ledger
 //! when it carries commands.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Tolerance};
 
+use super::block::Block;
+use super::clock::stamp;
 use super::header::{BlockId, Round, Slot};
+use super::payload::Payload;
 use super::{Dag, Decision};
+use crate::checkpoint::Height;
 use crate::committee::Domain;
+use crate::view::Time;
 
 /// The derivation context of whose blocks of a round come first.
 const TURN_CONTEXT: &str = "oleaph 2026-12 bft dag turn";
@@ -20,6 +25,35 @@ pub struct Subdag {
     slot: Slot,
     leader: BlockId,
     blocks: Vec<BlockId>,
+    entry: Option<Entry>,
+}
+
+/// The height a sub-DAG with commands is, and the ledger's time there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Entry {
+    height: Height,
+    time: Time,
+}
+
+/// What a ledger reads of the blocks beyond the rules of the DAG: of the
+/// blocks as they came.
+pub trait Shelf {
+    /// Whether `block` carries commands.
+    fn laden(&self, block: BlockId) -> bool;
+
+    /// When its author says it made `block`, if the block is here.
+    fn made_at(&self, block: BlockId) -> Option<Time>;
+}
+
+impl Shelf for BTreeMap<BlockId, Block> {
+    fn laden(&self, block: BlockId) -> bool {
+        self.get(&block)
+            .is_some_and(|block| block.header().payload() != Payload::Empty)
+    }
+
+    fn made_at(&self, block: BlockId) -> Option<Time> {
+        self.get(&block).map(|block| block.header().proposed_at())
+    }
 }
 
 impl Subdag {
@@ -40,6 +74,20 @@ impl Subdag {
     #[must_use]
     pub fn blocks(&self) -> &[BlockId] {
         &self.blocks
+    }
+
+    /// Which height of the ledger it is: none when none of its blocks
+    /// carries commands, for it changes no state then.
+    #[must_use]
+    pub fn height(&self) -> Option<Height> {
+        self.entry.map(|entry| entry.height)
+    }
+
+    /// The time of the ledger at its height: the time its commands run
+    /// at, the same for every member.
+    #[must_use]
+    pub fn time(&self) -> Option<Time> {
+        self.entry.map(|entry| entry.time)
     }
 }
 
@@ -95,17 +143,29 @@ impl Turns {
     }
 }
 
-/// The blocks committed so far.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The blocks committed so far, and the heights they make.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
+    turns: Turns,
+    tolerance: Tolerance,
     done: BTreeSet<BlockId>,
+    height: Height,
+    time: Time,
 }
 
 impl Ledger {
-    /// A ledger with nothing committed.
+    /// A ledger with nothing committed, of a committee whose members
+    /// take `turns` and of whom as many may be faulty as `tolerance`
+    /// says.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new(turns: Turns, tolerance: Tolerance) -> Self {
+        Self {
+            turns,
+            tolerance,
+            done: BTreeSet::new(),
+            height: Height::ZERO,
+            time: Time::ZERO,
+        }
     }
 
     /// Whether `block` is committed.
@@ -114,26 +174,33 @@ impl Ledger {
         self.done.contains(&block)
     }
 
+    /// How many sub-DAGs with commands are committed.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.height
+    }
+
     /// Commits what `decided` commits next, the decisions of the slots
     /// after those given before, in order: a sub-DAG for each committed
     /// leader block, of the blocks of `dag` it reaches that are not
-    /// committed, the first blocks of round 0 apart.
+    /// committed, the first blocks of round 0 apart. One with commands,
+    /// as `held` has them, is the next height.
     pub fn commit(
         &mut self,
         dag: &Dag,
-        turns: &Turns,
+        held: &impl Shelf,
         decided: &[(Slot, Decision)],
     ) -> Vec<Subdag> {
         decided
             .iter()
             .filter_map(|(slot, decision)| match decision {
-                Decision::Commit(leader) => Some(self.subdag(dag, turns, *slot, *leader)),
+                Decision::Commit(leader) => Some(self.subdag(dag, held, *slot, *leader)),
                 Decision::Skip | Decision::Undecided => None,
             })
             .collect()
     }
 
-    fn subdag(&mut self, dag: &Dag, turns: &Turns, slot: Slot, leader: BlockId) -> Subdag {
+    fn subdag(&mut self, dag: &Dag, held: &impl Shelf, slot: Slot, leader: BlockId) -> Subdag {
         let mut fresh: Vec<(Round, usize, BlockId)> = dag
             .history(leader)
             .into_iter()
@@ -142,16 +209,41 @@ impl Ledger {
                 let header = dag.get(id)?;
                 let round = header.round();
                 (round != Round::FIRST)
-                    .then(|| (round, turns.place(slot, round, header.author()), id))
+                    .then(|| (round, self.turns.place(slot, round, header.author()), id))
             })
             .collect();
         fresh.sort_unstable();
         let blocks: Vec<BlockId> = fresh.into_iter().map(|(.., id)| id).collect();
         self.done.extend(blocks.iter().copied());
+        let entry = blocks
+            .iter()
+            .any(|block| held.laden(*block))
+            .then(|| self.enter(dag, held, leader))
+            .flatten();
         Subdag {
             slot,
             leader,
             blocks,
+            entry,
         }
+    }
+
+    /// The next height, which `leader` commits: its time is the middle
+    /// one of the blocks of the round before that `leader` refers to
+    /// ([`stamp`]), and no earlier than the height's before.
+    fn enter(&mut self, dag: &Dag, held: &impl Shelf, leader: BlockId) -> Option<Entry> {
+        let header = dag.get(leader)?;
+        let before = header.round().before();
+        let proposed = header
+            .refs()
+            .filter(|block| before == dag.get(*block).map(super::Header::round))
+            .filter_map(|block| held.made_at(block));
+        self.time = stamp(self.time, proposed, self.tolerance);
+        // A ledger with as many heights as a `u64` counts takes no more.
+        self.height = self.height.next()?;
+        Some(Entry {
+            height: self.height,
+            time: self.time,
+        })
     }
 }

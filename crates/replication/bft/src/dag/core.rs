@@ -10,16 +10,19 @@
 //! its leaders, or has waited for the leaders as long as its timer runs.
 //! What its blocks decide it gives out in order, each slot once.
 //!
-//! The blocks carry no commands yet, and the member never stops making
-//! them: the commands, and the rule that lets an idle shard rest, come
-//! with the ledger.
+//! Its blocks carry the commands it is given, as many as travel with a
+//! block. The sub-DAGs its decisions commit it gives out in order too,
+//! one with commands a height of the ledger. The member never stops
+//! making blocks yet: the rule that lets an idle shard rest comes with
+//! the state certificates.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
 
-use super::block::{Attested, Block, BlockHeader, Claims, Origin, Payload, Unsound, genesis};
+use super::batch::{Batch, Command};
+use super::block::{Attested, Block, BlockHeader, Claims, Origin, Unsound, genesis};
 use super::{
     BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Slot, Subdag,
     Turns,
@@ -35,7 +38,6 @@ pub struct Config {
     vouchers: Vouchers,
     epoch: Epoch,
     rota: Rota,
-    turns: Turns,
 }
 
 impl Config {
@@ -44,14 +46,12 @@ impl Config {
     #[must_use]
     pub fn new(node: NodeId, key: SigningKey, vouchers: Vouchers, epoch: Epoch) -> Self {
         let rota = Rota::new(vouchers.committee().members(), Rank::TOP);
-        let turns = Turns::new(vouchers.committee().members(), vouchers.domain());
         Self {
             node,
             key,
             vouchers,
             epoch,
             rota,
-            turns,
         }
     }
 
@@ -80,6 +80,8 @@ pub enum Event {
     Expired(Round),
     /// Its node has applied these ledgers: its next blocks say so.
     Applied(Attested),
+    /// A client gave it a command: its next block with room carries it.
+    Submitted(Command),
 }
 
 /// Why a member took no notice of a block.
@@ -173,6 +175,9 @@ pub struct Core {
     open: (Round, usize),
     /// The blocks the decisions it gave commit.
     ledger: Ledger,
+    /// The commands it was given that none of its blocks carries yet, in
+    /// the order they came.
+    pending: VecDeque<Command>,
     /// What its next blocks say it has applied.
     attested: Attested,
     /// The latest time its node's clock told it.
@@ -190,6 +195,8 @@ impl Core {
             .members()
             .map(|member| (genesis(domain, config.epoch, member), member))
             .collect();
+        let turns = Turns::new(config.vouchers.committee().members(), domain);
+        let ledger = Ledger::new(turns, config.tolerance());
         Self {
             own: genesis(domain, config.epoch, config.node),
             dag: Dag::founded(first),
@@ -199,7 +206,8 @@ impl Core {
             first: BTreeMap::new(),
             expired: Round::FIRST,
             open: (Round::new(1), 0),
-            ledger: Ledger::new(),
+            ledger,
+            pending: VecDeque::new(),
             attested: Attested::NONE,
             now: Time::ZERO,
         }
@@ -259,6 +267,7 @@ impl Core {
             Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
             Event::Expired(round) => self.expired = self.expired.max(round),
             Event::Applied(attested) => self.attested = attested,
+            Event::Submitted(command) => self.pending.push_back(command),
         }
         self.advance(&mut step);
         self.decide(&mut step);
@@ -404,14 +413,16 @@ impl Core {
         }
     }
 
-    /// The block of `rules`, dated and signed.
-    fn sign(&self, rules: &Header) -> Block {
+    /// The block of `rules`, dated and signed, with the commands that
+    /// wait, as many as a block carries.
+    fn sign(&mut self, rules: &Header) -> Block {
         // No earlier than its last: a member's blocks are dated in order.
         let last = self
             .blocks
             .get(&self.own)
             .map_or(Time::ZERO, |own| own.header().proposed_at());
         let refs: BTreeSet<BlockId> = rules.refs().collect();
+        let batch = Batch::fill(&mut self.pending);
         let header = BlockHeader::new(
             Origin::new(
                 self.config.node,
@@ -421,7 +432,7 @@ impl Core {
             ),
             &refs,
             Claims::new(rules.claims()),
-            Payload::Empty,
+            batch.payload(),
             self.attested,
         );
         Block::sign(
@@ -430,6 +441,7 @@ impl Core {
             header,
             refs,
         )
+        .carrying(batch)
     }
 
     /// Gives out the decisions of the slots it has not given yet.
@@ -443,7 +455,7 @@ impl Core {
         let fresh = decided.get(given..).unwrap_or_default();
         step.decided.extend(fresh);
         step.committed
-            .extend(self.ledger.commit(&self.dag, &self.config.turns, fresh));
+            .extend(self.ledger.commit(&self.dag, &self.blocks, fresh));
         // It decides next from the round of the last slot decided, whose
         // other slots may be open yet.
         if let Some((last, _)) = decided.last() {

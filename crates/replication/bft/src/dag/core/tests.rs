@@ -8,7 +8,9 @@ use oleaph_crypto::merkle::Digest;
 
 use super::{Config, Core, Event, Step};
 use crate::checkpoint::Height;
-use crate::dag::{Applied, Attested, Block, BlockId, Decision, Round, Slot, Subdag};
+use crate::dag::{
+    Applied, Attested, Batch, Block, BlockId, Command, Decision, Round, Slot, Subdag,
+};
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
 
@@ -673,4 +675,59 @@ fn a_member_makes_every_block_it_may_at_once() {
         .map(|block| block.header().round())
         .collect();
     assert_eq!(rounds, [Round::new(2), Round::new(3)]);
+}
+
+fn command(tag: u8, len: usize) -> Command {
+    Command::new(vec![tag; len]).unwrap()
+}
+
+#[test]
+fn the_members_commit_the_commands_they_are_given_once_each_at_the_same_heights() {
+    let mut network = Network::new(CALM, &[]);
+    // One command fills a block: the next waits for the member's next.
+    let full = command(3, Batch::LIMIT - 4);
+    let given = [
+        (1, command(1, 10)),
+        (1, command(2, 0)),
+        (2, full.clone()),
+        (2, command(4, 1)),
+    ];
+    for (seat, command) in &given {
+        network.act(*seat, Event::Submitted(command.clone()));
+    }
+    network.run(8);
+    let _decided = network.agreed();
+    let ordered = network.ordered();
+    let reader = &network.seats[0].core;
+    let mut run: Vec<Command> = Vec::new();
+    let mut heights = Vec::new();
+    let mut times = Vec::new();
+    for subdag in &ordered {
+        let carried: Vec<Command> = subdag
+            .blocks()
+            .iter()
+            .flat_map(|id| reader.block(*id).unwrap().batch().commands().to_vec())
+            .collect();
+        assert_eq!(subdag.height().is_some(), !carried.is_empty());
+        assert_eq!(subdag.time().is_some(), !carried.is_empty());
+        heights.extend(subdag.height().map(Height::get));
+        times.extend(subdag.time());
+        run.extend(carried);
+    }
+    // Each once, a member's in the order it was given them.
+    let place = |command: &Command| run.iter().position(|other| other == command).unwrap();
+    assert_eq!(run.len(), given.len(), "{heights:?}");
+    assert!(place(&given[0].1) < place(&given[1].1));
+    assert!(place(&full) < place(&given[3].1));
+    // The full block and the one after it are committed apart: two
+    // heights at least, counted from 1 with none left out, and the
+    // ledger's time, the members' clocks', never runs back.
+    assert!(heights.len() >= 2, "{heights:?}");
+    assert!(heights.iter().copied().eq((1..).take(heights.len())));
+    assert!(times.is_sorted(), "{times:?}");
+    assert!(times[0] > Time::ZERO, "{times:?}");
+    // No block is longer than a block may be.
+    for block in &network.seats[2].kept {
+        assert!(block.batch().encode().len() <= Batch::LIMIT);
+    }
 }
