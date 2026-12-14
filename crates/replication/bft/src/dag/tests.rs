@@ -389,3 +389,72 @@ fn a_block_votes_for_the_leaders_block_its_member_took_in_first() {
         "a leader refers to one of the two"
     );
 }
+
+/// Every member's block of `round`, as its rules make it from the blocks
+/// the member holds.
+fn grow(member: &mut Member, round: u64) {
+    for author in 1..=4 {
+        let next = member
+            .proposal(of(author, round.saturating_sub(1)), Version::First)
+            .unwrap();
+        member
+            .dag
+            .insert(of(author, round), next, &member.rota, member.tolerance)
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_anchor_commits_the_one_block_two_members_did_not_vote_for() {
+    let mut member = opened(&[of(1, 1)]);
+    member.take(of(1, 2), &[of(1, 1)]);
+    member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
+    member.take(of(3, 2), &[of(3, 1)]);
+    member.take(of(4, 2), &[of(4, 1)]);
+    for round in 3..=5 {
+        grow(&mut member, round);
+    }
+    assert_eq!(
+        member.decisions(5)[0],
+        Decision::Commit(of(1, 1)),
+        "two votes against one block of the slot leave it: as many as may \
+         be faulty or spared do not show that the fast path passed it by"
+    );
+}
+
+#[test]
+fn a_claim_of_no_slot_or_of_another_slots_block_is_refused() {
+    let mut member = opened(&[of(1, 1)]);
+    assert_eq!(
+        member.offer(of(3, 2), &[of(3, 1), of(1, 1)], Some(Claim::Skip)),
+        Err(Refusal::NoSlot(Rank::TOP)),
+        "round 0 has no slot to claim anything of"
+    );
+    for round in 2..=3 {
+        grow(&mut member, round);
+    }
+    let second = Rank::new(1).unwrap();
+    let ranked = Header::new(
+        NodeId::new(3),
+        Round::new(4),
+        [of(3, 3)],
+        [(second, Claim::Skip)],
+    );
+    assert_eq!(
+        member
+            .dag
+            .insert(of(3, 4), ranked, &member.rota, member.tolerance),
+        Err(Refusal::NoSlot(second)),
+        "the rounds have one slot each"
+    );
+    assert_eq!(
+        member.offer(of(3, 4), &[of(3, 3)], Some(Claim::Commit(of(1, 1)))),
+        Err(Refusal::Unshown(slot(2))),
+        "the block a quorum voted for is of round 1, not of round 2"
+    );
+    assert_eq!(
+        member.offer(of(3, 4), &[of(3, 3)], Some(Claim::Commit(of(2, 2)))),
+        Ok(()),
+        "the block of round 2 a quorum voted for"
+    );
+}
