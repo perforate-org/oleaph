@@ -12,15 +12,16 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Block, Change, ChangeCertificate, Committee, Disallowed, Division, Domain, Endorsement, Epoch,
-    Feed, Feeds, Justify, Ledger, Listed, Rank, Rejection, Setting, Settled, Signatures, Terms,
-    Time, Track, View, Vouchers,
+    Block, BlockId, Change, ChangeCertificate, Checkpoint, CheckpointCertificate, Committee,
+    Disallowed, Division, Domain, Endorsement, Epoch, Feed, Feeds, Height, Justify, Ledger, Listed,
+    Rank, Rejection, Setting, Settled, Share as Signed, Signatures, StateRoot, Terms, Time, Track,
+    View, Vouchers,
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{
-    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
+    AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
     ListeningCertificate, Listings, MAX_ENTRIES, Mutation, Named, Node, NodeCertificate,
     OperatorCertificate, Place, Refusal, Region, RegionCertificate, Registry, Requirements,
@@ -297,6 +298,31 @@ fn splitting(shard: u64, epoch: u64, at: &str, domain: Domain, signers: &[u64]) 
     let division = Division::new(ShardId::new(shard), oleaph_shard::Epoch::new(epoch), at);
     let signatures = signed(signers, &division.statement(domain));
     Mutation::Split(DivisionCertificate::new(division, signatures))
+}
+
+/// The state of a shard at `height`, as its members checkpoint it.
+fn checkpoint(height: u64) -> Checkpoint {
+    let tag = u8::try_from(height.checked_rem(251).unwrap()).unwrap();
+    Checkpoint::new(
+        Height::new(height),
+        BlockId::new([tag; 32]),
+        View::new(height),
+        StateRoot::new([tag; 32]),
+    )
+}
+
+/// The checkpoint of `shard` at `height`, to anchor, certified by
+/// `signers` in `domain`.
+fn anchoring(shard: u64, height: u64, domain: Domain, signers: &[u64]) -> Mutation {
+    let signatures = signers
+        .iter()
+        .map(|node| {
+            let part = Signed::sign(&key(*node), domain, NodeId::new(*node), checkpoint(height));
+            (part.signer(), part.signature().clone())
+        })
+        .collect();
+    let certificate = CheckpointCertificate::new(checkpoint(height), signatures);
+    Mutation::Anchor(AnchorCertificate::new(ShardId::new(shard), certificate))
 }
 
 /// The `serial`th requirements: members of at least `cores` cores,
@@ -610,8 +636,8 @@ fn the_meta_shard_s_own_committee_changes_from_its_first() {
 fn what_is_not_a_mutation_is_refused() {
     let mut meta = Meta::new();
     assert_eq!(
-        meta.submit(vec![11]),
-        refused(&Refusal::Garbled(DecodeError::Tag(11)))
+        meta.submit(vec![12]),
+        refused(&Refusal::Garbled(DecodeError::Tag(12)))
     );
     assert_eq!(
         meta.submit(Vec::new()),
@@ -654,6 +680,7 @@ fn mutations_round_trip() {
         requiring(1, 8, [Share::Faults, Share::Any], &[1, 2, 3]),
         listening_at(41, 3, &key(201)),
         requiring(2, 8, [Share::Any, Share::Most(NonZeroU16::MIN)], &[1, 2, 3]),
+        anchoring(7, 2000, meta().domain(), &[11, 12, 13]),
     ] {
         let bytes = mutation.encode().unwrap();
         assert_eq!(Mutation::decode(&bytes), Ok(mutation));
@@ -1717,4 +1744,78 @@ fn a_shard_that_follows_the_registry_splits_as_it_records() {
         Some(b"2".as_slice()),
         "with its keys"
     );
+}
+
+#[test]
+fn a_committee_anchors_the_checkpoints_it_certifies_each_past_the_last() {
+    let (mut meta, domain) = ledger_to_split();
+    let shard = ShardId::new(7);
+    let anchored = |of: &Meta| Registry::anchor(of.ledger.kv(), shard).unwrap();
+    assert_eq!(anchored(&meta), None, "none yet");
+    for (mutation, refusal, why) in [
+        (
+            anchoring(8, 2000, domain, &[11, 12, 13]),
+            Refusal::Unknown(ShardId::new(8)),
+            "no such shard",
+        ),
+        (
+            anchoring(7, 2000, domain, &[11, 12]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Short { have: 2, need: 3 },
+            },
+            "short of a quorum",
+        ),
+        (
+            anchoring(7, 2000, self::meta().domain(), &[11, 12, 13]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Forged(NodeId::new(11)),
+            },
+            "certified for another shard",
+        ),
+    ] {
+        assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
+    }
+    assert_eq!(anchored(&meta), None, "nothing anchored");
+
+    let first = anchoring(7, 2000, domain, &[11, 12, 13]);
+    assert_eq!(meta.make(&first), meta.applied(6), "anchored");
+    let held = anchored(&meta).unwrap();
+    assert_eq!(held.epoch(), Epoch::FIRST);
+    assert_eq!(held.checkpoint(), &checkpoint(2000));
+    assert_eq!(
+        Registry::anchor(meta.ledger.kv(), ShardId::new(9)),
+        Ok(None)
+    );
+    // An anchor never goes back, nor stays.
+    for height in [2000, 1000] {
+        let stale = Refusal::Anchored {
+            shard,
+            height: Height::new(2000),
+        };
+        let again = anchoring(7, height, domain, &[12, 13, 14]);
+        assert_eq!(meta.make(&again), refused(&stale), "at {height}");
+    }
+    assert_eq!(anchored(&meta), Some(held), "as it was");
+    let second = anchoring(7, 4000, domain, &[12, 13, 14]);
+    assert_eq!(meta.make(&second), meta.applied(7), "the next");
+    assert_eq!(anchored(&meta).unwrap().checkpoint(), &checkpoint(4000));
+
+    // The committee of today certifies: once the shard is handed on, the
+    // one before does no more.
+    let next = handover(7, domain, 1, &[21, 22, 23, 24], &[11, 12, 13]);
+    assert_eq!(meta.make(&next), meta.applied(8), "handed on");
+    let today = meta.standing(7).unwrap().vouchers().domain();
+    let late = anchoring(7, 6000, domain, &[11, 12, 13]);
+    let stranger = Refusal::Unendorsed {
+        side: Side::Committee,
+        rejection: Rejection::Stranger(NodeId::new(11)),
+    };
+    assert_eq!(meta.make(&late), refused(&stranger), "the committee before");
+    let third = anchoring(7, 6000, today, &[21, 22, 23]);
+    assert_eq!(meta.make(&third), meta.applied(9), "the committee of today");
+    let last = anchored(&meta).unwrap();
+    assert_eq!(last.epoch(), Epoch::new(1));
+    assert_eq!(last.checkpoint(), &checkpoint(6000));
 }

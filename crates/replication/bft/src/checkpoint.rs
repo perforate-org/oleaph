@@ -257,7 +257,12 @@ impl Checkpoint {
         statement
     }
 
-    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Writes it to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.height.0.to_le_bytes())?;
         self.block.encode(out)?;
         put_view(out, self.view)?;
@@ -265,7 +270,12 @@ impl Checkpoint {
         self.boundary.encode(out)
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Self::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early or a part does not parse.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let height = Height(reader.read()?);
         let block = BlockId::decode(reader)?;
         let view = read_view(reader)?;
@@ -423,7 +433,12 @@ impl CheckpointCertificate {
             .try_for_each(|(signer, signature)| committee.check(*signer, &statement, signature))
     }
 
-    pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    /// Writes it to `out`.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails, or it has more signatures than a count holds.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.checkpoint.encode(out)?;
         put_count(out, self.signatures.len())?;
         self.signatures.iter().try_for_each(|(signer, signature)| {
@@ -432,7 +447,13 @@ impl CheckpointCertificate {
         })
     }
 
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Self::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, a part does not parse, or a member
+    /// signs twice.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let checkpoint = Checkpoint::decode(reader)?;
         let count = read_count(reader)?;
         let mut signatures = BTreeMap::new();

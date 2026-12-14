@@ -51,14 +51,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_bft::{
-    Block, ChangeCertificate, Division, Domain, Endorsement, Epoch, Feed, Feeds, Justify, Ledger,
-    Rank, Setting, Settled, Terms, Time, View, Vouchers,
+    Block, BlockId, ChangeCertificate, Checkpoint, CheckpointCertificate, Division, Domain,
+    Endorsement, Epoch, Feed, Feeds, Height, Justify, Ledger, Rank, Setting, Settled,
+    Share as Signed, StateRoot, Terms, Time, View, Vouchers,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
-    Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
+    AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
     ListeningCertificate, Listings, Mutation, Named, Node, NodeCertificate, OperatorCertificate,
     Place, Region, RegionCertificate, Registry, Requirements, RequirementsCertificate, Share,
@@ -300,6 +301,10 @@ enum Proposed {
         epoch: u64,
         at: u64,
     },
+    Anchor {
+        shard: u64,
+        height: u64,
+    },
 }
 
 impl Proposed {
@@ -343,6 +348,10 @@ impl Proposed {
                 shard: nat(field("shard")),
                 epoch: nat(field("gen")),
                 at: nat(field("at")),
+            },
+            "Anchor" => Self::Anchor {
+                shard: nat(field("shard")),
+                height: nat(field("height")),
             },
             other => panic!("no mutation {other}"),
         }
@@ -429,6 +438,7 @@ struct Model {
     listens: BTreeMap<String, u64>,
     requirements: Required,
     spans: BTreeMap<u64, Held>,
+    anchors: BTreeMap<u64, u64>,
 }
 
 impl Model {
@@ -484,6 +494,9 @@ impl Model {
             listens: named_nats(field("listens")),
             requirements: Required::read(field("requirements")),
             spans,
+            // The fixed traces recorded before the model had anchors
+            // have none: no checkpoint is anchored.
+            anchors: term.field("anchors").map_or_else(|_| BTreeMap::new(), nats),
         }
     }
 }
@@ -805,6 +818,30 @@ impl Replay {
         ))
     }
 
+    /// The anchor of shard `s`'s checkpoint at `height`, certified by
+    /// those of `signers` in its committee.
+    fn anchor(&self, s: u64, height: u64, signers: &BTreeSet<String>) -> Mutation {
+        let checkpoint = Checkpoint::new(
+            Height::new(height),
+            BlockId::new([7; 32]),
+            View::new(height),
+            StateRoot::new([7; 32]),
+        );
+        let domain = self.domain(s);
+        let signatures = self
+            .among(s, signers)
+            .into_iter()
+            .map(|id| {
+                let part = Signed::sign(&key(id), domain, NodeId::new(id), checkpoint);
+                (part.signer(), part.signature().clone())
+            })
+            .collect();
+        Mutation::Anchor(AnchorCertificate::new(
+            ShardId::new(s),
+            CheckpointCertificate::new(checkpoint, signatures),
+        ))
+    }
+
     /// The code's mutation for the model's `proposed`, signed by
     /// `signers`.
     fn mutation(&self, proposed: &Proposed, signers: &BTreeSet<String>) -> Mutation {
@@ -895,6 +932,7 @@ impl Replay {
                     self.signed_by(*shard, signers, &statement),
                 ))
             }
+            Proposed::Anchor { shard, height } => self.anchor(*shard, *height, signers),
         }
     }
 
@@ -1085,6 +1123,16 @@ impl Replay {
             ),
             "{context}: requirements"
         );
+        for s in model.committees.keys() {
+            let height = Registry::anchor(kv, ShardId::new(*s))
+                .unwrap()
+                .map_or(0, |anchor| anchor.checkpoint().height().get());
+            assert_eq!(
+                height,
+                model.anchors.get(s).copied().unwrap_or(0),
+                "{context}: s{s}'s anchor"
+            );
+        }
         for s in SHARDS {
             assert_eq!(
                 Registry::span(kv, ShardId::new(s)).unwrap(),

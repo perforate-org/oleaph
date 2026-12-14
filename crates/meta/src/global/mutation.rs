@@ -7,6 +7,7 @@ use oleaph_bft::{Change, ChangeCertificate, Domain, Epoch, Signatures, Vouchers}
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 
+use super::anchor::AnchorCertificate;
 use super::division::DivisionCertificate;
 use super::enrolment::{NodeCertificate, OperatorCertificate};
 use super::feeding::FeedingCertificate;
@@ -40,6 +41,8 @@ const LISTEN_TAG: u8 = 8;
 const SPLIT_TAG: u8 = 9;
 /// The tag of a shard's leave to take an operator's imports.
 const FEED_TAG: u8 = 10;
+/// The tag of an anchor.
+const ANCHOR_TAG: u8 = 11;
 
 /// The flag of a charter that keeps no namespace.
 const UNNAMED: u8 = 0;
@@ -243,6 +246,9 @@ pub enum Mutation {
     /// into a span of a shard, with the consent of a quorum of the
     /// shard's committee of today.
     Feed(FeedingCertificate),
+    /// Anchors a shard's checkpoint, which a quorum of its committee of
+    /// today certifies.
+    Anchor(AnchorCertificate),
 }
 
 impl Mutation {
@@ -299,6 +305,10 @@ impl Mutation {
                 out.push(FEED_TAG);
                 certificate.encode(&mut out)?;
             }
+            Self::Anchor(certificate) => {
+                out.push(ANCHOR_TAG);
+                certificate.encode(&mut out)?;
+            }
         }
         Ok(out)
     }
@@ -326,6 +336,7 @@ impl Mutation {
             LISTEN_TAG => Self::Listen(ListeningCertificate::decode(&mut reader)?),
             SPLIT_TAG => Self::Split(DivisionCertificate::decode(&mut reader)?),
             FEED_TAG => Self::Feed(FeedingCertificate::decode(&mut reader)?),
+            ANCHOR_TAG => Self::Anchor(AnchorCertificate::decode(&mut reader)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         reader.finish()?;

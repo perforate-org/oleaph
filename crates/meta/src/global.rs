@@ -26,6 +26,9 @@
 //! A shard's committee splits its span at a key with a quorum of its
 //! own, and the registry hands the keys from it on to a new shard, which
 //! the same committee decides from its first epoch.
+//! A shard's committee has the registry anchor a checkpoint it certifies:
+//! the meta shard's word for the shard's state at a height, which
+//! outlasts the shard's own committees.
 //! A client finds where a namespace lives from its name, key by key
 //! ([`Finding`]).
 //!
@@ -36,6 +39,7 @@
 //! The protocol is specified in `specs/registry`. It is built with the
 //! `bft` feature: a Raft-only build does not depend on the BFT crate.
 
+mod anchor;
 mod declaration;
 mod division;
 mod enrolment;
@@ -50,6 +54,7 @@ mod registry;
 mod requirement;
 mod standby;
 
+pub use self::anchor::{Anchor, AnchorCertificate};
 pub use self::declaration::{BadLabel, Capacity, Declaration, Label, Place};
 pub use self::division::DivisionCertificate;
 pub use self::enrolment::{Node, NodeCertificate, OperatorCertificate};

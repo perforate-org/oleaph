@@ -144,7 +144,9 @@ module registry {
   /// region meta listens; `Listen` is the `serial`th word of a node's
   /// operator on where the node listens; `Require` sets what members
   /// must meet; `Split` hands the keys of shard `shard`'s span from `at`
-  /// on to a new shard, as the `gen`th change of its span.
+  /// on to a new shard, as the `gen`th change of its span; `Anchor`
+  /// records the checkpoint of shard `shard` at `height`, which its
+  /// committee certifies (`AnchorCertificate`).
   type Mutation =
     | Charter({ shard: int, members: Set[str], name: str })
     | Change({ shard: int, epoch: int, members: Set[str] })
@@ -155,6 +157,7 @@ module registry {
     | Listen({ node: str, serial: int })
     | Require(Requirements)
     | Split({ shard: int, gen: int, at: int })
+    | Anchor({ shard: int, height: int })
 
   /// What a version of the registry says.
   type Registry = {
@@ -183,6 +186,9 @@ module registry {
     // Each split, by the shard and the epoch of the span it split: its
     // key and the new shard (`registry/split`).
     splits: (int, int) -> (int, int),
+    // Each shard with a checkpoint anchored: the height of the last
+    // (`registry/anchor`).
+    anchors: int -> int,
   }
 
   /// The span a shard's replica holds: its first key, its bound, and its
@@ -258,6 +264,11 @@ module registry {
       .filter(t => r.spaces.get(t) == r.spaces.get(s) and r.starts.get(t) > r.starts.get(s))
       .fold(End, (bound, t) => if (r.starts.get(t) < bound) r.starts.get(t) else bound)
 
+  /// The height of the last checkpoint of shard `s` that `r` anchors, 0
+  /// before the first.
+  pure def anchorOf(r: Registry, s: int): int =
+    if (r.anchors.keys().contains(s)) r.anchors.get(s) else 0
+
   /// The id a split hands out on `r`: one past every id it records.
   pure def fresh(r: Registry): int =
     r.committees.keys().fold(0, (most, t) => if (t > most) t else most) + 1
@@ -302,6 +313,11 @@ module registry {
         and r.starts.get(d.shard) < d.at and d.at < endOf(r, d.shard)
         and fresh(r) <= MaxShards + 2
         and quorumOf(r.committees.get(d.shard), signers)
+    // Of any shard, s0 too: its committee of today certifies it, and it
+    // is past the one anchored before.
+    | Anchor(a) =>
+      r.committees.keys().contains(a.shard) and a.height > anchorOf(r, a.shard)
+        and quorumOf(r.committees.get(a.shard), signers)
   }
 
   /// `r` with `m` made.
@@ -351,6 +367,7 @@ module registry {
         gens: r.gens.set(d.shard, d.gen + 1).put(right, d.gen + 1),
         splits: r.splits.put((d.shard, d.gen), (d.at, right)),
       }
+    | Anchor(a) => { ...r, anchors: r.anchors.put(a.shard, a.height) }
   }
 
   /// The shard a mutation is about, and the committee it rests on.
@@ -365,12 +382,15 @@ module registry {
     | Listen(_) => (0, Set())
     | Require(_) => (0, r.committees.get(0))
     | Split(d) => (d.shard, r.committees.get(d.shard))
+    | Anchor(a) => (a.shard, r.committees.get(a.shard))
   }
 
   /// The serials an operator's word or a set of requirements may have,
   /// the least cores a set may ask, and its shares: bounds for the model
   /// checker.
   pure val Serials: Set[int] = 1.to(2)
+  /// The heights a checkpoint to anchor may have.
+  pure val Heights: Set[int] = 1.to(2)
   pure val Leasts: Set[int] = Set(0, 8)
   pure val Shares: Set[Share] = Set(Any, Faults, Most(1))
 
@@ -388,6 +408,7 @@ module registry {
     starts: Map(),
     gens: Map(),
     splits: Map(),
+    anchors: Map(),
   }
 
   /// The names a charter may give its namespace: a new one, and one a
@@ -408,6 +429,7 @@ module registry {
       .union(tuples(Nodes, Serials).map(t => Listen({ node: t._1, serial: t._2 })))
       .union(tuples(Serials, Leasts, Shares).map(t => Require({ serial: t._1, least: t._2, share: t._3 })))
       .union(tuples(Shards, 0.to(1), Keys).map(t => Split({ shard: t._1, gen: t._2, at: t._3 })))
+      .union(tuples(0.to(MaxShards), Heights).map(t => Anchor({ shard: t._1, height: t._2 })))
 
   // ------------------------------------------------------------------
   // Actions
@@ -528,6 +550,7 @@ module registry {
     | Listen(_) => false
     | Require(_) => false
     | Split(_) => false
+    | Anchor(_) => false
   }
 
   /// The name a charter gives its namespace, or none.
@@ -541,6 +564,7 @@ module registry {
     | Listen(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
+    | Anchor(_) => Set()
   }
 
   /// No id or name is handed out twice: each charter names a shard no
@@ -563,7 +587,28 @@ module registry {
     | Locate(_) => true
     | Listen(_) => true
     | Require(_) => true
+    | Anchor(_) => true
   })
+
+  /// An anchor never goes back: each checkpoint recorded is past the one
+  /// the registry anchored of its shard before, and no other mutation
+  /// moves an anchor.
+  val anchored: bool = log.keys().forall(i =>
+    val before = history.get(i - 1)
+    val after = history.get(i)
+    before.committees.keys().forall(s => anchorOf(after, s) >= anchorOf(before, s))
+      and match log.get(i).mutation {
+        | Anchor(a) => anchorOf(after, a.shard) == a.height and a.height > anchorOf(before, a.shard)
+        | Charter(_) => after.anchors == before.anchors
+        | Change(_) => after.anchors == before.anchors
+        | Mix(_) => after.anchors == before.anchors
+        | Feed(_) => after.anchors == before.anchors
+        | Unfeed(_) => after.anchors == before.anchors
+        | Locate(_) => after.anchors == before.anchors
+        | Listen(_) => after.anchors == before.anchors
+        | Require(_) => after.anchors == before.anchors
+        | Split(_) => after.anchors == before.anchors
+      })
 
   /// The serial of `operator`'s word that `m` is, or none.
   pure def serialOf(m: Mutation, operator: str): Set[int] = match m {
@@ -576,6 +621,7 @@ module registry {
     | Listen(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
+    | Anchor(_) => Set()
   }
 
   /// The serial of `node`'s operator's word on where it listens that `m`
@@ -590,6 +636,7 @@ module registry {
     | Locate(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
+    | Anchor(_) => Set()
   }
 
   /// The serial of the requirements `m` sets, or none.
@@ -603,6 +650,7 @@ module registry {
     | Locate(_) => Set()
     | Listen(_) => Set()
     | Split(_) => Set()
+    | Anchor(_) => Set()
   }
 
   /// No word of an operator's, and no set of requirements, is played
@@ -621,6 +669,7 @@ module registry {
     | Feed(_) => true
     | Unfeed(_) => true
     | Split(_) => true
+    | Anchor(_) => true
   })
 
   /// The committee a record seats, or none.
@@ -634,6 +683,7 @@ module registry {
     | Listen(_) => Set()
     | Require(_) => Set()
     | Split(_) => Set()
+    | Anchor(_) => Set()
   }
 
   /// Every committee seated meets what the registry required when it
@@ -666,6 +716,7 @@ module registry {
       | Change(_) => byCommittee
       | Require(_) => byCommittee
       | Split(_) => byCommittee
+      | Anchor(_) => byCommittee
       | Locate(l) => faulty(l.operator) or consented.contains((l.operator, r.mutation))
       | Listen(l) => faulty(Owner.get(l.node)) or consented.contains((Owner.get(l.node), r.mutation))
     })
@@ -702,7 +753,7 @@ module registry {
 
   val safety: bool =
     versioned and freshIds and advancing and chained and required and consentedTo and followers and tiled
-      and inStep and fedByOperator and oneFeed
+      and inStep and fedByOperator and oneFeed and anchored
 }
 
 /// Four operators, one of them faulty, a node each in s0's first
@@ -1023,6 +1074,40 @@ module n4f1 {
 
   /// Nor does a shard follow before it has a replica.
   run unbornTest = charterTest.then(follow(2, 1)).fail()
+
+  /// The shard's committee anchors its checkpoints, each past the last:
+  /// the one at height 2, and then no more at 1 or 2.
+  run anchorTest =
+    val committee = Set("a1", "b1", "c1")
+    val first = Anchor({ shard: 1, height: 1 })
+    val second = Anchor({ shard: 1, height: 2 })
+    charterTest
+      .then(consent(committee, first))
+      .then(consent(committee, second))
+      .then(record(first, committee))
+      .expect(anchorOf(now, 1) == 1 and anchorOf(now, 0) == 0 and safety)
+      .then(record(second, committee))
+      .expect(anchorOf(now, 1) == 2 and safety)
+
+  /// An anchor does not go back to a checkpoint before the last, nor is
+  /// the last anchored again.
+  run staleAnchorTest =
+    val first = Anchor({ shard: 1, height: 1 })
+    anchorTest.then(record(first, Set("a1", "b1", "c1"))).fail()
+
+  run sameAnchorTest =
+    val second = Anchor({ shard: 1, height: 2 })
+    anchorTest.then(record(second, Set("a1", "b1", "c1"))).fail()
+
+  /// The faulty operator's node alone anchors nothing, nor is a shard
+  /// never chartered anchored.
+  run forgedAnchorTest =
+    val forged = Anchor({ shard: 1, height: 1 })
+    charterTest.then(record(forged, Set("d1", "d"))).fail()
+
+  run unknownAnchorTest =
+    val stray = Anchor({ shard: 2, height: 1 })
+    charterTest.then(record(stray, Set("a1", "b1", "c1"))).fail()
 
   /// The faulty operator's node alone does not split it.
   run forgedSplitTest =
