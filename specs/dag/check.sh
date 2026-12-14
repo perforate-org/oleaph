@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# The checks of dag.qnt, the BFT consensus on an uncertified DAG. Run
+# through specs/check.sh, which runs every spec's checks.
+set -euo pipefail
+cd "$(dirname "$0")"
+# shellcheck source=../common.sh
+. ../common.sh
+spec=dag.qnt
+# A round takes a step of each correct member to propose and one to take
+# the others' blocks in, between the faulty ones' and the commits: forty
+# steps seldom reach the fourth round, where the first anchor is.
+steps="${QUINT_STEPS:-100}"
+# The scenarios name each step and leave nothing to chance.
+scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
+# The instances whose scenarios hold of the protocol.
+instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f0 n6f1 n7f2 n9f2)
+
+if runs mutants; then
+  step "typecheck"
+  quint typecheck "$spec"
+
+  # The scenarios also show that the states which make `safety` worth
+  # checking are reachable: a block committed on the fast path, on a
+  # quorum's claims, on one claim in an anchor's history and as the one
+  # block an anchor's history leaves; a slot skipped on a quorum's
+  # claims, on one claim and for the blocks that do not vote for its
+  # block; an equivocating leader's slot that an anchor leaves to the
+  # next. In n4f2, with more faults than tolerated, and in n4f1p2, with a
+  # fast path that does without more votes than four members allow, two
+  # blocks of a slot are committed.
+  for main in "${instances[@]}" n4f2 n4f1p2; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$spec"
+  done
+
+  mutants=(
+    "quorums of 2f + 1|s/Quorum: int = N - F/Quorum: int = 2 * F + 1/"
+    "the fast path on one vote fewer|s/FastQuorum: int = N - P/FastQuorum: int = N - P - 1/"
+    "a vote for another block of the slot is a vote|s/x\.round == t\.round \+ 1 and refs\(x\)\.contains\(t\)/x.round == t.round + 1 and refs(x).exists(p => p.author == t.author and p.round == t.round)/"
+    "a claim to commit on less than a quorum|s/supporters\(dag, t\)\.size\(\) >= Quorum/supporters(dag, t).size() >= Quorum - 1/"
+    "a claim to skip on less than a quorum|s/skippers\(dag, slot\)\.size\(\) >= Quorum/skippers(dag, slot).size() >= Quorum - 1/"
+    "a claim to skip on the votes that eliminate|s/skippers\(dag, slot\)\.size\(\) >= Quorum/skippers(dag, slot).size() > Opposing/"
+    "takes a block in before its claims are checked|s/forall\(k => holds\(dag, \{ round: b\.round - 2, rank: k \}, claimOf\(b, k\)\)\)/forall(k => true)/"
+    "takes a block in before what it refers to|s/    refs\(b\)\.subseteq\(dag\),\n//"
+    "a leader sweeps less than a quorum|s/      or authors\(content\.refs\.filter\(p => p\.round == b\.round - 1\)\)\.size\(\) >= Quorum,/      or authors(content.refs.filter(p => p.round == b.round - 1)).size() >= 1,/"
+    "votes for both blocks of an equivocating leader|s/earlier\.filter\(b => b\.version == pick or not\(earlier\.contains\(\{ \.\.\.b, version: pick \}\)\)\)/earlier/"
+    "eliminated by f + p blocks|s/against\.size\(\) > Opposing,/against.size() >= Opposing,/"
+    "an equivocating leader's own block eliminates|s/against\.exclude\(Set\(leaderOf\(slot\)\)\)\.size\(\) >= Opposing/against.size() >= Opposing/"
+    "equivocation eliminates nothing sooner|s/reached\.filter\(d => inSlot\(d, slot\)\)\.size\(\) >= 2,/reached.filter(d => inSlot(d, slot)).size() >= 3,/"
+    "commits the first of the blocks left|s/else if \(survivors\.size\(\) == 1\)/else if (survivors.size() >= 1)/"
+    "a claim in the history counts for nothing|s/if \(claimed != Set\(\)\)\n/if (false)\n/"
+    "a claim to skip in the history counts for nothing|s/else if \(claimers\(reached, slot, CertSkip\) != Set\(\)\)/else if (false)/"
+    "an anchor of the round after|s/slotOf\(j\)\.round < slot\.round \+ 3/slotOf(j).round < slot.round + 1/"
+    "passes over an undecided anchor|s/\| Undecided => \{ \.\.\.search, settled: true \}/| Undecided => search/"
+    "gives the decisions past an undecided slot|s/if \(out\.length\(\) == i and each\.get\(i\) != Undecided\)/if (each.get(i) != Undecided)/"
+  )
+  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2
+fi
+
+if runs simulate; then
+  # A run of a hundred steps takes a second, ten times those of the other
+  # specs, and there are eight instances: a tenth as many runs of each.
+  samples=$((samples / 10))
+  simulate "$spec" "${instances[@]}"
+
+  # Witnesses: random runs reach the ways of deciding a slot that a few
+  # hundred of them seldom miss. The scenarios reach the others: a slot
+  # skipped by an anchor, and one an anchor leaves to the next.
+  reaches() {
+    step "simulation of $1 reaches: not $2"
+    if quint run "${backend[@]}" --main "$1" --invariant "$2" \
+      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      echo "no run reached it"
+      return 1
+    fi
+  }
+  for witness in noFastCommit noDirectSkip noSurvivorCommit; do
+    reaches n4f1 "$witness"
+  done
+  for witness in noSlowCommit noClaimedCommit; do
+    reaches n4f1p0 "$witness"
+  done
+fi
+
+if runs verify; then
+  step "model checking of n4f1: safety in every run of $depth steps"
+  quint verify --main n4f1 --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+fi

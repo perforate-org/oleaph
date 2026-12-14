@@ -16,6 +16,7 @@ Rust の Kani 証明(`#[cfg(kani)]`)がコード片の全域性と往復を証�
 | `raft/raft.qnt` | CFT シャードの合意(`crates/replication/cft` の `Core`、自前の Raft の核): 選挙、並列追記(リーダーは自分の同期を待たずに送る)、ディスクが持つ分だけの確認と、過半数のディスクによるコミット、同期していない分を失うクラッシュ、joint consensus によるメンバー変更と learner、スナップショット、pre-vote とリーダーを待つフォロワーの粘り、リーダーのリース読み、リーダーの移譲(`handOver`)、1 台からのシャードの立ち上げ(`found`) |
 | `early/early.qnt` | 耐久性 `leader` で CFT シャードのリーダーが書き込みに早く返すこと(`crates/replication/raft` の cft 版 `Replica::write`、`crates/replication/cft` の `Handle::append`・`Handle::fence`): 適用済みの状態で書き込みを検査し、自分の任期の最初の項目と、それより後の柵(ロックや分割)がないときだけ追記の時点で返す。読みは早く返した書き込みの確定を待つ |
 | `curp/curp.qnt` | CFT シャードの速い経路(CURP。核は `crates/replication/cft` の `witness.rs` と `Core::witness`・`Core::accept`・`Core::take_back`・`Core::commit_to`): 書き込みをリーダーと全レプリカへ同時に送り、リーダーの追記と超過半数(f + ⌈f/2⌉ + 1)の証人の記録で1往復で完了する。証人は同じキーの別の記録を持てば断り、記録には自分の任期を付け、書き手はリーダーの任期の記録だけを数える。新しいリーダーは投票した過半数の記録から ⌈f/2⌉ + 1 個以上にある書き込みを取り戻す |
+| `dag/dag.qnt` | BFT の合意を DAG 型に作り直す設計(引き継ぎ仕様 2026-12-14、Bluestreak の疎な参照 × FinWhale の 2δ の速い経路 × Mysticeti の確定規則)。まだ従うコードはない: `rounds/rounds.qnt` の合意を置き換える核がこれに従い、その実行を再生する |
 
 `itf/` は仕様ではなく、モデルの実行(ITF トレース)を読む Rust の crate `oleaph-itf`。実装側の
 トレースの再生(`crates/replication/bft`、`crates/storage`、`crates/meta`)が使う。
@@ -748,6 +749,86 @@ Apalache を数分で終わらせる工夫:
 順位ごとに2票目を出す変異は入れない: 記録が手元のブロックを残すので、同じ順位の2つ目を持てば
 その順位は失格になり、変異はモデルの振る舞いを変えない。`n4f2`(故障2台)では、確定したブロックの横に
 公証済みブロックができ `safety` が破れることを示す。
+
+## `dag/dag.qnt`
+
+### dag: モデル
+
+- 各メンバーはラウンドごとに 1 ブロックを作る。ラウンドごとに `Ranks` 個のリーダー枠があり、
+  持ち主は順番で決まる(評判による入れ替えは確定した列の関数なので、モデルでは固定)。
+- リーダーでないブロックは、自分の直前のブロックと、直前のラウンドの各リーダー枠のブロックを
+  高々 1 つ参照する。参照が賛成票、参照しないのがスキップ票。リーダーのブロックはさらに、持って
+  いる全員の最新ブロック(定足数 n − f 人ぶんの直前ラウンドのブロックを含む)を参照する。
+- ラウンド r のブロックは、ラウンド r − 2 の各リーダー枠について、自分の DAG が示すものを
+  主張する: 定足数の賛成(`CertCommit`)、定足数のスキップ(`CertSkip`)、どちらでもない。
+- 取り込みの前の検査: 参照先と、直前ラウンドの定足数ぶんのブロックを持ち、主張を自分の DAG で
+  確かめてから取り込む。だから正直なメンバーが持つブロックの主張は、誰が作ったものでも正しい。
+- 枠 (L, r) の決め方(後ろの枠から): ① n − p 人の賛成で確定(速い経路)、② r + 2 の定足数が
+  `CertCommit` を主張して確定、③ r + 2 の定足数が `CertSkip` を主張してスキップ、④ それ以外は
+  r + 3 以降の確定済みのリーダーブロック(アンカー)の履歴で決める。履歴に主張があればそれに従い、
+  なければ、賛成しないブロックが f + p 人ぶんを超える(リーダーが二重に作ったと分かるときは、
+  リーダーを除いて f + p 人ぶん)ブロックを消す。残りが無ければスキップ、1 つなら確定、2 つ以上なら
+  次のアンカーに任せる。未決のアンカーは飛び越さない。
+- ネットワークは作られたブロック全部の置き場で、取り込む順は任意。時間は入れていない
+  (タイムアウトは活性のためで、安全性には関わらない)。嘘つきは 1 ラウンドに 2 つまでブロックを
+  作り、整った形なら中身は任意。
+
+### dag: 保証すること(`safety`、不変条件)
+
+- `agreement`・`ordered`: 正直なメンバーが出した決定の列は、どの 2 つも一方がもう一方の接頭辞
+  (メンバー同士でも、同じメンバーの前後でも)。確定したサブ DAG の列も同じ。
+- `proposesOnce`・`closed`: 正直なメンバーは 1 ラウンドに整ったブロックを 1 つだけ作り、持って
+  いるブロックの参照先はすべて持っている。
+- `claimsAgree`: 正直なメンバーが持つブロックは、1 つの枠に食い違う主張をしない。
+
+### dag: 保証しないこと
+
+- **活性**: 時間がないので、いつか確定することは見ていない。
+- **中身と状態**: ブロックの中身、ヘッダの状態の証言、暇なときに止まる規則(Idle-Drain)は
+  まだ入れていない。委員会の交代もない(1 エポック)。
+- **有限の範囲だけ**: 4 人で 5〜6 ラウンドまで、6・7・9 人は 3〜4 ラウンドまで。組み合わせ
+  (Bluestreak × FinWhale)はどちらの論文にも無いので、安全性の証明は別に要る。
+
+### dag: 前提が空虚でないこと(場面、`quint test`)
+
+決め方のそれぞれに届く場面がある: 速い経路(`theFastPathCommitsTest`)、定足数の主張での確定
+(`aQuorumsClaimsCommitTest`、p = 0 の `n4f1p0`。p = f では定足数と速い経路の票数が同じなので
+届かない)、主張でのスキップ(`aSilentLeadersSlotIsSkippedTest`)、アンカーの履歴の主張での確定と
+スキップ、消されてのスキップ(`aBlockThreeDoNotVoteForIsEliminatedTest`)、残った 1 つの確定、
+次のアンカーへの持ち越し。引き継ぎ仕様の反例もそのまま場面にしてある:
+
+- 反例 A(リーダーの二重提案、`anEquivocatingLeadersSlotWaitsForTheVotesTest` と
+  `neitherBlockOfAnEquivocatingLeaderIsPickedTest`): n2 が速い経路で片方を確定したあと、n3 と n4
+  からは 2 つの実行が同じに見える。ラウンド 4 のアンカーはどちらも選ばず持ち越し、n2 の票を
+  拾ったラウンド 5 のアンカーが決める。
+- 反例 B(投票者の二重投票、`anEquivocatingVotersSkipEliminatesNothingTest`): 賛成 2・スキップ 2
+  に見えても、スキップの主張にも消去にも足りず、アンカーが確定する。
+- `noAnchorBeforeTheVotesTest`・`noAnchorPastAnUndecidedOneTest`: 票を持たない早いアンカーや、
+  未決のアンカーを飛び越した後ろのアンカーでは決めない。
+- `n4f2`(嘘つき 2 人)と `n4f1p2`(p が大きすぎる)では、1 つの枠で 2 つのブロックが確定する。
+
+### dag: 感度分析
+
+`check.sh` の変異体 19 個は、どれも場面が捕まえる。
+
+| 変異体 | 壊す規則 |
+| --- | --- |
+| quorums of 2f + 1 | 定足数は n − f(`n6f1` で 2f + 1 = 3 は足りない) |
+| the fast path on one vote fewer | 速い経路は n − p 票 |
+| a vote for another block of the slot is a vote | 票はそのブロックへの参照 |
+| a claim to commit / to skip on less than a quorum | 主張は定足数の票で |
+| a claim to skip on the votes that eliminate | スキップの主張は消去の f + p + 1 でなく定足数(反例 B) |
+| takes a block in before its claims are checked / before what it refers to | 取り込みの前の検査 |
+| a leader sweeps less than a quorum | リーダーは定足数ぶんの直前ラウンドを参照する |
+| votes for both blocks of an equivocating leader | 1 つの枠に 1 票 |
+| eliminated by f + p blocks | 消去は f + p 人ぶんを超えたとき |
+| an equivocating leader's own block eliminates | 二重提案のときはリーダーを数えない(反例 A) |
+| equivocation eliminates nothing sooner | 二重提案が分かれば f + p 人ぶんで消す |
+| commits the first of the blocks left | 2 つ残れば持ち越す(反例 A) |
+| a claim (to skip) in the history counts for nothing | アンカーは履歴の主張に従う |
+| an anchor of the round after | アンカーは r + 3 以降 |
+| passes over an undecided anchor | 未決のアンカーを飛び越さない |
+| gives the decisions past an undecided slot | 出すのは最初の未決の枠の手前まで |
 
 ## 実行
 

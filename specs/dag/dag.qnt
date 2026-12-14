@@ -186,6 +186,10 @@ module dag {
   pure def block(author: str, round: int): Block = { author: author, round: round, version: 0 }
   pure val Genesis: Set[Block] = Replicas.map(r => block(r, 0))
   pure val NoClaims: int -> Claim = 0.to(Ranks - 1).mapBy(_ => NoClaim)
+  /// The second block a faulty author makes of a round.
+  pure def second(author: str, round: int): Block = { author: author, round: round, version: 1 }
+  /// The first blocks of `round` of the members `vs`.
+  pure def at(round: int, vs: Set[str]): Set[Block] = vs.map(v => block(v, round))
 
   pure def authors(bs: Set[Block]): Set[str] = bs.map(b => b.author)
 
@@ -201,7 +205,8 @@ module dag {
   /// The block of `bs` its author made first: of the blocks of one slot,
   /// the one a decision picks, should two qualify (which `safety` rules
   /// out).
-  pure def first(bs: Set[Block]): Block = bs.filter(b => bs.forall(c => b.version <= c.version)).getOnlyElement()
+  pure def first(bs: Set[Block]): Block =
+    bs.fold({ author: "", round: 0, version: 2 }, (least, b) => if (b.version < least.version) b else least)
 
   def refs(b: Block): Set[Block] = blocks.get(b).refs
   def claimOf(b: Block, rank: int): Claim = blocks.get(b).claims.get(rank)
@@ -224,14 +229,28 @@ module dag {
   def claimers(dag: Set[Block], slot: Slot, claim: Claim): Set[str] =
     authors(dag.filter(c => c.round == slot.round + 2 and claimOf(c, slot.rank) == claim))
 
+  /// Whether a quorum's blocks in `dag` vote for `t`.
+  def backed(dag: Set[Block], t: Block): bool = supporters(dag, t).size() >= Quorum
+
+  /// Whether a quorum's blocks in `dag` vote to skip `slot`.
+  def passed(dag: Set[Block], slot: Slot): bool = skippers(dag, slot).size() >= Quorum
+
   /// What `dag` shows of `slot`: the claim a correct member with that DAG
   /// makes two rounds on.
   def shown(dag: Set[Block], slot: Slot): Claim = {
-    val backed = dag.filter(t => inSlot(t, slot) and supporters(dag, t).size() >= Quorum)
-    if (backed != Set()) CertCommit(first(backed))
-    else if (skippers(dag, slot).size() >= Quorum) CertSkip
+    val found = dag.filter(t => inSlot(t, slot) and backed(dag, t))
+    if (found != Set()) CertCommit(first(found))
+    else if (passed(dag, slot)) CertSkip
     else NoClaim
   }
+
+  /// Whether `claim` of `slot` is true of `dag`.
+  def holds(dag: Set[Block], slot: Slot, claim: Claim): bool =
+    match claim {
+      | NoClaim => true
+      | CertCommit(t) => dag.contains(t) and inSlot(t, slot) and backed(dag, t)
+      | CertSkip => passed(dag, slot)
+    }
 
   /// The claims a correct member with `dag` makes in `round`.
   def claimsIn(dag: Set[Block], round: int): int -> Claim =
@@ -262,24 +281,17 @@ module dag {
     wellFormed(b, blocks.get(b)),
     refs(b).subseteq(dag),
     b.round < 2 or authors(dag.filter(p => p.round == b.round - 1)).size() >= Quorum,
-    0.to(Ranks - 1).forall(k => {
-      val slot = { round: b.round - 2, rank: k }
-      match claimOf(b, k) {
-        | NoClaim => true
-        | CertCommit(t) => dag.contains(t) and inSlot(t, slot) and supporters(dag, t).size() >= Quorum
-        | CertSkip => skippers(dag, slot).size() >= Quorum
-      }
-    }),
+    0.to(Ranks - 1).forall(k => holds(dag, { round: b.round - 2, rank: k }, claimOf(b, k))),
   }
 
   /// `dag` with the blocks of `bs` a member with it takes in, each once
   /// it may: a block may wait for another of `bs`.
   def taking(dag: Set[Block], bs: Set[Block]): Set[Block] =
-    range(0, MaxRound + 1).foldl(dag, (had, _) => had.union(bs.filter(b => acceptable(had, b))))
+    range(0, MaxRound + 1).foldl(dag, (had, _) => had.union(bs.exclude(had).filter(b => acceptable(had, b))))
 
   /// `b` and every block it reaches through references.
   def history(b: Block): Set[Block] =
-    range(0, b.round + 1).foldl({ reach: Set(b), front: Set(b) }, (acc, _) => {
+    range(0, MaxRound).foldl({ reach: Set(b), front: Set(b) }, (acc, _) => {
       val older = acc.front.fold(Set(), (found, x) => found.union(refs(x)))
       { reach: acc.reach.union(older), front: older }
     }).reach
@@ -320,7 +332,7 @@ module dag {
   /// `later`.
   def indirect(later: int -> Decision, i: int): Decided = {
     val slot = slotOf(i)
-    range(i + 1, Slots).foldl({ settled: false, found: { decision: Undecided, ways: Set() } }, (search, j) =>
+    range(0, Slots).foldl({ settled: false, found: { decision: Undecided, ways: Set() } }, (search, j) =>
       if (search.settled or slotOf(j).round < slot.round + 3) search
       else match later.get(j) {
         | Skip => search
@@ -399,35 +411,56 @@ module dag {
   pure def referred(dag: Set[Block], own: Block, round: int, pick: int): Set[Block] = {
     val others = picked(dag, round, pick).filter(b => b.author != own.author)
     val votes = others.filter(b => b.round == round - 1 and leads(b.author, b.round))
-    val tips = others.filter(b => others.forall(c => c.author != b.author or c.round <= b.round))
-    if (leads(own.author, round)) Set(own).union(votes).union(tips) else Set(own).union(votes)
+    if (leads(own.author, round)) Set(own).union(votes).union(latest(others)) else Set(own).union(votes)
   }
 
-  /// Correct member `v` proposes in the round after its last, once it
-  /// holds a quorum's blocks of that one, with `pick` for the block of an
-  /// equivocating author to refer to.
-  action propose(v: str, pick: int): bool = {
+  /// The block of each author in `bs` of the last round: `bs` holds one
+  /// of an author and round.
+  pure def latest(bs: Set[Block]): Set[Block] = {
+    val last = bs.fold(Replicas.mapBy(_ => -1), (most, b) => if (most.get(b.author) < b.round) most.set(b.author, b.round) else most)
+    bs.filter(b => b.round == last.get(b.author))
+  }
+
+  /// Whether correct member `v` may propose in the round after its last:
+  /// it holds a quorum's blocks of that one.
+  def mayPropose(v: str): bool = {
+    val s = replicas.get(v)
+    s.round < MaxRound and (s.round == 0 or authors(s.seen.filter(p => p.round == s.round)).size() >= Quorum)
+  }
+
+  /// The block correct member `v` proposes next, with `pick` for the
+  /// block of an equivocating author to refer to.
+  def proposal(v: str, pick: int): { block: Block, content: Content } = {
     val s = replicas.get(v)
     val r = s.round + 1
-    val b = block(v, r)
-    all {
-      r <= MaxRound,
-      r == 1 or authors(s.seen.filter(p => p.round == r - 1)).size() >= Quorum,
-      blocks' = blocks.put(b, { refs: referred(s.seen, block(v, r - 1), r, pick), claims: claimsIn(s.seen, r) }),
-      replicas' = replicas.set(v, { round: r, seen: s.seen.union(Set(b)) }),
-      outputs' = outputs,
-      ways' = ways,
+    {
+      block: block(v, r),
+      content: { refs: referred(s.seen, block(v, s.round), r, pick), claims: claimsIn(s.seen, r) },
     }
   }
 
-  /// Correct member `v` takes in those of the blocks `bs` it may.
-  action take(v: str, bs: Set[Block]): bool = {
-    val s = replicas.get(v)
-    val had = taking(s.seen, bs.intersect(blocks.keys()))
+  /// The correct members `vs` each propose in the round after their
+  /// last: one in a step of a run, more in a step of a scenario, which
+  /// is those members' steps one after another.
+  action propose(vs: Set[str], pick: int): bool = all {
+    vs.forall(v => mayPropose(v)),
+    blocks' = vs.fold(blocks, (made, v) => made.put(proposal(v, pick).block, proposal(v, pick).content)),
+    replicas' = vs.fold(replicas, (rs, v) => rs.set(v, {
+      round: replicas.get(v).round + 1,
+      seen: replicas.get(v).seen.union(Set(proposal(v, pick).block)),
+    })),
+    outputs' = outputs,
+    ways' = ways,
+  }
+
+  /// The correct members `vs` each take in those of the blocks `bs` they
+  /// may, each at least one.
+  action take(vs: Set[str], bs: Set[Block]): bool = {
+    val made = bs.intersect(blocks.keys())
     all {
-      had != s.seen,
+      vs.forall(v => taking(replicas.get(v).seen, made) != replicas.get(v).seen),
       blocks' = blocks,
-      replicas' = replicas.set(v, { ...s, seen: had }),
+      replicas' = vs.fold(replicas, (rs, v) => rs.set(v, { ...replicas.get(v), seen: taking(replicas.get(v).seen, made) })),
       outputs' = outputs,
       ways' = ways,
     }
@@ -437,8 +470,12 @@ module dag {
   action receive(v: str, b: Block): bool = all {
     blocks.keys().contains(b),
     acceptable(replicas.get(v).seen, b),
-    take(v, Set(b)),
+    take(Set(v), Set(b)),
   }
+
+  /// The slots correct member `v` has decided, up to the first it has
+  /// not.
+  def decidedBy(v: str): List[Decision] = decidedPrefix(decisions(replicas.get(v).seen).decided)
 
   /// Correct member `v` decides what its DAG commits, and gives it.
   action commit(v: str): bool = {
@@ -452,22 +489,24 @@ module dag {
     }
   }
 
-  /// Faulty member `f` makes its block `version` of round `r` with any
-  /// content: correct members take in none that is not well formed.
-  action faultyPropose(f: str, r: int, version: int, content: Content): bool = {
-    val b = { author: f, round: r, version: version }
-    all {
-      Faulty.contains(f),
-      1 <= r and r <= MaxRound,
-      not(blocks.keys().contains(b)),
-      content.refs.subseteq(blocks.keys()),
-      wellFormed(b, content),
-      blocks' = blocks.put(b, content),
-      replicas' = replicas,
-      outputs' = outputs,
-      ways' = ways,
-    }
+  /// A faulty member makes the block `b` with any content: correct
+  /// members take in none that is not well formed.
+  action faultyPropose(b: Block, content: Content): bool = all {
+    Faulty.contains(b.author),
+    1 <= b.round and b.round <= MaxRound,
+    Versions.contains(b.version),
+    not(blocks.keys().contains(b)),
+    content.refs.subseteq(blocks.keys()),
+    wellFormed(b, content),
+    blocks' = blocks.put(b, content),
+    replicas' = replicas,
+    outputs' = outputs,
+    ways' = ways,
   }
+
+  /// A faulty member makes the block `b`, which refers to `past` and
+  /// claims nothing.
+  action faulty(b: Block, past: Set[Block]): bool = faultyPropose(b, { refs: past, claims: NoClaims })
 
   action correctStep = {
     nondet v = Correct.oneOf()
@@ -475,13 +514,13 @@ module dag {
     any {
       {
         nondet pick = Versions.oneOf()
-        propose(v, pick)
+        propose(Set(v), pick)
       },
       {
         nondet b = blocks.keys().exclude(s.seen).oneOf()
         receive(v, b)
       },
-      take(v, blocks.keys()),
+      take(Set(v), blocks.keys()),
       commit(v),
     }
   }
@@ -490,20 +529,24 @@ module dag {
   /// claim from all the blocks made but those of `drop`, after either of
   /// its own blocks, with or without the claims.
   action faultyStep = {
-    nondet f = Faulty.oneOf()
-    nondet r = 1.to(MaxRound).oneOf()
-    nondet version = Versions.oneOf()
+    val made = blocks.keys()
+    // The blocks the faulty members may make now, so that the evaluator
+    // has few choices to go through that lead nowhere.
+    val open = tuples(Faulty, 1.to(MaxRound), Versions)
+      .map(t => { author: t._1, round: t._2, version: t._3 })
+      .filter(b => not(made.contains(b)) and made.exists(p => p.author == b.author and p.round == b.round - 1))
+    nondet b = open.oneOf()
     nondet before = Versions.oneOf()
     nondet pick = Versions.oneOf()
     nondet drop = Replicas.oneOf()
     nondet claiming = Set(true, false).oneOf()
-    val own = { author: f, round: r - 1, version: before }
-    val dag = blocks.keys().filter(b => b.author != drop)
+    val own = { author: b.author, round: b.round - 1, version: before }
+    val dag = made.filter(p => p.author != drop)
     all {
-      blocks.keys().contains(own),
-      faultyPropose(f, r, version, {
-        refs: referred(dag, own, r, pick),
-        claims: if (claiming) claimsIn(dag, r) else NoClaims,
+      made.contains(own),
+      faultyPropose(b, {
+        refs: referred(dag, own, b.round, pick),
+        claims: if (claiming) claimsIn(dag, b.round) else NoClaims,
       }),
     }
   }
@@ -580,22 +623,19 @@ module dag {
   }
 }
 
-/// Four members' leaders in turn: n1 leads round 1 first, n2 second, and
-/// so on.
-module four {
-  pure val Order: int -> (int -> str) = Map(
-    1 -> Map(0 -> "n1", 1 -> "n2"),
-    2 -> Map(0 -> "n2", 1 -> "n3"),
-    3 -> Map(0 -> "n3", 1 -> "n4"),
-    4 -> Map(0 -> "n4", 1 -> "n1"),
-    5 -> Map(0 -> "n1", 1 -> "n2"),
-    6 -> Map(0 -> "n2", 1 -> "n3"),
-  )
+/// The members lead in turn: the first leads round 1, with the second
+/// behind it where a round has two leaders, and so on.
+module schedule {
+  pure def turns(members: List[str], rounds: int, ranks: int): int -> (int -> str) =
+    1.to(rounds).mapBy(r => 0.to(ranks - 1).mapBy(k => members[(r - 1 + k) % members.length()]))
+
+  pure val Four: List[str] = List("n1", "n2", "n3", "n4")
 }
 
-/// Four members, n1 faulty, one leader a round.
+/// Four members, n1 faulty: the leader of round 1, whose slot the
+/// scenarios are about. One leader a round.
 module n4f1 {
-  import four.*
+  import schedule.*
   import dag(
     Replicas = Set("n1", "n2", "n3", "n4"),
     Faulty = Set("n1"),
@@ -603,15 +643,208 @@ module n4f1 {
     P = 1,
     MaxRound = 6,
     Ranks = 1,
-    Leaders = Order,
+    Leaders = turns(Four, 6, 1),
   ).*
 
   run toleratedTest = assert(tolerated)
+
+  pure val All: Set[str] = Set("n2", "n3", "n4")
+  pure val b0: Block = block("n1", 1)
+  pure val b1: Block = second("n1", 1)
+
+  /// n1's block of round 1 has the votes of the three correct members,
+  /// which the fast path commits it on.
+  run theFastPathCommitsTest =
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(propose(All, 0))
+      .then(take(All, at(1, Replicas)))
+      .then(propose(All, 0))
+      .then(take(Set("n2"), at(2, Set("n3"))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List() and ways == Set())
+      .then(take(Set("n2"), at(2, Set("n4"))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Commit(b0)) and ways == Set(FastCommit) and safety)
+
+  /// n1 makes no block of round 1: the correct members' blocks of round
+  /// 2 vote to skip its slot, those of round 3 claim so, and the slot is
+  /// skipped on their claims.
+  run aSilentLeadersSlotIsSkippedTest =
+    init
+      .then(propose(All, 0))
+      .then(take(All, at(1, All)))
+      .then(propose(All, 0))
+      .then(take(All, at(2, All)))
+      .expect(decidedBy("n2") == List())
+      .then(propose(All, 0))
+      .expect(All.forall(v => claimOf(block(v, 3), 0) == CertSkip))
+      .then(take(All, at(3, All)))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Skip, Commit(block("n2", 2))) and ways == Set(DirectSkip, FastCommit))
+      .expect(safety)
+
+  /// The correct members take n1's block of round 1 in after they vote
+  /// to skip it, and only two of their blocks of round 2 before they
+  /// claim: no block claims. The leader of round 4 sweeps the three
+  /// blocks of round 2 that do not vote for it, which eliminate it.
+  run aBlockThreeDoNotVoteForIsEliminatedTest =
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(propose(All, 0))
+      .then(take(All, at(1, All)))
+      .then(propose(All, 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(take(Set("n2", "n3"), Set(b0).union(at(2, Set("n1", "n2", "n3")))))
+      .then(take(Set("n4"), Set(b0).union(at(2, Set("n1", "n2")))))
+      .then(propose(All, 0))
+      .expect(All.forall(v => claimOf(block(v, 3), 0) == NoClaim))
+      .then(take(All, at(2, All).union(at(3, All))))
+      .then(propose(All, 0))
+      .then(take(All, at(4, All)))
+      .then(propose(All, 0))
+      .then(take(All, at(5, All)))
+      .then(commit("n2"))
+      .expect(decidedBy("n2")[0] == Skip and ways.contains(EliminatedSkip) and not(ways.contains(DirectSkip)))
+      .expect(safety)
+
+  /// A correct member takes no block in before what it refers to, nor
+  /// one with a claim its own DAG does not show.
+  run aBlockIsCheckedBeforeItIsTakenInTest = {
+    val lie = block("n1", 3)
+    val late = second("n1", 3)
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(propose(All, 0))
+      .then(take(All, at(1, Replicas)))
+      .then(propose(All, 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(faultyPropose(lie, { refs: at(2, Set("n1")), claims: NoClaims.set(0, CertSkip) }))
+      .then(faulty(late, at(2, Set("n1"))))
+      .then(take(Set("n2"), at(2, All)))
+      .expect(not(acceptable(replicas.get("n2").seen, late)))
+      .then(take(Set("n2"), at(2, Set("n1"))))
+      .expect(acceptable(replicas.get("n2").seen, late) and not(acceptable(replicas.get("n2").seen, lie)))
+      .expect(safety)
+  }
+
+  /// A leader's block refers to blocks of the round before of a quorum:
+  /// with fewer, an anchor's history could lack the votes that committed
+  /// a block on the fast path.
+  run aLeaderSweepsAQuorumTest =
+    init
+      .expect(not(wellFormed(block("n1", 5), { refs: at(4, Set("n1", "n2")), claims: NoClaims })))
+      .expect(wellFormed(block("n1", 5), { refs: at(4, Set("n1", "n2", "n3")), claims: NoClaims }))
+
+  /// n2 does not hold n1's block of round 1 when it leads round 2, and
+  /// commits its own block of round 2 before it can decide n1's slot,
+  /// which n3 commits on the fast path: n2's block is no anchor for a
+  /// slot of the round before it, whose votes it need not hold.
+  run noAnchorBeforeTheVotesTest =
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(propose(All, 0))
+      .then(take(Set("n3", "n4"), at(1, Replicas)))
+      .then(take(Set("n2"), at(1, All)))
+      .then(propose(All, 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(take(Set("n3"), at(2, Set("n1", "n2"))))
+      .then(propose(Set("n3"), 0))
+      .then(take(Set("n3"), at(2, Set("n4"))))
+      .then(commit("n3"))
+      .expect(decidedBy("n3") == List(Commit(b0)))
+      .then(take(Set("n2"), Set(b0).union(at(2, Set("n1", "n3"))).union(at(3, Set("n3")))))
+      .then(propose(Set("n2"), 0))
+      .then(faulty(block("n1", 3), at(2, Set("n1", "n2"))))
+      .then(take(Set("n2"), at(3, Set("n1"))))
+      .then(commit("n2"))
+      .expect(decisions(replicas.get("n2").seen).decided.get(1) == Commit(block("n2", 2)))
+      .expect(decidedBy("n2") == List() and safety)
+
+  /// What n3 and n4 hold once n1 has made two blocks of round 1, b0 and
+  /// b1, and of round 2 one that votes for each; n3 votes for b0 and n4
+  /// for b1, and neither holds n2's block of round 2, nor n1's that
+  /// votes for b0, when n4 leads round 4, whose block is committed.
+  /// `fork` leads to it.
+  run split =
+    faulty(second("n1", 2), Set(b1))
+      .then(take(Set("n3"), at(2, Set("n4")).union(Set(second("n1", 2)))))
+      .then(take(Set("n4"), Set(b0).union(at(2, Set("n3"))).union(Set(second("n1", 2)))))
+      .then(propose(Set("n3", "n4"), 0))
+      .expect(claimOf(block("n3", 3), 0) == NoClaim and claimOf(block("n4", 3), 0) == NoClaim)
+      .then(faulty(block("n1", 3), Set(second("n1", 2))))
+      .then(take(Set("n3", "n4"), at(3, Set("n1", "n3", "n4"))))
+      .then(propose(Set("n3", "n4"), 0))
+      .then(faulty(block("n1", 4), at(3, Set("n1", "n3"))))
+      .then(take(Set("n3", "n4"), at(4, Set("n1", "n3", "n4"))))
+      .then(propose(Set("n3", "n4"), 0))
+
+  /// n1 makes b0 and b1, which n3 holds both and n2 and n4 one each,
+  /// before the correct members propose in rounds 1 and 2.
+  run fork =
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(faulty(b1, at(0, Set("n1"))))
+      .then(propose(All, 0))
+      .then(take(All, at(1, All)))
+      .then(take(Set("n3"), Set(b0, b1)))
+
+  /// The handover's first run of an equivocating leader. n2 and n3 vote
+  /// for b0 and n4 for b1; n1's block that votes for b0 reaches n2
+  /// alone, which commits b0 on the fast path. n3 and n4 hold n1's
+  /// other block, which votes for b1: b1 has two votes and b0 one, and
+  /// the anchor of round 4 leaves the slot to the next, since one
+  /// member's block but the leader's own does not vote for either. The
+  /// anchor of round 5 sweeps n2's vote, which eliminates b1.
+  run anEquivocatingLeadersSlotWaitsForTheVotesTest =
+    fork
+      .then(take(Set("n2"), Set(b0)))
+      .then(take(Set("n4"), Set(b1)))
+      .then(propose(All, 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(take(Set("n2"), at(2, Set("n1", "n3"))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Commit(b0)) and ways == Set(FastCommit))
+      .then(split)
+      .then(faulty(block("n1", 5), at(4, Set("n1", "n3", "n4")).union(at(2, Set("n2")))))
+      .then(take(Set("n3"), at(2, Set("n2")).union(at(5, Set("n1", "n4")))))
+      .then(commit("n3"))
+      .expect(decisions(replicas.get("n3").seen).decided.get(3) == Commit(block("n4", 4)))
+      .expect(decidedBy("n3") == List() and ways.contains(Deferred) and safety)
+      .then(take(Set("n4"), at(2, Set("n2")).union(at(5, Set("n1", "n3")))))
+      .then(propose(Set("n3", "n4"), 0))
+      .then(faulty(block("n1", 6), at(5, Set("n1"))))
+      .then(take(Set("n3"), at(6, Set("n1", "n4"))))
+      .then(commit("n3"))
+      .expect(decidedBy("n3") == List(
+        Commit(b0), Skip, Commit(block("n3", 3)), Commit(block("n4", 4)), Commit(block("n1", 5))
+      ))
+      .expect(ways.contains(SurvivorCommit) and ways.contains(ClaimedSkip) and safety)
+
+  /// The handover's second run: n2 and n4 vote for b1 and n3 for b0, and
+  /// n2 commits b1 on the fast path. n3 and n4 hold the blocks they do
+  /// in the first run, so they decide nothing else: neither block is
+  /// committed for having more votes, or for being the first.
+  run neitherBlockOfAnEquivocatingLeaderIsPickedTest =
+    fork
+      .then(take(Set("n2", "n4"), Set(b1)))
+      .then(propose(Set("n2", "n4"), 1))
+      .then(propose(Set("n3"), 0))
+      .then(take(Set("n2"), at(2, Set("n4"))))
+      .then(split)
+      .then(take(Set("n2"), Set(second("n1", 2))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Commit(b1)))
+      .then(faulty(block("n1", 5), at(4, Set("n1", "n3", "n4"))))
+      .then(take(Set("n3"), at(5, Set("n1", "n4"))))
+      .then(commit("n3"))
+      .expect(decisions(replicas.get("n3").seen).decided.get(3) == Commit(block("n4", 4)))
+      .expect(decidedBy("n3") == List() and ways.contains(Deferred) and safety)
 }
 
 /// n4f1 without faults: every run is of correct members.
 module n4f0 {
-  import four.*
+  import schedule.*
   import dag(
     Replicas = Set("n1", "n2", "n3", "n4"),
     Faulty = Set(),
@@ -619,7 +852,7 @@ module n4f0 {
     P = 1,
     MaxRound = 6,
     Ranks = 1,
-    Leaders = Order,
+    Leaders = turns(Four, 6, 1),
   ).*
 
   run toleratedTest = assert(tolerated)
@@ -627,7 +860,7 @@ module n4f0 {
 
 /// n4f1 with two leaders a round.
 module n4f1k2 {
-  import four.*
+  import schedule.*
   import dag(
     Replicas = Set("n1", "n2", "n3", "n4"),
     Faulty = Set("n1"),
@@ -635,8 +868,349 @@ module n4f1k2 {
     P = 1,
     MaxRound = 5,
     Ranks = 2,
-    Leaders = Order,
+    Leaders = turns(Four, 5, 2),
   ).*
 
   run toleratedTest = assert(tolerated)
+}
+
+/// Four members, n4 faulty: one that votes on the slot of round 1, and
+/// leads round 4.
+module n4f1v {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n4"),
+    F = 1,
+    P = 1,
+    MaxRound = 6,
+    Ranks = 1,
+    Leaders = turns(Four, 6, 1),
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  /// The handover's run of an equivocating voter. n1's block b of round
+  /// 1 has the votes of n1, n2 and of one of n4's two blocks of round 2,
+  /// which n2 commits it on, on the fast path. n1 and n3 hold n4's other
+  /// block, which like n3's votes to skip: two votes each way. That is
+  /// no quorum to claim the slot skipped on, and the two blocks that do
+  /// not vote for b do not eliminate it: the anchor of round 4 commits
+  /// it.
+  run anEquivocatingVotersSkipEliminatesNothingTest = {
+    val b = block("n1", 1)
+    val Two = Set("n1", "n3")
+    init
+      .then(propose(Set("n1", "n2", "n3"), 0))
+      .then(faulty(block("n4", 1), at(0, Set("n4"))))
+      .then(take(Set("n1", "n2"), at(1, Replicas)))
+      .then(take(Set("n3"), at(1, Set("n2", "n4"))))
+      .then(propose(Set("n1", "n2", "n3"), 0))
+      .then(faulty(block("n4", 2), at(1, Set("n4", "n1"))))
+      .then(faulty(second("n4", 2), at(1, Set("n4"))))
+      .then(take(Set("n2"), at(2, Set("n1", "n4"))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Commit(b)) and ways == Set(FastCommit))
+      .then(take(Two, Set(b, second("n4", 2)).union(at(2, Set("n1", "n2", "n3")))))
+      .then(propose(Two, 0))
+      .expect(Two.forall(v => claimOf(block(v, 3), 0) == NoClaim))
+      .then(faulty(block("n4", 3), Set(second("n4", 2), block("n2", 2))))
+      .then(take(Two, at(3, Set("n1", "n3", "n4"))))
+      .then(propose(Two, 0))
+      .then(faulty(block("n4", 4), at(3, Set("n1", "n3", "n4"))))
+      .then(take(Two, at(4, Set("n1", "n3", "n4"))))
+      .then(propose(Two, 0))
+      .then(faulty(block("n4", 5), at(4, Set("n4"))))
+      .then(take(Set("n3"), at(5, Set("n1", "n4"))))
+      .then(commit("n3"))
+      .expect(decidedBy("n3") == List(
+        Commit(b), Commit(block("n2", 2)), Commit(block("n3", 3)), Commit(block("n4", 4))
+      ))
+      .expect(ways.contains(SurvivorCommit) and safety)
+  }
+
+  /// n1's block t of round 1 has n1's vote and that of one of n4's two
+  /// blocks of round 2; n2 and n3 hold it too late to vote for it. n4's
+  /// block of round 4 sweeps n1's vote, n4's and n2's block: one block
+  /// that does not vote for t, which commits it. n3 holds n4's other
+  /// block, which with n2's and its own is a quorum to claim the slot
+  /// skipped on, and n1's block of round 5 has n3's claim in its history.
+  /// n3 holds two votes for n4's block of round 4 and three for n1's of
+  /// round 5: it does not decide the slot by the later anchor while the
+  /// earlier one is undecided, which n2 commits t by.
+  run noAnchorPastAnUndecidedOneTest = {
+    val t = block("n1", 1)
+    val All = Set("n1", "n2", "n3")
+    val skip = second("n4", 2)
+    init
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 1), at(0, Set("n4"))))
+      .then(take(Set("n1"), at(1, Set("n2", "n3", "n4"))))
+      .then(take(Set("n2"), at(1, Set("n3", "n4"))))
+      .then(take(Set("n3"), at(1, Set("n2", "n4"))))
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 2), at(1, Set("n4", "n1"))))
+      .then(faulty(skip, at(1, Set("n4"))))
+      .then(take(Set("n1", "n2"), Set(t).union(at(2, Set("n1", "n2", "n4")))))
+      .then(take(Set("n3"), Set(skip).union(at(2, Set("n2")))))
+      .then(propose(All, 0))
+      .expect(claimOf(block("n3", 3), 0) == CertSkip)
+      .expect(claimOf(block("n1", 3), 0) == NoClaim and claimOf(block("n2", 3), 0) == NoClaim)
+      .then(faulty(block("n4", 3), at(2, Set("n4", "n2"))))
+      .then(take(Set("n1", "n2"), at(3, Set("n1", "n2", "n4"))))
+      .then(propose(Set("n1", "n2"), 0))
+      .then(faulty(block("n4", 4), at(3, Set("n1", "n2", "n4"))))
+      .then(take(Set("n3"), Set(t).union(at(2, Set("n1"))).union(at(3, Set("n1", "n2")))))
+      .then(propose(Set("n3"), 0))
+      .then(take(Set("n1", "n2"), at(4, Set("n1", "n2", "n4"))))
+      .then(take(Set("n1"), Set(skip).union(at(2, Set("n3"))).union(at(3, Set("n3"))).union(at(4, Set("n3")))))
+      .then(take(Set("n3"), at(4, Set("n1", "n2"))))
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 5), at(4, Set("n4"))))
+      .then(take(Set("n1"), at(5, Set("n2", "n3"))))
+      .then(take(Set("n2"), Set(skip).union(at(2, Set("n3"))).union(at(3, Set("n3"))).union(at(4, Set("n3")))
+        .union(at(5, Set("n1", "n3")))))
+      .then(take(Set("n3"), at(2, Set("n4")).union(at(3, Set("n4"))).union(at(4, Set("n4")))
+        .union(at(5, Set("n1", "n2")))))
+      .then(propose(All, 0))
+      .then(take(Set("n3"), at(6, Set("n1", "n2"))))
+      .then(commit("n3"))
+      .expect(decisions(replicas.get("n3").seen).decided.get(3) == Undecided)
+      .expect(decisions(replicas.get("n3").seen).decided.get(4) == Commit(block("n1", 5)))
+      .expect(decidedBy("n3") == List())
+      .then(take(Set("n2"), at(5, Set("n4"))))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List(Commit(t), Commit(block("n2", 2))) and safety)
+  }
+}
+
+/// n4f1v with a fast path that does without no vote: three votes are a
+/// quorum and no fast quorum, so a block is committed on claims.
+module n4f1p0 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n4"),
+    F = 1,
+    P = 0,
+    MaxRound = 5,
+    Ranks = 1,
+    Leaders = turns(Four, 5, 1),
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  pure val All: Set[str] = Set("n1", "n2", "n3")
+  pure val b: Block = block("n1", 1)
+
+  /// n4 says nothing after round 1: n1's block of round 1 has three
+  /// votes, which each correct member's block of round 3 claims, and is
+  /// committed on the three claims.
+  run aQuorumsClaimsCommitTest =
+    init
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 1), at(0, Set("n4"))))
+      .then(take(All, at(1, Replicas)))
+      .then(propose(All, 0))
+      .then(take(All, at(2, All)))
+      .then(commit("n2"))
+      .expect(decidedBy("n2") == List())
+      .then(propose(All, 0))
+      .expect(All.forall(v => claimOf(block(v, 3), 0) == CertCommit(b)))
+      .then(take(All, at(3, All)))
+      .then(commit("n2"))
+      .expect(decidedBy("n2")[0] == Commit(b) and ways == Set(SlowCommit) and safety)
+
+  /// n2 and n3 hold two votes for n1's block of round 1 when they
+  /// propose in round 3, and n1 three: its block alone claims the block
+  /// committed. The anchor of round 4 has that claim in its history,
+  /// and commits the block.
+  run anAnchorCommitsOnOneClaimTest =
+    init
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 1), at(0, Set("n4"))))
+      .then(take(All, at(1, Replicas)))
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 2), at(1, Set("n4"))))
+      .then(take(Set("n1"), at(2, Set("n2", "n3"))))
+      .then(take(Set("n2"), at(2, Set("n3", "n4"))))
+      .then(take(Set("n3"), at(2, Set("n2", "n4"))))
+      .then(propose(All, 0))
+      .expect(claimOf(block("n1", 3), 0) == CertCommit(b))
+      .expect(claimOf(block("n2", 3), 0) == NoClaim and claimOf(block("n3", 3), 0) == NoClaim)
+      .then(faulty(block("n4", 3), at(2, Set("n4", "n2"))))
+      .then(take(All, at(2, Replicas).union(at(3, Replicas))))
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 4), at(3, Replicas)))
+      .then(take(All, at(4, Replicas)))
+      .then(propose(All, 0))
+      .then(faulty(block("n4", 5), at(4, Set("n4"))))
+      .then(take(Set("n2"), at(5, Replicas)))
+      .then(commit("n2"))
+      .expect(decidedBy("n2")[0] == Commit(b) and ways.contains(ClaimedCommit) and not(ways.contains(SlowCommit)))
+      .expect(safety)
+}
+
+/// Six members, n6 faulty: a quorum is five, more than two thirds.
+module n6f1 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4", "n5", "n6"),
+    Faulty = Set("n6"),
+    F = 1,
+    P = 1,
+    MaxRound = 4,
+    Ranks = 1,
+    Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6"), 4, 1),
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  /// Three members' blocks vote for n1's block of round 1 and three's
+  /// to skip it: no claim on either, where quorums of `2f + 1` would
+  /// claim both.
+  run threeOfSixClaimNothingTest = {
+    val Voters = Set("n1", "n2", "n3")
+    val Others = Set("n4", "n5")
+    init
+      .then(propose(Voters.union(Others), 0))
+      .then(faulty(block("n6", 1), at(0, Set("n6"))))
+      .then(take(Voters, at(1, Replicas)))
+      .then(take(Others, at(1, Replicas.exclude(Set("n1")))))
+      .then(propose(Voters.union(Others), 0))
+      .then(faulty(block("n6", 2), at(1, Set("n6"))))
+      .then(take(Set("n2"), at(2, Replicas)))
+      .then(propose(Set("n2"), 0))
+      .expect(claimOf(block("n2", 3), 0) == NoClaim and safety)
+  }
+}
+
+/// Seven members, two faulty: a quorum is five, and the fast path does
+/// without one vote of seven.
+module n7f2 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4", "n5", "n6", "n7"),
+    Faulty = Set("n6", "n7"),
+    F = 2,
+    P = 1,
+    MaxRound = 4,
+    Ranks = 1,
+    Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6", "n7"), 4, 1),
+  ).*
+
+  run toleratedTest = assert(tolerated)
+
+  /// Four members' blocks vote to skip n1's block of round 1, as many
+  /// as eliminate a block and one fewer than a quorum: no claim that the
+  /// slot is skipped, which with a claim on the other three and two
+  /// faulty members' votes that it is committed would both hold.
+  run fourOfSevenClaimNoSkipTest = {
+    val Voters = Set("n1", "n2", "n3")
+    val Others = Set("n4", "n5")
+    val Liars = Set("n6", "n7")
+    init
+      .then(propose(Voters.union(Others), 0))
+      .then(faulty(block("n6", 1), at(0, Set("n6"))))
+      .then(faulty(block("n7", 1), at(0, Set("n7"))))
+      .then(take(Voters, at(1, Replicas)))
+      .then(take(Others, at(1, Replicas.exclude(Set("n1")))))
+      .then(propose(Voters.union(Others), 0))
+      .then(faulty(block("n6", 2), at(1, Set("n6"))))
+      .then(faulty(block("n7", 2), at(1, Set("n7"))))
+      .then(take(Set("n2"), at(2, Replicas)))
+      .expect(skippers(replicas.get("n2").seen, { round: 1, rank: 0 }) == Others.union(Liars))
+      .then(propose(Set("n2"), 0))
+      .expect(claimOf(block("n2", 3), 0) == NoClaim and safety)
+  }
+}
+
+/// Nine members, two faulty: the fast path does without two votes.
+module n9f2 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"),
+    Faulty = Set("n8", "n9"),
+    F = 2,
+    P = 2,
+    MaxRound = 3,
+    Ranks = 1,
+    Leaders = turns(List("n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"), 3, 1),
+  ).*
+
+  run toleratedTest = assert(tolerated)
+}
+
+/// n4f1 with two faulty members, more than it tolerates: each of two
+/// correct members commits another block of a slot, which shows `safety`
+/// needs the bound on the faults.
+module n4f2 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1", "n4"),
+    F = 1,
+    P = 1,
+    MaxRound = 2,
+    Ranks = 1,
+    Leaders = turns(Four, 2, 1),
+  ).*
+
+  run twoFaultsBreakSafetyTest = {
+    val b0 = block("n1", 1)
+    val b1 = second("n1", 1)
+    init
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(faulty(b1, at(0, Set("n1"))))
+      .then(faulty(block("n4", 1), at(0, Set("n4"))))
+      .then(propose(Set("n2", "n3"), 0))
+      .then(take(Set("n2"), Set(b0).union(at(1, Set("n3", "n4")))))
+      .then(take(Set("n3"), Set(b1).union(at(1, Set("n2", "n4")))))
+      .then(propose(Set("n2", "n3"), 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(faulty(second("n1", 2), Set(b1)))
+      .then(faulty(block("n4", 2), Set(b0, block("n4", 1))))
+      .then(faulty(second("n4", 2), Set(b1, block("n4", 1))))
+      .then(take(Set("n2"), at(2, Set("n1", "n4"))))
+      .then(take(Set("n3"), Set(second("n1", 2), second("n4", 2))))
+      .then(commit("n2"))
+      .then(commit("n3"))
+      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety))
+  }
+}
+
+/// n4f1 with a fast path that does without two votes, more than four
+/// members allow (`FastP` is 1): two blocks of a slot are committed on
+/// it, which shows `safety` needs the bound on `P`.
+module n4f1p2 {
+  import schedule.*
+  import dag(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Faulty = Set("n1"),
+    F = 1,
+    P = 2,
+    MaxRound = 2,
+    Ranks = 1,
+    Leaders = turns(Four, 2, 1),
+  ).*
+
+  run tooLargeAPBreaksSafetyTest = {
+    val b0 = block("n1", 1)
+    val b1 = second("n1", 1)
+    init
+      .expect(not(tolerated))
+      .then(faulty(b0, at(0, Set("n1"))))
+      .then(faulty(b1, at(0, Set("n1"))))
+      .then(propose(Set("n2", "n3", "n4"), 0))
+      .then(take(Set("n2"), Set(b0).union(at(1, Set("n3", "n4")))))
+      .then(take(Set("n3"), Set(b1).union(at(1, Set("n2", "n4")))))
+      .then(propose(Set("n2", "n3"), 0))
+      .then(faulty(block("n1", 2), Set(b0)))
+      .then(faulty(second("n1", 2), Set(b1)))
+      .then(take(Set("n2"), at(2, Set("n1"))))
+      .then(take(Set("n3"), Set(second("n1", 2))))
+      .then(commit("n2"))
+      .then(commit("n3"))
+      .expect(decidedBy("n2") == List(Commit(b0)) and decidedBy("n3") == List(Commit(b1)) and not(safety))
+  }
 }
