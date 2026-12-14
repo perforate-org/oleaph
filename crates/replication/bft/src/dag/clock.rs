@@ -1,6 +1,8 @@
 //! The time of a ledger height, from the clocks of the members whose
 //! blocks its leader block refers to.
 
+use std::time::Duration;
+
 use oleaph_consensus::Tolerance;
 
 use crate::view::Time;
@@ -12,16 +14,19 @@ use crate::view::Time;
 /// It is the time with as many of `proposed` before it as members may be
 /// faulty: of a quorum's times, at least one honest member's is no later
 /// and at least one's no earlier, so that faulty clocks move it neither
-/// before every honest clock nor past them all. It is never before
-/// `before`: a ledger's time does not run back. Fewer times than a faulty
-/// member more leave it at `before`.
+/// before every honest clock nor past them all. It is always after
+/// `before`, by a nanosecond if the clocks say no more: whoever read the
+/// ledger as it was at a time up to that of its last height has read all
+/// that will ever be dated so. Fewer times than a faulty member more
+/// leave it a nanosecond after `before`.
 #[must_use]
 pub fn stamp(before: Time, proposed: impl IntoIterator<Item = Time>, tolerance: Tolerance) -> Time {
     let mut times: Vec<Time> = proposed.into_iter().collect();
     times.sort_unstable();
+    let next = before.after(Duration::from_nanos(1));
     times
         .get(tolerance.faults())
-        .map_or(before, |median| before.max(*median))
+        .map_or(next, |median| next.max(*median))
 }
 
 #[cfg(test)]
@@ -56,12 +61,12 @@ mod tests {
         );
         assert_eq!(
             stamp(Time::new(15), times(&[0, 10, 20]), four),
-            Time::new(15),
-            "never before the height before"
+            Time::new(16),
+            "after the height before"
         );
         assert_eq!(
             stamp(Time::new(5), times(&[9]), four),
-            Time::new(5),
+            Time::new(6),
             "one time alone may be a faulty member's"
         );
         let seven = Tolerance::of(7).unwrap();
@@ -87,9 +92,10 @@ mod tests {
             let time = stamp(Time::new(before), all, seven);
             let earliest = honest.iter().copied().min().unwrap_or_default();
             let latest = honest.iter().copied().max().unwrap_or_default();
-            prop_assert!(time >= Time::new(before));
+            let next = before.saturating_add(1);
+            prop_assert!(time >= Time::new(next));
             prop_assert!(time >= Time::new(earliest));
-            prop_assert!(time <= Time::new(latest.max(before)));
+            prop_assert!(time <= Time::new(latest.max(next)));
         }
     }
 }

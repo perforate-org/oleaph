@@ -40,6 +40,9 @@ pub(super) struct Seat {
     made: BTreeMap<Round, BlockId>,
     /// The blocks it lacks.
     wanted: BTreeSet<BlockId>,
+    /// The members it lacks blocks of, of a round: those that show what
+    /// a block of theirs claims.
+    unshown: BTreeSet<(NodeId, Round)>,
     /// The round it waits for the leaders of, and until when.
     timer: Option<(Round, u64)>,
     /// How many slots it has given the decisions of since it started.
@@ -69,6 +72,7 @@ impl Seat {
             last: None,
             made: BTreeMap::new(),
             wanted: BTreeSet::new(),
+            unshown: BTreeSet::new(),
             timer: None,
             given: 0,
             committed: 0,
@@ -138,6 +142,20 @@ impl Seat {
         (self.last.clone(), self.wanted.iter().copied().collect())
     }
 
+    /// The members it lacks blocks of, each with the round: to ask them
+    /// for those they hold.
+    pub(super) const fn unshown(&self) -> &BTreeSet<(NodeId, Round)> {
+        &self.unshown
+    }
+
+    /// The blocks of `round` it was sent or made.
+    pub(super) fn of_round(&self, round: Round) -> Vec<Block> {
+        let held = self.kept.iter().chain(&self.loose);
+        held.filter(|block| block.header().round().eq(&round))
+            .cloned()
+            .collect()
+    }
+
     /// The round it has waited for the leaders of long enough at `now`,
     /// once.
     pub(super) fn timed_out(&mut self, now: u64) -> Option<Round> {
@@ -163,6 +181,7 @@ impl Seat {
         self.loose.clear();
         self.seen = self.kept.iter().map(|block| block.header().id()).collect();
         self.wanted.clear();
+        self.unshown.clear();
         self.timer = None;
         self.given = 0;
         self.committed = 0;
@@ -210,7 +229,12 @@ impl Seat {
         let mut made = Vec::new();
         let mut asked = Vec::new();
         for told in applied.into_iter().chain([event]) {
+            let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);
+            // A block that comes has the member look at all that wait.
+            if received {
+                self.unshown.clone_from(step.unshown());
+            }
             self.keep(&step)?;
             self.wanted = self.wanted.difference(&self.seen).copied().collect();
             let lacked: Vec<BlockId> = step

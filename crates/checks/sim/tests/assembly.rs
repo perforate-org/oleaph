@@ -36,6 +36,13 @@ fn commits(assembly: &Assembly) -> usize {
         .count()
 }
 
+/// The seeds of the scenario of resting members under every fault, with
+/// the one where a member lacked the liar's vote that showed a claim, and
+/// no block that named it came once the others rested.
+fn resting_seeds() -> Vec<u64> {
+    oleaph_sim::seeds(DEFAULT_SEEDS, &[154]).unwrap()
+}
+
 /// A network of the seed: up to three blocks in ten lost, up to five
 /// ticks late.
 fn weather(rng: &mut Rng) -> Weather {
@@ -77,7 +84,7 @@ fn command(count: u64) -> Command {
 }
 
 /// Checks that the heights of `assembly` are counted from 1, none left
-/// out, each a sub-DAG with commands at a time no earlier than the one
+/// out, each a sub-DAG with commands at a time after the one
 /// before, and that no command runs twice: then the commands, sorted.
 fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
     let entries: Vec<_> = assembly
@@ -87,7 +94,10 @@ fn ledger(assembly: &Assembly, seed: u64) -> Vec<Command> {
         .collect();
     let heights = entries.iter().map(|(height, _)| height.get());
     assert!(heights.eq((1..).take(entries.len())), "seed {seed}");
-    assert!(entries.is_sorted_by_key(|(_, time)| *time), "seed {seed}");
+    assert!(
+        entries.is_sorted_by(|(_, one), (_, next)| one < next),
+        "seed {seed}"
+    );
     let mut commands = assembly.commands();
     assert!(commands.len() >= entries.len(), "seed {seed}");
     commands.sort();
@@ -276,7 +286,7 @@ mod dag {
 
     #[test]
     fn resting_members_run_every_command_under_every_fault_at_once() {
-        let _runs = each_seed(&seeds(), |seed| {
+        let _runs = each_seed(&resting_seeds(), |seed| {
             let mut rng = Rng::new(seed);
             let members = *rng.pick(&[4, 7]).unwrap();
             let mut assembly = Assembly::resting(seed, members, weather(&mut rng)).unwrap();

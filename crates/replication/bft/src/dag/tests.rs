@@ -601,11 +601,12 @@ fn a_sub_dag_with_commands_is_a_height_at_the_middle_time_of_its_leaders_referen
     assert_eq!(late.height(), Height::new(1));
 
     // Commands in both: two heights. The first leader refers to no
-    // block that says a time, and the ledger's stays where it was.
+    // block that says a time, and the ledger's moves on by the least
+    // there is: no two heights have one time.
     let mut both = ledger();
     let twice = both.commit(&member.dag, &made(&round_one), &decided);
     assert_eq!(twice[0].height(), Some(Height::new(1)));
-    assert_eq!(twice[0].time(), Some(Time::ZERO));
+    assert_eq!(twice[0].time(), Some(Time::new(1)));
     assert_eq!(twice[1].height(), Some(Height::new(2)));
     assert_eq!(twice[1].time(), Some(Time::new(20)), "of 10, 20, 30 and 40");
     assert_eq!(both.height(), Height::new(2));
