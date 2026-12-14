@@ -909,11 +909,13 @@ fn members_whose_nodes_have_not_applied_what_is_committed_do_not_rest() {
 #[test]
 fn a_height_after_a_rest_is_dated_after_the_rest() {
     let mut network = Network::of(CALM, &[], resting);
-    // Whoever is given the command, and whoever leads then.
-    for cycle in 0..8_usize {
+    // Whoever is given the command, and whoever leads then: after
+    // every rest, not the first alone.
+    for cycle in 0..40_usize {
         network.clock += 1_000_000;
         let woken = network.clock;
-        network.act(cycle % 4, Event::Submitted(command(1, 3)));
+        let given = usize::try_from(network.draw(4)).unwrap();
+        network.act(given, Event::Submitted(command(1, 3)));
         network.rest();
         let ordered = network.ordered();
         let last = ordered.iter().filter_map(Subdag::time).next_back().unwrap();
