@@ -42,16 +42,20 @@ struct Network {
     sent: Vec<(u64, Block)>,
     weather: Weather,
     clock: u64,
+    /// How many of the seats, the first, follow the rules: the faces of
+    /// a member with two come after them.
+    honest: usize,
 }
 
 impl Network {
     /// Members 1 to 4 but `absent`, each sending to all the others.
     fn new(weather: Weather, absent: &[u64]) -> Self {
-        let seats = (1..=4)
+        let seats: Vec<Seat> = (1..=4)
             .filter(|node| !absent.contains(node))
             .map(|node| Seat::new(Core::new(config(node)), (1..=4).collect()))
             .collect();
         Self {
+            honest: seats.len(),
             seats,
             sent: Vec::new(),
             weather,
@@ -116,17 +120,23 @@ impl Network {
         }
     }
 
-    /// Runs until every running member has made a block of `round`:
+    /// Runs until every member that follows the rules has made a block of
+    /// `round`:
     /// blocks arrive in any order, and a member that waits for a leader
     /// with nothing on its way gives up waiting.
     fn run(&mut self, round: u64) {
         for seat in 0..self.seats.len() {
             self.act(seat, Event::Start);
         }
-        for _ in 0..20_000 {
+        for turn in 0_u32..20_000 {
+            // A timer runs out whatever else is on its way.
+            if turn % 64 == 63 {
+                self.time_out();
+            }
             if self
                 .seats
                 .iter()
+                .take(self.honest)
                 .all(|seat| seat.core.round() >= Round::new(round))
             {
                 return;
@@ -146,11 +156,7 @@ impl Network {
     /// Every timer runs out; and every member is sent again the blocks
     /// the others kept, as a member that hears nothing asks for them.
     fn expire(&mut self) {
-        for seat in 0..self.seats.len() {
-            if let Some(round) = self.seats[seat].timer.take() {
-                self.act(seat, Event::Expired(round));
-            }
-        }
+        self.time_out();
         if self.sent.is_empty() {
             let kept: Vec<Block> = self
                 .seats
@@ -165,6 +171,15 @@ impl Network {
             for to in nodes {
                 self.sent
                     .extend(kept.iter().cloned().map(|block| (to, block)));
+            }
+        }
+    }
+
+    /// Every timer runs out.
+    fn time_out(&mut self) {
+        for seat in 0..self.seats.len() {
+            if let Some(round) = self.seats[seat].timer.take() {
+                self.act(seat, Event::Expired(round));
             }
         }
     }
@@ -452,4 +467,122 @@ fn a_members_blocks_are_dated_by_its_clock_and_in_order() {
     }
     assert_eq!(made.len(), 1, "its block of round 2");
     assert_eq!(made[0].header().proposed_at(), Time::new(50), "no earlier");
+}
+
+/// The block `author` made of `round` on `network`.
+fn made(network: &Network, author: u64, round: u64) -> Block {
+    network
+        .seats
+        .iter()
+        .flat_map(|seat| &seat.kept)
+        .find(|block| {
+            block.header().author() == NodeId::new(author)
+                && block.header().round() == Round::new(round)
+        })
+        .cloned()
+        .unwrap()
+}
+
+#[test]
+fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
+    let mut network = Network::new(Weather { seed: 5, lost: 0 }, &[]);
+    network.run(4);
+    let first = made(&network, 1, 1);
+    let second = made(&network, 3, 2);
+    let third = made(&network, 3, 3);
+    let lacked = |block: &Block, held: &[&Block]| -> BTreeSet<BlockId> {
+        block
+            .refs()
+            .iter()
+            .copied()
+            .filter(|to| held.iter().all(|other| other.header().id() != *to))
+            .collect()
+    };
+    // A member that comes late is sent the leader's block of round 1,
+    // which refers to the first blocks only.
+    let mut late = Core::new(config(4));
+    let taken = late.handle(Event::Received(Box::new(first.clone())));
+    assert!(taken.wanted().is_empty());
+    // A block of round 2: it holds the leader's block that one refers
+    // to, and lacks its author's.
+    let waits = late.handle(Event::Received(Box::new(second.clone())));
+    assert_eq!(*waits.wanted(), lacked(&second, &[&first]));
+    assert!(!waits.wanted().is_empty());
+    // A leader's block of round 3: of the blocks it sweeps, the member
+    // asks for all but the one that waits.
+    let swept = late.handle(Event::Received(Box::new(third.clone())));
+    assert_eq!(*swept.wanted(), lacked(&third, &[&first, &second]));
+    assert!(swept.wanted().len() >= 2, "{:?}", swept.wanted());
+    assert!(third.refs().contains(&second.header().id()));
+    // What it kept, it asks the rest of when it starts again.
+    let kept = [first.clone(), second.clone(), third.clone()];
+    let mut again = Core::recover(config(4), kept);
+    let started = again.handle(Event::Start);
+    let mut all = lacked(&second, &[&first]);
+    all.extend(lacked(&third, &[&first, &second]));
+    assert_eq!(*started.wanted(), all);
+    assert!(
+        again
+            .handle(Event::Expired(Round::new(1)))
+            .wanted()
+            .is_empty()
+    );
+}
+
+/// Whether a member that is sent `blocks` in order, all but `held`,
+/// lets `last` wait with nothing to ask for, and takes it in once
+/// `held` comes.
+fn waits_for(blocks: &[Block], held: &Block, last: &Block) -> bool {
+    let mut late = Core::new(config(4));
+    for block in blocks {
+        if block.header().id() != held.header().id() {
+            let _step = late.handle(Event::Received(Box::new(block.clone())));
+        }
+    }
+    let step = late.handle(Event::Received(Box::new(last.clone())));
+    let waits = step.unfit().is_none()
+        && step.wanted().is_empty()
+        && late.block(last.header().id()).is_none();
+    let _step = late.handle(Event::Received(Box::new(held.clone())));
+    waits && late.block(last.header().id()).is_some()
+}
+
+#[test]
+fn a_block_waits_for_the_blocks_that_show_what_it_claims() {
+    // On a network that loses blocks, a member claims a commit that
+    // three of the four voted for: without one of the three, a member
+    // that holds a quorum's blocks of that round does not yet see it.
+    let found = (0..20).any(|seed| {
+        let mut network = Network::new(Weather { seed, lost: 3 }, &[]);
+        network.run(8);
+        let mut blocks: Vec<Block> = network
+            .seats
+            .iter()
+            .flat_map(|seat| seat.kept.clone())
+            .collect();
+        blocks.sort_by_key(|block| block.header().round());
+        blocks.iter().any(|last| {
+            let round = last.header().round();
+            let earlier: Vec<Block> = blocks
+                .iter()
+                .filter(|block| block.header().round() < round)
+                .cloned()
+                .collect();
+            // With every member's block of the round before, the member
+            // holds a quorum's without the one held back: the block
+            // does not wait for those.
+            let before: BTreeSet<NodeId> = earlier
+                .iter()
+                .filter(|block| block.header().round().next() == Some(round))
+                .map(|block| block.header().author())
+                .collect();
+            before.len() == 4
+                && earlier
+                    .iter()
+                    .filter(|held| held.header().round().next() == Some(round))
+                    .filter(|held| !last.refs().contains(&held.header().id()))
+                    .any(|held| waits_for(&earlier, held, last))
+        })
+    });
+    assert!(found, "no block waited for a vote");
 }

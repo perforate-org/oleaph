@@ -29,6 +29,8 @@ pub struct Decider<'a> {
     dag: &'a Dag,
     rota: &'a Rota,
     tolerance: Tolerance,
+    /// The first round it decides the slots of.
+    first: Round,
 }
 
 impl<'a> Decider<'a> {
@@ -40,7 +42,17 @@ impl<'a> Decider<'a> {
             dag,
             rota,
             tolerance,
+            first: Round::new(1),
         }
+    }
+
+    /// The same, deciding the slots of `first` and the rounds after it
+    /// only: for a holder that knows the decisions of every slot before,
+    /// which no slot's decision depends on.
+    #[must_use]
+    pub const fn from(mut self, first: Round) -> Self {
+        self.first = first;
+        self
     }
 
     /// The members whose blocks, not voting for a block, do not yet show
@@ -52,8 +64,8 @@ impl<'a> Decider<'a> {
     }
 
     /// The decisions of the slots up to the first the DAG does not
-    /// decide, in the rounds 1 to `last`: what its holder commits, in
-    /// order.
+    /// decide, in the rounds 1 to `last`, or from [`Self::from`]'s:
+    /// what its holder commits, in order.
     #[must_use]
     pub fn decided(self, last: Round) -> Vec<(Slot, Decision)> {
         self.decisions(last)
@@ -62,8 +74,8 @@ impl<'a> Decider<'a> {
             .collect()
     }
 
-    /// Every slot's decision in the rounds 1 to `last`, the slots in
-    /// their order.
+    /// Every slot's decision in the rounds 1 to `last`, or from
+    /// [`Self::from`]'s, the slots in their order.
     ///
     /// A slot is decided by the votes of the round after it, by the
     /// claims of the round after that, or else by the first committed
@@ -74,7 +86,7 @@ impl<'a> Decider<'a> {
         let ranks: Vec<_> = self.rota.ranks().collect();
         let mut decided = BTreeMap::new();
         let mut round = last;
-        while round != Round::FIRST {
+        while round != Round::FIRST && round >= self.first {
             for rank in ranks.iter().rev() {
                 let slot = Slot::new(round, *rank);
                 let decision = self

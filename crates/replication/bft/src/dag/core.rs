@@ -154,8 +154,9 @@ pub struct Core {
     /// The rounds up to this one have waited for their leaders long
     /// enough.
     expired: Round,
-    /// How many slots it has given the decisions of.
-    decided: usize,
+    /// The first round with a slot it has not given the decision of,
+    /// and how many of that round's slots it has given.
+    open: (Round, usize),
     /// What its next blocks say it has applied.
     attested: Attested,
     /// The latest time its node's clock told it.
@@ -181,7 +182,7 @@ impl Core {
             waiting: BTreeMap::new(),
             first: BTreeMap::new(),
             expired: Round::FIRST,
-            decided: 0,
+            open: (Round::new(1), 0),
             attested: Attested::NONE,
             now: Time::ZERO,
         }
@@ -229,7 +230,15 @@ impl Core {
     pub fn handle(&mut self, event: Event) -> Step {
         let mut step = Step::default();
         match event {
-            Event::Start => {}
+            // What it kept may refer to blocks it did not keep.
+            Event::Start => {
+                let lacked: Vec<BlockId> = self
+                    .waiting
+                    .values()
+                    .flat_map(|(_, header)| self.lacked(header))
+                    .collect();
+                step.wanted.extend(lacked);
+            }
             Event::Received(block) => step.unfit = self.take(*block, &mut step).err(),
             Event::Expired(round) => self.expired = self.expired.max(round),
             Event::Applied(attested) => self.attested = attested,
@@ -266,8 +275,14 @@ impl Core {
             if taken.is_empty() {
                 return Ok(());
             }
-            for id in taken {
-                self.keep(id);
+            // What the DAG took waits no longer, so each pass has fewer
+            // blocks to try.
+            let taken: Vec<_> = taken
+                .into_iter()
+                .filter_map(|id| Some((id, self.waiting.remove(&id)?)))
+                .collect();
+            for (id, (block, header)) in taken {
+                self.keep(id, block, &header);
             }
         }
     }
@@ -282,22 +297,31 @@ impl Core {
                 .insert(*id, header.clone(), &self.config.rota, tolerance);
             match (fit, *id == new) {
                 (Ok(()), _) => taken.push(*id),
-                (Err(Refusal::Unknown(lacked)), true) => step.wanted.extend([lacked]),
-                // It waits for a quorum's blocks of the round before it;
-                // and a block that waited before was sound when it came,
-                // and waits on.
-                (Err(Refusal::Early { .. }), true) | (Err(_), false) => {}
+                // It asks for every block the new one refers to that
+                // has not come, not for the first alone: the others
+                // may be what a block that waits needs.
+                (Err(Refusal::Unknown(_)), true) => step.wanted.extend(self.lacked(header)),
+                // It waits for a quorum's blocks of the round before it,
+                // or for the blocks that show what it claims, which its
+                // author held and this member may not yet; and a block
+                // that waited before was sound when it came, and waits
+                // on.
+                (Err(Refusal::Early { .. } | Refusal::Unshown(_)), true) | (Err(_), false) => {}
                 (Err(refusal), true) => return Err(refusal.into()),
             }
         }
         Ok(taken)
     }
 
+    /// The blocks `header` refers to that have not come.
+    fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = BlockId> + 'a {
+        header
+            .refs()
+            .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains_key(to))
+    }
+
     /// Notes the block `id`, which the DAG took in.
-    fn keep(&mut self, id: BlockId) {
-        let Some((block, header)) = self.waiting.remove(&id) else {
-            return;
-        };
+    fn keep(&mut self, id: BlockId, block: Block, header: &Header) {
         let _first = self
             .first
             .entry((header.round(), header.author()))
@@ -354,8 +378,7 @@ impl Core {
                 // the member makes none.
                 return;
             }
-            let _none = self.waiting.insert(id, (block.clone(), rules));
-            self.keep(id);
+            self.keep(id, block.clone(), &rules);
             step.made.push(block);
             if self.own != id {
                 // The block it made is its last, or it makes no more.
@@ -394,10 +417,23 @@ impl Core {
 
     /// Gives out the decisions of the slots it has not given yet.
     fn decide(&mut self, step: &mut Step) {
+        let (open, given) = self.open;
+        // The slots of the rounds before are decided for good, and no
+        // decision of a later slot looks back at them.
         let decided = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+            .from(open)
             .decided(self.round());
-        step.decided.extend(decided.iter().skip(self.decided));
-        self.decided = self.decided.max(decided.len());
+        step.decided.extend(decided.iter().skip(given));
+        let last = decided.last().map_or(open, |(slot, _)| slot.round());
+        let of_last = decided
+            .iter()
+            .filter(|(slot, _)| slot.round() == last)
+            .count();
+        self.open = if last == open {
+            (open, given.max(of_last))
+        } else {
+            (last, of_last)
+        };
     }
 }
 
