@@ -646,7 +646,6 @@ module dag {
     nondet pick = Versions.oneOf()
     nondet drop = Replicas.oneOf()
     nondet claiming = Set(true, false).oneOf()
-    nondet like = Replicas.oneOf()
     val own = { author: b.author, round: b.round - 1, version: before }
     val dag = made.filter(p => p.author != drop)
     all {
@@ -655,8 +654,10 @@ module dag {
         refs: referred(dag, own, b.round, pick),
         claims: if (claiming) claimsIn(dag, b.round) else NoClaims,
         load: false,
-        // The ledger a correct member has applied, or one that is none.
-        ledger: if (Correct.contains(like)) replicas.get(like).applied else List(b),
+        // The ledger a correct member has applied, or one that is none:
+        // by `drop`, so that the evaluator has no more choices to go
+        // through.
+        ledger: if (Correct.contains(drop)) replicas.get(drop).applied else List(b),
       }),
     }
   }
