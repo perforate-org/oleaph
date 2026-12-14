@@ -172,6 +172,7 @@ mod tests {
 
     #[test]
     fn a_command_is_as_long_as_a_batch_holds_at_most() {
+        assert_eq!(Batch::LIMIT, 65_536, "64 KiB");
         let most = Batch::LIMIT - PREFIX;
         assert_eq!(command(most, 1).as_bytes().len(), most);
         assert_eq!(Command::new(vec![1; most + 1]), Err(TooLong(most + 1)));
