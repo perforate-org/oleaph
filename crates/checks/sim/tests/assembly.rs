@@ -134,7 +134,7 @@ mod dag {
             assembly.two_faced(liar).unwrap();
             commits_on(&mut assembly, seed);
             assert!(
-                assembly.doubled(liar) > 0,
+                assembly.doubled(liar) > 1,
                 "seed {seed}: the member made one block a round"
             );
         })
