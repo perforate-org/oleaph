@@ -33,14 +33,15 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
+use super::sync::Transfer;
 use super::{
-    Applied, Attested, Block, Certificate, Command, Config, Core, Event, Journal, Message, Parcel,
-    Reach, Round, Step, Subdag, Wait, Waits, asks,
+    Applied, Attested, Base, Block, Certificate, Command, Config, Core, Event, Journal, Message,
+    Parcel, Reach, Round, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
-use crate::checkpoint::Height;
+use crate::checkpoint::{Height, Milestone, Part};
 use crate::committee::Vouchers;
-use crate::replica::{Depot, Ledger, Settled};
+use crate::replica::{Depot, Ledger, Settled, start};
 use crate::view::Time;
 
 /// Where a member keeps the blocks it writes down, in its directory.
@@ -72,6 +73,7 @@ pub struct Done {
     settled: Vec<(Height, Vec<Settled>)>,
     timer: Option<Wait>,
     certified: Option<Certificate>,
+    leapt: Option<Height>,
 }
 
 impl Done {
@@ -102,6 +104,14 @@ impl Done {
     pub const fn certified(&self) -> Option<&Certificate> {
         self.certified.as_ref()
     }
+
+    /// The height the ledger moved on to without applying the heights
+    /// up to it, if the member took a state from the others: what
+    /// became of the commands that waited, nobody tells.
+    #[must_use]
+    pub const fn leapt(&self) -> Option<Height> {
+        self.leapt
+    }
 }
 
 /// A member of a committee: its consensus, its journal and its ledger.
@@ -129,6 +139,9 @@ pub struct Member {
     /// What the consensus is to learn of before anything else: of the
     /// ledger it started again with, and of the states written since.
     due: VecDeque<Event>,
+    /// What it shows one that is behind, and the state it takes when
+    /// it is behind itself.
+    transfer: Transfer,
 }
 
 impl Member {
@@ -152,7 +165,10 @@ impl Member {
         let dir = dir.into();
         let vouchers = config.vouchers().clone();
         let mut depot = Depot::open(dir.join(STATES))?;
-        let ledger = depot.resume(ledger)?;
+        let ledger = match depot.newest()? {
+            Some((height, state)) => ledger.resume(height, &state)?,
+            None => ledger,
+        };
         let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
         // The consensus learns of the ledger it starts again with: it
         // may commit no height again that would tell it.
@@ -184,6 +200,7 @@ impl Member {
             beat,
             turn: 0,
             due: due.into_iter().collect(),
+            transfer: Transfer::default(),
         })
     }
 
@@ -240,11 +257,84 @@ impl Member {
                 | Message::Holds(_)
                 | Message::Need(_)),
             ) => {
+                let shown = self.shows(&asked);
+                done.sends.extend(shown.map(|shown| (from, shown)));
                 let answer = self.reach.answers(&self.core, from, &asked);
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
+            Told::Heard(from, Message::Part(height, part)) => {
+                let answer = match part {
+                    Part::Chunk(index) => {
+                        let chunk = self.depot.chunk(height, index);
+                        chunk.map(|bytes| Message::Chunk(height, index, bytes))
+                    }
+                    Part::Manifest => {
+                        let manifest = self.depot.manifest(height);
+                        manifest.map(|manifest| Message::Manifest(height, manifest))
+                    }
+                };
+                done.sends.extend(answer.map(|answer| (from, answer)));
+            }
+            Told::Heard(
+                _,
+                heard @ (Message::State(_) | Message::Manifest(..) | Message::Chunk(..)),
+            ) => {
+                let depot = &self.depot;
+                let member = (&self.vouchers, self.ledger.height(), &*self.others);
+                let asks = self.transfer.hear(heard, member, |hash| depot.held(hash));
+                done.sends.extend(asks);
+                self.take(now, &mut done)?;
+            }
         }
         Ok(done)
+    }
+
+    /// What shows the member that sent `asked` the state to take, if
+    /// it says how far it holds blocks and lacks those this member let
+    /// go: the committee's word for the last state this member holds
+    /// whole.
+    fn shows(&mut self, asked: &Message) -> Option<Message> {
+        let Message::Holds(held) = asked else {
+            return None;
+        };
+        let last = held.values().copied().max().unwrap_or(Round::FIRST);
+        if !self.core.left(last) {
+            return None;
+        }
+        self.transfer.shows(self.depot.written()?)
+    }
+
+    /// Moves on to the state it takes from the others, once it has
+    /// every part of it, and starts again there at `now`.
+    ///
+    /// # Errors
+    ///
+    /// When the state or the journal cannot be written.
+    fn take(&mut self, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
+        let Some((state, encoded)) = self.transfer.taken() else {
+            return Ok(());
+        };
+        // A state that is not what the committee's word names, or no
+        // further than its own: it goes on with its blocks.
+        let Some(base) = based(state, &encoded) else {
+            return Ok(());
+        };
+        let Ok(snapshot) = self.ledger.leap(state, &encoded) else {
+            return Ok(());
+        };
+        self.depot.take(&snapshot)?;
+        self.core.leap(base.clone());
+        self.core.tick(now);
+        self.journal.rebase(&self.core, &base)?;
+        self.pinned = Applied::NONE;
+        self.waits = Waits::default();
+        let said = Applied::new(self.ledger.height(), self.ledger.attested());
+        self.due.clear();
+        self.due
+            .push_back(Event::Applied(Attested::new(said, Applied::NONE)));
+        done.leapt = Some(state.height());
+        done.sends.extend(self.says());
+        Ok(())
     }
 
     /// What the member asks for again at `now`, having waited a beat
@@ -267,6 +357,10 @@ impl Member {
         done.sends.extend(again);
         let late = self.waits.late(&self.core, now, now.after(self.beat));
         done.sends.extend(late);
+        // Its own blocks may have brought it as far as the state it
+        // takes; else it asks again for the parts that did not come.
+        let parts = self.transfer.beat(self.ledger.height(), &self.others);
+        done.sends.extend(parts);
         let applied = self.absorb(&step, &mut done)?;
         for event in applied {
             self.tell(event, None, &mut done)?;
@@ -326,6 +420,9 @@ impl Member {
         }
         done.timer = step.timer().or(done.timer);
         done.certified = step.certified().cloned().or_else(|| done.certified.take());
+        if let Some(certificate) = step.certified() {
+            self.transfer.certified(certificate);
+        }
         let mut applied = Vec::new();
         for subdag in step.committed() {
             let Some((height, time)) = subdag.height().zip(subdag.time()) else {
@@ -337,6 +434,7 @@ impl Member {
                 continue;
             }
             done.settled.push((height, self.run(subdag, time)?));
+            self.transfer.applied(height, self.ledger.outline());
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
         }
@@ -353,7 +451,16 @@ impl Member {
         if Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
-        let saved = self.depot.keep(&mut self.ledger)?;
+        let saved = if self.ledger.falls() {
+            let base = self.core.base(self.ledger.height());
+            let base =
+                base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
+            let mut start = Vec::new();
+            base.encode(&mut start)?;
+            self.depot.keep(self.ledger.checkpoint_from(&start)?)?
+        } else {
+            None
+        };
         self.due.extend(saved.map(Event::Saved));
         Ok(settled)
     }
@@ -383,6 +490,15 @@ impl Member {
     }
 }
 
+/// Where the consensus starts again at `encoded`, the state kept at
+/// `state`, as the state holds it.
+fn based(state: Milestone, encoded: &[u8]) -> Option<Base> {
+    let mut reader = oleaph_codec::Reader::new(start(encoded).ok()?);
+    let base = Base::decode(&mut reader).ok()?;
+    reader.finish().ok()?;
+    (base.height() == state.height()).then_some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::dag::Depth;
@@ -398,11 +514,16 @@ mod tests {
 
     use super::{Done, Member, Told};
     use crate::attest::Attesting;
+    use crate::checkpoint::Part;
     use crate::checkpoint::{Height, Interval};
-    use crate::dag::{Applied, Block, Command, Config, Message, Parcel, Round, Wait};
+    use crate::dag::Certificate;
+    use crate::dag::Stated;
+    use crate::dag::sync::Transfer;
+    use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, Wait};
     use crate::fixture::{ingress, key, order, vouchers};
     use crate::replica::{Ledger, Settled};
     use crate::view::{Epoch, Time};
+    use oleaph_codec::Reader;
 
     const BEAT: Duration = Duration::from_nanos(8);
 
@@ -425,6 +546,9 @@ mod tests {
         timers: Vec<Option<Round>>,
         /// The highest ledger each member got a certificate of.
         certified: Vec<Option<Height>>,
+        /// The height each member's ledger moved on to with a state it
+        /// took from the others.
+        leapt: Vec<Option<Height>>,
         settled: Vec<Vec<(Height, Vec<Settled>)>>,
         clock: u64,
         /// What makes a member's configuration of the plain one.
@@ -495,6 +619,7 @@ mod tests {
                 lost: Vec::new(),
                 timers: vec![None; 4],
                 certified: vec![None; 4],
+                leapt: vec![None; 4],
                 settled: vec![Vec::new(); 4],
                 shape,
                 clock: 0,
@@ -540,6 +665,7 @@ mod tests {
                 .certified()
                 .map(|certificate| certificate.applied().height());
             self.certified[seat] = self.certified[seat].max(certified);
+            self.leapt[seat] = done.leapt().or(self.leapt[seat]);
         }
 
         /// Carries the messages until none is on its way.
@@ -829,6 +955,19 @@ mod tests {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
             assert_eq!(kept(&table, seat), [4, 6], "seat {seat}");
         }
+        // The state holds where the consensus starts again at its
+        // height, the same for each.
+        let starts: Vec<Vec<u8>> = (0..4).map(|seat| start(&mut table, seat)).collect();
+        let base = Base::decode(&mut Reader::new(&starts[0])).unwrap();
+        assert_eq!(base.height(), Height::new(6));
+        assert!(base.slot().round() > Round::FIRST);
+        assert_eq!(starts, vec![starts[0].clone(); 4]);
+    }
+
+    /// Where the consensus starts again at the newest state the member
+    /// at `seat` keeps, as the state holds it.
+    fn start(table: &mut Table, seat: usize) -> Vec<u8> {
+        table.members[seat].depot.start().unwrap().unwrap()
     }
 
     /// A member whose blocks have their floors three rounds under
@@ -880,6 +1019,130 @@ mod tests {
             assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
             assert_eq!(kept(&table, seat), [10, 12], "seat {seat}");
         }
+    }
+
+    #[test]
+    fn a_member_that_lacks_blocks_the_others_let_go_takes_the_state_they_kept() {
+        let mut table = Table::shaped(keeping, shedding);
+        table.cut = vec![4];
+        for nonce in 1..=9 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        // Commands that come while the others wait for the leader that
+        // is cut off share a height.
+        let before = table.ledger(0).0.get();
+        assert!(before >= 6, "{before}");
+        let whole = kept(&table, 0)[0];
+        assert!(whole >= 4, "{whole}");
+        assert!((0..3).all(|seat| early(&table, seat) == 0));
+        assert_eq!(table.ledger(3).0, Height::ZERO);
+        // What it holds, they let go: they show it the last state they
+        // hold whole, which it takes, and then the blocks since.
+        table.cut.clear();
+        for _ in 0..6 {
+            table.say();
+        }
+        let leapt = Some(Height::new(whole));
+        assert_eq!(table.leapt, [None, None, None, leapt]);
+        assert_eq!(table.ledger(3), table.ledger(0));
+        let ran: Vec<u64> = table.settled[3]
+            .iter()
+            .map(|(height, _)| height.get())
+            .collect();
+        let top = table.ledger(0).0.get();
+        let lacked: Vec<u64> = (whole.saturating_add(1)..=top).collect();
+        assert_eq!(ran, lacked, "what the state lacks");
+        assert_eq!(read(&table, 3, "1"), Some(b"1".to_vec()), "in the state");
+        // It wrote down where it started again, before any state of its
+        // own is written: it starts again there, and takes none anew.
+        table.leapt[3] = None;
+        table.restart(3, |_| keeping());
+        table.carry();
+        assert!(table.members[3].core.left(Round::FIRST));
+        assert_eq!(table.ledger(3), table.ledger(0));
+        // It goes on as the others do, and starts again as they would.
+        for nonce in 10..=13 {
+            table.submit(3, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        assert!(table.ledger(0).0.get() >= top.saturating_add(4));
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            assert_eq!(kept(&table, seat), kept(&table, 0), "seat {seat}");
+        }
+        table.restart(3, |_| keeping());
+        table.carry();
+        table.submit(0, put(14, "14", b"1"));
+        table.carry();
+        table.say();
+        assert_eq!(table.ledger(3), table.ledger(0));
+        assert_eq!(table.leapt[3], None);
+        assert_eq!(read(&table, 3, "14"), Some(b"1".to_vec()));
+    }
+
+    #[test]
+    fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own() {
+        let mut table = Table::shaped(keeping, shedding);
+        for nonce in 1..=9 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+        }
+        let member = &mut table.members[0];
+        let written = member.depot.written().unwrap();
+        assert_eq!(written, Height::new(6));
+        let Some(Message::State(shown)) = member.transfer.shows(written) else {
+            panic!("it shows the state it holds whole");
+        };
+        let top = Applied::new(member.ledger.height(), member.ledger.attested());
+        let said = member.ledger.outline();
+        // It shows the state to one that holds no block it keeps, and
+        // not to one that holds what it does.
+        let states = |sends: &[(NodeId, Message)]| {
+            let state = |(_, message): &(NodeId, Message)| matches!(message, Message::State(_));
+            sends.iter().filter(|send| state(send)).count()
+        };
+        let abreast = Message::holds(&member.core);
+        let mut shown_to = |holds: Message| {
+            let told = Told::Heard(NodeId::new(2), holds);
+            states(member.handle(Time::new(1 << 40), told).unwrap().sends())
+        };
+        assert_eq!(shown_to(abreast), 0);
+        assert_eq!(
+            shown_to(Message::Holds(std::collections::BTreeMap::new())),
+            1
+        );
+        let vouchers = vouchers();
+        let others = [NodeId::new(2)];
+        let mut transfer = Transfer::default();
+        let hear = |taking: &mut Transfer, stated: Stated, own: Height| {
+            let heard = Message::State(Box::new(stated));
+            taking.hear(heard, (&vouchers, own, &others), |_| None)
+        };
+        let none = Height::ZERO;
+        let refused = hear(&mut transfer, (*shown).clone(), written);
+        assert!(refused.is_empty(), "no further");
+        let bare = Stated::new(Certificate::of(top, &[]), said);
+        assert!(hear(&mut transfer, bare, none).is_empty(), "no word");
+        let unsaid = Stated::new(Certificate::of(top, &[]), unwritten().outline());
+        assert!(
+            hear(&mut transfer, unsaid, none).is_empty(),
+            "not what it says"
+        );
+        assert!(transfer.beat(none, &others).is_empty(), "it takes none");
+        // The state at six it takes, and asks for the manifest: again
+        // when no answer comes.
+        let ask = vec![(NodeId::new(2), Message::Part(written, Part::Manifest))];
+        let before = Height::new(5);
+        assert_eq!(hear(&mut transfer, (*shown).clone(), before), ask);
+        let again = hear(&mut transfer, (*shown).clone(), none);
+        assert!(again.is_empty(), "it takes it already");
+        assert_eq!(transfer.taken(), None, "no part yet");
+        assert_eq!(transfer.beat(before, &others), ask, "it goes on");
+        // Its own blocks bring it as far: it takes the state no more.
+        assert!(transfer.beat(written, &others).is_empty());
+        assert!(transfer.beat(before, &others).is_empty());
     }
 
     #[test]

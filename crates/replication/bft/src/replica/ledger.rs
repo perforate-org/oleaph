@@ -4,7 +4,6 @@ use oleaph_storage::Sure;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::mem;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
@@ -18,14 +17,14 @@ use oleaph_storage::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_storage::{End, Span};
 
-use super::certified::{Claim, Proof, StateTree, Summary, Touched};
+use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::grounds::{self, Grounds, Ungrounded};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::recut::Recut;
 use super::rules::{Commands, Disallowed, Rules, Unread};
-use super::states::{Piece, Snapshot, States, Writing, decode, leading};
+use super::states::{Piece, Snapshot, decode, leading};
 use super::terms::{AmendmentCertificate, Terms};
 use crate::chain::block::{Block, Order};
 use crate::chain::block::{Forgery, Ingress, IngressId, SignedBatch, SignedIngress};
@@ -204,75 +203,6 @@ pub struct Ledger {
     /// from the next height on: the state holds what the root says, so
     /// the root cannot say the state.
     keeping: Option<Milestone>,
-}
-
-/// Where a member keeps the state of its ledger at each checkpoint, to
-/// start again from the last and to hand it to a member that lacks it.
-///
-/// A state is written behind, while the member goes on: the one before
-/// it is forgotten once the next checkpoint finds it written.
-#[derive(Debug)]
-pub(crate) struct Depot {
-    states: States,
-    /// The state being written.
-    writing: Option<Writing>,
-    /// The height of the newest state it knows written.
-    written: Option<Height>,
-}
-
-impl Depot {
-    /// The depot in `dir`, which it creates when there is none.
-    ///
-    /// # Errors
-    ///
-    /// As [`States::open`].
-    pub(crate) fn open(dir: PathBuf) -> io::Result<Self> {
-        let states = States::open(dir)?;
-        Ok(Self {
-            states,
-            writing: None,
-            written: None,
-        })
-    }
-
-    /// `ledger`, of the state before any height, moved on to the newest
-    /// state kept, if one was.
-    ///
-    /// # Errors
-    ///
-    /// When the state cannot be read or does not decode.
-    pub(crate) fn resume(&mut self, ledger: Ledger) -> io::Result<Ledger> {
-        let Some((height, state)) = self.states.newest()? else {
-            return Ok(ledger);
-        };
-        self.written = Some(height);
-        ledger.resume(height, &state)
-    }
-
-    /// Keeps the state of `ledger` if a checkpoint falls at its height,
-    /// and returns the height of the state before it, once that one is
-    /// written: the ledger starts again there at the earliest.
-    ///
-    /// # Errors
-    ///
-    /// When the state does not encode, or the one before it could not
-    /// be written.
-    pub(crate) fn keep(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
-        let Some(snapshot) = ledger.checkpoint(&Annals::default())? else {
-            return Ok(None);
-        };
-        let mut finished = None;
-        if let Some(writing) = self.writing.take() {
-            finished = Some(writing.finish()?.height());
-            self.written = finished;
-        }
-        if let Some(written) = self.written {
-            self.states.forget_below(written)?;
-            self.states.sweep()?;
-        }
-        self.writing = Some(self.states.keep_behind(snapshot)?);
-        Ok(finished)
-    }
 }
 
 /// Where a ledger's state comes from, which says where its checkpoints
@@ -546,15 +476,31 @@ impl Ledger {
     ///
     /// As [`Ledger::snapshot`].
     pub(crate) fn checkpoint(&mut self, annals: &Annals) -> io::Result<Option<Snapshot>> {
-        let first = Height::ZERO.next() == Some(self.height);
-        let falls = match self.origin {
-            Origin::Parted => first || self.interval.at(self.height),
-            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
-        };
-        if !falls {
+        if !self.falls() {
             return Ok(None);
         }
         self.snapshot(annals).map(Some)
+    }
+
+    /// The state at the height it reached, with where the committee's
+    /// consensus starts again there, as it writes it: a member that
+    /// takes the state from the others starts there, so the state's
+    /// manifest covers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::snapshot`].
+    pub(crate) fn checkpoint_from(&mut self, start: &[u8]) -> io::Result<Snapshot> {
+        self.cut(&Annals::default(), start)
+    }
+
+    /// Whether a checkpoint falls at the height it reached.
+    pub(crate) fn falls(&self) -> bool {
+        let first = Height::ZERO.next() == Some(self.height);
+        match self.origin {
+            Origin::Parted => first || self.interval.at(self.height),
+            Origin::Chartered | Origin::Awaited => self.interval.at(self.height),
+        }
     }
 
     /// The state, with `annals`, at the height it reached, for the replica
@@ -565,8 +511,13 @@ impl Ledger {
     ///
     /// When the state does not encode, as [`ShardState::chunks`].
     pub(crate) fn snapshot(&mut self, annals: &Annals) -> io::Result<Snapshot> {
+        self.cut(annals, &[])
+    }
+
+    /// As [`Ledger::snapshot`], with where the consensus starts again.
+    fn cut(&mut self, annals: &Annals, start: &[u8]) -> io::Result<Snapshot> {
         let own = (&self.receipts, &self.imports, &self.terms, annals);
-        let leading = leading(own, self.kept)?;
+        let leading = leading(own, start, self.kept)?;
         let mut pieces: Vec<Piece> = leading.into_iter().map(Piece::fresh).collect();
         let state = &self.state;
         // The chunks from the first begin with the head, which goes apart:
@@ -610,7 +561,39 @@ impl Ledger {
         certificate: &CheckpointCertificate,
         encoded: &[u8],
     ) -> io::Result<(Snapshot, Annals)> {
-        if certificate.height() <= self.height {
+        let last = (certificate.block(), certificate.view());
+        self.enter(certificate.height(), last, encoded)
+    }
+
+    /// Moves on to `encoded`, the state the shard kept at `state`, as
+    /// if it had applied the heights up to it, and returns that state
+    /// to keep.
+    ///
+    /// # Errors
+    ///
+    /// When the state is no further than its own, does not decode, or
+    /// is not the one `state` names; the ledger is then as it was.
+    pub(crate) fn leap(&mut self, state: Milestone, encoded: &[u8]) -> io::Result<Snapshot> {
+        let named = Snapshot::framed(state.height(), self.last, encoded).map_err(undecodable)?;
+        if named.milestone() != state {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the state is not the one named",
+            ));
+        }
+        let (snapshot, _annals) = self.enter(state.height(), self.last, encoded)?;
+        Ok(snapshot)
+    }
+
+    /// Goes on from `encoded`, a state kept at `height`, the last block
+    /// applied `last`.
+    fn enter(
+        &mut self,
+        height: Height,
+        last: (BlockId, View),
+        encoded: &[u8],
+    ) -> io::Result<(Snapshot, Annals)> {
+        if height <= self.height {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the state is no further than the ledger's",
@@ -618,8 +601,6 @@ impl Ledger {
         }
         let ((state, receipts, imports, terms, annals), kept) =
             decode(encoded).map_err(undecodable)?;
-        let height = certificate.height();
-        let last = (certificate.block(), certificate.view());
         let snapshot = Snapshot::framed(height, last, encoded).map_err(undecodable)?;
         self.kept = kept;
         self.keeping = Some(snapshot.milestone());
@@ -642,6 +623,14 @@ impl Ledger {
         self.tree.attested(&self.summary())
     }
 
+    /// What [`Ledger::attested`] says of the shard besides its keys
+    /// and receipts, with what makes the root of it: it names the state
+    /// kept last before the ledger's height.
+    #[must_use]
+    pub fn outline(&self) -> Outline {
+        self.tree.outline(self.summary())
+    }
+
     /// The attested root of a tree made afresh from what it holds, which
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
@@ -659,6 +648,12 @@ impl Ledger {
     /// What it holds, encoded as a checkpoint keeps it, with no annals.
     #[cfg(test)]
     pub(crate) fn encoded(&self) -> Vec<u8> {
+        self.encoded_from(&[])
+    }
+
+    /// As [`Ledger::encoded`], with where the consensus starts again.
+    #[cfg(test)]
+    pub(crate) fn encoded_from(&self, start: &[u8]) -> Vec<u8> {
         let annals = Annals::default();
         let parts = (
             &self.state,
@@ -667,7 +662,7 @@ impl Ledger {
             &self.terms,
             &annals,
         );
-        super::states::encode(parts, self.kept).unwrap_or_default()
+        super::states::encode(parts, start, self.kept).unwrap_or_default()
     }
 
     /// What the attested root says of the shard besides its keys and
@@ -1220,7 +1215,7 @@ mod tests {
             terms,
             &Annals::default(),
         );
-        super::super::states::encode(parts, Milestone::NONE).unwrap()
+        super::super::states::encode(parts, &[], Milestone::NONE).unwrap()
     }
 
     fn put(key: &str, value: &str) -> Vec<u8> {

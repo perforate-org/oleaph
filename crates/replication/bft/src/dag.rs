@@ -44,7 +44,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 
 pub use self::block::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command,
-    HEADER_LEN, NoParcel, Origin, Parcel, Payload, TooLong, Unsound, genesis,
+    HEADER_LEN, NoParcel, Origin, Parcel, Payload, Stated, TooLong, Unsound, genesis,
 };
 pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};

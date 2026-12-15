@@ -424,6 +424,47 @@ mod dag {
     }
 
     #[test]
+    fn a_member_cut_off_past_what_the_others_keep_takes_their_state_and_goes_on() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = 4;
+            let depth = Depth::new(4);
+            let mut assembly = Assembly::shedding(seed, members, weather(&mut rng), depth).unwrap();
+            // One member hears nothing while the others commit height
+            // after height, and let go of the blocks before.
+            let late = NodeId::new(rng.between(1, members));
+            let other = NodeId::new(late.get() % members + 1);
+            assembly.isolate(late);
+            let behind = assembly.round(late).unwrap();
+            let far = (0..4 * PHASES).any(|phase| {
+                assembly.submit(other, command(phase)).unwrap();
+                assembly.run(PHASE).unwrap();
+                let ahead = assembly.round(other).unwrap();
+                phase >= PHASES && ahead.get() > behind.get() + 24
+            });
+            assert!(far, "seed {seed}");
+            assert_eq!(assembly.leaps(), 0, "seed {seed}");
+            // No blocks bring it up: it takes the state the others hold,
+            // and the blocks since.
+            assembly.heal();
+            assembly.run(2 * CALM).unwrap();
+            assert!(assembly.leaps() > 0, "seed {seed}");
+            // A command it is given runs, as the others' do.
+            assembly.submit(late, command(4 * PHASES)).unwrap();
+            assembly.run(2 * CALM).unwrap();
+            let run = ledger(&assembly, seed);
+            assert!(run.contains(&command(4 * PHASES)), "seed {seed}");
+            let last = assembly.round(late).unwrap();
+            let top = assembly.round(other).unwrap();
+            assert!(
+                last.get() + 4 > top.get(),
+                "seed {seed}: {last:?} of {top:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn the_second_silent_leader_in_a_row_is_waited_for_twice_as_long() {
         let ticks = |silent: [u64; 2]| {
             let mut assembly = Assembly::new(0, 7, Weather::default()).unwrap();

@@ -248,6 +248,54 @@ impl Summary {
     }
 }
 
+/// What an attested root says of the shard besides its keys and
+/// receipts, with what makes the root of it.
+///
+/// That is the summary, and the root of the tree of keys and receipts.
+/// Whoever holds the committee's word for the root learns from it which
+/// state the shard kept last, and nothing of the keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outline {
+    summary: Summary,
+    tree: Digest,
+}
+
+impl Outline {
+    /// The summary, once it checks against `root`, an attested root.
+    ///
+    /// # Errors
+    ///
+    /// When the summary and the tree's root do not hash to `root`.
+    pub fn state(&self, root: Digest) -> Result<&Summary, Unproved> {
+        if self.summary.attested(self.tree) == root {
+            Ok(&self.summary)
+        } else {
+            Err(Unproved::Witness(Invalid::Root))
+        }
+    }
+
+    /// Writes the summary, then the root of the tree.
+    ///
+    /// # Errors
+    ///
+    /// As [`Summary::encode`].
+    pub fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        self.summary.encode(out)?;
+        out.write_all(self.tree.as_bytes())
+    }
+
+    /// Reads an outline [`Outline::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Summary::decode`], or when the bytes end early.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let summary = Summary::decode(reader)?;
+        let tree = Digest::new(reader.read()?);
+        Ok(Self { summary, tree })
+    }
+}
+
 /// The leaves a block's changes reach, as it applies: brought up to date
 /// together once it applied, each once however often it changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -387,6 +435,14 @@ impl StateTree {
     /// The attested root of the state with `summary`.
     pub(crate) fn attested(&self, summary: &Summary) -> Digest {
         summary.attested(self.tree.root())
+    }
+
+    /// `summary` with what makes the attested root of it.
+    pub(crate) fn outline(&self, summary: Summary) -> Outline {
+        Outline {
+            summary,
+            tree: self.tree.root(),
+        }
     }
 
     /// The leaves of `range` of labels, as `contents` gives each label's

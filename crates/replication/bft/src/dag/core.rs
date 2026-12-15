@@ -385,7 +385,7 @@ pub struct Core {
     /// Where it starts again: the ledger as of the last height its node
     /// saved, if it lets old blocks go and its node saved one.
     base: Option<Base>,
-    /// The sub-DAGs committed since, when it lets old blocks go.
+    /// The sub-DAGs committed since its node last said it saved a state.
     owed: VecDeque<Subdag>,
     /// Who says it has applied which ledger.
     witnesses: Witnesses,
@@ -864,6 +864,11 @@ impl Core {
         }
         self.witnesses.note(id, block.header());
         self.drain.note(id, block.header());
+        // One committed before the state it started again from comes
+        // after: its commands wait for no leader block.
+        if self.ledger.holds(id) {
+            self.drain.committed(&[id]);
+        }
         let _none = self.blocks.insert(id, block);
     }
 
@@ -1058,9 +1063,7 @@ impl Core {
         for subdag in &committed {
             self.drain.committed(subdag.blocks());
         }
-        if self.config.keep == Keep::Needed {
-            self.owed.extend(committed.iter().cloned());
-        }
+        self.owed.extend(committed.iter().cloned());
         step.committed.extend(committed);
         // It decides next from the round of the last slot decided, whose
         // other slots may be open yet.
@@ -1078,20 +1081,60 @@ impl Core {
         }
     }
 
+    /// Starts again at `base`, the ledger as of a state its node took
+    /// from the others, with the blocks it holds of the rounds kept
+    /// from there and its own last: what it was given and made no block
+    /// of is lost, as when it loses power.
+    pub fn leap(&mut self, base: Base) {
+        self.base = Some(base.clone());
+        let blocks: Vec<Block> = self.held().cloned().collect();
+        let named = blocks
+            .iter()
+            .filter_map(|block| block.header().payload().apart());
+        let parcels: Vec<Parcel> = named
+            .filter_map(|named| self.parcel(named).cloned())
+            .collect();
+        *self = Self::resume(self.config.clone(), base, blocks, parcels);
+    }
+
+    /// Whether one that holds no block after `round` lacks blocks this
+    /// member let go: no blocks bring that one up from here.
+    #[must_use]
+    pub fn left(&self, round: Round) -> bool {
+        let next = round.next().unwrap_or(round);
+        self.config.keep == Keep::Needed && !self.kept()(next)
+    }
+
+    /// The ledger as it was once `height` was committed, if it was
+    /// committed since the node last said it saved a state
+    /// ([`Event::Saved`]): where a member that holds the state of that
+    /// height starts again, the same for every member.
+    #[must_use]
+    pub fn base(&self, height: Height) -> Option<Base> {
+        let mut since = self
+            .owed
+            .iter()
+            .skip_while(|subdag| subdag.height() != Some(height));
+        let of = since.next()?;
+        self.ledger.base(&self.dag, of, since)
+    }
+
     /// Starts again, from now on, from the sub-DAG that committed
-    /// `height`, if it lets old blocks go and has committed that height
-    /// since it last moved where it starts: the ledger as of it.
+    /// `height`, if it has committed that height since it last moved
+    /// where it starts: the ledger as of it, which it gives if it lets
+    /// old blocks go.
     fn rebase(&mut self, height: Height) -> Option<Base> {
-        let at = self
+        let base = self.base(height)?;
+        let after = self
             .owed
             .iter()
             .position(|subdag| subdag.height() == Some(height))?;
-        let mut later = self.owed.split_off(at);
-        let of = later.pop_front()?;
-        let base = self.ledger.base(&self.dag, &of, &later);
-        self.owed = later;
-        self.base.clone_from(&base);
-        base
+        self.owed.drain(..=after).for_each(drop);
+        if self.config.keep == Keep::All {
+            return None;
+        }
+        self.base = Some(base.clone());
+        Some(base)
     }
 
     /// The blocks it starts again with, in the order to take them in:

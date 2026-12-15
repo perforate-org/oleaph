@@ -219,8 +219,8 @@ pub struct Base {
     slot: Slot,
     height: Height,
     time: Time,
-    done: BTreeSet<BlockId>,
-    led: BTreeSet<BlockId>,
+    done: BTreeMap<BlockId, Round>,
+    led: BTreeMap<BlockId, Round>,
 }
 
 impl Base {
@@ -239,7 +239,8 @@ impl Base {
 
     /// Writes the base: the slot's round and rank, the height, its
     /// time, and the names of the blocks committed and of the leader
-    /// blocks among them, each count before its names.
+    /// blocks among them, each count before its names and each name
+    /// before its block's round.
     ///
     /// # Errors
     ///
@@ -252,9 +253,10 @@ impl Base {
         out.write_all(&self.time.get().to_le_bytes())?;
         for names in [&self.done, &self.led] {
             put_count(out, names.len())?;
-            names
-                .iter()
-                .try_for_each(|name| out.write_all(name.as_bytes()))?;
+            for (name, round) in names {
+                out.write_all(name.as_bytes())?;
+                out.write_all(&round.get().to_le_bytes())?;
+            }
         }
         Ok(())
     }
@@ -282,15 +284,19 @@ impl Base {
     }
 }
 
-/// Reads names, their count first: in order, each once.
-fn names(reader: &mut Reader<'_>) -> Result<BTreeSet<BlockId>, DecodeError> {
-    let mut names = BTreeSet::new();
+/// Reads names, each before its block's round, their count first: in
+/// order, each once.
+fn names(reader: &mut Reader<'_>) -> Result<BTreeMap<BlockId, Round>, DecodeError> {
+    let mut names = BTreeMap::new();
     for _ in 0..read_count(reader)? {
         let name = BlockId::new(reader.read()?);
-        if names.last().is_some_and(|last| *last >= name) {
+        if names
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= name)
+        {
             return Err(DecodeError::Invalid);
         }
-        let _new = names.insert(name);
+        let _new = names.insert(name, Round::new(reader.read()?));
     }
     Ok(names)
 }
@@ -300,8 +306,8 @@ fn names(reader: &mut Reader<'_>) -> Result<BTreeSet<BlockId>, DecodeError> {
 pub struct Ledger {
     turns: Turns,
     tolerance: Tolerance,
-    done: BTreeSet<BlockId>,
-    led: BTreeSet<BlockId>,
+    done: BTreeMap<BlockId, Round>,
+    led: BTreeMap<BlockId, Round>,
     height: Height,
     time: Time,
 }
@@ -315,8 +321,8 @@ impl Ledger {
         Self {
             turns,
             tolerance,
-            done: BTreeSet::new(),
-            led: BTreeSet::new(),
+            done: BTreeMap::new(),
+            led: BTreeMap::new(),
             height: Height::ZERO,
             time: Time::ZERO,
         }
@@ -325,7 +331,7 @@ impl Ledger {
     /// Whether `block` is committed.
     #[must_use]
     pub fn holds(&self, block: BlockId) -> bool {
-        self.done.contains(&block)
+        self.done.contains_key(&block)
     }
 
     /// Forgets that `blocks` are committed: blocks so old that no
@@ -345,8 +351,9 @@ impl Ledger {
 
     /// The ledger as it was once `at` was committed, a sub-DAG with
     /// commands, where `later` are those committed since: of the blocks
-    /// committed by then, those of `dag` in the rounds a holder that
-    /// committed the leader block of `at` keeps.
+    /// committed by then, those of the rounds a holder of `dag` that
+    /// committed the leader block of `at` keeps, whether `dag` holds
+    /// them or not.
     #[must_use]
     pub fn base<'a>(
         &self,
@@ -360,16 +367,17 @@ impl Ledger {
             .flat_map(|subdag| subdag.blocks.iter().copied())
             .collect();
         let round = at.slot.round();
-        let kept = |id: &&BlockId| {
-            let held = dag.get(**id);
-            !since.contains(*id) && held.is_some_and(|of| dag.depth().keeps(round, of.round()))
+        let kept =
+            |(id, of): &(&BlockId, &Round)| !since.contains(*id) && dag.depth().keeps(round, **of);
+        let names = |all: &BTreeMap<BlockId, Round>| {
+            all.iter().filter(kept).map(|(id, of)| (*id, *of)).collect()
         };
         Some(Base {
             slot: at.slot,
             height: entry.height,
             time: entry.time,
-            done: self.done.iter().filter(kept).copied().collect(),
-            led: self.led.iter().filter(kept).copied().collect(),
+            done: names(&self.done),
+            led: names(&self.led),
         })
     }
 
@@ -408,7 +416,7 @@ impl Ledger {
         let mut fresh: Vec<(Round, usize, BlockId)> = dag
             .history(leader)
             .into_iter()
-            .filter(|id| !self.done.contains(id))
+            .filter(|id| !self.done.contains_key(id))
             .filter_map(|id| {
                 let header = dag.get(id)?;
                 let round = header.round();
@@ -418,13 +426,14 @@ impl Ledger {
             })
             .collect();
         fresh.sort_unstable();
+        self.done
+            .extend(fresh.iter().map(|(round, _, id)| (*id, *round)));
         let blocks: Vec<BlockId> = fresh.into_iter().map(|(.., id)| id).collect();
-        self.done.extend(blocks.iter().copied());
         let votes = blocks
             .iter()
             .filter_map(|block| self.voter(dag, *block))
             .collect();
-        let _fresh = self.led.insert(leader);
+        let _fresh = self.led.insert(leader, slot.round());
         let entry = blocks
             .iter()
             .any(|block| held.laden(*block))
@@ -448,7 +457,7 @@ impl Ledger {
         let before = header.round().before()?;
         header
             .refs()
-            .filter(|led| self.led.contains(led))
+            .filter(|led| self.led.contains_key(led))
             .filter_map(|led| dag.get(led))
             .any(|led| led.round().eq(&before) && led.author().ne(&author))
             .then_some(author)

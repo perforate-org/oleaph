@@ -166,6 +166,17 @@ impl Journal {
         Ok(())
     }
 
+    /// Writes down that `core`'s member starts again at `base`, the
+    /// ledger as of a state its node took from the others, with the
+    /// blocks it holds, and lets go of what it wrote before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::keep`].
+    pub fn rebase(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
+        self.turn(core, base)
+    }
+
     /// Writes down the blocks `core`'s member starts again with and
     /// `base` after them, syncs, and lets go of what it wrote before.
     fn turn(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {

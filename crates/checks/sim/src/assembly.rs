@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Block, BlockId, Command, Config, Decision, Depth, Event, Message, Parcel, Quota, Round, Scores,
-    Slot, Subdag,
+    Base, Block, BlockId, Command, Config, Decision, Depth, Event, Message, Parcel, Quota, Round,
+    Scores, Slot, Subdag,
 };
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
@@ -127,6 +127,8 @@ pub struct Assembly {
     cut: BTreeSet<NodeId>,
     /// The decisions the members that follow the rules gave, in order.
     record: Record,
+    /// How many times a member took the state another's node holds.
+    leaps: u64,
 }
 
 impl Assembly {
@@ -239,6 +241,7 @@ impl Assembly {
             clock: 0,
             cut: BTreeSet::new(),
             record: Record::new(),
+            leaps: 0,
         };
         for seat in 0..assembly.seats.len() {
             assembly.act(seat, Event::Start)?;
@@ -386,6 +389,13 @@ impl Assembly {
     #[must_use]
     pub const fn carried(&self) -> u64 {
         self.carried
+    }
+
+    /// How many times a member that lacked blocks the others let go
+    /// took the state another's node holds, and started again there.
+    #[must_use]
+    pub const fn leaps(&self) -> u64 {
+        self.leaps
     }
 
     /// The round of `member`'s last block.
@@ -551,6 +561,13 @@ impl Assembly {
     /// the parcel it carries.
     fn deliver(&mut self, from: NodeId, to: NodeId, message: &Message) -> Result<(), Discord> {
         for seat in self.seated(to) {
+            // One that lacks blocks this one let go takes the state its
+            // node holds: the parts of the state travel as no block does,
+            // and here they come at once.
+            let offer = self.seats.get(seat).and_then(|found| found.offers(message));
+            if let Some(base) = offer {
+                self.leap(from, &base);
+            }
             let found = self.seats.get_mut(seat);
             let reply = found.and_then(|found| found.answers(from, message));
             if let Some(reply) = reply {
@@ -559,6 +576,18 @@ impl Assembly {
             self.take(seat, from, message)?;
         }
         Ok(())
+    }
+
+    /// Has `member` start again at `base`, the ledger as of a state
+    /// another member's node holds, if that is further than its own.
+    fn leap(&mut self, member: NodeId, base: &Base) {
+        for seat in self.seated(member) {
+            let leapt = self
+                .seats
+                .get_mut(seat)
+                .is_some_and(|found| found.leaps(base, &self.record));
+            self.leaps = self.leaps.saturating_add(u64::from(leapt));
+        }
     }
 
     /// Hands the member in `seat` the blocks or the parcel `message`

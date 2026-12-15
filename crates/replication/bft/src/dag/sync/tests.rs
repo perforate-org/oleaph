@@ -6,10 +6,16 @@ use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
 use super::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
-use crate::dag::{Batch, Block, BlockId, Carried, Config, Core, Event, Parcel, Payload, Round};
+use crate::checkpoint::{Height, Manifest, Part};
+use crate::dag::{
+    Applied, Batch, Block, BlockId, Carried, Certificate, Config, Core, Event, Parcel, Payload,
+    Round, Stated,
+};
 use crate::fixture::{key, vouchers};
+use crate::replica::Ledger;
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::Digest;
+use oleaph_shard::ShardState;
 
 /// Four members, each with what it knows the others hold.
 struct Table {
@@ -98,7 +104,11 @@ impl Table {
             | Message::Round(..)
             | Message::All(_)
             | Message::Holds(_)
-            | Message::Need(_) => {}
+            | Message::Need(_)
+            | Message::State(..)
+            | Message::Part(..)
+            | Message::Manifest(..)
+            | Message::Chunk(..) => {}
         }
     }
 
@@ -313,7 +323,19 @@ fn a_message_reads_as_it_was_written() {
         .collect();
     assert_eq!(blocks.len(), 3);
     let names: BTreeSet<BlockId> = blocks.iter().map(|block| block.header().id()).collect();
+    // The certificate's own tests read one with headers.
+    let applied = Applied::new(Height::new(3), Digest::new([5; 32]));
+    let certificate = Certificate::of(applied, &[]);
+    let outline = Ledger::new(ShardState::default()).outline();
+    let manifest = Manifest::over([b"one".as_slice(), b"two".as_slice()]);
+    let height = Height::new(u64::MAX);
     for message in [
+        Message::State(Box::new(Stated::new(certificate, outline))),
+        Message::Part(height, Part::Manifest),
+        Message::Part(height, Part::Chunk(u32::MAX)),
+        Message::Manifest(height, manifest),
+        Message::Chunk(height, 7, vec![3; 1000]),
+        Message::Chunk(Height::ZERO, 0, Vec::new()),
         Message::Blocks(blocks),
         Message::Blocks(Vec::new()),
         Message::Want(names),
@@ -335,7 +357,14 @@ fn a_message_reads_as_it_was_written() {
         bytes.truncate(bytes.len() - 2);
         assert!(Message::decode(&bytes).is_err());
     }
-    assert!(Message::decode(&[7]).is_err(), "no such message");
+    assert!(Message::decode(&[11]).is_err(), "no such message");
+    // A part is the manifest or a chunk.
+    let mut part = Vec::new();
+    let asked = Message::Part(Height::new(1), Part::Manifest);
+    asked.encode(&mut part).unwrap();
+    assert_eq!(part.pop(), Some(0));
+    part.push(2);
+    assert!(Message::decode(&part).is_err(), "no such part");
     // Bytes that travel with a block are no parcel, nor are more than
     // a parcel holds, whatever follows.
     for len in [Batch::LIMIT, Parcel::LIMIT + 1] {

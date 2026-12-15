@@ -196,6 +196,51 @@ impl Seat {
         self.reach.answers(&self.core, from, asked)
     }
 
+    /// Where the member that sent it `asked` starts again, if that one
+    /// says how far it holds blocks and lacks those this one let go: the
+    /// ledger as of the state this one's node holds, which the
+    /// committee's word names. A member with two faces has no such word.
+    pub(super) fn offers(&self, asked: &Message) -> Option<Base> {
+        let Message::Holds(held) = asked else {
+            return None;
+        };
+        let last = held.values().copied().max().unwrap_or(Round::FIRST);
+        let honest = matches!(self.conduct, Conduct::Honest);
+        self.base.clone().filter(|_| honest && self.core.left(last))
+    }
+
+    /// Takes the state another member's node holds, and starts again
+    /// at `base`, the ledger as of it, if that is after where it starts
+    /// again already: its disk holds that, and the blocks it keeps from
+    /// there. Says whether it did. It gives the decisions after `base`,
+    /// which `record` has those before.
+    pub(super) fn leaps(&mut self, base: &Base, record: &Record) -> bool {
+        let given = record.given().iter();
+        let ahead = given.filter(|(slot, _)| *slot <= base.slot()).count();
+        if ahead <= self.given {
+            return false;
+        }
+        let committed = record.committed().iter();
+        self.core.leap(base.clone());
+        self.base = Some(base.clone());
+        self.kept = self.core.held().cloned().collect();
+        self.loose.clear();
+        let named = |block: &Block| block.header().payload().apart();
+        let named: BTreeSet<Carried> = self.kept.iter().filter_map(named).collect();
+        self.parcels.retain(|name, _| named.contains(name));
+        self.wanted.clear();
+        self.unshown.clear();
+        self.lacking.clear();
+        self.timer = None;
+        self.waits = Waits::default();
+        self.given = ahead;
+        self.committed = committed
+            .filter(|subdag| subdag.slot() <= base.slot())
+            .count();
+        self.due = None;
+        true
+    }
+
     /// What it asks for again: the blocks it lacks, by name, of any
     /// member, and what it asks which member: the blocks of a round it
     /// holds, of one whose block claims what those show, and the parcel

@@ -1230,6 +1230,20 @@ fn a_base_is_the_ledger_as_of_a_height_without_what_came_later_or_is_kept_no_mor
         .copied()
         .collect();
     assert_eq!(again.commit(&member.dag, &laden, &after), later);
+    // The ledger as of a later height is the same from it, though
+    // whoever goes on holds none of the blocks committed before: it
+    // knows their rounds.
+    let next = committed
+        .iter()
+        .position(|subdag| subdag.height() == Some(Height::new(4)))
+        .unwrap();
+    let whole = ledger.base(&member.dag, &committed[next], &committed[next + 1..]);
+    assert!(whole.is_some());
+    let empty = shallow().dag;
+    assert_eq!(
+        again.base(&empty, &committed[next], &committed[next + 1..]),
+        whole
+    );
     // It reads back as it was written.
     let mut bytes = Vec::new();
     base.encode(&mut bytes).unwrap();

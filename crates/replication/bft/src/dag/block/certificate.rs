@@ -16,10 +16,11 @@ use oleaph_crypto::Signature;
 use oleaph_crypto::merkle::Digest;
 
 use super::{Applied, Block, BlockHeader};
-use crate::checkpoint::Height;
-use crate::committee::{Committee, Domain};
+use crate::checkpoint::{Height, Milestone};
+use crate::committee::{Committee, Domain, Vouchers};
 use crate::dag::BlockId;
 use crate::rejection::Rejection;
+use crate::replica::Outline;
 use crate::view::Time;
 use crate::wire::{put_count, put_signature, read_count, read_signature};
 
@@ -131,6 +132,69 @@ impl Certificate {
             let _new = vouched.insert(author, (header, signature));
         }
         Ok(Self { applied, vouched })
+    }
+}
+
+/// The committee's word for a ledger, with what that ledger says of the
+/// shard: together they show which state the shard kept last before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stated {
+    certificate: Certificate,
+    outline: Outline,
+}
+
+impl Stated {
+    /// `certificate` with `outline`, what the ledger it certifies says.
+    #[must_use]
+    pub const fn new(certificate: Certificate, outline: Outline) -> Self {
+        Self {
+            certificate,
+            outline,
+        }
+    }
+
+    /// The state it says the shard kept last, if that is after
+    /// `after`, the outline is of the ledger the certificate names, and
+    /// the certificate is the word of the committee of `vouchers`
+    /// ([`Certificate::verify`]): the signatures are checked last.
+    #[must_use]
+    pub fn kept(&self, vouchers: &Vouchers, after: Height) -> Option<Milestone> {
+        let kept = self.claimed().filter(|kept| kept.height() > after)?;
+        let vouched = self
+            .certificate
+            .verify(vouchers.committee(), vouchers.domain());
+        vouched.is_ok().then_some(kept)
+    }
+
+    /// The state it says the shard kept last, if the outline is of the
+    /// ledger the certificate names: nothing checked the certificate.
+    fn claimed(&self) -> Option<Milestone> {
+        let root = self.certificate.applied().root();
+        Some(self.outline.state(root).ok()?.kept())
+    }
+
+    /// Writes the certificate, then the outline.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.certificate.encode(out)?;
+        self.outline.encode(out)
+    }
+
+    /// Reads what [`Stated::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Certificate::decode`] and [`Outline::decode`].
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let certificate = Certificate::decode(reader)?;
+        let outline = Outline::decode(reader)?;
+        Ok(Self {
+            certificate,
+            outline,
+        })
     }
 }
 

@@ -20,20 +20,28 @@
 //! and a member that holds the block without them asks for them
 //! ([`Message::Need`]).
 //!
+//! A member that let go of the blocks another still lacks cannot bring
+//! it up by blocks. It shows the committee's word for a ledger it
+//! applied, and what that ledger says of the state kept last before it
+//! ([`Message::State`]); the other takes that state in its parts
+//! ([`Message::Part`], [`Message::Manifest`], [`Message::Chunk`]), and
+//! starts again from it.
+//!
 //! Nothing here sends: a [`Message`] goes over whatever carries the
 //! committee's blocks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
 
-use super::block::{Block, Carried, Parcel};
+use super::block::{Block, Carried, Parcel, Stated};
 use super::core::{Core, Step};
 use super::header::{BlockId, Round};
 use crate::Time;
+use crate::checkpoint::{Height, Manifest, Part};
 use crate::wire::{put_count, put_node, read_count, read_node};
 
 /// The most blocks one message carries, and the most it asks for by
@@ -50,6 +58,15 @@ const HOLDS_TAG: u8 = 3;
 const ALL_TAG: u8 = 4;
 const PARCEL_TAG: u8 = 5;
 const NEED_TAG: u8 = 6;
+const STATE_TAG: u8 = 7;
+const PART_TAG: u8 = 8;
+const MANIFEST_TAG: u8 = 9;
+const CHUNK_TAG: u8 = 10;
+
+/// What follows the height in a [`Message::Part`] that asks for the
+/// manifest, and for a chunk.
+const OF_MANIFEST: u8 = 0;
+const OF_CHUNK: u8 = 1;
 
 /// A message between the members of a committee.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +89,17 @@ pub enum Message {
     Parcel(Parcel),
     /// Asks for the parcel of this name.
     Need(Carried),
+    /// The committee's word for a ledger the sender applied, and what
+    /// that ledger's root says of the shard: the state kept last before
+    /// it, which the sender holds. It goes to a member that lacks blocks
+    /// the sender let go.
+    State(Box<Stated>),
+    /// Asks for a part of the state kept at this height.
+    Part(Height, Part),
+    /// The manifest of the state kept at this height.
+    Manifest(Height, Manifest),
+    /// The chunk of this index of the state kept at this height.
+    Chunk(Height, u32, Vec<u8>),
 }
 
 impl Message {
@@ -108,7 +136,10 @@ impl Message {
     /// a round the round, and for how far blocks are held the count of
     /// authors and each with its round, for a parcel the count of its
     /// bytes and the bytes, and for a parcel's name its length, `u32`,
-    /// and its hash.
+    /// and its hash; for a state the certificate and the outline, for a
+    /// part of one its height and whether the manifest or which chunk,
+    /// and for a manifest or a chunk the height, then the manifest, or
+    /// the index and the bytes with their count.
     ///
     /// # Errors
     ///
@@ -154,6 +185,32 @@ impl Message {
                 out.write_all(&named.size().to_le_bytes())?;
                 out.write_all(named.digest().as_bytes())
             }
+            Self::State(stated) => {
+                out.write_all(&[STATE_TAG])?;
+                stated.encode(out)
+            }
+            Self::Part(height, part) => {
+                out.write_all(&[PART_TAG])?;
+                out.write_all(&height.get().to_le_bytes())?;
+                match part {
+                    Part::Chunk(index) => {
+                        out.write_all(&[OF_CHUNK])?;
+                        out.write_all(&index.to_le_bytes())
+                    }
+                    Part::Manifest => out.write_all(&[OF_MANIFEST]),
+                }
+            }
+            Self::Manifest(height, manifest) => {
+                out.write_all(&[MANIFEST_TAG])?;
+                out.write_all(&height.get().to_le_bytes())?;
+                manifest.encode(out)
+            }
+            Self::Chunk(height, index, bytes) => {
+                out.write_all(&[CHUNK_TAG])?;
+                out.write_all(&height.get().to_le_bytes())?;
+                out.write_all(&index.to_le_bytes())?;
+                put_bytes(out, bytes)
+            }
         }
     }
 
@@ -191,6 +248,24 @@ impl Message {
                 Self::Parcel(Parcel::new(load).map_err(|_| DecodeError::Invalid)?)
             }
             NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
+            STATE_TAG => Self::State(Box::new(Stated::decode(&mut reader)?)),
+            PART_TAG => {
+                let height = Height::new(reader.read()?);
+                let part = match reader.read::<u8>()? {
+                    OF_MANIFEST => Part::Manifest,
+                    OF_CHUNK => Part::Chunk(reader.read()?),
+                    _ => return Err(DecodeError::Invalid),
+                };
+                Self::Part(height, part)
+            }
+            MANIFEST_TAG => {
+                let height = Height::new(reader.read()?);
+                Self::Manifest(height, Manifest::decode(&mut reader)?)
+            }
+            CHUNK_TAG => {
+                let height = Height::new(reader.read()?);
+                Self::Chunk(height, reader.read()?, reader.bytes()?.to_vec())
+            }
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -255,12 +330,19 @@ pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
 /// asked for that it holds, if any, or the parcel.
 ///
 /// Blocks and parcels ask for nothing, and what one that says how far it holds
-/// blocks is sent depends on what it was shown ([`Reach::told`]).
+/// blocks is sent depends on what it was shown ([`Reach::told`]). The
+/// parts of a state its node holds, not the consensus.
 #[must_use]
 pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
     let blocks: Vec<Block> = match asked {
         Message::Need(named) => return core.parcel(*named).cloned().map(Message::Parcel),
-        Message::Blocks(_) | Message::Holds(_) | Message::Parcel(_) => Vec::new(),
+        Message::Blocks(_)
+        | Message::Holds(_)
+        | Message::Parcel(_)
+        | Message::State(..)
+        | Message::Part(..)
+        | Message::Manifest(..)
+        | Message::Chunk(..) => Vec::new(),
         Message::Want(names) => names
             .iter()
             .filter_map(|name| core.block(*name))
@@ -513,6 +595,10 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
     let reached = held.entry(author).or_insert(round);
     *reached = round.max(*reached);
 }
+
+mod transfer;
+
+pub(in crate::dag) use self::transfer::Transfer;
 
 #[cfg(test)]
 mod tests;
