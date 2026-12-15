@@ -12,7 +12,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_bft::dag::{Command, Decision, Quota, Round, Scores, Subdag};
+use oleaph_bft::dag::{Batch, Command, Decision, Parcel, Quota, Round, Scores, Subdag};
 use oleaph_consensus::NodeId;
 use oleaph_sim::{Assembly, Rng, Weather, each_seed};
 
@@ -51,15 +51,20 @@ fn weather(rng: &mut Rng) -> Weather {
     Weather::new(rng.between(0, 300), rng.between(0, 5))
 }
 
-/// Runs `assembly` until `count` commands have run: as long as a
-/// whole network is given at most, which may be slow.
-fn run_all(assembly: &mut Assembly, count: usize) {
+/// Runs `assembly` until it is `done`: as long as a whole network is
+/// given at most, which may be slow.
+fn run_until(assembly: &mut Assembly, done: impl Fn(&Assembly) -> bool) {
     for _ in (0..CALM).step_by(10) {
-        if assembly.commands().len().ge(&count) {
+        if done(assembly) {
             return;
         }
         assembly.run(10).unwrap();
     }
+}
+
+/// Runs `assembly` until `count` commands have run.
+fn run_all(assembly: &mut Assembly, count: usize) {
+    run_until(assembly, |so_far| so_far.commands().len().ge(&count));
 }
 
 /// Runs `assembly` and checks that it commits more than it had.
@@ -171,6 +176,64 @@ mod dag {
             assert_eq!(assembly.commands(), given, "seed {seed}");
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_commands_too_long_for_a_block_run_once_whatever_the_network_loses() {
+        let _runs = each_seed(&seeds(), |seed| {
+            let mut rng = Rng::new(seed);
+            let members = *rng.pick(&[4, 7]).unwrap();
+            let mut assembly = Assembly::new(seed, members, weather(&mut rng)).unwrap();
+            // Each a few bytes longer than a block carries, to a member
+            // of the seed's choice, with a command before it.
+            let given: Vec<Parcel> = (1..=4_u8)
+                .map(|tag| Parcel::new(vec![tag; Batch::LIMIT + usize::from(tag)]).unwrap())
+                .collect();
+            for (count, parcel) in (0..).zip(&given) {
+                let member = NodeId::new(rng.between(1, members));
+                assembly.submit(member, command(count)).unwrap();
+                assembly.consign(member, parcel.clone()).unwrap();
+                assembly.run(rng.between(0, 3)).unwrap();
+            }
+            run_until(&mut assembly, |so_far| {
+                so_far.parcels().len().ge(&given.len())
+            });
+            // Each once.
+            let mut ran = assembly.parcels();
+            ran.sort_by_key(|parcel| parcel.as_bytes().len());
+            assert_eq!(ran, given, "seed {seed}");
+            let mut commands = assembly.commands();
+            commands.sort();
+            let before: Vec<Command> = (0..4).map(command).collect();
+            assert_eq!(commands, before, "seed {seed}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_member_that_was_cut_off_asks_for_the_commands_a_block_names() {
+        let away = NodeId::new(4);
+        let mut assembly = Assembly::new(0, 4, Weather::default()).unwrap();
+        assembly.run(10).unwrap();
+        assembly.isolate(away);
+        let parcel = Parcel::new(vec![7; Batch::LIMIT + 1]).unwrap();
+        assembly.consign(NodeId::new(1), parcel.clone()).unwrap();
+        assembly.run(40).unwrap();
+        assert_eq!(assembly.parcels(), [parcel]);
+        let ahead = commits(&assembly);
+        let stuck = assembly.given(away).unwrap();
+        assert!(stuck < ahead);
+        // The parcel went while it was away: it is sent the blocks it
+        // missed, and takes in none after the one that names the parcel
+        // until it has asked for that.
+        assembly.heal();
+        assembly.run(40).unwrap();
+        assert!(assembly.given(away).unwrap() >= ahead);
+        // The author finds its block and the parcel on its disk after
+        // a loss of power, and makes no other block of that round.
+        let _lost = assembly.power_loss(NodeId::new(1)).unwrap();
+        assembly.run(40).unwrap();
+        assert!(assembly.given(NodeId::new(1)).unwrap() >= ahead);
     }
 
     #[test]

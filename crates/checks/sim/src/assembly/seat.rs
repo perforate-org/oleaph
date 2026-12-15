@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_bft::dag::{
-    Applied, Attested, Block, BlockId, Certificate, Config, Core, Event, Message, Reach, Round,
-    Step, Waits,
+    Applied, Attested, Block, BlockId, Carried, Certificate, Config, Core, Event, Message, Parcel,
+    Reach, Round, Step, Waits,
 };
 use oleaph_bft::{Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -34,6 +34,8 @@ pub(super) struct Seat {
     reach: Reach,
     /// The blocks on its disk.
     kept: Vec<Block>,
+    /// The parcels on its disk: those the blocks there name.
+    parcels: BTreeMap<Carried, Parcel>,
     /// The blocks that came since its last own: lost with the power.
     loose: Vec<Block>,
     /// The blocks it was sent or made since it started, kept or not.
@@ -47,6 +49,9 @@ pub(super) struct Seat {
     /// The members it lacks blocks of, of a round: those that show what
     /// a block of theirs claims.
     unshown: BTreeSet<(NodeId, Round)>,
+    /// The parcels it lacks, each with the author of a block that names
+    /// it.
+    lacking: BTreeSet<(NodeId, Carried)>,
     /// The round it waits for the leaders of, and until when.
     timer: Option<(Round, u64)>,
     /// The rounds it was sent a block of and may lack others of.
@@ -74,12 +79,14 @@ impl Seat {
             audience,
             reach: Reach::default(),
             kept: Vec::new(),
+            parcels: BTreeMap::new(),
             loose: Vec::new(),
             seen: BTreeSet::new(),
             last: None,
             made: BTreeMap::new(),
             wanted: BTreeSet::new(),
             unshown: BTreeSet::new(),
+            lacking: BTreeSet::new(),
             timer: None,
             waits: Waits::default(),
             given: 0,
@@ -141,13 +148,24 @@ impl Seat {
 
     /// The messages that show `block`, which it holds, to each member
     /// its blocks go to: the block with what it reaches that the member
-    /// is not known to hold.
+    /// is not known to hold, after the parcel the block names.
     pub(super) fn shows(&mut self, block: &Block) -> Vec<(NodeId, Message)> {
         let name = block.header().id();
-        self.audience
-            .iter()
-            .filter_map(|peer| Some((*peer, self.reach.show(&self.core, *peer, name)?)))
-            .collect()
+        let apart = Message::parcel(&self.core, block);
+        let mut shown = Vec::new();
+        for peer in &self.audience {
+            let Some(blocks) = self.reach.show(&self.core, *peer, name) else {
+                continue;
+            };
+            shown.extend(apart.iter().cloned().map(|apart| (*peer, apart)));
+            shown.push((*peer, blocks));
+        }
+        shown
+    }
+
+    /// The parcel of `named`, where it holds it.
+    pub(super) fn parcel(&self, named: Carried) -> Option<&Parcel> {
+        self.core.parcel(named)
     }
 
     /// What it tells the members its blocks go to now and then: how far
@@ -162,12 +180,19 @@ impl Seat {
         self.reach.answers(&self.core, from, asked)
     }
 
-    /// What it asks for again: the blocks it lacks, by name, and the
-    /// members it lacks blocks of, each with the round, to ask them for
-    /// those they hold.
-    pub(super) fn lacks(&self) -> (Vec<BlockId>, Vec<(NodeId, Round)>) {
+    /// What it asks for again: the blocks it lacks, by name, of any
+    /// member, and what it asks which member: the blocks of a round it
+    /// holds, of one whose block claims what those show, and the parcel
+    /// a block names, of the block's author.
+    pub(super) fn lacks(&self) -> (Vec<BlockId>, Vec<(NodeId, Message)>) {
         let names = self.wanted.iter().copied().collect();
-        (names, self.unshown.iter().copied().collect())
+        let rounds = self.unshown.iter();
+        let parcels = self.lacking.iter();
+        let asks = rounds
+            .map(|(claimer, round)| (*claimer, Message::All(*round)))
+            .chain(parcels.map(|(author, named)| (*author, Message::Need(*named))))
+            .collect();
+        (names, asks)
     }
 
     /// The round it has waited for the leaders of long enough at `now`,
@@ -197,12 +222,17 @@ impl Seat {
     /// it lost: those that came since its last own.
     pub(super) fn restart(&mut self) -> usize {
         let lost = self.loose.len();
-        self.core = Core::recover(self.config.clone(), self.kept.iter().cloned());
+        self.core = Core::recover(
+            self.config.clone(),
+            self.kept.iter().cloned(),
+            self.parcels.values().cloned(),
+        );
         self.loose.clear();
         self.reach = Reach::default();
         self.seen = self.kept.iter().map(|block| block.header().id()).collect();
         self.wanted.clear();
         self.unshown.clear();
+        self.lacking.clear();
         self.timer = None;
         self.waits = Waits::default();
         self.given = 0;
@@ -260,6 +290,7 @@ impl Seat {
             if received {
                 self.unshown.clone_from(step.unshown());
             }
+            self.lacking.clone_from(step.lacking());
             self.keep(&step)?;
             self.wanted = self.wanted.difference(&self.seen).copied().collect();
             let lacked: Vec<BlockId> = step
@@ -290,7 +321,7 @@ impl Seat {
     }
 
     /// Puts the blocks `step` made on its disk, with all that came before
-    /// each.
+    /// each, and the parcels they name.
     fn keep(&mut self, step: &Step) -> Result<(), Discord> {
         for block in step.made() {
             let round = block.header().round();
@@ -301,6 +332,11 @@ impl Seat {
                     round,
                 });
             }
+            let named = self.loose.iter().chain([block]).filter_map(|kept| {
+                let named = kept.header().payload().apart()?;
+                Some((named, self.core.parcel(named)?.clone()))
+            });
+            self.parcels.extend(named);
             self.kept.append(&mut self.loose);
             self.kept.push(block.clone());
             let _new = self.seen.insert(block.header().id());

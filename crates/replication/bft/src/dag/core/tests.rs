@@ -10,8 +10,8 @@ use oleaph_crypto::merkle::Digest;
 use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Payload, Quota,
-    Round, Slot, Subdag,
+    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Parcel, Payload,
+    Quota, Round, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -121,6 +121,16 @@ impl Network {
         for id in step.wanted() {
             let held = self.seats.iter().find_map(|other| other.core.block(*id));
             self.sent.extend(held.cloned().map(|block| (from, block)));
+        }
+        // And so the parcels it lacks, at once.
+        for (_, named) in step.lacking() {
+            let held = self
+                .seats
+                .iter()
+                .find_map(|other| other.core.parcel(*named));
+            if let Some(parcel) = held.cloned() {
+                self.act(seat, Event::Delivered(NodeId::new(1), parcel));
+            }
         }
     }
 
@@ -448,7 +458,7 @@ fn a_member_that_lost_power_makes_no_second_block_of_a_round() {
         // others it had taken in.
         let seat = &mut network.seats[2];
         let held: Vec<Block> = network_blocks(&seat.core, &seat.kept);
-        seat.core = Core::recover(config(3), held);
+        seat.core = Core::recover(config(3), held, []);
         seat.decided.clear();
         seat.committed.clear();
         network.run(9);
@@ -645,7 +655,7 @@ fn a_member_asks_for_every_block_it_lacks_that_a_new_one_refers_to() {
     assert!(third.refs().contains(&second.header().id()));
     // What it kept, it asks the rest of when it starts again.
     let kept = [first.clone(), second.clone(), third.clone()];
-    let mut again = Core::recover(config(4), kept);
+    let mut again = Core::recover(config(4), kept, []);
     let started = again.handle(Event::Start);
     let mut all = lacked(&second, &[&first]);
     all.extend(lacked(&third, &[&first, &second]));
@@ -886,7 +896,7 @@ fn a_shard_with_no_command_makes_no_block() {
         assert!(seat.kept.is_empty());
     }
     // Nor when a timer runs out, or a member starts again.
-    let mut again = Core::recover(resting(1), []);
+    let mut again = Core::recover(resting(1), [], []);
     assert!(again.handle(Event::Start).made().is_empty());
     assert!(
         again
@@ -1027,4 +1037,195 @@ fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
         laden.windows(3).all(|three| three.contains(&false)),
         "{laden:?}"
     );
+}
+
+fn parcel(tag: u8, over: usize) -> Parcel {
+    Parcel::new(vec![tag; Batch::LIMIT.saturating_add(over)]).unwrap()
+}
+
+/// What `core` does about each of `blocks`, in order: the last step.
+fn receive(core: &mut Core, blocks: &[&Block]) -> Step {
+    let mut last = Step::default();
+    for block in blocks {
+        last = core.handle(Event::Received(Box::new((*block).clone())));
+        assert_eq!(last.unfit(), None);
+    }
+    last
+}
+
+/// The one block a step made.
+fn one(step: &Step) -> Block {
+    let [block] = step.made() else {
+        panic!("{} blocks", step.made().len());
+    };
+    block.clone()
+}
+
+/// Members 1 to 3 with their blocks of round 1, and the block of round 2
+/// of member 1, which names `load`.
+fn consigned(load: &Parcel) -> (Vec<Core>, Vec<Block>, Block) {
+    let mut cores: Vec<Core> = (1..=3).map(|node| Core::new(config(node))).collect();
+    let first: Vec<Block> = cores
+        .iter_mut()
+        .map(|core| one(&core.handle(Event::Start)))
+        .collect();
+    assert!(
+        first
+            .iter()
+            .all(|block| block.header().payload() == Payload::Empty)
+    );
+    let given = cores[0].handle(Event::Consigned(load.clone()));
+    assert_eq!(given.made(), [], "it waits for a quorum's blocks");
+    assert_eq!(cores[0].parcel(load.named()), None, "no block names it yet");
+    let named = one(&receive(&mut cores[0], &[&first[1], &first[2]]));
+    (cores, first, named)
+}
+
+#[test]
+fn a_block_names_the_parcel_its_member_was_given() {
+    let load = parcel(7, 1);
+    let (cores, _first, named) = consigned(&load);
+    assert_eq!(named.header().payload(), load.payload());
+    assert_eq!(named.batch(), &Batch::EMPTY);
+    assert_eq!(cores[0].parcel(load.named()), Some(&load));
+    assert_eq!(cores[0].block(named.header().id()), Some(&named));
+}
+
+#[test]
+fn a_member_takes_a_block_in_once_it_holds_the_parcel_the_block_names() {
+    let load = parcel(7, 1);
+    let (mut cores, first, named) = consigned(&load);
+    let id = named.header().id();
+    let lacking = BTreeSet::from([(NodeId::new(1), load.named())]);
+    // Member 2 makes its block of round 2, and is sent that of member 1.
+    let second = one(&receive(&mut cores[1], &[&first[0], &first[2]]));
+    let waits = receive(&mut cores[1], &[&named]);
+    assert_eq!(waits.lacking(), &lacking);
+    assert_eq!(cores[1].block(id), None);
+    // It says so with every step, however the block comes again, and
+    // keeps no parcel that no block names.
+    assert_eq!(receive(&mut cores[1], &[&named]).lacking(), &lacking);
+    let other = parcel(8, 1);
+    let still = cores[1].handle(Event::Delivered(NodeId::new(4), other.clone()));
+    assert_eq!(still.lacking(), &lacking);
+    assert_eq!(cores[1].parcel(other.named()), None);
+    assert_eq!(cores[1].block(id), None);
+    // Member 3 holds the parcel, and its block of round 3, which it
+    // leads, refers to the one that names it.
+    let third = one(&receive(&mut cores[2], &[&first[0], &first[1]]));
+    let _waits = receive(&mut cores[2], &[&named]);
+    let came = cores[2].handle(Event::Delivered(NodeId::new(1), load.clone()));
+    assert_eq!(came.lacking(), &BTreeSet::new());
+    assert_eq!(cores[2].block(id), Some(&named));
+    let leads = one(&receive(&mut cores[2], &[&second]));
+    assert!(leads.refs().contains(&id));
+    // A block that member 2 takes in brings in none that waits for a
+    // parcel, nor one that refers to it.
+    let more = receive(&mut cores[1], &[&third, &leads]);
+    assert_eq!(more.lacking(), &lacking);
+    assert_eq!(more.wanted(), &BTreeSet::new(), "it holds what waits");
+    assert_eq!(cores[1].block(third.header().id()), Some(&third));
+    assert_eq!(cores[1].block(id), None);
+    assert_eq!(cores[1].block(leads.header().id()), None);
+    // The parcel brings in both.
+    let both = cores[1].handle(Event::Delivered(NodeId::new(1), load.clone()));
+    assert_eq!(both.lacking(), &BTreeSet::new());
+    assert_eq!(cores[1].parcel(load.named()), Some(&load));
+    assert_eq!(cores[1].block(id), Some(&named));
+    assert_eq!(cores[1].block(leads.header().id()), Some(&leads));
+}
+
+#[test]
+fn a_member_starts_again_with_the_parcels_it_kept() {
+    let load = parcel(7, 1);
+    let (_cores, first, named) = consigned(&load);
+    let mut kept = first;
+    kept.push(named.clone());
+    let again = Core::recover(config(1), kept.clone(), [load.clone()]);
+    assert_eq!(again.round(), Round::new(2));
+    assert_eq!(again.parcel(load.named()), Some(&load));
+    assert_eq!(again.block(named.header().id()), Some(&named));
+    // A parcel that came before its block needs no asking for.
+    let mut early = Core::new(config(4));
+    let _own = early.handle(Event::Start);
+    let _kept = early.handle(Event::Delivered(NodeId::new(1), load));
+    let _first = receive(&mut early, &[&kept[0], &kept[1]]);
+    assert_eq!(receive(&mut early, &[&named]).lacking(), &BTreeSet::new());
+    assert_eq!(early.block(named.header().id()), Some(&named));
+    // Without the parcel it does not hold its own block.
+    let without = Core::recover(config(1), kept, []);
+    assert_eq!(without.round(), Round::new(1));
+}
+
+#[test]
+fn a_block_that_waits_for_a_parcel_asks_for_the_blocks_it_refers_to_too() {
+    let load = parcel(7, 1);
+    let (mut cores, first, named) = consigned(&load);
+    // Member 3 has no block of round 1 but its own: the block of round
+    // 2 waits for those, and for the parcel.
+    let waits = receive(&mut cores[2], &[&named]);
+    assert_eq!(waits.lacking().len(), 1);
+    assert_eq!(waits.wanted().len(), 1, "that of member 2: {first:?}");
+}
+
+/// What the blocks of `subdag` carry, in order, as `reader` holds them:
+/// the bytes of each command, and of each parcel.
+fn loads(reader: &Core, subdag: &Subdag) -> Vec<Vec<u8>> {
+    let mut loads = Vec::new();
+    for id in subdag.blocks() {
+        let block = reader.block(*id).unwrap();
+        let commands = block.batch().commands().iter();
+        loads.extend(commands.map(|command| command.as_bytes().to_vec()));
+        if let Some(named) = block.header().payload().apart() {
+            loads.push(reader.parcel(named).unwrap().as_bytes().to_vec());
+        }
+    }
+    loads
+}
+
+#[test]
+fn the_members_commit_the_parcels_they_are_given_once_each() {
+    let weather = Weather { seed: 5, lost: 4 };
+    let mut network = Network::new(weather, &[]);
+    network.run(2);
+    let (before, after) = (command(1, 10), command(2, 10));
+    let (first, second, third) = (parcel(3, 1), parcel(4, 2), parcel(5, 3));
+    network.act(0, Event::Submitted(before.clone()));
+    network.act(0, Event::Consigned(first.clone()));
+    network.act(0, Event::Consigned(second.clone()));
+    network.act(0, Event::Submitted(after.clone()));
+    network.act(1, Event::Consigned(third.clone()));
+    network.run(16);
+    let ordered = network.ordered();
+    for seat in &network.seats {
+        let reader = &seat.core;
+        let mut run = Vec::new();
+        for subdag in &ordered {
+            let carried = loads(reader, subdag);
+            assert_eq!(subdag.height().is_some(), !carried.is_empty());
+            run.extend(carried);
+        }
+        let place = |bytes: &[u8]| {
+            let found: Vec<usize> = (0..run.len()).filter(|at| run[*at] == bytes).collect();
+            assert_eq!(found.len(), 1, "member {}", reader.node());
+            found[0]
+        };
+        assert_eq!(run.len(), 5, "member {}", reader.node());
+        // A parcel goes after the commands given before it, and a
+        // member's parcels in the order it was given them.
+        assert!(place(before.as_bytes()) < place(first.as_bytes()));
+        assert!(place(first.as_bytes()) < place(second.as_bytes()));
+        let _once = (place(after.as_bytes()), place(third.as_bytes()));
+    }
+}
+
+#[test]
+fn a_member_with_a_parcel_to_give_does_not_rest() {
+    let mut network = Network::of(CALM, &[], resting);
+    network.act(0, Event::Start);
+    assert_eq!(network.seats[0].kept.len(), 0, "nothing to say");
+    network.act(1, Event::Consigned(parcel(3, 1)));
+    network.rest();
+    let ordered = network.ordered();
+    assert_eq!(ordered.iter().filter_map(Subdag::height).count(), 1);
 }

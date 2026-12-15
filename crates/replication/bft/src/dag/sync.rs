@@ -15,6 +15,11 @@
 //! holds every author's blocks, and is sent what it has lacked since it
 //! last said so ([`Message::Holds`], [`Reach::told`]).
 //!
+//! The commands a block names and does not carry go apart from it
+//! ([`Message::Parcel`]): their author sends them before the block,
+//! and a member that holds the block without them asks for them
+//! ([`Message::Need`]).
+//!
 //! Nothing here sends: a [`Message`] goes over whatever carries the
 //! committee's blocks.
 
@@ -23,8 +28,9 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::merkle::Digest;
 
-use super::block::Block;
+use super::block::{Block, Carried, Parcel};
 use super::core::{Core, Step};
 use super::header::{BlockId, Round};
 use crate::Time;
@@ -42,6 +48,8 @@ const WANT_TAG: u8 = 1;
 const ROUND_TAG: u8 = 2;
 const HOLDS_TAG: u8 = 3;
 const ALL_TAG: u8 = 4;
+const PARCEL_TAG: u8 = 5;
+const NEED_TAG: u8 = 6;
 
 /// A message between the members of a committee.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +68,10 @@ pub enum Message {
     /// How far the sender holds each author's blocks: up to which round.
     /// The receiver sends what it holds beyond ([`Reach::told`]).
     Holds(BTreeMap<NodeId, Round>),
+    /// The commands a block names and does not carry.
+    Parcel(Parcel),
+    /// Asks for the parcel of this name.
+    Need(Carried),
 }
 
 impl Message {
@@ -81,11 +93,22 @@ impl Message {
             .collect()
     }
 
+    /// The message that sends the parcel `block` names, which `core`'s
+    /// member holds: what goes before the block, so that the receiver
+    /// need not ask for it.
+    #[must_use]
+    pub fn parcel(core: &Core, block: &Block) -> Option<Self> {
+        let named = block.header().payload().apart()?;
+        core.parcel(named).cloned().map(Self::Parcel)
+    }
+
     /// Writes it to `out`: a tag, then for blocks their count, `u32`,
     /// and each ([`Block::encode`]), for names their count and each, and
     /// for a member's round the member and the round, a `u64` each, for
     /// a round the round, and for how far blocks are held the count of
-    /// authors and each with its round.
+    /// authors and each with its round, for a parcel the count of its
+    /// bytes and the bytes, and for a parcel's name its length, `u32`,
+    /// and its hash.
     ///
     /// # Errors
     ///
@@ -121,6 +144,16 @@ impl Message {
                     out.write_all(&round.get().to_le_bytes())
                 })
             }
+            Self::Parcel(parcel) => {
+                out.write_all(&[PARCEL_TAG])?;
+                put_count(out, parcel.as_bytes().len())?;
+                out.write_all(parcel.as_bytes())
+            }
+            Self::Need(named) => {
+                out.write_all(&[NEED_TAG])?;
+                out.write_all(&named.size().to_le_bytes())?;
+                out.write_all(named.digest().as_bytes())
+            }
         }
     }
 
@@ -129,8 +162,8 @@ impl Message {
     /// # Errors
     ///
     /// When the bytes end early or go on, a part is none, it carries or
-    /// asks for more than [`BURST`], or it names more than [`AUTHORS`]
-    /// or not each once, in order.
+    /// asks for more than [`BURST`], it names more than [`AUTHORS`] or
+    /// not each once, in order, or its bytes are no parcel.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let tag: u8 = reader.read()?;
@@ -152,6 +185,12 @@ impl Message {
             ROUND_TAG => Self::Round(read_node(&mut reader)?, Round::new(reader.read()?)),
             HOLDS_TAG => Self::Holds(held(&mut reader)?),
             ALL_TAG => Self::All(Round::new(reader.read()?)),
+            PARCEL_TAG => {
+                let len = counted(&mut reader, Parcel::LIMIT)?;
+                let load = reader.take(len)?.to_vec();
+                Self::Parcel(Parcel::new(load).map_err(|_| DecodeError::Invalid)?)
+            }
+            NEED_TAG => Self::Need(Carried::new(reader.read()?, Digest::new(reader.read()?))),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
@@ -195,28 +234,33 @@ fn held(reader: &mut Reader<'_>) -> Result<Held, DecodeError> {
 /// The blocks it lacks it asks any member for, by name. Of a member
 /// whose block claims what it cannot check, it asks the blocks of the
 /// round that would show it, all that member holds: nothing names them.
+/// The parcel a block names and did not come with it asks of the
+/// block's author.
 ///
 /// A step says so each time, answered or not: the member asks again no
 /// sooner than an answer could have come.
 #[must_use]
 pub fn asks(step: &Step) -> Vec<(Option<NodeId>, Message)> {
     let rounds = step.unshown().iter();
+    let parcels = step.lacking().iter();
     Message::wants(step.wanted().iter().copied())
         .into_iter()
         .map(|want| (None, want))
         .chain(rounds.map(|(claimer, round)| (Some(*claimer), Message::All(*round))))
+        .chain(parcels.map(|(author, named)| (Some(*author), Message::Need(*named))))
         .collect()
 }
 
 /// What `core`'s member answers one that sent it `asked`: the blocks
-/// asked for that it holds, if any.
+/// asked for that it holds, if any, or the parcel.
 ///
-/// Blocks ask for nothing, and what one that says how far it holds
+/// Blocks and parcels ask for nothing, and what one that says how far it holds
 /// blocks is sent depends on what it was shown ([`Reach::told`]).
 #[must_use]
 pub fn answer(core: &Core, asked: &Message) -> Option<Message> {
     let blocks: Vec<Block> = match asked {
-        Message::Blocks(_) | Message::Holds(_) => Vec::new(),
+        Message::Need(named) => return core.parcel(*named).cloned().map(Message::Parcel),
+        Message::Blocks(_) | Message::Holds(_) | Message::Parcel(_) => Vec::new(),
         Message::Want(names) => names
             .iter()
             .filter_map(|name| core.block(*name))

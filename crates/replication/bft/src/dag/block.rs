@@ -6,6 +6,9 @@
 //! its signature are then enough to show what its author says it has
 //! applied, with neither the references nor the commands along.
 //!
+//! Commands too long to travel with a block travel apart from it
+//! ([`Parcel`]), and the block carries none besides.
+//!
 //! One encoding to a header: the bytes a value leaves unused are zero, and
 //! other bytes are no header. A block's name, the hash of its header's
 //! bytes, is then the name of one header only.
@@ -21,6 +24,7 @@ use oleaph_crypto::{Signature, SigningKey};
 pub use self::batch::{Batch, Command, TooLong};
 pub use self::certificate::Certificate;
 pub(super) use self::certificate::Witnesses;
+pub use self::parcel::{NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
 use super::{BlockId, Claim, Header, Round};
 use crate::checkpoint::Height;
@@ -31,6 +35,7 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 mod batch;
 mod certificate;
+mod parcel;
 mod payload;
 
 /// How long a block's name or a hash is.
@@ -495,8 +500,8 @@ impl Block {
 
     /// Checks that its author, a member of `committee`, signed its header
     /// in `domain`, and that the header names the blocks it refers to and
-    /// the commands it carries: then its name, and what the rules read of
-    /// it.
+    /// the commands it carries, or commands that travel apart: then its
+    /// name, and what the rules read of it.
     ///
     /// # Errors
     ///
@@ -510,7 +515,13 @@ impl Block {
         if parents(&self.refs) != self.header.parents {
             return Err(Unsound::OtherParents);
         }
-        if self.batch.payload() != self.header.payload {
+        // Commands that travel apart are not here to check: a member
+        // checks them against the header when they come.
+        let whole = match self.header.payload {
+            Payload::External(named) => self.batch == Batch::EMPTY && Parcel::fits(named.size()),
+            Payload::Empty | Payload::Inline(_) => self.batch.payload() == self.header.payload,
+        };
+        if !whole {
             return Err(Unsound::OtherCommands);
         }
         self.header.check(committee, domain, &self.signature)?;
@@ -582,7 +593,7 @@ mod tests {
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
     use crate::checkpoint::Height;
     use crate::committee::{Committee, Domain};
-    use crate::dag::{Batch, BlockId, Carried, Claim, Command, Payload, Round};
+    use crate::dag::{Batch, BlockId, Carried, Claim, Command, Parcel, Payload, Round};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, Rank, Time};
@@ -868,9 +879,20 @@ mod tests {
             assert_eq!(
                 block.verify(&committee(), DOMAIN),
                 Err(Unsound::OtherCommands),
-                "commands that travel apart, which none does yet"
+                "commands that travel apart, too few to"
             );
         }
+        let parcel = Parcel::new(vec![3; Batch::LIMIT + 1]).unwrap();
+        apart.payload = parcel.payload();
+        let named = Block::sign(&key(2), DOMAIN, apart, refs);
+        let (_, rules) = named.verify(&committee(), DOMAIN).unwrap();
+        assert_eq!(rules.load(), Some(parcel.named().size()));
+        assert_eq!(rewritten(&named).as_ref(), Ok(&named), "round trip");
+        assert_eq!(
+            named.carrying(batch(8)).verify(&committee(), DOMAIN),
+            Err(Unsound::OtherCommands),
+            "commands that travel apart, and others with the block"
+        );
     }
 
     #[test]

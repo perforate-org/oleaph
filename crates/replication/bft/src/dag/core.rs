@@ -11,7 +11,9 @@
 //! What its blocks decide it gives out in order, each slot once.
 //!
 //! Its blocks carry the commands it is given, as many as travel with a
-//! block. The sub-DAGs its decisions commit it gives out in order too,
+//! block, and name the commands too long for that, which travel apart
+//! ([`Parcel`]): a member takes a block in once it holds the commands
+//! the block names. The sub-DAGs its decisions commit it gives out in order too,
 //! one with commands a height of the ledger. Its blocks say what ledger
 //! its node has applied, and once more than `f` members' blocks say the
 //! same it gives out the certificate of that ledger. The member never
@@ -24,9 +26,11 @@ use std::time::Duration;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_crypto::SigningKey;
 
+use self::freight::Freight;
 use self::rest::Drain;
 use super::block::{
-    Applied, Attested, Batch, Block, BlockHeader, Claims, Command, Origin, Unsound, genesis,
+    Applied, Attested, Batch, Block, BlockHeader, Carried, Claims, Command, Origin, Parcel,
+    Payload, Unsound, genesis,
 };
 use super::block::{Certificate, Witnesses};
 use super::{
@@ -36,6 +40,7 @@ use super::{
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
 
+mod freight;
 mod rest;
 
 /// Who a member is, and the committee it sits in.
@@ -127,6 +132,12 @@ pub enum Event {
     Applied(Attested),
     /// A client gave it a command: its next block with room carries it.
     Submitted(Command),
+    /// A client gave it commands too long to travel with a block: its
+    /// next block with room for them, after the commands it was given
+    /// before, names them.
+    Consigned(Parcel),
+    /// A parcel came, from this member.
+    Delivered(NodeId, Parcel),
 }
 
 /// Why a member took no notice of a block.
@@ -181,6 +192,7 @@ pub struct Step {
     made: Vec<Block>,
     wanted: BTreeSet<BlockId>,
     unshown: BTreeSet<(NodeId, Round)>,
+    lacking: BTreeSet<(NodeId, Carried)>,
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Option<Certificate>,
@@ -210,6 +222,14 @@ impl Step {
     #[must_use]
     pub const fn unshown(&self) -> &BTreeSet<(NodeId, Round)> {
         &self.unshown
+    }
+
+    /// The parcels it lacks that blocks it was sent name, each with the
+    /// author of such a block: to ask that member for, or any other
+    /// that took the block in.
+    #[must_use]
+    pub const fn lacking(&self) -> &BTreeSet<(NodeId, Carried)> {
+        &self.lacking
     }
 
     /// The slots its blocks newly decide, in order.
@@ -293,6 +313,8 @@ pub struct Core {
     /// The commands it was given that none of its blocks carries yet, in
     /// the order they came.
     pending: VecDeque<Command>,
+    /// The parcels it holds, was given and waits for.
+    freight: Freight,
     /// What its next blocks say it has applied.
     attested: Attested,
     /// The latest time its node's clock told it.
@@ -331,17 +353,25 @@ impl Core {
             drain,
             wake: Wake::Rested,
             pending: VecDeque::new(),
+            freight: Freight::default(),
             attested: Attested::NONE,
             now: Time::ZERO,
         }
     }
 
     /// A member that starts again with the blocks it kept, its own among
-    /// them: it makes no second block of a round it made one of. It has
-    /// given the decisions of no slot yet.
+    /// them, and the parcels they name: it makes no second block of a
+    /// round it made one of. It has given the decisions of no slot yet.
     #[must_use]
-    pub fn recover(config: Config, kept: impl IntoIterator<Item = Block>) -> Self {
+    pub fn recover(
+        config: Config,
+        kept: impl IntoIterator<Item = Block>,
+        parcels: impl IntoIterator<Item = Parcel>,
+    ) -> Self {
         let mut core = Self::new(config);
+        for parcel in parcels {
+            core.freight.keep(parcel);
+        }
         let mut kept: Vec<Block> = kept.into_iter().collect();
         kept.sort_by_key(|block| block.header().round());
         for block in kept {
@@ -366,6 +396,13 @@ impl Core {
     #[must_use]
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.blocks.get(&id)
+    }
+
+    /// The parcel `named`, if this member holds it: one that a block it
+    /// took in names, or one of its own.
+    #[must_use]
+    pub fn parcel(&self, named: Carried) -> Option<&Parcel> {
+        self.freight.get(named)
     }
 
     /// The blocks `author` made in `round` that this member took in:
@@ -443,10 +480,19 @@ impl Core {
             }
             Event::Applied(attested) => self.attested = attested,
             Event::Submitted(command) => self.pending.push_back(command),
+            Event::Consigned(parcel) => self.freight.give(parcel, self.pending.len()),
+            // The blocks that waited for it are offered with the rest.
+            Event::Delivered(from, parcel) => {
+                if self.freight.came(from, parcel) {
+                    let taken = self.pass();
+                    self.sweep(taken);
+                }
+            }
         }
         self.advance(&mut step);
         self.decide(&mut step);
         step.unshown = self.claims.values().copied().collect();
+        step.lacking = self.freight.lacking().collect();
         // A slot that this step commits makes the wait the first again.
         if let Some(wait) = &mut step.timer {
             wait.lapses = self.lapses();
@@ -493,7 +539,14 @@ impl Core {
     /// A block that the DAG does not take changes nothing for those
     /// that wait, so they are offered again only once one is taken.
     fn settle(&mut self, new: BlockId, step: &mut Step) -> Result<(), Unfit> {
-        let mut taken = self.offer(new, step)?;
+        let taken = self.offer(new, step)?;
+        self.sweep(taken);
+        Ok(())
+    }
+
+    /// Notes the blocks `taken`, which the DAG took in, and then offers
+    /// it those that wait, until it takes no more.
+    fn sweep(&mut self, mut taken: Vec<BlockId>) {
         while !taken.is_empty() {
             // What the DAG took waits no longer, so each pass has fewer
             // blocks to try.
@@ -507,15 +560,23 @@ impl Core {
             }
             taken = self.pass();
         }
-        Ok(())
     }
 
     /// Offers the DAG the block `new`, which waits: itself if the DAG
     /// took it in, and else what it lacks goes to `step`.
     fn offer(&mut self, new: BlockId, step: &mut Step) -> Result<Vec<BlockId>, Unfit> {
-        let Some((_, header)) = self.waiting.get(&new) else {
+        let Some((block, header)) = self.waiting.get(&new) else {
             return Ok(Vec::new());
         };
+        // It votes for no block whose commands it could not run: the
+        // block waits for the parcel it names, and meanwhile for the
+        // blocks it refers to.
+        if let Some(named) = block.header().payload().apart()
+            && self.freight.awaits(new, header.author(), named)
+        {
+            step.wanted.extend(self.lacked(header));
+            return Ok(Vec::new());
+        }
         let tolerance = self.config.tolerance();
         let fit = self
             .dag
@@ -546,7 +607,11 @@ impl Core {
     fn pass(&mut self) -> Vec<BlockId> {
         let tolerance = self.config.tolerance();
         let mut taken = Vec::new();
-        for (id, (_, header)) in &self.waiting {
+        let ready = self
+            .waiting
+            .iter()
+            .filter(|(id, _)| !self.freight.waits(**id));
+        for (id, (_, header)) in ready {
             let fit = self
                 .dag
                 .insert(*id, header.clone(), &self.config.rota, tolerance);
@@ -624,6 +689,7 @@ impl Core {
         let said = Attested::new(ledger, pinned);
         self.config.rest == Rest::Idle
             && self.pending.is_empty()
+            && self.freight.idle()
             && said == self.attested
             && ledger.height() == self.ledger.height()
             && self.drain.drained(ledger, self.round())
@@ -695,11 +761,9 @@ impl Core {
         // that of the blocks its leader refers to, of the round before:
         // those of members at rest are as old as the rest is long, and
         // would date the commands so.
-        // A whole batch's, whatever the commands that wait come to.
-        let room = usize::try_from(self.dag.room(rules)).unwrap_or(usize::MAX);
-        let batch = match std::mem::replace(&mut self.wake, Wake::Awake) {
-            Wake::Awake if room.ge(&Batch::LIMIT) => Batch::fill(&mut self.pending),
-            Wake::Awake | Wake::Rested => Batch::EMPTY,
+        let (batch, payload) = match std::mem::replace(&mut self.wake, Wake::Awake) {
+            Wake::Awake => self.lade(self.dag.room(rules)),
+            Wake::Rested => (Batch::EMPTY, Payload::Empty),
         };
         let header = BlockHeader::new(
             Origin::new(
@@ -710,7 +774,7 @@ impl Core {
             ),
             &refs,
             Claims::new(rules.claims()),
-            batch.payload(),
+            payload,
             self.attested,
         );
         Block::sign(
@@ -720,6 +784,27 @@ impl Core {
             refs,
         )
         .carrying(batch)
+    }
+
+    /// The commands that go with a block with room for `room` bytes, and
+    /// what its header says of them: the first parcel given, if its
+    /// turn has come and it is no longer than that, and else the
+    /// commands that wait, as many as a block carries, if there is room
+    /// for a whole batch, whatever they come to.
+    fn lade(&mut self, room: u64) -> (Batch, Payload) {
+        if let Some(named) = self.freight.next(room) {
+            return (Batch::EMPTY, Payload::External(named));
+        }
+        if usize::try_from(room)
+            .unwrap_or(usize::MAX)
+            .lt(&Batch::LIMIT)
+        {
+            return (Batch::EMPTY, Payload::Empty);
+        }
+        let batch = Batch::fill(&mut self.pending);
+        self.freight.drained(batch.commands().len());
+        let payload = batch.payload();
+        (batch, payload)
     }
 
     /// Gives out the decisions of the slots it has not given yet.
