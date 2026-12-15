@@ -160,7 +160,9 @@ jobs:
     needs: quint-parts
     if: needs.quint-parts.outputs.parts != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The simulations of dag.qnt's ten instances take most of half an
+    # hour side by side.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

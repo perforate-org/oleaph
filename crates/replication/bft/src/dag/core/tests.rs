@@ -10,7 +10,8 @@ use oleaph_crypto::merkle::Digest;
 use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Round, Slot, Subdag,
+    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Payload, Quota,
+    Round, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
 use crate::view::{Epoch, Time};
@@ -983,4 +984,47 @@ fn a_height_after_a_rest_is_dated_after_the_rest() {
         assert!(last > Time::new(woken), "cycle {cycle}: {last:?}");
         assert_eq!(ordered.iter().filter_map(Subdag::height).count(), cycle + 1);
     }
+}
+
+/// A member that makes every block it may, two with commands at most
+/// ahead of what the leaders sweep up.
+fn rationed(node: u64) -> Config {
+    config(node).within(Quota::new(2, 1 << 30))
+}
+
+#[test]
+fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
+    let mut network = Network::of(CALM, &[], rationed);
+    // Each fills a block.
+    let given: Vec<Command> = (0..8).map(|tag| command(tag, Batch::LIMIT - 4)).collect();
+    for command in &given {
+        network.act(0, Event::Submitted(command.clone()));
+    }
+    network.run(24);
+    let ordered = network.ordered();
+    let reader = &network.seats[1].core;
+    let run: Vec<Command> = ordered
+        .iter()
+        .flat_map(Subdag::blocks)
+        .flat_map(|id| reader.block(*id).unwrap().batch().commands().to_vec())
+        .collect();
+    assert_eq!(run, given, "the others take its blocks in, and all commit");
+    // A leader block that a block claims committed is of two rounds
+    // before, and refers to none of the member's blocks later than the
+    // one before that: after two blocks with commands, those wait.
+    let mut own: Vec<&Block> = network.seats[0]
+        .kept
+        .iter()
+        .filter(|block| block.header().author() == NodeId::new(1))
+        .collect();
+    own.sort_by_key(|block| block.header().round());
+    let laden: Vec<bool> = own
+        .iter()
+        .map(|block| block.header().payload() != Payload::Empty)
+        .collect();
+    assert_eq!(laden.iter().filter(|carries| **carries).count(), 8);
+    assert!(
+        laden.windows(3).all(|three| three.contains(&false)),
+        "{laden:?}"
+    );
 }

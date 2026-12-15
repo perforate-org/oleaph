@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::dag::{
-    Block, BlockId, Command, Config, Decision, Event, Message, Round, Scores, Slot, Subdag,
+    Block, BlockId, Command, Config, Decision, Event, Message, Quota, Round, Scores, Slot, Subdag,
 };
 use oleaph_bft::{Committee, Domain, Epoch, Height, Vouchers};
 use oleaph_consensus::NodeId;
@@ -163,6 +163,23 @@ impl Assembly {
     ) -> Result<Self, Discord> {
         Self::of(seed, members, weather, |config| {
             config.restless().led_after(scores)
+        })
+    }
+
+    /// The committee of [`Assembly::new`], whose members' commands may
+    /// wait for the leaders as `quota` has it.
+    ///
+    /// # Errors
+    ///
+    /// When no committee has that many members.
+    pub fn rationed(
+        seed: u64,
+        members: u64,
+        weather: Weather,
+        quota: Quota,
+    ) -> Result<Self, Discord> {
+        Self::of(seed, members, weather, |config| {
+            config.restless().within(quota)
         })
     }
 

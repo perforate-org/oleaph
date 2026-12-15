@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Scores,
-    Shelf, Slot, Turns,
+    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Refusal, Rota, Round,
+    Scores, Shelf, Slot, Turns,
 };
 use crate::checkpoint::Height;
 use crate::fixture::DOMAIN;
@@ -734,4 +734,143 @@ fn a_vote_is_for_a_committed_leader_block_of_the_round_before_and_of_another() {
     let mut votes = swept[2].votes().to_vec();
     votes.sort_unstable();
     assert_eq!(votes, [1, 3, 3, 4].map(NodeId::new));
+}
+
+/// A member whose DAG lets two blocks of an author's commands wait, of
+/// 100 bytes in all.
+fn tight() -> Member {
+    let mut member = Member::new();
+    member.dag = member.dag.within(Quota::new(2, 100));
+    member
+}
+
+/// Offers `block`, as its rules make it after `own`, with `bytes` of
+/// commands, referring to the first or to the last of the blocks an
+/// author made in one round.
+fn offer_laden(
+    member: &mut Member,
+    block: BlockId,
+    own: BlockId,
+    version: Version,
+    bytes: u32,
+) -> Result<(), Refusal> {
+    let next = member.proposal(own, version).unwrap().carrying(bytes);
+    member
+        .dag
+        .insert(block, next, &member.rota, member.tolerance)
+}
+
+/// Offers the first block after `own`, the first of its round, with
+/// `bytes` of commands.
+fn laden(member: &mut Member, own: BlockId, bytes: u32) -> Result<(), Refusal> {
+    let [author, before, ..] = *own.as_bytes();
+    let block = of(author.into(), u64::from(before) + 1);
+    offer_laden(member, block, own, Version::First, bytes)
+}
+
+/// Takes in `block`, as its rules make it after `own`, without
+/// commands.
+fn bare(member: &mut Member, block: BlockId, own: BlockId, version: Version) {
+    let next = member.proposal(own, version).unwrap();
+    member
+        .dag
+        .insert(block, next, &member.rota, member.tolerance)
+        .unwrap();
+}
+
+#[test]
+fn a_block_carries_commands_while_fewer_blocks_of_its_authors_wait_than_may() {
+    let mut member = tight();
+    for round in 1..=2 {
+        grow_of(&mut member, round, [1, 3, 4]);
+        laden(&mut member, of(2, round - 1), 1).unwrap();
+    }
+    // Member 2's block of round 3 claims member 1's of round 1
+    // committed, which refers to none of member 2's that carry commands.
+    grow_of(&mut member, 3, [1, 3, 4]);
+    assert_eq!(
+        laden(&mut member, of(2, 2), 1),
+        Err(Refusal::Overdrawn),
+        "two wait"
+    );
+    grow_of(&mut member, 3, [2]);
+    // Its block of round 4 claims its own of round 2 committed, which
+    // refers to its block of round 1.
+    grow_of(&mut member, 4, [1, 3, 4]);
+    laden(&mut member, of(2, 3), 1).unwrap();
+    // Member 3's block of round 3 refers to its block of round 2: those
+    // of rounds 4 and 5 wait.
+    grow_of(&mut member, 5, [1, 3, 4]);
+    laden(&mut member, of(2, 4), 1).unwrap();
+    // Member 4's block of round 4 refers to its block of round 3, which
+    // carries none.
+    grow_of(&mut member, 6, [1, 3, 4]);
+    assert_eq!(
+        laden(&mut member, of(2, 5), 1),
+        Err(Refusal::Overdrawn),
+        "two wait again"
+    );
+    grow_of(&mut member, 6, [2]);
+}
+
+#[test]
+fn a_block_carries_commands_while_the_bytes_that_wait_are_no_more_than_may() {
+    let mut member = tight();
+    let room = |of: &Member, own| of.dag.room(&of.proposal(own, Version::First).unwrap());
+    assert_eq!(room(&member, of(2, 0)), 100);
+    grow_of(&mut member, 1, [1, 3, 4]);
+    laden(&mut member, of(2, 0), 60).unwrap();
+    grow_of(&mut member, 2, [1, 3, 4]);
+    assert_eq!(room(&member, of(2, 1)), 40);
+    assert_eq!(
+        laden(&mut member, of(2, 1), 41),
+        Err(Refusal::Overdrawn),
+        "101 bytes"
+    );
+    laden(&mut member, of(2, 1), 40).unwrap();
+    grow_of(&mut member, 3, [1, 3, 4]);
+    assert_eq!(room(&member, of(2, 2)), 0, "two blocks wait");
+    assert_eq!(
+        laden(&mut member, of(2, 2), 0),
+        Err(Refusal::Overdrawn),
+        "commands of no bytes are commands"
+    );
+    grow_of(&mut member, 3, [2]);
+    grow_of(&mut member, 4, [1, 3, 4]);
+    // Its block of round 1 is swept up, and one of 40 bytes waits.
+    assert_eq!(room(&member, of(2, 3)), 60);
+}
+
+#[test]
+fn the_blocks_an_author_made_beside_those_swept_up_wait() {
+    let mut member = tight();
+    // Member 4 makes two blocks of rounds 1 and 2, all with commands:
+    // the leaders refer to the second ones.
+    let second = |round| id(4, round, 1);
+    grow_of(&mut member, 1, 1..=3);
+    laden(&mut member, of(4, 0), 1).unwrap();
+    offer_laden(&mut member, second(1), of(4, 0), Version::First, 1).unwrap();
+    grow_of(&mut member, 2, [1, 3]);
+    bare(&mut member, of(2, 2), of(2, 1), Version::Last);
+    laden(&mut member, of(4, 1), 1).unwrap();
+    offer_laden(&mut member, second(2), second(1), Version::First, 1).unwrap();
+    grow_of(&mut member, 3, [1, 2, 4]);
+    bare(&mut member, of(3, 3), of(3, 2), Version::Last);
+    bare(&mut member, second(3), second(2), Version::First);
+    // Its blocks of round 4 claim member 2's of round 2 committed, and
+    // those of round 5 member 3's of round 3.
+    grow_of(&mut member, 4, 1..=3);
+    assert_eq!(
+        laden(&mut member, of(4, 3), 1),
+        Err(Refusal::Overdrawn),
+        "after its first blocks, of which none is swept up"
+    );
+    offer_laden(&mut member, second(4), second(3), Version::First, 1).unwrap();
+    grow_of(&mut member, 4, [4]);
+    grow_of(&mut member, 5, 1..=3);
+    assert_eq!(
+        laden(&mut member, of(4, 4), 1),
+        Err(Refusal::Overdrawn),
+        "after its first blocks still"
+    );
 }

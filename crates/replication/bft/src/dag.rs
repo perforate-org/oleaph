@@ -12,6 +12,8 @@
 //! claims, or by a committed leader block of a later round, the anchor.
 //! A [`Proposer`] makes its holder's next block. A [`Block`] is what
 //! travels: a [`BlockHeader`], always as long, that its author signs.
+//! A block carries commands only while few of its author's wait for
+//! the leaders to sweep them up, as the [`Quota`] has it.
 //!
 //! Nothing here sends or keeps time: the replica that will run on
 //! these rules is built on them, and runs of the model replay against
@@ -24,6 +26,7 @@ mod decide;
 mod header;
 mod ledger;
 mod propose;
+mod quota;
 mod rota;
 mod sync;
 
@@ -41,6 +44,8 @@ pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
 pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns};
 pub use self::propose::Proposer;
+pub use self::quota::Quota;
+use self::quota::Tally;
 pub use self::rota::Rota;
 pub use self::sync::{AUTHORS, BURST, Message, Reach, Waits, answer, asks};
 use crate::view::Rank;
@@ -92,6 +97,10 @@ pub enum Refusal {
     /// It claims of a slot what the DAG does not show.
     #[error("it claims of {0:?} what this DAG does not show")]
     Unshown(Slot),
+    /// It carries commands, when too many of its author's wait for a
+    /// leader block that commits to reach them.
+    #[error("it carries commands when too many of its author's wait")]
+    Overdrawn,
     /// It claims of a rank the rounds do not have, or before round 3.
     #[error("it claims of a slot that is none")]
     NoSlot(Rank),
@@ -104,6 +113,10 @@ pub struct Dag {
     /// The blocks of each round by author: more than one of an author
     /// that equivocates.
     rounds: BTreeMap<Round, BTreeMap<NodeId, BTreeSet<BlockId>>>,
+    /// What each block's author had made and seen swept up, as of it.
+    tallies: BTreeMap<BlockId, Tally>,
+    /// How many of a member's commands may wait at once.
+    quota: Quota,
 }
 
 /// The blocks a rule looks at: the whole DAG, or an anchor's history.
@@ -129,11 +142,21 @@ impl Dag {
         let mut dag = Self {
             blocks: BTreeMap::new(),
             rounds: BTreeMap::new(),
+            tallies: BTreeMap::new(),
+            quota: Quota::default(),
         };
         for (id, author) in first {
-            dag.put(id, Header::first(author));
+            dag.put(id, Header::first(author), Tally::FIRST);
         }
         dag
+    }
+
+    /// The same DAG, whose members' commands may wait as `quota` has
+    /// it.
+    #[must_use]
+    pub const fn within(mut self, quota: Quota) -> Self {
+        self.quota = quota;
+        self
     }
 
     /// The block `id`, if the DAG holds it.
@@ -159,12 +182,13 @@ impl Dag {
         if self.blocks.contains_key(&id) {
             return Ok(());
         }
-        self.check(&header, rota, tolerance)?;
-        self.put(id, header);
+        let tally = self.check(&header, rota, tolerance)?;
+        self.put(id, header, tally);
         Ok(())
     }
 
-    fn put(&mut self, id: BlockId, header: Header) {
+    fn put(&mut self, id: BlockId, header: Header, tally: Tally) {
+        let _none = self.tallies.insert(id, tally);
         let _new = self
             .rounds
             .entry(header.round())
@@ -176,8 +200,8 @@ impl Dag {
     }
 
     /// Whether a correct member with this DAG takes a block with `header`
-    /// in.
-    fn check(&self, header: &Header, rota: &Rota, tolerance: Tolerance) -> Result<(), Refusal> {
+    /// in: then what its author has made and seen swept up, as of it.
+    fn check(&self, header: &Header, rota: &Rota, tolerance: Tolerance) -> Result<Tally, Refusal> {
         let Some(before) = header.round().before() else {
             return Err(Refusal::Unfounded);
         };
@@ -217,6 +241,79 @@ impl Dag {
             return Err(Refusal::Early { have, need });
         }
         self.check_claims(header, rota, tolerance)
+            .and_then(|()| self.afforded(header))
+    }
+
+    /// What the author of a block with `header` has made and seen swept
+    /// up, as of the block, if the block may carry what it does.
+    fn afforded(&self, header: &Header) -> Result<Tally, Refusal> {
+        let tally = self.tally(header);
+        header.load().map_or(Ok(tally), |bytes| {
+            tally.carry(bytes, self.quota).ok_or(Refusal::Overdrawn)
+        })
+    }
+
+    /// How many bytes of commands a block with `header` may carry, which
+    /// the DAG takes in without: none while too many of its author's
+    /// wait.
+    #[must_use]
+    pub fn room(&self, header: &Header) -> u64 {
+        self.tally(header).room(self.quota).unwrap_or(0)
+    }
+
+    /// What the author of a block with `header` has made and seen swept
+    /// up, before what the block carries.
+    ///
+    /// A leader block the block claims committed sweeps up the author's
+    /// blocks as far as the one it refers to, if that one is among those
+    /// the block comes after: an author that makes two blocks of a round
+    /// is not let off the commands of the one for the other.
+    fn tally(&self, header: &Header) -> Tally {
+        let before = header.round().before();
+        let own = header.refs().find(|to| {
+            self.blocks
+                .get(to)
+                .is_some_and(|of| of.author() == header.author() && Some(of.round()) == before)
+        });
+        let Some(own) = own else {
+            return Tally::FIRST;
+        };
+        let last = self.tallies.get(&own).copied().unwrap_or(Tally::FIRST);
+        let mut tally = last.after(own);
+        let swept = header
+            .claims()
+            .filter_map(|(_, claim)| match claim {
+                Claim::Commit(leader) => self.blocks.get(&leader),
+                Claim::Skip => None,
+            })
+            .flat_map(Header::refs);
+        for to in swept {
+            let Some(of) = self.blocks.get(&to) else {
+                continue;
+            };
+            let made = self.tallies.get(&to).map(|as_of| as_of.made());
+            if let Some(made) = made
+                && of.author() == header.author()
+                && self.leads_to(own, of.round(), to)
+            {
+                tally.sweep(of.round(), made);
+            }
+        }
+        tally
+    }
+
+    /// Whether `block` is `last` or its author's block of `round` that
+    /// `last` comes after, each block after its author's one before.
+    fn leads_to(&self, last: BlockId, round: Round, block: BlockId) -> bool {
+        let mut at = Some(last);
+        while let Some(id) = at {
+            let later = self.blocks.get(&id).is_some_and(|of| of.round() > round);
+            if !later {
+                return id == block;
+            }
+            at = self.tallies.get(&id).and_then(|tally| tally.own());
+        }
+        false
     }
 
     fn check_claims(

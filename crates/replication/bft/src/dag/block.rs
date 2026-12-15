@@ -376,12 +376,16 @@ impl BlockHeader {
 
     /// What the rules read of the block, which refers to `refs`.
     fn rules(&self, refs: &BTreeSet<BlockId>) -> Header {
-        Header::new(
+        let bare = Header::new(
             self.origin.author,
             self.origin.round,
             refs.iter().copied(),
             self.claims.iter(),
-        )
+        );
+        match self.payload {
+            Payload::Empty => bare,
+            Payload::Inline(carried) | Payload::External(carried) => bare.carrying(carried.size()),
+        }
     }
 
     /// Checks that its author, a member of `committee`, signed it in
@@ -510,7 +514,12 @@ impl Block {
             return Err(Unsound::OtherCommands);
         }
         self.header.check(committee, domain, &self.signature)?;
-        Ok((self.header.id(), self.header.rules(&self.refs)))
+        Ok((self.header.id(), self.rules()))
+    }
+
+    /// What the rules read of it.
+    pub(super) fn rules(&self) -> Header {
+        self.header.rules(&self.refs)
     }
 
     /// Writes the header, the signature, the count of the blocks referred
@@ -795,6 +804,17 @@ mod tests {
             Some(Claim::Commit(BlockId::new([7; 32]))),
             "claims"
         );
+        let named = match block.header().payload() {
+            Payload::Inline(named) => Some(named.size()),
+            Payload::Empty | Payload::External(_) => None,
+        };
+        assert!(named.is_some(), "it carries commands");
+        assert_eq!(rules.load(), named, "the bytes it carries");
+        let mut bare = header(2, block.refs());
+        bare.payload = Payload::Empty;
+        let bare = Block::sign(&key(2), DOMAIN, bare, block.refs().clone());
+        let (_, light) = bare.verify(&committee(), DOMAIN).unwrap();
+        assert_eq!(light.load(), None, "no commands");
         assert_eq!(rewritten(&block).as_ref(), Ok(&block), "round trip");
         assert_eq!(
             block.verify(&committee(), Domain::new([9; 32])),

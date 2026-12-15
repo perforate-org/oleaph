@@ -10,13 +10,16 @@
 //! - when the member has just taken in all it may, that the `Dag` refuses
 //!   every block made that the member did not take in;
 //! - when the member has just proposed, that its block is the one the
-//!   `Dag` of the blocks it held makes: the same references and claims;
+//!   `Dag` of the blocks it held makes: the same references and claims,
+//!   with commands if it held one and its blocks may carry more;
 //! - when the member has just committed, that what the `Dag` decides is
 //!   what the model gave out.
 //!
 //! The members are those of the trace, with the faults [`Tolerance::of`]
 //! allows that many, and one leader a round, in turn: the instances
-//! `n4f0`, `n4f1` and `n7f2`. The traces are
+//! `n4f0`, `n4f1` and `n7f2`, and `n4f1w`, where two blocks with
+//! commands of one author may wait, which the code reads off the name
+//! of a trace. The traces are
 //! `specs/dag/traces/*.itf.json`, or those in the directory
 //! `OLEAPH_DAG_TRACES` names. `specs/dag/check.sh replay` makes new ones.
 
@@ -27,7 +30,9 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
 use super::tests::{BARE, id};
-use super::{BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Rota, Round, Turns};
+use super::{
+    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Rota, Round, Turns,
+};
 use crate::fixture::DOMAIN;
 use crate::view::Rank;
 
@@ -60,6 +65,9 @@ struct State {
     blocks: BTreeMap<Name, Header>,
     /// What each correct member holds.
     seen: BTreeMap<u64, BTreeSet<Name>>,
+    /// The correct members that hold a command none of their blocks
+    /// carries.
+    pending: BTreeSet<u64>,
     /// The decisions the members gave out, each with the sub-DAGs it
     /// commits, without the first blocks of round 0.
     outputs: Vec<(Vec<Decision>, Vec<BTreeSet<BlockId>>)>,
@@ -85,6 +93,14 @@ impl State {
                 .map()?
                 .map(|(name, replica)| Ok((member(name)?, names(replica.field("seen")?)?)))
                 .collect::<Result<_>>()?,
+            pending: step
+                .var("replicas")?
+                .map()?
+                .map(|(name, replica)| Ok((member(name)?, replica.field("pending")?.boolean()?)))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .filter_map(|(member, pending)| pending.then_some(member))
+                .collect(),
             outputs: step
                 .var("outputs")?
                 .set()?
@@ -153,13 +169,22 @@ fn header(name: Name, content: Term<'_>) -> Result<Header> {
         claims.push((rank(slot)?, claim));
     }
     let refs = names(content.field("refs")?)?;
-    Ok(Header::new(
+    let bare = Header::new(
         NodeId::new(name.author),
         Round::new(name.round),
         refs.into_iter().map(Name::id),
         claims,
-    ))
+    );
+    // The model counts the blocks with commands, not their bytes.
+    Ok(if content.field("load")?.boolean()? {
+        bare.carrying(LOAD)
+    } else {
+        bare
+    })
 }
+
+/// The bytes of the commands of a block that carries some.
+const LOAD: u32 = 1;
 
 fn decision(decision: Term<'_>) -> Result<Decision> {
     match decision.variant()? {
@@ -177,6 +202,8 @@ struct Replay {
     rota: Rota,
     turns: Turns,
     tolerance: Tolerance,
+    /// How many blocks with commands of one author may wait (`Window`).
+    quota: Quota,
     /// The last round the model has slots of.
     last: Round,
 }
@@ -186,7 +213,9 @@ impl Replay {
         let first = states.first().unwrap();
         let members: Vec<u64> = first.blocks.keys().map(|name| name.author).collect();
         let last = states.last().unwrap().blocks.keys().next_back().unwrap();
+        let window = if trace.starts_with("n4f1w") { 2 } else { 16 };
         Self {
+            quota: Quota::new(window, u64::MAX),
             trace,
             genesis: first
                 .blocks
@@ -202,7 +231,7 @@ impl Replay {
 
     /// The DAG of the blocks `seen`, which it must take in.
     fn dag(&self, state: &State, seen: &BTreeSet<Name>, at: &str) -> Dag {
-        let mut dag = Dag::founded(self.genesis.iter().copied());
+        let mut dag = Dag::founded(self.genesis.iter().copied()).within(self.quota);
         for name in seen {
             let header = state.blocks[name].clone();
             if let Err(refusal) = dag.insert(name.id(), header, &self.rota, self.tolerance) {
@@ -227,19 +256,13 @@ impl Replay {
     /// The correct member of `state`'s action, if it is one's, did what
     /// the code does: `before` is the state it acted in.
     fn acted(&self, state: &State, before: Option<&State>, at: &str) {
-        let Some((member, seen)) = state
-            .member
-            .and_then(|member| state.seen.get_key_value(&member))
-        else {
+        let Some(seen) = state.member.and_then(|member| state.seen.get(&member)) else {
             return;
         };
         let dag = self.dag(state, seen, at);
         match state.action.as_str() {
             "take" => self.took_all(state, &dag, at),
-            "propose" => {
-                let held = before.and_then(|before| before.seen.get(member));
-                self.claimed(state, held.unwrap(), at);
-            }
+            "propose" => self.claimed(state, before.unwrap(), at),
             "commit" => self.committed(state, &dag, at),
             _ => {}
         }
@@ -279,10 +302,13 @@ impl Replay {
         }
     }
 
-    /// The block the member of the action made from the blocks `held` is
-    /// the one the code makes of them.
-    fn claimed(&self, state: &State, held: &BTreeSet<Name>, at: &str) {
+    /// The block the member of the action made in the state `before` is
+    /// the one the code makes of the blocks it held: with commands if it
+    /// held one and its blocks may carry more.
+    fn claimed(&self, state: &State, before: &State, at: &str) {
         let member = state.member.unwrap();
+        let held = &before.seen[&member];
+        let given = before.pending.contains(&member);
         let (name, header) = state
             .blocks
             .iter()
@@ -296,6 +322,13 @@ impl Replay {
         let dag = self.dag(state, held, at);
         let proposed = Proposer::new(&dag, &self.rota, self.tolerance).after(own.id(), |ids| {
             if first { ids.first() } else { ids.last() }.copied()
+        });
+        let proposed = proposed.map(|bare| {
+            if given && dag.room(&bare) > 0 {
+                bare.carrying(LOAD)
+            } else {
+                bare
+            }
         });
         assert_eq!(
             proposed.as_ref(),

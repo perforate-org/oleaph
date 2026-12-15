@@ -30,8 +30,8 @@ use super::block::{
 };
 use super::block::{Certificate, Witnesses};
 use super::{
-    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Refusal, Rota, Round, Scores, Slot,
-    Subdag, Turns,
+    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Refusal, Rota, Round, Scores,
+    Slot, Subdag, Turns,
 };
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
@@ -47,6 +47,7 @@ pub struct Config {
     epoch: Epoch,
     rota: Rota,
     rest: Rest,
+    quota: Quota,
 }
 
 /// Whether a member stops making blocks when it wants nothing more of
@@ -73,7 +74,16 @@ impl Config {
             epoch,
             rota,
             rest: Rest::Idle,
+            quota: Quota::default(),
         }
+    }
+
+    /// The same member, in a committee whose members' commands may
+    /// wait as `quota` has it.
+    #[must_use]
+    pub const fn within(mut self, quota: Quota) -> Self {
+        self.quota = quota;
+        self
     }
 
     /// The same member, which makes every block it may, with commands to
@@ -307,7 +317,7 @@ impl Core {
         let drain = Drain::new(members, config.tolerance());
         Self {
             own: genesis(domain, config.epoch, config.node),
-            dag: Dag::founded(first),
+            dag: Dag::founded(first).within(config.quota),
             config,
             blocks: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -648,17 +658,18 @@ impl Core {
                 return;
             }
             let block = self.sign(&rules);
+            let read = block.rules();
             let id = block.header().id();
             if self
                 .dag
-                .insert(id, rules.clone(), &self.config.rota, tolerance)
+                .insert(id, read.clone(), &self.config.rota, tolerance)
                 .is_err()
             {
                 // Its own rules refuse no block they made: were they to,
                 // the member makes none.
                 return;
             }
-            self.keep(id, block.clone(), &rules);
+            self.keep(id, block.clone(), &read);
             step.made.push(block);
             if self.own != id {
                 // The block it made is its last, or it makes no more.
@@ -669,6 +680,10 @@ impl Core {
 
     /// The block of `rules`, dated and signed, with the commands that
     /// wait, as many as a block carries.
+    ///
+    /// It carries none while too many of its member's wait for a leader
+    /// block that commits to reach them: the others would not take it
+    /// in.
     fn sign(&mut self, rules: &Header) -> Block {
         // No earlier than its last: a member's blocks are dated in order.
         let last = self
@@ -680,9 +695,11 @@ impl Core {
         // that of the blocks its leader refers to, of the round before:
         // those of members at rest are as old as the rest is long, and
         // would date the commands so.
+        // A whole batch's, whatever the commands that wait come to.
+        let room = usize::try_from(self.dag.room(rules)).unwrap_or(usize::MAX);
         let batch = match std::mem::replace(&mut self.wake, Wake::Awake) {
-            Wake::Rested => Batch::EMPTY,
-            Wake::Awake => Batch::fill(&mut self.pending),
+            Wake::Awake if room.ge(&Batch::LIMIT) => Batch::fill(&mut self.pending),
+            Wake::Awake | Wake::Rested => Batch::EMPTY,
         };
         let header = BlockHeader::new(
             Origin::new(
