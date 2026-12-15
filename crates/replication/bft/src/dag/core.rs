@@ -34,8 +34,8 @@ use super::block::{
 };
 use super::block::{Certificate, Witnesses};
 use super::{
-    BlockId, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Refusal, Rota, Round, Scores,
-    Slot, Subdag, Turns,
+    BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal, Rota,
+    Round, Scores, Slot, Subdag, Turns,
 };
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
@@ -56,7 +56,13 @@ pub struct Config {
     rota: Rota,
     rest: Rest,
     quota: Quota,
+    depth: Depth,
 }
+
+/// How many rounds past its last block the others are when a member
+/// makes no block of the rounds between, and starts again abreast of
+/// them.
+const BEHIND: u64 = 4;
 
 /// Whether a member stops making blocks when it wants nothing more of
 /// the DAG.
@@ -83,6 +89,7 @@ impl Config {
             rota,
             rest: Rest::Idle,
             quota: Quota::default(),
+            depth: Depth::default(),
         }
     }
 
@@ -91,6 +98,14 @@ impl Config {
     #[must_use]
     pub const fn within(mut self, quota: Quota) -> Self {
         self.quota = quota;
+        self
+    }
+
+    /// The same member, in a committee whose blocks have their floors
+    /// `depth` under them.
+    #[must_use]
+    pub const fn reaching(mut self, depth: Depth) -> Self {
+        self.depth = depth;
         self
     }
 
@@ -356,7 +371,9 @@ impl Core {
         let drain = Drain::new(members, config.tolerance());
         Self {
             own: genesis(domain, config.epoch, config.node),
-            dag: Dag::founded(first).within(config.quota),
+            dag: Dag::founded(first)
+                .within(config.quota)
+                .reaching(config.depth),
             config,
             blocks: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -401,6 +418,14 @@ impl Core {
     #[must_use]
     pub const fn node(&self) -> NodeId {
         self.config.node
+    }
+
+    /// Whether the others are [`BEHIND`] rounds or more past its last
+    /// block: the DAG holds a quorum's blocks of a round that far on.
+    fn behind(&self) -> bool {
+        let abreast = self.dag.quorate(self.config.tolerance());
+        let own = self.round().get().saturating_add(BEHIND);
+        abreast.is_some_and(|round| round.get() >= own)
     }
 
     /// The round of its last block.
@@ -661,10 +686,13 @@ impl Core {
         taken
     }
 
-    /// The blocks `header` refers to that have not come.
+    /// The blocks `header` refers to that the DAG needs and that have
+    /// not come.
     fn lacked<'a>(&'a self, header: &'a Header) -> impl Iterator<Item = BlockId> + 'a {
         header
-            .refs()
+            .cited()
+            .filter(|to| self.dag.needs(header, *to))
+            .map(Cited::id)
             .filter(|to| self.dag.get(*to).is_none() && !self.waiting.contains_key(to))
     }
 
@@ -738,13 +766,21 @@ impl Core {
                 return;
             }
             let first = &self.first;
-            let next =
-                Proposer::new(&self.dag, &self.config.rota, tolerance).after(self.own, |ids| {
-                    let taken = ids
-                        .iter()
-                        .find(|id| first.values().any(|first| first == *id));
-                    taken.or_else(|| ids.first()).copied()
-                });
+            let choose = |ids: &BTreeSet<BlockId>| {
+                let taken = ids
+                    .iter()
+                    .find(|id| first.values().any(|first| first == *id));
+                taken.or_else(|| ids.first()).copied()
+            };
+            let proposer = Proposer::new(&self.dag, &self.config.rota, tolerance);
+            // Far enough behind the others, it starts again abreast of
+            // them: the blocks of the rounds between would reach no
+            // leader in time, and under the floor it could make none.
+            let next = if self.behind() {
+                proposer.abreast(self.own, choose)
+            } else {
+                proposer.after(self.own, choose)
+            };
             let Some(rules) = next else { return };
             let Some(before) = rules.round().before() else {
                 return;
@@ -789,7 +825,7 @@ impl Core {
             .blocks
             .get(&self.own)
             .map_or(Time::ZERO, |own| own.header().proposed_at());
-        let refs: BTreeSet<BlockId> = rules.refs().collect();
+        let refs: BTreeSet<Cited> = rules.cited().collect();
         // Its first block after a rest carries none. A height's time is
         // that of the blocks its leader refers to, of the round before:
         // those of members at rest are as old as the rest is long, and
@@ -840,7 +876,10 @@ impl Core {
         (batch, payload)
     }
 
-    /// Gives out the decisions of the slots it has not given yet.
+    /// Gives out the decisions of the slots it has not given yet, and
+    /// then takes in the blocks that waited for one of their author's
+    /// that it needs no more, past the leader blocks it committed: what
+    /// those decide it gives out with the next event.
     fn decide(&mut self, step: &mut Step) {
         let (open, given) = self.open;
         // The slots of the rounds before are decided for good, and no
@@ -851,12 +890,12 @@ impl Core {
         let fresh = decided.get(given..).unwrap_or_default();
         // The waits that ran out before a slot that commits count no
         // more: the leaders are heard again.
-        let heard = fresh
+        let led = fresh
             .iter()
             .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
-            .filter_map(|(slot, _)| slot.round().next())
+            .map(|(slot, _)| slot.round())
             .max();
-        if let Some(after) = heard {
+        if let Some(after) = led.and_then(Round::next) {
             self.lapsed = self.lapsed.split_off(&after);
         }
         step.decided.extend(fresh);
@@ -873,6 +912,11 @@ impl Core {
                 .filter(|(slot, _)| slot.round() == last.round())
                 .count();
             self.open = (last.round(), of_round);
+        }
+        if let Some(led) = led {
+            self.dag.commit(led);
+            let taken = self.pass();
+            self.sweep(taken, step);
         }
     }
 }

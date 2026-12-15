@@ -26,7 +26,7 @@ pub use self::certificate::Certificate;
 pub(super) use self::certificate::Witnesses;
 pub use self::parcel::{NoParcel, Parcel};
 pub use self::payload::{Carried, Payload};
-use super::{BlockId, Claim, Header, Round};
+use super::{BlockId, Cited, Claim, Header, Round};
 use crate::checkpoint::Height;
 use crate::committee::{Committee, Domain};
 use crate::rejection::Rejection;
@@ -271,7 +271,7 @@ impl BlockHeader {
     #[must_use]
     pub fn new(
         origin: Origin,
-        refs: &BTreeSet<BlockId>,
+        refs: &BTreeSet<Cited>,
         claims: Claims,
         payload: Payload,
         attested: Attested,
@@ -380,7 +380,7 @@ impl BlockHeader {
     }
 
     /// What the rules read of the block, which refers to `refs`.
-    fn rules(&self, refs: &BTreeSet<BlockId>) -> Header {
+    fn rules(&self, refs: &BTreeSet<Cited>) -> Header {
         let bare = Header::new(
             self.origin.author,
             self.origin.round,
@@ -414,13 +414,35 @@ impl BlockHeader {
     }
 }
 
-/// The hash of the blocks `refs`, in the order of their names.
-fn parents(refs: &BTreeSet<BlockId>) -> Digest {
+/// The hash of the blocks `refs`, each as it is written
+/// ([`written`]), in the order of their rounds, then authors.
+fn parents(refs: &BTreeSet<Cited>) -> Digest {
     let mut hasher = blake3::Hasher::new_derive_key(PARENTS_CONTEXT);
-    for id in refs {
-        let _id = hasher.update(id.as_bytes());
+    for cited in refs {
+        let _cited = hasher.update(&written(*cited));
     }
     Digest::new(*hasher.finalize().as_bytes())
+}
+
+/// How long a block referred to is written: its round and its author,
+/// `u64` each, and its name.
+const CITED_LEN: usize = 8 + 8 + HASH_LEN;
+
+/// `cited` as a block that refers to it writes it: its round and its
+/// author, little-endian, then its name.
+fn written(cited: Cited) -> Vec<u8> {
+    let mut out = Vec::with_capacity(CITED_LEN);
+    out.extend_from_slice(&cited.round().get().to_le_bytes());
+    out.extend_from_slice(&cited.author().get().to_le_bytes());
+    out.extend_from_slice(cited.id().as_bytes());
+    out
+}
+
+/// Reads a block referred to, as [`written`] has it.
+fn read_cited(reader: &mut Reader<'_>) -> Result<Cited, DecodeError> {
+    let round = Round::new(reader.read()?);
+    let author = NodeId::new(reader.read()?);
+    Ok(Cited::new(round, author, BlockId::new(reader.read()?)))
 }
 
 /// Why a block is not what its header and its author's key make it.
@@ -445,7 +467,7 @@ pub enum Unsound {
 pub struct Block {
     header: BlockHeader,
     signature: Signature,
-    refs: BTreeSet<BlockId>,
+    refs: BTreeSet<Cited>,
     batch: Batch,
 }
 
@@ -457,7 +479,7 @@ impl Block {
         key: &SigningKey,
         domain: Domain,
         header: BlockHeader,
-        refs: BTreeSet<BlockId>,
+        refs: BTreeSet<Cited>,
     ) -> Self {
         Self {
             signature: key.sign(&header.signed(domain)),
@@ -486,9 +508,9 @@ impl Block {
         &self.signature
     }
 
-    /// The blocks it refers to.
+    /// The blocks it refers to, each with its round and author.
     #[must_use]
-    pub const fn refs(&self) -> &BTreeSet<BlockId> {
+    pub const fn cited(&self) -> &BTreeSet<Cited> {
         &self.refs
     }
 
@@ -534,8 +556,9 @@ impl Block {
     }
 
     /// Writes the header, the signature, the count of the blocks referred
-    /// to, `u32`, and their names in order, then the length of the
-    /// commands, `u32`, and the commands ([`Batch::encode`]).
+    /// to, `u32`, and each in order, its round and its author, `u64`
+    /// each, before its name, then the length of the commands, `u32`,
+    /// and the commands ([`Batch::encode`]).
     ///
     /// # Errors
     ///
@@ -546,7 +569,7 @@ impl Block {
         put_count(out, self.refs.len())?;
         self.refs
             .iter()
-            .try_for_each(|id| out.write_all(id.as_bytes()))?;
+            .try_for_each(|cited| out.write_all(&written(*cited)))?;
         put_bytes(out, &self.batch.encode())
     }
 
@@ -555,7 +578,8 @@ impl Block {
     /// # Errors
     ///
     /// When the bytes end early, the header, the signature or the
-    /// commands are none, or the names are not in order, each once.
+    /// commands are none, or the blocks referred to are not in order,
+    /// each once.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let header = BlockHeader::decode(reader)?;
         let signature = read_signature(reader)?;
@@ -563,12 +587,12 @@ impl Block {
         let mut refs = BTreeSet::new();
         let mut last = None;
         for _ in 0..count {
-            let id = BlockId::new(reader.read()?);
-            if last.is_some_and(|last| last >= id) {
+            let cited = read_cited(reader)?;
+            if last.is_some_and(|last| last >= cited) {
                 return Err(DecodeError::Invalid);
             }
-            last = Some(id);
-            let _new = refs.insert(id);
+            last = Some(cited);
+            let _new = refs.insert(cited);
         }
         let batch = Batch::decode(reader.bytes()?)?;
         Ok(Self {
@@ -593,16 +617,22 @@ mod tests {
     use super::{Applied, Attested, Block, BlockHeader, Claims, HEADER_LEN, Origin, Unsound};
     use crate::checkpoint::Height;
     use crate::committee::{Committee, Domain};
-    use crate::dag::{Batch, BlockId, Carried, Claim, Command, Parcel, Payload, Round};
+    use crate::dag::{Batch, BlockId, Carried, Cited, Claim, Command, Parcel, Payload, Round};
     use crate::fixture::{DOMAIN, committee, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, Rank, Time};
 
-    fn refs(names: &[u8]) -> BTreeSet<BlockId> {
-        names.iter().map(|name| BlockId::new([*name; 32])).collect()
+    /// The blocks of `names`, each of the round and the author of its
+    /// name.
+    fn refs(names: &[u8]) -> BTreeSet<Cited> {
+        let cited = |name: &u8| {
+            let (round, author) = (Round::new((*name).into()), NodeId::new((*name).into()));
+            Cited::new(round, author, BlockId::new([*name; 32]))
+        };
+        names.iter().map(cited).collect()
     }
 
-    fn header(author: u64, refs: &BTreeSet<BlockId>) -> BlockHeader {
+    fn header(author: u64, refs: &BTreeSet<Cited>) -> BlockHeader {
         BlockHeader::new(
             Origin::new(
                 NodeId::new(author),
@@ -806,8 +836,8 @@ mod tests {
         assert_eq!(rules.author(), NodeId::new(2), "author");
         assert_eq!(rules.round(), Round::new(5), "round");
         assert_eq!(
-            &rules.refs().collect::<BTreeSet<_>>(),
-            block.refs(),
+            &rules.cited().collect::<BTreeSet<_>>(),
+            block.cited(),
             "references"
         );
         assert_eq!(
@@ -821,9 +851,9 @@ mod tests {
         };
         assert!(named.is_some(), "it carries commands");
         assert_eq!(rules.load(), named, "the bytes it carries");
-        let mut bare = header(2, block.refs());
+        let mut bare = header(2, block.cited());
         bare.payload = Payload::Empty;
-        let bare = Block::sign(&key(2), DOMAIN, bare, block.refs().clone());
+        let bare = Block::sign(&key(2), DOMAIN, bare, block.cited().clone());
         let (_, light) = bare.verify(&committee(), DOMAIN).unwrap();
         assert_eq!(light.load(), None, "no commands");
         assert_eq!(rewritten(&block).as_ref(), Ok(&block), "round trip");
@@ -901,10 +931,10 @@ mod tests {
         let mut bytes = Vec::new();
         block.encode(&mut bytes).unwrap();
         let carried = 4 + batch(8).encode().len();
-        let names = bytes.len() - carried - 64;
+        let names = bytes.len() - carried - 2 * super::CITED_LEN;
         let read = |written: &[u8]| Block::decode(&mut Reader::new(written));
         let mut twice = bytes.clone();
-        twice.copy_within(names..names + 32, names + 32);
+        twice.copy_within(names..names + super::CITED_LEN, names + super::CITED_LEN);
         assert_eq!(read(&twice), Err(DecodeError::Invalid), "one block twice");
         let mut unordered = bytes.clone();
         unordered[names] = 5;

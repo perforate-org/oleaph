@@ -29,9 +29,10 @@ use std::path::Path;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_itf::{Error, Result, Step, Term, Trace};
 
-use super::tests::{BARE, id};
+use super::tests::{BARE, cited, id};
 use super::{
-    BlockId, Claim, Dag, Decider, Decision, Header, Ledger, Proposer, Quota, Rota, Round, Turns,
+    BlockId, Claim, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Rota, Round,
+    Turns,
 };
 use crate::fixture::DOMAIN;
 use crate::view::Rank;
@@ -65,6 +66,9 @@ struct State {
     blocks: BTreeMap<Name, Header>,
     /// What each correct member holds.
     seen: BTreeMap<u64, BTreeSet<Name>>,
+    /// The round of the last leader block each correct member
+    /// committed.
+    committed: BTreeMap<u64, u64>,
     /// The correct members that hold a command none of their blocks
     /// carries.
     pending: BTreeSet<u64>,
@@ -92,6 +96,11 @@ impl State {
                 .var("replicas")?
                 .map()?
                 .map(|(name, replica)| Ok((member(name)?, names(replica.field("seen")?)?)))
+                .collect::<Result<_>>()?,
+            committed: step
+                .var("replicas")?
+                .map()?
+                .map(|(name, replica)| Ok((member(name)?, replica.field("committed")?.nat()?)))
                 .collect::<Result<_>>()?,
             pending: step
                 .var("replicas")?
@@ -172,7 +181,7 @@ fn header(name: Name, content: Term<'_>) -> Result<Header> {
     let bare = Header::new(
         NodeId::new(name.author),
         Round::new(name.round),
-        refs.into_iter().map(Name::id),
+        refs.into_iter().map(|to| cited(to.id())),
         claims,
     );
     // The model counts the blocks with commands, not their bytes.
@@ -204,6 +213,8 @@ struct Replay {
     tolerance: Tolerance,
     /// How many blocks with commands of one author may wait (`Window`).
     quota: Quota,
+    /// How far under a block its floor is (`Depth`).
+    depth: Depth,
     /// The last round the model has slots of.
     last: Round,
 }
@@ -214,8 +225,10 @@ impl Replay {
         let members: Vec<u64> = first.blocks.keys().map(|name| name.author).collect();
         let last = states.last().unwrap().blocks.keys().next_back().unwrap();
         let window = if trace.starts_with("n4f1w") { 2 } else { 16 };
+        let depth = if trace.starts_with("n4f0g") { 3 } else { 64 };
         Self {
             quota: Quota::new(window, u64::MAX),
+            depth: Depth::new(depth),
             trace,
             genesis: first
                 .blocks
@@ -229,10 +242,15 @@ impl Replay {
         }
     }
 
-    /// The DAG of the blocks `seen`, which it must take in.
-    fn dag(&self, state: &State, seen: &BTreeSet<Name>, at: &str) -> Dag {
-        let mut dag = Dag::founded(self.genesis.iter().copied()).within(self.quota);
-        for name in seen {
+    /// The DAG of the blocks `member` holds in `state`, which it must
+    /// take in: one whose holder committed the leader blocks the member
+    /// did.
+    fn dag(&self, state: &State, member: u64, at: &str) -> Dag {
+        let mut dag = Dag::founded(self.genesis.iter().copied())
+            .within(self.quota)
+            .reaching(self.depth);
+        dag.commit(Round::new(state.committed[&member]));
+        for name in &state.seen[&member] {
             let header = state.blocks[name].clone();
             if let Err(refusal) = dag.insert(name.id(), header, &self.rota, self.tolerance) {
                 panic!("{at}: {name:?}, which the model's member holds, is refused: {refusal:?}");
@@ -245,8 +263,8 @@ impl Replay {
         let mut before: Option<&State> = None;
         for (number, state) in states.iter().enumerate() {
             let at = format!("{} state {number} ({})", self.trace, state.action);
-            for seen in state.seen.values() {
-                let _taken = self.dag(state, seen, &at);
+            for member in state.seen.keys() {
+                let _taken = self.dag(state, *member, &at);
             }
             self.acted(state, before, &at);
             before = Some(state);
@@ -256,13 +274,17 @@ impl Replay {
     /// The correct member of `state`'s action, if it is one's, did what
     /// the code does: `before` is the state it acted in.
     fn acted(&self, state: &State, before: Option<&State>, at: &str) {
-        let Some(seen) = state.member.and_then(|member| state.seen.get(&member)) else {
+        let Some(member) = state
+            .member
+            .filter(|member| state.seen.contains_key(member))
+        else {
             return;
         };
-        let dag = self.dag(state, seen, at);
+        let dag = self.dag(state, member, at);
         match state.action.as_str() {
             "take" => self.took_all(state, &dag, at),
             "propose" => self.claimed(state, before.unwrap(), at),
+            "rejoin" => self.rejoined(state, before.unwrap(), at),
             "commit" => self.committed(state, &dag, at),
             _ => {}
         }
@@ -307,7 +329,6 @@ impl Replay {
     /// held one and its blocks may carry more.
     fn claimed(&self, state: &State, before: &State, at: &str) {
         let member = state.member.unwrap();
-        let held = &before.seen[&member];
         let given = before.pending.contains(&member);
         let (name, header) = state
             .blocks
@@ -319,7 +340,7 @@ impl Replay {
             ..*name
         };
         let first = state.pick == Some(0);
-        let dag = self.dag(state, held, at);
+        let dag = self.dag(before, member, at);
         let proposed = Proposer::new(&dag, &self.rota, self.tolerance).after(own.id(), |ids| {
             if first { ids.first() } else { ids.last() }.copied()
         });
@@ -334,6 +355,29 @@ impl Replay {
             proposed.as_ref(),
             Some(header),
             "{at}: {name:?} is not the block the code makes"
+        );
+    }
+
+    /// The block the member of the action started again with in the
+    /// state `before` is the one the code makes of the blocks it held,
+    /// abreast of the others: it carries no commands.
+    fn rejoined(&self, state: &State, before: &State, at: &str) {
+        let member = state.member.unwrap();
+        let last = |of: &State| {
+            let own = |(name, _): &(&Name, &Header)| name.author == member && name.version == 0;
+            of.blocks.iter().rfind(own).map(|(name, _)| *name).unwrap()
+        };
+        let (own, name) = (last(before), last(state));
+        let first = state.pick == Some(0);
+        let dag = self.dag(before, member, at);
+        let proposed = Proposer::new(&dag, &self.rota, self.tolerance).abreast(own.id(), |ids| {
+            if first { ids.first() } else { ids.last() }.copied()
+        });
+        assert_eq!(dag.room(&state.blocks[&name]), 0, "{at}: {name:?} has room");
+        assert_eq!(
+            proposed.as_ref(),
+            Some(&state.blocks[&name]),
+            "{at}: {name:?} is not the block the code starts again with"
         );
     }
 }

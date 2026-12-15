@@ -45,6 +45,71 @@ impl Round {
     }
 }
 
+/// How far under a block the blocks of others it refers to may be, and
+/// under a leader block the blocks its sub-DAG takes: what lies deeper
+/// is under the floor, which no member need keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Depth(u64);
+
+impl Depth {
+    /// The depth `rounds`: a block of round `r` reaches down to round
+    /// `r - rounds + 1`.
+    #[must_use]
+    pub const fn new(rounds: u64) -> Self {
+        Self(rounds)
+    }
+
+    /// Whether a block of round `under` is above the floor of a block of
+    /// round `of`.
+    #[must_use]
+    pub const fn reaches(self, of: Round, under: Round) -> bool {
+        under.0.saturating_add(self.0) > of.0
+    }
+}
+
+impl Default for Depth {
+    /// Sixty-four rounds: a few seconds of rounds, in which the leaders
+    /// sweep up every block that reaches them.
+    fn default() -> Self {
+        Self(64)
+    }
+}
+
+/// A block as another refers to it: by its round and author with its
+/// name, so that a member that does not hold it knows where it lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Cited {
+    round: Round,
+    author: NodeId,
+    id: BlockId,
+}
+
+impl Cited {
+    /// The block `id`, which `author` made in `round`.
+    #[must_use]
+    pub const fn new(round: Round, author: NodeId, id: BlockId) -> Self {
+        Self { round, author, id }
+    }
+
+    /// Its round.
+    #[must_use]
+    pub const fn round(self) -> Round {
+        self.round
+    }
+
+    /// Who made it.
+    #[must_use]
+    pub const fn author(self) -> NodeId {
+        self.author
+    }
+
+    /// Its name.
+    #[must_use]
+    pub const fn id(self) -> BlockId {
+        self.id
+    }
+}
+
 /// A leader's place: the `rank`th leader of a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Slot {
@@ -107,7 +172,7 @@ pub enum Claim {
 pub struct Header {
     author: NodeId,
     round: Round,
-    refs: BTreeSet<BlockId>,
+    refs: BTreeSet<Cited>,
     claims: BTreeMap<Rank, Claim>,
     /// How many bytes of commands it carries, if any.
     load: Option<u32>,
@@ -120,7 +185,7 @@ impl Header {
     pub fn new(
         author: NodeId,
         round: Round,
-        refs: impl IntoIterator<Item = BlockId>,
+        refs: impl IntoIterator<Item = Cited>,
         claims: impl IntoIterator<Item = (Rank, Claim)>,
     ) -> Self {
         Self {
@@ -162,15 +227,28 @@ impl Header {
         self.round
     }
 
-    /// The blocks it refers to, in the order of their names.
+    /// The names of the blocks it refers to, in the order of their
+    /// rounds, then authors.
     pub fn refs(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.refs.iter().map(|cited| cited.id())
+    }
+
+    /// The blocks it refers to, in the order of their rounds, then
+    /// authors.
+    pub fn cited(&self) -> impl Iterator<Item = Cited> + '_ {
         self.refs.iter().copied()
+    }
+
+    /// Itself as another block refers to it, by its name `id`.
+    #[must_use]
+    pub const fn cite(&self, id: BlockId) -> Cited {
+        Cited::new(self.round, self.author, id)
     }
 
     /// Whether it refers to `block`.
     #[must_use]
     pub fn refers_to(&self, block: BlockId) -> bool {
-        self.refs.contains(&block)
+        self.refs().any(|id| id == block)
     }
 
     /// What it claims, by the rank of the slot.

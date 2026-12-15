@@ -1,9 +1,16 @@
 //! The blocks of the consensus on an uncertified DAG, and what they
 //! decide: the model `specs/dag/dag.qnt` in code.
 //!
-//! Every member makes one block a [`Round`], which refers to earlier
-//! blocks. Each round has leader [`Slot`]s, whose members the [`Rota`]
-//! names. A block of the round after a slot votes for the slot's block it
+//! Every member makes one block a [`Round`] at most, which refers to
+//! earlier blocks: to its own last, and to those of others no further
+//! under it than the [`Depth`], above its floor. What lies under the
+//! floor of every leader block that reaches it is committed by none, so
+//! that a member need keep no block for ever. A member takes a block in
+//! without its author's last only if that is under the block's floor and
+//! earlier than the last leader block the member committed: the slots it
+//! has yet to decide are no earlier, and what decides them reaches no
+//! further down. Each round has leader
+//! [`Slot`]s, whose members the [`Rota`] names. A block of the round after a slot votes for the slot's block it
 //! refers to, or to skip the slot if it refers to none, and a block two
 //! rounds after makes a [`Claim`] of what its author's DAG shows of the
 //! slot. A [`Dag`] takes a block in once it holds what the block refers
@@ -31,6 +38,7 @@ mod rota;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
@@ -40,7 +48,7 @@ pub use self::block::{
 };
 pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
-pub use self::header::{BlockId, Claim, Header, Round, Slot};
+pub use self::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{Done, Member, Told};
 pub use self::propose::Proposer;
@@ -67,9 +75,20 @@ pub enum Refusal {
     /// It refers to two blocks of one author and round.
     #[error("it refers to two blocks of {0} of one round")]
     Twice(NodeId),
-    /// It does not refer to its author's block of the round before.
-    #[error("it does not refer to its author's block of the round before")]
+    /// It refers to no block of its author.
+    #[error("it refers to no block of its author")]
     Unrooted,
+    /// It refers to a block as of another round or author than the
+    /// block's.
+    #[error("it refers to a block as of another round or author than its")]
+    Misplaced(BlockId),
+    /// It refers to a block of another member under its floor.
+    #[error("it refers to a block of another member under its floor")]
+    Deep(BlockId),
+    /// It carries commands, and does not come after its author's block
+    /// of the round before: its author starts again with it.
+    #[error("it carries commands and does not come after its author's block of the round before")]
+    Laden,
     /// It leads no slot, and refers to a block that is neither its
     /// author's nor a leader's of the round before.
     #[error("it leads no slot and refers past the leaders of the round before")]
@@ -117,6 +136,10 @@ pub struct Dag {
     tallies: BTreeMap<BlockId, Tally>,
     /// How many of a member's commands may wait at once.
     quota: Quota,
+    /// How far under a block its floor is.
+    depth: Depth,
+    /// The round of the last leader block its holder committed.
+    committed: Round,
 }
 
 /// The blocks a rule looks at: the whole DAG, or an anchor's history.
@@ -144,6 +167,8 @@ impl Dag {
             rounds: BTreeMap::new(),
             tallies: BTreeMap::new(),
             quota: Quota::default(),
+            depth: Depth::default(),
+            committed: Round::FIRST,
         };
         for (id, author) in first {
             dag.put(id, Header::first(author), Tally::FIRST);
@@ -157,6 +182,59 @@ impl Dag {
     pub const fn within(mut self, quota: Quota) -> Self {
         self.quota = quota;
         self
+    }
+
+    /// The same DAG, whose blocks have their floors `depth` under them.
+    #[must_use]
+    pub const fn reaching(mut self, depth: Depth) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    /// How far under a block its floor is.
+    #[must_use]
+    pub const fn depth(&self) -> Depth {
+        self.depth
+    }
+
+    /// Notes that its holder committed a leader block of `round`: it
+    /// decides the slots of no earlier round again.
+    pub fn commit(&mut self, round: Round) {
+        self.committed = self.committed.max(round);
+    }
+
+    /// Whether the DAG takes a block with `header` in only once it
+    /// holds `cited`, which the block refers to: one above the block's
+    /// floor, or no earlier than the last leader block its holder
+    /// committed.
+    ///
+    /// A leader block decides a slot by the votes it reaches, through
+    /// the blocks between and each author's after its last. Were one of
+    /// those left out, the votes that committed a block for one member
+    /// would be out of the leader block's reach for another, which
+    /// would skip the slot. The slots yet to decide are of the round of
+    /// the last leader block committed and later: under that, nothing
+    /// is looked for.
+    #[must_use]
+    pub fn needs(&self, header: &Header, cited: Cited) -> bool {
+        self.depth.reaches(header.round(), cited.round()) || cited.round() >= self.committed
+    }
+
+    /// The block `id` as another refers to it, if the DAG holds it.
+    #[must_use]
+    pub fn cite(&self, id: BlockId) -> Option<Cited> {
+        self.blocks.get(&id).map(|header| header.cite(id))
+    }
+
+    /// The last round of which the DAG holds blocks of a quorum, as
+    /// `tolerance` has it.
+    #[must_use]
+    pub fn quorate(&self, tolerance: Tolerance) -> Option<Round> {
+        let need = tolerance.quorum();
+        self.rounds
+            .iter()
+            .rev()
+            .find_map(|(round, of)| (of.len() >= need).then_some(*round))
     }
 
     /// The block `id`, if the DAG holds it.
@@ -207,27 +285,34 @@ impl Dag {
         };
         let leads = rota.leads(header.author(), header.round());
         let mut seen = BTreeSet::new();
+        let mut founded = false;
         let mut rooted = false;
         let mut swept = BTreeSet::new();
-        for id in header.refs() {
-            let to = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
-            if to.round() >= header.round() {
+        for cited in header.cited() {
+            let id = cited.id();
+            if cited.round() >= header.round() {
                 return Err(Refusal::NotEarlier(id));
             }
-            if !seen.insert((to.author(), to.round())) {
-                return Err(Refusal::Twice(to.author()));
+            let own = cited.author() == header.author();
+            self.placed(header, cited)?;
+            if !seen.insert((cited.author(), cited.round())) {
+                return Err(Refusal::Twice(cited.author()));
             }
-            let own = to.author() == header.author();
-            if to.round() == before {
+            founded |= own;
+            if cited.round() == before {
                 rooted |= own;
-                let _new = swept.insert(to.author());
+                let _new = swept.insert(cited.author());
             }
-            if !leads && (to.round() != before || !(own || rota.leads(to.author(), before))) {
+            let votes = cited.round() == before && rota.leads(cited.author(), before);
+            if !(leads || own || votes) {
                 return Err(Refusal::Stray(id));
             }
         }
-        if !rooted {
+        if !founded {
             return Err(Refusal::Unrooted);
+        }
+        if !rooted && header.load().is_some() {
+            return Err(Refusal::Laden);
         }
         let need = tolerance.quorum();
         if leads && before != Round::FIRST && swept.len() < need {
@@ -244,6 +329,25 @@ impl Dag {
             .and_then(|()| self.afforded(header))
     }
 
+    /// Whether `cited`, which a block with `header` refers to, lies where
+    /// the DAG needs it: the author's own if under the block's floor,
+    /// and held as the block refers to it if the DAG needs it
+    /// ([`Self::needs`]).
+    fn placed(&self, header: &Header, cited: Cited) -> Result<(), Refusal> {
+        let id = cited.id();
+        let own = cited.author() == header.author();
+        if !own && !self.depth.reaches(header.round(), cited.round()) {
+            return Err(Refusal::Deep(id));
+        }
+        if !self.needs(header, cited) {
+            return Ok(());
+        }
+        let held = self.blocks.get(&id).ok_or(Refusal::Unknown(id))?;
+        (held.cite(id) == cited)
+            .then_some(())
+            .ok_or(Refusal::Misplaced(id))
+    }
+
     /// What the author of a block with `header` has made and seen swept
     /// up, as of the block, if the block may carry what it does.
     fn afforded(&self, header: &Header) -> Result<Tally, Refusal> {
@@ -258,7 +362,15 @@ impl Dag {
     /// wait.
     #[must_use]
     pub fn room(&self, header: &Header) -> u64 {
-        self.tally(header).room(self.quota).unwrap_or(0)
+        let before = header.round().before();
+        let rooted = header
+            .cited()
+            .any(|to| to.author() == header.author() && Some(to.round()) == before);
+        // A block its author starts again with carries none.
+        rooted
+            .then(|| self.tally(header).room(self.quota))
+            .flatten()
+            .unwrap_or(0)
     }
 
     /// What the author of a block with `header` has made and seen swept
@@ -270,12 +382,11 @@ impl Dag {
     /// is not let off the commands of the one for the other.
     fn tally(&self, header: &Header) -> Tally {
         let before = header.round().before();
-        let own = header.refs().find(|to| {
-            self.blocks
-                .get(to)
-                .is_some_and(|of| of.author() == header.author() && Some(of.round()) == before)
-        });
-        let Some(own) = own else {
+        let own = header
+            .cited()
+            .find(|to| to.author() == header.author() && Some(to.round()) == before);
+        // A block its author starts again with counts anew.
+        let Some(own) = own.map(Cited::id) else {
             return Tally::FIRST;
         };
         let last = self.tallies.get(&own).copied().unwrap_or(Tally::FIRST);
@@ -286,11 +397,9 @@ impl Dag {
                 Claim::Commit(leader) => self.blocks.get(&leader),
                 Claim::Skip => None,
             })
-            .flat_map(Header::refs);
-        for to in swept {
-            let Some(of) = self.blocks.get(&to) else {
-                continue;
-            };
+            .flat_map(Header::cited);
+        for of in swept {
+            let to = of.id();
             let made = self.tallies.get(&to).map(|as_of| as_of.made());
             if let Some(made) = made
                 && of.author() == header.author()
@@ -425,14 +534,35 @@ impl Dag {
             })
     }
 
-    /// The members with a block in `scope`, of the round after `block`'s,
-    /// that does not vote for it.
+    /// The members whose blocks in `scope` show that they do not vote
+    /// for `block`: one of the round after `block`'s that does not, or a
+    /// later one that passes over that round.
     fn opponents(&self, block: BlockId, scope: Scope<'_>) -> BTreeSet<NodeId> {
-        self.blocks
-            .get(&block)
-            .map_or_else(BTreeSet::new, |header| {
-                self.voters(header.round(), scope, |vote| !vote.refers_to(block))
+        let Some(header) = self.blocks.get(&block) else {
+            return BTreeSet::new();
+        };
+        let mut against = self.voters(header.round(), scope, |vote| !vote.refers_to(block));
+        against.extend(self.passers(header.round(), scope));
+        against
+    }
+
+    /// The members with a block in `scope` that starts again past the
+    /// round after `round`: it comes after none of its author's later
+    /// than `round`, so its author made none in the round between, and
+    /// will make none.
+    fn passers(&self, round: Round, scope: Scope<'_>) -> BTreeSet<NodeId> {
+        let after = round.next().map_or(Bound::Unbounded, Bound::Excluded);
+        self.rounds
+            .range((after, Bound::Unbounded))
+            .flat_map(|(later, _)| self.of_round(*later, scope))
+            .filter(|(author, _, header)| {
+                header
+                    .cited()
+                    .filter(|own| own.author() == *author)
+                    .all(|own| own.round() <= round)
             })
+            .map(|(author, ..)| author)
+            .collect()
     }
 
     /// The members with a block that votes to skip `slot`.

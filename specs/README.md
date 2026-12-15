@@ -811,6 +811,34 @@ Apalache を数分で終わらせる工夫:
   持たず、ブロックが「まだ届いていない」ことと区別がつかないので、この待ちはモデルにない
   (同期のメッセージと同じ扱い)。コードは `dag/core/freight.rs`、`Message::Parcel`・
   `Message::Need`、`oleaph-sim` の `Assembly::consign`。
+- 古いブロックを捨てられるように、ブロックには床がある(`Depth`、既定 64 ラウンド)。参照は
+  相手のラウンドと作り手つき(`Cited`)で、ほかのメンバーのブロックは自分のラウンドから `Depth`
+  未満だけ下のものしか参照できない(`above`、`Refusal::Deep`)。確定したリーダーブロックのサブ DAG は
+  その床より上のブロックだけを取る(`swept`、`Ledger::commit`): 床より下に残った未確定のブロックは
+  どのサブ DAG にも入らず、その命令は出し直しになる。床はブロックに書かれたラウンドだけで決まる
+  ので、全員が同じ判断になる。
+- 取り込みに要る参照は、床より上のものと、床より下でも「自分が最後に確定したリーダーブロックの
+  ラウンド以降」の作り手自身のブロック(`needed`、`Dag::needs`、`Replica.committed`、
+  `Dag::commit`)。まだ決めていないスロットはそのラウンド以降にあり、それを決めるリーダー
+  ブロックは、間のブロックと各作り手の「前の自分のブロック」をたどって票に届く。そこを
+  持たずに取り込むと、あるメンバーが確定したブロックの票に別のメンバーのリーダーブロックが
+  届かず、同じスロットをスキップしてしまう。確定が進めば、それより前の自分のブロックは
+  要らなくなる(待っていたブロックは確定のあとで取り込み直す、`Core::decide`)。モデルの
+  メンバーは、手元にあるブロックだけをたどる(`history(dag, b)`)。
+- 作り手は直前のラウンドの自分のブロックの次を作るのが普通だが、より前の自分のブロックの次でも
+  よい(`rooted` でないブロック、`rejoin`、`Proposer::abreast`)。止まっていたメンバーは、定足数の
+  ブロックを持つ最後のラウンドの次から作り直す(コードは 4 ラウンド以上遅れたとき、`Core::behind`)。
+  そのブロックは命令を運べず(`Refusal::Laden`)、待っている命令の数え方はそこから数え直す。
+  作り直したメンバーは飛び越したラウンドのブロックを作らないので、枠の消去では「賛成しない」側に
+  数える(`passes`・`opponents`、`Dag::passers`): 自分の参照が投票のラウンドより前で、ブロックは
+  それより後、というブロックが履歴にあれば、その作り手は投票のラウンドのブロックを作っておらず、
+  今後も作らない。数えないと、リーダーが二重に作った枠で票が割れたまま、来ない票を待ち続けて
+  何も確定しなくなる(`aMemberThatPassedOverTheRoundVotesForNoBlockOfTheSlotTest`)。嘘つきが
+  飛び越したうえで投票のブロックも作るのは、投票のラウンドに 2 つ作るのと同じで、消去の数え方は
+  もともとそれに耐える。
+  3 本の論文(Mysticeti・Bluestreak・FinWhale)はどれも捨て方を決めておらず、Bluestreak は遅れた
+  メンバーが欠けたラウンドのブロックを 1 つずつ作る。捨てるとそれができないので、ここだけ
+  論文から外れる。メンバーが実際に捨てること(手元の床、状態転送)はモデルにない。
 
 ### dag: 保証すること(`safety`、不変条件)
 
@@ -841,6 +869,12 @@ Apalache を数分で終わらせる工夫:
 - **上限の抜け**: 確定の主張(直接の確定)が出ないあいだは正直な作り手も命令を運べなくなる
   (空のブロックでラウンドは進む)。二重に作る作り手は鎖ごとに枠を使える。確定と主張された
   リーダーブロックが実際に確定するまでのあいだ、掃かれたぶんはまだメモリにある。
+- **作り直しの悪用**: 命令つきのブロックを作ってから、それより前の自分のブロックの次を作り直すと、
+  間のブロックは数えられない(数え直し)。二重に作るのと同じ種類の不正で、作り直したブロックと
+  間のブロックの 2 つが証拠になる。作り直したブロック自身は命令を運べないので、2 ラウンドに
+  1 個より多くは抜けない。
+- **床より下の命令**: どのリーダーにも `Depth` ラウンドのあいだ拾われなかったブロックの命令は
+  確定しない。クライアントの出し直しに任せる。
 - **有限の範囲だけ**: 4 人で 5〜6 ラウンドまで、6・7・9 人は 3〜4 ラウンドまで。Apalache は 1 歩だけ
   (2 歩で CI のランナーが落ちた)なので、規則を確かめているのは場面とランダム実行。組み合わせ
   (Bluestreak × FinWhale)はどちらの論文にも無いので、安全性の証明は別に要る。
@@ -884,9 +918,29 @@ Apalache を数分で終わらせる工夫:
 リーダーが片方だけを参照すると、参照されなかった鎖の命令つきブロックは断られる
 (`theBlocksBesideThoseSweptUpWaitTest`)。
 
+床が 3 ラウンドの `n4f0g`: n4 がラウンド 1・2 のブロックを誰にも届けずに休み、ラウンド 5 から
+作り直す。そのブロックは床より下の自分のラウンド 2 のブロックを参照し、ほかの 3 人は
+ラウンド 3 のリーダーブロックを確定したあとなら、それを持たずに取り込む(確定の前は取り込まない)。
+リーダーは床より下のブロックを掃かない
+(`aMemberStartsAgainAbreastOfTheOthersTest`)。遅れて届いた n4 のラウンド 3 のブロックは n1 の
+ラウンド 5 のリーダーブロックに掃かれてサブ DAG に入り、その先のラウンド 2 のブロックは床より
+下なのでどのサブ DAG にも入らない(`aBlockUnderTheFloorIsInNoSubdagTest`)。作り直すブロックは
+命令を運べず、ほかのメンバーの床より下のブロックは参照できない
+(`noBlockStartsAgainWithCommandsTest`)。
+
+床が 3 ラウンドで n1 が嘘つきの `n4f1g`(リーダーの順は場面に合わせてある): n1 のラウンド 1 の
+ブロックに n1・n3・n4 が投票し、n3 が速い経路で確定する。n4 はラウンド 3・4 を休んでラウンド 5 から
+作り直し、そのブロックは床より下の自分の票(ラウンド 2)を参照する。n1 は投票しないもう 1 つの
+ラウンド 2 のブロックから先へ進み、n2 は投票していない。n1 のラウンド 6 のリーダーブロックは
+n1・n2・n4 のラウンド 5 のブロックを参照し、票には n4 のブロックからしか届かない。何も確定して
+いない n2 は、n4 のラウンド 2 のブロックが届くまでラウンド 5 のブロックを取り込まず、届いたあとで
+ラウンド 1 のスロットを n3 と同じに決める
+(`aBlockIsTakenInWithItsAuthorsLastUntilALaterLeaderCommitsTest`)。持たずに取り込む規則だと、
+同じ実行で n2 はそのスロットをスキップし、n3 と食い違う。
+
 ### dag: 感度分析
 
-`check.sh` の変異体 33 個は、どれも場面が捕まえる。
+`check.sh` の変異体 41 個は、どれも場面が捕まえる。
 
 | 変異体 | 壊す規則 |
 | --- | --- |
@@ -898,6 +952,7 @@ Apalache を数分で終わらせる工夫:
 | takes a block in before its claims are checked / before what it refers to | 取り込みの前の検査 |
 | a leader sweeps less than a quorum | リーダーは定足数ぶんの直前ラウンドを参照する |
 | votes for both blocks of an equivocating leader | 1 つの枠に 1 票 |
+| a member that passed over the round is not counted | 今のラウンドへ飛んで投票のラウンドを飛び越した台は、投票していない台に数える |
 | eliminated by f + p blocks | 消去は f + p 人ぶんを超えたとき |
 | an equivocating leader's own block eliminates | 二重提案のときはリーダーを数えない(反例 A) |
 | equivocation eliminates nothing sooner | 二重提案が分かれば f + p 人ぶんで消す |
@@ -919,6 +974,13 @@ Apalache を数分で終わらせる工夫:
 | a block swept up frees those beside it | 鎖の外のブロックが掃かれても減らない |
 | one more block with commands waits than may | 待てるのは `Window` 個まで |
 | only the claims of the block itself sweep up | 前のブロックの主張も後続に効く |
+| a block that starts again carries commands | 作り直すブロックは命令を運ばない |
+| refers to another's block under its floor | ほかのメンバーの床より下のブロックは参照しない |
+| waits for its author's block under its floor | 確定より前で床より下の自分のブロックは持たなくてよい |
+| takes a block in without its author's last, which no leader block it committed is past | 確定したリーダーより前でない自分のブロックは、床より下でも要る |
+| a leader sweeps up the blocks under its floor | リーダーは床より上だけを掃く |
+| a sub-DAG takes the blocks under the floor | サブ DAG は床より上だけ |
+| a floor one round deeper | 床は `Depth` ちょうど |
 
 ## 実行
 
@@ -948,10 +1010,11 @@ specs/check.sh
 
 ### dag: 実装の再生
 
-- `specs/dag/check.sh replay` は `n4f0`・`n4f1`・`n7f2`・`n4f1w` の実行を記録し、
+- `specs/dag/check.sh replay` は `n4f0`・`n4f0g`・`n4f1`・`n7f2`・`n4f1w` の実行を記録し、
   `crates/replication/bft/src/dag/trace.rs` が状態ごとに `Dag` と突き合わせる: 正直なメンバーが
   持つブロックはすべて取り込める、取り込めるだけ取り込んだ直後に残ったブロックはすべて断る、
-  提案したブロックは直前に持っていた DAG から作るもの(参照と主張、命令を持っていて上限の内なら命令つき)と同じ、確定の列はモデルが出したものと同じ、
+  提案したブロックは直前に持っていた DAG から作るもの(参照と主張、命令を持っていて上限の内なら命令つき)と同じ、
+  作り直したブロック(`rejoin`)は `Proposer::abreast` が作るものと同じで命令の余地が無い、確定の列はモデルが出したものと同じ、
   確定したリーダーごとのサブ DAG(`Ledger::commit`)はモデルのものと同じブロックの集合。サブ DAG の中の並び
   (`Turns`)はモデルになく、コードのテストと `oleaph-sim` の `Assembly`(メンバー同士で並びが同じか)で見る。
   命令のあるサブ DAG だけを高さに数える規則(モデルの `ledgerOf`)は、再生する構成では命令がない(`Commands = 0`)ので

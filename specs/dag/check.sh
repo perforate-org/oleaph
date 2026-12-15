@@ -14,7 +14,7 @@ trace_steps="${QUINT_TRACE_STEPS:-$steps}"
 # The scenarios name each step and leave nothing to chance.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
 # The instances whose scenarios hold of the protocol.
-instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f1w n4f0 n6f1 n7f2 n9f2)
+instances=(n4f1 n4f1v n4f1p0 n4f1k2 n4f1d n4f1w n4f0 n4f0g n4f1g n6f1 n7f2 n9f2)
 
 if runs mutants; then
   step "typecheck"
@@ -42,9 +42,10 @@ if runs mutants; then
     "a claim to skip on less than a quorum|s/skippers\(dag, slot\)\.size\(\) >= Quorum/skippers(dag, slot).size() >= Quorum - 1/"
     "a claim to skip on the votes that eliminate|s/skippers\(dag, slot\)\.size\(\) >= Quorum/skippers(dag, slot).size() > Opposing/"
     "takes a block in before its claims are checked|s/forall\(k => holds\(dag, \{ round: b\.round - 2, rank: k \}, claimOf\(b, k\)\)\)/forall(k => true)/"
-    "takes a block in before what it refers to|s/    refs\(b\)\.subseteq\(dag\),\n//"
+    "takes a block in before what it refers to|s/    refs\(b\)\.filter\(p => needed\(last, b, p\)\)\.subseteq\(dag\),\n//"
     "a leader sweeps less than a quorum|s/      or authors\(content\.refs\.filter\(p => p\.round == b\.round - 1\)\)\.size\(\) >= Quorum,/      or authors(content.refs.filter(p => p.round == b.round - 1)).size() >= 1,/"
     "votes for both blocks of an equivocating leader|s/earlier\.filter\(b => b\.version == pick or not\(earlier\.contains\(\{ \.\.\.b, version: pick \}\)\)\)/earlier/"
+    "a member that passed over the round is not counted|s/      passes\(x, blocks\.get\(x\), slot\.round \+ 1\),\n//"
     "eliminated by f + p blocks|s/against\.size\(\) > Opposing,/against.size() >= Opposing,/"
     "an equivocating leader's own block eliminates|s/against\.exclude\(Set\(leaderOf\(slot\)\)\)\.size\(\) >= Opposing/against.size() >= Opposing/"
     "equivocation eliminates nothing sooner|s/reached\.filter\(d => inSlot\(d, slot\)\)\.size\(\) >= 2,/reached.filter(d => inSlot(d, slot)).size() >= 3,/"
@@ -68,13 +69,20 @@ if runs mutants; then
     "a block swept up frees those beside it|s/      \.intersect\(before\)\n//"
     "one more block with commands waits than may|s/waiting\(own, claims\)\.size\(\) < Window/waiting(own, claims).size() <= Window/"
     "only the claims of the block itself sweep up|s/\.fold\(sweptBy\(own\.author, claims\), \(found, c\) => found\.union\(sweptBy\(c\.author, blocks\.get\(c\)\.claims\)\)\)/.fold(sweptBy(own.author, claims), (found, c) => found)/"
+    "a block that starts again carries commands|s/    rooted\(b, content\) or not\(content\.load\),\n//"
+    "refers to another's block under its floor|s/    content\.refs\.forall\(p => p\.author == b\.author or above\(b, p\)\),\n//"
+    "waits for its author's block under its floor|s/refs\(b\)\.filter\(p => needed\(last, b, p\)\)\.subseteq\(dag\),/refs(b).subseteq(dag),/"
+    "takes a block in without its author's last, which no leader block it committed is past|s/bool = above\(b, p\) or p\.round >= last/bool = above(b, p)/"
+    "a leader sweeps up the blocks under its floor|s/ and b\.round > round - Depth\)/)/"
+    "a sub-DAG takes the blocks under the floor|s/history\(dag, b\)\.filter\(x => above\(b, x\)\)\.exclude\(done\)/history(dag, b).exclude(done)/"
+    "a floor one round deeper|s/p\.round > b\.round - Depth/p.round >= b.round - Depth/"
   )
-  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w
+  check_mutants "$spec" n4f1 n4f1v n4f1p0 n6f1 n7f2 n4f1d n4f1w n4f0g n4f1g
 fi
 
 if runs simulate; then
   # A run of a hundred steps takes a second, ten times those of the other
-  # specs, and there are ten instances: a tenth as many runs of each.
+  # specs, and there are a dozen instances: a tenth as many runs of each.
   samples=$((samples / 10))
   simulate "$spec" "${instances[@]}"
 
@@ -115,9 +123,9 @@ if runs replay; then
   # A run takes ten times those of the other specs to record and a state
   # holds a whole DAG: half as many runs of each instance.
   traces=$((traces / 2))
-  record_traces "$spec" n4f0 n4f1 n7f2 n4f1w
+  record_traces "$spec" n4f0 n4f0g n4f1 n7f2 n4f1w
   cp traces/*.itf.json "$replayed/"
-  step "trace validation: $traces runs of $trace_steps steps of n4f0, of n4f1, of n7f2 and of n4f1w, and the fixed one, replayed against crates/replication/bft"
+  step "trace validation: $traces runs of $trace_steps steps of n4f0, of n4f0g, of n4f1, of n7f2 and of n4f1w, and the fixed one, replayed against crates/replication/bft"
   OLEAPH_DAG_TRACES="$replayed" cargo test --locked -q -p oleaph-bft --lib dag::trace
 fi
 

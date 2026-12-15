@@ -370,8 +370,8 @@ impl Reach {
         let header = block.header();
         let held = self.peers.entry(peer).or_default();
         raise(held, header.author(), header.round());
-        for name in block.refs() {
-            let reached = self.reached(core, *name);
+        for name in block.cited().iter().map(|cited| cited.id()) {
+            let reached = self.reached(core, name);
             let known = self.peers.entry(peer).or_default();
             for (author, round) in reached {
                 raise(known, author, round);
@@ -445,7 +445,7 @@ impl Reach {
             if self.reaches(peer, header.author(), header.round()) {
                 continue;
             }
-            open.extend(block.refs().iter().copied());
+            open.extend(block.cited().iter().map(|cited| cited.id()));
             let own = header.author().eq(&core.node());
             let late = header
                 .round()
@@ -479,12 +479,16 @@ impl Reach {
                 .filter(|_| seen.insert(next));
             if let Some(block) = new {
                 let _none = fresh.insert((block.header().round(), next), block);
-                open.extend(block.refs().iter().copied());
+                open.extend(block.cited().iter().map(|cited| cited.id()));
             }
         }
         for ((round, id), block) in fresh {
             let mut held = Held::from([(block.header().author(), round)]);
-            let below = block.refs().iter().filter_map(|to| self.reached.get(to));
+            let below = block
+                .cited()
+                .iter()
+                .map(|cited| cited.id())
+                .filter_map(|to| self.reached.get(&to));
             for (author, reached) in below.flatten() {
                 raise(&mut held, *author, *reached);
             }
