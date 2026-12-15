@@ -3,7 +3,7 @@
 //! those blocks go once they kept the state.
 //!
 //! It asks for the [`Manifest`] first, which it checks against the
-//! certificate's root, then for the chunks it lacks, a few at a time,
+//! root the committee's word names, then for the chunks it lacks, a few at a time,
 //! which it checks against the manifest: those the states it kept hold
 //! already, it reads there. It asks each member in turn, so that one
 //! that does not answer, or answers wrong, only slows it down.
@@ -12,16 +12,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use crate::checkpoint::{CheckpointCertificate, ChunkHash, Framed, Height, Manifest, Part};
-use crate::core::Message;
+use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part};
 
 /// How many chunks it asks for at once.
 const WINDOW: usize = 8;
 
-/// The state at a certified checkpoint, as far as the replica took it in.
+/// The state at a certified checkpoint, as far as the replica took it
+/// in, with the committee's word for it, `C`.
 #[derive(Debug)]
-pub(crate) struct Catchup {
-    certificate: CheckpointCertificate,
+pub(crate) struct Catchup<C> {
+    certificate: C,
+    /// The state the committee's word names.
+    state: Milestone,
     manifest: Option<Manifest>,
     chunks: BTreeMap<u32, Vec<u8>>,
     /// The parts asked for and not yet taken in.
@@ -30,11 +32,12 @@ pub(crate) struct Catchup {
     turn: usize,
 }
 
-impl Catchup {
-    /// Starts taking the state `certificate` certifies.
-    pub(crate) const fn new(certificate: CheckpointCertificate) -> Self {
+impl<C> Catchup<C> {
+    /// Starts taking `state`, which `certificate` certifies.
+    pub(crate) const fn new(certificate: C, state: Milestone) -> Self {
         Self {
             certificate,
+            state,
             manifest: None,
             chunks: BTreeMap::new(),
             asked: BTreeSet::new(),
@@ -44,7 +47,12 @@ impl Catchup {
 
     /// The height of the checkpoint.
     pub(crate) const fn height(&self) -> Height {
-        self.certificate.height()
+        self.state.height()
+    }
+
+    /// The state it takes.
+    pub(crate) const fn state(&self) -> Milestone {
+        self.state
     }
 
     /// Forgets what it asked for, so that it asks again: the answers may
@@ -53,8 +61,8 @@ impl Catchup {
         self.asked.clear();
     }
 
-    /// What to ask `members` for next, each in turn.
-    pub(crate) fn asks(&mut self, members: &[NodeId]) -> Vec<(NodeId, Message)> {
+    /// The parts to ask `members` for next, each in turn.
+    pub(crate) fn asks(&mut self, members: &[NodeId]) -> Vec<(NodeId, Part)> {
         let parts: Vec<Part> = self.manifest.as_ref().map_or_else(
             || vec![Part::Manifest],
             |manifest| {
@@ -71,13 +79,12 @@ impl Catchup {
             .take(room)
             .collect();
         self.asked.extend(&parts);
-        let height = self.height();
         parts
             .into_iter()
             .filter_map(|part| {
                 let member = *members.get(self.turn.checked_rem(members.len())?)?;
                 self.turn = self.turn.wrapping_add(1);
-                Some((member, Message::Want(height, part)))
+                Some((member, part))
             })
             .collect()
     }
@@ -87,7 +94,7 @@ impl Catchup {
     pub(crate) fn manifest(&mut self, height: Height, manifest: Manifest) -> bool {
         let named = self.manifest.is_none()
             && height == self.height()
-            && manifest.root() == self.certificate.root();
+            && manifest.root() == self.state.root();
         if named {
             let _asked = self.asked.remove(&Part::Manifest);
             self.manifest = Some(manifest);
@@ -122,7 +129,7 @@ impl Catchup {
 
     /// The certificate and the state it certifies, encoded, once every
     /// chunk is in; or else itself.
-    pub(crate) fn finish(self) -> Result<(CheckpointCertificate, Vec<u8>), Box<Self>> {
+    pub(crate) fn finish(self) -> Result<(C, Vec<u8>), Box<Self>> {
         let complete = self
             .manifest
             .as_ref()
@@ -130,62 +137,44 @@ impl Catchup {
         if !complete {
             return Err(Box::new(self));
         }
-        let chunks: Vec<Vec<u8>> = self.chunks.into_values().collect();
+        let chunks: Vec<Vec<u8>> = self.chunks.values().cloned().collect();
         // A manifest counts its chunks in a u32, so they always frame.
-        Framed::frame(&chunks)
-            .map(|encoded| (self.certificate.clone(), encoded))
-            .map_err(|_| Box::new(Self::new(self.certificate)))
+        match Framed::frame(&chunks) {
+            Ok(encoded) => Ok((self.certificate, encoded)),
+            Err(_) => Err(Box::new(Self::new(self.certificate, self.state))),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use oleaph_consensus::NodeId;
 
     use super::{Catchup, WINDOW};
-    use crate::chain::vote::BlockId;
-    use crate::checkpoint::{Checkpoint, CheckpointCertificate, Framed, Height, Manifest, Part};
-    use crate::core::Message;
-    use crate::view::View;
+    use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
         Manifest::over(chunks.iter().map(Vec::as_slice))
     }
 
-    /// A state of thirteen chunks, and its certificate.
-    fn state() -> (Vec<Vec<u8>>, CheckpointCertificate) {
+    /// A state of thirteen chunks, and the committee's word for it.
+    fn state() -> (Vec<Vec<u8>>, (&'static str, Milestone)) {
         let bytes: Vec<Vec<u8>> = (0_u8..13).map(|chunk| vec![chunk; 100]).collect();
         let root = manifest(&bytes).root();
-        let checkpoint = Checkpoint::new(Height::new(9), BlockId::new([9; 32]), View::new(4), root);
-        (
-            bytes,
-            CheckpointCertificate::new(checkpoint, BTreeMap::new()),
-        )
+        (bytes, ("certified", Milestone::new(Height::new(9), root)))
     }
 
-    fn wanted(asks: &[(NodeId, Message)]) -> Vec<Part> {
-        asks.iter()
-            .filter_map(|(_, message)| {
-                if let Message::Want(height, part) = message
-                    && *height == Height::new(9)
-                {
-                    Some(*part)
-                } else {
-                    None
-                }
-            })
-            .collect()
+    fn wanted(asks: &[(NodeId, Part)]) -> Vec<Part> {
+        asks.iter().map(|(_, part)| *part).collect()
     }
 
     #[test]
     fn it_takes_the_manifest_then_the_chunks_and_checks_both() {
-        let (chunks, certificate) = state();
+        let (chunks, (certificate, named)) = state();
         let manifest = manifest(&chunks);
         let members = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
-        let mut catchup = Catchup::new(certificate);
+        let mut catchup = Catchup::new(certificate, named);
         assert_eq!(catchup.height(), Height::new(9), "its height");
         let first = catchup.asks(&members);
         assert_eq!(wanted(&first), vec![Part::Manifest], "the manifest first");
@@ -241,14 +230,14 @@ mod tests {
             );
         }
         let (certified, encoded) = catchup.finish().unwrap();
-        assert_eq!(certified.height(), Height::new(9), "the certificate");
+        assert_eq!(certified, "certified", "the certificate");
         assert_eq!(encoded, Framed::frame(&chunks).unwrap(), "the state");
     }
 
     #[test]
     fn it_finishes_only_with_every_chunk() {
-        let (chunks, certificate) = state();
-        let catchup = Catchup::new(certificate);
+        let (chunks, (certificate, named)) = state();
+        let catchup = Catchup::new(certificate, named);
         let Err(mut catchup) = catchup.finish() else {
             panic!("no manifest yet");
         };

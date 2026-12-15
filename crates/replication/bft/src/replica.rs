@@ -33,7 +33,7 @@ use crate::attest::{Attesting, StateCertificate};
 use crate::chain::block::{Block, Ingress, IngressId, Nonce, Order, SignedBatch, SignedIngress};
 use crate::chain::vote::{BlockId, Introductions};
 use crate::checkpoint::{
-    Checkpoint, CheckpointCertificate, Height, Manifest, Own, Part, Succession, Verdict,
+    Checkpoint, CheckpointCertificate, Height, Manifest, Milestone, Own, Part, Succession, Verdict,
 };
 use crate::committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, Signatures, Vouchers,
@@ -46,19 +46,19 @@ use crate::rejection::Rejection;
 use crate::view::Epoch;
 use crate::view::{Time, View};
 
-use self::catchup::Catchup;
-pub use self::certified::{Certified, Claim, Keys, Proof, Summary, Unproved, Vouched};
+pub(crate) use self::catchup::Catchup;
+pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub use self::feeds::{Feed, Feeds, Grant};
 pub use self::grounds::{Grounds, Ungrounded};
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use self::journal::{Journal, Keeping};
-pub(crate) use self::ledger::Depot;
 pub use self::ledger::{Admit, Ledger, Parted, Settled, Writers};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub use self::rules::{Disallowed, Rules};
 use self::states::Snapshot;
+pub(crate) use self::states::{Depot, start};
 pub use self::terms::{Amendment, AmendmentCertificate, Granted, Peers, Setting, Terms};
 
 mod catchup;
@@ -192,7 +192,7 @@ struct Inner {
     attesting: Attesting,
     /// The state at it, as the replica takes it from the others when the
     /// blocks up to it are gone.
-    catchup: Option<Catchup>,
+    catchup: Option<Catchup<CheckpointCertificate>>,
     /// The epoch a handoff showed it, which it starts once it holds the
     /// state of the newest checkpoint that epoch's committee certified.
     leap: Option<Succession>,
@@ -303,7 +303,8 @@ impl Inner {
             .as_ref()
             .is_none_or(|catchup| catchup.height() < certified.height())
         {
-            self.catchup = Some(Catchup::new(certified.clone()));
+            let state = Milestone::new(certified.height(), certified.root());
+            self.catchup = Some(Catchup::new(certified.clone(), state));
         }
     }
 
@@ -324,10 +325,13 @@ impl Inner {
             return Vec::new();
         }
         let others = self.others();
-        self.catchup
-            .as_mut()
-            .map(|catchup| catchup.asks(&others))
-            .unwrap_or_default()
+        let Some(catchup) = self.catchup.as_mut() else {
+            return Vec::new();
+        };
+        let height = catchup.height();
+        let asks = catchup.asks(&others).into_iter();
+        asks.map(|(member, part)| (member, Message::Want(height, part)))
+            .collect()
     }
 
     /// Takes in `certificate`, a checkpoint its committee certified, while
@@ -413,7 +417,7 @@ impl Inner {
 
     /// Moves on to the state `catchup` took, once it has every chunk, or
     /// goes on taking it.
-    fn advance(&mut self, catchup: Catchup) {
+    fn advance(&mut self, catchup: Catchup<CheckpointCertificate>) {
         match catchup.finish() {
             Ok((certificate, encoded)) => self.install(&certificate, &encoded),
             Err(catchup) => self.catchup = Some(*catchup),

@@ -1443,8 +1443,17 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
     // The state of the last height saved, it starts again there.
     let last = step.committed().iter().filter_map(Subdag::height).max();
     assert_eq!(last, Some(Height::new(3)));
+    // The ledger as of a height it committed since it can give: what
+    // goes into the state its node saves of that height.
+    let second = member.base(Height::new(2)).unwrap();
+    let third = member.base(Height::new(3)).unwrap();
+    assert_eq!(second.height(), Height::new(2));
+    assert!(second.slot() < third.slot());
+    assert_eq!(member.base(Height::new(4)), None, "not committed");
+    assert!(!member.left(Round::FIRST), "it lets none go yet");
     let saved = member.handle(Event::Saved(Height::new(3)));
-    assert_eq!(saved.base().map(Base::height), last);
+    assert_eq!(saved.base(), Some(&third));
+    assert_eq!(member.base(Height::new(3)), None, "saved since");
     let from = saved.base().unwrap().slot().round();
     assert!(from.get() > 8, "{from:?}");
     assert!(member.block(first).is_some(), "to keep with the base");
@@ -1454,10 +1463,25 @@ fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
     let again = member.handle(Event::Saved(Height::new(3)));
     assert_eq!(again.base(), None, "once");
     assert!(member.block(first).is_none(), "and then it lets them go");
+    // One that holds no block of the rounds it keeps, no blocks of its
+    // bring up: the first round it keeps is five under where it starts.
+    assert!(member.left(Round::FIRST));
+    assert!(member.left(Round::new(from.get() - 7)));
+    assert!(!member.left(Round::new(from.get() - 6)));
+    assert!(!member.left(from));
+    assert!(!member.left(Round::new(u64::MAX)));
     // One that keeps every block starts again where the committee did.
     let mut whole = Core::recover(shallow(4), held, []);
     assert_eq!(whole.handle(Event::Start).committed(), step.committed());
-    assert_eq!(whole.handle(Event::Saved(Height::new(3))).base(), None);
+    // The ledger as of a height is the same for it: it holds blocks
+    // the other let go, and they are none of the rounds kept from there.
+    assert_eq!(whole.base(Height::new(2)), Some(second));
+    assert_eq!(whole.base(Height::new(3)), Some(third));
+    assert_eq!(whole.handle(Event::Saved(Height::new(2))).base(), None);
+    assert_eq!(whole.base(Height::new(2)), None, "saved since");
+    assert!(whole.base(Height::new(3)).is_some(), "not that one");
+    assert!(whole.block(first).is_some(), "and it lets nothing go");
+    assert!(!whole.left(Round::FIRST));
 }
 
 /// Gives member 2 of `network` a command for each of `parts`, and runs
@@ -1501,6 +1525,46 @@ fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state()
             .collect();
         assert_eq!(run, (1..=8).collect::<Vec<u64>>(), "seed {seed}");
     }
+}
+
+#[test]
+fn a_member_starts_again_at_a_state_its_node_took_with_its_own_last_block() {
+    let mut network = Network::of(CALM, &[4], shedding);
+    heights(&mut network, 1..=5);
+    let (base, blocks) = network.seats[0].disk.clone();
+    let base = base.unwrap();
+    // Member 4 heard none of the others: it holds the block it made,
+    // of a round they keep no blocks of.
+    let mut behind = Core::recover(shedding(4), [], []);
+    let made = behind.handle(Event::Start);
+    let own = made.made()[0].header().id();
+    assert!(network.seats[0].core.left(behind.round()));
+    let early: Vec<BlockId> = behind.held().map(|block| block.header().id()).collect();
+    assert!(early.contains(&own), "{early:?}");
+    behind.leap(base.clone());
+    let kept: Vec<BlockId> = behind.held().map(|block| block.header().id()).collect();
+    assert_eq!(kept, [own], "its last alone");
+    assert!(
+        early
+            .iter()
+            .all(|id| *id == own || behind.block(*id).is_none())
+    );
+    // It takes in the blocks the others keep, and commits what they
+    // did after that state.
+    let mut committed = Vec::new();
+    for block in blocks {
+        let step = behind.handle(Event::Received(Box::new(block)));
+        committed.extend(step.committed().iter().cloned());
+    }
+    assert!(!committed.is_empty());
+    let after: Vec<Subdag> = network
+        .ordered()
+        .into_iter()
+        .filter(|subdag| subdag.slot() > base.slot())
+        .collect();
+    assert_eq!(committed, after[..committed.len()]);
+    let mut heights = committed.iter().filter_map(Subdag::height);
+    assert!(heights.all(|height| height > base.height()));
 }
 
 #[test]

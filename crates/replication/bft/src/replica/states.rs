@@ -28,7 +28,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardState;
 use oleaph_wal::{disk, sync_dir};
 
@@ -113,7 +113,7 @@ impl Snapshot {
         parts: Parts<'_>,
     ) -> io::Result<Self> {
         let (state, receipts, imports, terms, annals) = parts;
-        let mut chunks = leading((receipts, imports, terms, annals), Milestone::NONE)?;
+        let mut chunks = leading((receipts, imports, terms, annals), &[], Milestone::NONE)?;
         chunks.extend(state.chunks()?);
         Ok(Self::of(height, last, chunks.into_iter().map(Piece::fresh)))
     }
@@ -179,17 +179,21 @@ impl Snapshot {
 }
 
 /// The chunks of a state at a checkpoint before the shard's: the
-/// replica's own, then the parcels its imports staged.
+/// replica's own, then the parcels its imports staged. `start` is where
+/// the committee's consensus starts again at that height, as it writes
+/// it: none for a consensus that starts from the last block alone.
 ///
 /// # Errors
 ///
 /// When a part does not encode.
 pub(crate) fn leading(
     (receipts, imports, terms, annals): (&Receipts, &Imports, &Terms, &Annals),
+    start: &[u8],
     kept: Milestone,
 ) -> io::Result<Vec<Vec<u8>>> {
     let mut own = Vec::new();
     annals.encode(&mut own)?;
+    put_bytes(&mut own, start)?;
     receipts.encode(&mut own)?;
     let parcels = imports.encode(&mut own)?;
     terms.encode(&mut own)?;
@@ -199,16 +203,17 @@ pub(crate) fn leading(
     Ok(chunks)
 }
 
-/// `parts` framed, with the state last kept before, `kept`, as a state
-/// taken from the others arrives.
+/// `parts` framed, with where the consensus starts again, `start`, and
+/// the state last kept before, `kept`, as a state taken from the others
+/// arrives.
 ///
 /// # Errors
 ///
 /// When a part does not encode.
 #[cfg(test)]
-pub(crate) fn encode(parts: Parts<'_>, kept: Milestone) -> io::Result<Vec<u8>> {
+pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
     let (state, receipts, imports, terms, annals) = parts;
-    let mut chunks = leading((receipts, imports, terms, annals), kept)?;
+    let mut chunks = leading((receipts, imports, terms, annals), start, kept)?;
     chunks.extend(state.chunks()?);
     Framed::frame(&chunks)
 }
@@ -222,6 +227,7 @@ pub(crate) fn decode(encoded: &[u8]) -> Result<(Kept, Milestone), DecodeError> {
     let mut chunks = Framed::read(encoded)?.chunks();
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
+    let _start = own.bytes()?;
     let receipts = Receipts::decode(&mut own)?;
     let imports = Imports::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
@@ -243,6 +249,23 @@ pub(crate) fn annals(encoded: &[u8]) -> Result<Annals, DecodeError> {
         .next()
         .ok_or(DecodeError::Truncated)?;
     Annals::decode(&mut Reader::new(head))
+}
+
+/// Where the committee's consensus starts again at the height of
+/// `encoded`, a state framed, as it wrote it: it comes after the
+/// annals, so the state need not decode.
+///
+/// # Errors
+///
+/// When it holds none.
+pub(crate) fn start(encoded: &[u8]) -> Result<&[u8], DecodeError> {
+    let head = Framed::read(encoded)?
+        .chunks()
+        .next()
+        .ok_or(DecodeError::Truncated)?;
+    let mut own = Reader::new(head);
+    let _annals = Annals::decode(&mut own)?;
+    own.bytes()
 }
 
 /// The directory of a replica's states.
@@ -574,6 +597,124 @@ fn parse(name: &str) -> Option<Height> {
     digits.parse().ok().map(Height::new)
 }
 
+/// Where a member keeps the state of its ledger at each checkpoint, to
+/// start again from the last and to hand it to a member that lacks it.
+///
+/// A state is written behind, while the member goes on: the one before
+/// it is forgotten once the next checkpoint finds it written.
+#[derive(Debug)]
+pub(crate) struct Depot {
+    states: States,
+    /// The state being written.
+    writing: Option<Writing>,
+    /// The height of the newest state it knows written.
+    written: Option<Height>,
+}
+
+impl Depot {
+    /// The depot in `dir`, which it creates when there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`States::open`].
+    pub(crate) fn open(dir: PathBuf) -> io::Result<Self> {
+        let states = States::open(dir)?;
+        Ok(Self {
+            states,
+            writing: None,
+            written: None,
+        })
+    }
+
+    /// The newest state kept, framed, with its height, if one was: what
+    /// the ledger starts again from.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub(crate) fn newest(&mut self) -> io::Result<Option<(Height, Vec<u8>)>> {
+        let newest = self.states.newest()?;
+        self.written = newest.as_ref().map(|(height, _)| *height);
+        Ok(newest)
+    }
+
+    /// Keeps `snapshot`, the state at a checkpoint, and returns the
+    /// height of the state before it, once that one is written: the
+    /// ledger starts again there at the earliest.
+    ///
+    /// # Errors
+    ///
+    /// When the state before it could not be written.
+    pub(crate) fn keep(&mut self, snapshot: Snapshot) -> io::Result<Option<Height>> {
+        let mut finished = None;
+        if let Some(writing) = self.writing.take() {
+            finished = Some(writing.finish()?.height());
+            self.written = finished;
+        }
+        if let Some(written) = self.written {
+            self.states.forget_below(written)?;
+            self.states.sweep()?;
+        }
+        self.writing = Some(self.states.keep_behind(snapshot)?);
+        Ok(finished)
+    }
+
+    /// The height of the last state it holds whole.
+    pub(crate) const fn written(&self) -> Option<Height> {
+        self.written
+    }
+
+    /// The manifest of the state kept at `height`, if that is the last
+    /// it holds whole.
+    pub(crate) fn manifest(&self, height: Height) -> Option<Manifest> {
+        let whole = self.written == Some(height);
+        whole.then(|| self.states.manifest(height).ok()).flatten()
+    }
+
+    /// The chunk of `index` of the state kept at `height`, if that is
+    /// the last it holds whole.
+    pub(crate) fn chunk(&self, height: Height, index: u32) -> Option<Vec<u8>> {
+        let manifest = self.manifest(height)?;
+        let hash = manifest.chunks().get(usize::try_from(index).ok()?)?;
+        self.held(hash)
+    }
+
+    /// The chunk of the name `hash`, if a state it keeps holds it.
+    pub(crate) fn held(&self, hash: &ChunkHash) -> Option<Vec<u8>> {
+        self.states.held(hash).ok().flatten()
+    }
+
+    /// Keeps `snapshot`, a state the ledger took from the others, as
+    /// the last it holds whole.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be written.
+    pub(crate) fn take(&mut self, snapshot: &Snapshot) -> io::Result<()> {
+        // One written behind is of an earlier height: it need not end
+        // well.
+        drop(self.writing.take());
+        let height = self.states.keep(snapshot)?.height();
+        self.written = Some(height);
+        self.states.forget_below(height)?;
+        self.states.sweep()
+    }
+
+    /// Where the consensus starts again at the newest state kept, as
+    /// the state holds it, once the state is written.
+    #[cfg(test)]
+    pub(crate) fn start(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if let Some(writing) = self.writing.take() {
+            self.written = Some(writing.finish()?.height());
+        }
+        let Some((_, state)) = self.states.newest()? else {
+            return Ok(None);
+        };
+        let start = start(&state).map_err(|_| io::ErrorKind::InvalidData)?;
+        Ok(Some(start.to_vec()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -583,7 +724,7 @@ mod tests {
 
     use super::super::imports::Imports;
     use super::super::receipts::Receipts;
-    use super::{Height, Piece, Snapshot, States, decode, name, parse};
+    use super::{Depot, Height, Piece, Snapshot, States, decode, name, parse};
     use crate::chain::vote::BlockId;
     use crate::checkpoint::{CheckpointCertificate, ChunkHash};
     use crate::core::Annals;
@@ -613,6 +754,46 @@ mod tests {
         });
         let _applied = state.apply(Version::new(1), Command::Kv(batch));
         state
+    }
+
+    #[test]
+    fn a_depot_gives_the_parts_of_the_last_state_it_holds_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut depot = Depot::open(dir.path().join("states")).unwrap();
+        assert_eq!(depot.newest().unwrap(), None);
+        assert_eq!(depot.written(), None);
+        let two = Height::new(2);
+        let four = Height::new(4);
+        let first = depot.keep(snapshot(2, &state(10))).unwrap();
+        let second = depot.keep(snapshot(4, &state(20))).unwrap();
+        assert_eq!((first, second), (None, Some(two)));
+        assert_eq!(depot.written(), Some(two));
+        // That at four may not be whole yet: it gives no part of it.
+        assert_eq!(depot.manifest(four), None);
+        assert_eq!(depot.chunk(four, 0), None);
+        let manifest = depot.manifest(two).unwrap();
+        for index in 0..u32::try_from(manifest.count()).unwrap() {
+            let chunk = depot.chunk(two, index).unwrap();
+            assert!(manifest.holds(index, &chunk), "{index}");
+            assert_eq!(depot.held(&ChunkHash::of(&chunk)), Some(chunk));
+        }
+        assert_eq!(depot.chunk(two, u32::MAX), None, "no such chunk");
+        assert_eq!(depot.held(&ChunkHash::of(b"none")), None);
+        // A state taken from the others is the last it holds whole.
+        let taken = snapshot(6, &state(30));
+        depot.take(&taken).unwrap();
+        let six = Height::new(6);
+        assert_eq!(depot.written(), Some(six));
+        let root = taken.milestone().root();
+        assert_eq!(depot.manifest(six).unwrap().root(), root);
+        assert_eq!(depot.manifest(two), None, "let go");
+        assert_eq!(depot.start().unwrap(), Some(Vec::new()));
+        // One that opens again finds it.
+        drop(depot);
+        let mut again = Depot::open(dir.path().join("states")).unwrap();
+        let newest = again.newest().unwrap().map(|(height, _)| height);
+        assert_eq!(newest, Some(six));
+        assert_eq!(again.written(), Some(six));
     }
 
     /// How many chunks the store holds.
