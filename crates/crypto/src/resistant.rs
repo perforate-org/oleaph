@@ -47,12 +47,6 @@ impl TryFrom<VerifyingKey> for ResistantKey {
     }
 }
 
-impl From<ResistantKey> for VerifyingKey {
-    fn from(key: ResistantKey) -> Self {
-        key.0
-    }
-}
-
 impl AsRef<VerifyingKey> for ResistantKey {
     fn as_ref(&self) -> &VerifyingKey {
         &self.0
@@ -141,8 +135,8 @@ mod tests {
         );
         assert_eq!(resistant.key(), resistant.as_ref(), "the key");
         assert_eq!(
-            VerifyingKey::from(resistant.clone()),
             resistant.into_key(),
+            key(Algorithm::MlDsa65Ed25519),
             "taken out"
         );
     }
