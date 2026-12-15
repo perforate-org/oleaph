@@ -283,9 +283,14 @@ mod dag {
         assert_eq!(assembly.round(NodeId::new(1)), Some(there));
         assert!(assembly.given(away).unwrap() >= done);
         // Each of the three sent it every block the three made, in a
-        // few messages.
+        // few messages, and none of them twice over: what the members
+        // say all the while they rest carries no block.
         let came = assembly.carried() - before;
-        assert!(came >= there.get() * 9, "{came} blocks to round {there:?}");
+        let each = there.get() * 9;
+        assert!(
+            (each..=each * 2).contains(&came),
+            "{came} blocks to round {there:?}"
+        );
     }
 
     #[test]
