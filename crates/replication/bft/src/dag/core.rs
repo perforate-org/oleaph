@@ -41,7 +41,10 @@ use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
 
 mod freight;
+mod journal;
 mod rest;
+
+pub use self::journal::{Journal, Kept};
 
 /// Who a member is, and the committee it sits in.
 #[derive(Debug, Clone)]
@@ -190,6 +193,7 @@ impl Wait {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     made: Vec<Block>,
+    taken: Vec<BlockId>,
     wanted: BTreeSet<BlockId>,
     unshown: BTreeSet<(NodeId, Round)>,
     lacking: BTreeSet<(NodeId, Carried)>,
@@ -206,6 +210,13 @@ impl Step {
     #[must_use]
     pub fn made(&self) -> &[Block] {
         &self.made
+    }
+
+    /// The blocks it took in, of those it was sent, in order: to keep
+    /// with the blocks it made, which come after them.
+    #[must_use]
+    pub fn taken(&self) -> &[BlockId] {
+        &self.taken
     }
 
     /// The blocks it lacks that a block it was sent refers to: to ask
@@ -485,7 +496,7 @@ impl Core {
             Event::Delivered(from, parcel) => {
                 if self.freight.came(from, parcel) {
                     let taken = self.pass();
-                    self.sweep(taken);
+                    self.sweep(taken, &mut step);
                 }
             }
         }
@@ -540,13 +551,14 @@ impl Core {
     /// that wait, so they are offered again only once one is taken.
     fn settle(&mut self, new: BlockId, step: &mut Step) -> Result<(), Unfit> {
         let taken = self.offer(new, step)?;
-        self.sweep(taken);
+        self.sweep(taken, step);
         Ok(())
     }
 
     /// Notes the blocks `taken`, which the DAG took in, and then offers
-    /// it those that wait, until it takes no more.
-    fn sweep(&mut self, mut taken: Vec<BlockId>) {
+    /// it those that wait, until it takes no more: all it took go to
+    /// `step`.
+    fn sweep(&mut self, mut taken: Vec<BlockId>, step: &mut Step) {
         while !taken.is_empty() {
             // What the DAG took waits no longer, so each pass has fewer
             // blocks to try.
@@ -557,6 +569,7 @@ impl Core {
             for (id, (block, header)) in kept {
                 let _shown = self.claims.remove(&id);
                 self.keep(id, block, &header);
+                step.taken.push(id);
             }
             taken = self.pass();
         }

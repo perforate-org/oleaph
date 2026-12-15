@@ -39,7 +39,7 @@ pub use self::block::{
     HEADER_LEN, NoParcel, Origin, Parcel, Payload, TooLong, Unsound, genesis,
 };
 pub use self::clock::stamp;
-pub use self::core::{Config, Core, Event, Step, Unfit, Wait};
+pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
 pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns};
