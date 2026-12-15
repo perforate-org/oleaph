@@ -3,6 +3,8 @@
 use std::ops::RangeBounds;
 
 use oleaph_client::{Direct, Next, Shards};
+use oleaph_shard::NamespaceId;
+use oleaph_storage::{End, Span};
 
 use crate::batch::{Batch, Guarded};
 use crate::error::{Error, Malformed};
@@ -77,8 +79,8 @@ impl<'shards, S: Shards> Db<'shards, S> {
 
     /// The entries of `map` whose keys lie in `keys`, in key order, read
     /// at one version of the shard that holds them: one round trip. When
-    /// they lie on several shards, one round trip to each, a page at a
-    /// time, each page at a version of its own shard.
+    /// they lie on several shards, one more round trip to each, each
+    /// shard's entries at a version of its own.
     ///
     /// # Errors
     ///
@@ -91,38 +93,40 @@ impl<'shards, S: Shards> Db<'shards, S> {
         let Some(span) = map.span(&keys) else {
             return Ok(Vec::new());
         };
-        let entries = match self.direct.range(map.namespace(), &span).await {
-            Ok(entries) => entries,
-            Err(oleaph_client::Error::Misrouted(_)) => self.pages(map, &span).await?,
-            Err(error) => return Err(error.into()),
-        };
+        let entries = self.entries(map.namespace(), span).await?;
         entries
             .into_iter()
             .map(|(key, value)| Ok((map.read_key(&key)?, V::from_bytes(value)?)))
             .collect()
     }
 
-    /// The entries of `span`, page by page from its start.
-    async fn pages<K: Key, V: Value>(
+    /// The entries of `span` of `namespace`: one range read on each shard
+    /// it lies on, each cut where its shard ends.
+    async fn entries(
         self,
-        map: &Map<K, V>,
-        span: &oleaph_storage::Span,
+        namespace: NamespaceId,
+        span: Span,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
         let mut entries = Vec::new();
-        let mut start = span.start().to_vec();
+        let mut rest = span;
         loop {
-            let (page, next) = self
-                .direct
-                .page(map.namespace(), &start)
-                .await?
-                .into_parts();
-            // Pages run in key order from inside the span, so a key past
-            // its end ends it.
-            entries.extend(page.into_iter().filter(|(key, _)| span.contains(key)));
-            match next {
-                Some(next) if span.contains(&next) => start = next,
-                Some(_) | None => return Ok(entries),
-            }
+            let shard = match self.direct.range(namespace, &rest).await {
+                Ok(found) => {
+                    entries.extend(found);
+                    return Ok(entries);
+                }
+                Err(oleaph_client::Error::Misrouted(shard)) => shard,
+                Err(error) => return Err(error.into()),
+            };
+            // The span runs past the end of the shard that holds its
+            // start: read up to there, then the rest.
+            let cut = match shard.span().end() {
+                End::Before(end) => rest.split_at(end),
+                End::Unbounded | _ => None,
+            };
+            let (head, tail) = cut.ok_or(oleaph_client::Error::Misrouted(shard))?;
+            entries.extend(self.direct.range(namespace, &head).await?);
+            rest = tail;
         }
     }
 
