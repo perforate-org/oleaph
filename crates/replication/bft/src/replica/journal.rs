@@ -406,7 +406,7 @@ mod tests {
     use super::{Journal, Keeping};
     use crate::chain::block::{Block, Proposal};
     use crate::chain::vote::{BlockId, Introductions, Justify};
-    use crate::checkpoint::Height;
+    use crate::checkpoint::{Height, Milestone};
     use crate::core::Message;
     use crate::core::{Annals, Effects, Record, Recovered, Safety, Step, To};
     use crate::fixture::{DOMAIN, certify, committee, key, ranking, succession_to};
@@ -763,11 +763,14 @@ mod tests {
         assert_eq!(
             decode(start),
             Ok((
-                state,
-                Receipts::default(),
-                Imports::default(),
-                Terms::first(),
-                annals.clone()
+                (
+                    state,
+                    Receipts::default(),
+                    Imports::default(),
+                    Terms::first(),
+                    annals.clone()
+                ),
+                Milestone::NONE
             )),
             "its state"
         );

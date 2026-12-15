@@ -81,8 +81,8 @@ pub use chain::vote::{
     Sign, Stage, Support, Vote,
 };
 pub use checkpoint::{
-    Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Share,
-    StateRoot, Succession,
+    Boundary, Checkpoint, CheckpointCertificate, ChunkHash, Height, Interval, Manifest, Milestone,
+    Share, StateRoot, Succession,
 };
 pub use committee::{
     Change, ChangeCertificate, Committee, Division, Domain, Endorsement, InvalidDomain, Ranking,

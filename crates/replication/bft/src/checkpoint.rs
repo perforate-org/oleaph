@@ -137,6 +137,67 @@ impl StateRoot {
     }
 }
 
+/// The state a shard kept at a checkpoint: how many heights it had
+/// applied, and the root of the manifest of the state's chunks.
+///
+/// The attested root of a ledger says which the last before its height
+/// was ([`Summary::kept`](crate::Summary::kept)): whoever holds the
+/// committee's word for any later ledger can check the chunks of that
+/// state as they come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Milestone {
+    height: Height,
+    root: StateRoot,
+}
+
+impl Milestone {
+    /// No state kept yet.
+    pub const NONE: Self = Self {
+        height: Height::ZERO,
+        root: StateRoot::new([0; 32]),
+    };
+
+    /// The state of the manifest root `root`, kept at `height`.
+    #[must_use]
+    pub const fn new(height: Height, root: StateRoot) -> Self {
+        Self { height, root }
+    }
+
+    /// The height the state was kept at.
+    #[must_use]
+    pub const fn height(self) -> Height {
+        self.height
+    }
+
+    /// The root of the manifest of its chunks.
+    #[must_use]
+    pub const fn root(self) -> StateRoot {
+        self.root
+    }
+
+    /// Writes it to `out`: the height, `u64`, and the root.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        out.write_all(&self.height.get().to_le_bytes())?;
+        out.write_all(self.root.as_bytes())
+    }
+
+    /// Reads what [`Milestone::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            height: Height::new(reader.read()?),
+            root: StateRoot::new(reader.read()?),
+        })
+    }
+}
+
 /// Whether the epoch goes on after a checkpoint's block, or ends there.
 ///
 /// The members sign it with the rest, so a certificate of the checkpoint
