@@ -20,11 +20,11 @@
 //! them.
 
 mod block;
-mod clock;
 mod core;
 mod decide;
 mod header;
 mod ledger;
+mod member;
 mod propose;
 mod quota;
 mod rota;
@@ -38,11 +38,11 @@ pub use self::block::{
     Applied, Attested, Batch, Block, BlockHeader, Carried, Certificate, Claims, Command,
     HEADER_LEN, NoParcel, Origin, Parcel, Payload, TooLong, Unsound, genesis,
 };
-pub use self::clock::stamp;
 pub use self::core::{Config, Core, Event, Journal, Kept, Step, Unfit, Wait};
 pub use self::decide::{Decider, Decision};
 pub use self::header::{BlockId, Claim, Header, Round, Slot};
-pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns};
+pub use self::ledger::{Ledger, Scores, Shelf, Subdag, Turns, stamp};
+pub use self::member::{Done, Member, Told};
 pub use self::propose::Proposer;
 pub use self::quota::Quota;
 use self::quota::Tally;
