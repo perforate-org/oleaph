@@ -133,7 +133,7 @@ fn a_record_that_is_none_is_not_read() {
 /// Member `node`, whose blocks have their floors three rounds under
 /// them, and which lets go of the blocks it does not start again with.
 fn shedding(node: u64) -> Config {
-    config(node).reaching(Depth::new(3)).shedding()
+    config(node).reaching(Depth::new(3))
 }
 
 /// Tells each of `cores` of each of `events`; the first writes down

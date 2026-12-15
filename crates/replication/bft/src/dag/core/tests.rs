@@ -1288,9 +1288,10 @@ fn a_member_far_behind_starts_again_abreast_of_the_others() {
     assert!(network.seats[0].core.block(first.header().id()).is_some());
 }
 
-/// A member whose blocks have their floors three rounds under them.
+/// A member whose blocks have their floors three rounds under them,
+/// and which keeps every block it took in.
 fn shallow(node: u64) -> Config {
-    config(node).reaching(Depth::new(3))
+    shedding(node).keeping()
 }
 
 #[test]
@@ -1373,7 +1374,7 @@ fn a_block_too_old_to_be_committed_is_let_go() {
 /// A member whose blocks have their floors three rounds under them,
 /// and which lets go of the blocks no block to come needs.
 fn shedding(node: u64) -> Config {
-    shallow(node).shedding()
+    config(node).reaching(Depth::new(3))
 }
 
 #[test]

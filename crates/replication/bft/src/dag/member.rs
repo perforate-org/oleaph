@@ -974,7 +974,7 @@ mod tests {
     /// them, and which lets go of the blocks it does not start again
     /// with.
     fn shedding(config: Config) -> Config {
-        config.reaching(Depth::new(3)).shedding()
+        config.reaching(Depth::new(3))
     }
 
     /// How many blocks of round 1 the member at `seat` holds.
