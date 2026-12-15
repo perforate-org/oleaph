@@ -90,7 +90,7 @@ fn fault(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
 }
 
 /// One time in four, a member loses power: it starts again with the
-/// blocks on its disk, all it ever kept there.
+/// blocks on its disk.
 fn outage(assembly: &mut Assembly, rng: &mut Rng, members: u64) {
     if rng.below(4) == 0 {
         let member = NodeId::new(rng.between(1, members));
@@ -390,17 +390,26 @@ mod dag {
             }
             commits_on(&mut assembly, seed);
             assembly.run(2 * CALM).unwrap();
+            let honest = (1..=members).map(NodeId::new).filter(|one| *one != liar);
+            let honest: Vec<NodeId> = honest.collect();
+            for member in &honest {
+                let last = assembly.round(*member).unwrap();
+                assert!(last > Round::new(48), "seed {seed}: {member} at {last:?}");
+            }
+            // A last height, more than two floors past the first rounds:
+            // once their nodes hold its state, the members start again
+            // there, and keep what that takes.
+            assembly.submit(honest[0], command(PHASES)).unwrap();
+            assembly.run(2 * CALM).unwrap();
             let run = ledger(&assembly, seed);
             assert!(
                 run.iter()
-                    .all(|one| (0..PHASES).any(|phase| *one == command(phase)))
+                    .all(|one| (0..=PHASES).any(|phase| *one == command(phase)))
             );
-            // Each that follows the rules holds none of the first rounds:
-            // all have made blocks since, more than two floors on.
-            let honest = (1..=members).map(NodeId::new).filter(|one| *one != liar);
+            assert!(run.contains(&command(PHASES)), "seed {seed}");
+            // Each that follows the rules holds none of the first rounds.
             for member in honest {
                 let last = assembly.round(member).unwrap();
-                assert!(last > Round::new(48), "seed {seed}: {member} at {last:?}");
                 let old: usize = (1..=8)
                     .map(|round| assembly.holds(member, Round::new(round)))
                     .sum();

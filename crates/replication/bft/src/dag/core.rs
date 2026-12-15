@@ -34,9 +34,10 @@ use super::block::{
 };
 use super::block::{Certificate, Witnesses};
 use super::{
-    BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal, Rota,
-    Round, Scores, Slot, Subdag, Turns,
+    Base, BlockId, Cited, Dag, Decider, Decision, Depth, Header, Ledger, Proposer, Quota, Refusal,
+    Rota, Round, Scores, Slot, Subdag, Turns,
 };
+use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::view::{Epoch, Rank, Time};
 
@@ -65,8 +66,10 @@ pub struct Config {
 enum Keep {
     /// Every block it took in.
     All,
-    /// Those of the rounds a block to come may need: above two floors
-    /// under the last leader block it committed ([`Depth::keeps`]).
+    /// Those of the rounds a block to come may need, and it needs to
+    /// start again where its node holds the state: above two floors
+    /// under the leader block that committed the last height its node
+    /// saved ([`Depth::keeps`]).
     Needed,
 }
 
@@ -105,9 +108,10 @@ impl Config {
         }
     }
 
-    /// The same member, which lets go of the blocks no block to come
-    /// needs: those two floors under the last leader block it committed
-    /// ([`Depth::keeps`]).
+    /// The same member, which lets go of the blocks neither a block to
+    /// come needs nor it to start again: those two floors under the
+    /// leader block that committed the last height its node saved the
+    /// state of ([`Event::Saved`], [`Depth::keeps`]).
     ///
     /// A member more than that behind the others then finds no one to
     /// send it the blocks it lacks, and catches up by the state of a
@@ -190,6 +194,11 @@ pub enum Event {
     Consigned(Parcel),
     /// A parcel came, from this member.
     Delivered(NodeId, Parcel),
+    /// Its node holds the state of this height for good, and starts
+    /// again there at the earliest: a member that lets old blocks go
+    /// ([`Config::shedding`]) starts again from the sub-DAG that
+    /// committed the height ([`Step::base`]).
+    Saved(Height),
 }
 
 /// Why a member took no notice of a block.
@@ -249,6 +258,7 @@ pub struct Step {
     decided: Vec<(Slot, Decision)>,
     committed: Vec<Subdag>,
     certified: Option<Certificate>,
+    base: Option<Base>,
     timer: Option<Wait>,
     unfit: Option<Unfit>,
 }
@@ -313,6 +323,14 @@ impl Step {
         self.certified.as_ref()
     }
 
+    /// Where the member starts again from now on, when this step moved
+    /// that: to keep, with the blocks it holds that it starts again
+    /// with ([`Core::held`]), in place of all kept before.
+    #[must_use]
+    pub const fn base(&self) -> Option<&Base> {
+        self.base.as_ref()
+    }
+
     /// The wait for a round's leaders it starts: to tell it
     /// [`Event::Expired`] of the round, once it has waited as long as
     /// the wait lasts.
@@ -364,6 +382,11 @@ pub struct Core {
     open: (Round, usize),
     /// The blocks the decisions it gave commit.
     ledger: Ledger,
+    /// Where it starts again: the ledger as of the last height its node
+    /// saved, if it lets old blocks go and its node saved one.
+    base: Option<Base>,
+    /// The sub-DAGs committed since, when it lets old blocks go.
+    owed: VecDeque<Subdag>,
     /// Who says it has applied which ledger.
     witnesses: Witnesses,
     /// What keeps it from resting.
@@ -411,6 +434,8 @@ impl Core {
             lapsed: BTreeSet::new(),
             open: (Round::new(1), 0),
             ledger,
+            base: None,
+            owed: VecDeque::new(),
             witnesses,
             drain,
             wake: Wake::Rested,
@@ -430,16 +455,104 @@ impl Core {
         kept: impl IntoIterator<Item = Block>,
         parcels: impl IntoIterator<Item = Parcel>,
     ) -> Self {
+        Self::new(config).restarted(kept, parcels)
+    }
+
+    /// A member that starts again where `base` has the ledger, with the
+    /// blocks it kept for that ([`Core::held`]) and since, and the
+    /// parcels they name: it makes no second block of a round it made
+    /// one of. It has given the decisions of no slot after the base's
+    /// yet.
+    #[must_use]
+    pub fn resume(
+        config: Config,
+        base: Base,
+        kept: impl IntoIterator<Item = Block>,
+        parcels: impl IntoIterator<Item = Parcel>,
+    ) -> Self {
         let mut core = Self::new(config);
+        core.found(base);
+        core.restarted(kept, parcels)
+    }
+
+    /// The same member with the blocks `kept` and the `parcels` they
+    /// name taken in again.
+    fn restarted(
+        self,
+        kept: impl IntoIterator<Item = Block>,
+        parcels: impl IntoIterator<Item = Parcel>,
+    ) -> Self {
+        let mut core = self;
         for parcel in parcels {
             core.freight.keep(parcel);
         }
         let mut kept: Vec<Block> = kept.into_iter().collect();
         kept.sort_by_key(|block| block.header().round());
+        let mut step = Step::default();
         for block in kept {
-            let _unfit = core.take(block, &mut Step::default());
+            core.retake(block, &mut step);
         }
+        // A block it took in because of a leader block it had committed
+        // waits until it finds that one committed again.
+        for _ in 0..core.waiting.len() {
+            core.settled(&mut step);
+        }
+        let held = core.blocks.keys().copied();
+        let done: Vec<BlockId> = held.filter(|id| core.ledger.holds(*id)).collect();
+        core.drain.committed(&done);
         core
+    }
+
+    /// Starts where `base` has the ledger: the slots up to its own are
+    /// decided, and the blocks it names committed.
+    fn found(&mut self, base: Base) {
+        let slot = base.slot();
+        let given = self
+            .config
+            .rota
+            .ranks()
+            .take_while(|rank| *rank <= slot.rank())
+            .count();
+        self.open = (slot.round(), given);
+        self.dag.commit(slot.round());
+        let turns = Turns::new(
+            self.config.vouchers.committee().members(),
+            self.config.vouchers.domain(),
+        );
+        self.ledger = Ledger::new(turns, self.config.tolerance()).resumed(&base);
+        self.base = Some(base);
+    }
+
+    /// Takes `block` in again, which it kept: as one that came, or its
+    /// own last as it is, if that is of a round it keeps no blocks of.
+    fn retake(&mut self, block: Block, step: &mut Step) {
+        let header = block.rules();
+        let own = header.author() == self.config.node && !self.dag.keeps(header.round());
+        if own {
+            let id = block.header().id();
+            self.dag.hold(id, header.clone());
+            self.keep(id, block, &header);
+        } else {
+            let _unfit = self.take(block, step);
+        }
+    }
+
+    /// Notes the last leader block the DAG commits, and takes in the
+    /// blocks that waited for that.
+    fn settled(&mut self, step: &mut Step) {
+        let (open, _) = self.open;
+        let led = Decider::new(&self.dag, &self.config.rota, self.config.tolerance())
+            .from(open)
+            .decided(self.round())
+            .into_iter()
+            .filter(|(_, decision)| matches!(decision, Decision::Commit(_)))
+            .map(|(slot, _)| slot.round())
+            .max();
+        if let Some(led) = led {
+            self.dag.commit(led);
+            let taken = self.pass();
+            self.sweep(taken, step);
+        }
     }
 
     /// The member.
@@ -580,6 +693,7 @@ impl Core {
                     self.sweep(taken, &mut step);
                 }
             }
+            Event::Saved(height) => step.base = self.rebase(height),
         }
         self.advance(&mut step);
         self.decide(&mut step);
@@ -944,6 +1058,9 @@ impl Core {
         for subdag in &committed {
             self.drain.committed(subdag.blocks());
         }
+        if self.config.keep == Keep::Needed {
+            self.owed.extend(committed.iter().cloned());
+        }
         step.committed.extend(committed);
         // It decides next from the round of the last slot decided, whose
         // other slots may be open yet.
@@ -961,11 +1078,60 @@ impl Core {
         }
     }
 
+    /// Starts again, from now on, from the sub-DAG that committed
+    /// `height`, if it lets old blocks go and has committed that height
+    /// since it last moved where it starts: the ledger as of it.
+    fn rebase(&mut self, height: Height) -> Option<Base> {
+        let at = self
+            .owed
+            .iter()
+            .position(|subdag| subdag.height() == Some(height))?;
+        let mut later = self.owed.split_off(at);
+        let of = later.pop_front()?;
+        let base = self.ledger.base(&self.dag, &of, &later);
+        self.owed = later;
+        self.base.clone_from(&base);
+        base
+    }
+
+    /// The blocks it starts again with, in the order to take them in:
+    /// those of the rounds it keeps blocks of from where it starts
+    /// again, with its own last, each round's after those of the rounds
+    /// before, and of an author's of a round the one it took in first
+    /// before the others.
+    pub fn held(&self) -> impl Iterator<Item = &Block> {
+        let kept = self.kept();
+        let mut held: Vec<(Round, usize, &Block)> = self
+            .blocks
+            .iter()
+            .filter_map(|(id, block)| {
+                let header = block.header();
+                let round = header.round();
+                let first = self.first.get(&(round, header.author())) == Some(id);
+                (kept(round) || *id == self.own).then_some((round, usize::from(!first), block))
+            })
+            .collect();
+        held.sort_by_key(|(round, later, _)| (*round, *later));
+        held.into_iter().map(|(.., block)| block)
+    }
+
+    /// Whether it keeps the blocks of a round: every round's, until it
+    /// starts again from a later sub-DAG than the first.
+    fn kept(&self) -> impl Fn(Round) -> bool + use<> {
+        let depth = self.config.depth;
+        let from = self.base.as_ref().map(|base| base.slot().round());
+        move |round| from.is_none_or(|from| depth.keeps(from, round))
+    }
+
     /// Lets go of what it holds of the rounds it keeps no blocks of:
     /// the blocks, that they are committed, the parcels they name, and
-    /// those that wait there, which no block to come needs.
+    /// those that wait under what the DAG takes in, which no block to
+    /// come needs.
     fn shed(&mut self) {
-        let old = self.dag.forget(self.own);
+        let Some(from) = self.base.as_ref().map(|base| base.slot().round()) else {
+            return;
+        };
+        let old = self.dag.forget(from, self.own);
         self.ledger.forget(&old);
         self.witnesses.forget(&old.iter().copied().collect());
         for id in &old {
@@ -975,8 +1141,9 @@ impl Core {
                 .and_then(|block| block.header().payload().apart());
             self.freight.forget(*id, named);
         }
+        let kept = self.kept();
+        self.first.retain(|(round, _), _| kept(*round));
         let dag = &self.dag;
-        self.first.retain(|(round, _), _| dag.keeps(*round));
         let late: Vec<BlockId> = self
             .waiting
             .iter()

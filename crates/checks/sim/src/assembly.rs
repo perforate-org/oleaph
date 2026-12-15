@@ -284,7 +284,7 @@ impl Assembly {
         let mut lost: usize = 0;
         for seat in self.seated(member) {
             if let Some(found) = self.seats.get_mut(seat) {
-                lost = lost.saturating_add(found.restart());
+                lost = lost.saturating_add(found.restart(&self.record));
             }
             self.act(seat, Event::Start)?;
         }

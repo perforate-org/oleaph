@@ -10,7 +10,7 @@ use oleaph_crypto::merkle::Digest;
 use super::{Config, Core, Event, Step, Wait};
 use crate::checkpoint::Height;
 use crate::dag::{
-    Applied, Attested, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
+    Applied, Attested, Base, Batch, Block, BlockId, Certificate, Command, Decision, Depth, Parcel,
     Payload, Quota, Round, Slot, Subdag,
 };
 use crate::fixture::{key, vouchers};
@@ -42,6 +42,9 @@ struct Seat {
     hears: Vec<u64>,
     /// The blocks it kept: what a restart finds.
     kept: Vec<Block>,
+    /// Where it starts again, once it was told, and the blocks it
+    /// starts again with there, as a journal writes them down.
+    disk: (Option<Base>, Vec<Block>),
     timer: Option<Round>,
     /// The waits it started.
     waits: Vec<Wait>,
@@ -104,6 +107,7 @@ impl Network {
             seat.core.tick(Time::new(self.clock));
             let step = seat.core.handle(event);
             seat.absorb(&step);
+            seat.write(&step);
             step
         };
         let from = self.seats[seat].core.node().get();
@@ -115,6 +119,11 @@ impl Network {
             .collect();
         for block in step.made() {
             self.send(&others, block);
+        }
+        // Its node holds the state of a height as soon as it is
+        // committed.
+        for height in step.committed().iter().filter_map(Subdag::height) {
+            self.act(seat, Event::Saved(height));
         }
         // What it lacks, any member that holds it sends: never lost, as a
         // member asks again until it has it.
@@ -306,6 +315,7 @@ impl Seat {
             core,
             hears,
             kept: Vec::new(),
+            disk: (None, Vec::new()),
             timer: None,
             waits: Vec::new(),
             decided: Vec::new(),
@@ -313,6 +323,19 @@ impl Seat {
             certified: Vec::new(),
             applied: 0,
         }
+    }
+
+    /// Writes down what `step` took in and made, or where the member
+    /// starts again from now on with the blocks it holds for that.
+    fn write(&mut self, step: &Step) {
+        if let Some(base) = step.base() {
+            self.disk = (Some(base.clone()), self.core.held().cloned().collect());
+            return;
+        }
+        let made = step.made().iter().map(|block| block.header().id());
+        let new = step.taken().iter().copied().chain(made);
+        let new: Vec<Block> = new.filter_map(|id| self.core.block(id)).cloned().collect();
+        self.disk.1.extend(new);
     }
 
     fn absorb(&mut self, step: &Step) {
@@ -553,6 +576,14 @@ fn a_member_votes_for_the_leaders_block_it_took_in_first() {
             !refs.rules().refers_to(twins[1 - first].header().id()),
             "not the other"
         );
+        // What it starts again with has that one before the other, and
+        // each round's blocks after those of the round before.
+        let held: Vec<&Block> = member.held().collect();
+        let place = |block: &Block| held.iter().position(|kept| *kept == block);
+        assert!(place(&twins[first]) < place(&twins[1 - first]));
+        assert_eq!(place(refs), Some(5));
+        let again = Core::recover(config(3), held.into_iter().cloned(), []);
+        assert_eq!(again.round(), Round::new(2));
     }
 }
 
@@ -1307,6 +1338,12 @@ fn a_block_waits_for_its_authors_last_until_a_later_leader_block_is_committed() 
     let _step = receive(&mut new, &all);
     assert!(new.block(again.header().id()).is_some());
     assert!(new.block(early.header().id()).is_none());
+    // It starts again with the blocks it took in, that one too: it
+    // finds the leader blocks committed again first.
+    let kept = held.iter().cloned().chain([again.clone()]);
+    let back = Core::recover(shallow(1), kept, []);
+    assert!(back.block(again.header().id()).is_some());
+    assert_eq!(back.round(), new.round());
 }
 
 #[test]
@@ -1345,14 +1382,21 @@ fn members_that_let_old_blocks_go_commit_what_those_that_keep_all_do() {
         let weather = Weather { seed, lost };
         let mut all = Network::of(weather, &[], shallow);
         let mut few = Network::of(weather, &[], shedding);
-        all.run(30);
-        few.run(30);
+        // A height every few rounds: the members start again from the
+        // last, and keep what that takes.
+        for (tag, round) in (1..=6).map(|part| (part, u64::from(part) * 5)) {
+            for network in [&mut all, &mut few] {
+                network.act(1, Event::Submitted(command(tag, 10)));
+                network.run(round);
+            }
+        }
         assert_eq!(all.agreed(), few.agreed(), "seed {seed}");
         assert_eq!(all.ordered(), few.ordered(), "seed {seed}");
         assert!(commits(&few.agreed()) > 12, "seed {seed}");
         for (kept, shed) in all.seats.iter().zip(&few.seats) {
-            // What it holds of the rounds two floors under the last
-            // leader block it committed is its own last, if that.
+            // What it holds of the rounds two floors under the leader
+            // block that committed the last height is its own last, if
+            // that.
             let old = |core: &Core| {
                 (1..=12)
                     .flat_map(|round| core.of(Round::new(round)))
@@ -1366,23 +1410,25 @@ fn members_that_let_old_blocks_go_commit_what_those_that_keep_all_do() {
 }
 
 #[test]
-fn a_member_that_lets_old_blocks_go_holds_the_commands_it_commits_until_the_next_event() {
+fn a_member_lets_old_blocks_go_once_its_node_holds_a_later_state() {
     let mut network = Network::of(CALM, &[], shallow);
-    let given = [command(1, 10), command(2, 20)];
-    for command in &given {
+    let given = [command(1, 10), command(2, 20), command(3, 30)];
+    for (command, round) in given.iter().zip([4, 8, 20]) {
         network.act(1, Event::Submitted(command.clone()));
+        network.run(round);
     }
-    network.run(20);
     let held: Vec<Block> = network
         .seats
         .iter()
         .flat_map(|seat| network_blocks(&seat.core, &seat.kept))
         .collect();
     // It starts again with all the blocks, and commits every sub-DAG at
-    // once: those of the first rounds are two floors under the last.
-    let mut member = Core::recover(shedding(4), held, []);
+    // once: those of the first rounds are two floors under the last
+    // height, and it holds them until its node has run the commands.
+    let mut member = Core::recover(shedding(4), held.clone(), []);
     let step = member.handle(Event::Start);
     assert!(step.committed().len() > 12);
+    assert_eq!(step.base(), None);
     let run: Vec<Vec<u8>> = step
         .committed()
         .iter()
@@ -1390,9 +1436,103 @@ fn a_member_that_lets_old_blocks_go_holds_the_commands_it_commits_until_the_next
         .map(<[u8]>::to_vec)
         .collect();
     let all: Vec<Vec<u8>> = given.iter().map(|one| one.as_bytes().to_vec()).collect();
-    assert_eq!(run, all, "the node reads them before the next event");
+    assert_eq!(run, all);
     let first = step.committed()[0].leader();
-    assert!(member.block(first).is_some());
     let _next = member.handle(Event::Expired(Round::new(1)));
+    assert!(member.block(first).is_some(), "its node may start there");
+    // The state of the last height saved, it starts again there.
+    let last = step.committed().iter().filter_map(Subdag::height).max();
+    assert_eq!(last, Some(Height::new(3)));
+    let saved = member.handle(Event::Saved(Height::new(3)));
+    assert_eq!(saved.base().map(Base::height), last);
+    let from = saved.base().unwrap().slot().round();
+    assert!(from.get() > 8, "{from:?}");
+    assert!(member.block(first).is_some(), "to keep with the base");
+    let kept: Vec<Round> = member.held().map(|block| block.header().round()).collect();
+    assert!(kept.is_sorted());
+    assert!(kept.iter().all(|round| round.get() + 6 > from.get()));
+    let again = member.handle(Event::Saved(Height::new(3)));
+    assert_eq!(again.base(), None, "once");
     assert!(member.block(first).is_none(), "and then it lets them go");
+    // One that keeps every block starts again where the committee did.
+    let mut whole = Core::recover(shallow(4), held, []);
+    assert_eq!(whole.handle(Event::Start).committed(), step.committed());
+    assert_eq!(whole.handle(Event::Saved(Height::new(3))).base(), None);
+}
+
+/// Gives member 2 of `network` a command for each of `parts`, and runs
+/// the network five rounds on after each.
+fn heights(network: &mut Network, parts: std::ops::RangeInclusive<u8>) {
+    for part in parts {
+        network.act(1, Event::Submitted(command(part, 10)));
+        network.run(u64::from(part) * 5);
+    }
+}
+
+#[test]
+fn a_member_that_let_old_blocks_go_starts_again_where_its_node_holds_the_state() {
+    for (seed, lost) in [(3, 0), (5, 20), (11, 35)] {
+        let mut network = Network::of(Weather { seed, lost }, &[], shedding);
+        heights(&mut network, 1..=5);
+        // Member 3 starts again with what it wrote down: the ledger as
+        // of the last height, and the blocks it keeps for that.
+        let seat = &mut network.seats[2];
+        let (base, blocks) = seat.disk.clone();
+        let base = base.unwrap();
+        assert!(base.slot().round().get() > 12, "seed {seed}");
+        assert!(blocks.iter().all(|block| block.header().round().get() > 6));
+        let last = seat.core.round();
+        seat.core = Core::resume(shedding(3), base.clone(), blocks, []);
+        assert_eq!(seat.core.round(), last, "seed {seed}");
+        seat.decided.retain(|(slot, _)| *slot <= base.slot());
+        seat.committed.retain(|subdag| subdag.slot() <= base.slot());
+        // It gives the decisions after that, and the heights go on
+        // from the one it starts at, the same as the others'.
+        heights(&mut network, 6..=8);
+        let decided = network.agreed();
+        assert!(commits(&decided) > 30, "seed {seed}");
+        let again = &network.seats[2];
+        assert_eq!(again.committed, network.ordered(), "seed {seed}");
+        let run: Vec<u64> = again
+            .committed
+            .iter()
+            .filter_map(Subdag::height)
+            .map(Height::get)
+            .collect();
+        assert_eq!(run, (1..=8).collect::<Vec<u64>>(), "seed {seed}");
+    }
+}
+
+#[test]
+fn a_member_starts_again_after_its_own_last_block_though_it_keeps_none_of_that_round() {
+    let mut network = Network::of(CALM, &[], shedding);
+    heights(&mut network, 1..=5);
+    // Member 4 made no block after its first, as far as it wrote down.
+    let (base, blocks) = network.seats[0].disk.clone();
+    let four = NodeId::new(4);
+    let first = made(&network, 4, 1);
+    let others = blocks
+        .into_iter()
+        .filter(|block| block.header().author() != four);
+    let kept: Vec<Block> = others.chain([first.clone()]).collect();
+    let mut member = Core::resume(shedding(4), base.unwrap(), kept, []);
+    assert_eq!(member.round(), Round::new(1));
+    assert_eq!(member.block(first.header().id()), Some(&first));
+    assert!(member.held().any(|block| *block == first), "to keep");
+    // Its next is abreast of the others' it holds, and comes after
+    // that one.
+    let step = member.handle(Event::Start);
+    let waited = step.timer().map(|wait| Event::Expired(wait.round()));
+    let late = waited.map(|expired| member.handle(expired));
+    let mut made = step.made().iter().chain(late.iter().flat_map(Step::made));
+    let next = made.next().cloned().unwrap();
+    // The blocks after one it led it lacks, which those refer to.
+    assert!(next.header().round().get() > 12);
+    let own: Vec<BlockId> = next
+        .cited()
+        .iter()
+        .filter(|cited| cited.author() == four)
+        .map(|cited| cited.id())
+        .collect();
+    assert_eq!(own, [first.header().id()]);
 }

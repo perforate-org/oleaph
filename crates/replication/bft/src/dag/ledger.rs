@@ -2,8 +2,10 @@
 //! when it carries commands.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::time::Duration;
 
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Tolerance};
 
 use super::block::{Block, Payload};
@@ -11,7 +13,8 @@ use super::header::{BlockId, Round, Slot};
 use super::{Dag, Decision};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
-use crate::view::Time;
+use crate::view::{Rank, Time};
+use crate::wire::{put_count, read_count};
 
 /// The derivation context of whose blocks of a round come first.
 const TURN_CONTEXT: &str = "oleaph 2026-12 bft dag turn";
@@ -204,6 +207,94 @@ impl Turns {
     }
 }
 
+/// A ledger as it was once a sub-DAG with commands was committed.
+///
+/// A member starts again there that holds the state of that height,
+/// and the blocks a holder that committed that sub-DAG's leader block
+/// keeps ([`Depth::keeps`](super::Depth::keeps)). It names the blocks
+/// of those rounds committed by then: the leader blocks to come reach
+/// them, and commit them no second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    slot: Slot,
+    height: Height,
+    time: Time,
+    done: BTreeSet<BlockId>,
+    led: BTreeSet<BlockId>,
+}
+
+impl Base {
+    /// The slot of the leader block that committed the height: the last
+    /// slot decided there.
+    #[must_use]
+    pub const fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// The height.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// Writes the base: the slot's round and rank, the height, its
+    /// time, and the names of the blocks committed and of the leader
+    /// blocks among them, each count before its names.
+    ///
+    /// # Errors
+    ///
+    /// When `out` takes no more, or the base names more blocks than a
+    /// count holds.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        out.write_all(&self.slot.round().get().to_le_bytes())?;
+        out.write_all(&[self.slot.rank().get()])?;
+        out.write_all(&self.height.get().to_le_bytes())?;
+        out.write_all(&self.time.get().to_le_bytes())?;
+        for names in [&self.done, &self.led] {
+            put_count(out, names.len())?;
+            names
+                .iter()
+                .try_for_each(|name| out.write_all(name.as_bytes()))?;
+        }
+        Ok(())
+    }
+
+    /// Reads a base written by [`Base::encode`].
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early, the rank is none, or the names are
+    /// not in order, each once.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let round = Round::new(reader.read()?);
+        let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
+        let height = Height::new(reader.read()?);
+        let time = Time::new(reader.read()?);
+        let done = names(reader)?;
+        let led = names(reader)?;
+        Ok(Self {
+            slot: Slot::new(round, rank),
+            height,
+            time,
+            done,
+            led,
+        })
+    }
+}
+
+/// Reads names, their count first: in order, each once.
+fn names(reader: &mut Reader<'_>) -> Result<BTreeSet<BlockId>, DecodeError> {
+    let mut names = BTreeSet::new();
+    for _ in 0..read_count(reader)? {
+        let name = BlockId::new(reader.read()?);
+        if names.last().is_some_and(|last| *last >= name) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = names.insert(name);
+    }
+    Ok(names)
+}
+
 /// The blocks committed so far, and the heights they make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger {
@@ -250,6 +341,47 @@ impl Ledger {
     #[must_use]
     pub const fn height(&self) -> Height {
         self.height
+    }
+
+    /// The ledger as it was once `at` was committed, a sub-DAG with
+    /// commands, where `later` are those committed since: of the blocks
+    /// committed by then, those of `dag` in the rounds a holder that
+    /// committed the leader block of `at` keeps.
+    #[must_use]
+    pub fn base<'a>(
+        &self,
+        dag: &Dag,
+        at: &Subdag,
+        later: impl IntoIterator<Item = &'a Subdag>,
+    ) -> Option<Base> {
+        let entry = at.entry?;
+        let since: BTreeSet<BlockId> = later
+            .into_iter()
+            .flat_map(|subdag| subdag.blocks.iter().copied())
+            .collect();
+        let round = at.slot.round();
+        let kept = |id: &&BlockId| {
+            let held = dag.get(**id);
+            !since.contains(*id) && held.is_some_and(|of| dag.depth().keeps(round, of.round()))
+        };
+        Some(Base {
+            slot: at.slot,
+            height: entry.height,
+            time: entry.time,
+            done: self.done.iter().filter(kept).copied().collect(),
+            led: self.led.iter().filter(kept).copied().collect(),
+        })
+    }
+
+    /// The same ledger, of a committee and with nothing committed, as
+    /// it was at `base`.
+    #[must_use]
+    pub fn resumed(mut self, base: &Base) -> Self {
+        self.done.clone_from(&base.done);
+        self.led.clone_from(&base.led);
+        self.height = base.height;
+        self.time = base.time;
+        self
     }
 
     /// Commits what `decided` commits next, the decisions of the slots
@@ -347,7 +479,9 @@ mod tests {
     use oleaph_consensus::Tolerance;
     use proptest::prelude::*;
 
-    use super::stamp;
+    use oleaph_codec::Reader;
+
+    use super::{Base, stamp};
     use crate::view::Time;
 
     fn times(nanos: &[u64]) -> Vec<Time> {
@@ -391,6 +525,34 @@ mod tests {
     }
 
     proptest! {
+        /// Bytes read as a base are the base's encoding, whatever the
+        /// bytes: no two byte strings are one base.
+        #[test]
+        fn a_base_has_one_encoding(
+            (round, rank, height, time) in (any::<u64>(), 0_u8..8, any::<u64>(), any::<u64>()),
+            counts in proptest::array::uniform2(0_u8..3),
+            names in proptest::collection::vec(any::<[u8; 32]>(), 0..5),
+            short in 0_usize..3,
+        ) {
+            let mut bytes = round.to_le_bytes().to_vec();
+            bytes.push(rank);
+            bytes.extend(height.to_le_bytes());
+            bytes.extend(time.to_le_bytes());
+            let mut names = names.into_iter();
+            for count in counts {
+                bytes.extend(u32::from(count).to_le_bytes());
+                bytes.extend(names.by_ref().take(count.into()).flatten());
+            }
+            bytes.truncate(bytes.len().saturating_sub(short));
+            let mut reader = Reader::new(&bytes);
+            if let Ok(base) = Base::decode(&mut reader) {
+                let read = bytes.len().saturating_sub(reader.remaining());
+                let mut written = Vec::new();
+                base.encode(&mut written).unwrap();
+                prop_assert_eq!(&written, &bytes[..read]);
+            }
+        }
+
         /// With a quorum's times of which at most `f` are the faulty
         /// members', the time is within the honest members' clocks, or
         /// the time of the height before if that is later.

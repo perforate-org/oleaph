@@ -5,7 +5,9 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::{Journal, Kept};
-use crate::dag::{Batch, Block, Config, Core, Event, Parcel, Round, Step};
+use crate::checkpoint::Height;
+use crate::dag::Base;
+use crate::dag::{Batch, Block, Command, Config, Core, Depth, Event, Parcel, Round, Step, Subdag};
 use crate::fixture::{key, vouchers};
 use crate::view::Epoch;
 
@@ -120,5 +122,148 @@ fn a_record_that_is_none_is_not_read() {
     );
     assert!(kept.note(&frame(&[1, 0]).unwrap()).is_err(), "no block");
     assert!(kept.note(&[1, 2, 3]).is_err(), "no frame");
+    assert!(
+        kept.note(&frame(&[3, 1, 0, 0, 0, 0, 0, 0, 0]).unwrap())
+            .is_err(),
+        "a base after a block, and there is none"
+    );
     assert_eq!(kept, Kept::default());
+}
+
+/// Member `node`, whose blocks have their floors three rounds under
+/// them, and which lets go of the blocks it does not start again with.
+fn shedding(node: u64) -> Config {
+    config(node).reaching(Depth::new(3)).shedding()
+}
+
+/// Tells each of `cores` of each of `events`; the first writes down
+/// what it does in `journal`, and holds the state of a height as soon
+/// as it is committed. Returns the blocks they made, to tell them of
+/// next, and the heights the first started again from.
+fn carry(journal: &mut Journal, cores: &mut [Core], events: &[Event]) -> (Vec<Event>, Vec<Height>) {
+    let mut bases = Vec::new();
+    let mut made: Vec<Block> = Vec::new();
+    let seats = cores.len();
+    let turns = events
+        .iter()
+        .flat_map(|event| (0..seats).map(move |seat| (event, seat)));
+    for (event, seat) in turns {
+        let core = &mut cores[seat];
+        let step = core.handle(event.clone());
+        made.extend(step.made().iter().cloned());
+        if seat != 0 {
+            continue;
+        }
+        journal.keep(core, &step).unwrap();
+        for height in step.committed().iter().filter_map(Subdag::height) {
+            let saved = core.handle(Event::Saved(height));
+            journal.keep(core, &saved).unwrap();
+            bases.extend(saved.base().map(Base::height));
+            made.extend(saved.made().iter().cloned());
+        }
+    }
+    let next = made
+        .into_iter()
+        .map(|block| Event::Received(Box::new(block)));
+    (next.collect(), bases)
+}
+
+/// Runs `cores` through `turns`, a round or so each, with a command
+/// for each member every sixth, and returns the heights the first
+/// started again from: `events` is what they are told of first, and
+/// then what the last turn left to tell them.
+fn run(
+    journal: &mut Journal,
+    cores: &mut [Core],
+    turns: std::ops::Range<u8>,
+    events: &mut Vec<Event>,
+) -> Vec<Height> {
+    let mut bases = Vec::new();
+    for turn in turns {
+        if turn.is_multiple_of(6) {
+            let command = Command::new(vec![turn; 10]).unwrap();
+            events.push(Event::Submitted(command));
+        }
+        let (next, new) = carry(journal, cores, events);
+        *events = next;
+        bases.extend(new);
+    }
+    assert!(bases.is_sorted_by(|one, next| one < next), "{bases:?}");
+    bases
+}
+
+#[test]
+fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
+    let dir = tempfile::tempdir().unwrap();
+    // A segment for each record: what it lets go of leaves the
+    // directory, and nothing else does.
+    let mut options = Options::default();
+    options.segment_size = 64;
+    options.spares = 0;
+    let (mut journal, kept) = Journal::open(dir.path(), options.clone()).unwrap();
+    assert_eq!(kept.base(), None);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut events = vec![Event::Start];
+    let early = run(&mut journal, &mut cores, 1..14, &mut events);
+    assert!(!early.is_empty());
+    let most = files();
+    let bases = run(&mut journal, &mut cores, 14..44, &mut events);
+    let top = *bases.last().unwrap();
+    assert!(top.get() > 6, "{bases:?}");
+    let held: Vec<Block> = cores[0].held().cloned().collect();
+    let last = cores[0].round();
+    assert!(last.get() > 30, "{last:?}");
+    drop(journal);
+    assert!(files() <= most, "{} after {most}", files());
+    // What it kept is the last base and the blocks it starts again
+    // with: none of the rounds two floors under the base's.
+    let (_journal, again) = Journal::open(dir.path(), options).unwrap();
+    let base = again.base().unwrap().clone();
+    assert_eq!(base.height(), top);
+    let from = base.slot().round().get();
+    assert!(from > 24, "{from}");
+    let mut rounds = again.blocks().iter().map(|block| block.header().round());
+    assert!(rounds.all(|round| round.get() + 6 > from));
+    assert!(held.iter().all(|block| again.blocks().contains(block)));
+    let back = again.recover(shedding(1));
+    assert_eq!(back.round(), last);
+    assert_eq!(back.held().cloned().collect::<Vec<_>>(), held);
+}
+
+#[test]
+fn what_a_member_wrote_down_before_a_base_counts_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _kept) = open(&dir);
+    let mut cores: Vec<Core> = (1..=4).map(|node| Core::new(shedding(node))).collect();
+    let bases = run(&mut journal, &mut cores, 1..11, &mut vec![Event::Start]);
+    let top = bases.last().copied();
+    assert!(top.is_some());
+    drop(journal);
+    // One segment holds it all: the blocks written before those the
+    // base goes with are there yet, and are not read as kept.
+    let (_journal, again) = open(&dir);
+    let names = again.blocks().iter().map(|block| block.header().id());
+    let mut names: Vec<_> = names.collect();
+    let all = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all);
+    assert_eq!(again.base().map(Base::height), top);
+}
+
+#[test]
+fn blocks_written_down_twice_are_taken_in_once() {
+    // A member that lost power while it wrote down again the blocks it
+    // starts again with, before the base that goes with them.
+    let mut core = Core::new(config(1));
+    let own = core.handle(Event::Start).made()[0].clone();
+    let written = super::record(super::BLOCK, |out| own.encode(out)).unwrap();
+    let mut kept = Kept::default();
+    kept.note(&written).unwrap();
+    kept.note(&written).unwrap();
+    assert_eq!(kept.blocks(), [own.clone(), own]);
+    let mut back = kept.recover(config(1));
+    assert_eq!(back.round(), Round::new(1));
+    assert_eq!(back.handle(Event::Start).made(), []);
 }

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use oleaph_bft::dag::{
-    Applied, Attested, Block, BlockId, Carried, Certificate, Config, Core, Event, Message, Parcel,
-    Reach, Round, Step, Waits,
+    Applied, Attested, Base, Block, BlockId, Carried, Certificate, Config, Core, Event, Message,
+    Parcel, Reach, Round, Slot, Step, Waits,
 };
 use oleaph_bft::{Height, Time, Vouchers};
 use oleaph_consensus::NodeId;
@@ -32,11 +32,19 @@ pub(super) struct Seat {
     audience: BTreeSet<NodeId>,
     /// What it knows each of them to hold: lost with the power.
     reach: Reach,
+    /// Where it starts again, as its disk has it: where the committee
+    /// did, until its node holds a later state and it lets old blocks
+    /// go.
+    base: Option<Base>,
     /// The blocks on its disk.
     kept: Vec<Block>,
+    /// The blocks of the sub-DAGs it committed, as its node read them
+    /// to run their commands.
+    ran: BTreeMap<BlockId, Block>,
     /// The parcels on its disk: those the blocks there name.
     parcels: BTreeMap<Carried, Parcel>,
-    /// The blocks that came since its last own: lost with the power.
+    /// The blocks it took in since its last own, which it writes down
+    /// with its next: lost with the power.
     loose: Vec<Block>,
     /// The blocks it was sent or made since it started, kept or not.
     seen: BTreeSet<BlockId>,
@@ -78,7 +86,9 @@ impl Seat {
             conduct: Conduct::Honest,
             audience,
             reach: Reach::default(),
+            base: None,
             kept: Vec::new(),
+            ran: BTreeMap::new(),
             parcels: BTreeMap::new(),
             loose: Vec::new(),
             seen: BTreeSet::new(),
@@ -131,11 +141,10 @@ impl Seat {
         self.certified
     }
 
-    /// The block named `id`, where it holds it or has it on its disk,
-    /// where a member that let it go still has it.
+    /// The block named `id`, where it holds it, or its node read it
+    /// when the member committed it and has let it go since.
     pub(super) fn holds(&self, id: BlockId) -> Option<&Block> {
-        let kept = || self.kept.iter().find(|block| block.header().id() == id);
-        self.core.block(id).or_else(kept)
+        self.core.block(id).or_else(|| self.ran.get(&id))
     }
 
     /// The round of its last block.
@@ -226,14 +235,22 @@ impl Seat {
     }
 
     /// Starts again with what is on its disk, and returns how many blocks
-    /// it lost: those that came since its last own.
-    pub(super) fn restart(&mut self) -> usize {
+    /// it lost: those that came since its last own. It gives the
+    /// decisions after where it starts again, which `record` has those
+    /// before.
+    pub(super) fn restart(&mut self, record: &Record) -> usize {
         let lost = self.loose.len();
-        self.core = Core::recover(
-            self.config.clone(),
-            self.kept.iter().cloned(),
-            self.parcels.values().cloned(),
-        );
+        let config = self.config.clone();
+        let kept = self.kept.iter().cloned();
+        let parcels = self.parcels.values().cloned();
+        let from = self.base.as_ref().map(Base::slot);
+        self.core = match self.base.clone() {
+            Some(base) => Core::resume(config, base, kept, parcels),
+            None => Core::recover(config, kept, parcels),
+        };
+        let before = |slot: Slot| from.is_some_and(|from| slot <= from);
+        let given = record.given().iter();
+        let committed = record.committed().iter();
         self.loose.clear();
         self.reach = Reach::default();
         self.seen = self.kept.iter().map(|block| block.header().id()).collect();
@@ -242,8 +259,8 @@ impl Seat {
         self.lacking.clear();
         self.timer = None;
         self.waits = Waits::default();
-        self.given = 0;
-        self.committed = 0;
+        self.given = given.filter(|(slot, _)| before(*slot)).count();
+        self.committed = committed.filter(|subdag| before(subdag.slot())).count();
         self.due = None;
         lost
     }
@@ -256,9 +273,7 @@ impl Seat {
         patience: u64,
         record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
-        if self.seen.insert(block.header().id()) {
-            self.loose.push(block.clone());
-        }
+        let _new = self.seen.insert(block.header().id());
         let received = Event::Received(Box::new(block.clone()));
         self.told(received, now, patience, record)
     }
@@ -283,14 +298,14 @@ impl Seat {
         record: &mut Record,
     ) -> Result<(Vec<Block>, Vec<BlockId>), Discord> {
         self.core.tick(Time::new(now));
-        // What its node applied since the last event, it says first.
-        let applied = self
-            .due
-            .take()
-            .map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
+        // What its node applied since the last event, it says first:
+        // its node holds the state there from then on.
+        let due = self.due.take();
+        let applied = due.map(|applied| Event::Applied(Attested::new(applied, Applied::NONE)));
+        let saved = due.map(|ledger| Event::Saved(ledger.height()));
         let mut made = Vec::new();
         let mut asked = Vec::new();
-        for told in applied.into_iter().chain([event]) {
+        for told in applied.into_iter().chain(saved).chain([event]) {
             let received = matches!(told, Event::Received(_));
             let step = self.core.handle(told);
             // A block that comes has the member look at all that wait.
@@ -298,6 +313,9 @@ impl Seat {
                 self.unshown.clone_from(step.unshown());
             }
             self.lacking.clone_from(step.lacking());
+            let taken = step.taken().iter();
+            let taken = taken.filter_map(|id| self.core.block(*id)).cloned();
+            self.loose.extend(taken);
             self.keep(&step)?;
             self.wanted = self.wanted.difference(&self.seen).copied().collect();
             let lacked: Vec<BlockId> = step
@@ -349,6 +367,16 @@ impl Seat {
             let _new = self.seen.insert(block.header().id());
             self.last = Some(block.clone());
         }
+        // Where it starts again from now on goes to its disk with the
+        // blocks it holds for that, in place of all that was there.
+        if let Some(base) = step.base() {
+            self.base = Some(base.clone());
+            self.kept = self.core.held().cloned().collect();
+            self.loose.clear();
+            let named = |block: &Block| block.header().payload().apart();
+            let named: BTreeSet<Carried> = self.kept.iter().filter_map(named).collect();
+            self.parcels.retain(|name, _| named.contains(name));
+        }
         Ok(())
     }
 
@@ -376,6 +404,9 @@ impl Seat {
             }
             self.committed = self.committed.saturating_add(1);
             self.due = record::applied(subdag).or(self.due);
+            let read = subdag.blocks().iter();
+            let read = read.filter_map(|id| Some((*id, self.core.block(*id)?.clone())));
+            self.ran.extend(read);
         }
         step.certified()
             .map_or(Ok(()), |certificate| self.certify(certificate, record))
