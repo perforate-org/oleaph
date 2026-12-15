@@ -20,6 +20,14 @@ async fn main() -> ExitCode {
         Ok(Invocation::Caller(dir)) => oleaph_node::caller(&dir)
             .map(|principal| Some(principal.to_string()))
             .map_err(|error| error.to_string()),
+        Ok(Invocation::Operator(path)) => oleaph_node::operator_key(&path)
+            .map(|key| Some(format!("{key}\n{}", key.principal())))
+            .map_err(|error| error.to_string()),
+        Ok(Invocation::OperatorSign(path, statement)) => {
+            oleaph_node::operator_sign(&path, &statement)
+                .map(Some)
+                .map_err(|error| error.to_string())
+        }
         Ok(Invocation::Run(settings)) => oleaph_node::run(settings)
             .await
             .map(|()| None)

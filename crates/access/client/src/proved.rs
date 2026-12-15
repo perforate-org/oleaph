@@ -251,7 +251,7 @@ pub(crate) mod fixture {
 
     /// Member `member`'s key.
     pub(crate) fn key(member: u8) -> SigningKey {
-        SigningKey::from_seed(Algorithm::Ed25519, [member; 32])
+        SigningKey::from_seed(Algorithm::MlDsa65, [member; 32])
     }
 
     /// Members 1 to 4, signing in [`DOMAIN`].

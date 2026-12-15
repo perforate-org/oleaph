@@ -8,15 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_bft::{Feeds, Rejection};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
-use oleaph_crypto::Principal;
 use oleaph_meta::global::{
-    Charter, CharterCertificate, Finding, Found, Holder, Mutation, Named, Refusal, Registry, Side,
-    Step,
+    Charter, CharterCertificate, Feeding, FeedingCertificate, Finding, Found, Holder, Mutation,
+    Named, Refusal, Registry, Side, Step,
 };
 use oleaph_shard::{NamespaceId, Shard, ShardId, ShardMap};
 use oleaph_storage::KvState;
 
-use super::fixture::{change, key, signed};
+use super::fixture::{Operator, change, signed};
 use super::{
     Meta, charter, claiming, claiming_as, domain_of, fed, feeding, leaving, locating, named,
     operator, refused,
@@ -25,11 +24,11 @@ use super::{
 #[test]
 fn an_admitted_operator_claims_its_namespaces() {
     let mut meta = Meta::new();
-    let (alice, stranger) = (operator(5), key(201));
-    let alice_is = Principal::of(&alice.verifying_key());
+    let (alice, stranger) = (operator(5), Operator::new(201));
+    let alice_is = alice.principal();
     assert_eq!(
         meta.make(&claiming(3, &stranger, &stranger)),
-        refused(&Refusal::Stranger(Principal::of(&stranger.verifying_key()))),
+        refused(&Refusal::Stranger(stranger.principal())),
         "not admitted"
     );
     assert_eq!(
@@ -62,7 +61,7 @@ fn an_admitted_operator_claims_its_namespaces() {
     assert_eq!(meta.make(&claiming(4, &bob, &bob)), meta.applied(2));
     assert_eq!(
         Registry::namespace(meta.ledger.kv(), NamespaceId::new(4)).unwrap(),
-        Some(Holder::Operator(Principal::of(&bob.verifying_key()))),
+        Some(Holder::Operator(bob.principal())),
         "each its own"
     );
     assert_eq!(
@@ -104,7 +103,7 @@ fn a_client_finds_a_namespace_by_its_name() {
     assert_eq!(meta.make(&chartered), meta.applied(1));
     let alice = operator(5);
     assert_eq!(meta.make(&claiming(4, &alice, &alice)), meta.applied(2));
-    let alice_is = Principal::of(&alice.verifying_key());
+    let alice_is = alice.principal();
 
     let whole = Shard::whole(NamespaceId::new(3), ShardId::new(7));
     assert_eq!(
@@ -176,11 +175,7 @@ fn a_finding_reads_only_what_the_registry_holds() {
     );
     // An operator's region that does not read.
     let mut runs = vec![0];
-    oleaph_codec::put_bytes(
-        &mut runs,
-        Principal::of(&operator(5).verifying_key()).as_bytes(),
-    )
-    .unwrap();
+    oleaph_codec::put_bytes(&mut runs, operator(5).principal().as_bytes()).unwrap();
     let Ok(Step::Read(region)) = holder.read(Some(&runs)) else {
         panic!("the region next")
     };
@@ -261,7 +256,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
         meta.applied(1)
     );
     let (domain, alice) = (domain_of(7, &members), operator(5));
-    let alice_is = Principal::of(&alice.verifying_key());
+    let alice_is = alice.principal();
     let (shard, namespace) = (ShardId::new(7), NamespaceId::new(3));
     assert_eq!(
         meta.make(&leaving(0, super::meta().domain(), 3, &[1, 2, 3], &alice)),
@@ -332,7 +327,7 @@ fn a_shard_takes_a_namespace_s_word_with_its_committee_and_operator() {
 }
 
 #[test]
-fn a_shard_takes_an_operator_s_imports_with_its_committee_alone() {
+fn a_shard_takes_imports_on_its_committee_and_the_operator_s_word() {
     let mut meta = Meta::new();
     let members = [11, 12, 13, 14];
     assert_eq!(
@@ -375,34 +370,7 @@ fn a_shard_takes_an_operator_s_imports_with_its_committee_alone() {
         assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
     }
     assert_eq!(meta.make(&claiming(3, &alice, &alice)), meta.applied(3));
-    for (mutation, refusal, why) in [
-        (
-            feeding(7, domain, (&bob, 3), &quorum),
-            Refusal::Foreign {
-                operator: Principal::of(&bob.verifying_key()),
-                namespace: NamespaceId::new(3),
-            },
-            "another operator",
-        ),
-        (
-            feeding(7, domain, (&alice, 3), &[11, 12]),
-            Refusal::Unendorsed {
-                side: Side::Committee,
-                rejection: Rejection::Short { have: 2, need: 3 },
-            },
-            "short of a quorum",
-        ),
-        (
-            feeding(7, super::meta().domain(), (&alice, 3), &quorum),
-            Refusal::Unendorsed {
-                side: Side::Committee,
-                rejection: Rejection::Forged(NodeId::new(11)),
-            },
-            "signed in another domain",
-        ),
-    ] {
-        assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
-    }
+    refuses_unsound_feeds(&mut meta, domain, &alice, &bob);
     let shard = ShardId::new(7);
     assert_eq!(
         Registry::feeds(meta.ledger.kv(), shard).unwrap(),
@@ -432,4 +400,54 @@ fn a_shard_takes_an_operator_s_imports_with_its_committee_alone() {
         Feeds::none(),
         "another shard's are its own"
     );
+}
+
+/// A feed into shard 7 from `operator`'s namespace 3, which a quorum of
+/// `by_committee` signs in `domain` without the operator.
+fn unvouched(domain: oleaph_bft::Domain, operator: &Operator, by_committee: &[u64]) -> Mutation {
+    let feeding = Feeding::new(ShardId::new(7), fed(operator, 3, "a"));
+    let signatures = signed(by_committee, &feeding.statement(domain));
+    Mutation::Feed(FeedingCertificate::new(feeding, signatures, None))
+}
+
+/// Has `meta` refuse feeds into shard 7, whose committee signs in
+/// `domain`, from namespace 3, which `alice` runs, that lack a consent:
+/// hers, which `bob` cannot give, or a quorum's in that domain.
+fn refuses_unsound_feeds(
+    meta: &mut Meta,
+    domain: oleaph_bft::Domain,
+    alice: &Operator,
+    bob: &Operator,
+) {
+    let quorum = [11, 12, 13];
+    for (mutation, refusal, why) in [
+        (
+            feeding(7, domain, (bob, 3), "a", &quorum),
+            Refusal::Unvouched(alice.principal()),
+            "signed by another operator",
+        ),
+        (
+            unvouched(domain, alice, &quorum),
+            Refusal::Unvouched(alice.principal()),
+            "without the operator's word",
+        ),
+        (
+            feeding(7, domain, (alice, 3), "a", &[11, 12]),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Short { have: 2, need: 3 },
+            },
+            "short of a quorum",
+        ),
+        (
+            feeding(7, super::meta().domain(), (alice, 3), "a", &quorum),
+            Refusal::Unendorsed {
+                side: Side::Committee,
+                rejection: Rejection::Forged(NodeId::new(11)),
+            },
+            "signed in another domain",
+        ),
+    ] {
+        assert_eq!(meta.make(&mutation), refused(&refusal), "{why}");
+    }
 }

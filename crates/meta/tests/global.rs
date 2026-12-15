@@ -19,7 +19,6 @@ use oleaph_bft::{
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
@@ -32,7 +31,7 @@ use oleaph_storage::{Command, KvState, Outcome, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 use proptest::prelude::*;
 
-use self::fixture::{change, committee, key, settle, signed};
+use self::fixture::{Operator, change, committee, key, settle, signed};
 
 #[path = "global/fixture.rs"]
 mod fixture;
@@ -157,12 +156,12 @@ impl Meta {
 }
 
 /// The key of the operator of node `node`: one of its own.
-fn operator(node: u64) -> SigningKey {
-    key(node.checked_add(100).unwrap())
+fn operator(node: u64) -> Operator {
+    Operator::new(node.checked_add(100).unwrap())
 }
 
 /// `operator`'s admission, signed by `by_meta` and the operator.
-fn admission(operator: &SigningKey, by_meta: &[u64]) -> Mutation {
+fn admission(operator: &Operator, by_meta: &[u64]) -> Mutation {
     let key = operator.verifying_key();
     let statement = OperatorCertificate::statement(&key, meta().domain());
     let own = operator.sign(&statement);
@@ -185,17 +184,17 @@ fn declared(cores: u16) -> Declaration {
 
 /// Node `node`, which `operator` runs and vouches for, in
 /// `tokyo/tokyo-1` with 8 cores.
-fn recording(node: u64, operator: &SigningKey) -> Mutation {
+fn recording(node: u64, operator: &Operator) -> Mutation {
     recording_as(node, operator, declared(8))
 }
 
 /// Node `node`, which `operator` runs and vouches for, declared as
 /// `declared`.
-fn recording_as(node: u64, operator: &SigningKey, declared: Declaration) -> Mutation {
+fn recording_as(node: u64, operator: &Operator, declared: Declaration) -> Mutation {
     let recorded = Node::new(
         NodeId::new(node),
         key(node).verifying_key(),
-        Principal::of(&operator.verifying_key()),
+        operator.principal(),
         declared,
     );
     let signature = operator.sign(&recorded.statement(meta().domain()));
@@ -204,12 +203,12 @@ fn recording_as(node: u64, operator: &SigningKey, declared: Declaration) -> Muta
 
 /// Where node `node` listens, as its operator's `serial`th word, signed
 /// by `signer`.
-fn listening_at(node: u64, serial: u64, signer: &SigningKey) -> Mutation {
+fn listening_at(node: u64, serial: u64, signer: &Operator) -> Mutation {
     listening_in(meta().domain(), node, serial, signer)
 }
 
 /// [`listening_at`], signed in `domain`, the meta shard's of the day.
-fn listening_in(domain: Domain, node: u64, serial: u64, signer: &SigningKey) -> Mutation {
+fn listening_in(domain: Domain, node: u64, serial: u64, signer: &Operator) -> Mutation {
     let peer = change(0, &[node]).peers().values().next().unwrap().clone();
     let listening = Listening::new(NodeId::new(node), serial, peer);
     let signature = signer.sign(&listening.statement(domain));
@@ -223,7 +222,7 @@ fn named(id: u32, name: &str) -> Named {
 
 /// `operator`'s claim of `namespace`, named `ns<namespace>`, signed by
 /// `signer`.
-fn claiming(namespace: u32, operator: &SigningKey, signer: &SigningKey) -> Mutation {
+fn claiming(namespace: u32, operator: &Operator, signer: &Operator) -> Mutation {
     claiming_as(
         named(namespace, &format!("ns{namespace}")),
         operator,
@@ -232,17 +231,17 @@ fn claiming(namespace: u32, operator: &SigningKey, signer: &SigningKey) -> Mutat
 }
 
 /// `operator`'s claim of `namespace`, signed by `signer`.
-fn claiming_as(namespace: Named, operator: &SigningKey, signer: &SigningKey) -> Mutation {
-    let claim = Claim::new(namespace, Principal::of(&operator.verifying_key()));
+fn claiming_as(namespace: Named, operator: &Operator, signer: &Operator) -> Mutation {
+    let claim = Claim::new(namespace, operator.principal());
     let signature = signer.sign(&claim.statement(meta().domain()));
     Mutation::Claim(ClaimCertificate::new(claim, signature))
 }
 
 /// `operator`'s region meta of `members`, as its `serial`th word, signed
 /// by `signer`.
-fn locating(operator: &SigningKey, serial: u64, members: &[u64], signer: &SigningKey) -> Mutation {
+fn locating(operator: &Operator, serial: u64, members: &[u64], signer: &Operator) -> Mutation {
     let region = Region::new(
-        Principal::of(&operator.verifying_key()),
+        operator.principal(),
         serial,
         change(0, members).peers().clone(),
     )
@@ -259,7 +258,7 @@ fn leaving(
     domain: Domain,
     namespace: u32,
     by_committee: &[u64],
-    operator: &SigningKey,
+    operator: &Operator,
 ) -> Mutation {
     let leave = Leave::new(ShardId::new(shard), NamespaceId::new(namespace));
     Mutation::Leave(LeaveCertificate::new(
@@ -274,19 +273,24 @@ fn leaving(
 fn feeding(
     shard: u64,
     domain: Domain,
-    (operator, namespace): (&SigningKey, u32),
+    (operator, namespace): (&Operator, u32),
     start: &str,
     by_committee: &[u64],
 ) -> Mutation {
     let feeding = Feeding::new(ShardId::new(shard), fed(operator, namespace, start));
-    let signatures = signed(by_committee, &feeding.statement(domain));
-    Mutation::Feed(FeedingCertificate::new(feeding, signatures))
+    let statement = feeding.statement(domain);
+    let signatures = signed(by_committee, &statement);
+    Mutation::Feed(FeedingCertificate::new(
+        feeding,
+        signatures,
+        Some(operator.sign(&statement)),
+    ))
 }
 
 /// The feed of `operator` from `namespace` into the keys from `start` on.
-fn fed(operator: &SigningKey, namespace: u32, start: &str) -> Feed {
+fn fed(operator: &Operator, namespace: u32, start: &str) -> Feed {
     Feed::new(
-        Principal::of(&operator.verifying_key()),
+        operator.principal(),
         NamespaceId::new(namespace),
         Span::new(start, End::Unbounded).unwrap(),
     )
@@ -672,13 +676,13 @@ fn mutations_round_trip() {
     for mutation in [
         charter(7, &[11, 12, 13, 14], &[1, 2, 3], &[11, 12, 13]),
         handover(7, meta().domain(), 1, &[21, 22], &[11, 12, 13]),
-        admission(&key(201), &[1, 2, 3]),
-        recording(41, &key(201)),
-        claiming(3, &key(201), &key(201)),
-        leaving(7, meta().domain(), 3, &[11, 12, 13], &key(201)),
-        locating(&key(201), 1, &[41, 42, 43], &key(201)),
+        admission(&Operator::new(201), &[1, 2, 3]),
+        recording(41, &Operator::new(201)),
+        claiming(3, &Operator::new(201), &Operator::new(201)),
+        leaving(7, meta().domain(), 3, &[11, 12, 13], &Operator::new(201)),
+        locating(&Operator::new(201), 1, &[41, 42, 43], &Operator::new(201)),
         requiring(1, 8, [Share::Faults, Share::Any], &[1, 2, 3]),
-        listening_at(41, 3, &key(201)),
+        listening_at(41, 3, &Operator::new(201)),
         requiring(2, 8, [Share::Any, Share::Most(NonZeroU16::MIN)], &[1, 2, 3]),
         anchoring(7, 2000, meta().domain(), &[11, 12, 13]),
     ] {
@@ -715,22 +719,22 @@ fn mutations_round_trip() {
 #[test]
 fn the_meta_shard_s_committee_admits_operators_that_consent() {
     let mut meta = Meta::bare();
-    let alice = key(201);
-    let principal = Principal::of(&alice.verifying_key());
+    let alice = Operator::new(201);
+    let principal = alice.principal();
     assert_eq!(
-        meta.make(&admission(&key(201), &[1, 2])),
+        meta.make(&admission(&Operator::new(201), &[1, 2])),
         refused(&Refusal::Unendorsed {
             side: Side::Meta,
             rejection: Rejection::Short { have: 2, need: 3 },
         }),
         "short of a quorum"
     );
-    let key_ = alice.verifying_key();
-    let statement = OperatorCertificate::statement(&key_, self::meta().domain());
+    let keys = alice.verifying_key();
+    let statement = OperatorCertificate::statement(&keys, self::meta().domain());
     let impostor = Mutation::Operator(OperatorCertificate::new(
-        key_.clone(),
+        keys.clone(),
         signed(&[1, 2, 3], &statement),
-        key(202).sign(&statement),
+        Operator::new(202).sign(&statement),
     ));
     assert_eq!(
         meta.make(&impostor),
@@ -742,16 +746,16 @@ fn the_meta_shard_s_committee_admits_operators_that_consent() {
         None
     );
     assert_eq!(
-        meta.make(&admission(&key(201), &[1, 2, 3])),
+        meta.make(&admission(&Operator::new(201), &[1, 2, 3])),
         meta.applied(1)
     );
     assert_eq!(
         Registry::operator(meta.ledger.kv(), principal).unwrap(),
-        Some(key_),
+        Some(keys),
         "admitted"
     );
     assert_eq!(
-        meta.make(&admission(&key(201), &[2, 3, 4])),
+        meta.make(&admission(&Operator::new(201), &[2, 3, 4])),
         refused(&Refusal::Admitted(principal)),
         "once"
     );
@@ -760,15 +764,15 @@ fn the_meta_shard_s_committee_admits_operators_that_consent() {
 #[test]
 fn an_admitted_operator_vouches_for_its_nodes() {
     let mut meta = Meta::bare();
-    let (alice, bob) = (key(201), key(202));
-    let alice_is = Principal::of(&alice.verifying_key());
+    let (alice, bob) = (Operator::new(201), Operator::new(202));
+    let alice_is = alice.principal();
     assert_eq!(
-        meta.make(&recording(41, &key(201))),
+        meta.make(&recording(41, &Operator::new(201))),
         refused(&Refusal::Stranger(alice_is)),
         "not admitted"
     );
     assert_eq!(
-        meta.make(&admission(&key(201), &[1, 2, 3])),
+        meta.make(&admission(&Operator::new(201), &[1, 2, 3])),
         meta.applied(1)
     );
     let forged = {
@@ -801,7 +805,7 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         "recorded"
     );
     assert_eq!(
-        meta.make(&recording(41, &key(201))),
+        meta.make(&recording(41, &Operator::new(201))),
         refused(&Refusal::Recorded(NodeId::new(41))),
         "a node is its operator's for good"
     );
@@ -821,7 +825,7 @@ fn a_committee_seats_recorded_nodes_of_operators_apart() {
     );
     // Node 41 under node 11's operator, which runs two members then.
     let shared = operator(11);
-    let shared_is = Principal::of(&shared.verifying_key());
+    let shared_is = shared.principal();
     assert_eq!(meta.make(&recording(41, &shared)), meta.applied(1));
     assert_eq!(
         meta.make(&charter(7, &[11, 12, 13, 41], &[1, 2, 3], &[11, 12, 13])),
@@ -1145,7 +1149,7 @@ fn a_member_reads_whom_to_seat_from_the_registry_s_keys() {
 #[test]
 fn an_operator_says_where_its_node_listens() {
     let mut meta = Meta::new();
-    let (alice, stranger) = (operator(5), key(201));
+    let (alice, stranger) = (operator(5), Operator::new(201));
     assert_eq!(
         meta.make(&listening_at(41, 1, &alice)),
         refused(&Refusal::Unrecorded(NodeId::new(41))),
@@ -1153,7 +1157,7 @@ fn an_operator_says_where_its_node_listens() {
     );
     assert_eq!(
         meta.make(&listening_at(5, 1, &stranger)),
-        refused(&Refusal::Unvouched(Principal::of(&alice.verifying_key()))),
+        refused(&Refusal::Unvouched(alice.principal())),
         "another's signature"
     );
     assert_eq!(
@@ -1247,7 +1251,10 @@ fn what_is_signed_names_whom_it_admits_and_where() {
         meta().domain(),
         Domain::of(ShardId::new(40), &committee(&[1, 2, 3, 4])),
     );
-    let (alice, bob) = (key(201).verifying_key(), key(202).verifying_key());
+    let (alice, bob) = (
+        Operator::new(201).verifying_key(),
+        Operator::new(202).verifying_key(),
+    );
     let admission = OperatorCertificate::statement(&alice, domain);
     assert_ne!(
         admission,
@@ -1263,7 +1270,7 @@ fn what_is_signed_names_whom_it_admits_and_where() {
         Node::new(
             NodeId::new(id),
             key(id).verifying_key(),
-            Principal::of(&alice),
+            alice.principal(),
             declared(8),
         )
     };
@@ -1272,7 +1279,7 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     let elsewhere_declared = Node::new(
         NodeId::new(41),
         key(41).verifying_key(),
-        Principal::of(&alice),
+        alice.principal(),
         declared(16),
     );
     assert_ne!(
@@ -1282,7 +1289,7 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     );
     assert_ne!(recording, node(41).statement(elsewhere), "another domain");
     assert_ne!(recording, admission, "an admission");
-    let claim = |id: u32, name: &str| Claim::new(named(id, name), Principal::of(&alice));
+    let claim = |id: u32, name: &str| Claim::new(named(id, name), alice.principal());
     let claimed = claim(3, "logs").statement(domain);
     assert_ne!(
         claimed,
@@ -1301,9 +1308,9 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(left, leave(7, 4).statement(domain), "another namespace");
     assert_ne!(left, leave(7, 3).statement(elsewhere), "another domain");
     assert_ne!(left, claimed, "a claim");
-    let region = |operator: &oleaph_crypto::VerifyingKey, serial: u64, members: &[u64]| {
+    let region = |operator: &oleaph_crypto::DualKey, serial: u64, members: &[u64]| {
         Region::new(
-            Principal::of(operator),
+            operator.principal(),
             serial,
             change(0, members).peers().clone(),
         )
@@ -1339,11 +1346,11 @@ fn what_is_signed_names_whom_it_admits_and_where() {
 #[test]
 fn an_admitted_operator_says_where_its_region_meta_listens() {
     let mut meta = Meta::new();
-    let (alice, stranger) = (operator(5), key(201));
-    let alice_is = Principal::of(&alice.verifying_key());
+    let (alice, stranger) = (operator(5), Operator::new(201));
+    let alice_is = alice.principal();
     assert_eq!(
         meta.make(&locating(&stranger, 1, &[41], &stranger)),
-        refused(&Refusal::Stranger(Principal::of(&stranger.verifying_key()))),
+        refused(&Refusal::Stranger(stranger.principal())),
         "not admitted"
     );
     assert_eq!(
@@ -1401,7 +1408,7 @@ fn an_admitted_operator_says_where_its_region_meta_listens() {
 
 #[test]
 fn a_region_lists_one_to_sixteen_members_in_order() {
-    let alice = Principal::of(&operator(5).verifying_key());
+    let alice = operator(5).principal();
     let members = |count: u64| change(0, &(1..=count).collect::<Vec<_>>()).peers().clone();
     let most = u64::try_from(MAX_ENTRIES).unwrap();
     assert_eq!(Region::new(alice, 1, BTreeMap::new()), None, "none");
@@ -1608,10 +1615,10 @@ fn a_shard_s_committee_alone_withdraws_a_feed() {
     let (mut meta, domain) = ledger_to_split();
     let (shard, alice) = (ShardId::new(7), operator(5));
     let withdrawal = |by_committee: &[u64]| {
-        let feed = Feed::withdrawn(Principal::of(&alice.verifying_key()), NamespaceId::new(5));
+        let feed = Feed::withdrawn(alice.principal(), NamespaceId::new(5));
         let feeding = Feeding::new(shard, feed);
         let signatures = signed(by_committee, &feeding.statement(domain));
-        Mutation::Feed(FeedingCertificate::new(feeding, signatures))
+        Mutation::Feed(FeedingCertificate::new(feeding, signatures, None))
     };
     assert_eq!(
         meta.make(&withdrawal(&[11, 12])),

@@ -14,7 +14,7 @@ use std::io::{self, Write};
 
 use oleaph_bft::{Domain, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Principal, Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal};
 use oleaph_shard::{NamespaceId, ShardId};
 
 use super::enrolment::Dissent;
@@ -167,14 +167,14 @@ impl Claim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimCertificate {
     claim: Claim,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl ClaimCertificate {
     /// `claim`, with `by_operator`, its operator's signature on
     /// [`Claim::statement`] in the meta shard's domain.
     #[must_use]
-    pub const fn new(claim: Claim, by_operator: Signature) -> Self {
+    pub const fn new(claim: Claim, by_operator: DualSignature) -> Self {
         Self { claim, by_operator }
     }
 
@@ -190,7 +190,7 @@ impl ClaimCertificate {
     }
 
     /// Whether the operator, whose key is `key`, signed it in `domain`.
-    pub(super) fn signed_by(&self, key: &VerifyingKey, domain: Domain) -> bool {
+    pub(super) fn signed_by(&self, key: &DualKey, domain: Domain) -> bool {
         key.verify(&self.claim.statement(domain), &self.by_operator)
     }
 
@@ -201,7 +201,7 @@ impl ClaimCertificate {
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let claim = Claim::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(claim, by_operator))
     }
 }
@@ -263,14 +263,14 @@ impl Leave {
 pub struct LeaveCertificate {
     leave: Leave,
     by_committee: Signatures,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl LeaveCertificate {
     /// `leave`, with the signatures of the shard's committee and of the
     /// namespace's operator on [`Leave::statement`].
     #[must_use]
-    pub const fn new(leave: Leave, by_committee: Signatures, by_operator: Signature) -> Self {
+    pub const fn new(leave: Leave, by_committee: Signatures, by_operator: DualSignature) -> Self {
         Self {
             leave,
             by_committee,
@@ -295,7 +295,7 @@ impl LeaveCertificate {
     pub(super) fn consented(
         &self,
         committee: &Vouchers,
-        operator: &VerifyingKey,
+        operator: &DualKey,
         meta: Domain,
     ) -> Result<(), Dissent> {
         self.by_committee
@@ -320,7 +320,7 @@ impl LeaveCertificate {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let leave = Leave::decode(reader)?;
         let by_committee = Signatures::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(leave, by_committee, by_operator))
     }
 }

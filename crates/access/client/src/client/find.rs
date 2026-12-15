@@ -185,7 +185,7 @@ mod tests {
     const GLOBAL: ShardId = ShardId::new(0);
 
     fn key(node: u64) -> SigningKey {
-        SigningKey::from_seed(Algorithm::Ed25519, [u8::try_from(node).unwrap(); 32])
+        SigningKey::from_seed(Algorithm::MlDsa65, [u8::try_from(node).unwrap(); 32])
     }
 
     /// `members` in `epoch`, each on its own port of the loopback address.

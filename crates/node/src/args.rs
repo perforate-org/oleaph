@@ -70,7 +70,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use oleaph_crypto::{KeyPurpose, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, VerifyingKey, from_hex};
 use oleaph_meta::NamespaceName;
 use oleaph_raft::{NodeId, Peer, Waiting};
 use oleaph_shard::{Ceiling, Rate};
@@ -86,6 +86,12 @@ pub enum Invocation {
     /// Create the node secret in a directory, if there is none, and print
     /// the principal the node signs BFT ingress as.
     Caller(PathBuf),
+    /// Create an operator's secret in a file, if there is none, and print
+    /// the pair of keys it signs registrations with.
+    Operator(PathBuf),
+    /// Sign a registration's statement, in hex as a node's console prints
+    /// it, with the operator's secret in a file.
+    OperatorSign(PathBuf, Vec<u8>),
     /// Run a replica.
     Run(Settings),
     /// Run operations on a cluster as a client.
@@ -437,6 +443,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
                 Some("--caller") => Invocation::Caller(dir.into()),
                 Some("--caller-key") => Invocation::Key(dir.into(), KeyPurpose::Caller),
                 Some(other) => return Err(UsageError::Option(other.to_owned())),
+            };
+            args.next()
+                .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
+        }
+        Some("operator") => {
+            let invocation = match (args.next().as_deref(), args.next(), args.next()) {
+                (Some("key"), Some(path), None) => Invocation::Operator(path.into()),
+                (Some("sign"), Some(path), Some(statement)) => Invocation::OperatorSign(
+                    path.into(),
+                    read("operator sign", &statement, from_hex)?,
+                ),
+                _ => {
+                    return Err(UsageError::Missing(
+                        "operator key <secret> | sign <secret> <statement>",
+                    ));
+                }
             };
             args.next()
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))

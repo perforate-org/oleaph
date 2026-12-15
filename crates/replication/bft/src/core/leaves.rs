@@ -362,7 +362,7 @@ mod tests {
             Ok(()),
             "identity"
         );
-        assert_eq!(plain.len(), 64, "plain length");
+        assert_eq!(plain.len(), 3309, "plain length");
         assert_eq!(ballot.len(), Height::H5.signature_len(), "leaf length");
         assert!(!ballot.is_empty(), "a signature");
         let empty = Ballot::Leaf {

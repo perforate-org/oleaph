@@ -879,16 +879,38 @@ fn a_node_serves_its_metrics() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// What `oleaph key <dir> <flag>` prints of the node's caller.
-fn caller_of(dir: &Path, flag: &str) -> String {
+/// The key and principal of the operator whose secret, apart from its
+/// node's, `oleaph operator key` keeps beside the node's in `dir`.
+fn operator_of(dir: &Path) -> (String, String) {
     let output = Command::new(OLEAPH)
-        .arg("key")
-        .arg(dir)
-        .arg(flag)
+        .args(["operator", "key"])
+        .arg(dir.join("operator.key"))
         .output()
         .unwrap();
-    assert!(output.status.success(), "key succeeds");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    assert!(output.status.success(), "operator key succeeds");
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let (key, principal) = printed.trim().split_once('\n').unwrap();
+    assert!(key.starts_with("ml-dsa-87:"), "{key}");
+    (key.to_owned(), principal.to_owned())
+}
+
+/// What a console printed for the operator to sign, the line `printed`.
+const FOR_THE_OPERATOR: &str = "# for its operator: oleaph operator sign <secret> ";
+
+/// The `signature` line the operator of the node in `dir` signs the
+/// statement in `printed`, as a console prints it, with.
+fn operator_signs(dir: &Path, printed: &str) -> String {
+    let statement = printed.strip_prefix(FOR_THE_OPERATOR).unwrap();
+    let output = Command::new(OLEAPH)
+        .args(["operator", "sign"])
+        .arg(dir.join("operator.key"))
+        .arg(statement)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "operator sign succeeds");
+    let signature = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    assert!(signature.starts_with("signature ml-dsa-87:"), "{signature}");
+    signature
 }
 
 /// The consensus key `oleaph key --consensus` prints for `dir`.
@@ -1004,57 +1026,51 @@ fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
 /// `dir`, to the registry s90, and records the node, whose consensus key
 /// is `consensus`, through the registration `file`.
 fn enrol(console: &mut Console, dir: &Path, file: &str, consensus: &str) {
-    // Another operator's: the node vouches as a member only.
-    let stranger = tempfile::tempdir().unwrap();
-    let foreign = format!(
-        "registry 90\noperator {}\n",
-        caller_of(stranger.path(), "--caller-key")
-    );
+    // Another operator's: the node vouches as a member, and leaves the
+    // operator's word to the operator, apart from any node.
+    let stranger = operator_of(tempfile::tempdir().unwrap().path());
+    let foreign = format!("registry 90\noperator {}\n", stranger.0);
     std::fs::write(file, &foreign).unwrap();
-    let countersigned = console.ask(&format!("vouch {file}"), 1);
+    let countersigned = console.ask(&format!("vouch {file}"), 2);
     assert!(
         countersigned.starts_with("vouch 1 ml-dsa-65-ed25519:"),
         "{countersigned}"
     );
     let stranger_node = format!(
         "registry 90\nnode 2 {consensus} {} tokyo tokyo-1 8 32 1000\n",
-        caller_of(stranger.path(), "--caller")
+        stranger.1
     );
     std::fs::write(file, &stranger_node).unwrap();
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: this node signs none of it",
-        "another operator's node"
+    assert!(
+        console
+            .ask(&format!("vouch {file}"), 1)
+            .starts_with(FOR_THE_OPERATOR),
+        "another operator's node, for that operator to sign"
     );
 
-    let operator = format!("registry 90\noperator {}\n", caller_of(dir, "--caller-key"));
+    let (key, principal) = operator_of(dir);
+    let operator = format!("registry 90\noperator {key}\n");
     std::fs::write(file, &operator).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
         format!("error: {file}: no `signature <signature>` line of its operator"),
         "unsigned"
     );
-    let signed = console.ask(&format!("vouch {file}"), 2);
-    let lines: Vec<&str> = signed.lines().collect();
-    assert!(
-        matches!(lines.as_slice(), [vouch, signature]
-            if vouch.starts_with("vouch 1 ml-dsa-65-ed25519:") && signature.starts_with("signature ml-dsa-65-ed25519:")),
-        "as a member of the registry and as the operator: {signed}"
-    );
-    std::fs::write(file, format!("{operator}{signed}\n")).unwrap();
+    let printed = console.ask(&format!("vouch {file}"), 2);
+    let Some((vouch, statement)) = printed.split_once('\n') else {
+        panic!("as a member of the registry, and for the operator: {printed}")
+    };
+    assert!(vouch.starts_with("vouch 1 ml-dsa-65-ed25519:"), "{vouch}");
+    let admitting = operator_signs(dir, statement);
+    std::fs::write(file, format!("{operator}{vouch}\n{admitting}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
         "ok: the registry is at version 1",
         "admitted"
     );
-    let caller = caller_of(dir, "--caller");
-    let node = format!("registry 90\nnode 1 {consensus} {caller} tokyo tokyo-1 8 32 1000\n");
+    let node = format!("registry 90\nnode 1 {consensus} {principal} tokyo tokyo-1 8 32 1000\n");
     std::fs::write(file, &node).unwrap();
-    let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(
-        signature.starts_with("signature ml-dsa-65-ed25519:"),
-        "{signature}"
-    );
+    let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{node}{signature}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
@@ -1105,25 +1121,10 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
         "error: no replica of s91 here",
         "no shard here"
     );
-    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
-    std::fs::write(
-        file,
-        format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {stranger}\n"),
-    )
-    .unwrap();
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: this node signs none of it",
-        "another operator's word"
-    );
-    let caller = caller_of(dir, "--caller");
-    let listen = format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {caller}\n");
+    let (_, operator) = operator_of(dir);
+    let listen = format!("registry 90\nlisten 1 1 127.0.0.1:7001 {transport} {operator}\n");
     std::fs::write(file, &listen).unwrap();
-    let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(
-        signature.starts_with("signature ml-dsa-65-ed25519:"),
-        "{signature}"
-    );
+    let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{listen}{signature}\n")).unwrap();
     let said = console.ask(&format!("register {file}"), 1);
     assert!(
@@ -1136,42 +1137,28 @@ fn require(console: &mut Console, dir: &Path, file: &str, transport: &str) {
 /// `dir`, claim namespace 5 in the registry s90, and s40 take its word,
 /// through the registration `file`.
 fn take_word(console: &mut Console, dir: &Path, file: &str) {
-    // Another operator's: the node signs only as a member of the ledger.
-    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
-    std::fs::write(file, format!("registry 90\nnamespace 6 other {stranger}\n")).unwrap();
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: this node signs none of it",
-        "another operator's namespace"
-    );
-    std::fs::write(file, format!("registry 90\nshard 40\nleave 6 {stranger}\n")).unwrap();
-    let endorsed = console.ask(&format!("vouch {file}"), 1);
-    assert!(
-        endorsed.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
-        "{endorsed}"
-    );
-
-    let caller = caller_of(dir, "--caller");
-    let claim = format!("registry 90\nnamespace 5 logs {caller}\n");
+    let (_, operator) = operator_of(dir);
+    let claim = format!("registry 90\nnamespace 5 logs {operator}\n");
     std::fs::write(file, &claim).unwrap();
-    let signature = console.ask(&format!("vouch {file}"), 1);
+    let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{claim}{signature}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
         "ok: the registry is at version 5",
         "claimed"
     );
-    let leave = format!("registry 90\nshard 40\nleave 5 {caller}\n");
+    let leave = format!("registry 90\nshard 40\nleave 5 {operator}\n");
     std::fs::write(file, &leave).unwrap();
-    let consents = console.ask(&format!("vouch {file}"), 2);
-    let lines: Vec<&str> = consents.lines().collect();
+    let printed = console.ask(&format!("vouch {file}"), 2);
+    let Some((endorsement, statement)) = printed.split_once('\n') else {
+        panic!("as a member of the ledger, and for the namespace's operator: {printed}")
+    };
     assert!(
-        matches!(lines.as_slice(), [endorsement, operator]
-            if endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:")
-                && operator.starts_with("signature ml-dsa-65-ed25519:")),
-        "as a member of the ledger and as the namespace's operator: {consents}"
+        endorsement.starts_with("endorsement 1 ml-dsa-65-ed25519:"),
+        "{endorsement}"
     );
-    std::fs::write(file, format!("{leave}{consents}\n")).unwrap();
+    let leaving = operator_signs(dir, statement);
+    std::fs::write(file, format!("{leave}{endorsement}\n{leaving}\n")).unwrap();
     assert_eq!(
         console.ask(&format!("register {file}"), 1),
         "ok: the registry is at version 6",
@@ -1183,22 +1170,10 @@ fn take_word(console: &mut Console, dir: &Path, file: &str) {
 /// `dir`, say in the registry s90 where its region meta listens, its
 /// node alone, through the registration `file`.
 fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
-    let stranger = caller_of(tempfile::tempdir().unwrap().path(), "--caller");
-    let theirs = format!("registry 90\nregion {stranger} 1\nentry 1 127.0.0.1:1 {transport}\n");
-    std::fs::write(file, theirs).unwrap();
-    assert_eq!(
-        console.ask(&format!("vouch {file}"), 1),
-        "error: this node signs none of it",
-        "another operator's region"
-    );
-    let caller = caller_of(dir, "--caller");
-    let region = format!("registry 90\nregion {caller} 1\nentry 1 127.0.0.1:1 {transport}\n");
+    let (_, operator) = operator_of(dir);
+    let region = format!("registry 90\nregion {operator} 1\nentry 1 127.0.0.1:1 {transport}\n");
     std::fs::write(file, &region).unwrap();
-    let signature = console.ask(&format!("vouch {file}"), 1);
-    assert!(
-        signature.starts_with("signature ml-dsa-65-ed25519:"),
-        "{signature}"
-    );
+    let signature = operator_signs(dir, &console.ask(&format!("vouch {file}"), 1));
     std::fs::write(file, format!("{region}{signature}\n")).unwrap();
     let register = format!("register {file}");
     let located = console.ask(&register, 1);
@@ -1218,7 +1193,7 @@ fn locate(console: &mut Console, dir: &Path, file: &str, transport: &str) {
 /// the charter `registry` does: before and after the operator says where
 /// its region meta listens, through the registration `file`.
 fn find_logs(console: &mut Console, dir: &Path, file: &str, transport: &str, registry: &str) {
-    let caller = caller_of(dir, "--caller");
+    let (_, caller) = operator_of(dir);
     let find = format!("find {registry} logs");
     assert_eq!(
         console.ask(&find, 1),

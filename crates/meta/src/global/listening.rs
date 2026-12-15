@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use oleaph_bft::{Committee, Domain};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature};
 
 /// What a signature on where a node listens is over, after the domain.
 const LISTENING: &[u8] = b"oleaph-registry listening";
@@ -80,14 +80,14 @@ impl Listening {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListeningCertificate {
     listening: Listening,
-    by_operator: Signature,
+    by_operator: DualSignature,
 }
 
 impl ListeningCertificate {
     /// `listening`, with `by_operator`, the node's operator's signature on
     /// [`Listening::statement`] in the meta shard's domain.
     #[must_use]
-    pub const fn new(listening: Listening, by_operator: Signature) -> Self {
+    pub const fn new(listening: Listening, by_operator: DualSignature) -> Self {
         Self {
             listening,
             by_operator,
@@ -101,7 +101,7 @@ impl ListeningCertificate {
 
     /// Where the node listens, as the registry records it, if its
     /// operator, whose key is `key`, signed it in `domain`.
-    pub(super) fn vouched(&self, key: &VerifyingKey, domain: Domain) -> Option<Vec<u8>> {
+    pub(super) fn vouched(&self, key: &DualKey, domain: Domain) -> Option<Vec<u8>> {
         if !key.verify(&self.listening.statement(domain), &self.by_operator) {
             return None;
         }
@@ -118,7 +118,7 @@ impl ListeningCertificate {
 
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let listening = Listening::decode(reader)?;
-        let by_operator = Signature::decode(reader)?;
+        let by_operator = DualSignature::decode(reader)?;
         Ok(Self::new(listening, by_operator))
     }
 }

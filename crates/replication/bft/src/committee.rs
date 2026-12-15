@@ -15,7 +15,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
-use oleaph_crypto::{Signature, SigningKey, VerifyingKey};
+use oleaph_crypto::{Algorithm, ResistantKey, Signature, SigningKey, VerifyingKey};
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
@@ -183,10 +183,14 @@ pub enum Unfit {
     /// as two.
     #[error("{0} and {1} vote with the same key")]
     SharedKey(NodeId, NodeId),
+    /// A member votes with a key a quantum computer breaks, so whoever
+    /// holds one could forge its votes.
+    #[error("{0} votes with a {1} key, which a quantum computer breaks")]
+    Classical(NodeId, Algorithm),
 }
 
 /// The replicas that decide a shard, each with the public key it signs
-/// votes with.
+/// votes with, one that resists a quantum computer.
 ///
 /// Of `n` replicas, up to `f = (n - 1) / 3` may be faulty in any way, and
 /// a quorum is `n - f`: any two quorums share at least `f + 1` replicas,
@@ -197,7 +201,7 @@ pub enum Unfit {
 /// second member of the same one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Committee {
-    members: BTreeMap<NodeId, VerifyingKey>,
+    members: BTreeMap<NodeId, ResistantKey>,
     tolerance: Tolerance,
 }
 
@@ -206,16 +210,24 @@ impl Committee {
     ///
     /// # Errors
     ///
-    /// When there are none, or two share a key.
+    /// When there are none, two share a key, or one's key does not
+    /// resist a quantum computer.
     pub fn new(members: BTreeMap<NodeId, VerifyingKey>) -> Result<Self, Unfit> {
         let tolerance = Tolerance::of(members.len()).ok_or(Unfit::Empty)?;
         let mut holders = HashMap::with_capacity(members.len());
-        for (node, key) in &members {
-            if let Some(first) = holders.insert(key, *node) {
-                return Err(Unfit::SharedKey(first, *node));
+        let mut resistant = BTreeMap::new();
+        for (node, key) in members {
+            let key = ResistantKey::new(key)
+                .map_err(|classical| Unfit::Classical(node, classical.algorithm()))?;
+            if let Some(first) = holders.insert(key.clone(), node) {
+                return Err(Unfit::SharedKey(first, node));
             }
+            drop(resistant.insert(node, key));
         }
-        Ok(Self { members, tolerance })
+        Ok(Self {
+            members: resistant,
+            tolerance,
+        })
     }
 
     /// How many replicas decide.
@@ -230,8 +242,8 @@ impl Committee {
         for (node, key) in &self.members {
             let _member = hasher
                 .update(&node.get().to_le_bytes())
-                .update(&[key.algorithm().id()])
-                .update(key.as_bytes());
+                .update(&[key.key().algorithm().id()])
+                .update(key.key().as_bytes());
         }
     }
 
@@ -256,7 +268,7 @@ impl Committee {
     /// The key `node` votes with, if it is a member.
     #[must_use]
     pub fn key(&self, node: NodeId) -> Option<&VerifyingKey> {
-        self.members.get(&node)
+        self.members.get(&node).map(ResistantKey::key)
     }
 
     /// Every member, in id order.
@@ -293,7 +305,7 @@ impl Committee {
         put_count(out, self.members.len())?;
         self.members.iter().try_for_each(|(node, key)| {
             put_node(out, *node)?;
-            put_key(out, key)
+            put_key(out, key.key())
         })
     }
 
@@ -302,7 +314,8 @@ impl Committee {
     /// # Errors
     ///
     /// When the bytes end early, or name no member, a member twice or out
-    /// of order, or one key for two members.
+    /// of order, one key for two members, or a key a quantum computer
+    /// breaks.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let count = read_count(reader)?;
         let mut members = BTreeMap::new();
@@ -845,13 +858,13 @@ mod tests {
     use crate::fixture::{self, DOMAIN, change_to, key};
     use crate::rejection::Rejection;
     use crate::view::{Epoch, Rank, View};
-    use crate::wire::{put_count, put_node};
+    use crate::wire::{put_count, put_key, put_node};
 
     fn committee(size: u64) -> Committee {
         let members = (1..=size)
             .map(|id| {
                 let seed = [u8::try_from(id).unwrap(); 32];
-                let key = SigningKey::from_seed(Algorithm::Ed25519, seed).verifying_key();
+                let key = SigningKey::from_seed(Algorithm::MlDsa65, seed).verifying_key();
                 (NodeId::new(id.saturating_mul(10)), key)
             })
             .collect::<BTreeMap<_, _>>();
@@ -1044,6 +1057,36 @@ mod tests {
         assert!(
             Committee::new(members(&[(1, 1), (2, 2), (3, 3), (4, 4)])).is_ok(),
             "four keys"
+        );
+    }
+
+    #[test]
+    fn only_keys_a_quantum_computer_cannot_break_vote() {
+        let classical = |algorithm| SigningKey::from_seed(algorithm, [2; 32]).verifying_key();
+        for algorithm in [
+            Algorithm::Ed25519,
+            Algorithm::EcdsaP256,
+            Algorithm::EcdsaSecp256k1,
+        ] {
+            let members = BTreeMap::from([
+                (NodeId::new(1), key(1).verifying_key()),
+                (NodeId::new(2), classical(algorithm)),
+            ]);
+            assert_eq!(
+                Committee::new(members),
+                Err(Unfit::Classical(NodeId::new(2), algorithm)),
+                "{algorithm:?}"
+            );
+        }
+        let mut written = Vec::new();
+        let ed25519 = classical(Algorithm::Ed25519);
+        put_count(&mut written, 1).unwrap();
+        put_node(&mut written, NodeId::new(1)).unwrap();
+        put_key(&mut written, &ed25519).unwrap();
+        assert_eq!(
+            Committee::decode(&mut Reader::new(&written)),
+            Err(DecodeError::Invalid),
+            "nor read back"
         );
     }
 

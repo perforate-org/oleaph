@@ -71,5 +71,7 @@ pub use delegation::CanisterRoot;
 pub use delegation::{Broken, Callers, Chain, Delegation, Root, SignedDelegation, Trust};
 pub use key::{InvalidKey, InvalidSignature, Signature, SigningKey, VerifyingKey, from_hex};
 pub use principal::{InvalidPrincipal, Principal};
-pub use resistant::{Classical, InvalidResistantKey, ResistantKey};
+pub use resistant::{
+    Classical, DualKey, DualSecret, DualSignature, InvalidResistantKey, ResistantKey,
+};
 pub use secret::{KeyPurpose, NodeSecret};

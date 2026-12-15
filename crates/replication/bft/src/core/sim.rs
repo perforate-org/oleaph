@@ -231,7 +231,7 @@ impl Sim {
                 let mut seed_bytes = [0; 32];
                 seed_bytes[0] = u8::try_from(i).unwrap();
                 seed_bytes[1] = 0xbf;
-                SigningKey::from_seed(Algorithm::Ed25519, seed_bytes)
+                SigningKey::from_seed(Algorithm::MlDsa65, seed_bytes)
             })
             .collect();
         let members = keys

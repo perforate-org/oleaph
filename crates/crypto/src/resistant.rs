@@ -1,9 +1,16 @@
-//! Keys known to stand against a quantum computer.
+//! Keys known to stand against a quantum computer, and pairs of them for
+//! keys that must hold for decades.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::str::FromStr;
 
-use crate::{Algorithm, InvalidKey, Resistance, VerifyingKey};
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::{
+    Algorithm, InvalidKey, InvalidSignature, Principal, Resistance, Signature, SigningKey,
+    VerifyingKey,
+};
 
 /// A public key whose algorithm is [`Resistance::PostQuantum`].
 ///
@@ -95,10 +102,204 @@ pub enum InvalidResistantKey {
     Classical(Classical),
 }
 
+/// The derivation contexts of a [`DualSecret`]'s two keys. Fixed forever.
+const LATTICE_CONTEXT: &str = "oleaph 2026-12 dual key ml-dsa-87";
+/// See [`LATTICE_CONTEXT`].
+const HASHED_CONTEXT: &str = "oleaph 2026-12 dual key slh-dsa-sha2-128s";
+
+/// A secret that makes two keys of unrelated hardness, which sign the
+/// same messages.
+///
+/// The keys are ML-DSA-87, on lattices, and SLH-DSA-SHA2-128s, on hash
+/// functions alone. What it signs stands until both are broken, so it
+/// suits a key that must hold for decades, such as an operator's, kept
+/// apart from any node.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DualSecret([u8; 32]);
+
+impl DualSecret {
+    /// The secret `seed`. It must come from a cryptographically secure
+    /// source and stay secret.
+    #[must_use]
+    pub const fn from_seed(seed: [u8; 32]) -> Self {
+        Self(seed)
+    }
+
+    /// The secret bytes, to store them.
+    #[must_use]
+    pub const fn to_seed(&self) -> [u8; 32] {
+        self.0
+    }
+
+    fn keys(&self) -> (SigningKey, SigningKey) {
+        let seed = |context| blake3::derive_key(context, &self.0);
+        (
+            SigningKey::from_seed(Algorithm::MlDsa87, seed(LATTICE_CONTEXT)),
+            SigningKey::from_seed(Algorithm::SlhDsaSha2_128s, seed(HASHED_CONTEXT)),
+        )
+    }
+
+    /// The public pair.
+    #[must_use]
+    pub fn public(&self) -> DualKey {
+        let (lattice, hashed) = self.keys();
+        DualKey {
+            lattice: lattice.verifying_key(),
+            hashed: hashed.verifying_key(),
+        }
+    }
+
+    /// Both keys' signatures of `message`. SLH-DSA-SHA2-128s takes about
+    /// a fifth of a second.
+    #[must_use]
+    pub fn sign(&self, message: &[u8]) -> DualSignature {
+        let (lattice, hashed) = self.keys();
+        DualSignature {
+            lattice: lattice.sign(message),
+            hashed: hashed.sign(message),
+        }
+    }
+}
+
+impl fmt::Debug for DualSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DualSecret(..)")
+    }
+}
+
+/// The public half of a [`DualSecret`]: an ML-DSA-87 key and an
+/// SLH-DSA-SHA2-128s key. Its text form is theirs, joined by a comma.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DualKey {
+    lattice: VerifyingKey,
+    hashed: VerifyingKey,
+}
+
+impl DualKey {
+    /// The pair of `lattice` and `hashed`, if they are of ML-DSA-87 and
+    /// SLH-DSA-SHA2-128s.
+    #[must_use]
+    pub fn new(lattice: VerifyingKey, hashed: VerifyingKey) -> Option<Self> {
+        let right = (lattice.algorithm(), hashed.algorithm())
+            == (Algorithm::MlDsa87, Algorithm::SlhDsaSha2_128s);
+        right.then_some(Self { lattice, hashed })
+    }
+
+    /// Whether `signature` is both keys' signature of `message`.
+    #[must_use]
+    pub fn verify(&self, message: &[u8], signature: &DualSignature) -> bool {
+        self.lattice.verify(message, &signature.lattice)
+            && self.hashed.verify(message, &signature.hashed)
+    }
+
+    /// The principal the pair authenticates: the self-authenticating one
+    /// of both keys' DER, the lattice key's first, so that neither key
+    /// alone is it.
+    #[must_use]
+    pub fn principal(&self) -> Principal {
+        Principal::self_authenticating(&[self.lattice.to_spki(), self.hashed.to_spki()].concat())
+    }
+
+    /// Writes both keys.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.lattice.encode(out)?;
+        self.hashed.encode(out)
+    }
+
+    /// Reads what [`DualKey::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode, or its keys are of other algorithms.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let lattice = VerifyingKey::decode(reader)?;
+        let hashed = VerifyingKey::decode(reader)?;
+        Self::new(lattice, hashed).ok_or(DecodeError::Invalid)
+    }
+}
+
+impl fmt::Display for DualKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{}", self.lattice, self.hashed)
+    }
+}
+
+impl FromStr for DualKey {
+    type Err = InvalidKey;
+
+    /// Reads the text form that `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (lattice, hashed) = text.split_once(',').ok_or(InvalidKey::Algorithm)?;
+        let lattice: VerifyingKey = lattice.parse()?;
+        let hashed: VerifyingKey = hashed.parse()?;
+        let algorithm = lattice.algorithm();
+        Self::new(lattice, hashed).ok_or(InvalidKey::Key(algorithm))
+    }
+}
+
+/// Both signatures of a [`DualSecret`]. Its text form is theirs, joined
+/// by a comma.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DualSignature {
+    lattice: Signature,
+    hashed: Signature,
+}
+
+impl DualSignature {
+    /// Writes both signatures.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.lattice.encode(out)?;
+        self.hashed.encode(out)
+    }
+
+    /// Reads what [`DualSignature::encode`] wrote off the front of
+    /// `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let lattice = Signature::decode(reader)?;
+        let hashed = Signature::decode(reader)?;
+        Ok(Self { lattice, hashed })
+    }
+}
+
+impl fmt::Display for DualSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{}", self.lattice, self.hashed)
+    }
+}
+
+impl FromStr for DualSignature {
+    type Err = InvalidSignature;
+
+    /// Reads the text form that `Display` writes.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (lattice, hashed) = text.split_once(',').ok_or(InvalidSignature::Algorithm)?;
+        Ok(Self {
+            lattice: lattice.parse()?,
+            hashed: hashed.parse()?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Classical, InvalidResistantKey, ResistantKey};
-    use crate::{Algorithm, InvalidKey, Resistance, SigningKey, VerifyingKey};
+    use oleaph_codec::{DecodeError, Reader};
+
+    use super::{Classical, DualKey, DualSecret, DualSignature, InvalidResistantKey, ResistantKey};
+    use crate::{
+        Algorithm, InvalidKey, InvalidSignature, Principal, Resistance, SigningKey, VerifyingKey,
+    };
 
     fn key(algorithm: Algorithm) -> VerifyingKey {
         SigningKey::from_seed(algorithm, [3; 32]).verifying_key()
@@ -171,6 +372,95 @@ mod tests {
             ResistantKey::try_from(key(Algorithm::EcdsaSecp256k1)),
             Err(Classical(Algorithm::EcdsaSecp256k1)),
             "try_from"
+        );
+    }
+
+    #[test]
+    fn a_dual_key_checks_only_both_signatures() {
+        let secret = DualSecret::from_seed([5; 32]);
+        assert_eq!(DualSecret::from_seed(secret.to_seed()), secret, "seed");
+        assert_eq!(format!("{secret:?}"), "DualSecret(..)", "hidden");
+        let public = secret.public();
+        let signature = secret.sign(b"admit");
+        assert!(public.verify(b"admit", &signature), "both");
+        assert!(!public.verify(b"other", &signature), "another message");
+        let other = DualSecret::from_seed([6; 32]).sign(b"admit");
+        let mixed = |lattice: &DualSignature, hashed: &DualSignature| DualSignature {
+            lattice: lattice.lattice.clone(),
+            hashed: hashed.hashed.clone(),
+        };
+        assert!(
+            !public.verify(b"admit", &mixed(&signature, &other)),
+            "not the hashed key's"
+        );
+        assert!(
+            !public.verify(b"admit", &mixed(&other, &signature)),
+            "not the lattice key's"
+        );
+        assert_ne!(
+            public.principal(),
+            Principal::of(&public.lattice),
+            "neither key alone"
+        );
+        assert_ne!(
+            public.principal(),
+            DualSecret::from_seed([6; 32]).public().principal(),
+            "another pair"
+        );
+    }
+
+    #[test]
+    fn dual_keys_and_signatures_read_back() {
+        let secret = DualSecret::from_seed([5; 32]);
+        let public = secret.public();
+        let signature = secret.sign(b"admit");
+        assert_eq!(public.to_string().parse(), Ok(public.clone()), "key text");
+        assert_eq!(
+            signature.to_string().parse(),
+            Ok(signature.clone()),
+            "signature text"
+        );
+        let mut bytes = Vec::new();
+        public.encode(&mut bytes).unwrap();
+        signature.encode(&mut bytes).unwrap();
+        let mut reader = Reader::new(&bytes);
+        assert_eq!(DualKey::decode(&mut reader), Ok(public.clone()), "key");
+        assert_eq!(
+            DualSignature::decode(&mut reader),
+            Ok(signature),
+            "signature"
+        );
+        assert_eq!(reader.finish(), Ok(()), "all");
+        let swapped = DualKey {
+            lattice: public.hashed.clone(),
+            hashed: public.lattice.clone(),
+        };
+        let mut wrong = Vec::new();
+        swapped.encode(&mut wrong).unwrap();
+        assert_eq!(
+            DualKey::decode(&mut Reader::new(&wrong)),
+            Err(DecodeError::Invalid),
+            "swapped"
+        );
+        assert_eq!(
+            swapped.to_string().parse::<DualKey>(),
+            Err(InvalidKey::Key(Algorithm::SlhDsaSha2_128s)),
+            "swapped text"
+        );
+        assert_eq!(
+            public.lattice.to_string().parse::<DualKey>(),
+            Err(InvalidKey::Algorithm),
+            "one key"
+        );
+        assert_eq!(
+            "x".parse::<DualSignature>(),
+            Err(InvalidSignature::Algorithm),
+            "one signature"
+        );
+        assert_eq!(
+            DualKey::new(public.lattice.clone(), public.hashed.clone()),
+            Some(public),
+            "new"
         );
     }
 }

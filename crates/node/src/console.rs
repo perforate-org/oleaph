@@ -547,7 +547,21 @@ fn vouch(committees: &Committees, file: &Path) -> String {
         .flatten()
         .map(|signed| signed.unwrap_or_else(|rejection| format!("error: {rejection}")))
         .collect();
-    lines.extend(registry.and_then(|replica| registration.sign(replica)));
+    let domain = |shard| {
+        committees
+            .get(&shard)
+            .map(|replica| replica.vouchers().domain())
+    };
+    lines.extend(registration.statement(domain).map(|statement| {
+        format!(
+            "# for its operator: oleaph operator sign <secret> {}",
+            statement.iter().fold(String::new(), |mut text, byte| {
+                // Writing to a string does not fail.
+                let _written = std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}"));
+                text
+            })
+        )
+    }));
     if lines.is_empty() {
         "error: this node signs none of it".to_owned()
     } else {
