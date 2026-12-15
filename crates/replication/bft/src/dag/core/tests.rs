@@ -1168,21 +1168,6 @@ fn a_block_that_waits_for_a_parcel_asks_for_the_blocks_it_refers_to_too() {
     assert_eq!(waits.wanted().len(), 1, "that of member 2: {first:?}");
 }
 
-/// What the blocks of `subdag` carry, in order, as `reader` holds them:
-/// the bytes of each command, and of each parcel.
-fn loads(reader: &Core, subdag: &Subdag) -> Vec<Vec<u8>> {
-    let mut loads = Vec::new();
-    for id in subdag.blocks() {
-        let block = reader.block(*id).unwrap();
-        let commands = block.batch().commands().iter();
-        loads.extend(commands.map(|command| command.as_bytes().to_vec()));
-        if let Some(named) = block.header().payload().apart() {
-            loads.push(reader.parcel(named).unwrap().as_bytes().to_vec());
-        }
-    }
-    loads
-}
-
 #[test]
 fn the_members_commit_the_parcels_they_are_given_once_each() {
     let weather = Weather { seed: 5, lost: 4 };
@@ -1201,7 +1186,7 @@ fn the_members_commit_the_parcels_they_are_given_once_each() {
         let reader = &seat.core;
         let mut run = Vec::new();
         for subdag in &ordered {
-            let carried = loads(reader, subdag);
+            let carried: Vec<&[u8]> = reader.commands(subdag).collect();
             assert_eq!(subdag.height().is_some(), !carried.is_empty());
             run.extend(carried);
         }

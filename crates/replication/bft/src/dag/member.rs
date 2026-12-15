@@ -1,0 +1,706 @@
+//! A member of a committee at work: the consensus of its DAG, the
+//! journal it keeps and the ledger it applies, as one.
+//!
+//! A [`Member`] is told what happens to its node ([`Told`]) and says
+//! what the node is to do about it ([`Done`]): the messages to send,
+//! what became of the commands a height ran, how long to wait for a
+//! round's leaders. Nothing here sends or waits.
+//!
+//! What a step of the consensus made, the member writes down before it
+//! says so ([`Journal::keep`]): a [`Done`] holds no block that is not
+//! on its disk, and a member that cannot write says nothing.
+//!
+//! The sub-DAGs the consensus commits that are heights of the ledger
+//! ([`Subdag::height`](super::Subdag::height)), the member applies
+//! in order, each at the ledger's time there, and tells the consensus
+//! the state they left: its next block says so. A member that starts
+//! again commits what it kept once more, and applies the heights its
+//! ledger does not hold yet: of the last it holds, it tells the
+//! consensus again.
+
+use std::cmp::Ordering;
+use std::collections::VecDeque;
+use std::iter;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use oleaph_consensus::NodeId;
+use oleaph_wal::Options;
+
+use super::{
+    Applied, Attested, Block, Certificate, Command, Config, Core, Event, Journal, Message, Parcel,
+    Reach, Round, Step, Wait, Waits, asks,
+};
+use crate::checkpoint::Height;
+use crate::committee::Vouchers;
+use crate::replica::{Ledger, Settled};
+use crate::view::Time;
+
+/// What a member is told of.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Told {
+    /// Its node starts.
+    Start,
+    /// Another member sent it a message.
+    Heard(NodeId, Message),
+    /// It has waited for the leaders of a round as long as it was to.
+    Expired(Round),
+    /// A client gives it a command.
+    Submitted(Command),
+    /// A client gives it commands too long to travel with a block.
+    Consigned(Parcel),
+}
+
+/// What a member's node is to do about what the member was told.
+#[derive(Debug, Default)]
+pub struct Done {
+    sends: Vec<(NodeId, Message)>,
+    settled: Vec<(Height, Vec<Settled>)>,
+    timer: Option<Wait>,
+    certified: Option<Certificate>,
+}
+
+impl Done {
+    /// The messages to send, each to its member, in order: what they
+    /// carry of the member's own is on its disk.
+    #[must_use]
+    pub fn sends(&self) -> &[(NodeId, Message)] {
+        &self.sends
+    }
+
+    /// The heights the ledger went on to, and what became of each
+    /// command there, in the order the commands ran.
+    #[must_use]
+    pub fn settled(&self) -> &[(Height, Vec<Settled>)] {
+        &self.settled
+    }
+
+    /// How long to wait for the leaders of a round, when the member
+    /// begins to: a wait that runs for that round already runs on.
+    #[must_use]
+    pub const fn timer(&self) -> Option<Wait> {
+        self.timer
+    }
+
+    /// The highest ledger enough members say they applied, when the
+    /// member learned of a higher one.
+    #[must_use]
+    pub const fn certified(&self) -> Option<&Certificate> {
+        self.certified.as_ref()
+    }
+}
+
+/// A member of a committee: its consensus, its journal and its ledger.
+#[derive(Debug)]
+pub struct Member {
+    core: Core,
+    journal: Journal,
+    ledger: Ledger,
+    vouchers: Vouchers,
+    /// The other members, which its blocks go to.
+    others: Vec<NodeId>,
+    /// What it knows each of them to hold.
+    reach: Reach,
+    /// The rounds it was sent a block of and may lack others of.
+    waits: Waits,
+    /// How long an answer takes to come at most, as far as it knows.
+    beat: Duration,
+    /// Which of the others it asks next for what any of them holds.
+    turn: usize,
+}
+
+impl Member {
+    /// The member of `config` with the journal in `dir`, which it
+    /// creates when there is none, and `ledger`, the state before the
+    /// first height or one the member kept: it starts again with the
+    /// blocks it wrote down. It asks again for what does not come
+    /// within `beat`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::open`].
+    pub fn open(
+        dir: impl Into<PathBuf>,
+        options: Options,
+        config: Config,
+        ledger: Ledger,
+        beat: Duration,
+    ) -> oleaph_wal::Result<Self> {
+        let vouchers = config.vouchers().clone();
+        let (journal, kept) = Journal::open(dir, options)?;
+        let core = kept.recover(config);
+        let node = core.node();
+        let others = vouchers.committee().members();
+        Ok(Self {
+            others: others.filter(|other| other.ne(&node)).collect(),
+            core,
+            journal,
+            ledger,
+            vouchers,
+            reach: Reach::default(),
+            waits: Waits::default(),
+            beat,
+            turn: 0,
+        })
+    }
+
+    /// The member.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.core.node()
+    }
+
+    /// The ledger, as far as the member applied it.
+    #[must_use]
+    pub const fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    /// Stops the member, and returns its ledger: what its node starts
+    /// it with again.
+    #[must_use]
+    pub fn stop(self) -> Ledger {
+        self.ledger
+    }
+
+    /// What the member does about `told`, at `now` by its node's clock.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::keep`]: nothing is to be sent then, and the member
+    /// is to stop.
+    pub fn handle(&mut self, now: Time, told: Told) -> oleaph_wal::Result<Done> {
+        self.core.tick(now);
+        let mut done = Done::default();
+        match told {
+            Told::Start => self.tell(Event::Start, None, &mut done)?,
+            Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
+            Told::Submitted(command) => self.tell(Event::Submitted(command), None, &mut done)?,
+            Told::Consigned(parcel) => self.tell(Event::Consigned(parcel), None, &mut done)?,
+            Told::Heard(from, Message::Blocks(blocks)) => {
+                let due = now.after(self.beat);
+                for block in blocks {
+                    let received = Event::Received(Box::new(block.clone()));
+                    self.tell(received, Some(from), &mut done)?;
+                    self.reach.heard(&self.core, from, &block);
+                    self.waits.heard(block.header().round(), due);
+                }
+            }
+            Told::Heard(from, Message::Parcel(parcel)) => {
+                self.tell(Event::Delivered(from, parcel), Some(from), &mut done)?;
+            }
+            Told::Heard(
+                from,
+                asked @ (Message::Want(_)
+                | Message::Round(..)
+                | Message::All(_)
+                | Message::Holds(_)
+                | Message::Need(_)),
+            ) => {
+                let answer = self.reach.answers(&self.core, from, &asked);
+                done.sends.extend(answer.map(|answer| (from, answer)));
+            }
+        }
+        Ok(done)
+    }
+
+    /// What the member asks for again at `now`, having waited a beat
+    /// for what did not come: the blocks it lacks, of the others in
+    /// turn, and what only one member can show it, of that member.
+    ///
+    /// # Errors
+    ///
+    /// As [`Member::handle`].
+    pub fn beat(&mut self, now: Time) -> oleaph_wal::Result<Done> {
+        self.core.tick(now);
+        let mut done = Done::default();
+        // Starting is looking at all that waits: it names what lacks.
+        let step = self.core.handle(Event::Start);
+        self.journal.keep(&self.core, &step)?;
+        let next = self.next();
+        let again = asks(&step)
+            .into_iter()
+            .filter_map(|(whom, ask)| Some((whom.or(next)?, ask)));
+        done.sends.extend(again);
+        let late = self.waits.late(&self.core, now, now.after(self.beat));
+        done.sends.extend(late);
+        let applied = self.absorb(&step, &mut done);
+        for event in applied {
+            self.tell(event, None, &mut done)?;
+        }
+        Ok(done)
+    }
+
+    /// What the member tells the others now and then: how far it holds
+    /// each member's blocks, to be sent what it missed.
+    #[must_use]
+    pub fn says(&self) -> Vec<(NodeId, Message)> {
+        let held = Message::holds(&self.core);
+        self.others
+            .iter()
+            .map(|other| (*other, held.clone()))
+            .collect()
+    }
+
+    /// Tells the consensus of `event`, which `from` brought if a member
+    /// did, and of the ledgers the member then applies, and adds what
+    /// there is to do to `done`: each step is written down first.
+    fn tell(
+        &mut self,
+        event: Event,
+        from: Option<NodeId>,
+        done: &mut Done,
+    ) -> oleaph_wal::Result<()> {
+        let mut events = VecDeque::from([event]);
+        while let Some(next) = events.pop_front() {
+            let step = self.core.handle(next);
+            self.journal.keep(&self.core, &step)?;
+            // The blocks a new one refers to, the member that sent it
+            // holds.
+            let wanted = Message::wants(step.wanted().iter().copied());
+            let whom = wanted.first().and_then(|_| from.or_else(|| self.next()));
+            let asked = whom
+                .into_iter()
+                .flat_map(|whom| iter::repeat(whom).zip(wanted.iter().cloned()));
+            done.sends.extend(asked);
+            events.extend(self.absorb(&step, done));
+        }
+        Ok(())
+    }
+
+    /// Adds to `done` what `step`, which is written down, leaves to do,
+    /// applies the heights it commits, and returns what the consensus
+    /// is to learn of those.
+    fn absorb(&mut self, step: &Step, done: &mut Done) -> Vec<Event> {
+        for block in step.made() {
+            self.show(block, done);
+        }
+        done.timer = step.timer().or(done.timer);
+        done.certified = step.certified().cloned().or_else(|| done.certified.take());
+        let mut applied = Vec::new();
+        for subdag in step.committed() {
+            let Some((height, time)) = subdag.height().zip(subdag.time()) else {
+                continue;
+            };
+            // What it kept it commits again when it starts: the ledger
+            // may hold those heights, and the consensus is to learn of
+            // the last.
+            match height.cmp(&self.ledger.height()) {
+                Ordering::Less => continue,
+                Ordering::Equal => {}
+                Ordering::Greater => {
+                    let commands = self.core.commands(subdag);
+                    let settled = self.ledger.advance(time, commands, &self.vouchers);
+                    done.settled.push((height, settled));
+                }
+            }
+            let latest = Applied::new(height, self.ledger.attested());
+            applied.push(Event::Applied(Attested::new(latest, Applied::NONE)));
+        }
+        applied
+    }
+
+    /// Adds to `done` the messages that show `block`, its own, to each
+    /// of the others: the block with what it reaches that the other is
+    /// not known to hold, after the parcel it names.
+    fn show(&mut self, block: &Block, done: &mut Done) {
+        let name = block.header().id();
+        let apart = Message::parcel(&self.core, block);
+        for other in &self.others {
+            let Some(blocks) = self.reach.show(&self.core, *other, name) else {
+                continue;
+            };
+            done.sends
+                .extend(apart.iter().cloned().map(|apart| (*other, apart)));
+            done.sends.push((*other, blocks));
+        }
+    }
+
+    /// The member it asks next for what any of the others holds: each
+    /// in turn.
+    fn next(&mut self) -> Option<NodeId> {
+        let place = self.turn.checked_rem(self.others.len())?;
+        self.turn = self.turn.wrapping_add(1);
+        self.others.get(place).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    use oleaph_consensus::NodeId;
+    use oleaph_shard::ShardState;
+    use oleaph_storage::{Command as Write, WriteBatch};
+    use oleaph_wal::Options;
+    use tempfile::TempDir;
+
+    use super::{Done, Member, Told};
+    use crate::checkpoint::Height;
+    use crate::dag::{Applied, Block, Command, Config, Message, Parcel, Round, Wait};
+    use crate::fixture::{ingress, key, order, vouchers};
+    use crate::replica::{Ledger, Settled};
+    use crate::view::{Epoch, Time};
+
+    const BEAT: Duration = Duration::from_nanos(8);
+
+    /// The committee of the fixture, each member with a journal of its own,
+    /// and the messages on their way.
+    struct Table {
+        dirs: Vec<TempDir>,
+        members: Vec<Member>,
+        flights: VecDeque<(NodeId, NodeId, Message)>,
+        /// The members no message reaches.
+        cut: Vec<u64>,
+        /// The ledgers the members applied: each height and its root.
+        ledgers: Vec<Applied>,
+        /// The messages that reached no member.
+        lost: Vec<(NodeId, NodeId, Message)>,
+        /// The round each member waits for the leaders of.
+        timers: Vec<Option<Round>>,
+        /// The highest ledger each member got a certificate of.
+        certified: Vec<Option<Height>>,
+        settled: Vec<Vec<(Height, Vec<Settled>)>>,
+        clock: u64,
+    }
+
+    fn open(dir: &TempDir, node: u64, ledger: Ledger) -> Member {
+        let config = Config::new(NodeId::new(node), key(node), vouchers(), Epoch::FIRST);
+        Member::open(dir.path(), Options::default(), config, ledger, BEAT).unwrap()
+    }
+
+    fn unwritten() -> Ledger {
+        Ledger::new(ShardState::default())
+    }
+
+    /// What the member at `seat` holds at `key`.
+    fn read(table: &Table, seat: usize, key: &str) -> Option<Vec<u8>> {
+        let kv = table.members[seat].ledger().kv();
+        kv.get(key.as_bytes()).unwrap().map(|value| value.to_vec())
+    }
+
+    /// The block that `message` shows its member, after those before it.
+    fn shown((_, message): &(NodeId, Message)) -> Option<Block> {
+        let Message::Blocks(blocks) = message else {
+            return None;
+        };
+        blocks.last().cloned()
+    }
+
+    /// The signed order that puts `value` at `key`, the client's `nonce`th.
+    fn put(nonce: u8, key: &str, value: &[u8]) -> Vec<u8> {
+        let command = Write::Kv(WriteBatch::new().put(key, value)).encode();
+        let command = command.unwrap().payload().to_vec();
+        order(&ingress(1_000_000, nonce, command))
+    }
+
+    impl Table {
+        fn new() -> Self {
+            let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+            let members = (1..)
+                .zip(&dirs)
+                .map(|(node, dir)| open(dir, node, unwritten()))
+                .collect();
+            let mut table = Self {
+                dirs,
+                members,
+                flights: VecDeque::new(),
+                cut: Vec::new(),
+                ledgers: vec![Applied::NONE],
+                lost: Vec::new(),
+                timers: vec![None; 4],
+                certified: vec![None; 4],
+                settled: vec![Vec::new(); 4],
+                clock: 0,
+            };
+            for seat in 0..4 {
+                table.tell(seat, Told::Start);
+            }
+            table
+        }
+
+        fn now(&mut self) -> Time {
+            self.clock = self.clock.saturating_add(1);
+            Time::new(self.clock)
+        }
+
+        fn tell(&mut self, seat: usize, told: Told) {
+            let now = self.now();
+            let done = self.members[seat].handle(now, told).unwrap();
+            self.took(seat, &done);
+        }
+
+        fn took(&mut self, seat: usize, done: &Done) {
+            let from = self.members[seat].node();
+            let sends = done.sends().iter().cloned();
+            self.flights
+                .extend(sends.map(|(to, message)| (from, to, message)));
+            self.settled[seat].extend(done.settled().iter().cloned());
+            let ledger = self.members[seat].ledger();
+            self.ledgers
+                .push(Applied::new(ledger.height(), ledger.attested()));
+            // A member's blocks say it applied a ledger it did apply.
+            let blocks: Vec<Block> = done.sends().iter().filter_map(shown).collect();
+            for header in blocks.iter().map(Block::header) {
+                let own = header.author() == from;
+                assert!(!own || self.ledgers.contains(&header.latest_applied()));
+            }
+            self.timers[seat] = done.timer().map(Wait::round).or(self.timers[seat]);
+            let certified = done
+                .certified()
+                .map(|certificate| certificate.applied().height());
+            self.certified[seat] = self.certified[seat].max(certified);
+        }
+
+        /// Carries the messages until none is on its way.
+        fn carry(&mut self) {
+            let mut carried = 0_u32;
+            while let Some((from, to, message)) = self.flights.pop_front() {
+                carried = carried.saturating_add(1);
+                assert!(carried < 5_000, "the members never rest");
+                self.hand(from, to, message);
+            }
+        }
+
+        /// Hands the member `to` the `message` of `from`, unless one of
+        /// the two is cut off.
+        fn hand(&mut self, from: NodeId, to: NodeId, message: Message) {
+            if self.cut.contains(&from.get()) || self.cut.contains(&to.get()) {
+                self.lost.push((from, to, message));
+                return;
+            }
+            let seat = usize::try_from(to.get()).unwrap().saturating_sub(1);
+            self.tell(seat, Told::Heard(from, message));
+        }
+
+        /// Has each member say what it holds.
+        fn say(&mut self) {
+            for seat in 0..4 {
+                let from = self.members[seat].node();
+                let said = self.members[seat].says().into_iter();
+                let said = said.map(|(to, message)| (from, to, message));
+                self.flights.extend(said);
+            }
+            self.carry();
+        }
+
+        /// Has each member at `seats` that waits for the leaders of a
+        /// round wait no longer.
+        fn expire(&mut self, seats: &[usize]) {
+            let waited = |seat: usize| Some((seat, self.timers[seat].take()?));
+            let waited: Vec<(usize, Round)> = seats.iter().copied().filter_map(waited).collect();
+            for (seat, round) in waited {
+                self.tell(seat, Told::Expired(round));
+            }
+            self.carry();
+        }
+
+        /// Stops the member at `seat`, which starts again with its journal
+        /// and with the ledger `kept` makes of the one it had.
+        fn restart(&mut self, seat: usize, kept: fn(Ledger) -> Ledger) {
+            let node = self.members[seat].node().get();
+            let spare = tempfile::tempdir().unwrap();
+            let spare = open(&spare, node, unwritten());
+            let ledger = std::mem::replace(&mut self.members[seat], spare).stop();
+            self.members[seat] = open(&self.dirs[seat], node, kept(ledger));
+            self.tell(seat, Told::Start);
+        }
+
+        fn submit(&mut self, seat: usize, bytes: Vec<u8>) {
+            self.tell(seat, Told::Submitted(Command::new(bytes).unwrap()));
+        }
+
+        /// The height and the root of the ledger of the member at `seat`.
+        fn ledger(&self, seat: usize) -> (Height, [u8; 32]) {
+            let ledger = self.members[seat].ledger();
+            (ledger.height(), *ledger.attested().as_bytes())
+        }
+
+        /// What became of the commands the member at `seat` ran, in order.
+        fn ran(&self, seat: usize) -> Vec<Settled> {
+            let heights = self.settled[seat].iter().map(|(height, _)| height.get());
+            assert!(
+                heights.eq((1..).take(self.settled[seat].len())),
+                "each once"
+            );
+            let settled = self.settled[seat].iter();
+            settled.flat_map(|(_, settled)| settled.clone()).collect()
+        }
+    }
+
+    fn applied(settled: &[Settled]) -> usize {
+        let applied = |one: &&Settled| matches!(one, Settled::Applied(_));
+        settled.iter().filter(applied).count()
+    }
+
+    #[test]
+    fn the_members_apply_the_commands_they_are_given_to_the_same_state() {
+        let mut table = Table::new();
+        table.carry();
+        assert_eq!(table.ledger(0).0, Height::ZERO, "nothing to run");
+        table.submit(0, put(1, "a", b"1"));
+        table.submit(0, b"garbage".to_vec());
+        table.submit(1, put(2, "b", b"2"));
+        table.carry();
+        let first = table.ledger(0);
+        assert!(first.0 >= Height::new(1));
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), first, "seat {seat}");
+            let ran = table.ran(seat);
+            assert_eq!((ran.len(), applied(&ran)), (3, 2), "{ran:?}");
+        }
+        assert_eq!(read(&table, 2, "a"), Some(b"1".to_vec()));
+        // The same order again changes nothing that the first did not.
+        table.submit(2, put(1, "a", b"1"));
+        table.submit(2, put(3, "a", b"3"));
+        table.carry();
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0));
+            assert_eq!(applied(&table.ran(seat)), 3);
+        }
+        assert_eq!(read(&table, 3, "a"), Some(b"3".to_vec()));
+    }
+
+    #[test]
+    fn commands_too_long_for_a_block_run_as_one() {
+        let mut table = Table::new();
+        let long = vec![7; 70_000];
+        let parcel = Parcel::new(put(1, "long", &long)).unwrap();
+        table.tell(1, Told::Consigned(parcel));
+        table.submit(1, put(2, "a", b"1"));
+        table.carry();
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), table.ledger(0));
+            assert_eq!(applied(&table.ran(seat)), 2);
+            assert_eq!(read(&table, seat, "long"), Some(long.clone()));
+        }
+    }
+
+    #[test]
+    fn a_member_that_starts_again_applies_what_its_ledger_lacks_and_goes_on() {
+        for kept in [|_| unwritten(), |ledger| ledger] {
+            let mut table = Table::new();
+            table.submit(0, put(1, "a", b"1"));
+            table.carry();
+            table.submit(3, put(2, "b", b"2"));
+            table.carry();
+            let before = table.ledger(0);
+            let ran = table.ran(2);
+            table.settled[2].clear();
+            table.restart(2, kept);
+            table.carry();
+            assert_eq!(table.ledger(2), before, "what its journal holds");
+            // With no ledger it runs every height again, and none of those
+            // its ledger holds.
+            let again = table.settled[2].clone();
+            assert!(again.is_empty() || table.ran(2) == ran, "{again:?}");
+            table.settled[2].clear();
+            table.submit(2, put(3, "c", b"3"));
+            table.carry();
+            assert!(table.ledger(0).0 > before.0);
+            for seat in 0..4 {
+                assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            }
+            let heights: Vec<u64> = table.settled[2]
+                .iter()
+                .map(|(height, _)| height.get())
+                .collect();
+            assert_eq!(heights.first(), before.0.next().map(Height::get).as_ref());
+            let last: Vec<Settled> = table.settled[2]
+                .iter()
+                .flat_map(|(_, settled)| settled.clone())
+                .collect();
+            assert_eq!(applied(&last), 1);
+        }
+    }
+
+    #[test]
+    fn a_member_that_was_cut_off_is_sent_what_it_missed_when_it_says_what_it_holds() {
+        let mut table = Table::new();
+        table.cut = vec![4];
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        table.submit(1, put(2, "b", b"2"));
+        table.carry();
+        assert!(table.ledger(0).0 >= Height::new(1));
+        assert_eq!(table.ledger(3).0, Height::ZERO);
+        table.cut.clear();
+        for _ in 0..4 {
+            table.say();
+        }
+        assert_eq!(table.ledger(3), table.ledger(0));
+        assert_eq!(applied(&table.ran(3)), 2);
+    }
+
+    /// The members `sends` asks for blocks by name, in order.
+    fn asked(sends: &[(NodeId, Message)]) -> Vec<u64> {
+        let wants = |(to, message): &(NodeId, Message)| {
+            matches!(message, Message::Want(_)).then_some(to.get())
+        };
+        sends.iter().filter_map(wants).collect()
+    }
+
+    #[test]
+    fn a_member_asks_again_for_the_blocks_it_lacks_when_no_answer_comes() {
+        let mut table = Table::new();
+        table.cut = vec![4];
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        // One block that member 4 was not sent the blocks before.
+        let alone = |(_, to, message): &&(NodeId, NodeId, Message)| {
+            to.get() == 4 && matches!(message, Message::Blocks(blocks) if blocks.len() == 1)
+        };
+        let (from, _, block) = table.lost.iter().rev().find(alone).unwrap().clone();
+        let now = table.now();
+        let done = table.members[3]
+            .handle(now, Told::Heard(from, block))
+            .unwrap();
+        assert_eq!(asked(done.sends()), [from.get()], "the one that holds them");
+        assert_eq!(done.sends().len(), 1);
+        // No answer comes: it asks each of the others in turn, and the
+        // authors of the round for their blocks, which it lacks too.
+        let mut again = Vec::new();
+        let mut late = 0_usize;
+        for _ in 0..4 {
+            table.clock = table.clock.saturating_add(16);
+            let later = table.now();
+            let beaten = table.members[3].beat(later).unwrap();
+            again.extend(asked(beaten.sends()));
+            let rounds = beaten.sends().iter();
+            let rounds = rounds.filter(|(_, message)| matches!(message, Message::Round(..)));
+            late = late.saturating_add(rounds.count());
+        }
+        assert_eq!(again, [1, 2, 3, 1]);
+        assert!(late >= 2, "{late}");
+        assert_eq!(table.ledger(3).0, Height::ZERO);
+    }
+
+    #[test]
+    fn the_members_wait_for_a_leader_no_longer_than_they_are_to() {
+        let mut table = Table::new();
+        table.cut = vec![3];
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        let mut waited = 0_u32;
+        while table.ledger(0).0 == Height::ZERO {
+            waited = waited.saturating_add(1);
+            assert!(waited < 16, "{:?}", table.timers);
+            table.expire(&[0, 1, 2, 3]);
+        }
+        for seat in [0, 1, 3] {
+            assert_eq!(table.ledger(seat), table.ledger(0));
+            assert_eq!(applied(&table.ran(seat)), 1);
+        }
+    }
+
+    #[test]
+    fn the_members_learn_that_enough_of_them_applied_a_ledger() {
+        let mut table = Table::new();
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        let height = table.ledger(0).0;
+        assert_eq!(table.certified, vec![Some(height); 4]);
+    }
+}

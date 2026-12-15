@@ -397,10 +397,24 @@ impl Ledger {
     /// one applied by the committee and in the domain of `vouchers`, and
     /// returns what became of each.
     pub fn apply(&mut self, block: &Block, vouchers: &Vouchers) -> Vec<Settled> {
-        self.height = self.height.next().unwrap_or(self.height);
         self.last = (block.id(), block.view());
+        let commands = block.commands().iter().map(Vec::as_slice);
+        self.advance(block.time(), commands, vouchers)
+    }
+
+    /// Applies `commands`, those of the height decided after the last one
+    /// applied, at the ledger's time there, `time`, by the committee and
+    /// in the domain of `vouchers`, and returns what became of each:
+    /// what a height is to the ledger, whichever consensus decided it.
+    pub fn advance<'a>(
+        &mut self,
+        time: Time,
+        commands: impl IntoIterator<Item = &'a [u8]>,
+        vouchers: &Vouchers,
+    ) -> Vec<Settled> {
+        self.height = self.height.next().unwrap_or(self.height);
         let mut forgotten = Vec::new();
-        self.receipts.advance(block.time(), |id| forgotten.push(id));
+        self.receipts.advance(time, |id| forgotten.push(id));
         for id in forgotten {
             self.touched.receipt(id);
         }
@@ -416,10 +430,9 @@ impl Ledger {
         for id in dropped {
             self.touched.import(id);
         }
-        let settled = block
-            .commands()
-            .iter()
-            .map(|command| self.settle(command, block.time(), vouchers))
+        let settled = commands
+            .into_iter()
+            .map(|command| self.settle(command, time, vouchers))
             .collect();
         self.tree.update(
             mem::take(&mut self.touched),
@@ -1132,6 +1145,25 @@ mod tests {
             Some(b"2".as_slice()),
             "the later write wins"
         );
+    }
+
+    #[test]
+    fn a_height_is_its_commands_and_its_time_whichever_consensus_decided_it() {
+        let commands = vec![put("a", "1"), b"garbage".to_vec(), put("b", "2")];
+        let block = Block::untimed(View::new(1), Justify::Genesis, commands.clone());
+        let mut chained = Ledger::new(ShardState::default());
+        let settled = chained.apply(&block, &vouchers());
+        let mut other = Ledger::new(ShardState::default());
+        let orders = commands.iter().map(Vec::as_slice);
+        assert_eq!(other.advance(block.time(), orders, &vouchers()), settled);
+        assert_eq!(other.height(), Height::new(1));
+        assert_eq!(other.attested(), chained.attested());
+        assert_eq!(other.attested(), other.afresh());
+        // The next, with nothing to run, moves the ledger's time alone.
+        let later = Time::new(7);
+        assert_eq!(other.advance(later, [], &vouchers()), Vec::new());
+        assert_eq!((other.height(), other.now()), (Height::new(2), later));
+        assert_ne!(other.attested(), chained.attested());
     }
 
     #[test]
