@@ -35,14 +35,16 @@ use oleaph_wal::Options;
 
 use super::sync::Transfer;
 use super::{
-    Applied, Attested, Base, Block, Certificate, Command, Config, Core, Event, Journal, Message,
-    Parcel, Reach, Round, Step, Subdag, Wait, Waits, asks,
+    Applied, Attested, Base, Block, Certificate, Command, Config, Core, Event, Handover, Journal,
+    Message, Parcel, Reach, Round, Step, Subdag, Wait, Waits, asks,
 };
 use crate::attest::Attesting;
+use crate::chain::block::Order;
 use crate::checkpoint::{Height, Milestone, Part};
-use crate::committee::Vouchers;
+use crate::committee::{ChangeCertificate, Vouchers};
+use crate::rejection::Rejection;
 use crate::replica::{Depot, Ledger, Settled, start};
-use crate::view::Time;
+use crate::view::{Epoch, Time};
 
 /// Where a member keeps the blocks it writes down, in its directory.
 const BLOCKS: &str = "blocks";
@@ -74,6 +76,7 @@ pub struct Done {
     timer: Option<Wait>,
     certified: Option<Certificate>,
     leapt: Option<Height>,
+    succeeded: Option<Epoch>,
 }
 
 impl Done {
@@ -112,11 +115,21 @@ impl Done {
     pub const fn leapt(&self) -> Option<Height> {
         self.leapt
     }
+
+    /// The epoch the shard went on to, if a height the ledger went on
+    /// to ended the one before: the member sits in its committee, or
+    /// has retired ([`Member::retired`]).
+    #[must_use]
+    pub const fn succeeded(&self) -> Option<Epoch> {
+        self.succeeded
+    }
 }
 
 /// A member of a committee: its consensus, its journal and its ledger.
 #[derive(Debug)]
 pub struct Member {
+    /// Who it is, in the committee of the epoch it sits in.
+    config: Config,
     core: Core,
     journal: Journal,
     ledger: Ledger,
@@ -142,6 +155,11 @@ pub struct Member {
     /// What it shows one that is behind, and the state it takes when
     /// it is behind itself.
     transfer: Transfer,
+    /// The latest time its node's clock told it.
+    now: Time,
+    /// The epoch whose committee leaves it out, once the shard went on
+    /// to that one.
+    retired: Option<Epoch>,
 }
 
 impl Member {
@@ -163,7 +181,6 @@ impl Member {
         beat: Duration,
     ) -> oleaph_wal::Result<Self> {
         let dir = dir.into();
-        let vouchers = config.vouchers().clone();
         let mut depot = Depot::open(dir.join(STATES))?;
         let ledger = match depot.newest()? {
             Some((height, state)) => ledger.resume(height, &state)?,
@@ -175,7 +192,16 @@ impl Member {
         let said = Applied::new(ledger.height(), ledger.attested());
         let due = (ledger.height() > Height::ZERO)
             .then(|| Event::Applied(Attested::new(said, Applied::NONE)));
-        let core = kept.recover(config);
+        // The epoch it sat in when it stopped is the one it sits in.
+        let config = match kept.handover() {
+            Some(handover) => handover.seat(config),
+            None => config,
+        };
+        let vouchers = config.vouchers().clone();
+        let left = |handover: &Handover| !handover.seats(config.node());
+        let retired = kept.handover().filter(|handover| left(handover));
+        let retired = retired.map(Handover::epoch);
+        let core = kept.clone().recover(config.clone());
         let node = core.node();
         let others = vouchers.committee().members();
         let others: Vec<NodeId> = others.filter(|other| other.ne(&node)).collect();
@@ -201,6 +227,9 @@ impl Member {
             turn: 0,
             due: due.into_iter().collect(),
             transfer: Transfer::default(),
+            now: Time::ZERO,
+            retired,
+            config,
         })
     }
 
@@ -214,6 +243,13 @@ impl Member {
     #[must_use]
     pub const fn ledger(&self) -> &Ledger {
         &self.ledger
+    }
+
+    /// The epoch whose committee leaves the member out, once the shard
+    /// went on to it: the member does nothing from then on.
+    #[must_use]
+    pub const fn retired(&self) -> Option<Epoch> {
+        self.retired
     }
 
     /// Stops the member, and returns its ledger: what its node starts
@@ -230,8 +266,11 @@ impl Member {
     /// As [`Journal::keep`]: nothing is to be sent then, and the member
     /// is to stop.
     pub fn handle(&mut self, now: Time, told: Told) -> oleaph_wal::Result<Done> {
-        self.core.tick(now);
         let mut done = Done::default();
+        if self.retired.is_some() {
+            return Ok(done);
+        }
+        self.tick(now);
         match told {
             Told::Start => self.tell(Event::Start, None, &mut done)?,
             Told::Expired(round) => self.tell(Event::Expired(round), None, &mut done)?,
@@ -287,6 +326,12 @@ impl Member {
             }
         }
         Ok(done)
+    }
+
+    /// Learns that its node's clock reads `now`.
+    fn tick(&mut self, now: Time) {
+        self.now = self.now.max(now);
+        self.core.tick(now);
     }
 
     /// What shows the member that sent `asked` the state to take, if
@@ -345,8 +390,11 @@ impl Member {
     ///
     /// As [`Member::handle`].
     pub fn beat(&mut self, now: Time) -> oleaph_wal::Result<Done> {
-        self.core.tick(now);
         let mut done = Done::default();
+        if self.retired.is_some() {
+            return Ok(done);
+        }
+        self.tick(now);
         // Starting is looking at all that waits: it names what lacks.
         let step = self.core.handle(Event::Start);
         self.journal.keep(&self.core, &step)?;
@@ -433,7 +481,14 @@ impl Member {
             if height <= self.ledger.height() {
                 continue;
             }
-            done.settled.push((height, self.run(subdag, time)?));
+            let (settled, ended) = self.run(subdag, time)?;
+            done.settled.push((height, settled));
+            // The heights the committee commits after the one that ends
+            // its epoch are no heights: the next committee goes on.
+            if let Some(handover) = ended {
+                self.succeed(handover, done)?;
+                return Ok(Vec::new());
+            }
             self.transfer.applied(height, self.ledger.outline());
             let latest = Applied::new(height, self.ledger.attested());
             applied.push(Event::Applied(Attested::new(latest, self.pinned)));
@@ -441,28 +496,111 @@ impl Member {
         Ok(applied)
     }
 
+    /// Goes on to the epoch of `handover`, which starts at the height
+    /// the ledger reached: the member starts in its committee, with
+    /// none of that committee's blocks, or retires if it leaves it out.
+    fn succeed(&mut self, handover: Handover, done: &mut Done) -> io::Result<()> {
+        let height = self.ledger.height();
+        let ended = self.core.base(height);
+        let ended =
+            ended.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
+        let base = ended.opening();
+        self.config = handover.seat(self.config.clone());
+        self.vouchers = self.config.vouchers().clone();
+        self.core = Core::resume(self.config.clone(), base.clone(), [], []);
+        self.core.tick(self.now);
+        let epoch = handover.epoch();
+        let seated = handover.seats(self.core.node());
+        self.journal
+            .succeed(handover, &self.core, &base)
+            .map_err(io::Error::other)?;
+        let node = self.core.node();
+        let others = self.vouchers.committee().members();
+        self.others = others.filter(|other| other.ne(&node)).collect();
+        self.reach = Reach::default();
+        self.waits = Waits::default();
+        self.transfer = Transfer::default();
+        self.pinned = Applied::NONE;
+        self.turn = 0;
+        done.timer = None;
+        done.succeeded = Some(epoch);
+        self.due.clear();
+        if seated {
+            let said = Applied::new(height, self.ledger.attested());
+            let said = Event::Applied(Attested::new(said, Applied::NONE));
+            self.due.extend([said, Event::Start]);
+        } else {
+            self.retired = Some(epoch);
+        }
+        Ok(())
+    }
+
     /// Applies the commands of `subdag`, the ledger's next height, whose
     /// time is `time`, and returns what became of each. The first
     /// height of a window it says it applied until the next.
-    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<Vec<Settled>> {
+    ///
+    /// The first change among them that the committee made ends its
+    /// epoch at this height: the state there is kept, whenever the
+    /// last was, for the next committee starts from it.
+    fn run(&mut self, subdag: &Subdag, time: Time) -> io::Result<(Vec<Settled>, Option<Handover>)> {
         let prior = self.ledger.now();
-        let commands = self.core.commands(subdag);
-        let settled = self.ledger.advance(time, commands, &self.vouchers);
+        let commands: Vec<&[u8]> = self.core.commands(subdag).collect();
+        let advanced = commands.iter().copied();
+        let mut settled = self.ledger.advance(time, advanced, &self.vouchers);
+        let mut ended = None;
+        let changes = commands.iter().zip(&mut settled);
+        for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
+        {
+            *became = match Order::decode(command) {
+                Ok(Order::Change(change)) => match self.made(&change, ended.as_ref()) {
+                    Ok(handover) => {
+                        ended = Some(handover);
+                        continue;
+                    }
+                    Err(rejection) => Settled::Refused(rejection),
+                },
+                _ => Settled::Garbled,
+            };
+        }
         if Attesting::after(prior, time) == Attesting::Now {
             self.pinned = Applied::new(self.ledger.height(), self.ledger.attested());
         }
-        let saved = if self.ledger.falls() {
+        let saved = if self.ledger.falls() || ended.is_some() {
             let base = self.core.base(self.ledger.height());
             let base =
                 base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
             let mut start = Vec::new();
             base.encode(&mut start)?;
-            self.depot.keep(self.ledger.checkpoint_from(&start)?)?
+            let snapshot = self.ledger.checkpoint_from(&start)?;
+            if ended.is_some() {
+                // The journal lets the epoch's blocks go next: the state
+                // is whole on disk before that.
+                self.depot.take(&snapshot)?;
+                Some(self.ledger.height())
+            } else {
+                self.depot.keep(snapshot)?
+            }
         } else {
             None
         };
         self.due.extend(saved.map(Event::Saved));
-        Ok(settled)
+        Ok((settled, ended))
+    }
+
+    /// The epoch that `change` starts after this one, if the committee
+    /// made the change and no other `ended` the epoch before it.
+    fn made(
+        &self,
+        change: &ChangeCertificate,
+        ended: Option<&Handover>,
+    ) -> Result<Handover, Rejection> {
+        if ended.is_some() {
+            return Err(Rejection::Ended(self.config.epoch()));
+        }
+        // The votes of the epoch's sub-DAGs up to this height's.
+        let scores = self.core.base(self.ledger.height());
+        let scores = scores.map(|base| base.scores().clone()).unwrap_or_default();
+        Handover::after(&self.config, change, scores)
     }
 
     /// Adds to `done` the messages that show `block`, its own, to each
@@ -514,13 +652,15 @@ mod tests {
 
     use super::{Done, Member, Told};
     use crate::attest::Attesting;
+    use crate::chain::block::Order;
     use crate::checkpoint::Part;
     use crate::checkpoint::{Height, Interval};
     use crate::dag::Certificate;
     use crate::dag::Stated;
     use crate::dag::sync::Transfer;
     use crate::dag::{Applied, Base, Block, Command, Config, Message, Parcel, Round, Wait};
-    use crate::fixture::{ingress, key, order, vouchers};
+    use crate::fixture::{change_in, change_to, ingress, key, order, vouchers};
+    use crate::rejection::Rejection;
     use crate::replica::{Ledger, Settled};
     use crate::view::{Epoch, Time};
     use oleaph_codec::Reader;
@@ -549,6 +689,8 @@ mod tests {
         /// The height each member's ledger moved on to with a state it
         /// took from the others.
         leapt: Vec<Option<Height>>,
+        /// The epoch each member saw the shard go on to.
+        succeeded: Vec<Option<Epoch>>,
         settled: Vec<Vec<(Height, Vec<Settled>)>>,
         clock: u64,
         /// What makes a member's configuration of the plain one.
@@ -620,6 +762,7 @@ mod tests {
                 timers: vec![None; 4],
                 certified: vec![None; 4],
                 leapt: vec![None; 4],
+                succeeded: vec![None; 4],
                 settled: vec![Vec::new(); 4],
                 shape,
                 clock: 0,
@@ -666,6 +809,7 @@ mod tests {
                 .map(|certificate| certificate.applied().height());
             self.certified[seat] = self.certified[seat].max(certified);
             self.leapt[seat] = done.leapt().or(self.leapt[seat]);
+            self.succeeded[seat] = done.succeeded().or(self.succeeded[seat]);
         }
 
         /// Carries the messages until none is on its way.
@@ -1193,5 +1337,98 @@ mod tests {
         table.carry();
         let height = table.ledger(0).0;
         assert_eq!(table.certified, vec![Some(height); 4]);
+    }
+
+    /// The order that changes the committee to `members` from `epoch`
+    /// on, which the first committee made.
+    fn change(epoch: u64, members: &[u64]) -> Vec<u8> {
+        Order::Change(change_to(epoch, members)).encode()
+    }
+
+    #[test]
+    fn a_change_the_committee_made_ends_its_epoch_and_the_next_goes_on() {
+        let mut table = Table::new();
+        table.submit(0, put(1, "a", b"1"));
+        table.carry();
+        // A change to the epoch after the next is none the committee
+        // can make, and of two changes the first ends the epoch.
+        table.submit(1, change(2, &[1, 2, 3, 4]));
+        table.submit(1, change(1, &[1, 2, 3, 4]));
+        table.submit(1, change(1, &[1, 2, 3]));
+        table.carry();
+        let next = Epoch::new(1);
+        let ended = table.ledger(0);
+        for seat in 0..4 {
+            assert_eq!(table.succeeded[seat], Some(next), "seat {seat}");
+            assert_eq!(table.members[seat].retired(), None);
+            assert_eq!(table.ledger(seat), ended, "seat {seat}");
+            let ran = table.ran(seat);
+            let other = Rejection::OtherEpoch(Epoch::new(2), Epoch::FIRST);
+            let late = Rejection::Ended(Epoch::FIRST);
+            let changes = [Settled::Refused(other), Settled::Change(next)];
+            assert_eq!(ran[1..3], changes, "seat {seat}");
+            // The second change, if it came with the height that ended
+            // the epoch and not after.
+            assert!(ran[3..].iter().all(|one| *one == Settled::Refused(late)));
+            // The state at the height that ended the epoch is kept,
+            // though no checkpoint falls there.
+            let kept = table.members[seat].depot.newest().unwrap();
+            assert_eq!(kept.map(|(height, _)| height), Some(ended.0));
+        }
+        let member = &table.members[0];
+        let second = change_in(member.vouchers.domain(), 2, &[1, 2, 3]);
+        let after = member.made(&second, None).unwrap();
+        assert_eq!(after.epoch(), Epoch::new(2));
+        assert_eq!(
+            member.made(&second, Some(&after)),
+            Err(Rejection::Ended(next)),
+            "one change ends an epoch"
+        );
+        // The next committee goes on from the ledger where it was.
+        table.submit(3, put(2, "b", b"2"));
+        table.carry();
+        let later = table.ledger(0);
+        assert!(later.0 > ended.0);
+        for seat in 0..4 {
+            assert_eq!(table.ledger(seat), later, "seat {seat}");
+            assert_eq!(read(&table, seat, "b"), Some(b"2".to_vec()));
+        }
+        // A member that starts again sits in the epoch it was in, with
+        // the state it kept where the epoch began and the blocks since.
+        table.restart(0, |_| unwritten());
+        table.carry();
+        assert_eq!(table.members[0].config.epoch(), next);
+        table.submit(0, put(3, "c", b"3"));
+        table.carry();
+        for seat in 0..4 {
+            assert_eq!(read(&table, seat, "c"), Some(b"3".to_vec()), "seat {seat}");
+        }
+    }
+
+    #[test]
+    fn a_member_the_next_committee_leaves_out_retires() {
+        let mut table = Table::new();
+        table.submit(0, change(1, &[1, 2, 3]));
+        table.carry();
+        let next = Some(Epoch::new(1));
+        assert_eq!(table.succeeded, [next; 4]);
+        assert_eq!(table.members[3].retired(), next);
+        assert_eq!(table.members[0].retired(), None);
+        // The three go on without it, and it does nothing more.
+        table.submit(1, put(1, "a", b"1"));
+        table.carry();
+        for seat in 0..3 {
+            assert_eq!(read(&table, seat, "a"), Some(b"1".to_vec()), "seat {seat}");
+        }
+        assert_eq!(read(&table, 3, "a"), None);
+        table.restart(3, |ledger| ledger);
+        assert_eq!(table.members[3].retired(), next, "still");
+        table.submit(3, put(2, "b", b"2"));
+        assert!(table.flights.is_empty(), "it sends nothing");
+        let now = table.now();
+        let beat = table.members[3].beat(now).unwrap();
+        assert!(beat.sends().is_empty(), "nor asks for anything");
+        table.carry();
+        assert_eq!(read(&table, 0, "b"), None);
     }
 }

@@ -37,7 +37,7 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Format};
 use oleaph_wal::{Lsn, Options, Start, Wal};
 
-use super::{Config, Core, Step};
+use super::{Config, Core, Handover, Step};
 use crate::dag::block::{Block, Parcel};
 use crate::dag::ledger::Base;
 use crate::wire::{put_count, read_count};
@@ -47,12 +47,14 @@ const FORMAT: Format = Format::new(*b"ODJL", 1);
 const BLOCK: u8 = 1;
 const PARCEL: u8 = 2;
 const BASE: u8 = 3;
+const EPOCH: u8 = 4;
 
 /// What a member kept: where it starts again, if not where the
 /// committee did, the blocks, in the order it took them in, and the
 /// parcels they name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Kept {
+    handover: Option<Handover>,
     base: Option<Base>,
     blocks: Vec<Block>,
     parcels: Vec<Parcel>,
@@ -62,10 +64,21 @@ impl Kept {
     /// The member of `config`, started again with what it kept.
     #[must_use]
     pub fn recover(self, config: Config) -> Core {
+        let config = match &self.handover {
+            Some(handover) => handover.seat(config),
+            None => config,
+        };
         match self.base {
             Some(base) => Core::resume(config, base, self.blocks, self.parcels),
             None => Core::recover(config, self.blocks, self.parcels),
         }
+    }
+
+    /// The epoch the member sits in, if not the committee's first that
+    /// it knows of, and what the epoch before left it.
+    #[must_use]
+    pub const fn handover(&self) -> Option<&Handover> {
+        self.handover.as_ref()
     }
 
     /// Where the member starts again, if not where the committee did.
@@ -89,11 +102,18 @@ impl Kept {
                 let parcel = Parcel::new(reader.rest().to_vec());
                 self.parcels.push(parcel.map_err(|_| DecodeError::Invalid)?);
             }
-            BASE => {
+            tag @ (BASE | EPOCH) => {
                 let blocks = last(&mut self.blocks, read_count(&mut reader)?)?;
                 let parcels = last(&mut self.parcels, read_count(&mut reader)?)?;
+                // Once in a later epoch, a member writes that with each
+                // base.
+                let handover = match tag {
+                    EPOCH => Some(Handover::decode(&mut reader)?),
+                    _ => None,
+                };
                 let base = Some(Base::decode(&mut reader)?);
                 *self = Self {
+                    handover,
                     base,
                     blocks,
                     parcels,
@@ -116,6 +136,9 @@ fn last<T>(kept: &mut Vec<T>, count: u32) -> Result<Vec<T>, DecodeError> {
 #[derive(Debug)]
 pub struct Journal {
     wal: Wal,
+    /// The epoch the member sits in, if not the first it knew of:
+    /// written with each base, for what was written before goes.
+    handover: Option<Handover>,
 }
 
 impl Journal {
@@ -131,7 +154,8 @@ impl Journal {
         let (wal, _report) = Wal::open(dir.into(), options, Start::Oldest, |_, bytes| {
             kept.note(bytes)
         })?;
-        Ok((Self { wal }, kept))
+        let handover = kept.handover.clone();
+        Ok((Self { wal, handover }, kept))
     }
 
     /// Writes down what `step` had `core`'s member take in and make,
@@ -177,15 +201,36 @@ impl Journal {
         self.turn(core, base)
     }
 
+    /// Writes down that `core`'s member sits in the epoch of
+    /// `handover` from now on, which starts at `base`, and lets go of
+    /// what it wrote in the epoch before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::keep`].
+    pub fn succeed(
+        &mut self,
+        handover: Handover,
+        core: &Core,
+        base: &Base,
+    ) -> oleaph_wal::Result<()> {
+        self.handover = Some(handover);
+        self.turn(core, base)
+    }
+
     /// Writes down the blocks `core`'s member starts again with and
     /// `base` after them, syncs, and lets go of what it wrote before.
     fn turn(&mut self, core: &Core, base: &Base) -> oleaph_wal::Result<()> {
         let mut records = records(core, core.held())?;
         let blocks = core.held().count();
         let parcels = records.len().saturating_sub(blocks);
-        records.push(record(BASE, |out| {
+        let tag = self.handover.as_ref().map_or(BASE, |_| EPOCH);
+        records.push(record(tag, |out| {
             put_count(out, blocks)?;
             put_count(out, parcels)?;
+            if let Some(handover) = &self.handover {
+                handover.encode(out)?;
+            }
             base.encode(out)
         })?);
         let at = self.wal.next_lsn();

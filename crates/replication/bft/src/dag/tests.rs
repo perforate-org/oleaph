@@ -1178,6 +1178,51 @@ fn a_block_under_its_leaders_floor_is_in_no_sub_dag() {
 }
 
 #[test]
+fn a_base_holds_the_votes_counted_up_to_its_height() {
+    let mut member = shallow();
+    for round in 1..=12 {
+        grow(&mut member, round);
+    }
+    let decided = Decider::new(&member.dag, &member.rota, member.tolerance).decided(Round::new(12));
+    let laden = Loads([(of(2, 5), Time::ZERO), (of(4, 9), Time::ZERO)].into());
+    let mut ledger = Ledger::new(turns(), member.tolerance);
+    let committed = ledger.commit(&member.dag, &laden, &decided);
+    let counted = |subdags: &[Subdag]| {
+        let mut scores = Scores::default();
+        for subdag in subdags {
+            scores.count(subdag);
+        }
+        scores
+    };
+    assert_eq!(ledger.scores(), &counted(&committed));
+    let at = committed
+        .iter()
+        .position(|subdag| subdag.height() == Some(Height::new(1)))
+        .unwrap();
+    let (till, later) = committed.split_at(at + 1);
+    assert!(later.iter().any(|subdag| !subdag.votes().is_empty()));
+    let base = ledger.base(&member.dag, &committed[at], later).unwrap();
+    assert_eq!(base.scores(), &counted(till));
+    assert_ne!(base.scores(), ledger.scores());
+    let voted = (1..=4).filter(|node| base.scores().of(NodeId::new(*node)) > 0);
+    assert!(voted.count() > 1, "more than one member voted");
+    // One that goes on from the base counts on from its votes.
+    let again = Ledger::new(turns(), member.tolerance).resumed(&base);
+    assert_eq!(again.scores(), base.scores());
+    // Votes read back in the members' order, each with one at least.
+    let mut bytes = Vec::new();
+    base.encode(&mut bytes).unwrap();
+    let tail = bytes.len() - 16;
+    let mut none = bytes.clone();
+    none[tail + 8..].fill(0);
+    assert!(Base::decode(&mut Reader::new(&none)).is_err(), "no vote");
+    let mut twice = bytes.clone();
+    let first = bytes[tail - 16..tail - 8].to_vec();
+    twice[tail..tail + 8].copy_from_slice(&first);
+    assert!(Base::decode(&mut Reader::new(&twice)).is_err(), "twice");
+}
+
+#[test]
 fn a_base_is_the_ledger_as_of_a_height_without_what_came_later_or_is_kept_no_more() {
     let mut member = shallow();
     for round in 1..=12 {

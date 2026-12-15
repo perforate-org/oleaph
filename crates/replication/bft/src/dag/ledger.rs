@@ -153,6 +153,45 @@ impl Scores {
     pub fn of(&self, member: NodeId) -> u64 {
         self.votes.get(&member).copied().unwrap_or(0)
     }
+
+    /// The same scores, as they were before `subdag` was counted.
+    fn before(mut self, subdag: &Subdag) -> Self {
+        for voter in subdag.votes() {
+            if let Some(votes) = self.votes.get_mut(voter) {
+                *votes = votes.saturating_sub(1);
+            }
+        }
+        self.votes.retain(|_, votes| *votes > 0);
+        self
+    }
+
+    /// Writes how many members have votes, then each with its votes.
+    pub(in crate::dag) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.votes.len())?;
+        for (member, votes) in &self.votes {
+            out.write_all(&member.get().to_le_bytes())?;
+            out.write_all(&votes.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Scores::encode`] wrote: the members in order, each
+    /// once and with a vote.
+    pub(in crate::dag) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut scores = BTreeMap::new();
+        for _ in 0..read_count(reader)? {
+            let member = NodeId::new(reader.read()?);
+            let votes: u64 = reader.read()?;
+            let later = scores
+                .last_key_value()
+                .is_none_or(|(last, _)| *last < member);
+            if !later || votes == 0 {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = scores.insert(member, votes);
+        }
+        Ok(Self { votes: scores })
+    }
 }
 
 /// The order of a committee's members in each round of each sub-DAG:
@@ -221,6 +260,7 @@ pub struct Base {
     time: Time,
     done: BTreeMap<BlockId, Round>,
     led: BTreeMap<BlockId, Round>,
+    scores: Scores,
 }
 
 impl Base {
@@ -237,10 +277,33 @@ impl Base {
         self.height
     }
 
+    /// The votes the members gave in the sub-DAGs of the epoch up to
+    /// the one that committed the height.
+    #[must_use]
+    pub const fn scores(&self) -> &Scores {
+        &self.scores
+    }
+
+    /// Where the epoch after the one that ended at this base's height
+    /// begins: the ledger at that height and time, with no slot of the
+    /// new committee's decided, none of its blocks committed, and no
+    /// vote counted.
+    #[must_use]
+    pub fn opening(&self) -> Self {
+        Self {
+            slot: Slot::new(Round::FIRST, Rank::TOP),
+            height: self.height,
+            time: self.time,
+            done: BTreeMap::new(),
+            led: BTreeMap::new(),
+            scores: Scores::default(),
+        }
+    }
+
     /// Writes the base: the slot's round and rank, the height, its
-    /// time, and the names of the blocks committed and of the leader
+    /// time, the names of the blocks committed and of the leader
     /// blocks among them, each count before its names and each name
-    /// before its block's round.
+    /// before its block's round, and the members' votes.
     ///
     /// # Errors
     ///
@@ -258,15 +321,15 @@ impl Base {
                 out.write_all(&round.get().to_le_bytes())?;
             }
         }
-        Ok(())
+        self.scores.encode(out)
     }
 
     /// Reads a base written by [`Base::encode`].
     ///
     /// # Errors
     ///
-    /// When the bytes end early, the rank is none, or the names are
-    /// not in order, each once.
+    /// When the bytes end early, the rank is none, or the names or the
+    /// members are not in order, each once.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let round = Round::new(reader.read()?);
         let rank = Rank::new(reader.read()?).ok_or(DecodeError::Invalid)?;
@@ -274,12 +337,14 @@ impl Base {
         let time = Time::new(reader.read()?);
         let done = names(reader)?;
         let led = names(reader)?;
+        let scores = Scores::decode(reader)?;
         Ok(Self {
             slot: Slot::new(round, rank),
             height,
             time,
             done,
             led,
+            scores,
         })
     }
 }
@@ -310,6 +375,7 @@ pub struct Ledger {
     led: BTreeMap<BlockId, Round>,
     height: Height,
     time: Time,
+    scores: Scores,
 }
 
 impl Ledger {
@@ -325,7 +391,17 @@ impl Ledger {
             led: BTreeMap::new(),
             height: Height::ZERO,
             time: Time::ZERO,
+            scores: Scores {
+                votes: BTreeMap::new(),
+            },
         }
+    }
+
+    /// The votes the members gave in the sub-DAGs committed so far in
+    /// the epoch.
+    #[must_use]
+    pub const fn scores(&self) -> &Scores {
+        &self.scores
     }
 
     /// Whether `block` is committed.
@@ -362,10 +438,12 @@ impl Ledger {
         later: impl IntoIterator<Item = &'a Subdag>,
     ) -> Option<Base> {
         let entry = at.entry?;
-        let since: BTreeSet<BlockId> = later
-            .into_iter()
-            .flat_map(|subdag| subdag.blocks.iter().copied())
-            .collect();
+        let mut scores = self.scores.clone();
+        let mut since = BTreeSet::new();
+        for subdag in later {
+            since.extend(subdag.blocks.iter().copied());
+            scores = scores.before(subdag);
+        }
         let round = at.slot.round();
         let kept =
             |(id, of): &(&BlockId, &Round)| !since.contains(*id) && dag.depth().keeps(round, **of);
@@ -378,6 +456,7 @@ impl Ledger {
             time: entry.time,
             done: names(&self.done),
             led: names(&self.led),
+            scores,
         })
     }
 
@@ -389,6 +468,7 @@ impl Ledger {
         self.led.clone_from(&base.led);
         self.height = base.height;
         self.time = base.time;
+        self.scores.clone_from(&base.scores);
         self
     }
 
@@ -439,13 +519,15 @@ impl Ledger {
             .any(|block| held.laden(*block))
             .then(|| self.enter(dag, held, leader))
             .flatten();
-        Subdag {
+        let subdag = Subdag {
             slot,
             leader,
             blocks,
             votes,
             entry,
-        }
+        };
+        self.scores.count(&subdag);
+        subdag
     }
 
     /// The author of `block`, if it votes for a leader block committed
