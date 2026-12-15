@@ -1299,6 +1299,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-sdk"
+version = "0.0.1"
+dependencies = [
+ "oleaph-client",
+ "oleaph-shard",
+ "oleaph-storage",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-shard"
 version = "0.0.1"
 dependencies = [
@@ -1323,6 +1334,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-resp",
+ "oleaph-sdk",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

@@ -1,0 +1,47 @@
+//! Typed data structures over OleaphDB.
+//!
+//! A [`Map`] names a part of a namespace and the types of its keys and
+//! values: `Map<UserId, Profile>` in place of bytes under a prefix. [`Db`]
+//! reads and writes maps through the client, each operation in as few
+//! round trips as it allows, and says how many in its type:
+//!
+//! - [`Db::get`], [`Db::get_all`] and [`Db::range`] read in one round
+//!   trip to each shard they touch.
+//! - [`Db::write`] applies a [`Batch`] of puts and removes in one round
+//!   trip when one shard holds its keys, and as one transaction across
+//!   the shards that do otherwise.
+//! - [`Db::run`] applies a [`Guarded`] batch, whose writes stand only if
+//!   its conditions hold as the shard applies it (a key still absent, a
+//!   counter staying within bounds), in one round trip: the shard checks
+//!   them, so nothing can come between.
+//! - [`Db::change`] reads a value, lets the caller decide, and writes
+//!   back: two round trips, and again when another write came between.
+//!   What only needs the shard to decide belongs in a [`Guarded`] batch.
+//!
+//! Keys are encoded so that their byte order is their order as values
+//! ([`KeyPart`]), so a range of typed keys is a range of the namespace.
+//! Values are encoded as [`Value`] says; integers in decimal, as Redis
+//! keeps them, so a counter a map writes is one `INCR` adds to.
+//!
+//! ```
+//! use oleaph_sdk::{Batch, Map};
+//! use oleaph_shard::NamespaceId;
+//!
+//! let scores: Map<(String, u32), i64> = Map::named(NamespaceId::DEFAULT, "scores");
+//! let batch = Batch::new().put(&scores, &("alice".to_owned(), 1), &120);
+//! assert_eq!(batch.len(), 1);
+//! ```
+
+mod batch;
+mod db;
+mod error;
+mod key;
+mod map;
+mod value;
+
+pub use batch::{Batch, Guarded};
+pub use db::{Change, Db};
+pub use error::{Error, Malformed};
+pub use key::{Key, KeyPart, KeyReader, Raw};
+pub use map::Map;
+pub use value::{Counter, Value};

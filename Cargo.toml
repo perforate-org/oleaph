@@ -14,6 +14,7 @@ members = [
     "crates/node",
     "crates/replication/*",
     "crates/resp",
+    "crates/sdk",
     "crates/shard",
     "crates/storage",
     "specs/itf",
@@ -47,6 +48,7 @@ oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
 oleaph-resp = { path = "crates/resp" }
+oleaph-sdk = { path = "crates/sdk" }
 oleaph-lua = { path = "crates/lua" }
 oleaph-pages = { path = "crates/disk/pages" }
 oleaph-tree = { path = "crates/disk/tree" }
