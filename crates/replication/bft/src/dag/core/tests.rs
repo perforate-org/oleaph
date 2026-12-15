@@ -1624,3 +1624,24 @@ fn where_a_member_starts_again_says_its_epoch_and_the_votes_its_leaders_are_pick
     let votes = |node| base.led_by().of(NodeId::new(node));
     assert_eq!([1, 2, 3, 4].map(votes), [0, 1, 0, 0]);
 }
+
+#[test]
+fn a_node_the_committee_does_not_hold_decides_what_the_members_do() {
+    let mut network = Network::of(Weather { seed: 5, lost: 0 }, &[], config);
+    network.run(8);
+    let seat = &network.seats[0];
+    let mut blocks = network_blocks(&seat.core, &seat.kept);
+    blocks.sort_by_key(|block| block.header().round());
+    // It makes no block, and so is in no round of its own.
+    let mut node = Core::new(config(5));
+    let mut decided = Vec::new();
+    for block in blocks {
+        let step = node.handle(Event::Received(Box::new(block)));
+        assert_eq!(step.unfit(), None);
+        assert!(step.made().is_empty());
+        decided.extend(step.decided().iter().copied());
+    }
+    assert_eq!(node.round(), Round::FIRST);
+    assert!(commits(&decided) > 3, "{}", commits(&decided));
+    assert_eq!(decided, network.agreed()[..decided.len()]);
+}

@@ -922,17 +922,34 @@ mod tests {
         /// Hands the member `to` the `message` of `from`, unless one of
         /// the two is cut off.
         fn hand(&mut self, from: NodeId, to: NodeId, message: Message) {
-            if self.cut.contains(&from.get()) || self.cut.contains(&to.get()) {
+            let seat = usize::try_from(to.get()).unwrap().saturating_sub(1);
+            let cut = self.cut.contains(&from.get()) || self.cut.contains(&to.get());
+            // A node not at the table yet hears nothing.
+            if cut || seat >= self.members.len() {
                 self.lost.push((from, to, message));
                 return;
             }
-            let seat = usize::try_from(to.get()).unwrap().saturating_sub(1);
             self.tell(seat, Told::Heard(from, message));
+        }
+
+        /// Seats a fifth node at the table, one the committee does not
+        /// hold, with no ledger and no journal.
+        fn join(&mut self) {
+            let dir = tempfile::tempdir().unwrap();
+            self.members.push(open(&dir, 5, unwritten(), self.shape));
+            self.dirs.push(dir);
+            self.pins.push(Vec::new());
+            self.timers.push(None);
+            self.certified.push(None);
+            self.leapt.push(None);
+            self.succeeded.push(None);
+            self.settled.push(Vec::new());
+            self.tell(4, Told::Start);
         }
 
         /// Has each member say what it holds.
         fn say(&mut self) {
-            for seat in 0..4 {
+            for seat in 0..self.members.len() {
                 let from = self.members[seat].node();
                 let said = self.members[seat].says().into_iter();
                 let said = said.map(|(to, message)| (from, to, message));
@@ -1645,5 +1662,75 @@ mod tests {
         let sits = Message::Sits(Epoch::FIRST);
         let done = table.members[1].handle(now, Told::Heard(from, sits));
         assert!(done.unwrap().sends().is_empty());
+    }
+
+    /// Checks that the fifth node of `table` sits in the next epoch,
+    /// where the fourth does not, and that the commands it is given
+    /// run.
+    fn sits(table: &mut Table) {
+        let next = Some(Epoch::new(1));
+        assert_eq!(table.succeeded[4], next);
+        assert_eq!(table.members[4].retired(), None);
+        assert_eq!(table.members[3].retired(), next);
+        assert_eq!(table.ledger(4), table.ledger(0));
+        table.submit(4, put(30, "z", b"1"));
+        table.carry();
+        table.say();
+        for seat in [0, 1, 2, 4] {
+            assert_eq!(table.ledger(seat), table.ledger(0), "seat {seat}");
+            assert_eq!(read(table, seat, "z"), Some(b"1".to_vec()), "seat {seat}");
+        }
+    }
+
+    #[test]
+    fn a_node_the_next_committee_takes_in_follows_the_epoch_before_until_it_ends() {
+        let mut table = Table::new();
+        for (nonce, key) in (1..).zip(["a", "b", "c", "d"]) {
+            table.submit(0, put(nonce, key, b"1"));
+            table.carry();
+        }
+        // It makes no block of the committee it is not in, and takes
+        // in theirs.
+        table.join();
+        for _ in 0..4 {
+            table.say();
+        }
+        assert_eq!(table.ledger(4), table.ledger(0));
+        assert_eq!(table.succeeded[4], None);
+        // The others let the blocks that end the epoch go as they go
+        // on: what it lacks of them, the state has.
+        table.submit(0, change(1, &[1, 2, 3, 5]));
+        table.carry();
+        for nonce in 5..8 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        for _ in 0..8 {
+            table.say();
+        }
+        sits(&mut table);
+    }
+
+    #[test]
+    fn a_node_that_starts_after_the_epoch_it_was_to_follow_ended_takes_the_state() {
+        let mut table = Table::new();
+        for (nonce, key) in (1..).zip(["a", "b", "c", "d"]) {
+            table.submit(0, put(nonce, key, b"1"));
+            table.carry();
+        }
+        table.submit(0, change(1, &[1, 2, 3, 5]));
+        table.carry();
+        for nonce in 5..8 {
+            table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+            table.carry();
+            table.expire(&[0, 1, 2]);
+        }
+        table.join();
+        for _ in 0..8 {
+            table.say();
+        }
+        assert!(table.leapt[4].is_some());
+        sits(&mut table);
     }
 }
